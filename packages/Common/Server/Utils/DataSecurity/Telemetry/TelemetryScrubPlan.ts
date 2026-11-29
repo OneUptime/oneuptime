@@ -60,9 +60,10 @@ import { ScrubTarget } from "../../../../Types/DataSecurity/TelemetryScrubTarget
  *    above the threshold, only the named-keys rule). That one is offered
  *    whatever it changes, with what it changes said;
  *  - where no candidate could be proven - the records are gone, or are of
- *    a kind no rule is proven on (exceptions, replays) - the first
+ *    a kind no rule is proven on (a session's user or traits) - the first
  *    candidate is the rule, unproven: Scrub It makes it as it always did,
- *    and OneUptime AI only proposes it.
+ *    and OneUptime AI only proposes it. A session replay's tags, browser
+ *    logs and spans are proven on the application's records (#11534).
  *
  * A finding the names-and-addresses model made is proven with the model
  * (#10926): one read of it a plan, every candidate's proof sharing it, so
@@ -297,6 +298,12 @@ export async function planProvenScrubRule(data: {
   readRows?: ScrubProofRowReader | undefined;
   // Stands in for the process's model in a test.
   getRecognizer?: (() => Promise<RecognizerAvailability>) | undefined;
+  /*
+   * Who the finding's records were sent under, when that is not the
+   * rule's service: a RUM application's, whose session replay rule is
+   * every service's (#11534).
+   */
+  ownerId?: string | undefined;
 }): Promise<ScrubRulePlanOfFinding> {
   const now: Date = data.now || OneUptimeDate.getCurrentDate();
   const planFinding: ScrubPlanFinding = {
@@ -359,6 +366,7 @@ export async function planProvenScrubRule(data: {
       now,
       readRows,
       model,
+      ownerId: data.ownerId,
     });
     const proven: ProvenScrubCandidate = {
       candidate,

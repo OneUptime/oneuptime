@@ -33,10 +33,12 @@ import FeedMarkdown, {
  * Each rule then goes in one of three lanes, each its own proposal:
  *
  *  - Alone: the finding is a secret, and the rule is proven on the very
- *    records it was seen in, is its service's, changed none of the other
- *    values at its place, and nothing in the project reads what it hides
- *    (the readers lookup, #10601's). It runs without asking out of the
- *    box - meetsDefaultConditions - and as the project's AI rules say;
+ *    records it was seen in, is its service's (a session replay's is every
+ *    service's, the narrowest a rule can be for a RUM application, #11534),
+ *    changed none of the other values at its place, and nothing in the
+ *    project reads what it hides (the readers lookup, #10601's). It runs
+ *    without asking out of the box - meetsDefaultConditions - and as the
+ *    project's AI rules say;
  *  - Widen: all of that, for data that is no secret - personal data is
  *    proposed by default (#10366's decision), and runs on its own only
  *    where a Data Security AI rule says Contain runs without asking;
@@ -82,7 +84,7 @@ export enum ScrubWaitReason {
   IsRead = "IsRead",
   // What reads what it hides could not be read just now.
   ReadersUnknown = "ReadersUnknown",
-  // It is for every service, not the finding's.
+  // It is for every service, not the finding's - never so for a session replay's, which no rule can be narrower than (#11534).
   EveryService = "EveryService",
   /*
    * A metric's pipeline rule, once never proven on records: plans made
@@ -464,6 +466,13 @@ export function getScrubWaitReasons(data: {
   >;
   serviceId?: string | null | undefined;
   isTakenBack?: boolean | undefined;
+  /*
+   * Every service's is the narrowest a rule for its places can be: a
+   * session replay's, since a session is no service's and a rule names a
+   * service, never a RUM application (#11534). Such a rule waits for none
+   * of that, only for what any other waits for.
+   */
+  isEveryServiceTheNarrowest?: boolean | undefined;
 }): Array<ScrubWaitReason> {
   const reasons: Array<ScrubWaitReason> = [];
 
@@ -483,7 +492,7 @@ export function getScrubWaitReasons(data: {
     reasons.push(ScrubWaitReason.IsRead);
   }
 
-  if (!data.serviceId) {
+  if (!data.serviceId && !data.isEveryServiceTheNarrowest) {
     reasons.push(ScrubWaitReason.EveryService);
   }
 
