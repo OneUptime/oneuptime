@@ -20,14 +20,16 @@ In OneUptime Cloud funktionieren API-Schlüssel nur, solange das Projekt im Tari
 `oneuptime login` speichert einen API-Schlüssel und die Adresse Ihrer OneUptime-Instanz als Kontext und macht ihn zum aktuellen Kontext:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument oder Option | Was es ist |
 | --- | --- |
-| `<api-key>` | Ein API-Schlüssel Ihres Projekts |
-| `<instance-url>` | Die Adresse Ihrer OneUptime-Instanz: `https://oneuptime.com` oder die Ihres eigenen Servers, etwa `https://oneuptime.example.com` |
+| `[api-key]` | Ein API-Schlüssel Ihres Projekts (weglassen für sichere Eingabeaufforderung, `--api-key-stdin` verwenden oder `ONEUPTIME_API_KEY` setzen) |
+| `[instance-url]` | Die Adresse Ihrer OneUptime-Instanz: `https://oneuptime.com` oder die Ihres eigenen Servers, etwa `https://oneuptime.example.com` |
 | `--context-name <name>` | Der Name, unter dem der Kontext gespeichert wird. Standard: `default` |
+| `--api-key-stdin` | Den API-Schlüssel aus der Standardeingabe lesen |
+| `--skip-verify` | Zugangsdaten ohne Überprüfung gegen OneUptime speichern |
 
 Zum Beispiel ein Kontext namens `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Sie antwortet `Logged in successfully. Context "production" is now active.` Ein Schrägstrich am Ende der Adresse wird entfernt, und eine erneute Anmeldung unter demselben Namen ersetzt diesen Kontext.
 
 > [!NOTE]
-> `login` speichert den Schlüssel, ohne OneUptime danach zu fragen. Führen Sie `oneuptime whoami --check` aus, um zu sehen, dass OneUptime ihn annimmt.
+> `login` prüft den Schlüssel gegen OneUptime, bevor er gespeichert wird, sofern `--skip-verify` nicht angegeben ist. Lassen Sie `[api-key]` in einem Terminal weg, um ihn verdeckt einzugeben, oder übergeben Sie ihn per `--api-key-stdin`.
 
 ## Kontexte
 

@@ -47,17 +47,19 @@ Ogni comando accetta `-o` e `--json`, quindi le tabelle qui sotto li tralasciano
 
 ### `oneuptime login`
 
-Salva una chiave API e un indirizzo come contesto, e lo rende quello attuale. Vedi [Accedere](/docs/cli/authentication#accedere).
+Verifica e salva una chiave API e un indirizzo come contesto, rendendolo quello corrente. Vedi [Accedere](/docs/cli/authentication#accedere).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argomento o opzione | Obbligatorio | Che cos'è | Predefinito |
 | --- | --- | --- | --- |
-| `<api-key>` | Sì | Una chiave API del tuo progetto | |
-| `<instance-url>` | Sì | L'indirizzo del tuo OneUptime, come `https://oneuptime.com` | |
+| `[api-key]` | No | Una chiave API del tuo progetto (richiesta se omessa) | |
+| `[instance-url]` | No | L'indirizzo del tuo OneUptime, come `https://oneuptime.com` | |
 | `--context-name <name>` | No | Il nome con cui salvare il contesto | `default` |
+| `--api-key-stdin` | No | Legge la chiave API dallo standard input | |
+| `--skip-verify` | No | Salva le credenziali senza convalidarle rispetto a OneUptime | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Elimina un record subito, senza chiedere.
+Elimina un record. Chiede conferma in un terminale e richiede `--force` o `-y` in modalità non interattiva.
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argomento o opzione | Obbligatorio | Che cos'è |
 | --- | --- | --- |
 | `<id>` | Sì | L'ID del record |
-| `--force` | No | Accettato e non cambia nulla: `delete` non chiede mai conferma |
+| `--force` | No | Salta la conferma (obbligatorio in modalità non interattiva) |
+| `-y, --yes` | No | Salta la conferma (alias di `--force`) |
 | `--workflows-run-as <value>` | No | Solo ruoli personalizzati: con cosa vengono eseguiti, una volta eliminato il ruolo, i flussi di lavoro eseguiti con esso, `Default` o `CustomRole`. Un ruolo con cui vengono eseguiti flussi di lavoro si elimina solo con questo flag |
 | `--workflows-run-as-custom-role-id <id>` | No | Solo ruoli personalizzati: con `--workflows-run-as CustomRole`, l'altro ruolo personalizzato con cui vengono eseguiti |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 Elenca ogni tipo di record per cui la CLI ha un comando: il suo comando, i nomi al singolare e al plurale, il tipo e il percorso API, e il totale. Il JSON dà per ciascuno `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` e `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Opzione | Obbligatorio | Che cos'è | Predefinito |
 | --- | --- | --- | --- |
 | `--type <type>` | No | `database` per i record, `analytics` per la telemetria | Entrambi |
+| `--search <term>` | No | Filtra le risorse per nome comando, nome singolare o plurale, oppure percorso API | |
+
+### `oneuptime doctor`
+
+Controlla credenziali CLI, raggiungibilità del server, allineamento tra versione CLI e server, autenticazione e `/api/admin/health/doctor` quando si usa una chiave amministratore.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Interroga e segue in tempo reale i log dell'applicazione con filtri per servizio, gravità, intervallo temporale e ricerca testuale.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Opzione | Obbligatorio | Che cos'è | Predefinito |
+| --- | --- | --- | --- |
+| `--service <name>` | No | Filtra per nome servizio o UUID | |
+| `--severity <level>` | No | Filtra per gravità: `Trace`, `Debug`, `Information`, `Warning`, `Error` o `Fatal` | |
+| `--since <duration>` | No | Durata relativa come `15m`, `1h`, `24h`, `7d`, oppure timestamp ISO | `1h` |
+| `--search <text>` | No | Filtra i corpi dei log che corrispondono a questo testo | |
+| `--limit <n>` | No | Numero massimo di voci di log per query | `50` |
+| `-f, --follow` | No | Continua a interrogare nuovi log fino all'interruzione | |
+| `--interval <seconds>` | No | Intervallo di polling in secondi quando `--follow` è attivo | `2` |
+
+### `oneuptime completion`
+
+Genera uno script di completamento shell per `bash`, `zsh` o `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argomento | Obbligatorio | Che cos'è |
+| --- | --- | --- |
+| `<shell>` | Sì | Shell di destinazione: `bash`, `zsh` o `fish` |
 
 ### `oneuptime version`
 

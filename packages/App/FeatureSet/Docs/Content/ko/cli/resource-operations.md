@@ -205,7 +205,7 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.`라고 응답합니다. `-o json`이면 레코드의 `_id`와 `"deleted": true`로 응답합니다.
 
 > [!CAUTION]
-> `delete`는 레코드를 바로 삭제합니다. CLI는 확인을 묻지 않으며 되돌릴 수 없습니다. 그 플래그로 작성된 스크립트를 위해 `--force`를 받지만, `--force`는 아무것도 바꾸지 않습니다.
+> 되돌릴 수 없습니다. 터미널에서는 `delete`가 레코드를 삭제하기 전에 확인을 요청합니다. 비대화형 스크립트나 파이프에서는 `--force` 또는 `-y`(`--yes`)가 없으면 거부됩니다.
 
 ### 워크플로가 실행에 쓰는 사용자 지정 역할
 
