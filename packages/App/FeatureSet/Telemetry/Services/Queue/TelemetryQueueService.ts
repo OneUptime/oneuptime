@@ -42,6 +42,7 @@ import {
 } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import TelemetryIngestShedding, {
   TelemetryIngestShedError,
+  TelemetryIngestSheddingSignal,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import {
   ProductAnalyticsParsedEvent,
@@ -74,6 +75,7 @@ export enum TelemetryType {
 
 export type ProbeIngestJobType =
   | "probe-response"
+  | "probe-response-batch"
   | "monitor-test"
   | "incoming-email"
   | "snmp-trap"
@@ -92,6 +94,7 @@ export type ProbeIngestJobType =
  */
 const PROBE_INGEST_JOB_TYPES: Record<ProbeIngestJobType, true> = {
   "probe-response": true,
+  "probe-response-batch": true,
   "monitor-test": true,
   "incoming-email": true,
   "snmp-trap": true,
@@ -114,29 +117,23 @@ export function isKnownTelemetryType(type: unknown): type is TelemetryType {
 }
 
 /*
- * MONITORING WORK GOES AHEAD OF BULK TELEMETRY (OneUptime issue #11131).
+ * DEDICATED QUEUE ISOLATION (#11744, #9237).
  *
- * Every job of both kinds is on the one Telemetry queue. Queued in the order
- * they arrived, a probe's monitor result waited behind every log, trace and
- * metric batch ahead of it: an installation whose ingest fell 15 million
- * jobs behind (#11017) had its monitors' statuses, incidents and alerts trail
- * what its probes saw by hours.
+ * Monitoring ingest, scheduled telemetry monitor evaluations, session replay,
+ * and bulk OTLP telemetry each route to their own BullMQ queue with dedicated
+ * worker concurrency pools:
+ *   - QueueName.MonitorIngest: ProbeIngest (single + batch + tests + traps +
+ *     device polls + incoming email), ServerMonitorIngest, IncomingRequest*
+ *   - QueueName.TelemetryMonitorEvaluation: TelemetryMonitorEvaluation
+ *   - QueueName.SessionReplay: SessionReplay (native BullMQ concurrency)
+ *   - QueueName.Telemetry: pure bulk OTLP/logs/traces/metrics/profiles/syslog/
+ *     fluent/security/k8s-cost/product-analytics — no priority ZSET overhead!
  *
- * So the bulk telemetry is queued with TELEMETRY_BULK_JOB_PRIORITY and the
- * monitoring work with no priority. BullMQ takes every job without a
- * priority before any job with one (its moveToActive script reads the wait
- * list before the prioritized set), and keeps each in the order it was
- * added: monitoring work is taken first, in its own order - a monitor's
- * results are never reordered - and bulk telemetry in its own, behind it.
- * Readers that judge how far behind ingest is read both
- * (TelemetryIngestBacklog). A job a server of an earlier release queued has
- * no priority, so it waits among the monitoring work, as all jobs did.
- *
- * A Record, so a type added to TelemetryType and not here does not compile:
- * whoever adds one decides which it is.
+ * Previously every type shared QueueName.Telemetry with priority: 10 on bulk
+ * telemetry so monitoring went first (#11131), which still let slow ClickHouse
+ * reads or parked SessionReplay handlers occupy shared TELEMETRY_CONCURRENCY
+ * slots and forced every bulk OTLP job through a single Valkey ZSET.
  */
-export const TELEMETRY_BULK_JOB_PRIORITY: number = 10;
-
 const IS_BULK_TELEMETRY: Record<TelemetryType, boolean> = {
   [TelemetryType.Logs]: true,
   [TelemetryType.Traces]: true,
@@ -161,11 +158,69 @@ export function isBulkTelemetryType(type: TelemetryType): boolean {
   return IS_BULK_TELEMETRY[type] === true;
 }
 
-// The priority a job of this type is queued with: none for monitoring work.
+/*
+ * Exhaustive routing table so adding a new TelemetryType without assigning it
+ * to a dedicated queue fails compilation.
+ */
+const QUEUE_KEY_BY_TELEMETRY_TYPE: Record<
+  TelemetryType,
+  "Telemetry" | "MonitorIngest" | "TelemetryMonitorEvaluation" | "SessionReplay"
+> = {
+  [TelemetryType.Logs]: "Telemetry",
+  [TelemetryType.Traces]: "Telemetry",
+  [TelemetryType.Metrics]: "Telemetry",
+  [TelemetryType.Profiles]: "Telemetry",
+  [TelemetryType.Syslog]: "Telemetry",
+  [TelemetryType.FluentLogs]: "Telemetry",
+  [TelemetryType.SecurityEvents]: "Telemetry",
+  [TelemetryType.KubernetesCostIngest]: "Telemetry",
+  [TelemetryType.ProductAnalyticsEvents]: "Telemetry",
+  [TelemetryType.SessionReplay]: "SessionReplay",
+  [TelemetryType.ProbeIngest]: "MonitorIngest",
+  [TelemetryType.ServerMonitorIngest]: "MonitorIngest",
+  [TelemetryType.IncomingRequestIngest]: "MonitorIngest",
+  [TelemetryType.IncomingRequestPending]: "MonitorIngest",
+  [TelemetryType.TelemetryMonitorEvaluation]: "TelemetryMonitorEvaluation",
+};
+
+/*
+ * Resolves the target BullMQ queue for a telemetry job type. Reads from the
+ * live QueueName enum so Valkey integration tests that rename QueueName entries
+ * route into their isolated test queues, with a literal fallback for partial
+ * unit-test mocks.
+ */
+export function getQueueNameForTelemetryType(type: TelemetryType): QueueName {
+  const key:
+    | "Telemetry"
+    | "MonitorIngest"
+    | "TelemetryMonitorEvaluation"
+    | "SessionReplay"
+    | undefined = QUEUE_KEY_BY_TELEMETRY_TYPE[type];
+
+  switch (key) {
+    case "MonitorIngest":
+      return QueueName.MonitorIngest ?? ("MonitorIngest" as QueueName);
+    case "TelemetryMonitorEvaluation":
+      return (
+        QueueName.TelemetryMonitorEvaluation ??
+        ("TelemetryMonitorEvaluation" as QueueName)
+      );
+    case "SessionReplay":
+      return QueueName.SessionReplay ?? ("SessionReplay" as QueueName);
+    case "Telemetry":
+    default:
+      return QueueName.Telemetry ?? ("Telemetry" as QueueName);
+  }
+}
+
+/*
+ * Pure bulk queues no longer share a queue with monitoring work, so jobs are
+ * enqueued onto standard O(1) BullMQ wait lists without priority ZSET overhead.
+ */
 export function getTelemetryJobPriority(
-  type: TelemetryType,
+  _type: TelemetryType,
 ): number | undefined {
-  return isBulkTelemetryType(type) ? TELEMETRY_BULK_JOB_PRIORITY : undefined;
+  return undefined;
 }
 
 export interface IncomingEmailJobData {
@@ -215,6 +270,18 @@ export interface ProbeIngestJobData {
    * authenticated with - so it is read the same way.
    */
   probeMonitorResponse?: JSONObject | undefined;
+  /*
+   * For probe-response-batch: { probeId, probeMonitorResponses }, carrying a
+   * bounded batch of check results sent together via POST
+   * /probe/response/ingest-batch (#11744). `probeId` is the authenticated
+   * sender stamped by the route.
+   */
+  probeMonitorResponses?:
+    | {
+        probeId: string;
+        probeMonitorResponses: Array<JSONObject>;
+      }
+    | undefined;
   testId?: string | undefined;
   // For incoming-email
   incomingEmail?: IncomingEmailJobData | undefined;
@@ -579,6 +646,28 @@ export const getTelemetryIngestionBudgetSignalForTelemetryType: (
   type: TelemetryType,
 ): TelemetryIngestionBudgetSignal | null => {
   return BUDGET_SIGNAL_BY_TELEMETRY_TYPE[type] ?? null;
+};
+
+/*
+ * The ingest-shedding signal each bulk telemetry type maps to, including
+ * SessionReplay, ProductAnalyticsEvents, and KubernetesCostIngest (#11744).
+ * Monitoring types map to null and are never shed.
+ */
+const SHEDDING_SIGNAL_BY_TELEMETRY_TYPE: Partial<
+  Record<TelemetryType, TelemetryIngestSheddingSignal>
+> = {
+  ...BUDGET_SIGNAL_BY_TELEMETRY_TYPE,
+  [TelemetryType.SessionReplay]: ProductType.SessionReplay,
+  [TelemetryType.ProductAnalyticsEvents]: "product-analytics-events",
+  [TelemetryType.KubernetesCostIngest]: "kubernetes-cost",
+};
+
+export const getTelemetryIngestSheddingSignalForTelemetryType: (
+  type: TelemetryType,
+) => TelemetryIngestSheddingSignal | null = (
+  type: TelemetryType,
+): TelemetryIngestSheddingSignal | null => {
+  return SHEDDING_SIGNAL_BY_TELEMETRY_TYPE[type] ?? null;
 };
 
 export interface TelemetryIngestionBudgetEnqueueDecision {
@@ -1136,7 +1225,7 @@ export default class TelemetryQueueService {
       const jobId: string = `${type}-${req.projectId?.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1148,7 +1237,6 @@ export default class TelemetryQueueService {
            * existence check (2 Redis round trips).
            */
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
@@ -1234,7 +1322,7 @@ export default class TelemetryQueueService {
       const jobId: string = `probe-${data.jobType}-${data.testId || "general"}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1246,13 +1334,66 @@ export default class TelemetryQueueService {
            * existence check (2 Redis round trips).
            */
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
       logger.debug(`Added probe ingestion job: ${jobId}`);
     } catch (error) {
       logger.error(`Error adding probe ingestion job:`);
+      logger.error(error);
+      throw error;
+    }
+  }
+
+  /*
+   * Queues a bounded batch of check results from one authenticated probe
+   * (POST /probe/response/ingest-batch, #11744). Cuts HTTP, auth, and BullMQ
+   * enqueue overhead by 50x-200x while keeping per-probe identity binding.
+   */
+  public static async addProbeIngestBatchJob(data: {
+    probeId: ObjectID;
+    probeMonitorResponses: Array<JSONObject>;
+    receivedAt?: Date | undefined;
+  }): Promise<void> {
+    if (data.probeMonitorResponses.length === 0) {
+      return;
+    }
+
+    try {
+      const receivedAt: Date =
+        data.receivedAt || OneUptimeDate.getCurrentDate();
+      const probeData: ProbeIngestJobData = {
+        jobType: "probe-response-batch",
+        ingestionTimestamp: receivedAt,
+        probeMonitorResponses: {
+          probeId: data.probeId.toString(),
+          probeMonitorResponses: data.probeMonitorResponses,
+        },
+      };
+
+      const jobData: TelemetryIngestJobData = {
+        type: TelemetryType.ProbeIngest,
+        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        probeIngest: probeData,
+      };
+
+      const jobId: string = `probe-probe-response-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
+
+      await Queue.addJob(
+        getQueueNameForTelemetryType(jobData.type),
+        jobId,
+        "ProcessTelemetry",
+        jobData as unknown as JSONObject,
+        {
+          skipExistenceCheck: true,
+        },
+      );
+
+      logger.debug(
+        `Added probe batch ingestion job (${data.probeMonitorResponses.length} responses): ${jobId}`,
+      );
+    } catch (error) {
+      logger.error(`Error adding probe batch ingestion job:`);
       logger.error(error);
       throw error;
     }
@@ -1316,13 +1457,12 @@ export default class TelemetryQueueService {
       const jobId: string = `probe-snmp-trap-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
         {
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
@@ -1360,13 +1500,12 @@ export default class TelemetryQueueService {
     const jobId: string = `probe-snmp-trap-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
     await Queue.addJob(
-      QueueName.Telemetry,
+      getQueueNameForTelemetryType(jobData.type),
       jobId,
       "ProcessTelemetry",
       jobData as unknown as JSONObject,
       {
         skipExistenceCheck: true,
-        priority: getTelemetryJobPriority(jobData.type),
         deduplication: {
           id: TelemetryQueueService.getSnmpTrapDeduplicationId(data),
           keepLastIfActive: true,
@@ -1467,13 +1606,12 @@ export default class TelemetryQueueService {
       const jobId: string = `probe-network-device-walk-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
         {
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
           ...(canCoalesce
             ? {
                 deduplication: {
@@ -1564,7 +1702,7 @@ export default class TelemetryQueueService {
       const jobId: string = `incoming-email-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1576,7 +1714,6 @@ export default class TelemetryQueueService {
            * existence check (2 Redis round trips).
            */
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
@@ -1613,7 +1750,7 @@ export default class TelemetryQueueService {
       const jobId: string = `server-monitor-${data.secretKey}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1625,7 +1762,6 @@ export default class TelemetryQueueService {
            * existence check (2 Redis round trips).
            */
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
@@ -1723,7 +1859,7 @@ export default class TelemetryQueueService {
       const jobId: string = `incoming-request-${data.secretKey}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1735,7 +1871,6 @@ export default class TelemetryQueueService {
            * existence check (2 Redis round trips).
            */
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
@@ -1779,13 +1914,12 @@ export default class TelemetryQueueService {
     const jobId: string = `incoming-request-pending-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
     await Queue.addJob(
-      QueueName.Telemetry,
+      getQueueNameForTelemetryType(jobData.type),
       jobId,
       "ProcessTelemetry",
       jobData as unknown as JSONObject,
       {
         skipExistenceCheck: true,
-        priority: getTelemetryJobPriority(jobData.type),
         ...(data.delayInMs && data.delayInMs > 0
           ? { delayInMs: data.delayInMs }
           : {}),
@@ -1845,13 +1979,12 @@ export default class TelemetryQueueService {
       const jobId: string = `telemetry-monitor-evaluation-${monitorId}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
         {
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
           /*
            * Serialize evaluations per monitor at enqueue time. If one evaluation
            * is active and another tick arrives, BullMQ keeps the latest waiting
@@ -1877,6 +2010,16 @@ export default class TelemetryQueueService {
     costPayload: JSONObject;
   }): Promise<void> {
     try {
+      const shed: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: data.projectId,
+          signal: "kubernetes-cost",
+        });
+
+      if (shed) {
+        throw new TelemetryIngestShedError(shed);
+      }
+
       const jobData: TelemetryIngestJobData = {
         type: TelemetryType.KubernetesCostIngest,
         projectId: data.projectId.toString(),
@@ -1891,7 +2034,7 @@ export default class TelemetryQueueService {
       const jobId: string = `kubernetes-cost-${data.projectId.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1903,14 +2046,15 @@ export default class TelemetryQueueService {
            * existence check (2 Redis round trips).
            */
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
       logger.debug(`Added kubernetes cost ingestion job: ${jobId}`);
     } catch (error) {
-      logger.error(`Error adding kubernetes cost ingestion job:`);
-      logger.error(error);
+      if (!(error instanceof TelemetryIngestShedError)) {
+        logger.error(`Error adding kubernetes cost ingestion job:`);
+        logger.error(error);
+      }
       throw error;
     }
   }
@@ -1939,6 +2083,16 @@ export default class TelemetryQueueService {
     inlineStagingMaxBytes: number;
   }): Promise<void> {
     try {
+      const shed: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: data.projectId,
+          signal: ProductType.SessionReplay,
+        });
+
+      if (shed) {
+        throw new TelemetryIngestShedError(shed);
+      }
+
       const sessionReplayIngest: SessionReplayIngestJobData = {
         projectId: data.projectId.toString(),
         appIdentifier: data.appIdentifier,
@@ -1967,7 +2121,7 @@ export default class TelemetryQueueService {
       const jobId: string = `session-replay-${data.projectId.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1979,14 +2133,15 @@ export default class TelemetryQueueService {
            * existence check (2 Redis round trips).
            */
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
       logger.debug(`Added session replay ingestion job: ${jobId}`);
     } catch (error) {
-      logger.error(`Error adding session replay ingestion job:`);
-      logger.error(error);
+      if (!(error instanceof TelemetryIngestShedError)) {
+        logger.error(`Error adding session replay ingestion job:`);
+        logger.error(error);
+      }
       throw error;
     }
   }
@@ -2002,6 +2157,16 @@ export default class TelemetryQueueService {
     data: ProductAnalyticsEventsJobData,
   ): Promise<void> {
     try {
+      const shed: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: data.projectId,
+          signal: "product-analytics-events",
+        });
+
+      if (shed) {
+        throw new TelemetryIngestShedError(shed);
+      }
+
       const jobData: TelemetryIngestJobData = {
         type: TelemetryType.ProductAnalyticsEvents,
         projectId: data.projectId,
@@ -2012,21 +2177,22 @@ export default class TelemetryQueueService {
       const jobId: string = `product-analytics-events-${data.projectId}-${data.batchId}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
         {
           /* The random suffix makes the id unique; see the replay job. */
           skipExistenceCheck: true,
-          priority: getTelemetryJobPriority(jobData.type),
         },
       );
 
       logger.debug(`Added product analytics events job: ${jobId}`);
     } catch (error) {
-      logger.error(`Error adding product analytics events job:`);
-      logger.error(error);
+      if (!(error instanceof TelemetryIngestShedError)) {
+        logger.error(`Error adding product analytics events job:`);
+        logger.error(error);
+      }
       throw error;
     }
   }

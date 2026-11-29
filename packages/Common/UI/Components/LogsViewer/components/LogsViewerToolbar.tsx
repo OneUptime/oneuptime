@@ -71,6 +71,10 @@ export interface LogsViewerToolbarProps {
   onShowDocumentation?: (() => void) | undefined;
   // "Create monitor": a monitor watching what the view shows.
   onCreateMonitor?: (() => void) | undefined;
+  // "Add to dashboard": pins a LogChart widget for the active filters.
+  onAddToDashboard?: (() => void) | undefined;
+  // "Declare incident": opens Declare Incident with this view's scope.
+  onDeclareIncident?: (() => void) | undefined;
   signalPivotActions?: Array<LogsSignalPivotAction> | undefined;
   /*
    * The phone-only "Filters" toggle for the facet sidebar. Below md the
@@ -348,6 +352,34 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
               <span data-testid="logs-create-monitor-label">
                 {translator.translateText("Create monitor")}
               </span>
+            </button>
+          </Tooltip>
+        )}
+
+        {props.onAddToDashboard && (
+          <Tooltip text="Add this telemetry view as a widget on a dashboard.">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+              onClick={props.onAddToDashboard}
+              data-testid="logs-add-to-dashboard"
+            >
+              <Icon icon={IconProp.ChartPie} className="h-3.5 w-3.5" />
+              <span>{translator.translateText("Add to dashboard")}</span>
+            </button>
+          </Tooltip>
+        )}
+
+        {props.onDeclareIncident && (
+          <Tooltip text="Declare an incident with this view's context pre-filled.">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 shadow-sm transition-colors hover:border-red-300 hover:bg-red-50"
+              onClick={props.onDeclareIncident}
+              data-testid="logs-declare-incident"
+            >
+              <Icon icon={IconProp.Alert} className="h-3.5 w-3.5" />
+              <span>{translator.translateText("Declare incident")}</span>
             </button>
           </Tooltip>
         )}

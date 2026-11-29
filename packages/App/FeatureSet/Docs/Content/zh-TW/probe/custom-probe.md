@@ -333,8 +333,8 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 
 | 變數 | 預設值 | 作用 |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | 探測器同時檢查的監測器批次數。 |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | 一個批次中的監測器數量。 |
+| `PROBE_MONITORING_WORKERS` | `10` | 探測器同時檢查的監測器批次數。 |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | 一個批次中的監測器數量。 |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 監測器檢查首次失敗後的重試次數，在步驟沒有設定自己的重試次數時使用，因此最多嘗試 4 次。`0` 會關閉重試。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 檢查一個監測器的期限，超過後放棄本次檢查並在下一個週期重試。提高合成指令碼逾時時，預設值也會隨之增加，因此指令碼永遠不會被中途截斷。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成監測器指令碼的逾時時間，單位為毫秒。 |

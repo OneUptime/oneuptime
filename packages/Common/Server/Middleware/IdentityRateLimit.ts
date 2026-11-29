@@ -253,6 +253,15 @@ export enum IdentityRateLimitBucket {
    * REAUTHENTICATION_BUCKET.
    */
   Reauthentication = "reauthentication",
+
+  /*
+   * POST /identity/refresh-token -- exchanging a refresh token for a new
+   * access token and rotated refresh token. The request carries no email
+   * address, so both counters use the per-IP budget (300 per 15 minutes,
+   * matching Passkey and MobileSsoExchange). Bounds flood work against
+   * UserSession lookups in Postgres without impeding shared corporate NATs.
+   */
+  RefreshToken = "refresh-token",
 }
 
 export enum IdentityRateLimitScope {
@@ -693,6 +702,28 @@ const REAUTHENTICATION_BUCKET: BucketConfig = {
 };
 
 /*
+ * Refresh-token budget (POST /identity/refresh-token).
+ *
+ * Shaped like the passkey and mobile-sso-exchange buckets: the request carries
+ * only a refresh token cookie or body field (no email address), so both
+ * counters use the per-IP budget. 300 per 15 minutes covers a busy office
+ * behind one NAT renewing 15-minute access tokens while bounding floods
+ * against Postgres UserSession lookups.
+ */
+const REFRESH_TOKEN_RATE_LIMIT: number = parsePositiveIntFromEnv(
+  "IDENTITY_REFRESH_TOKEN_RATE_LIMIT_PER_IP_PER_WINDOW",
+  300,
+);
+const REFRESH_TOKEN_BUCKET: BucketConfig = {
+  windowSeconds: parsePositiveIntFromEnv(
+    "IDENTITY_REFRESH_TOKEN_RATE_LIMIT_WINDOW_SECONDS",
+    15 * 60,
+  ),
+  perAccountLimit: REFRESH_TOKEN_RATE_LIMIT,
+  perIpLimit: REFRESH_TOKEN_RATE_LIMIT,
+};
+
+/*
  * What a refused caller is told. See getRefusalMessages for why the sign-in
  * routes all share one pair and the resend route has its own.
  */
@@ -708,6 +739,10 @@ export const SIGN_UP_RATE_LIMITED_MESSAGE: string =
   "Too many sign-up attempts. Please try again later.";
 export const SIGN_UP_UNAVAILABLE_MESSAGE: string =
   "Unable to sign you up right now. Please try again shortly.";
+export const REFRESH_TOKEN_RATE_LIMITED_MESSAGE: string =
+  "Too many session refresh requests. Please try again later.";
+export const REFRESH_TOKEN_UNAVAILABLE_MESSAGE: string =
+  "Unable to refresh your session right now. Please try again shortly.";
 
 const KEY_PREFIX: string = "identity:rl:";
 
@@ -898,6 +933,10 @@ export default class IdentityRateLimit {
       return REAUTHENTICATION_BUCKET;
     }
 
+    if (bucket === IdentityRateLimitBucket.RefreshToken) {
+      return REFRESH_TOKEN_BUCKET;
+    }
+
     return LOGIN_BUCKET;
   }
 
@@ -947,6 +986,13 @@ export default class IdentityRateLimit {
       return {
         rateLimited: REAUTHENTICATION_MESSAGES.tooManyAttempts,
         unavailable: REAUTHENTICATION_MESSAGES.unavailable,
+      };
+    }
+
+    if (bucket === IdentityRateLimitBucket.RefreshToken) {
+      return {
+        rateLimited: REFRESH_TOKEN_RATE_LIMITED_MESSAGE,
+        unavailable: REFRESH_TOKEN_UNAVAILABLE_MESSAGE,
       };
     }
 

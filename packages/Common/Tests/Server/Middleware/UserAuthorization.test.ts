@@ -22,7 +22,6 @@ import ProjectGoneException from "../../../Types/Exception/ProjectGoneException"
 import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticatedException";
 import SsoAuthorizationException from "../../../Types/Exception/SsoAuthorizationException";
 import TenantNotFoundException from "../../../Types/Exception/TenantNotFoundException";
-import HashedString from "../../../Types/HashedString";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import JsonWebTokenPurpose from "../../../Types/JsonWebTokenPurpose";
@@ -356,7 +355,9 @@ describe("UserMiddleware", () => {
         "getAccessTokenFromExpressRequest",
       ).mockReturnValue(mockedAccessToken);
       getJestSpyOn(JSONWebToken, "decode").mockReturnValue(jwtTokenData);
-      getJestSpyOn(HashedString, "hashValue").mockResolvedValue(hashValue);
+      getJestSpyOn(UserPermissionUtil, "computeSha256Hex").mockReturnValue(
+        hashValue,
+      );
       getJestSpyOn(TeamMemberService, "getTeamIdsForUser").mockResolvedValue(
         [],
       );

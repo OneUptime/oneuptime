@@ -546,15 +546,26 @@ describe.each([
         jest
           .spyOn(API, "fetch")
           .mockImplementation((request: APIFetchOptions) => {
+            const urlStr: string = request.url.toString();
             if (
               request.method === HTTPMethod.POST &&
-              request.url.toString().endsWith("/probe/response/ingest")
+              (urlStr.endsWith("/probe/response/ingest") ||
+                urlStr.endsWith("/probe/response/ingest-batch"))
             ) {
-              ingestedResults.push(
-                (request.data as JSONObject)[
-                  "probeMonitorResponse"
-                ] as unknown as ProbeMonitorResponse,
-              );
+              const payload: JSONObject = request.data as JSONObject;
+              if (Array.isArray(payload["probeMonitorResponses"])) {
+                ingestedResults.push(
+                  ...(payload[
+                    "probeMonitorResponses"
+                  ] as unknown as Array<ProbeMonitorResponse>),
+                );
+              } else {
+                ingestedResults.push(
+                  payload[
+                    "probeMonitorResponse"
+                  ] as unknown as ProbeMonitorResponse,
+                );
+              }
               requestCountsAtIngest.push(requestCount);
               request.options?.onRequestComplete?.({
                 method: request.method,

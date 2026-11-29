@@ -138,6 +138,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.Settings,
         },
+        {
+          link: {
+            title: "Privacy & Scrubbing",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES] as Route,
+            ),
+          },
+          icon: IconProp.ShieldCheck,
+        },
         /*
          * How much telemetry the project sends, with billing on or off: it
          * was Billing and Invoices > Usage History, shown only with billing,

@@ -341,6 +341,20 @@ export interface MonitorStepType {
    * that declares it hides them (ProbeCapability.HideSecretValuesInLogs).
    */
   secretValuesToHide?: Array<string> | undefined;
+
+  /*
+   * Precomputed by the server before stripping monitorCriteria from
+   * /monitor/list responses (#11745) so Website probes still know whether a
+   * GET check can safely use HEAD. Never set by users or stored in Postgres.
+   */
+  useHeadRequest?: boolean | undefined;
+
+  /*
+   * Precomputed by the server before stripping monitorCriteria from
+   * /monitor/list responses (#11745) so DNS probes only fork `dig +dnssec`
+   * when a DNSSEC criterion actually inspects it. Never stored in Postgres.
+   */
+  checkDnssec?: boolean | undefined;
 }
 
 /*
@@ -351,6 +365,8 @@ export interface MonitorStepType {
 const PROBE_ONLY_FIELDS: ReadonlyArray<string> = [
   "totpSecrets",
   "secretValuesToHide",
+  "useHeadRequest",
+  "checkDnssec",
 ];
 
 export default class MonitorStep extends DatabaseProperty {
@@ -1619,6 +1635,14 @@ export default class MonitorStep extends DatabaseProperty {
           secretValuesToHide: MonitorStep.getSecretValuesToHideJSON(
             this.data.secretValuesToHide,
           ),
+          useHeadRequest:
+            typeof this.data.useHeadRequest === "boolean"
+              ? this.data.useHeadRequest
+              : undefined,
+          checkDnssec:
+            typeof this.data.checkDnssec === "boolean"
+              ? this.data.checkDnssec
+              : undefined,
         },
       });
     }
@@ -1952,6 +1976,14 @@ export default class MonitorStep extends DatabaseProperty {
       secretValuesToHide: MonitorStep.getSecretValuesToHideJSON(
         json["secretValuesToHide"],
       ),
+      useHeadRequest:
+        typeof json["useHeadRequest"] === "boolean"
+          ? json["useHeadRequest"]
+          : undefined,
+      checkDnssec:
+        typeof json["checkDnssec"] === "boolean"
+          ? json["checkDnssec"]
+          : undefined,
     }) as any;
 
     return monitorStep;

@@ -420,13 +420,21 @@ describe("Services (telemetry/services)", () => {
   });
 
   it("files telemetry under the service named by service.name, matched without regard to case", () => {
+    const findByTelemetryName: string = between(
+      ingest,
+      "private static async findServiceByTelemetryName(",
+      "private static async findOrCreateTelemetryService(",
+    );
     const findOrCreate: string = between(
       ingest,
       "private static async findOrCreateTelemetryService(",
       "public static",
     );
 
-    expect(findOrCreate).toContain(
+    expect(findByTelemetryName).toContain(
+      "telemetryServiceName: QueryHelper.findWithSameText(data.serviceName),",
+    );
+    expect(findByTelemetryName).toContain(
       "name: QueryHelper.findWithSameText(data.serviceName),",
     );
     // The resolution cache folds case and spacing the same way.
@@ -435,6 +443,9 @@ describe("Services (telemetry/services)", () => {
     );
     // A name it has not seen starts a new service, named after it.
     expect(findOrCreate).toContain("newService.name = data.serviceName;");
+    expect(findOrCreate).toContain(
+      "newService.telemetryServiceName = data.serviceName;",
+    );
     expect(page).toContain(
       "It is compared without regard to case, so `Checkout-API` and `checkout-api` are one service. A new `service.name` starts a new service.",
     );
@@ -662,11 +673,12 @@ describe("Services (telemetry/services)", () => {
     expect(sectionByTitle(sections, "Services").items).toEqual([
       "All Services",
     ]);
-    // The rules, then their history (#10462).
+    // The rules, their history (#10462), and custom fields (#11677).
     expect(sectionByTitle(sections, "Settings").items).toEqual([
       "Owner Rules",
       "Label Rules",
       "Rule Audit Logs",
+      "Custom Fields",
     ]);
     expect(sectionByTitle(sections, "Advanced").items).toEqual(["Archived"]);
     expect(startsCollapsed(menuSource, "Settings")).toBe(true);
@@ -829,7 +841,7 @@ describe("Services (telemetry/services)", () => {
     expect(settings).toContain("<ArchiveResourceCard<Service>");
 
     expect(page).toContain(
-      "On **Service Details**, click **Edit Details** to change its **Name**, **Description** or **Labels**.",
+      "On **Service Details**, click **Edit Details** to change its **Display Name**, **Description**, **Service Name (service.name)** or **Labels**.",
     );
     expect(page).toContain(
       "On **Service Settings**, click **Edit Settings**. The **Service Color** marks the service in charts and lists; a new service gets one of its own. **Tech Stack** is optional: leave it empty to show the language detected from its telemetry.",
@@ -2529,6 +2541,7 @@ describe("Exception Tracking (telemetry/exceptions)", () => {
       "Exceptions",
       "Insights",
       "AI",
+      "Settings",
       "Setup Guide",
     ]);
     expect(badge).toContain("isResolved: false,");

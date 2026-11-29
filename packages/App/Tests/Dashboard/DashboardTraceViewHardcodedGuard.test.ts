@@ -62,7 +62,6 @@ const SHARED_FILES: ReadonlyArray<string> = [
   "Components/Service/ServiceElement.tsx",
   "Components/Span/SpanStatusElement.tsx",
   "Components/Telemetry/TelemetrySavedViewsControl.tsx",
-  "Components/TelemetryService/TelemetryServiceElement.tsx",
 ];
 
 const TRACE_DETAIL_FOLDER: string = "Components/Traces/TraceDetail/";

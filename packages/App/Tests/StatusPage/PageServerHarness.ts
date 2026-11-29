@@ -1,3 +1,5 @@
+import DashboardAPI from "Common/Server/API/DashboardAPI";
+import StatusPageAPI from "Common/Server/API/StatusPageAPI";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -7,6 +9,7 @@ import App from "Common/Server/Utils/StartServer";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 import API from "Common/Utils/API";
 
 /*
@@ -128,31 +131,93 @@ export type SpiedApi = {
   mock: { calls: Array<Array<{ url: unknown }>> };
 };
 
+const inProcessSeoLookups: WeakMap<SpiedApi, Array<string>> = new WeakMap();
+
 export function spyOnApi(method: "get" | "post"): SpiedApi {
   return jest.spyOn(API, method) as unknown as SpiedApi;
 }
 
 export function answerSeo(apiGet: SpiedApi, answers: SeoAnswers): void {
+  const recorded: Array<string> = [];
+  inProcessSeoLookups.set(apiGet, recorded);
+
+  const resolveAnswer: (
+    keyOrDomain: string,
+  ) => HTTPResponse<JSONObject> | HTTPErrorResponse = (
+    keyOrDomain: string,
+  ): HTTPResponse<JSONObject> | HTTPErrorResponse => {
+    for (const key of Object.keys(answers)) {
+      if (keyOrDomain === key || keyOrDomain.endsWith(`/seo/${key}`)) {
+        return answers[key]!;
+      }
+    }
+
+    return new HTTPErrorResponse(500, {}, {});
+  };
+
   apiGet.mockImplementation(
     async (data: {
       url: unknown;
     }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
-      const url: string = String(data.url);
-
-      for (const key of Object.keys(answers)) {
-        if (url.endsWith(`/seo/${key}`)) {
-          return answers[key]!;
-        }
-      }
-
-      return new HTTPErrorResponse(500, {}, {});
+      return resolveAnswer(String(data.url));
     },
   );
+
+  /*
+   * The combined App container resolves SEO directly in-process via
+   * StatusPageAPI.getSeoByIdOrDomain / DashboardAPI.getSeoByIdOrDomain
+   * (zero HTTP self-loopback). Bridge the same answer map here so shared
+   * test suites exercise both standalone (HTTP) and combined (in-process).
+   */
+  jest
+    .spyOn(StatusPageAPI, "getSeoByIdOrDomain")
+    .mockImplementation(async (statusPageIdOrDomain: string) => {
+      recorded.push(statusPageIdOrDomain);
+      const answer: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        resolveAnswer(statusPageIdOrDomain);
+
+      if (answer instanceof HTTPErrorResponse) {
+        if (answer.statusCode === 404) {
+          return { status: "not_found" as const };
+        }
+        return { status: "error" as const } as never;
+      }
+
+      const idRaw: string = String(answer.data?.["_id"] || "");
+      return {
+        status: "ok" as const,
+        data: answer.data || {},
+        statusPageId: ObjectID.isValidUUID(idRaw)
+          ? new ObjectID(idRaw)
+          : ObjectID.getZeroObjectID(),
+      };
+    });
+
+  jest
+    .spyOn(DashboardAPI, "getSeoByIdOrDomain")
+    .mockImplementation(async (dashboardIdOrDomain: string) => {
+      recorded.push(dashboardIdOrDomain);
+      const answer: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        resolveAnswer(dashboardIdOrDomain);
+
+      if (answer instanceof HTTPErrorResponse) {
+        if (answer.statusCode === 404) {
+          return { status: "not_found" as const };
+        }
+        return { status: "error" as const } as never;
+      }
+
+      return {
+        status: "ok" as const,
+        data: answer.data || {},
+        isOpenToEveryone: true,
+      };
+    });
 }
 
 // The pages /seo was asked about, in order.
 export function seoLookups(apiGet: SpiedApi): Array<string> {
-  return apiGet.mock.calls
+  const httpLookups: Array<string> = apiGet.mock.calls
     .map((call: Array<{ url: unknown }>): string => {
       return String(call[0]!.url);
     })
@@ -162,6 +227,8 @@ export function seoLookups(apiGet: SpiedApi): Array<string> {
     .map((url: string): string => {
       return url.split("/seo/")[1] || "";
     });
+
+  return [...httpLookups, ...(inProcessSeoLookups.get(apiGet) || [])];
 }
 
 export type PageRenderer = (req: ExpressRequest) => Promise<FakeResponse>;

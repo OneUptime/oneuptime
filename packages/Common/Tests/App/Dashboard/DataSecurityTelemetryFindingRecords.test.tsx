@@ -638,14 +638,14 @@ describe("an issue's Where It Was Found, on a service's metrics", () => {
     expect(notice).toHaveTextContent(
       "The metric pipeline rule Data Security: Email address in attributes.user.email now redacts this data in new metrics.",
     );
-    // One sentence: the rule's name in it opens the pipeline rules.
+    // One sentence: the rule's name in it opens the unified privacy & scrubbing hub.
     expect(
       within(notice).getByRole("link", {
         name: "Data Security: Email address in attributes.user.email",
       }),
     ).toHaveAttribute(
       "href",
-      routeFor(PageMap.METRICS_SETTINGS_PIPELINE_RULES),
+      `${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=metrics`,
     );
     expect(within(notice).getAllByRole("link")).toHaveLength(1);
   });
@@ -880,14 +880,14 @@ describe("In Your Telemetry", () => {
     expect(notice).toHaveTextContent(
       "The metric pipeline rule Data Security: Email address in attributes.user.email now redacts this data in new metrics.",
     );
-    // The rule's name, inside the sentence, opens the pipeline rules.
+    // The rule's name, inside the sentence, opens the unified privacy & scrubbing hub.
     expect(
       within(notice).getByRole("link", {
         name: "Data Security: Email address in attributes.user.email",
       }),
     ).toHaveAttribute(
       "href",
-      routeFor(PageMap.METRICS_SETTINGS_PIPELINE_RULES),
+      `${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=metrics`,
     );
     await waitFor(() => {
       expect(

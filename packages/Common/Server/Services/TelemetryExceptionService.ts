@@ -887,6 +887,24 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Read the project's current exception cache generation (CacheGenerations).
+   * Bumped on merge, unmerge, rekey, or status changes so ingest-side caches
+   * (e.g., merged-exception alias lookups and known-active occurrence buffers)
+   * invalidate cleanly across pods without extra Postgres reads.
+   */
+  @CaptureSpan()
+  public async getGroupFingerprintsGeneration(
+    projectId: ObjectID | string,
+  ): Promise<string> {
+    const key: string = Service.normalizeExceptionId(projectId);
+    if (!key) {
+      return "";
+    }
+
+    return await this.generations.get(key);
+  }
+
+  /*
    * After a merge or an unmerge in these projects (TelemetryExceptionMerge):
    * no group fingerprints kept of their exceptions before it are served
    * again - here at once, and in every other process through Redis. Never
@@ -1131,6 +1149,31 @@ export class Service extends ProjectReferencesService<Model> {
           onUpdate.updateBy.props,
         ),
       });
+    }
+
+    /*
+     * When resolution, archive, or merge state changes, bump the project's
+     * cache generation so ingest pods immediately bypass buffered
+     * occurrence-count coalescing and detect regressions without waiting for
+     * TTL expiry (#11741).
+     */
+    if (
+      "isResolved" in write ||
+      "isArchived" in write ||
+      "mergedIntoTelemetryExceptionId" in write
+    ) {
+      const affectedProjectIds: Array<ObjectID> = [];
+      for (const updatedId of updatedItemIds) {
+        const row: ExceptionRowBeforeUpdate | undefined = before.get(
+          updatedId.toString().toLowerCase(),
+        );
+        if (row?.projectId) {
+          affectedProjectIds.push(row.projectId);
+        }
+      }
+      if (affectedProjectIds.length > 0) {
+        await this.forgetGroupFingerprints(affectedProjectIds);
+      }
     }
 
     return onUpdate;

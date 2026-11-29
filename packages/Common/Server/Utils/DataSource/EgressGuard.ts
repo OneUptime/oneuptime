@@ -248,6 +248,38 @@ export const DEFAULT_DNS_RESOLVE_ATTEMPTS: number = 3;
 // Short enough that three attempts still fit comfortably in a 5s budget.
 const DNS_RESOLVE_RETRY_DELAY_IN_MS: number = 150;
 
+/*
+ * Bounded TTL-respecting async DNS cache (#11745).
+ *
+ * Uses c-ares (dns.promises.Resolver.resolve4/resolve6 with { ttl: true }) so
+ * slow external resolvers never starve Node's 4-thread libuv getaddrinfo pool,
+ * falling back to dns.promises.lookup for /etc/hosts and local search domains.
+ * Cached TTLs are clamped to [5s, 60s] (with explicit 0-TTL records uncached),
+ * errors are never cached, and every cached IP still runs through
+ * checkAddress() against the caller's blockPrivateAddresses policy.
+ */
+export const DNS_CACHE_MIN_TTL_IN_MS: number = 5 * 1000;
+export const DNS_CACHE_MAX_TTL_IN_MS: number = 60 * 1000;
+export const DNS_CACHE_FALLBACK_TTL_IN_MS: number = 15 * 1000;
+const MAX_DNS_CACHE_ENTRIES: number = 10000;
+
+const NATIVE_DNS_LOOKUP: typeof dns.promises.lookup = dns.promises.lookup;
+
+interface CachedDnsEntry {
+  addresses: Array<ResolvedAddress>;
+  expiresAtMs: number;
+}
+
+export interface AsyncDnsResolution {
+  addresses: Array<ResolvedAddress>;
+  ttlMs: number;
+}
+
+export type AsyncDnsResolverFunction = (
+  hostname: string,
+  timeoutInMs: number,
+) => Promise<AsyncDnsResolution | null>;
+
 interface Ipv4Range {
   base: number;
   maskBits: number;
@@ -280,6 +312,185 @@ const PRIVATE_IPV4_RANGE_SPECS: Array<RangeSpec> = [
 ];
 
 export default class DataSourceEgressGuard {
+  private static dnsCache: Map<string, CachedDnsEntry> = new Map();
+  private static inFlightDnsResolutions: Map<
+    string,
+    Promise<Array<ResolvedAddress>>
+  > = new Map();
+  private static asyncDnsResolverOverride: AsyncDnsResolverFunction | null =
+    null;
+
+  public static clearDnsCache(): void {
+    this.dnsCache.clear();
+    this.inFlightDnsResolutions.clear();
+  }
+
+  public static setAsyncDnsResolverForTests(
+    resolver: AsyncDnsResolverFunction | null,
+  ): void {
+    this.asyncDnsResolverOverride = resolver;
+  }
+
+  public static getDnsCacheSize(): number {
+    return this.dnsCache.size;
+  }
+
+  private static cloneAddresses(
+    addresses: Array<ResolvedAddress>,
+  ): Array<ResolvedAddress> {
+    return addresses.map((entry: ResolvedAddress): ResolvedAddress => {
+      return { address: entry.address, family: entry.family };
+    });
+  }
+
+  private static clampDnsTtlMs(ttlSeconds: number | undefined): number {
+    if (ttlSeconds === undefined || !Number.isFinite(ttlSeconds)) {
+      return DNS_CACHE_FALLBACK_TTL_IN_MS;
+    }
+
+    if (ttlSeconds <= 0) {
+      return 0;
+    }
+
+    return Math.min(
+      DNS_CACHE_MAX_TTL_IN_MS,
+      Math.max(DNS_CACHE_MIN_TTL_IN_MS, Math.floor(ttlSeconds * 1000)),
+    );
+  }
+
+  private static getCachedDnsAddresses(
+    cacheKey: string,
+    nowMs: number,
+  ): Array<ResolvedAddress> | null {
+    const entry: CachedDnsEntry | undefined = this.dnsCache.get(cacheKey);
+
+    if (!entry) {
+      return null;
+    }
+
+    if (nowMs >= entry.expiresAtMs) {
+      this.dnsCache.delete(cacheKey);
+      return null;
+    }
+
+    return this.cloneAddresses(entry.addresses);
+  }
+
+  private static setCachedDnsAddresses(
+    cacheKey: string,
+    addresses: Array<ResolvedAddress>,
+    ttlMs: number,
+    nowMs: number,
+  ): void {
+    if (ttlMs <= 0 || addresses.length === 0) {
+      return;
+    }
+
+    if (
+      !this.dnsCache.has(cacheKey) &&
+      this.dnsCache.size >= MAX_DNS_CACHE_ENTRIES
+    ) {
+      for (const [key, entry] of this.dnsCache) {
+        if (nowMs >= entry.expiresAtMs) {
+          this.dnsCache.delete(key);
+        }
+      }
+
+      if (this.dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+        const oldestKey: string | undefined = this.dnsCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.dnsCache.delete(oldestKey);
+        }
+      }
+    }
+
+    this.dnsCache.set(cacheKey, {
+      addresses: this.cloneAddresses(addresses),
+      expiresAtMs: nowMs + ttlMs,
+    });
+  }
+
+  private static async resolveViaCares(
+    hostname: string,
+    timeoutInMs: number,
+  ): Promise<AsyncDnsResolution | null> {
+    if (this.asyncDnsResolverOverride) {
+      return await this.asyncDnsResolverOverride(hostname, timeoutInMs);
+    }
+
+    // Single-label names (e.g. localhost, docker/k8s service names) need /etc/hosts or search domains.
+    if (!hostname.includes(".")) {
+      return null;
+    }
+
+    const resolver: dns.promises.Resolver = new dns.promises.Resolver({
+      timeout: timeoutInMs,
+      tries: 1,
+    });
+
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined = undefined;
+    const timeoutPromise: Promise<never> = new Promise(
+      (_resolve: (value: never) => void, reject: (error: Error) => void) => {
+        timeoutHandle = setTimeout(() => {
+          try {
+            resolver.cancel();
+          } catch {
+            // Best-effort cancellation on timeout.
+          }
+          reject(new BadDataException(`DNS lookup timed out for ${hostname}`));
+        }, timeoutInMs);
+      },
+    );
+
+    try {
+      const [ipv4Result, ipv6Result]: [
+        PromiseSettledResult<Array<{ address: string; ttl: number }>>,
+        PromiseSettledResult<Array<{ address: string; ttl: number }>>,
+      ] = await Promise.race([
+        Promise.allSettled([
+          resolver.resolve4(hostname, { ttl: true }),
+          resolver.resolve6(hostname, { ttl: true }),
+        ]),
+        timeoutPromise,
+      ]);
+
+      const addresses: Array<ResolvedAddress> = [];
+      let minTtlSeconds: number | undefined = undefined;
+
+      if (ipv4Result.status === "fulfilled") {
+        for (const rec of ipv4Result.value) {
+          addresses.push({ address: rec.address, family: 4 });
+          if (minTtlSeconds === undefined || rec.ttl < minTtlSeconds) {
+            minTtlSeconds = rec.ttl;
+          }
+        }
+      }
+
+      if (ipv6Result.status === "fulfilled") {
+        for (const rec of ipv6Result.value) {
+          addresses.push({ address: rec.address, family: 6 });
+          if (minTtlSeconds === undefined || rec.ttl < minTtlSeconds) {
+            minTtlSeconds = rec.ttl;
+          }
+        }
+      }
+
+      if (addresses.length > 0) {
+        return {
+          addresses: addresses,
+          ttlMs: this.clampDnsTtlMs(minTtlSeconds),
+        };
+      }
+
+      // Fall back to getaddrinfo for /etc/hosts or local DNS search suffixes.
+      return null;
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
+    }
+  }
+
   public static shouldBlockPrivateAddresses(): boolean {
     if (process.env["DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES"] === "true") {
       return true;
@@ -691,53 +902,129 @@ export default class DataSourceEgressGuard {
       options?.resolveAttempts ?? DEFAULT_DNS_RESOLVE_ATTEMPTS,
     );
 
-    const startedAt: number = Date.now();
+    const useAsyncCache: boolean =
+      this.asyncDnsResolverOverride !== null ||
+      dns.promises.lookup === NATIVE_DNS_LOOKUP;
+    const cacheKey: string = hostname.toLowerCase();
 
-    /*
-     * Keep the FIRST failure, not the last. Attempt one gets the whole budget,
-     * so its error is either the real resolver errno or a genuine full-budget
-     * timeout; a later attempt runs on whatever is left and can time out
-     * generically, burying the diagnosis. That errno is the entire value here
-     * — for detail-permitted callers it IS the user-facing message, and for a
-     * probe it is all the operator log has to go on.
-     */
-    let firstError: unknown = undefined;
+    if (useAsyncCache) {
+      const cached: Array<ResolvedAddress> | null = this.getCachedDnsAddresses(
+        cacheKey,
+        Date.now(),
+      );
 
-    for (let attempt: number = 1; attempt <= maxAttempts; attempt++) {
-      const remainingInMs: number = budgetInMs - (Date.now() - startedAt);
-
-      if (remainingInMs <= 0) {
-        break;
+      if (cached) {
+        return cached;
       }
 
-      try {
-        return await this.lookupOnce(hostname, remainingInMs);
-      } catch (error) {
-        if (firstError === undefined) {
-          firstError = error;
-        }
-      }
+      const inFlight: Promise<Array<ResolvedAddress>> | undefined =
+        this.inFlightDnsResolutions.get(cacheKey);
 
-      /*
-       * Only sleep when another attempt can still start AND finish inside the
-       * budget; otherwise the delay is pure added latency on a failure.
-       */
-      const budgetLeftInMs: number = budgetInMs - (Date.now() - startedAt);
-      if (
-        attempt >= maxAttempts ||
-        budgetLeftInMs <= DNS_RESOLVE_RETRY_DELAY_IN_MS
-      ) {
-        break;
+      if (inFlight) {
+        return this.cloneAddresses(await inFlight);
       }
-
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(resolve, DNS_RESOLVE_RETRY_DELAY_IN_MS);
-      });
     }
 
-    throw (
-      firstError ?? new BadDataException(`DNS lookup timed out for ${hostname}`)
+    const runResolution: () => Promise<
+      Array<ResolvedAddress>
+    > = async (): Promise<Array<ResolvedAddress>> => {
+      const startedAt: number = Date.now();
+
+      /*
+       * Keep the FIRST failure, not the last. Attempt one gets the whole budget,
+       * so its error is either the real resolver errno or a genuine full-budget
+       * timeout; a later attempt runs on whatever is left and can time out
+       * generically, burying the diagnosis. That errno is the entire value here
+       * — for detail-permitted callers it IS the user-facing message, and for a
+       * probe it is all the operator log has to go on.
+       */
+      let firstError: unknown = undefined;
+
+      for (let attempt: number = 1; attempt <= maxAttempts; attempt++) {
+        const remainingInMs: number = budgetInMs - (Date.now() - startedAt);
+
+        if (remainingInMs <= 0) {
+          break;
+        }
+
+        try {
+          if (useAsyncCache) {
+            const caresResult: AsyncDnsResolution | null =
+              await this.resolveViaCares(hostname, remainingInMs);
+
+            if (caresResult && caresResult.addresses.length > 0) {
+              this.setCachedDnsAddresses(
+                cacheKey,
+                caresResult.addresses,
+                caresResult.ttlMs,
+                Date.now(),
+              );
+              return this.cloneAddresses(caresResult.addresses);
+            }
+
+            const fallbackRemainingInMs: number = Math.max(
+              1,
+              budgetInMs - (Date.now() - startedAt),
+            );
+            const fallbackAddresses: Array<ResolvedAddress> =
+              await this.lookupOnce(hostname, fallbackRemainingInMs);
+
+            if (fallbackAddresses.length > 0) {
+              this.setCachedDnsAddresses(
+                cacheKey,
+                fallbackAddresses,
+                DNS_CACHE_FALLBACK_TTL_IN_MS,
+                Date.now(),
+              );
+            }
+
+            return this.cloneAddresses(fallbackAddresses);
+          }
+
+          return await this.lookupOnce(hostname, remainingInMs);
+        } catch (error) {
+          if (firstError === undefined) {
+            firstError = error;
+          }
+        }
+
+        /*
+         * Only sleep when another attempt can still start AND finish inside the
+         * budget; otherwise the delay is pure added latency on a failure.
+         */
+        const budgetLeftInMs: number = budgetInMs - (Date.now() - startedAt);
+        if (
+          attempt >= maxAttempts ||
+          budgetLeftInMs <= DNS_RESOLVE_RETRY_DELAY_IN_MS
+        ) {
+          break;
+        }
+
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, DNS_RESOLVE_RETRY_DELAY_IN_MS);
+        });
+      }
+
+      throw (
+        firstError ??
+        new BadDataException(`DNS lookup timed out for ${hostname}`)
+      );
+    };
+
+    if (!useAsyncCache) {
+      return await runResolution();
+    }
+
+    const promise: Promise<Array<ResolvedAddress>> = runResolution().finally(
+      () => {
+        if (this.inFlightDnsResolutions.get(cacheKey) === promise) {
+          this.inFlightDnsResolutions.delete(cacheKey);
+        }
+      },
     );
+
+    this.inFlightDnsResolutions.set(cacheKey, promise);
+    return this.cloneAddresses(await promise);
   }
 
   /*

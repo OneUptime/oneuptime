@@ -1820,6 +1820,46 @@ describe("best-effort links from the full row", () => {
     expect(serviceLookups()).toHaveLength(1);
   });
 
+  test("offers Open service linking directly to the canonical Service view (#11677)", async () => {
+    serveEntity(checkoutResponse());
+
+    renderPanel();
+
+    const openService: HTMLElement = await screen.findByTestId(
+      "entity-detail-open-service-link",
+    );
+    expect(openService).toHaveTextContent("Open service");
+    expect(openService.getAttribute("href")).toContain(
+      `/service/${SERVICE_ID}`,
+    );
+  });
+
+  test("falls back to telemetryServiceName when a service display name was renamed (#11677)", async () => {
+    serveEntity(
+      entityResponse(entityRow({ resourceType: null, resourceId: null })),
+    );
+    getListMock.mockImplementation(
+      async (options: { modelType: { name: string }; query: JSONObject }) => {
+        if (options.modelType.name === "Service") {
+          if (options.query["telemetryServiceName"]) {
+            return { data: [{ _id: SERVICE_ID }], count: 1 };
+          }
+          return { data: [], count: 0 };
+        }
+        return { data: [], count: 0 };
+      },
+    );
+
+    renderPanel();
+
+    const openService: HTMLElement = await screen.findByTestId(
+      "entity-detail-open-service-link",
+    );
+    expect(openService.getAttribute("href")).toContain(
+      `/service/${SERVICE_ID}`,
+    );
+  });
+
   test("a host is matched to the network device of the same name, and opens into its own topology", async () => {
     const hostRowId: string = "40404040-0000-4000-8000-000000000001";
     serveEntity(

@@ -96,7 +96,10 @@ import Name from "../../Types/Name";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { IsNull, MoreThan, UpdateResult } from "typeorm";
 import Timezone from "../../Types/Timezone";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
+import ProjectMiddleware from "../Middleware/ProjectAuthorization";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import { MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 import EmailChangeConfirmation, {
@@ -224,9 +227,16 @@ export interface UserTimeReader {
 
 export class Service extends DatabaseService<Model> {
   /*
-   * Suppresses repeated `lastActive` UPDATEs from a single API node. 60s of
-   * staleness on "last seen" is acceptable; an UPDATE per request is not.
+   * Suppresses repeated `lastActive` UPDATEs locally and across API pods.
+   * Five minutes of staleness on "last seen" is acceptable; repeated full-hook
+   * UPDATEs on the hot User row are not.
    */
+  private static readonly LAST_ACTIVE_THROTTLE_SECONDS: number = 300;
+  private static readonly LAST_ACTIVE_THROTTLE_MS: number =
+    Service.LAST_ACTIVE_THROTTLE_SECONDS * 1_000;
+  private static readonly LAST_ACTIVE_CACHE_NAMESPACE: string =
+    "user-last-active";
+
   private lastActiveCache: InMemoryTTLCache<true> = new InMemoryTTLCache(
     10_000,
   );
@@ -349,6 +359,7 @@ export class Service extends DatabaseService<Model> {
 
     this.accountStandingCache.delete(key);
     this.accountStandingLookups.delete(key);
+    ProjectMiddleware.forgetMasterAdminUser();
   }
 
   /*
@@ -360,33 +371,75 @@ export class Service extends DatabaseService<Model> {
     return userId.toString().toLowerCase();
   }
 
+  public clearLastActiveCache(): void {
+    this.lastActiveCache.clear();
+  }
+
   /**
-   * Debounced fire-and-forget update of `User.lastActive`. The auth
-   * middleware calls this on every authenticated request; without the cache
-   * we'd issue one Postgres UPDATE per request per user.
+   * Debounced cross-pod hook-free update of `User.lastActive`. The auth
+   * middleware calls this on every authenticated request; without the local +
+   * Redis 5-minute throttle we'd issue repeated hot-row Postgres UPDATEs.
    */
   @CaptureSpan()
   public async updateLastActive(userId: ObjectID): Promise<void> {
-    const key: string = userId.toString();
+    const key: string = userId.toString().toLowerCase();
     if (this.lastActiveCache.has(key)) {
       return;
     }
     /*
-     * Set BEFORE the await so a burst of concurrent requests collapses to one
-     * UPDATE per node per 60s window.
+     * Claim the local fast memo synchronously BEFORE any await so a burst of
+     * concurrent requests on this pod collapses to one check per 5-minute window.
      */
-    this.lastActiveCache.set(key, true, 60_000);
+    this.lastActiveCache.set(key, true, Service.LAST_ACTIVE_THROTTLE_MS);
 
-    void this.updateOneById({
-      id: userId,
-      data: { lastActive: OneUptimeDate.getCurrentDate() },
-      props: { isRoot: true },
-    }).catch((err: Error) => {
+    let claimedInGlobalCache: boolean = false;
+
+    if (Redis.isConnected()) {
+      try {
+        const acquired: boolean = await GlobalCache.setStringIfNotExists(
+          Service.LAST_ACTIVE_CACHE_NAMESPACE,
+          key,
+          "1",
+          {
+            expiresInSeconds: Service.LAST_ACTIVE_THROTTLE_SECONDS,
+          },
+        );
+
+        if (!acquired) {
+          return;
+        }
+
+        claimedInGlobalCache = true;
+      } catch (err) {
+        logger.error(
+          `Failed to check Redis throttle for User.lastActive (${key}): ${(err as Error).message}`,
+        );
+      }
+    }
+
+    try {
+      await this.updateColumnsByIdWithoutHooks({
+        id: userId,
+        data: { lastActive: OneUptimeDate.getCurrentDate() },
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
       this.lastActiveCache.delete(key);
+
+      if (claimedInGlobalCache && Redis.isConnected()) {
+        try {
+          await GlobalCache.deleteKey(Service.LAST_ACTIVE_CACHE_NAMESPACE, key);
+        } catch (clearErr) {
+          logger.error(
+            `Failed to clear Redis throttle for User.lastActive (${key}): ${(clearErr as Error).message}`,
+          );
+        }
+      }
+
       logger.error(
-        `Failed to update User.lastActive for ${key}: ${err.message}`,
+        `Failed to update User.lastActive for ${key}: ${(err as Error).message}`,
       );
-    });
+    }
   }
 
   /*
@@ -567,6 +620,9 @@ export class Service extends DatabaseService<Model> {
     _onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
+    if (createdItem.isMasterAdmin === true) {
+      ProjectMiddleware.forgetMasterAdminUser();
+    }
     /*
      * The operator's Slack channel hears of every new user
      * (OperatorSlackNotice), in the background: the signup waits on no
@@ -1548,6 +1604,15 @@ export class Service extends DatabaseService<Model> {
       for (const userId of updatedItemIds) {
         this.forgetAccountStanding(userId);
       }
+    }
+
+    if (
+      onUpdate &&
+      (onUpdate.updateBy.data.isMasterAdmin !== undefined ||
+        onUpdate.updateBy.data.email !== undefined ||
+        onUpdate.updateBy.data.name !== undefined)
+    ) {
+      ProjectMiddleware.forgetMasterAdminUser();
     }
 
     /*

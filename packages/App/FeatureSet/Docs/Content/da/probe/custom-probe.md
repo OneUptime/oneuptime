@@ -333,8 +333,8 @@ Sonden læser sine indstillinger fra sit miljø, når den starter: ændr en, og 
 
 | Variabel | Standard | Hvad den gør |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hvor mange portioner af monitorer sonden tjekker ad gangen. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hvor mange monitorer der er i en portion. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hvor mange portioner af monitorer sonden tjekker ad gangen. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hvor mange monitorer der er i en portion. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nye forsøg efter det første forsøg på et mislykket tjek, brugt når et trin ikke angiver sit eget antal, altså op til 4 forsøg. `0` slår nye forsøg fra. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist for at tjekke én monitor, hvorefter tjekket opgives og prøves igen i næste cyklus. Standarden vokser, når tidsgrænsen for syntetiske scripts hæves, så et script aldrig afbrydes. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgrænse for syntetiske monitorers scripts, i millisekunder. |

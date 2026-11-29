@@ -45,6 +45,8 @@ const GENERATION_CACHES: ReadonlyArray<string> = [
   "Server/Services/IoTDeviceCredentialService.ts",
   // Each project's rules, for every incident and alert created (#6085).
   "Server/Utils/Rules/RuleSetCache.ts",
+  // Public dashboard access rules, view config, SEO, overview, images, and snapped widget queries (#11750).
+  "Server/Utils/Dashboard/DashboardReadCache.ts",
 ];
 
 /*

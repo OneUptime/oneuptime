@@ -333,8 +333,8 @@ Die Sonde liest ihre Einstellungen beim Start aus ihrer Umgebung: Ändern Sie ei
 
 | Variable | Standard | Was sie bewirkt |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Wie viele Stapel von Monitoren die Sonde gleichzeitig prüft. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Wie viele Monitore in einem Stapel sind. |
+| `PROBE_MONITORING_WORKERS` | `10` | Wie viele Stapel von Monitoren die Sonde gleichzeitig prüft. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Wie viele Monitore in einem Stapel sind. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Wiederholungen nach dem ersten Versuch einer fehlgeschlagenen Monitorprüfung, wenn ein Schritt keine eigene Anzahl setzt, also bis zu 4 Versuche. `0` schaltet Wiederholungen aus. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist für die Prüfung eines Monitors, nach der die Prüfung aufgegeben und im nächsten Zyklus wiederholt wird. Der Standard wächst, wenn das Zeitlimit für synthetische Skripte erhöht wird, damit ein Skript nie abgeschnitten wird. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Zeitlimit für Skripte synthetischer Monitore, in Millisekunden. |

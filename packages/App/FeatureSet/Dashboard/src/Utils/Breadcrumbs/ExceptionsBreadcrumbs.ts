@@ -84,6 +84,12 @@ export function getExceptionsBreadcrumbs(
       "Exceptions",
       "Setup Guide",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS, [
+      "Project",
+      "Exceptions",
+      "Settings",
+      "Source Maps",
+    ]),
     // The AI section's pages name the tab and the menu section they live in.
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_AI_INSIGHTS, [
       "Project",

@@ -4,6 +4,11 @@ import {
   PROBE_PACKET_CAPTURE_SETTINGS,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import ServerBusy from "../../Utils/ServerBusy";
 import {
   PacketCaptureRunResult,
@@ -388,8 +393,21 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:PacketCaptures",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async (): Promise<void> => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(
+          ProbePendingWorkFeature.PacketCaptures,
+          { hasLocalWork: runningCaptures.size > 0 },
+        )
+      ) {
+        return;
+      }
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.PacketCaptures);
       await fetchAndRunPacketCaptures();
     },
   });

@@ -581,10 +581,11 @@ export default class CustomRoleSync {
   }
 
   /*
-   * Rebuilds, at once, the cached permissions in the project of everyone on
-   * these teams, and tells their open pages (AccessTokenService). A refresh
-   * that fails drops what is cached instead, so the next request rebuilds
-   * it from the teams: nobody keeps a permission a change took away.
+   * Invalidates, at once, the cached tenant permissions in the project of
+   * everyone on these teams, and broadcasts a project-scoped access change
+   * (AccessTokenService.invalidateUserTenantAccessPermissions) so their open
+   * pages and next requests rebuild lazily from the updated team rows without
+   * a synchronous per-member Postgres rebuild storm.
    */
   @CaptureSpan()
   public static async refreshMembersOfTeams(data: {
@@ -593,21 +594,20 @@ export default class CustomRoleSync {
   }): Promise<void> {
     const memberIds: Array<ObjectID> = await this.getMemberIdsOfTeams(data);
 
-    for (const userId of memberIds) {
-      try {
-        await AccessTokenService.refreshUserTenantAccessPermission(
-          userId,
-          data.projectId,
-        );
-      } catch (err) {
-        logger.error(err, {
-          projectId: data.projectId.toString(),
-          userId: userId.toString(),
-        } as LogAttributes);
-
-        await AccessTokenService.clearCachedPermissions(userId, data.projectId);
-      }
+    if (memberIds.length === 0) {
+      return;
     }
+
+    await AccessTokenService.invalidateUserTenantAccessPermissions(
+      memberIds.map(
+        (userId: ObjectID): { userId: ObjectID; projectId: ObjectID } => {
+          return {
+            userId,
+            projectId: data.projectId,
+          };
+        },
+      ),
+    );
   }
 
   private static async deleteCopies(data: {

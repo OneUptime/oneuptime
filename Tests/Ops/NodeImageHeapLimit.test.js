@@ -532,7 +532,7 @@ const IMAGES = (process.env.NODE_HEAP_IMAGES || "")
       const command = imageCommand();
 
       expect(heapRuleOf(start)).toBe(heapRuleOf(START));
-      if (command[2] === "./run.sh") {
+      if (command[0] === "./run.sh") {
         const runScript = docker([
           "run",
           "--rm",
@@ -541,8 +541,10 @@ const IMAGES = (process.env.NODE_HEAP_IMAGES || "")
           image,
           "/usr/src/app/run.sh",
         ]);
-        expect(command).toEqual(["/bin/sh", "-c", "./run.sh"]);
-        expect(runScript.stdout).toMatch(/^npm start &$/m);
+        expect(command).toEqual(["./run.sh"]);
+        expect(runScript.stdout).toMatch(
+          /require\("\.\/package\.json"\)\.scripts\.start/,
+        );
       } else {
         expect(command).toEqual(["sh", "-c", start]);
       }

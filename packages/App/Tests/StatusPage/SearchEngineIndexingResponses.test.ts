@@ -14,10 +14,12 @@
  * the same page served by the other.
  */
 
+import StatusPageAPI from "Common/Server/API/StatusPageAPI";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 import API from "Common/Utils/API";
 import {
   handleLlmsTxt as handleFrontendLlmsTxt,
@@ -97,26 +99,40 @@ function robotsHeaderCalls(res: FakeResponse): Array<Array<unknown>> {
 }
 
 function mockSeoAndFeedApis(indexingEnabled: boolean): void {
+  const seoPayload: JSONObject = {
+    _id: STATUS_PAGE_ID,
+    title: "Acme Status",
+    description: "How Acme is doing.",
+    enableSearchEngineIndexing: indexingEnabled,
+  };
+
   (jest.spyOn(API, "get") as unknown as SpiedApi).mockResolvedValue(
-    new HTTPResponse<JSONObject>(
-      200,
-      {
-        _id: STATUS_PAGE_ID,
-        title: "Acme Status",
-        description: "How Acme is doing.",
-        enableSearchEngineIndexing: indexingEnabled,
-      },
-      {},
-    ),
+    new HTTPResponse<JSONObject>(200, seoPayload, {}),
   );
 
   /*
-   * The RSS handler fans out to three POST endpoints for its items. Empty
-   * bodies are enough - the feed's contents are not what is under test here.
+   * The RSS handler fans out to POST endpoints in the standalone container and
+   * calls StatusPageAPI directly in-process in the combined App container.
    */
   (jest.spyOn(API, "post") as unknown as SpiedApi).mockResolvedValue(
     new HTTPResponse<JSONObject>(200, {}, {}),
   );
+
+  jest.spyOn(StatusPageAPI, "getSeoByIdOrDomain").mockResolvedValue({
+    status: "ok",
+    data: seoPayload,
+    statusPageId: new ObjectID(STATUS_PAGE_ID),
+  });
+
+  jest.spyOn(StatusPageAPI, "getRssShownLists").mockResolvedValue({
+    lists: {
+      incidents: [],
+      episodes: [],
+      announcements: [],
+      scheduledMaintenanceEvents: [],
+    },
+    isPublicCacheable: false,
+  });
 }
 
 type Handler = (req: ExpressRequest, res: ExpressResponse) => Promise<void>;
@@ -177,6 +193,9 @@ describe.each(NON_HTML_RESPONSES)("%s", (_name: string, handler: Handler) => {
     (jest.spyOn(API, "get") as unknown as SpiedApi).mockResolvedValue(
       new HTTPErrorResponse(500, {}, {}),
     );
+    jest.spyOn(StatusPageAPI, "getSeoByIdOrDomain").mockResolvedValue({
+      status: "error",
+    } as never);
     const res: FakeResponse = fakeResponse();
 
     await handler(customDomainRequest(), res as unknown as ExpressResponse);

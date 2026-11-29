@@ -51,7 +51,12 @@ import ServerMonitorAPI from "./API/ServerMonitorIngest/ServerMonitor";
 import IncomingRequestAPI from "./API/IncomingRequestIngest/IncomingRequest";
 
 import "./Jobs/TelemetryIngest/ProcessTelemetry";
-import { TELEMETRY_CONCURRENCY } from "./Config";
+import {
+  MONITOR_INGEST_CONCURRENCY,
+  SESSION_REPLAY_WORKER_CONCURRENCY,
+  TELEMETRY_CONCURRENCY,
+  TELEMETRY_MONITOR_EVALUATION_CONCURRENCY,
+} from "./Config";
 import { startGrpcServer } from "./GrpcServer";
 import { startMqttServer } from "./MqttServer";
 
@@ -212,7 +217,7 @@ const TelemetryFeatureSet: FeatureSet = {
       app.use(INCOMING_REQUEST_PREFIXES, IncomingRequestAPI);
 
       logger.info(
-        `Telemetry ingest - Queue concurrency: ${TELEMETRY_CONCURRENCY}`,
+        `Telemetry ingest - Queue concurrencies: Telemetry=${TELEMETRY_CONCURRENCY}, MonitorIngest=${MONITOR_INGEST_CONCURRENCY}, TelemetryMonitorEvaluation=${TELEMETRY_MONITOR_EVALUATION_CONCURRENCY}, SessionReplay=${SESSION_REPLAY_WORKER_CONCURRENCY}`,
         { service: "telemetry" },
       );
 

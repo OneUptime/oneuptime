@@ -14,6 +14,9 @@ import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import FindOneBy from "../Types/AnalyticsDatabase/FindOneBy";
 import FindOneByID from "../Types/AnalyticsDatabase/FindOneByID";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import TelemetryUsageIngestTracker, {
+  TelemetryUsageRowSummary,
+} from "../Utils/TelemetryUsage/TelemetryUsageIngestTracker";
 import { EventLoopBudget } from "../Utils/EventLoop";
 import {
   DatabaseTriggerType,
@@ -1150,22 +1153,65 @@ export default class AnalyticsDatabaseService<
 
     this.assertTelemetryUsageAttributeFilter(data.attributeFilter);
 
+    /*
+     * Fast path (#11741): when incremental ingest byte/row tracking has been
+     * active for the full UTC day and the Redis daily hash is populated, serve
+     * usage directly without running a full-column `sum(byteSize(*))` scan
+     * across petabytes of ClickHouse data. Falls back transparently to
+     * ClickHouse for historical days, rollout days, partial windows, or when
+     * Redis counters are absent.
+     */
+    const trackedUsage: Array<TelemetryUsageRowSummary> | null =
+      await TelemetryUsageIngestTracker.getDailyUsageByService({
+        tableName: this.model.tableName,
+        projectId: data.projectId,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        excludeNames: data.excludeNames,
+        attributeFilter: data.attributeFilter,
+      });
+
+    if (trackedUsage !== null) {
+      return trackedUsage;
+    }
+
     if (!this.database) {
       this.useDefaultDatabase();
     }
     const databaseName: string =
       this.database!.getDatasourceOptions().database!;
 
-    const statement: Statement = SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, sum(byteSize(*)) AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
-      type: TableColumnType.ObjectID,
-      value: data.projectId,
-    }} AND ${timestampColumnName} >= ${{
-      type: TableColumnType.DateTime64,
-      value: data.startDate,
-    }} AND ${timestampColumnName} <= ${{
-      type: TableColumnType.DateTime64,
-      value: data.endDate,
-    }}`;
+    /*
+     * Optional operator escape hatch for catch-up / historical days without
+     * Redis tracker data: skip `sum(byteSize(*))` so ClickHouse never has to
+     * decompress body/attributes/stackTrace/events/links columns; returning 0
+     * causes TelemetryUsageBillingService to estimate bytes from
+     * `rowCount * Average*RowSizeInBytes`.
+     */
+    const skipByteSizeScan: boolean =
+      process.env["TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN"] === "true";
+
+    const statement: Statement = skipByteSizeScan
+      ? SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, 0 AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND ${timestampColumnName} >= ${{
+          type: TableColumnType.DateTime64,
+          value: data.startDate,
+        }} AND ${timestampColumnName} <= ${{
+          type: TableColumnType.DateTime64,
+          value: data.endDate,
+        }}`
+      : SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, sum(byteSize(*)) AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND ${timestampColumnName} >= ${{
+          type: TableColumnType.DateTime64,
+          value: data.startDate,
+        }} AND ${timestampColumnName} <= ${{
+          type: TableColumnType.DateTime64,
+          value: data.endDate,
+        }}`;
 
     /*
      * Inside the WHERE, before the grouping, so an excluded row is never

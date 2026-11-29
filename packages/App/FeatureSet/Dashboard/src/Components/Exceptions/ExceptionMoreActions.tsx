@@ -25,10 +25,14 @@ export const EXCEPTION_MORE_ACTIONS_TEST_IDS: {
   trigger: string;
   resolveInNextRelease: string;
   createMonitor: string;
+  addToDashboard: string;
+  declareIncident: string;
 } = {
   trigger: "exception-more-actions",
   resolveInNextRelease: "exception-triage-resolve-next-release",
   createMonitor: "exception-create-monitor",
+  addToDashboard: "exception-add-to-dashboard",
+  declareIncident: "exception-declare-incident",
 };
 
 export interface ComponentProps extends ExceptionTriageState {
@@ -46,6 +50,8 @@ export interface ComponentProps extends ExceptionTriageState {
    * does not offer it.
    */
   onCreateMonitor?: (() => void) | undefined;
+  onAddToDashboard?: (() => void) | undefined;
+  onDeclareIncident?: (() => void) | undefined;
 }
 
 /*
@@ -57,13 +63,20 @@ export interface ComponentProps extends ExceptionTriageState {
  *     name a release: the fix ships in the release after the one it was
  *     last seen in, so the pods still running that one do not reopen it.
  *   - Create monitor: get alerted when it happens again.
+ *   - Add to dashboard: pin an error chart widget for this exception's service.
+ *   - Declare incident: open Declare Incident with this exception pre-filled.
  *
  * With nothing to offer it draws nothing at all, never an empty menu.
  */
 export function hasExceptionMoreActions(
   props: Pick<
     ComponentProps,
-    "isResolved" | "isArchived" | "lastSeenInRelease" | "onCreateMonitor"
+    | "isResolved"
+    | "isArchived"
+    | "lastSeenInRelease"
+    | "onCreateMonitor"
+    | "onAddToDashboard"
+    | "onDeclareIncident"
   >,
 ): boolean {
   return (
@@ -73,7 +86,10 @@ export function hasExceptionMoreActions(
         isArchived: props.isArchived,
         lastSeenInRelease: props.lastSeenInRelease,
       }),
-    ) || Boolean(props.onCreateMonitor)
+    ) ||
+    Boolean(props.onCreateMonitor) ||
+    Boolean(props.onAddToDashboard) ||
+    Boolean(props.onDeclareIncident)
   );
 }
 
@@ -135,6 +151,36 @@ const ExceptionMoreActions: FunctionComponent<ComponentProps> = (
         tooltip="Get alerted when this exception happens again."
         dataTestId={EXCEPTION_MORE_ACTIONS_TEST_IDS.createMonitor}
         onClick={onCreateMonitor}
+      />,
+    );
+  }
+
+  if (props.onAddToDashboard) {
+    const onAddToDashboard: () => void = props.onAddToDashboard;
+
+    items.push(
+      <MoreMenuItem
+        key="add-to-dashboard"
+        text="Add to dashboard"
+        icon={IconProp.ChartPie}
+        tooltip="Add an error chart for this exception to a dashboard."
+        dataTestId={EXCEPTION_MORE_ACTIONS_TEST_IDS.addToDashboard}
+        onClick={onAddToDashboard}
+      />,
+    );
+  }
+
+  if (props.onDeclareIncident) {
+    const onDeclareIncident: () => void = props.onDeclareIncident;
+
+    items.push(
+      <MoreMenuItem
+        key="declare-incident"
+        text="Declare incident"
+        icon={IconProp.Alert}
+        tooltip="Declare an incident with this exception's context pre-filled."
+        dataTestId={EXCEPTION_MORE_ACTIONS_TEST_IDS.declareIncident}
+        onClick={onDeclareIncident}
       />,
     );
   }

@@ -85,15 +85,48 @@ export const PROBE_KEY: string = process.env["PROBE_KEY"];
 export const PROBE_MONITORING_WORKERS: number =
   NumberUtil.parseNumberWithDefault({
     value: process.env["PROBE_MONITORING_WORKERS"],
-    defaultValue: 1,
+    defaultValue: 10,
     min: 1,
   });
 
 export const PROBE_MONITOR_FETCH_LIMIT: number =
   NumberUtil.parseNumberWithDefault({
     value: process.env["PROBE_MONITOR_FETCH_LIMIT"],
-    defaultValue: 10,
+    defaultValue: 50,
     min: 1,
+  });
+
+/*
+ * Client-side batching for periodic monitor results reported to
+ * POST /probe/response/ingest-batch (#11744). Coalesces up to
+ * PROBE_INGEST_BATCH_SIZE completed check results (or flushes after
+ * PROBE_INGEST_FLUSH_INTERVAL_MS, whichever comes first) into one HTTP
+ * request, cutting App ingress overhead and Redis round trips while
+ * automatically falling back to /probe/response/ingest against an older
+ * server during rolling upgrades.
+ */
+export const PROBE_INGEST_BATCH_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_BATCH_SIZE"],
+    defaultValue: 50,
+    min: 1,
+    max: 200,
+  });
+
+export const PROBE_INGEST_FLUSH_INTERVAL_MS: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_FLUSH_INTERVAL_MS"],
+    defaultValue: 300,
+    min: 0,
+    max: 10000,
+  });
+
+export const PROBE_INGEST_MAX_QUEUE_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_MAX_QUEUE_SIZE"],
+    defaultValue: 2000,
+    min: 1,
+    max: 50000,
   });
 
 /*

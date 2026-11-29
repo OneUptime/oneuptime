@@ -1223,6 +1223,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
     req: ExpressRequest;
   }): Promise<{
     hasReadAccess: boolean;
+    isOpenToEveryone?: boolean | undefined;
     error?: NotAuthenticatedException | ForbiddenException | NotFoundException;
   }> {
     const statusPageId: ObjectID = data.statusPageId;
@@ -1293,6 +1294,8 @@ export class Service extends ProjectReferencesService<StatusPage> {
       if (statusPage && statusPage.isPublicStatusPage) {
         return {
           hasReadAccess: true,
+          isOpenToEveryone:
+            StatusPageAccessRulesUtil.isOpenToEveryone(statusPage),
         };
       }
 

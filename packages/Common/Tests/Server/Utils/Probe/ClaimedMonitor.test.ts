@@ -3,7 +3,12 @@ import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/Datab
 import ClaimedMonitor, {
   ClaimedMonitorRow,
 } from "../../../../Server/Utils/Probe/ClaimedMonitor";
+import HTTPMethod from "../../../../Types/API/HTTPMethod";
 import { JSONObject } from "../../../../Types/JSON";
+import { CheckOn, FilterType } from "../../../../Types/Monitor/CriteriaFilter";
+import MonitorCriteria from "../../../../Types/Monitor/MonitorCriteria";
+import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
+import MonitorStep from "../../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
@@ -244,5 +249,118 @@ describe("the columns the claim's statement names", () => {
       const name: string = column.replace(/^c\."([^"]+)"$/, "$1");
       expect(Object.keys(row)).toContain(name);
     }
+  });
+});
+
+describe("ClaimedMonitor.stripCriteriaForProbe", () => {
+  test("strips monitorCriteria and precomputes useHeadRequest=true for plain GET Website monitor", () => {
+    const monitor: Monitor = ClaimedMonitor.fromRow(fullRow());
+    const step: MonitorStep =
+      monitor.monitorSteps!.data!.monitorStepsInstanceArray[0]!;
+    step.data!.requestType = HTTPMethod.GET;
+
+    const beforeBytes: number = JSON.stringify(
+      BaseModel.toJSON(monitor, Monitor),
+    ).length;
+
+    ClaimedMonitor.stripCriteriaForProbe(monitor);
+
+    const serialized: JSONObject = BaseModel.toJSON(monitor, Monitor);
+    const afterBytes: number = JSON.stringify(serialized).length;
+
+    expect(afterBytes).toBeLessThan(beforeBytes);
+
+    const roundTripped: Monitor = BaseModel.fromJSON(
+      JSON.parse(JSON.stringify(serialized)) as JSONObject,
+      Monitor,
+    ) as Monitor;
+    const roundTrippedStep: MonitorStep =
+      roundTripped.monitorSteps!.data!.monitorStepsInstanceArray[0]!;
+
+    expect(roundTrippedStep.data!.useHeadRequest).toBe(true);
+    expect(
+      roundTrippedStep.data!.monitorCriteria.data!.monitorCriteriaInstanceArray,
+    ).toHaveLength(0);
+    // Probe-only fields must never leak into Postgres JSON.
+    const dbJson: JSONObject = MonitorStep.toDatabaseJSON(
+      roundTrippedStep.toJSON(),
+    );
+    expect((dbJson["value"] as JSONObject)["useHeadRequest"]).toBeUndefined();
+    expect((dbJson["value"] as JSONObject)["checkDnssec"]).toBeUndefined();
+  });
+
+  test("sets useHeadRequest=false when Website criteria inspects ResponseBody or JavaScriptExpression", () => {
+    const monitor: Monitor = ClaimedMonitor.fromRow(fullRow());
+    const step: MonitorStep =
+      monitor.monitorSteps!.data!.monitorStepsInstanceArray[0]!;
+    step.data!.requestType = HTTPMethod.GET;
+
+    const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
+    instance.data!.filters = [
+      {
+        checkOn: CheckOn.ResponseBody,
+        filterType: FilterType.Contains,
+        value: "healthy",
+      },
+    ];
+    const criteria: MonitorCriteria = new MonitorCriteria();
+    criteria.data!.monitorCriteriaInstanceArray = [instance];
+    step.data!.monitorCriteria = criteria;
+
+    ClaimedMonitor.stripCriteriaForProbe(monitor);
+
+    expect(step.data!.useHeadRequest).toBe(false);
+    expect(
+      step.data!.monitorCriteria.data!.monitorCriteriaInstanceArray,
+    ).toHaveLength(0);
+  });
+
+  test("sets checkDnssec accurately for DNS monitors before stripping monitorCriteria", () => {
+    const makeDnsMonitor: (withDnssec: boolean) => Monitor = (
+      withDnssec: boolean,
+    ): Monitor => {
+      const m: Monitor = new Monitor(new ObjectID(MONITOR_ID));
+      m.projectId = new ObjectID(PROJECT_ID);
+      m.monitorType = MonitorType.DNS;
+      const step: MonitorStep = new MonitorStep();
+      const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
+      instance.data!.filters = withDnssec
+        ? [
+            {
+              checkOn: CheckOn.DnssecIsValid,
+              filterType: FilterType.True,
+              value: undefined,
+            },
+          ]
+        : [
+            {
+              checkOn: CheckOn.DnsIsOnline,
+              filterType: FilterType.True,
+              value: undefined,
+            },
+          ];
+      const criteria: MonitorCriteria = new MonitorCriteria();
+      criteria.data!.monitorCriteriaInstanceArray = [instance];
+      step.data!.monitorCriteria = criteria;
+      const steps: MonitorSteps = new MonitorSteps();
+      steps.data!.monitorStepsInstanceArray = [step];
+      m.monitorSteps = steps;
+      return m;
+    };
+
+    const withDnssec: Monitor = makeDnsMonitor(true);
+    const withoutDnssec: Monitor = makeDnsMonitor(false);
+
+    ClaimedMonitor.stripCriteriaForProbe(withDnssec);
+    ClaimedMonitor.stripCriteriaForProbe(withoutDnssec);
+
+    expect(
+      withDnssec.monitorSteps!.data!.monitorStepsInstanceArray[0]!.data!
+        .checkDnssec,
+    ).toBe(true);
+    expect(
+      withoutDnssec.monitorSteps!.data!.monitorStepsInstanceArray[0]!.data!
+        .checkDnssec,
+    ).toBe(false);
   });
 });

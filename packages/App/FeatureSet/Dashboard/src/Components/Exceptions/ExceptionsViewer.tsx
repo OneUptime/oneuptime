@@ -32,6 +32,18 @@ import {
 } from "Common/UI/Components/TelemetryViewer/types";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
 import Service from "Common/Models/DatabaseModels/Service";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorType from "Common/Types/Monitor/MonitorType";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import { getTelemetryMonitorLinkParams } from "../../Utils/Form/Monitor/TelemetryRule/TelemetryMonitorLink";
+import AddTelemetryToDashboardModal, {
+  buildExceptionChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import TelemetryExplorerActionBar from "../Telemetry/TelemetryExplorerActionBar";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import IconProp from "Common/Types/Icon/IconProp";
 import { RESOURCE_FACET_CATALOG_KEYS } from "Common/Types/Telemetry/ResourceFacetCatalog";
 import {
@@ -3209,6 +3221,167 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     <></>
   );
 
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
+  const canCreateMonitor: boolean = useMemo(() => {
+    return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const scopedServiceIds: Array<string> = useMemo(() => {
+    if (props.primaryEntityId) {
+      return [props.primaryEntityId.toString()];
+    }
+    return activeFilters
+      .filter((f: ActiveFilter): boolean => {
+        return f.facetKey === EXCEPTION_SERVICE_COLUMN;
+      })
+      .map((f: ActiveFilter): string => {
+        return f.value;
+      });
+  }, [props.primaryEntityId, activeFilters]);
+
+  const scopedExceptionTypes: Array<string> = useMemo(() => {
+    return activeFilters
+      .filter((f: ActiveFilter): boolean => {
+        return f.facetKey === "exceptionType";
+      })
+      .map((f: ActiveFilter): string => {
+        return f.value;
+      });
+  }, [activeFilters]);
+
+  const singleScopedServiceId: string | undefined =
+    scopedServiceIds.length === 1 ? scopedServiceIds[0] : undefined;
+
+  const singleScopedServiceName: string | undefined = useMemo(() => {
+    if (!singleScopedServiceId) {
+      return undefined;
+    }
+    return serviceOptions.find((option: ExceptionServiceOption): boolean => {
+      return option.id === singleScopedServiceId;
+    })?.name;
+  }, [singleScopedServiceId, serviceOptions]);
+
+  const navigateToCreateMonitor: () => void = useCallback((): void => {
+    const params: Dictionary<string> = getTelemetryMonitorLinkParams({
+      monitorType: MonitorType.Exceptions,
+      query: {
+        serviceIds: scopedServiceIds.length > 0 ? scopedServiceIds : undefined,
+        exceptionTypes:
+          scopedExceptionTypes.length > 0 ? scopedExceptionTypes : undefined,
+      },
+    });
+
+    const currentUrl: URL = Navigation.getCurrentURL();
+    const targetUrl: URL = new URL(
+      currentUrl.protocol,
+      currentUrl.hostname,
+      RouteUtil.populateRouteParams(RouteMap[PageMap.MONITOR_CREATE]!),
+    );
+
+    for (const paramName of Object.keys(params)) {
+      targetUrl.addQueryParam(paramName, params[paramName] as string, true);
+    }
+
+    Navigation.navigate(targetUrl);
+  }, [scopedServiceIds, scopedExceptionTypes]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const summaryLines: Array<string> = [];
+    if (scopedExceptionTypes.length > 0) {
+      summaryLines.push(
+        `**Exception types:** ${scopedExceptionTypes
+          .map((t: string) => {
+            return `\`${t}\``;
+          })
+          .join(", ")}`,
+      );
+    }
+    if (submittedSearch.trim()) {
+      summaryLines.push(`**Search:** \`${submittedSearch.trim()}\``);
+    }
+
+    const title: string =
+      scopedExceptionTypes.length > 0
+        ? singleScopedServiceName
+          ? `${scopedExceptionTypes[0]} in ${singleScopedServiceName}`
+          : `Exception: ${scopedExceptionTypes[0]}`
+        : singleScopedServiceName
+          ? `Exceptions spike in ${singleScopedServiceName}`
+          : "Exceptions issue";
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "exceptions",
+        title,
+        serviceId: singleScopedServiceId,
+        serviceName: singleScopedServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [
+    scopedExceptionTypes,
+    submittedSearch,
+    singleScopedServiceId,
+    singleScopedServiceName,
+  ]);
+
+  const buildExceptionsDashboardComponent: () => DashboardBaseComponent =
+    useCallback((): DashboardBaseComponent => {
+      const title: string =
+        scopedExceptionTypes.length > 0
+          ? singleScopedServiceName
+            ? `${scopedExceptionTypes[0]} · ${singleScopedServiceName}`
+            : `${scopedExceptionTypes[0]} · Exceptions`
+          : singleScopedServiceName
+            ? `Exceptions · ${singleScopedServiceName}`
+            : "Exceptions";
+
+      return buildExceptionChartWidget({
+        title,
+        ...(singleScopedServiceName
+          ? {
+              attributeFilters: {
+                "resource.service.name": singleScopedServiceName,
+              },
+            }
+          : {}),
+      });
+    }, [scopedExceptionTypes, singleScopedServiceName]);
+
+  const trailingActions: ReactElement = (
+    <TelemetryExplorerActionBar
+      testIdPrefix="exceptions"
+      onCreateMonitor={canCreateMonitor ? navigateToCreateMonitor : undefined}
+      createMonitorTooltip="Create an exception monitor matching these filters."
+      onAddToDashboard={
+        canAddToDashboard
+          ? () => {
+              setShowAddToDashboardModal(true);
+            }
+          : undefined
+      }
+      addToDashboardTooltip="Add an error chart for these exceptions to a dashboard."
+      onDeclareIncident={
+        canDeclareIncident ? navigateToDeclareIncident : undefined
+      }
+      declareIncidentTooltip="Declare an incident with this exception view's context pre-filled."
+    />
+  );
+
   const leadingActions: ReactElement = (
     <div className="flex flex-wrap items-center gap-2">
       {savedViewsControl}
@@ -3470,6 +3643,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         setPage(1);
       }}
       toolbarLeadingActions={leadingActions}
+      toolbarTrailingActions={trailingActions}
       // Facets
       showFacetSidebar={true}
       facetData={mergedFacetData}
@@ -3546,6 +3720,15 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   return (
     <>
       {viewer}
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={buildExceptionsDashboardComponent}
+          defaultNewDashboardName="Exceptions Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
       {assignDialog ? (
         <ExceptionAssignModal
           count={assignDialog.items.length}
