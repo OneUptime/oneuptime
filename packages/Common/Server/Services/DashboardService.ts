@@ -1,7 +1,8 @@
 import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
-import { OnCreate } from "../Types/Database/Hooks";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import UpdateBy from "../Types/Database/UpdateBy";
+import DashboardReadCache from "../Utils/Dashboard/DashboardReadCache";
 import CookieUtil from "../Utils/Cookie";
 import { ExpressRequest } from "../Utils/Express";
 import JSONWebToken from "../Utils/JsonWebToken";
@@ -355,6 +356,26 @@ export class Service extends ProjectReferencesService<Model> {
     return createdItem;
   }
 
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    await DashboardReadCache.invalidateDashboards(updatedItemIds);
+
+    return onUpdate;
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    await DashboardReadCache.invalidateDashboards(itemIdsBeforeDelete);
+
+    return onDelete;
+  }
+
   /*
    * What the visitor making this request is to a dashboard's public link.
    * Each fact is worked out only when the decision asks for it: the address
@@ -536,12 +557,31 @@ export class Service extends ProjectReferencesService<Model> {
     req: ExpressRequest;
   }): Promise<{
     hasReadAccess: boolean;
+    isOpenToEveryone?: boolean | undefined;
     error?: NotAuthenticatedException | ForbiddenException;
   }> {
     let result: PublicDashboardAccessResult;
+    let isOpenToEveryone: boolean = false;
 
     try {
-      result = await this.getPublicAccess(data);
+      const dashboard: Model | null = await this.findPublicAccessColumns(
+        data.dashboardId,
+      );
+      result = await this.decidePublicAccess({
+        dashboard,
+        dashboardId: data.dashboardId,
+        req: data.req,
+      });
+
+      if (result.access === PublicDashboardAccess.Granted && dashboard) {
+        const everyoneResult: PublicDashboardAccessResult =
+          PublicDashboardAccessPolicy.decide({
+            dashboard,
+            visitor: UNKNOWN_PUBLIC_DASHBOARD_VISITOR,
+          });
+        isOpenToEveryone =
+          everyoneResult.access === PublicDashboardAccess.Granted;
+      }
     } catch (err) {
       // Fails closed: a lookup that goes wrong refuses, and nothing is read.
       logger.error(err, {
@@ -557,6 +597,7 @@ export class Service extends ProjectReferencesService<Model> {
     if (result.access === PublicDashboardAccess.Granted) {
       return {
         hasReadAccess: true,
+        isOpenToEveryone,
       };
     }
 
@@ -569,7 +610,10 @@ export class Service extends ProjectReferencesService<Model> {
   /*
    * The columns the public link's decision reads. A value that is not a
    * dashboard id at all is answered without a query, like an id no
-   * dashboard has.
+   * dashboard has. Cached for 5s per process when Redis provides a shared
+   * generation (DashboardReadCache), so multi-widget refreshes avoid
+   * repeating Postgres access checks while access revocations still take
+   * effect immediately.
    */
   private async findPublicAccessColumns(
     dashboardId: ObjectID,
@@ -578,11 +622,16 @@ export class Service extends ProjectReferencesService<Model> {
       return null;
     }
 
-    return await this.findOneById({
-      id: dashboardId,
-      select: PUBLIC_DASHBOARD_ACCESS_SELECT,
-      props: {
-        isRoot: true,
+    return await DashboardReadCache.getOrReadAccessColumns({
+      dashboardId,
+      read: async (): Promise<Model | null> => {
+        return await this.findOneById({
+          id: dashboardId,
+          select: PUBLIC_DASHBOARD_ACCESS_SELECT,
+          props: {
+            isRoot: true,
+          },
+        });
       },
     });
   }
