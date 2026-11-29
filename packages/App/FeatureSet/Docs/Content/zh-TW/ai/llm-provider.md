@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > 儲存後，使用提供者的 **測試** 檢查連線、模型名稱和基底 URL。
 
+**推理模型。** 推理模型（如 DeepSeek-R1、QwQ 或 Qwen3 的思考模型）會先思考再回答。無論你的伺服器把思考分開傳送（以 `--reasoning-parser` 啟動的 vLLM 或 SGLang、DeepSeek 的 API、Ollama），還是把它留在文字裡（在 `<think>` 標籤中，或在關閉模型聊天範本所開啟區塊的 `</think>` 之前），OneUptime 都會把思考從每個回答、摘要、事後檢討和標題中拿掉。思考絕不會作為回答顯示或儲存。AI 日誌只保留回答，思考的權杖仍計入該次呼叫的權杖和成本。提供者只以串流方式提供的模型，例如 Alibaba Cloud Model Studio 上的 QwQ，需要在 **其他參數** 中設定 `{"stream": true}`：OneUptime 會完整讀取串流回答。
+
 ### 在 Kubernetes 上自行託管 vLLM（Helm）
 
 如果你用 Helm chart 自行託管 OneUptime，就可以在叢集內執行 [vLLM](https://docs.vllm.ai)（一個相容 OpenAI 的推論伺服器），在你自己的 GPU 上提供本機模型。任何資料都不會離開你的基礎架構。
@@ -300,6 +302,10 @@ API Key: (leave blank unless vllm.apiKey is set)
 :::details 上下文視窗太小
 - **"…the request is larger than the model's context window"**：請求放不進模型的上下文視窗，通常是因為 AI 調查收集了大量證據。請在提供者的 **其他參數** 中提高 `num_ctx`，或在 Ollama 伺服器上提高 `OLLAMA_CONTEXT_LENGTH`；請參閱 [Ollama（自行託管）](#ollama自行託管)
 - **"no user query found in messages"**：同一個問題，這是 Qwen 的回報方式。OneUptime 一律會傳送問題；是 Ollama 為了放下請求的其餘部分而把它丟棄了
+:::
+
+:::details 模型沒有給出回答就停止了
+**"The model stopped without an answer: its reply was only its reasoning."** 推理模型在思考之後、寫出回答或呼叫工具之前就停止了，因此沒有可顯示的回答。請重試，或為該提供者選擇另一個模型。
 :::
 
 還是沒有解決？請在 [OneUptime 的 GitHub issues](https://github.com/OneUptime/oneuptime/issues) 中搜尋你的錯誤，如果你的方案包含支援服務，也可以聯絡支援。

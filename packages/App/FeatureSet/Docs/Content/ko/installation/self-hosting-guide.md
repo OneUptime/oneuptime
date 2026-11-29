@@ -43,7 +43,7 @@ cp config.example.env config.env
 npm start
 ```
 
-**제대로 되었다면** `npm start`가 **OneUptime is up!**와 열어야 할 주소로 끝납니다. 첫 시작은 Docker가 이미지를 내려받는 동안 몇 분 걸립니다. `npm start`가 그 전에 멈추면 무엇을 바꿔야 하는지 알려 줍니다. 자세한 내용은 [Docker Compose](/docs/installation/docker-compose)에 있습니다.
+**제대로 되었다면** `npm start`가 **OneUptime is up!** 와 열어야 할 주소로 끝납니다. 첫 시작은 Docker가 이미지를 내려받는 동안 몇 분 걸립니다. `npm start`가 그 전에 멈추면 무엇을 바꿔야 하는지 알려 줍니다. 자세한 내용은 [Docker Compose](/docs/installation/docker-compose)에 있습니다.
 @tab Kubernetes
 도메인 이름이나 IP 주소를 `http://` 없이 적은 `values.yaml`을 만듭니다:
 
@@ -142,7 +142,7 @@ npm run doctor
 [차트 문제 해결 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)에 나온 대로 차트의 진단 스크립트를 클러스터에 대해 실행합니다. 읽기만 하며, 찾은 내용을 심각한 순서로 요약하며 끝납니다.
 :::
 
-**제대로 되었다면** doctor가 **Everything looks right.**로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. Kubernetes에서는 요약에 `CRITICAL` 항목이 없습니다.
+**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. Kubernetes에서는 요약에 `CRITICAL` 항목이 없습니다.
 
 ## 무언가를 모니터링하고 알림 받기
 
