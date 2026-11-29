@@ -44,6 +44,7 @@ Klik på **Rediger Bruger**, og ret det, du har brug for:
 - **E-mail**: den adresse, du logger ind med. Hvis du ændrer den, sender OneUptime et link til den nye adresse, og din adresse ændres, når du åbner det. Indtil da logger du ind med den nuværende, og **Annuller ændring** stopper ændringen. En hovedadministrators egen adresse ændres med det samme. Udløber linket, sender **Send link igen** et nyt. Hver gang din adresse ændres, sender OneUptime en e-mail til den adresse, du havde.
 - **Fulde navn**: det navn, dit team ser overalt i OneUptime.
 - **Tidszone**: den tidszone, dashboardet viser og læser tider i, og den, der bruges til tiderne i notifikationer til dig.
+- **Tidsformat**: **12 timer** (5.14 PM) eller **24 timer** (17.14), for alle tider, dashboardet viser, også i diagrammerne, og for tiderne i notifikationer til dig. **Automatisk (fra din browser)**, standardvalget, følger din browser i dashboardet, og notifikationer bruger så 12 timer.
 - **Sprog**: sproget i dashboardet i alle browsere, du logger ind i, og i dine vagttilkald. Ikke valgt: dine tilkald er på engelsk, og dashboardet følger din browser.
 
 Klik på **Gem ændringer**.

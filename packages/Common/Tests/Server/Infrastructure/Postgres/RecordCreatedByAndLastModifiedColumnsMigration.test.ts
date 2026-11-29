@@ -232,7 +232,7 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
   {
     table: "VMwareHealthRuleOverride",
     migration:
-      "1809188011469-AddVMwareHealthRuleOverridesAndEvaluationPeriods.ts",
+      "1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods.ts",
   },
 ];
 

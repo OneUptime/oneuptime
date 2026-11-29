@@ -45,7 +45,7 @@ import OnCallDutyPolicyEscalationRuleScheduleService from "./OnCallDutyPolicyEsc
 import Dictionary from "../../Types/Dictionary";
 import { EmailEnvelope } from "../../Types/Email/EmailMessage";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
-import UserService from "./UserService";
+import UserService, { UserTimeReader } from "./UserService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import { SMSMessage } from "../../Types/SMS/SMS";
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
@@ -1363,8 +1363,10 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
             !turn.isPausing;
 
           if (isToldNoLongerOnCall) {
-            const userTimezone: Timezone | null =
-              await UserService.getTimezoneForUser(sendEmailToUserId);
+            // Their zone and their clock (#10304), read together.
+            const reader: UserTimeReader | null =
+              await UserService.getTimeReaderForUser(sendEmailToUserId);
+            const userTimezone: Timezone | null = reader?.timezone || null;
 
             const vars: Dictionary<string> = {
               onCallPolicyName: onCallPolicyName || "No name provided",
@@ -1377,6 +1379,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                 OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                   date: previousInformation.rosterStartAt!,
                   timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
                 }),
               rosterEndsAt:
                 OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
@@ -1386,6 +1390,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                     ? OneUptimeDate.getCurrentDate()
                     : previousInformation.rosterHandoffAt!,
                   timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
                 }),
               onCallPolicyViewLink: (
                 await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
@@ -1492,8 +1498,10 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
            * on call.
            */
           if (!turn.isResuming) {
-            const userTimezone: Timezone | null =
-              await UserService.getTimezoneForUser(sendEmailToUserId);
+            // Their zone and their clock (#10304), read together.
+            const reader: UserTimeReader | null =
+              await UserService.getTimeReaderForUser(sendEmailToUserId);
+            const userTimezone: Timezone | null = reader?.timezone || null;
 
             const vars: Dictionary<string> = {
               onCallPolicyName: onCallPolicyName || "No name provided",
@@ -1507,11 +1515,15 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                 OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                   date: newInformation.rosterStartAt!,
                   timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
                 }),
               rosterEndsAt:
                 OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                   date: newInformation.rosterHandoffAt!,
                   timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
                 }),
               ...(turn.currentTurnEndsAt
                 ? {
@@ -1521,6 +1533,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                         timezones: userTimezone
                           ? [userTimezone]
                           : [Timezone.GMT],
+                        use12HourFormat:
+                          OneUptimeDate.getPrefers12HourFormatFor(reader),
                       }),
                   }
                 : {}),
@@ -1625,8 +1639,10 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         ) {
           // send email to the next user.
           const sendEmailToUserId: ObjectID = newInformation.nextUserIdOnRoster;
-          const userTimezone: Timezone | null =
-            await UserService.getTimezoneForUser(sendEmailToUserId);
+          // Their zone and their clock (#10304), read together.
+          const reader: UserTimeReader | null =
+            await UserService.getTimeReaderForUser(sendEmailToUserId);
+          const userTimezone: Timezone | null = reader?.timezone || null;
 
           const vars: Dictionary<string> = {
             onCallPolicyName: onCallPolicyName || "No name provided",
@@ -1641,11 +1657,15 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
               OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                 date: newInformation.nextRosterStartAt!,
                 timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                use12HourFormat:
+                  OneUptimeDate.getPrefers12HourFormatFor(reader),
               }),
             rosterEndsAt:
               OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                 date: newInformation.nextHandOffTimeAt!,
                 timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                use12HourFormat:
+                  OneUptimeDate.getPrefers12HourFormatFor(reader),
               }),
             // When their turn ends, when more windows of it follow that shift (#11270).
             ...(turn.nextTurnEndsAt
@@ -1654,6 +1674,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                     OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                       date: turn.nextTurnEndsAt,
                       timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                      use12HourFormat:
+                        OneUptimeDate.getPrefers12HourFormatFor(reader),
                     }),
                 }
               : {}),

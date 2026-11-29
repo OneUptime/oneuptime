@@ -30,6 +30,7 @@ import ObjectID from "../../../Types/ObjectID";
 import { LayerProps } from "../../../Types/OnCallDutyPolicy/Layer";
 import { UserOverrideRecord } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 import Timezone from "../../../Types/Timezone";
+import { ClockFormat } from "../../../Types/UserClock";
 import {
   dailyRestriction,
   rotation,
@@ -254,6 +255,10 @@ beforeEach(() => {
   jest
     .spyOn(UserService, "getTimezoneForUser")
     .mockResolvedValue(Timezone.EuropeWarsaw);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue({
+    timezone: Timezone.EuropeWarsaw,
+    clockFormat: null,
+  });
   jest
     .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
     .mockImplementation((async (_projectId: ObjectID, policyId: ObjectID) => {
@@ -517,6 +522,35 @@ describe("REGRESSION #11270: a turn of nights is told once, as it starts and as 
       format(tzInstant("2026-11-30 07:00", WARSAW)),
     );
     expect(vars["rosterEndsAt"]).not.toContain("11:59");
+  });
+
+  test("the email is on the clock the person chose: 17:00 and 07:00 for a 24-hour one (#10304)", async () => {
+    jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue({
+      timezone: Timezone.EuropeWarsaw,
+      clockFormat: ClockFormat.TwentyFourHour,
+    });
+
+    await runTheRefreshes(
+      tzInstant("2026-11-23 12:00", WARSAW),
+      tzInstant("2026-11-23 18:00", WARSAW),
+    );
+
+    const nowOnCall: Sent = sent.find((one: Sent): boolean => {
+      return (
+        one.eventType ===
+          NotificationSettingEventType.SEND_WHEN_USER_IS_ON_CALL_ROSTER &&
+        one.policyId === TEAM_POLICY.toString()
+      );
+    })!;
+
+    const vars: Record<string, string> = nowOnCall.email.vars as Record<
+      string,
+      string
+    >;
+
+    expect(vars["rosterStartsAt"]).toBe("Nov 23, 2026, 17:00 CET");
+    expect(vars["rosterEndsAt"]).toBe("Nov 24, 2026, 07:00 CET");
+    expect(vars["rosterTurnEndsAt"]).toBe("Nov 30, 2026, 07:00 CET");
   });
 
   test("the stored roster keeps the turn through the day, and names the next window", async () => {

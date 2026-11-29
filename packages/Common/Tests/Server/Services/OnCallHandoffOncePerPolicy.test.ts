@@ -267,6 +267,7 @@ beforeEach(() => {
   jest.spyOn(logger, "debug").mockImplementation((() => {}) as never);
   jest.spyOn(logger, "error").mockImplementation((() => {}) as never);
   jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
 
   /*
    * Everyone the hand-off names is a member of the project, and nothing on

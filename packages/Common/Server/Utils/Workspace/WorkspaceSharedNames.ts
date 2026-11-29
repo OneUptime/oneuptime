@@ -64,6 +64,8 @@ export interface WorkspaceSharedNameReader {
   language: string;
   // The zone on their account, else UTC.
   timezone: string;
+  // The 12- or 24-hour clock on their account (Types/UserClock), if any.
+  clockFormat?: string | null | undefined;
 }
 
 // What sets each twin of a picker apart, for its reader.
@@ -134,6 +136,7 @@ export default class WorkspaceSharedNames {
         select: {
           language: true,
           timezone: true,
+          clockFormat: true,
         },
         props: {
           isRoot: true,
@@ -143,6 +146,7 @@ export default class WorkspaceSharedNames {
       return {
         language: getUserWritingLanguage(user),
         timezone: WorkspaceSharedNames.toKnownZone(user?.timezone),
+        clockFormat: user?.clockFormat,
       };
     } catch (err) {
       logger.debug(
@@ -196,7 +200,7 @@ export default class WorkspaceSharedNames {
       (translator: Translator): Map<string, SharedNameMark> => {
         return getSharedNameMarksFor(data.options, {
           translator: translator,
-          dates: WorkspaceSharedNames.getDates(data.reader.timezone),
+          dates: WorkspaceSharedNames.getDates(data.reader),
           descriptionLength: data.descriptionLength,
         });
       },
@@ -329,21 +333,23 @@ export default class WorkspaceSharedNames {
   /*
    * A chat's dates, in the reader's zone - named for a moment, which a
    * chat's reader reads with no zone of their own to assume: "Nov 5, 2026"
-   * and "Nov 5, 2026, 9:30 AM PST".
+   * and "Nov 5, 2026, 9:30 AM PST" - and on the clock they chose (#10304):
+   * "Nov 5, 2026, 09:30 PST".
    */
-  private static getDates(timezone: string): SharedNameDates {
+  private static getDates(reader: WorkspaceSharedNameReader): SharedNameDates {
     return {
       writeDay: (date: Date): string => {
         return OneUptimeDate.getDateAsFormattedStringInTimezone({
           date: date,
-          timezone: timezone,
+          timezone: reader.timezone,
           onlyShowDate: true,
         });
       },
       writeMoment: (date: Date): string => {
         return OneUptimeDate.getDateAsFormattedStringInTimezone({
           date: date,
-          timezone: timezone,
+          timezone: reader.timezone,
+          use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
         });
       },
     };

@@ -922,10 +922,19 @@ describe("OwnerNotificationDeliveries", () => {
       expect(idsOf(deliveries[0]!.toldEarlier)).toEqual(idsOf([ALICE]));
       expect(deliveries[0]!.isProjectOwners).toBe(false);
 
-      // Read back as the jobs read owners: with their names and addresses.
+      /*
+       * Read back as the jobs read owners: with their names and addresses,
+       * and the zone and the clock their times are written in (#10304).
+       */
       expect(
         (userReads.mock.calls[0]![0] as { select: JSONObject }).select,
-      ).toEqual({ _id: true, name: true, email: true, timezone: true });
+      ).toEqual({
+        _id: true,
+        name: true,
+        email: true,
+        timezone: true,
+        clockFormat: true,
+      });
 
       expect(sent).toEqual(idsOf([ALICE, BOB, CAROL]));
       expect(Object.values(table.statusesOf(INCIDENT_ID))).toEqual([

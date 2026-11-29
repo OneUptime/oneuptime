@@ -248,6 +248,7 @@ const findOrCreateUser: (
       isBlocked: true,
       enableTwoFactorAuth: true,
       timezone: true,
+      clockFormat: true,
     },
     props: { isRoot: true },
   });
@@ -322,6 +323,7 @@ const findOrCreateUser: (
       email: true,
       isMasterAdmin: true,
       timezone: true,
+      clockFormat: true,
     },
     props: { isRoot: true },
   });

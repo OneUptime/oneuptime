@@ -3,8 +3,8 @@ import fs from "fs";
 import path from "path";
 import { MigrationInterface, QueryRunner } from "typeorm";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
-import { AddVMwareSwapRateSource1809188011468 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188011468-AddVMwareSwapRateSource";
-import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188011469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
+import { AddVMwareSwapRateSource1809188031468 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188031468-AddVMwareSwapRateSource";
+import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
 import { VMWARE_HEALTH_PERIOD_RULE_KEYS } from "../../../../Types/VMware/VMwareHealthRules";
 
 /*
@@ -86,9 +86,9 @@ function expectRegistered(data: {
   ).toBe(true);
 }
 
-describe("AddVMwareSwapRateSource1809188011468", () => {
-  const migration: AddVMwareSwapRateSource1809188011468 =
-    new AddVMwareSwapRateSource1809188011468();
+describe("AddVMwareSwapRateSource1809188031468", () => {
+  const migration: AddVMwareSwapRateSource1809188031468 =
+    new AddVMwareSwapRateSource1809188031468();
 
   test("adds the source of each part's swap rates, nullable, with no default", async () => {
     expect(await statementsOf(migration, "up")).toEqual([
@@ -104,17 +104,17 @@ describe("AddVMwareSwapRateSource1809188011468", () => {
 
   test("is registered once, under its own name, after every migration before it", () => {
     expectRegistered({
-      className: "AddVMwareSwapRateSource1809188011468",
-      timestamp: "1809188011468",
+      className: "AddVMwareSwapRateSource1809188031468",
+      timestamp: "1809188031468",
       fileBase: "AddVMwareSwapRateSource",
       name: migration.name,
     });
   });
 });
 
-describe("AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469", () => {
-  const migration: AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469 =
-    new AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469();
+describe("AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469", () => {
+  const migration: AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469 =
+    new AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469();
 
   test("makes the overrides table, keyed to its project and vCenter, one override per part", async () => {
     const statements: Array<string> = await statementsOf(migration, "up");
@@ -224,8 +224,8 @@ describe("AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469", () => 
   test("is registered once, under its own name, after every migration before it", () => {
     expectRegistered({
       className:
-        "AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188011469",
-      timestamp: "1809188011469",
+        "AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469",
+      timestamp: "1809188031469",
       fileBase: "AddVMwareHealthRuleOverridesAndEvaluationPeriods",
       name: migration.name,
     });

@@ -5011,11 +5011,14 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "feedback",
               "survey",
               "stop asking",
+              "12-hour clock",
+              "24-hour clock",
             ],
             settings: [
               "Basic Info",
               "Full Name",
               "Timezone",
+              "Time Format",
               "Feedback Questions",
               "Ask me how things went",
               {
