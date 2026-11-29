@@ -12,8 +12,9 @@ import TelemetryIngestShedding, {
   readTelemetryIngestSheddingSettingsFromEnv,
   STALE_AFTER_MS,
   TelemetryIngestShedError,
+  TelemetryIngestSheddingSignal,
 } from "../../../../Server/Utils/Telemetry/TelemetryIngestShedding";
-import Queue from "../../../../Server/Infrastructure/Queue";
+import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
 import Redis, { ClientType } from "../../../../Server/Infrastructure/Redis";
 import logger from "../../../../Server/Utils/Logger";
 import TooManyRequestsException from "../../../../Types/Exception/TooManyRequestsException";
@@ -45,7 +46,9 @@ import type { Mock } from "jest-mock";
 
 const FLOODING: string = "863451e2-ca8c-4511-9e8b-322596eea195";
 const QUIET: string = "5d3b0f1a-0000-4000-8000-000000000071";
+const TELEMETRY_WAIT_KEY: string = "bull:Telemetry:wait";
 const PRIORITIZED_KEY: string = "bull:Telemetry:prioritized";
+const SESSION_REPLAY_WAIT_KEY: string = "bull:SessionReplay:wait";
 
 function jobId(type: string, projectId: string, index: number = 0): string {
   return `${type}-${projectId}-17950000000000${index}-0d7c0a6e-1111-4222-8333-${String(
@@ -61,6 +64,10 @@ function ids(type: string, projectId: string, count: number): Array<string> {
 
 interface FakeValkey {
   info: Mock<(section: string) => Promise<string>>;
+  llen: Mock<(key: string) => Promise<number>>;
+  lrange: Mock<
+    (key: string, start: number, stop: number) => Promise<Array<string>>
+  >;
   zcard: Mock<(key: string) => Promise<number>>;
   zrandmember: Mock<(key: string, count: number) => Promise<Array<string>>>;
 }
@@ -71,14 +78,65 @@ function memoryInfo(usedBytes: number, maxBytes: number): string {
   return `# Memory\r\nused_memory:${usedBytes}\r\nused_memory_human:x\r\nmaxmemory:${maxBytes}\r\nmaxmemory_policy:noeviction\r\n`;
 }
 
+function sliceListSample(
+  sample: Array<string>,
+  start: number,
+  stop: number,
+): Array<string> {
+  if (start === 0 && stop === -1) {
+    return sample;
+  }
+
+  if (start >= 0) {
+    return sample.slice(start, stop + 1);
+  }
+
+  // Negative tail slice (e.g. -500..-1): return the second half of the provided sample.
+  const count: number = Math.abs(start);
+  return sample.slice(Math.max(0, sample.length - count));
+}
+
 function queueHolds(data: {
   queued: number;
   sample?: Array<string>;
+  prioritizedQueued?: number;
+  prioritizedSample?: Array<string>;
+  sessionReplayQueued?: number;
+  sessionReplaySample?: Array<string>;
   usedBytes?: number;
   maxBytes?: number;
 }): void {
-  valkey.zcard.mockResolvedValue(data.queued);
-  valkey.zrandmember.mockResolvedValue(data.sample ?? []);
+  const waitSample: Array<string> = data.sample ?? [];
+  const replaySample: Array<string> = data.sessionReplaySample ?? [];
+
+  valkey.llen.mockImplementation(async (key: string): Promise<number> => {
+    if (key === TELEMETRY_WAIT_KEY) {
+      return data.queued;
+    }
+    if (key === SESSION_REPLAY_WAIT_KEY) {
+      return data.sessionReplayQueued ?? 0;
+    }
+    return 0;
+  });
+
+  valkey.lrange.mockImplementation(
+    async (
+      key: string,
+      start: number,
+      stop: number,
+    ): Promise<Array<string>> => {
+      if (key === TELEMETRY_WAIT_KEY) {
+        return sliceListSample(waitSample, start, stop);
+      }
+      if (key === SESSION_REPLAY_WAIT_KEY) {
+        return sliceListSample(replaySample, start, stop);
+      }
+      return [];
+    },
+  );
+
+  valkey.zcard.mockResolvedValue(data.prioritizedQueued ?? 0);
+  valkey.zrandmember.mockResolvedValue(data.prioritizedSample ?? []);
   valkey.info.mockResolvedValue(
     memoryInfo(data.usedBytes ?? 100, data.maxBytes ?? 1000),
   );
@@ -89,6 +147,8 @@ const NOW: number = Date.parse("2026-11-27T22:00:00Z");
 beforeEach(() => {
   valkey = {
     info: jest.fn(),
+    llen: jest.fn(),
+    lrange: jest.fn(),
     zcard: jest.fn(),
     zrandmember: jest.fn(),
   };
@@ -98,11 +158,13 @@ beforeEach(() => {
     .spyOn(Redis, "getClient")
     .mockReturnValue(valkey as unknown as ClientType);
   jest.spyOn(Redis, "isConnected").mockReturnValue(true);
-  jest.spyOn(Queue, "getQueue").mockReturnValue({
-    toKey: (type: string): string => {
-      return `bull:Telemetry:${type}`;
-    },
-  } as unknown as ReturnType<typeof Queue.getQueue>);
+  jest.spyOn(Queue, "getQueue").mockImplementation((queueName: QueueName) => {
+    return {
+      toKey: (type: string): string => {
+        return `bull:${queueName}:${type}`;
+      },
+    } as unknown as ReturnType<typeof Queue.getQueue>;
+  });
   jest.spyOn(logger, "error").mockImplementation(() => {
     return undefined;
   });
@@ -128,18 +190,18 @@ afterEach(() => {
 
 function refusalFor(
   projectId: string,
-  signal: ProductType,
+  signal: TelemetryIngestSheddingSignal,
   nowMs: number = NOW,
 ): TelemetryIngestionBudgetRefusal | null {
   return TelemetryIngestShedding.getRefusal({
     projectId: projectId,
-    signal: signal as never,
+    signal: signal,
     nowMs: nowMs,
   });
 }
 
 describe("reading a queued job's project and signal from its id", () => {
-  test.each([
+  test.each<[string, TelemetryIngestSheddingSignal]>([
     ["logs", ProductType.Logs],
     ["syslog", ProductType.Logs],
     ["fluentlogs", ProductType.Logs],
@@ -147,23 +209,18 @@ describe("reading a queued job's project and signal from its id", () => {
     ["metrics", ProductType.Metrics],
     ["profiles", ProductType.Profiles],
     ["security-events", ProductType.SecurityEvents],
-  ])("a %s job is %s", (type: string, signal: ProductType) => {
-    expect(parseQueuedTelemetryJobId(jobId(type, FLOODING))).toEqual({
-      projectId: FLOODING,
-      signal: signal,
-    });
-    expect(getTelemetryIngestSheddingSignalForJobType(type)).toBe(signal);
-  });
-
-  test.each([
-    // Budgets and limits of their own.
-    "session-replay",
-    "product-analytics-events",
-    "kubernetes-cost",
+    ["session-replay", ProductType.SessionReplay],
+    ["product-analytics-events", "product-analytics-events"],
+    ["kubernetes-cost", "kubernetes-cost"],
+    ["kubernetes-cost-ingest", "kubernetes-cost"],
   ])(
-    "a %s job counts towards the queue but has no signal here",
-    (type: string) => {
-      expect(parseQueuedTelemetryJobId(jobId(type, FLOODING))).toBeNull();
+    "a %s job is %s",
+    (type: string, signal: TelemetryIngestSheddingSignal) => {
+      expect(parseQueuedTelemetryJobId(jobId(type, FLOODING))).toEqual({
+        projectId: FLOODING,
+        signal: signal,
+      });
+      expect(getTelemetryIngestSheddingSignalForJobType(type)).toBe(signal);
     },
   );
 
@@ -402,6 +459,60 @@ describe("the refusal one flooding project gets", () => {
     expect(refusalFor(FLOODING, ProductType.Logs, NOW + 1000)).toBeNull();
     expect(refusalFor(FLOODING, ProductType.Traces, NOW + 1000)).toBeNull();
 
+    expect(valkey.llen).toHaveBeenCalledWith(TELEMETRY_WAIT_KEY);
+    expect(valkey.lrange).toHaveBeenCalledWith(TELEMETRY_WAIT_KEY, 0, 499);
+    expect(valkey.lrange).toHaveBeenCalledWith(TELEMETRY_WAIT_KEY, -500, -1);
+  });
+
+  test("a flooding project on SessionReplay's isolated queue is refused on SessionReplay alone", async () => {
+    queueHolds({
+      queued: 50,
+      sessionReplayQueued: 25_000,
+      sessionReplaySample: [
+        ...ids("session-replay", FLOODING, 800),
+        ...ids("session-replay", QUIET, 200),
+      ],
+    });
+
+    await readQueue();
+
+    const replayRefusal: TelemetryIngestionBudgetRefusal | null = refusalFor(
+      FLOODING,
+      ProductType.SessionReplay,
+      NOW + 1000,
+    );
+    expect(replayRefusal?.kind).toBe(
+      TelemetryIngestionBudgetRefusalKind.QueueBacklogged,
+    );
+    expect(replayRefusal?.message).toContain("session replay");
+    expect(replayRefusal?.message).toContain(
+      "about 20,000 batches are waiting",
+    );
+    expect(refusalFor(QUIET, ProductType.SessionReplay, NOW + 1000)).toBeNull();
+    expect(refusalFor(FLOODING, ProductType.Metrics, NOW + 1000)).toBeNull();
+    expect(valkey.llen).toHaveBeenCalledWith(SESSION_REPLAY_WAIT_KEY);
+  });
+
+  test("merges legacy prioritized ZSET entries with wait-list entries during rolling upgrades", async () => {
+    queueHolds({
+      queued: 6_000,
+      sample: ids("product-analytics-events", FLOODING, 1_000),
+      prioritizedQueued: 6_000,
+      prioritizedSample: ids("product-analytics-events", FLOODING, 1_000),
+    });
+
+    await readQueue();
+
+    const refusal: TelemetryIngestionBudgetRefusal | null = refusalFor(
+      FLOODING,
+      "product-analytics-events",
+      NOW + 1000,
+    );
+    expect(refusal?.kind).toBe(
+      TelemetryIngestionBudgetRefusalKind.QueueBacklogged,
+    );
+    expect(refusal?.message).toContain("product analytics events");
+    expect(refusal?.message).toContain("about 12,000 batches are waiting");
     expect(valkey.zcard).toHaveBeenCalledWith(PRIORITIZED_KEY);
     expect(valkey.zrandmember).toHaveBeenCalledWith(PRIORITIZED_KEY, 1000);
   });
@@ -423,7 +534,10 @@ describe("the refusal one flooding project gets", () => {
 
     await readQueue();
 
+    expect(valkey.llen).toHaveBeenCalledWith(TELEMETRY_WAIT_KEY);
+    expect(valkey.llen).toHaveBeenCalledWith(SESSION_REPLAY_WAIT_KEY);
     expect(valkey.zcard).toHaveBeenCalledTimes(1);
+    expect(valkey.lrange).not.toHaveBeenCalled();
     expect(valkey.zrandmember).not.toHaveBeenCalled();
     expect(refusalFor(FLOODING, ProductType.Metrics, NOW + 1000)).toBeNull();
   });
@@ -480,6 +594,7 @@ describe("the refusal one flooding project gets", () => {
     await readQueue();
 
     // Valkey stops answering: every later read fails.
+    valkey.llen.mockRejectedValue(new Error("Connection is closed."));
     valkey.zcard.mockRejectedValue(new Error("Connection is closed."));
 
     expect(
@@ -499,6 +614,7 @@ describe("the refusal one flooding project gets", () => {
 
     await readQueue();
 
+    expect(valkey.llen).not.toHaveBeenCalled();
     expect(valkey.zcard).not.toHaveBeenCalled();
     expect(valkey.info).not.toHaveBeenCalled();
     expect(refusalFor(FLOODING, ProductType.Metrics, NOW + 1)).toBeNull();
@@ -512,6 +628,7 @@ describe("the refusal one flooding project gets", () => {
 
     expect(refusalFor(FLOODING, ProductType.Metrics)).toBeNull();
     expect(TelemetryIngestShedding.getRunningRefresh()).toBeNull();
+    expect(valkey.llen).not.toHaveBeenCalled();
     expect(valkey.zcard).not.toHaveBeenCalled();
     expect(valkey.info).not.toHaveBeenCalled();
   });

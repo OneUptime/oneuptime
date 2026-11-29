@@ -43,6 +43,7 @@ jest.mock("../../FeatureSet/Telemetry/Services/OtelTracesIngestService", () => {
 });
 
 const processProbeFromQueue: jest.Mock = jest.fn();
+const processProbeBatchFromQueue: jest.Mock = jest.fn();
 const processIncomingEmailFromQueue: jest.Mock = jest.fn();
 const processSnmpTrapFromQueue: jest.Mock = jest.fn();
 const processNetworkDeviceWalkFromQueue: jest.Mock = jest.fn();
@@ -52,6 +53,7 @@ jest.mock(
     return {
       __esModule: true,
       processProbeFromQueue,
+      processProbeBatchFromQueue,
       processIncomingEmailFromQueue,
       processSnmpTrapFromQueue,
       processNetworkDeviceWalkFromQueue,
@@ -256,6 +258,7 @@ describe("ProcessTelemetry worker — telemetry this release cannot process", ()
   test("every kind of probe ingest this release knows is processed as before", async () => {
     for (const jobType of [
       "probe-response",
+      "probe-response-batch",
       "monitor-test",
       "incoming-email",
       "snmp-trap",
@@ -274,6 +277,7 @@ describe("ProcessTelemetry worker — telemetry this release cannot process", ()
     }
 
     expect(processProbeFromQueue).toHaveBeenCalledTimes(2);
+    expect(processProbeBatchFromQueue).toHaveBeenCalledTimes(1);
     expect(processIncomingEmailFromQueue).toHaveBeenCalledTimes(1);
     // A device's newest poll and a sender's traps, coalesced in Redis.
     expect(processNetworkDevicePollFromQueue).toHaveBeenCalledTimes(1);
@@ -334,6 +338,7 @@ describe("the kinds and types a release knows", () => {
   test("every probe ingest kind of the type is known", () => {
     const kinds: Array<ProbeIngestJobType> = [
       "probe-response",
+      "probe-response-batch",
       "monitor-test",
       "incoming-email",
       "snmp-trap",
