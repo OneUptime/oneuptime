@@ -15,19 +15,9 @@ Konfigurationen av incidenter finns under **Incidenter**, inte under **Projektin
 
 | Sida                         | Vad du gör där                                                                               |
 | ---------------------------- | -------------------------------------------------------------------------------------------- |
-| **Incidentstatus**           | Lägga till, byta namn på, byta färg på och ändra ordningen på tillstånden som en incident går igenom, och välja om incidenter som deklareras för hand ska börja som bekräftade. Avslaget som standard. |
-| **Incidentallvar**           | Lägga till, byta namn på, byta färg på och ändra ordningen på allvarlighetsgraderna.         |
-| **Incidentmallar**           | Förifylla en hel incident — titel, beskrivning, resurser, jourpolicyer, ägare, etiketter.    |
-| **Anteckningsmallar**        | Återanvändbar text för offentliga och privata anteckningar.                                  |
-| **Godkännande av offentliga anteckningar** | Låt offentliga anteckningar godkännas innan de publiceras och välj vem som godkänner dem. |
-| **Aviseringar till prenumeranter** | Välja om **Meddela statussideprenumeranter** börjar ikryssad när någon deklarerar en incident. Påslaget som standard. |
-| **Postmortem-mallar**        | Återanvändbara strukturer för efteranalyser.                                                 |
-| **Efteranalysstatusar** | De statusar en efteranalys går igenom, från Inte påbörjad till Slutförd. |
-| **Anpassade fält**           | Definiera extra fält som visas på varje incident.                                            |
-| **Incidentroller**           | Definiera rollerna som du tilldelar de som ingriper, som Incidentansvarig.                   |
-| **Mätningar**                | Mäta hur lång tid saker tar, som tiden till bekräftelse eller till lösning, på varje incident. |
-| **Länkade larm**             | Välja om larmen som är länkade till en incident bekräftas och löses tillsammans med den. Båda är påslagna i nya projekt. |
-| **Medlemskap i episoder**    | Välja om en incident bara kan ingå i en episod. Avslaget som standard. |
+| **Statusar och allvarlighetsgrad** | Lägg till, byt namn på, ändra färg och ordning för incidentstatusar och allvarlighetsgrader, och välj om manuellt deklarerade incidenter startar bekräftade. |
+| **Mallar och anteckningar** | Hantera incidentmallar, anteckningsmallar, godkännande av offentliga anteckningar, prenumerantaviseringar samt postmortem-mallar och -statusar. |
+| **Fält och arbetsflöde** | Konfigurera anpassade fält, incidentroller, mätningar, beteende för länkade larm och episodmedlemskap. |
 | **Numrering**                | Texten före incident- och episodnummer, som `INC-` i `INC-42`, och numret som nästa får. |
 | **Datalagring**              | Hur länge lösta incidenter sparas innan de tas bort. Alla sparas tills du väljer en tid. |
 

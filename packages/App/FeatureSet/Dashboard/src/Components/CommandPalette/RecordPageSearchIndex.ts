@@ -576,6 +576,11 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         title: "Layers",
       },
       {
+        page: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES,
+        section: "Basic",
+        title: "Overrides",
+      },
+      {
         page: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_NOTIFICATION_LOGS,
         section: "Basic",
         title: "Notification Logs",
@@ -1096,6 +1101,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         formerTitles: ["Block Permissions"],
       },
       {
+        page: PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS,
+        section: "Members & Access",
+        title: "Effective Permissions",
+        keywords: ["access", "resolved permissions", "blocks", "roles"],
+      },
+      {
         page: PageMap.TEAM_VIEW_CUSTOM_FIELDS,
         section: "Settings",
         title: "Custom Fields",
@@ -1145,6 +1156,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       { page: PageMap.USER_VIEW, section: "Overview", title: "Profile" },
       { page: PageMap.USER_VIEW_TEAMS, section: "Overview", title: "Teams" },
       {
+        page: PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS,
+        section: "Overview",
+        title: "Effective Permissions",
+        keywords: ["permissions", "access", "roles", "blocks"],
+      },
+      {
         page: PageMap.USER_VIEW_DELETE,
         section: "Settings",
         title: "Remove from Project",
@@ -1187,7 +1204,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.INCIDENT_EPISODE_VIEW_REMEDIATION,
         section: "Investigation",
-        title: "Remediation Notes",
+        title: "Remediation",
+        formerTitles: ["Remediation Notes"],
       },
       {
         page: PageMap.INCIDENT_EPISODE_VIEW_POSTMORTEM,
@@ -1271,7 +1289,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.ALERT_EPISODE_VIEW_REMEDIATION,
         section: "Investigation",
-        title: "Remediation Notes",
+        title: "Remediation",
+        formerTitles: ["Remediation Notes"],
       },
       {
         page: PageMap.ALERT_EPISODE_VIEW_INTERNAL_NOTE,

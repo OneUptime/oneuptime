@@ -364,10 +364,14 @@ describe("Incidents side menu", () => {
   });
 
   describe("Rules section", () => {
-    test("holds every incident rule page, including SLA Rules, then their history", async () => {
+    test("holds All Rules first, then every incident rule page, including SLA Rules, then their history", async () => {
       await renderIncidentsMenu();
 
       expect(linksIn("Rules")).toEqual([
+        {
+          title: "All Rules",
+          href: routeFor(PageMap.INCIDENTS_SETTINGS_ALL_RULES),
+        },
         {
           title: "Grouping Rules",
           href: routeFor(PageMap.INCIDENTS_SETTINGS_GROUPING_RULES),
@@ -454,7 +458,7 @@ describe("Incidents side menu", () => {
       await renderIncidentsMenu();
 
       expect(isExpanded("Rules")).toBe(false);
-      expect(linksIn("Rules")).toHaveLength(9);
+      expect(linksIn("Rules")).toHaveLength(10);
     });
 
     // Rules is collapsed by default, so it must open itself on its pages.
@@ -494,70 +498,21 @@ describe("Incidents side menu", () => {
   });
 
   describe("Settings section", () => {
-    test("holds the configuration pages that are not rules, and not AI's", async () => {
+    test("holds the consolidated configuration pages that are not rules, and not AI's", async () => {
       await renderIncidentsMenu();
 
       expect(linksIn("Settings")).toEqual([
         {
-          title: "Incident State",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_STATE),
+          title: "States & Severities",
+          href: routeFor(PageMap.INCIDENTS_SETTINGS_LIFECYCLE),
         },
         {
-          title: "Incident Severity",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_SEVERITY),
+          title: "Templates & Notes",
+          href: routeFor(PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES),
         },
         {
-          title: "Incident Templates",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_TEMPLATES),
-        },
-        {
-          title: "Note Templates",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_NOTE_TEMPLATES),
-        },
-        // Who approves public notes before they are published (#5720).
-        {
-          title: "Public Note Approval",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL),
-        },
-        /*
-         * Whether Notify Status Page Subscribers starts ticked on a new
-         * incident (#7606), beside the other page about what subscribers
-         * are told.
-         */
-        {
-          title: "Subscriber Notifications",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS),
-        },
-        {
-          title: "Postmortem Templates",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_POSTMORTEM_TEMPLATES),
-        },
-        // The statuses a postmortem moves through, beside its templates.
-        {
-          title: "Postmortem Statuses",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_POSTMORTEM_STATUSES),
-        },
-        {
-          title: "Custom Fields",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_CUSTOM_FIELDS),
-        },
-        {
-          title: "Incident Roles",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_ROLES),
-        },
-        {
-          title: "Measurements",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_MEASUREMENTS),
-        },
-        // The linked alert switches, on a page of their own.
-        {
-          title: "Linked Alerts",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS),
-        },
-        // Whether an incident can be in only one episode.
-        {
-          title: "Episode Membership",
-          href: routeFor(PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP),
+          title: "Fields & Workflow",
+          href: routeFor(PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW),
         },
         /*
          * How numbers look and which comes next, on a page named for them.
@@ -613,54 +568,27 @@ describe("Incidents side menu", () => {
       expect(activeLinkTitles()).toEqual(["Numbering"]);
     });
 
-    test("lists Linked Alerts at settings/linked-alerts", async () => {
-      await renderIncidentsMenu();
-
-      const linkedAlerts: Array<MenuLink> = linksIn("Settings").filter(
-        (link: MenuLink): boolean => {
-          return link.title === "Linked Alerts";
-        },
-      );
-
-      expect(linkedAlerts).toEqual([
-        {
-          title: "Linked Alerts",
-          href: `/dashboard/${PROJECT_ID}/incidents/settings/linked-alerts`,
-        },
-      ]);
-    });
-
-    // Settings is collapsed by default, so it must open itself on its pages.
-    test("opens itself on the Linked Alerts page", async () => {
+    test("opens itself on the Linked Alerts legacy route and marks Fields & Workflow", async () => {
       goTo(`/dashboard/${PROJECT_ID}/incidents/settings/linked-alerts`);
       await renderIncidentsMenu();
 
       expect(isExpanded("Settings")).toBe(true);
       expect(isExpanded("Rules")).toBe(false);
+      expect(activeLinkTitles()).toEqual(["Fields & Workflow"]);
     });
 
-    test("lists Episode Membership at settings/episode-membership, apart from the Episodes section's own pages", async () => {
+    test("opens itself on the Episode Membership legacy route, marks Fields & Workflow, and keeps Episodes separate", async () => {
+      goTo(`/dashboard/${PROJECT_ID}/incidents/settings/episode-membership`);
       await renderIncidentsMenu();
 
-      const episodes: Array<MenuLink> = linksIn("Settings").filter(
-        (link: MenuLink): boolean => {
-          return link.title === "Episode Membership";
-        },
-      );
-
-      expect(episodes).toEqual([
-        {
-          title: "Episode Membership",
-          href: `/dashboard/${PROJECT_ID}/incidents/settings/episode-membership`,
-        },
-      ]);
-      // Named apart from the Episodes section, so no two say the same.
+      expect(isExpanded("Settings")).toBe(true);
+      expect(isExpanded("Rules")).toBe(false);
+      expect(activeLinkTitles()).toEqual(["Fields & Workflow"]);
       expect(
         linksIn("Settings").map((link: MenuLink): string => {
           return link.title;
         }),
       ).not.toContain("Episodes");
-      // The Episodes section still lists the episodes, not the setting.
       expect(
         linksIn("Episodes").map((link: MenuLink): string => {
           return link.href;
@@ -668,15 +596,6 @@ describe("Incidents side menu", () => {
       ).not.toContain(
         `/dashboard/${PROJECT_ID}/incidents/settings/episode-membership`,
       );
-    });
-
-    test("opens itself on the Episode Membership page, and marks only it", async () => {
-      goTo(`/dashboard/${PROJECT_ID}/incidents/settings/episode-membership`);
-      await renderIncidentsMenu();
-
-      expect(isExpanded("Settings")).toBe(true);
-      expect(isExpanded("Rules")).toBe(false);
-      expect(activeLinkTitles()).toEqual(["Episode Membership"]);
     });
 
     test("does not hold the AI settings page or the auto-remediation rules, which are in AI", async () => {
@@ -755,14 +674,14 @@ describe("Incidents side menu", () => {
       PageMap.INCIDENTS_SETTINGS_NUMBERING,
     ];
 
-    test("every settings page reachable before the move is still reachable", async () => {
-      await renderIncidentsMenu();
+    test("every settings page reachable before the move still expands and lights a menu entry", async () => {
+      for (const pageMapKey of SETTINGS_PAGES_BEFORE_THE_MOVE) {
+        cleanup();
+        goTo(routeFor(pageMapKey));
+        await renderIncidentsMenu();
 
-      const hrefs: Array<string> = hrefsInMenu();
-
-      SETTINGS_PAGES_BEFORE_THE_MOVE.forEach((pageMapKey: string) => {
-        expect(hrefs).toContain(routeFor(pageMapKey));
-      });
+        expect(activeLinkTitles()).toHaveLength(1);
+      }
     });
 
     test("no page is listed in two places", async () => {
@@ -859,7 +778,7 @@ describe("Incidents side menu", () => {
       goTo(`/dashboard/${PROJECT_ID}/incidents/settings/roles`);
       await renderIncidentsMenu();
 
-      expect(mobileSummaryText()).toContain("Settings / Incident Roles");
+      expect(mobileSummaryText()).toContain("Settings / Fields & Workflow");
     });
 
     test("names the Settings section on the Numbering page", async () => {
@@ -873,14 +792,14 @@ describe("Incidents side menu", () => {
       goTo(`/dashboard/${PROJECT_ID}/incidents/settings/linked-alerts`);
       await renderIncidentsMenu();
 
-      expect(mobileSummaryText()).toContain("Settings / Linked Alerts");
+      expect(mobileSummaryText()).toContain("Settings / Fields & Workflow");
     });
 
     test("names the Settings section on the Episode Membership page", async () => {
       goTo(`/dashboard/${PROJECT_ID}/incidents/settings/episode-membership`);
       await renderIncidentsMenu();
 
-      expect(mobileSummaryText()).toContain("Settings / Episode Membership");
+      expect(mobileSummaryText()).toContain("Settings / Fields & Workflow");
     });
   });
 

@@ -408,11 +408,11 @@ const INCIDENT: DialogCase = {
   otherTable: "IncidentOwnerUser",
   noteFold: ADD_PUBLIC_NOTE,
   noteKey: "publicNote",
-  buttonId: "incident-acknowledge-btn",
-  dialogName: "Acknowledge Incident",
+  buttonId: "incident-resolve-btn",
+  dialogName: "Resolve Incident",
   formId: "create-incident-state-timeline",
   stateIdField: "incidentStateId",
-  targetStateId: ACKNOWLEDGED_ID,
+  targetStateId: RESOLVED_ID,
   respond: (): void => {
     respondWithEvent({
       stateModel: IncidentState,
@@ -465,11 +465,11 @@ const ALERT: DialogCase = {
   otherTable: "AlertOwnerUser",
   noteFold: ADD_PRIVATE_NOTE,
   noteKey: "privateNote",
-  buttonId: "alert-acknowledge-btn",
-  dialogName: "Acknowledge Alert",
+  buttonId: "alert-resolve-btn",
+  dialogName: "Resolve Alert",
   formId: "create-alert-state-timeline",
   stateIdField: "alertStateId",
-  targetStateId: ACKNOWLEDGED_ID,
+  targetStateId: RESOLVED_ID,
   respond: (): void => {
     respondWithEvent({
       stateModel: AlertState,

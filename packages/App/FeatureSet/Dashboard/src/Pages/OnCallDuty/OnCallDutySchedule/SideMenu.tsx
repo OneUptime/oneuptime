@@ -42,6 +42,17 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.SquareStack}
         />
+
+        <SideMenuItem
+          link={{
+            title: "Overrides",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.User}
+        />
         {/*
          * Who this schedule paged, beside the layers that chose them. It was a
          * section of its own, "Logs" (#9216).

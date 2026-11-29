@@ -4,6 +4,11 @@ import {
   isIpAddress,
 } from "../../../Types/SecurityCase/SecurityEntity";
 import { ThreatIntelIndicatorType } from "../../../Types/SecurityEvent/ThreatIntelConstants";
+import {
+  IndicatorRangeReading,
+  isIndicatorRange,
+  readIndicatorRange,
+} from "./IndicatorRange";
 import { ParsedIndicatorValue } from "./StixPatternParser";
 
 /*
@@ -13,8 +18,11 @@ import { ParsedIndicatorValue } from "./StixPatternParser";
  * skipped. Each value is typed by its shape - an IP address (a port after
  * it dropped), a URL, a file hash by its length, an email address or a
  * domain - and lowercased, as STIX values are, so a list's indicators match
- * events the way a TAXII collection's do. A range (CIDR) is not one
- * address, and is counted as unsupported.
+ * events the way a TAXII collection's do. An address range
+ * ("198.51.100.0/24", as CrowdSec's Console writes one with its IP
+ * aggregation on) is one indicator, matched by every address inside it and
+ * written the one way (IndicatorRange, #11518); a range too broad to match
+ * is counted apart.
  *
  * A list is text somebody else wrote: it is read in one pass, character by
  * character, and a line longer than any indicator is skipped unread past
@@ -31,7 +39,11 @@ export interface IndicatorListParseResult {
   lines: number;
   // The same value again.
   duplicates: number;
-  // Values of no type OneUptime matches (a range, a word, a line too long).
+  // Of the values, the address ranges.
+  ranges: number;
+  // Address ranges too broad to match (wider than /8, or /16 for IPv6), left out.
+  broadRanges: number;
+  // Values of no type OneUptime matches (a word, a line too long).
   unsupported: number;
   // Values past `maxValues`, left out.
   overLimit: number;
@@ -103,9 +115,13 @@ export function classifyIndicatorValue(
     return { type: ThreatIntelIndicatorType.Url, value };
   }
 
-  // A range is many addresses: not one indicator.
+  // A range: every address inside it, kept as the range.
   if (value.includes("/")) {
-    return null;
+    const range: IndicatorRangeReading | null = readIndicatorRange(value);
+
+    return range && range.kind !== "too-broad"
+      ? { type: range.type, value: range.value }
+      : null;
   }
 
   if (isHex(value)) {
@@ -177,6 +193,17 @@ export function classifyIndicatorValue(
   return null;
 }
 
+// A range a list names too broad to match: left out, and not counted as unsupported.
+function isTooBroadRange(value: string): boolean {
+  const trimmed: string = value.trim().toLowerCase();
+
+  return (
+    trimmed.length <= INDICATOR_LIST_MAX_VALUE_LENGTH &&
+    !trimmed.includes("://") &&
+    readIndicatorRange(trimmed)?.kind === "too-broad"
+  );
+}
+
 export default class IndicatorListParser {
   public static parse(
     text: string,
@@ -186,6 +213,8 @@ export default class IndicatorListParser {
       values: [],
       lines: 0,
       duplicates: 0,
+      ranges: 0,
+      broadRanges: 0,
       unsupported: 0,
       overLimit: 0,
     };
@@ -225,7 +254,12 @@ export default class IndicatorListParser {
           : classifyIndicatorValue(value);
 
       if (!parsed) {
-        result.unsupported++;
+        if (isTooBroadRange(value)) {
+          result.broadRanges++;
+        } else {
+          result.unsupported++;
+        }
+
         continue;
       }
 
@@ -243,6 +277,15 @@ export default class IndicatorListParser {
 
       seen.add(key);
       result.values.push(parsed);
+
+      if (
+        isIndicatorRange({
+          indicatorType: parsed.type,
+          indicatorValue: parsed.value,
+        })
+      ) {
+        result.ranges++;
+      }
     }
 
     return result;

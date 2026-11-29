@@ -1,11 +1,11 @@
 # Trusselsintelligens (STIX/TAXII)
 
-Et threat intel-feed bringer kendte ondsindede IP-adresser, domæner, URL'er, e-mailadresser og filhashes ind i OneUptime og fortæller dig, når dine [sikkerhedsbegivenheder](/docs/telemetry/security-events) nævner en af dem. Et feed læser én kilde: en liste med indikatorer på en https-adresse, såsom de gratis lister, OneUptime tilføjer med ét klik, en TAXII 2.1-samling af STIX 2.1-indikatorer fra din egen MISP-, OpenCTI- eller OpenTAXII-server eller en udbyder, eller de indikatorer, Google SecOps har fundet i dine begivenheder.
+Et threat intel-feed bringer kendte ondsindede IP-adresser og adresseintervaller, domæner, URL'er, e-mailadresser og filhashes ind i OneUptime og fortæller dig, når dine [sikkerhedsbegivenheder](/docs/telemetry/security-events) nævner en af dem. Et feed læser én kilde: en liste med indikatorer på en https-adresse, såsom de gratis lister, OneUptime tilføjer med ét klik, en TAXII 2.1-samling af STIX 2.1-indikatorer fra din egen MISP-, OpenCTI- eller OpenTAXII-server eller en udbyder, de indikatorer, Google SecOps har fundet i dine begivenheder, eller de beslutninger, en [CrowdSec](/docs/integrations/crowdsec)-Local API har.
 
 :::cards
 - [Tilføj en gratis liste](#tilføj-en-gratis-liste): Feodo Tracker, Emerging Threats og Tor-exitnoderne, med ét klik.
-- [Abonnér på et feed](#abonnér-på-et-feed): En listes adresse, en TAXII-samling eller en Google SecOps-forbindelse.
-- [Hvad der indtages](#hvad-der-indtages): De indikatormønstre, OneUptime beholder, og hvor længe.
+- [Abonnér på et feed](#abonnér-på-et-feed): En listes adresse, en TAXII-samling, en Google SecOps-forbindelse eller en Local API fra CrowdSec.
+- [Hvad der indtages](#hvad-der-indtages): De indikatormønstre, OneUptime beholder, inklusive adresseintervaller, og hvor længe.
 - [Sådan findes match](#sådan-findes-match): Mærket, når begivenheder ankommer, og matchet hvert minut.
 - [Trusselsniveauer](#trusselsniveauer): Hvordan en indikators confidence bliver til en alvorlighed.
 :::
@@ -14,7 +14,7 @@ Et threat intel-feed bringer kendte ondsindede IP-adresser, domæner, URL'er, e-
 
 ```mermaid title="Fra et feed til en advarsel"
 flowchart TB
-    taxii["En liste, en<br/>TAXII-samling eller<br/>Google SecOps"] -->|"Hentes med feedets<br/>interval"| indicators["Indikatorer: IP'er,<br/>domæner, URL'er,<br/>e-mails, hashes"]
+    taxii["En liste, en<br/>TAXII-samling,<br/>Google SecOps<br/>eller CrowdSec"] -->|"Hentes med feedets<br/>interval"| indicators["Indikatorer: IP'er og<br/>intervaller, domæner,<br/>URL'er, e-mails, hashes"]
     events["Nye<br/>sikkerhedsbegivenheder"] --> tag["Mærket ved<br/>ankomst med<br/>threat.*-attributter"]
     indicators --> tag
     indicators --> match["Matchet hvert<br/>minut mod nylige<br/>begivenheder"]
@@ -26,6 +26,7 @@ flowchart TB
 - Til en liste: en `https`-adresse, der downloader en tekstfil med én indikator pr. linje, frit eller med et brugernavn og en adgangskode.
 - Til et TAXII-feed: en TAXII 2.1-server, der udgiver STIX 2.1-objekter af typen `indicator`, og ID'et på den samling, der skal hentes fra. Et TAXII-feed logger ind anonymt, med et bearer-token eller med HTTP Basic-godkendelse.
 - Til et Google SecOps-feed: en [Google SecOps-forbindelse](/docs/integrations/google-secops#opsæt-den-administrerede-connector), hvis tjenestekonto kan søge i indikatormatches: rollen `roles/chronicle.viewer` kan.
+- Til et CrowdSec-feed: en CrowdSec Local API, som OneUptime kan nå, og API-nøglen til en bouncer, der kun hører til OneUptime: se [Læs CrowdSecs beslutninger](/docs/integrations/crowdsec#læs-crowdsecs-beslutninger).
 - Servere, der kræver et TLS-klientcertifikat (mutual TLS), f.eks. CISA AIS, understøttes ikke. MITREs offentlige ATT&CK-server udgiver teknikker og grupper frem for indikatorer, så et feed, der peger på den, forbliver tomt.
 - En rolle, der kan oprette feeds: Projektejer, Projektadministrator, Sikkerhedsadministrator eller Sikkerhedsmedlem. Sikkerhedsseer kan læse feeds og indikatorer. Se [Roller](/docs/permissions/reference#roller).
 
@@ -50,7 +51,7 @@ En listes felt linker til dens vilkår: Feodo Tracker er fri til al brug (CC0), 
 
 ### Opret feedet
 
-Klik på **Opret Feed med trusselsinformation**, og vælg dets **Kilde**: **Liste over indikatorer**, **TAXII-samling** eller **Google SecOps**. Næste trin spørger kun om den kilde: en listes **Liste-URL** og **Login**, en samlings **TAXII-server** og **Login** eller **Google SecOps-forbindelse**. **Ved match** kommer til sidst. Felterne står i tabellen nedenfor.
+Klik på **Opret Feed med trusselsinformation**, og vælg dets **Kilde**: **Liste over indikatorer**, **TAXII-samling**, **Google SecOps** eller **CrowdSec-beslutninger**. Næste trin spørger kun om den kilde: en listes **Liste-URL** og **Login**, en samlings **TAXII-server** og **Login**, **Google SecOps-forbindelse** eller CrowdSecs **Local API-URL** og **Bouncer-API-nøgle**. **Ved match** kommer til sidst. Felterne står i tabellen nedenfor.
 
 ### Tjek den første hentning
 
@@ -60,12 +61,14 @@ Inden for et minut eller to viser feedets række **Senest hentet**, og **Oversig
 | Felt | Hvad du skal angive |
 | --- | --- |
 | **Kilde** | Hvor indikatorerne kommer fra. Den fastlægges, når feedet oprettes: et feed fra en anden kilde er et nyt feed. |
-| **Liste-URL** | Til en liste: `https`-adressen på en tekstfil med én IP-adresse, ét domæne, én URL eller én filhash pr. linje. |
-| **Sikkerhed** | Til en liste: hvor sikker listen er, 1 til 100. Hver indikator på listen får værdien, og den bestemmer [trusselsniveauet](#trusselsniveauer); tom er Medium. |
+| **Liste-URL** | Til en liste: `https`-adressen på en tekstfil med én IP-adresse eller ét adresseinterval, ét domæne, én URL eller én filhash pr. linje. |
+| **Sikkerhed** | Til en liste eller CrowdSec: hvor sikker kilden er, 1 til 100. Hver af dens indikatorer får værdien, og den bestemmer [trusselsniveauet](#trusselsniveauer); tom er Medium. |
 | **Google SecOps-forbindelse** | Til Google SecOps: den forbindelse, hvis nøgle læser de indikatorer, Google SecOps har fundet. **Forbind Google SecOps** åbner **Forbindelser**, når der ikke er nogen. |
+| **Local API-URL** | Til CrowdSec: hvor OneUptime når dets Local API, som en bouncers `api_url`, såsom `http://127.0.0.1:8080`. Brug `https`, hvor forbindelsen krydser et netværk. |
+| **Bouncer-API-nøgle** | Til CrowdSec: den nøgle, som `sudo cscli bouncers add oneuptime-threat-intel` udskriver, til en bouncer, der kun hører til OneUptime. |
 | **Rod-URL til TAXII-API** | Serverens TAXII 2.1-API-rod, f.eks. `https://taxii.example.com/api1/`. Samlingerne adresseres under den. |
 | **Samlings-id** | Den samling, der udgiver indikatorerne. |
-| **Hentningsinterval (minutter)** | Hvor ofte kilden læses: 1 til 1440 minutter, 60 som standard. En liste læses højst hvert 15. minut. |
+| **Hentningsinterval (minutter)** | Hvor ofte kilden læses: 1 til 1440 minutter, 60 som standard og 5 for CrowdSec. En liste læses højst hvert 15. minut. |
 | **Mindste sikkerhed** | Til en TAXII-samling eller Google SecOps: indikatorer med en lavere confidence springes over, 0 til 100, og 0 beholder alt. Indikatorer uden confidence slipper altid igennem. |
 | **Login** | Hvordan OneUptime logger ind: **Ingen login** til en offentlig liste eller samling, **Bearer-token** til et token fra en samlings operatør eller **Brugernavn og adgangskode** til HTTP Basic-godkendelse. |
 | **API-token**, **Brugernavn til Basic Auth** og **Adgangskode til Basic Auth** | Spørges der kun om for det valgte login. |
@@ -76,7 +79,7 @@ Inden for et minut eller to viser feedets række **Senest hentet**, og **Oversig
 | **Hændelsesalvor** | Som **Advarselsalvor**, for hændelser. |
 | **Skriv Detection Finding ved match** | Slået til som standard: hvert match skriver et fund ind i begivenhedsstrømmen. |
 
-Et feeds tokens og adgangskoder krypteres og vises aldrig igen, når du har gemt dem. For at ændre dem vælger du **Opdater legitimationsoplysninger** i feedets række og derefter **Bearer-token**, **Brugernavn og adgangskode** eller **Ingen login**, som rydder det gemte: dit valg erstatter feedets login, så når du gemmer et token, ryddes en gemt adgangskode, og omvendt. En liste tilbyder intet token.
+Et feeds tokens, nøgler og adgangskoder krypteres og vises aldrig igen, når du har gemt dem. For at ændre dem vælger du **Opdater legitimationsoplysninger** i feedets række og derefter **Bearer-token**, **Brugernavn og adgangskode** eller **Ingen login**, som rydder det gemte: dit valg erstatter feedets login, så når du gemmer et token, ryddes en gemt adgangskode, og omvendt. En liste tilbyder intet token. For et CrowdSec-feed beder **Opdater legitimationsoplysninger** kun om en ny **Bouncer-API-nøgle**, og feedets næste hentning læser alle beslutninger igen.
 
 ### Sådan hentes et feed
 
@@ -88,9 +91,9 @@ Et deaktiveret feed hentes ikke og matches ikke. De indikatorer, det allerede ha
 
 ### Sådan læses en liste
 
-- Hver hentning downloader hele listen og læser den en linje ad gangen: den første værdi på en linje, op til et mellemrum, en tabulator, et komma eller et semikolon. Linjer, der starter med `#`, `;` eller `//`, er kommentarer, en port efter en adresse eller et domæne fjernes, og et adresseinterval som `198.51.100.0/24` springes over.
+- Hver hentning downloader hele listen og læser den en linje ad gangen: den første værdi på en linje, op til et mellemrum, en tabulator, et komma eller et semikolon. Linjer, der starter med `#`, `;` eller `//`, er kommentarer, og en port efter en adresse eller et domæne fjernes. Et adresseinterval som `198.51.100.0/24` er én indikator, som hver adresse i intervallet matcher: se [Adresseintervaller](#adresseintervaller).
 - En værdi forbliver en aktiv indikator i 2 dage efter den hentning, der sidst læste den, og en værdi, listen fjerner, holder op med at matche ved næste hentning. En liste, der ikke er ændret, skrives igen én gang om dagen.
-- En liste rummer højst 50.000 indikatorer. **Oversigt over seneste hentning** fortæller, hvor mange der blev læst, hvor mange linjer der blev sprunget over, og hvor mange der blev udeladt.
+- En liste rummer højst 50.000 indikatorer. **Oversigt over seneste hentning** fortæller, hvor mange der blev læst, og hvor mange af dem der er adresseintervaller, hvor mange linjer der blev sprunget over, og hvor mange der blev udeladt.
 - Adressen skal bruge `https` og er underlagt de samme udgående regler som en forbindelse: på OneUptime Cloud afvises en privat adresse.
 - En liste bag et login hentes med **Brugernavn og adgangskode** som HTTP Basic-godkendelse, aldrig i adressen. CrowdSec Console leverer på den måde de blokeringslister, du abonnerer på: se [Læs CrowdSecs blokeringslister](/docs/integrations/crowdsec#læs-crowdsecs-blokeringslister).
 
@@ -99,6 +102,14 @@ Et deaktiveret feed hentes ikke og matches ikke. De indikatorer, det allerede ha
 - Hver hentning læser de indikatormatches, Google SecOps har registreret siden forrige hentning, med Mandiants attributter: det matchede domæne, den matchede adresse eller filhash, dens confidence, dens kategori og de kampagner og aktører, den er knyttet til. Den første hentning læser de seneste 7 dage.
 - En indikator forbliver aktiv i 30 dage, efter at Google SecOps sidst så den, eller indtil dens kilde siger, at den ikke længere er aktiv, og en, som en analytiker har slået lyden fra i Google SecOps, holder også op med at matche her.
 - Et match, som Google SecOps markerer som et aktivt brud, er Critical, og et med høj prioritet er mindst High.
+
+### Sådan læses CrowdSecs beslutninger
+
+- Feedet læser Local API'ens beslutningsstrøm, `GET /v1/decisions/stream`, som en af dens bouncere gør: hver gældende beslutning ved den første hentning og én gang hver 24. time, og ind imellem det, der er ændret siden seneste hentning.
+- Hver beslutning er en indikator, en adresse eller et interval, indtil beslutningen ophører. En, der er slettet i CrowdSec med `cscli decisions delete`, holder op med at matche ved næste hentning.
+- Hver beslutning læses, også fællesskabets blokeringslistes og Console's, undtagen OneUptimes egne bandlysninger ([Blokér adresser med CrowdSec](/docs/integrations/crowdsec#blokér-adresser-med-crowdsec)): En blokering kommer aldrig tilbage som trusselsinformation.
+- En mislykket hentning, en ny **Local API-URL** og en ny **Bouncer-API-nøgle** får hver især næste hentning til at læse alle beslutninger igen, så intet af det, CrowdSec har sendt, går tabt.
+- **Oversigt over seneste hentning** fortæller, om hentningen læste alle beslutninger eller det, der er ændret, hvor mange indikatorer den læste og slap, og hvad den sprang over.
 
 ## Hvad der indtages
 
@@ -122,7 +133,22 @@ Sammenligninger, der er forbundet med `OR`, inden for ét `[...]` eller på tvæ
 [ipv4-addr:value = '198.51.100.7'] OR [url:value = 'http://evil.example/x']
 ```
 
-Alle andre mønstre, med `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, en tidsangivelse som `WITHIN` eller en anden objekttype, springes helt over og tælles som ikke understøttet i **Oversigt over seneste hentning**. At oversætte kun en del af et `AND`-mønster ville matche langt mere, end feedets forfatter mente.
+Alle andre mønstre, med `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, `ISSUPERSET`, en tidsangivelse som `WITHIN` eller en anden objekttype, springes helt over og tælles som ikke understøttet i **Oversigt over seneste hentning**. At oversætte kun en del af et `AND`-mønster ville matche langt mere, end feedets forfatter mente.
+
+### Adresseintervaller
+
+En indikator kan angive et interval af IPv4- eller IPv6-adresser: en listes `198.51.100.0/24`, en CrowdSec-beslutning om et interval eller et STIX-mønster skrevet på en af de to måder, STIX skriver et interval på:
+
+```text
+[ipv4-addr:value ISSUBSET '198.51.100.0/24']
+[ipv6-addr:value = '2001:db8::/32']
+```
+
+- Hver adresse i intervallet matcher det, med intervallets egen sikkerhed, præcis så længe intervallet er aktivt: fra dets `valid_from` til dets `valid_until`, eller indtil det tilbagekaldes, eller listen fjerner det. Adresserne i det har ingen gyldighed af deres egen.
+- En adresse, der også står på listen for sig selv, eller også ligger i et smallere interval, er et match for hver indikator. Hvor en af dem skal vælges, i det mærke, en begivenhed får, når den ankommer, vinder den sikreste, og af to lige sikre den smalleste: adressen selv før et interval, et `/24` før det `/16`, der omgiver det.
+- Et interval gemmes skrevet på én måde, som dets første adresse og dets længde, så `198.51.100.77/24` er `198.51.100.0/24`, og `2001:DB8:0:0::/32` er `2001:db8::/32`. Et interval på én adresse, såsom `/32`, er den adresse. En IPv4-adresse, som en begivenhed skriver som IPv6, såsom `::ffff:198.51.100.9`, er IPv4-adressen.
+- Et interval, der er bredere end `/8` for IPv4 eller `/16` for IPv6, ville matche en stor del af internettet: Det springes over, tælles i **Oversigt over seneste hentning** og matches aldrig.
+- Et intervals advarsel, sag og fund nævner de adresser i det, som dine begivenheder nævnte, og det er de adresser, en playbook handler på, og hvis risiko stiger.
 
 ### Hvor længe en indikator forbliver aktiv
 
@@ -136,19 +162,19 @@ Tabellen **Indikatorer** viser indikatorerne, som de er gemt, med en **Status** 
 
 ### Mærket, når begivenheder ankommer
 
-Hver indkommende sikkerhedsbegivenhed, fra indtagelses-API'et eller en forbindelse, tjekkes mod dine aktive indikatorer, før den gemmes. Når en af dens observables (de IP-adresser, værter, domæner, hashes og brugere, der er taget fra begivenheden) er lig med en indikators værdi, stemples begivenheden med disse attributter:
+Hver indkommende sikkerhedsbegivenhed, fra indtagelses-API'et eller en forbindelse, tjekkes mod dine aktive indikatorer, før den gemmes. Når en af dens observables (de IP-adresser, værter, domæner, hashes og brugere, der er taget fra begivenheden) er lig med en indikators værdi eller er en adresse i en indikators interval, stemples begivenheden med disse attributter:
 
 | Attribut | Værdi |
 | --- | --- |
 | `threat.matched` | Altid `"true"` på en mærket begivenhed |
-| `threat.indicator_id` | STIX-indikatorens ID, eller `list` eller `google-secops` for de kilder |
+| `threat.indicator_id` | STIX-indikatorens ID, `list` eller `google-secops` for de kilder, eller `crowdsec-decision:<id>` for en CrowdSec-beslutning |
 | `threat.indicator_type` | Indikatorens type, f.eks. `ipv4-addr` eller `file-hash-sha256` |
-| `threat.indicator_value` | Den matchede værdi, med små bogstaver |
+| `threat.indicator_value` | Den matchede værdi, med små bogstaver: selve intervallet for en adresse i et interval |
 | `threat.feed` / `threat.feed_id` | Det feed, indikatoren kom fra |
 | `threat.confidence` | Indikatorens STIX-confidence |
 | `threat.match_count` | Hvor mange af begivenhedens observables der matchede en indikator |
 
-Når flere indikatorer matcher én begivenhed, er det den med den højeste confidence, der udfylder disse værdier. Det er almindelige attributter, så du kan søge på dem under **Begivenheder**, filtrere monitorer for sikkerhedsbegivenheder med dem og bruge dem i detektionsregler:
+Når flere indikatorer matcher én begivenhed, er det den med den højeste confidence, der udfylder disse værdier, og af to lige sikre den smalleste. Det er almindelige attributter, så du kan søge på dem under **Begivenheder**, filtrere monitorer for sikkerhedsbegivenheder med dem og bruge dem i detektionsregler:
 
 ```yaml title="threat-intel-logon.yml"
 title: High-confidence indicator in a successful logon
@@ -182,7 +208,7 @@ Hvert minut matches hvert aktiveret feeds aktive indikatorer mod de begivenheder
 | Attribut | Værdi |
 | --- | --- |
 | `oneuptime.threat.feed_id` / `oneuptime.threat.feed_name` | Feedet |
-| `oneuptime.threat.indicator_id` | STIX-indikatorens ID, eller `list` eller `google-secops` for de kilder |
+| `oneuptime.threat.indicator_id` | STIX-indikatorens ID, `list` eller `google-secops` for de kilder, eller `crowdsec-decision:<id>` for en CrowdSec-beslutning |
 | `oneuptime.threat.indicator_type` / `oneuptime.threat.indicator_value` | Det, der matchede |
 | `oneuptime.threat.confidence` | Indikatorens confidence |
 | `oneuptime.threat.match_count` | Hvor mange begivenheder der ligger bag dette fund |
@@ -239,6 +265,10 @@ Matchning sammenligner en indikators værdi med en begivenheds observables, ikke
 Forbindelsens tjenestekonto kan ikke søge i indikatormatches: giv den `roles/chronicle.viewer`. Hvis forbindelsen er slettet, siger feedet det: rediger det, og vælg en anden **Google SecOps-forbindelse**.
 :::
 
+:::details Et CrowdSec-feeds Seneste fejl siger, at Local API afviste bouncer-API-nøglen
+Local API'en kender ingen bouncer med den nøgle: Tilføj en med `sudo cscli bouncers add oneuptime-threat-intel`, og gem dens nøgle med **Opdater legitimationsoplysninger**. `could not be reached` betyder, at Local API'en lytter et sted, hvor OneUptime ikke kan nå den, på `127.0.0.1`, medmindre `api.server.listen_uri` siger andet, og `HTTP 404`, at **Local API-URL** ikke er en Local API's: Det er adressen i en bouncers `api_url`, uden `/v1`.
+:::
+
 :::details Et match åbnede ingen advarsel
 **Advarsler og hændelser** står på **Erklær en hændelse** eller **Ingen af dem**, eller en advarsel for det samme feed og den samme værdi er stadig åben, og senere match lægges ind i den. Et projekt skal have mindst én advarselsalvorlighed, for at et feed kan åbne advarsler.
 :::
@@ -248,5 +278,6 @@ Forbindelsens tjenestekonto kan ikke søge i indikatormatches: giv den `roles/ch
 :::cards
 - [Sikkerhedsbegivenheder](/docs/telemetry/security-events): Send begivenheder, søg i dem, og skriv detektionsregler.
 - [Google SecOps](/docs/integrations/google-secops): Hent Chronicles detektioner og begivenheder ind.
+- [CrowdSec](/docs/integrations/crowdsec): Læs dets beslutninger som et feed, og bandlys adresserne på din blokeringsliste i det.
 - [Tilladelsesreference](/docs/permissions/reference): Security-rollerne, og hvad hver af dem kan.
 :::

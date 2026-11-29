@@ -132,8 +132,6 @@ const LEAVE_QUESTION_FILE: string =
   "App/FeatureSet/Dashboard/src/Components/UnsavedChanges/LeaveWithoutSavingQuestion.tsx";
 const SAVE_BAR_FILE: string =
   "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayersSaveBar.tsx";
-const LAYER_CONFIG_FORM_FILE: string =
-  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm.tsx";
 
 const HELD_CHANGES_LABELS: Array<{ label: string; drawnBy: Array<string> }> = [
   {
@@ -175,10 +173,6 @@ const HELD_CHANGES_LABELS: Array<{ label: string; drawnBy: Array<string> }> = [
   },
   { label: "Reload layers", drawnBy: [SAVE_BAR_FILE, 'title="Reload layers"'] },
   { label: "Add Layer", drawnBy: [LAYERS_FILE, 'title="Add Layer"'] },
-  {
-    label: "Save Layer",
-    drawnBy: [LAYER_CONFIG_FORM_FILE, 'submitButtonText={"Save Layer"}'],
-  },
 ];
 
 const QUESTION: string = "Who takes turns?";

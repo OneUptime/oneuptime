@@ -308,6 +308,7 @@ describe("a number for incoming calls, verified by SMS", () => {
       serverAccount: true,
       balanceInCents: 50,
     });
+    getJestSpyOn(UserCallService, "findOneBy").mockResolvedValue(null);
 
     await expect(
       UserIncomingCallNumberService.getReasonCodeCannotBeSent(PROJECT_ID),

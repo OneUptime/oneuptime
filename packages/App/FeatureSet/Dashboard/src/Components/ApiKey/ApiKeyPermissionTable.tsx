@@ -14,8 +14,10 @@ import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -79,6 +81,8 @@ export interface ComponentProps {
   currentProject: Project | null;
   // How many rows the table holds after each load.
   onPermissionCountChange?: ((count: number) => void) | undefined;
+  // Changes whenever Product Access saves a level: read again.
+  refreshToggle?: string | undefined;
   /*
    * How many custom roles the key has (folded under More settings): with
    * one, the empty allow card says the roles give the key its access
@@ -104,6 +108,9 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
     useState<CreatePermissionType>(CreatePermissionType.RoleBased);
 
   const [showCreateForm, setShowCreateForm] = useState<boolean>(false);
+  const [isEditingRow, setIsEditingRow] = useState<boolean>(false);
+  const selectedMultiPermissionsRef: MutableRefObject<Array<Permission>> =
+    React.useRef<Array<Permission>>([]);
 
   // What the Add dialog is called: what the button that opened it said.
   const createDialogWords: AddPermissionDialogWords =
@@ -119,6 +126,8 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
   const openCreateForm: OpenCreateFormFunction = (
     type: CreatePermissionType,
   ): void => {
+    setIsEditingRow(false);
+    selectedMultiPermissionsRef.current = [];
     setCreatePermissionType(type);
     setShowCreateForm(false);
     setTimeout(() => {
@@ -185,6 +194,10 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
       ) => {
         return (
           <PermissionPicker
+            isMultiSelect={!isEditingRow}
+            onMultiChange={(values: Array<Permission>) => {
+              selectedMultiPermissionsRef.current = values;
+            }}
             onChange={(value: Permission | null) => {
               customElementProps.onChange?.(value);
             }}
@@ -251,6 +264,7 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
   return (
     <ModelTable<ApiKeyPermission>
       modelType={ApiKeyPermission}
+      refreshToggle={props.refreshToggle}
       id={
         isBlock ? "api-key-block-permission-table" : "api-key-permission-table"
       }
@@ -295,8 +309,57 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
       }
       onBeforeEdit={(item: ApiKeyPermission): Promise<ApiKeyPermission> => {
         // Edit is the one-permission list, whichever way the row was added.
+        setIsEditingRow(true);
+        selectedMultiPermissionsRef.current = [];
         setCreatePermissionType(CreatePermissionType.Granular);
         return Promise.resolve(item);
+      }}
+      onCreateEditModalClose={() => {
+        setIsEditingRow(false);
+        selectedMultiPermissionsRef.current = [];
+      }}
+      onCreateSuccess={async (
+        createdItem: ApiKeyPermission,
+        modalType?: ModalType,
+      ): Promise<ApiKeyPermission> => {
+        const extras: Array<Permission> =
+          modalType === ModalType.Create &&
+          (isBlock || createPermissionType === CreatePermissionType.Granular)
+            ? selectedMultiPermissionsRef.current.filter(
+                (perm: Permission): boolean => {
+                  return perm !== createdItem.permission;
+                },
+              )
+            : [];
+
+        selectedMultiPermissionsRef.current = [];
+
+        if (extras.length > 0 && currentProject && currentProject._id) {
+          const projectId: ObjectID = new ObjectID(currentProject._id);
+
+          for (const extraPermission of extras) {
+            const extraRow: ApiKeyPermission = new ApiKeyPermission();
+            extraRow.apiKeyId = apiKeyId;
+            extraRow.projectId = projectId;
+            extraRow.permission = extraPermission;
+            extraRow.isBlockPermission = isBlock;
+
+            if (
+              PermissionScopeNarrowing.isNarrowedByLabels(extraPermission) &&
+              createdItem.labels &&
+              createdItem.labels.length > 0
+            ) {
+              extraRow.labels = createdItem.labels;
+            }
+
+            await ModelAPI.create({
+              model: extraRow,
+              modelType: ApiKeyPermission,
+            });
+          }
+        }
+
+        return createdItem;
       }}
       createEditFromRef={formRef}
       query={{

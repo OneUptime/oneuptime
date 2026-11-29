@@ -1647,7 +1647,7 @@ describe("Core Concepts", () => {
     expect(incidentRules[incidentRules.length - 1]).toBe("Audit Logs");
 
     for (const rule of incidentRules.filter((item: string): boolean => {
-      return item !== "Audit Logs";
+      return item !== "Audit Logs" && item !== "All Rules";
     })) {
       expect({ rule: rule, named: rules.includes(rule) }).toEqual({
         rule: rule,

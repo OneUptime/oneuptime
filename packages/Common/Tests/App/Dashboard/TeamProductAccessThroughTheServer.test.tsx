@@ -74,6 +74,13 @@ import TeamProductAccess, {
   TEAM_PRODUCT_ACCESS_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Team/TeamProductAccess";
 import {
+  getUnifiedProductAccessEntries,
+  groupUnifiedEntriesAsTheMenuDoes,
+  UNIFIED_PRODUCTS,
+  UnifiedProductGroup,
+  UnifiedProductRow,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/UnifiedProductAccess";
+import {
   LEVEL_BLOCKED_SOMEWHERE,
   LEVEL_DESCRIPTIONS,
   LEVEL_FROM_CUSTOM_ROLE,
@@ -107,7 +114,6 @@ import PermissionScope from "../../../Types/Database/AccessControl/PermissionSco
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import ProductKey from "../../../Types/Product/ProductKey";
-import { PRODUCTS_WITH_LEVELS } from "../../../Types/Product/ProductLevels";
 import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 import { MoreMenuItem } from "../../../UI/Components/Navbar/NavBar";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
@@ -574,13 +580,14 @@ describe("the card lists every product with levels, as the products menu does", 
     expect(levelShown(ProductKey.Ceph)).toBe("No access");
 
     const items: Array<MoreMenuItem> = menuItems();
-    const inMenuOrder: Array<ProductKey> = items
-      .map((item: MoreMenuItem): ProductKey => {
-        return item.key as ProductKey;
-      })
-      .filter((product: ProductKey): boolean => {
-        return PRODUCTS_WITH_LEVELS.includes(product);
+    const expectedOrder: Array<string> = groupUnifiedEntriesAsTheMenuDoes(
+      getUnifiedProductAccessEntries([]),
+      items,
+    ).flatMap((group: UnifiedProductGroup<MoreMenuItem>): Array<string> => {
+      return group.rows.map((row: UnifiedProductRow<MoreMenuItem>): string => {
+        return getTeamProductAccessRowTestId(row.entry.product.key);
       });
+    });
 
     const rows: Array<string> = Array.from(
       screen
@@ -590,12 +597,14 @@ describe("the card lists every product with levels, as the products menu does", 
       return row.getAttribute("data-testid") || "";
     });
 
-    expect(rows).toEqual(
-      inMenuOrder.map((product: ProductKey): string => {
-        return getTeamProductAccessRowTestId(product);
-      }),
-    );
-    expect(rows).toHaveLength(PRODUCTS_WITH_LEVELS.length);
+    expect(rows).toEqual(expectedOrder);
+    expect(rows).toHaveLength(UNIFIED_PRODUCTS.length);
+    // Both legacy areas (Incidents, Telemetry, Settings, Billing) and ProductLevels (Cloud) live in the same matrix.
+    expect(rows).toContain(getTeamProductAccessRowTestId(ProductKey.Incidents));
+    expect(rows).toContain(getTeamProductAccessRowTestId("telemetry"));
+    expect(rows).toContain(getTeamProductAccessRowTestId("settings"));
+    expect(rows).toContain(getTeamProductAccessRowTestId("billing"));
+    expect(rows).toContain(getTeamProductAccessRowTestId(ProductKey.Cloud));
 
     // Named as the menu names it, under the menu's group.
     const cloud: MoreMenuItem = items.find((item: MoreMenuItem): boolean => {
@@ -642,13 +651,13 @@ describe("the card lists every product with levels, as the products menu does", 
     );
     // A block the team has on a hidden product is never out of sight.
     expect(shown()).toContain(getTeamProductAccessRowTestId(ProductKey.Podman));
-    expect(shown()).toHaveLength(PRODUCTS_WITH_LEVELS.length - 2);
+    expect(shown()).toHaveLength(UNIFIED_PRODUCTS.length - 2);
 
     await act(async (): Promise<void> => {
       fireEvent.click(screen.getByRole("button", { name: SHOW_ALL_PRODUCTS }));
     });
 
-    expect(shown()).toHaveLength(PRODUCTS_WITH_LEVELS.length);
+    expect(shown()).toHaveLength(UNIFIED_PRODUCTS.length);
     expect(
       screen.getByRole("button", { name: SHOW_FEWER_PRODUCTS }),
     ).toBeTruthy();
@@ -998,5 +1007,79 @@ describe("in German", () => {
     expect(
       within(rowOf(ProductKey.Cloud)).getByText(titleOf(ProductKey.Cloud)),
     ).toBeTruthy();
+  });
+});
+
+describe("unified legacy areas, per-row scope, and starter team presets", () => {
+  test("legacy areas such as Incidents are saved directly in the unified matrix", async () => {
+    seed([]);
+    draw();
+    await loaded();
+
+    await openLevels(ProductKey.Incidents);
+    await pickLevel("Member");
+    await saved(ProductKey.Incidents);
+
+    expect(teamPermissions()).toEqual([Permission.IncidentMember]);
+    expect(levelShown(ProductKey.Incidents)).toBe("Member");
+  });
+
+  test("per-row scope lets an admin narrow a product role to Owned directly in the matrix", async () => {
+    seed([
+      teamRow(
+        "10289000-0000-4000-8000-000000000701",
+        Permission.IncidentMember,
+      ),
+    ]);
+    draw();
+    await loaded();
+
+    const scopeBox: HTMLElement = within(
+      rowOf(ProductKey.Incidents),
+    ).getByTestId(
+      `${getTeamProductAccessRowTestId(ProductKey.Incidents)}-scope`,
+    );
+
+    await act(async (): Promise<void> => {
+      fireEvent.keyDown(within(scopeBox).getByRole("combobox"), {
+        key: "ArrowDown",
+        code: "ArrowDown",
+      });
+    });
+    await pickLevel("Owned resources");
+    await saved(ProductKey.Incidents);
+
+    expect(permissions.rows).toHaveLength(1);
+    expect(permissions.rows[0]!["permission"]).toBe(Permission.IncidentMember);
+    expect(permissions.rows[0]!["scope"]).toBe(PermissionScope.Owned);
+  });
+
+  test("applying a 1-click starter team preset grants its bundle of roles", async () => {
+    seed([]);
+    const drawn: Drawn = draw();
+    await loaded();
+
+    const presetButton: HTMLElement = screen.getByTestId(
+      `${TEAM_PRODUCT_ACCESS_TEST_ID}-preset-status-page-editor-button`,
+    );
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(presetButton);
+    });
+
+    await waitFor(() => {
+      expect(teamPermissions()).toEqual(
+        [
+          Permission.IncidentViewer,
+          Permission.MonitorViewer,
+          Permission.ScheduledMaintenanceMember,
+          Permission.StatusPageMember,
+        ].sort(),
+      );
+      expect(levelShown(ProductKey.StatusPages)).toBe("Member");
+      expect(levelShown(ProductKey.Incidents)).toBe("Viewer");
+    }, WAIT);
+
+    expect(drawn.onLevelChange).toHaveBeenCalled();
   });
 });

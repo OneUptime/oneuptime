@@ -186,6 +186,10 @@ export function getOnCallDutyBreadcrumbs(
       "View On-Call Schedule",
       "Layers",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES,
+      ["Project", "On-Call", "Schedules", "View On-Call Schedule", "Overrides"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OWNERS, [
       "Project",
       "On-Call",

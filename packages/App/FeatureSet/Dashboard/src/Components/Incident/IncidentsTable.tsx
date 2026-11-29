@@ -1101,9 +1101,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         !isLoading && (
           <NoTemplatesYetModal
             title="No Incident Templates"
-            description="This project has no incident templates yet. Create them in Incidents → Settings → Incident Templates."
+            description="This project has no incident templates yet. Create them in Incidents → Settings → Templates & Notes."
             templatesRoute={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES] as Route,
+              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES] as Route,
             )}
             onClose={() => {
               setShowIncidentTemplateModal(false);

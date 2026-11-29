@@ -394,7 +394,22 @@ describe("a list address that does not answer with a list", () => {
         now: NOW,
       }),
     ).rejects.toThrow(
-      "The list has 2 lines but no IP address, domain, URL or file hash OneUptime can match.",
+      "The list has 2 lines but no IP address, address range, domain, URL or file hash OneUptime can match.",
+    );
+
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+
+  test("a list of ranges too broad to match is refused as text with no indicator is, and nothing is let go", async () => {
+    holding(["192.0.2.10"]);
+
+    await expect(
+      ThreatIntelListSource.poll(buildFeed(), {
+        fetchImplementation: serving("0.0.0.0/0\n::/0").fetch,
+        now: NOW,
+      }),
+    ).rejects.toThrow(
+      "The list has 2 lines but no IP address, address range, domain, URL or file hash OneUptime can match (2 address ranges are too broad to match).",
     );
 
     expect(insertSpy).not.toHaveBeenCalled();
@@ -513,7 +528,9 @@ describe("what the feed's Last poll says", () => {
   const base: ListFeedPollResult = {
     lines: 3,
     indicators: 1234,
+    ranges: 0,
     duplicates: 0,
+    broadRanges: 0,
     unsupported: 0,
     overLimit: 0,
     unchanged: false,
@@ -531,9 +548,22 @@ describe("what the feed's Last poll says", () => {
       { ...base, letGo: 3 },
       "Read 1,234 indicators from the list, revoked 3 indicators no longer on it.",
     ],
+    // The ranges the list holds are counted among its indicators (#11518).
+    [
+      { ...base, ranges: 56 },
+      "Read 1,234 indicators (56 address ranges) from the list.",
+    ],
+    [
+      { ...base, ranges: 1, unchanged: true },
+      "The list has not changed: 1,234 indicators (1 address range).",
+    ],
+    [
+      { ...base, broadRanges: 2 },
+      "Read 1,234 indicators from the list, skipped 2 address ranges too broad to match (wider than /8, or /16 for IPv6).",
+    ],
     [
       { ...base, unsupported: 2 },
-      "Read 1,234 indicators from the list, skipped 2 lines OneUptime cannot match (an address range or a word).",
+      "Read 1,234 indicators from the list, skipped 2 lines OneUptime cannot match (a word, or a line too long).",
     ],
     [
       { ...base, overLimit: 10 },
@@ -589,25 +619,36 @@ describe("a list behind a sign-in (CrowdSec's Raw IP List)", () => {
     );
   });
 
-  test("reads its addresses as the list's indicators; a range IP aggregation made is counted as unsupported, as any range is", async () => {
+  test("reads its addresses and the ranges IP aggregation made as the list's indicators", async () => {
     const result: ListFeedPollResult = await ThreatIntelListSource.poll(
       crowdsecFeed(),
       { fetchImplementation: serving(CROWDSEC_RAW_IP_LIST).fetch, now: NOW },
     );
 
-    // Threat intel matches one address at a time: the docs say to turn IP aggregation off.
+    // A range is matched by every address in it (#11518): IP aggregation may stay on.
     expect(result).toMatchObject({
       lines: 4,
-      indicators: 2,
-      unsupported: 2,
+      indicators: 4,
+      ranges: 2,
+      unsupported: 0,
     });
     expect(
       insertedRows()
         .map((row: JSONObject): string => {
-          return String(row["indicatorValue"]);
+          return `${String(row["indicatorType"])} ${String(row["indicatorValue"])}`;
         })
         .sort(),
-    ).toEqual(["192.0.2.10", "203.0.113.77"]);
+    ).toEqual(
+      [
+        "ipv4-addr 192.0.2.10",
+        "ipv4-addr 198.51.100.0/24",
+        "ipv4-addr 203.0.113.77",
+        "ipv6-addr 2001:db8::/48",
+      ].sort(),
+    );
+    expect(ThreatIntelListSource.describeResult(result)).toBe(
+      "Read 4 indicators (2 address ranges) from the list.",
+    );
   });
 
   test("a list without a sign-in is asked for with no credential at all", async () => {

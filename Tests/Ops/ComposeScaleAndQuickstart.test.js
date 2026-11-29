@@ -1,0 +1,559 @@
+"use strict";
+
+/**
+ * Regression suite for Docker Compose zero-friction deployment, low-RAM OOM
+ * fixes, datastore parameterization, graceful stop periods, healthchecks,
+ * scale profiles, and standalone quickstart (#11754).
+ */
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const {
+  REPO_ROOT,
+  configExampleSettings,
+  hasDockerCompose,
+  readCompose,
+  renderCompose,
+} = require("./Utils/ComposePorts");
+const { parseXml } = require("./Utils/Xml");
+
+const REQUIRE_DOCKER = process.env.RUN_COMPOSE_DATABASE_RUNTIME_TESTS === "1";
+const describeWithCompose =
+  REQUIRE_DOCKER || hasDockerCompose() ? describe : describe.skip;
+
+function readText(relativePath) {
+  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+}
+
+function unescapeComposeDollars(str) {
+  return str.split("$$").join("$");
+}
+
+function renderWithProfiles(files, profiles, extraEnv) {
+  const env = Object.assign(
+    { PATH: process.env.PATH, HOME: process.env.HOME || "" },
+    Object.fromEntries(configExampleSettings()),
+    extraEnv || {},
+  );
+  const args = ["compose", "--project-directory", REPO_ROOT];
+
+  for (const file of files) {
+    args.push("-f", path.join(REPO_ROOT, file));
+  }
+
+  for (const profile of profiles || []) {
+    args.push("--profile", profile);
+  }
+
+  args.push("config", "--format", "json");
+
+  const result = spawnSync("docker", args, {
+    cwd: REPO_ROOT,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+
+  if (result.status !== 0) {
+    throw new Error(
+      `docker compose config failed (${result.status}): ${result.stderr}`,
+    );
+  }
+
+  return {
+    config: JSON.parse(result.stdout),
+    stderr: result.stderr || "",
+  };
+}
+
+describe("1. Low-RAM Valkey OOM fix & REDISCLI_AUTH healthcheck", () => {
+  const base = readCompose("docker-compose.base.yml");
+  const lowRam = readCompose("docker-compose.low-ram.yml");
+
+  test("valkey evaluates VALKEY_MAX_MEMORY and VALKEY_PASSWORD inside container startup via sh -c + exec", () => {
+    const valkey = base.services.valkey;
+
+    expect(valkey.environment.VALKEY_MAX_MEMORY).toBe(
+      "${VALKEY_MAX_MEMORY:-2gb}",
+    );
+    expect(valkey.environment.VALKEY_PASSWORD).toBe(
+      "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}",
+    );
+    expect(valkey.command).toContain("exec valkey-server");
+    expect(valkey.command).toContain(
+      '--maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"',
+    );
+    expect(valkey.command).toContain('--requirepass "$$VALKEY_PASSWORD"');
+    expect(lowRam.services.valkey.environment.VALKEY_MAX_MEMORY).toBe("256mb");
+  });
+
+  test("shell execution of valkey command honors container VALKEY_MAX_MEMORY=256mb over default 2gb", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-vk-cmd-"));
+
+    try {
+      const argsFile = path.join(tmpDir, "args.txt");
+      fs.writeFileSync(
+        path.join(tmpDir, "valkey-server"),
+        `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "$ARGS_FILE"\n`,
+        { mode: 0o755 },
+      );
+
+      // Extract the script body passed to `sh -c '...'` from docker-compose.base.yml.
+      const match = base.services.valkey.command.match(/sh -c '([\s\S]+)'$/);
+      expect(match).not.toBeNull();
+      const containerScript = unescapeComposeDollars(match[1]);
+
+      const run = spawnSync("sh", ["-c", containerScript], {
+        encoding: "utf8",
+        env: {
+          PATH: `${tmpDir}${path.delimiter}${process.env.PATH}`,
+          ARGS_FILE: argsFile,
+          VALKEY_PASSWORD: "secret-value",
+          VALKEY_MAX_MEMORY: "256mb",
+        },
+      });
+
+      expect(run.status).toBe(0);
+      const argv = fs.readFileSync(argsFile, "utf8").trim().split("\n");
+      const maxmemIdx = argv.indexOf("--maxmemory");
+      expect(maxmemIdx).toBeGreaterThan(-1);
+      expect(argv[maxmemIdx + 1]).toBe("256mb");
+
+      const passIdx = argv.indexOf("--requirepass");
+      expect(passIdx).toBeGreaterThan(-1);
+      expect(argv[passIdx + 1]).toBe("secret-value");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("valkey healthcheck uses REDISCLI_AUTH (never -a argv) and enforces PONG", () => {
+    const [kind, cmd] = base.services.valkey.healthcheck.test;
+    expect(kind).toBe("CMD-SHELL");
+    expect(cmd).toContain('REDISCLI_AUTH="$$VALKEY_PASSWORD"');
+    expect(cmd).not.toMatch(/\s-a\s/);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-vk-hc-"));
+
+    try {
+      const argvLog = path.join(tmpDir, "argv.txt");
+      const authLog = path.join(tmpDir, "auth.txt");
+      fs.writeFileSync(
+        path.join(tmpDir, "valkey-cli"),
+        [
+          "#!/bin/sh",
+          'printf "%s\\n" "$@" > "$ARGV_LOG"',
+          'printf "%s" "${REDISCLI_AUTH:-}" > "$AUTH_LOG"',
+          'if [ "${STUB_EXPECTED_PASS:-}" != "${REDISCLI_AUTH:-}" ]; then',
+          '  echo "NOAUTH Authentication required."',
+          "  exit 0",
+          "fi",
+          'echo "PONG"',
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const containerCmd = unescapeComposeDollars(cmd);
+
+      const ok = spawnSync("sh", ["-c", containerCmd], {
+        encoding: "utf8",
+        env: {
+          PATH: `${tmpDir}${path.delimiter}${process.env.PATH}`,
+          ARGV_LOG: argvLog,
+          AUTH_LOG: authLog,
+          VALKEY_PASSWORD: "s3cr3t-password",
+          STUB_EXPECTED_PASS: "s3cr3t-password",
+        },
+      });
+      expect(ok.status).toBe(0);
+      expect(fs.readFileSync(argvLog, "utf8").trim()).toBe("ping");
+      expect(fs.readFileSync(authLog, "utf8")).toBe("s3cr3t-password");
+
+      const badAuth = spawnSync("sh", ["-c", containerCmd], {
+        encoding: "utf8",
+        env: {
+          PATH: `${tmpDir}${path.delimiter}${process.env.PATH}`,
+          ARGV_LOG: argvLog,
+          AUTH_LOG: authLog,
+          VALKEY_PASSWORD: "wrong-password",
+          STUB_EXPECTED_PASS: "s3cr3t-password",
+        },
+      });
+      expect(badAuth.status).not.toBe(0);
+
+      const emptyPass = spawnSync("sh", ["-c", containerCmd], {
+        encoding: "utf8",
+        env: {
+          PATH: `${tmpDir}${path.delimiter}${process.env.PATH}`,
+          ARGV_LOG: argvLog,
+          AUTH_LOG: authLog,
+          VALKEY_PASSWORD: "",
+          STUB_EXPECTED_PASS: "",
+        },
+      });
+      expect(emptyPass.status).toBe(0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("2. Parameterized Postgres & ClickHouse tuning", () => {
+  const base = readCompose("docker-compose.base.yml");
+  const settings = configExampleSettings();
+
+  test("Clickhouse/config.d/memory-and-concurrency.xml uses from_env + replace=1 with defaults", () => {
+    const xml = readText("Clickhouse/config.d/memory-and-concurrency.xml");
+    parseXml(xml, "Clickhouse/config.d/memory-and-concurrency.xml");
+
+    expect(xml).toContain(
+      '<max_concurrent_queries from_env="CLICKHOUSE_MAX_CONCURRENT_QUERIES" replace="1">10000</max_concurrent_queries>',
+    );
+    expect(xml).toContain(
+      '<max_server_memory_usage_to_ram_ratio from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO" replace="1">0.8</max_server_memory_usage_to_ram_ratio>',
+    );
+    expect(xml).toContain(
+      '<mark_cache_size from_env="CLICKHOUSE_MARK_CACHE_SIZE" replace="1">536870912</mark_cache_size>',
+    );
+    expect(xml).toContain(
+      '<index_mark_cache_size from_env="CLICKHOUSE_INDEX_MARK_CACHE_SIZE" replace="1">268435456</index_mark_cache_size>',
+    );
+  });
+
+  test("docker-compose.base.yml exports non-empty ClickHouse tuning defaults", () => {
+    const env = base.services.clickhouse.environment;
+    expect(env.CLICKHOUSE_MAX_CONCURRENT_QUERIES).toBe(
+      "${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-10000}",
+    );
+    expect(env.CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO).toBe(
+      "${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}",
+    );
+    expect(env.CLICKHOUSE_MARK_CACHE_SIZE).toBe(
+      "${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}",
+    );
+    expect(env.CLICKHOUSE_INDEX_MARK_CACHE_SIZE).toBe(
+      "${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-268435456}",
+    );
+  });
+
+  test("config.example.env documents all Postgres and ClickHouse tuning vars as empty so overlays apply", () => {
+    for (const key of [
+      "POSTGRES_SHM_SIZE",
+      "POSTGRES_MAX_CONNECTIONS",
+      "POSTGRES_SHARED_BUFFERS",
+      "POSTGRES_EFFECTIVE_CACHE_SIZE",
+      "POSTGRES_WORK_MEM",
+      "POSTGRES_MAINTENANCE_WORK_MEM",
+      "POSTGRES_AUTOVACUUM_WORK_MEM",
+      "POSTGRES_AUTOVACUUM_MAX_WORKERS",
+      "CLICKHOUSE_MAX_CONCURRENT_QUERIES",
+      "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO",
+      "CLICKHOUSE_MARK_CACHE_SIZE",
+      "CLICKHOUSE_INDEX_MARK_CACHE_SIZE",
+      "CLICKHOUSE_BACKUP_DESTINATION",
+    ]) {
+      expect(settings.get(key)).toBe("");
+    }
+    expect(settings.get("CLICKHOUSE_NATIVE_BACKUP")).toBe("false");
+  });
+});
+
+describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () => {
+  const base = readCompose("docker-compose.base.yml");
+  const prod = readCompose("docker-compose.yml");
+
+  test("datastores set stop_grace_period: 60s and app/runtime services set 30s", () => {
+    for (const datastore of ["postgres", "clickhouse", "valkey"]) {
+      expect(base.services[datastore].stop_grace_period).toBe("60s");
+    }
+
+    for (const service of [
+      "app",
+      "ingress",
+      "probe-1",
+      "probe-2",
+      "global-runner",
+      "home",
+      "test-server",
+      "clamav",
+    ]) {
+      expect(base.services[service].stop_grace_period).toBe("30s");
+    }
+  });
+
+  test("app, ingress, probe-1, probe-2, and global-runner define healthchecks", () => {
+    expect(base.services.app.healthcheck.test.join(" ")).toContain(
+      "/status/ready",
+    );
+    expect(base.services.ingress.environment.PORT).toBe("7851");
+    expect(base.services.ingress.healthcheck.test.join(" ")).toContain(
+      "/status/ready",
+    );
+    expect(base.services["probe-1"].healthcheck.test.join(" ")).toContain(
+      "/status/ready",
+    );
+    expect(base.services["probe-2"].healthcheck.test.join(" ")).toContain(
+      "/status/ready",
+    );
+    expect(base.services["global-runner"].healthcheck.test.join(" ")).toContain(
+      "/status/live",
+    );
+  });
+
+  test("docker-compose.yml waits for app healthy before starting ingress, probe-1, and global-runner", () => {
+    expect(prod.services.ingress.depends_on.app).toEqual({
+      condition: "service_healthy",
+    });
+    expect(prod.services["probe-1"].depends_on.app).toEqual({
+      condition: "service_healthy",
+    });
+    expect(prod.services["probe-1"].depends_on.ingress).toEqual({
+      condition: "service_healthy",
+    });
+    expect(prod.services["global-runner"].depends_on.app).toEqual({
+      condition: "service_healthy",
+    });
+  });
+});
+
+describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
+  const scale = readCompose("docker-compose.scale.yml");
+  const quickstart = readCompose("compose.quickstart.yml");
+  const helmValues = readCompose("HelmChart/Public/oneuptime/values.yaml");
+
+  test("docker-compose.scale.yml defines worker, telemetry-writer, and pgbouncer profiles cleanly", () => {
+    expect(scale.services.worker.profiles).toEqual(["worker"]);
+    expect(scale.services.worker.stop_grace_period).toBe("30s");
+    expect(scale.services.worker.environment.DISABLE_QUEUE_WORKERS).toBe(
+      "false",
+    );
+    expect(scale.services.worker.environment.RECEIVES_INGRESS_TRAFFIC).toBe(
+      "false",
+    );
+    expect(
+      scale.services.worker.environment.RUN_DATABASE_MIGRATIONS_ON_BOOT,
+    ).toBe("false");
+
+    expect(scale.services["telemetry-writer"].profiles).toEqual([
+      "telemetry-writer",
+    ]);
+    expect(scale.services["telemetry-writer"].stop_grace_period).toBe("30s");
+    expect(
+      scale.services["telemetry-writer"].environment.DISABLE_QUEUE_WORKERS,
+    ).toBe("true");
+    expect(
+      scale.services["telemetry-writer"].environment.TELEMETRY_WRITER_URL,
+    ).toBe("");
+    expect(
+      scale.services["telemetry-writer"].environment
+        .RUN_DATABASE_MIGRATIONS_ON_BOOT,
+    ).toBe("false");
+
+    const pgb = scale.services.pgbouncer;
+    expect(pgb.profiles).toEqual(["pgbouncer"]);
+    expect(pgb.stop_grace_period).toBe("30s");
+    expect(pgb.ports).toBeUndefined();
+    expect(pgb.image).toBe(
+      `${helmValues.pgbouncer.image.repository}:${helmValues.pgbouncer.image.tag}`,
+    );
+    expect(pgb.command.join(" ")).toContain(
+      `ignore_startup_parameters = ${helmValues.pgbouncer.ignoreStartupParameters}`,
+    );
+    expect(pgb.healthcheck.test.join(" ")).toContain("6432");
+  });
+
+  test("compose.quickstart.yml is self-contained with zero relative host mounts and embedded valid ClickHouse XML configs", () => {
+    const raw = readText("compose.quickstart.yml");
+
+    // No relative bind mounts (e.g., ./Clickhouse/..., ./packages/...) anywhere.
+    expect(raw).not.toMatch(/-\s+\.\/[^\s]+:/);
+    expect(raw).not.toMatch(/seccomp=\.\/packages\//);
+
+    // Embedded ClickHouse configs match the repo's XML drop-ins and parse cleanly.
+    const configNames = [
+      "clickhouse_cluster",
+      "clickhouse_logger",
+      "clickhouse_system_log_ttl",
+      "clickhouse_memory_and_concurrency",
+      "clickhouse_distributed_insert_tuning",
+    ];
+    for (const name of configNames) {
+      expect(quickstart.configs[name]).toBeDefined();
+      expect(typeof quickstart.configs[name].content).toBe("string");
+      parseXml(
+        quickstart.configs[name].content,
+        `compose.quickstart.yml:${name}`,
+      );
+    }
+
+    // Secrets are auto-generated and least-privilege split between server and agent volumes.
+    expect(quickstart.services["init-secrets"]).toBeDefined();
+    expect(quickstart.services["init-secrets"].restart).toBe("no");
+    expect(
+      quickstart.services.postgres.environment.POSTGRES_PASSWORD_FILE,
+    ).toBe("/run/oneuptime-secrets/DATABASE_PASSWORD");
+    expect(quickstart.services["probe-1"].volumes).toEqual([
+      "agent-secrets:/run/oneuptime-agent-secrets:ro",
+    ]);
+    expect(quickstart.services["global-runner"].volumes).toEqual([
+      "agent-secrets:/run/oneuptime-agent-secrets:ro",
+    ]);
+
+    // No datastore ports published; all services define stop_grace_period and healthchecks.
+    for (const ds of ["postgres", "clickhouse", "valkey"]) {
+      expect(quickstart.services[ds].ports).toBeUndefined();
+      expect(quickstart.services[ds].stop_grace_period).toBe("60s");
+      expect(quickstart.services[ds].healthcheck).toBeDefined();
+    }
+    for (const svc of ["app", "ingress", "probe-1", "global-runner"]) {
+      expect(quickstart.services[svc].stop_grace_period).toBe("30s");
+      expect(quickstart.services[svc].healthcheck).toBeDefined();
+    }
+    expect(quickstart.services.valkey.healthcheck.test.join(" ")).toContain(
+      "REDISCLI_AUTH=",
+    );
+    expect(quickstart.services.valkey.healthcheck.test.join(" ")).not.toMatch(
+      /\s-a\s/,
+    );
+  });
+});
+
+describeWithCompose(
+  "Rendered Compose validation via `docker compose config`",
+  () => {
+    test("default stack renders cleanly with parameterized Postgres/ClickHouse defaults and custom overrides", () => {
+      const renderedDefault = renderCompose(["docker-compose.yml"]);
+      const pgCmdDefault = renderedDefault.services.postgres.command.join(" ");
+
+      expect(pgCmdDefault).toContain("max_connections=500");
+      expect(pgCmdDefault).toContain("shared_buffers=256MB");
+      expect(pgCmdDefault).toContain("effective_cache_size=3GB");
+      expect(pgCmdDefault).toContain("work_mem=4MB");
+      expect(pgCmdDefault).toContain("maintenance_work_mem=128MB");
+      expect(pgCmdDefault).toContain("autovacuum_work_mem=128MB");
+      expect(pgCmdDefault).toContain("autovacuum_max_workers=4");
+
+      const renderedCustom = renderCompose(["docker-compose.yml"], {
+        POSTGRES_SHARED_BUFFERS: "2GB",
+        POSTGRES_MAX_CONNECTIONS: "800",
+        CLICKHOUSE_MARK_CACHE_SIZE: "2147483648",
+      });
+      const pgCmdCustom = renderedCustom.services.postgres.command.join(" ");
+      expect(pgCmdCustom).toContain("shared_buffers=2GB");
+      expect(pgCmdCustom).toContain("max_connections=800");
+      expect(
+        renderedCustom.services.clickhouse.environment
+          .CLICKHOUSE_MARK_CACHE_SIZE,
+      ).toBe("2147483648");
+    });
+
+    test("low-ram stack renders cleanly with low-RAM Postgres, ClickHouse, and Valkey 256mb even with config.example.env exported", () => {
+      const { config, stderr } = renderWithProfiles(
+        ["docker-compose.yml", "docker-compose.low-ram.yml"],
+        [],
+      );
+
+      expect(stderr).toBe("");
+      expect(config.services.valkey.environment.VALKEY_MAX_MEMORY).toBe(
+        "256mb",
+      );
+      expect(config.services.postgres.command.join(" ")).toContain(
+        "shared_buffers=128MB",
+      );
+      expect(config.services.postgres.command.join(" ")).toContain(
+        "effective_cache_size=384MB",
+      );
+      expect(config.services.postgres.command.join(" ")).toContain(
+        "max_connections=100",
+      );
+      expect(config.services.postgres.command.join(" ")).toContain(
+        "autovacuum_work_mem=32MB",
+      );
+      expect(config.services.postgres.command.join(" ")).toContain(
+        "autovacuum_max_workers=2",
+      );
+      expect(
+        config.services.clickhouse.environment.CLICKHOUSE_MARK_CACHE_SIZE,
+      ).toBe("67108864");
+      expect(
+        config.services.clickhouse.environment.CLICKHOUSE_INDEX_MARK_CACHE_SIZE,
+      ).toBe("33554432");
+      expect(
+        config.services.clickhouse.environment
+          .CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO,
+      ).toBe("0.7");
+    });
+
+    test("scale stack renders cleanly with worker, telemetry-writer, and pgbouncer profiles enabled and zero warnings", () => {
+      const { config, stderr } = renderWithProfiles(
+        ["docker-compose.yml", "docker-compose.scale.yml"],
+        ["worker", "telemetry-writer", "pgbouncer"],
+      );
+
+      expect(stderr).toBe("");
+      expect(config.services.worker).toBeDefined();
+      expect(config.services["telemetry-writer"]).toBeDefined();
+      expect(config.services.pgbouncer).toBeDefined();
+      expect(config.services.postgres.command.join(" ")).toContain(
+        "shared_buffers=1GB",
+      );
+      expect(config.services.postgres.command.join(" ")).toContain(
+        "effective_cache_size=6GB",
+      );
+      expect(
+        config.services.clickhouse.environment.CLICKHOUSE_MARK_CACHE_SIZE,
+      ).toBe("1073741824");
+      expect(config.services.valkey.environment.VALKEY_MAX_MEMORY).toBe("4gb");
+    });
+
+    test("compose.quickstart.yml renders cleanly from an isolated empty directory with zero .env and zero warnings", () => {
+      const tmpDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "oneuptime-qs-cfg-"),
+      );
+
+      try {
+        const target = path.join(tmpDir, "compose.quickstart.yml");
+        fs.copyFileSync(path.join(REPO_ROOT, "compose.quickstart.yml"), target);
+
+        const result = spawnSync(
+          "docker",
+          ["compose", "-f", target, "config", "--format", "json"],
+          {
+            cwd: tmpDir,
+            env: { PATH: process.env.PATH, HOME: process.env.HOME || "" },
+            encoding: "utf8",
+            maxBuffer: 64 * 1024 * 1024,
+          },
+        );
+
+        expect({ status: result.status, stderr: result.stderr }).toEqual({
+          status: 0,
+          stderr: "",
+        });
+
+        const rendered = JSON.parse(result.stdout);
+        expect(Object.keys(rendered.services).sort()).toEqual([
+          "app",
+          "clickhouse",
+          "global-runner",
+          "ingress",
+          "init-secrets",
+          "postgres",
+          "probe-1",
+          "valkey",
+        ]);
+        expect(Object.keys(rendered.configs).sort()).toEqual([
+          "clickhouse_cluster",
+          "clickhouse_distributed_insert_tuning",
+          "clickhouse_logger",
+          "clickhouse_memory_and_concurrency",
+          "clickhouse_system_log_ttl",
+        ]);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  },
+);

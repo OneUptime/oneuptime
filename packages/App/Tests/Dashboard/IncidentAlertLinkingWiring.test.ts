@@ -770,14 +770,14 @@ describe("the linked alerts lifecycle settings", () => {
     );
   });
 
-  test("the page is mounted in the incidents routes", () => {
+  test("the page is mounted in the incidents routes through Fields & Workflow", () => {
     const code: string = denseRaw("Routes/IncidentsRoutes.tsx");
 
     expect(code).toContain(
-      'importIncidentSettingsLinkedAlertsfrom"../Pages/Incidents/Settings/IncidentLinkedAlertsSettings";',
+      'importIncidentFieldsAndWorkflowSettingsfrom"../Pages/Incidents/Settings/IncidentFieldsAndWorkflowSettings";',
     );
     expect(code).toContain(
-      `<PageRoutepath={IncidentsRoutePath[PageMap.${PAGE_KEY}]||""}element={<IncidentSettingsLinkedAlerts{...props}pageRoute={RouteMap[PageMap.${PAGE_KEY}]asRoute}/>}/>`,
+      `<PageRoutepath={IncidentsRoutePath[PageMap.${PAGE_KEY}]||""}element={<IncidentFieldsAndWorkflowSettings{...props}pageRoute={RouteMap[PageMap.${PAGE_KEY}]asRoute}initialTabName="LinkedAlerts"/>}/>`,
     );
   });
 
@@ -787,7 +787,7 @@ describe("the linked alerts lifecycle settings", () => {
     );
   });
 
-  test("the page is a Settings item of the Incidents side menu, named Linked Alerts", () => {
+  test("the page lights Fields & Workflow in the Incidents side menu", () => {
     const menu: string = dense("Pages/Incidents/SideMenu.tsx");
     const settings: string = sectionBetween(
       menu,
@@ -795,8 +795,9 @@ describe("the linked alerts lifecycle settings", () => {
       "addDeveloperSideMenuSection(",
     );
 
+    expect(settings).toContain('title:"Fields&Workflow",');
     expect(settings).toContain(
-      `{link:{title:"LinkedAlerts",to:RouteUtil.populateRouteParams(RouteMap[PageMap.${PAGE_KEY}]asRoute,),},icon:IconProp.Link,},`,
+      `RouteUtil.populateRouteParams(RouteMap[PageMap.${PAGE_KEY}]asRoute,),`,
     );
   });
 });

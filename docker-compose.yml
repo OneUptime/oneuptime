@@ -48,6 +48,10 @@ services:
       service: probe-1
     depends_on:
       <<: *common-depends-on
+      app:
+        condition: service_healthy
+      ingress:
+        condition: service_healthy
 
   global-runner:
     image: oneuptime/runner:${APP_TAG}
@@ -56,6 +60,8 @@ services:
       service: global-runner
     depends_on:
       <<: *common-depends-on
+      app:
+        condition: service_healthy
 
   # Malware scanning, off unless COMPOSE_PROFILES=clamav (see config.example.env).
   clamav:
@@ -72,6 +78,8 @@ services:
       service: ingress
     depends_on:
       <<: *common-depends-on
+      app:
+        condition: service_healthy
 
 volumes:
   postgres:

@@ -95,6 +95,16 @@ const TeamViewSideMenu: FunctionComponent<ComponentProps> = (
           },
           icon: IconProp.Lock,
         },
+        {
+          link: {
+            title: "Effective Permissions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS] as Route,
+              { modelId: props.modelId },
+            ),
+          },
+          icon: IconProp.ShieldCheck,
+        },
         /*
          * Which rules the members must meet, and who does. It was a
          * section of its own, under a heading of its own name (#9134).

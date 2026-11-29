@@ -3834,8 +3834,13 @@ describe("starting a postmortem from a template or an AI draft", () => {
       new IncidentPostmortemTemplate();
 
     expect(sectionByTitle(incidents, "Settings").items).toContain(
-      "Postmortem Templates",
+      "Templates & Notes",
     );
+    expect(
+      readDashboardSource(
+        "Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+      ),
+    ).toContain('name: "Postmortem Templates"');
     expect(template.getCreateBillingPlan()).toBe(PlanType.Growth);
     expect(starting).toContain(
       `You make them under **Incidents → Settings → Postmortem Templates**: see [Postmortem templates](/docs/incidents/settings#postmortem-templates). On OneUptime Cloud, templates need the ${PlanType.Growth} plan.`,
@@ -4860,8 +4865,13 @@ describe("where each postmortem stands", () => {
     const status: IncidentPostmortemStatus = new IncidentPostmortemStatus();
 
     expect(sectionByTitle(incidents, "Settings").items).toContain(
-      "Postmortem Statuses",
+      "Templates & Notes",
     );
+    expect(
+      readDashboardSource(
+        "Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+      ),
+    ).toContain('name: "Postmortem Statuses"');
     expect(status.singularName).toBe("Postmortem Status");
     expect(
       STATE_SETTINGS_COPY[StateListType.IncidentPostmortemStatus]
