@@ -34,15 +34,18 @@ Een **Dell PowerScale**-cluster wordt op een andere manier gelezen: de agent bev
 
 ```mermaid title="Van het array naar OneUptime"
 flowchart TB
-    collector["Collector"] -->|"FlashArray,<br/>Purity//FA 6.7+"| array["Het array,<br/>poort 443"]
+    collector["Collector"] -->|"FlashArray,<br/>Purity//FA<br/>6.7+"| array["Het array,<br/>poort 443"]
     collector -->|"ouder FlashArray,<br/>FlashBlade"| exporter["Exporter<br/>van Pure"]
     exporter -->|"API-token"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"alleen-lezen gebruiker,<br/>REST-API"| cluster["Het cluster,<br/>poort 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale:<br/>elke node,<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Exporter<br/>van Dell"]
+    dell -->|"gebruikersnaam<br/>en wachtwoord,<br/>REST-API"| powerstore["PowerStore-<br/>cluster,<br/>poort 443"]
+    powerstore -->|"syslog,<br/>poort 5514"| syslog["Syslog-<br/>collector"]
     syslog -->|"OTLP"| oneuptime
 ```
 
