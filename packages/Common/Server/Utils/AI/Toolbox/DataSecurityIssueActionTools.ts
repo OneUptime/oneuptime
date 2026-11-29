@@ -56,9 +56,8 @@ import DataSecurityIssueService from "../../../Services/DataSecurityIssueService
 import QueryPermission from "../../../Types/Database/Permissions/QueryPermission";
 import CodeTaskGate from "../CodeTask/CodeTaskGate";
 import CrudRouteWrites from "../../Database/CrudRouteWrites";
-import DataSecurityButtons, {
-  DATA_SECURITY_ISSUE_PERMISSIONS,
-} from "../../DataSecurity/DataSecurityButtons";
+import DataSecurityButtons from "../../DataSecurity/DataSecurityButtons";
+import { DATA_SECURITY_ISSUE_PERMISSIONS } from "../../DataSecurity/DataSecurityButtonPermissions";
 import TelemetryLeakFix from "../../DataSecurity/TelemetryLeakFix";
 import {
   asksWhenItsCardSaysSo,

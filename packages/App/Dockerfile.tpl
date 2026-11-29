@@ -236,9 +236,11 @@ RUN npm run build-frontends:prod
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which
 # the pruned stages keep (they remove /usr/src/app/build, the type-check's).
 RUN npm run build-docs-css
-# Type-check app source. The JavaScript the image runs is compiled in the
-# pruned stages below, after every bundle is built.
-RUN npm run compile
+# Type-check app server source (not packages/App/Tests, which the pruned stages
+# delete and the Compile workflow type-checks separately via `npm run compile`).
+# The JavaScript the image runs is compiled in the pruned stages below, after
+# every bundle is built.
+RUN npm run compile-server
 # The license terms travel with both images: LICENSE (the Apache License 2.0,
 # after a preamble that carves ee/ out of it) and the NOTICE that repeats that
 # split (the enterprise target adds ee/LICENSE with ee/). Root-owned, so the

@@ -14,6 +14,7 @@ import {
   readSecurityWatchlistPlaceholder,
 } from "../../../../Types/SecurityEvent/SecurityWatchlist";
 import SigmaRuleParser from "../../../../Utils/SecurityEvent/Sigma/SigmaRuleParser";
+import { holdsSecurityScanWord } from "../../../../Utils/SecurityEvent/SecurityScanWords";
 import {
   getSigmaWatchlistKey,
   isSigmaWatchlistRequirement,
@@ -228,8 +229,20 @@ function escapeLikeLiteral(char: string): string {
   return char;
 }
 
+/*
+ * A rule's text. One that holds a word the security scans look for - the
+ * Log4Shell rule's "${jndi:" - is kept out of the query's plan: hex alone
+ * kept it out of what ClickHouse writes down, but its planner folded the
+ * hex and printed the condition, words and all, at Trace or Debug (issue
+ * #10571). Any other text stays a constant the planner can read, so a
+ * bloom filter or token index still prunes by it.
+ */
 function textParam(value: string): Statement {
-  return SQL`${{ type: TableColumnType.Text, value: value }}`;
+  return SQL`${{
+    type: TableColumnType.Text,
+    value: value,
+    keepOutOfPlan: holdsSecurityScanWord(value),
+  }}`;
 }
 
 /*

@@ -35,7 +35,13 @@ import os from "os";
  *     kept-alive connections spread over the replicas KEDA adds. Before
  *     this, an operator who saw connections being closed, or wanted to
  *     know how long a replica spent backed up, had to infer it from the
- *     queue depth.
+ *     queue depth;
+ *   - for each lane in an episode of refusing most of its requests, where
+ *     the episode stands (ProbeSchedulingRefusalAlarm, issues #11322 and
+ *     #11323): only in the view written to Valkey, which a probe's page,
+ *     the master admins' Outage Notifications and OneUptime Health read
+ *     (ProbeSchedulingFleetMetrics.readWorkRefusals), never in
+ *     /metrics/probe-scheduling's answer, which names no replica.
  *
  * ProbeSchedulingFleetMetrics adds up every App replica's view (through
  * Valkey) for /metrics/probe-scheduling, the endpoint KEDA reads. With an
@@ -80,6 +86,21 @@ export interface ProbeSchedulingLaneMetrics extends ProbeSchedulingLaneState {
   reconnectsAsked?: number | undefined;
 }
 
+/*
+ * A lane's episode of refusing most of its requests, as a replica writes it
+ * (ProbeSchedulingRefusalAlarm's RefusalAlarmEpisode): times in ms since
+ * the epoch.
+ */
+export interface ProbeSchedulingRefusalEpisodeSnapshot {
+  lane: string;
+  since: number;
+  lastRefusingAt: number;
+  isRefusingNow: boolean;
+  asked: number;
+  refused: number;
+  probes: number;
+}
+
 export interface ProbeSchedulingMetricsSnapshot {
   // Which App replica: its host name and process.
   replica: string;
@@ -92,12 +113,21 @@ export interface ProbeSchedulingMetricsSnapshot {
   monitorsLateByAnInterval: number;
   monitorTestsHandedOut: number;
   monitorTestWaitSeconds: RollingSummary;
+  /*
+   * Each lane in an episode of refusing most of its requests. Missing from
+   * a view an older replica wrote, which says nothing of it.
+   */
+  refusalEpisodes?: Array<ProbeSchedulingRefusalEpisodeSnapshot> | undefined;
 }
 
 // What the limiter's lanes hold now.
 export type ProbeSchedulingStateReader = (
   lane: ProbeSchedulingLane,
 ) => ProbeSchedulingLaneState;
+
+// The limiter's lanes' refusal episodes now.
+export type ProbeSchedulingRefusalReader =
+  () => Array<ProbeSchedulingRefusalEpisodeSnapshot>;
 
 export interface MonitorHandedOut {
   // When its interval made it due; null for one never scheduled.
@@ -138,6 +168,7 @@ export class ProbeSchedulingMetrics {
   private readonly lateByAnInterval: RollingCount;
   private readonly monitorTestWait: RollingHistogram;
   private stateReader: ProbeSchedulingStateReader | null = null;
+  private refusalReader: ProbeSchedulingRefusalReader | null = null;
 
   public constructor(options: ProbeSchedulingMetricsOptions = {}) {
     this.now = options.now || readClock;
@@ -179,6 +210,23 @@ export class ProbeSchedulingMetrics {
   // The limiter whose lanes the snapshot reports.
   public observe(reader: ProbeSchedulingStateReader): void {
     this.stateReader = reader;
+  }
+
+  // The limiter whose refusal episodes the snapshot reports.
+  public observeRefusals(reader: ProbeSchedulingRefusalReader): void {
+    this.refusalReader = reader;
+  }
+
+  /*
+   * The refusal episodes now; none when nothing reports them, or they
+   * cannot be read: a view must never fail for them.
+   */
+  public refusalEpisodes(): Array<ProbeSchedulingRefusalEpisodeSnapshot> {
+    try {
+      return this.refusalReader ? this.refusalReader() : [];
+    } catch {
+      return [];
+    }
   }
 
   public recordSlotWait(lane: ProbeSchedulingLane, waitedMs: number): void {
@@ -309,6 +357,7 @@ export class ProbeSchedulingMetrics {
       monitorsLateByAnInterval: this.lateByAnInterval.total(),
       monitorTestsHandedOut: monitorTestWait.count,
       monitorTestWaitSeconds: monitorTestWait,
+      refusalEpisodes: this.refusalEpisodes(),
     };
   }
 }

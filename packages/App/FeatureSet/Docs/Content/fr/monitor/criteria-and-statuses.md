@@ -140,6 +140,8 @@ Quand aucun critère qui change le statut ne correspond, un moniteur qu'un crit�
 
 **Évaluer ce critère uniquement certains jours et à certaines heures** définit les jours, **Heure de début** et **Heure de fin**, ainsi que **Fuseau horaire**, qui part du vôtre. En dehors de ces heures, le critère est ignoré comme un critère désactivé : il ne correspond à rien, donc ce qu'il a ouvert se résout, et le journal d'évaluation indique qu'il était hors de ses heures. Les heures se lisent sur l'horloge de ce fuseau horaire, donc 08:00 reste 08:00 après le changement d'heure, et des heures qui finissent plus tôt qu'elles ne commencent courent jusqu'au lendemain matin.
 
+Les heures actives écrites avec l'API, Terraform ou le serveur MCP tombent les jours qu'elles nomment : les `startTime` et `endTime` de chaque plage hebdomadaire doivent tomber sur ses `startDay` et `endDay` dans le `activeHoursTimezone` du critère, sinon l'écriture est refusée avec un `400` qui nomme le critère et la plage et donne une heure du jour nommé à envoyer. Un jour omis est déduit de son heure. La mise à niveau de OneUptime a déplacé chaque plage enregistrée dont les heures tombaient sur un autre jour que celui qu'elle nommait, et ne tombaient sur ce jour dans aucun fuseau horaire, vers le jour qu'elle nomme, à la même heure de la journée, et l'a indiqué dans le fil d'activité du moniteur. Une plage qu'un fuseau horaire pouvait expliquer a été laissée telle quelle, et le critère est évalué comme avant : le critère affiche **Heures actives à vérifier** à côté de ses heures, et ses paramètres indiquent comment la plage a été enregistrée. Choisissez les jours voulus, puis enregistrez le moniteur.
+
 ## Quand les incidents et les alertes s'ouvrent et se ferment
 
 Un critère qui déclare des incidents en ouvre un quand il correspond. Une fois le moniteur rétabli, l'incident se ferme de lui-même si le critère le prévoit.
@@ -352,7 +354,7 @@ Le critère de l'alerte ne change aucun statut : il ne retient donc pas le monit
 :::
 
 :::details L'incident reste ouvert après le rétablissement du moniteur
-Ouvrez le critère de l'incident et dépliez **Plus de champs** dans son incident : **Résoudre automatiquement l'incident** doit être activé. Supprimer le critère d'un incident, ou synchroniser un modèle qui ne l'a plus, résout l'incident s'il était configuré pour se résoudre automatiquement. Celui resté ouvert par un critère supprimé plus tôt, ou qui doit être résolu à la main, vous le résolvez vous-même.
+Ouvrez le critère de l'incident et dépliez **Plus de champs** dans son incident : **Résoudre automatiquement l'incident** doit être activé. Supprimer le critère d'un incident, ou synchroniser un modèle qui ne l'a plus, résout l'incident s'il était configuré pour se résoudre automatiquement, tout comme retirer l'incident d'un critère que vous gardez, par l'API, Terraform ou la synchronisation d'un modèle. Celui resté ouvert par un tel changement dans une version antérieure de OneUptime, ou qui doit être résolu à la main, vous le résolvez vous-même.
 :::
 
 :::details Le bouton de suppression de Hors ligne est verrouillé

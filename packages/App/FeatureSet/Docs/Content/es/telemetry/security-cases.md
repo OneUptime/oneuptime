@@ -171,6 +171,7 @@ Una dirección pública de la que trata el caso tiene un paso propio en el **Pla
 
 - Un bloqueo pasa por el motor de playbooks, como el bloqueo de un playbook: se guarda en la página **Playbooks** del caso, en su **Cronología** y en el registro de auditoría. Espera la aprobación de otra persona, salvo que seas Administrador de seguridad, Administrador del proyecto o Propietario del proyecto.
 - Se rechaza, indicando el motivo, para una dirección que las solicitudes del caso solo declaraban, para una de tus propias direcciones o una protegida, y para una que ya cubre un bloqueo.
+- Una dirección que llegó a través de un proxy privado que no has incluido en la lista puede haberla escrito el cliente: el paso dice por qué proxy llegó, por qué OneUptime no confía en ese proxy y cómo incluirlo en **Proxies de confianza**, antes de que la bloquees. Nada bloquea automáticamente una dirección así (consulta [Proxies que trabajan a nivel de TCP](/docs/telemetry/security-events#proxies-que-trabajan-a-nivel-de-tcp)).
 - En cuanto un destino mantiene el bloqueo, el paso está hecho e indica dónde, desde cuándo, quién y hasta cuándo, con **Levantar**. Mientras ningún destino lo mantiene, el paso lo dice y no está hecho.
 - Mientras nada aplica tu lista de bloqueo, el paso indica cómo conectar Cloudflare, AWS WAF o un firewall, y **Cómo bloquearla** muestra la dirección en el panel de Cloudflare, la AWS CLI, nginx y nftables.
 - Cerrar un caso como **Falso positivo** o **Positivo benigno** ofrece levantar los bloqueos que hizo, marcados, nombrando cada uno.

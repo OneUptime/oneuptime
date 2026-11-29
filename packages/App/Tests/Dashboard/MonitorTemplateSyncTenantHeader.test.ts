@@ -57,9 +57,12 @@ const MONITOR_TEMPLATE_ROUTES: Array<string> = [
   "/sync-to-monitor/",
 ];
 
-// The routes the page reaches only through the template change module.
+/*
+ * The routes the page reaches only through the template change module. A
+ * template's /link-monitor/ it reaches not at all: a link is a change
+ * (#11574, ProjectScopedApiTenantHeader).
+ */
 const ROUTES_THROUGH_THE_CHANGE_MODULE: Array<string> = [
-  "/link-monitor/",
   "/unlink-monitor/",
   "/monitor-template-change/",
 ];

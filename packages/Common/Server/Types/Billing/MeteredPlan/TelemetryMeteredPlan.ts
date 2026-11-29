@@ -8,6 +8,12 @@ import ObjectID from "../../../../Types/ObjectID";
 import Project from "../../../../Models/DatabaseModels/Project";
 import TelemetryUsageBilling from "../../../../Models/DatabaseModels/TelemetryUsageBilling";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
+import {
+  SESSION_REPLAY_PRICE_IN_USD_PER_GB,
+  TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS,
+  TELEMETRY_PRICE_IN_USD_PER_GB,
+  TELEMETRY_PRICE_RETENTION_IN_DAYS,
+} from "../../../../Types/Billing/PayAsYouGoPricing";
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "../../../Services/PayAsYouGoBillingService";
@@ -223,3 +229,83 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
     }
   }
 }
+
+/*
+ * The telemetry plans, one a product: AllMeteredPlans' LogDataIngestMeteredPlan
+ * and the rest. Made here, where their class is, and not where
+ * AllMeteredPlans lists them: this module imported first, for its class,
+ * left AllMeteredPlans to load while it was still loading, through the
+ * services it reads, and `new` of a class still loading threw
+ * ("TelemetryMeteredPlan_1.default is not a constructor") (#11566).
+ */
+
+/*
+ * Per GB per day, derived from the advertised per-GB-per-15-days rate so the
+ * price the dashboard quotes a Free plan user and the price we actually meter
+ * cannot drift apart.
+ */
+const TELEMETRY_UNIT_COST_IN_USD: number =
+  TELEMETRY_PRICE_IN_USD_PER_GB / TELEMETRY_PRICE_RETENTION_IN_DAYS;
+
+export const LOG_DATA_INGEST_METERED_PLAN: TelemetryMeteredPlan =
+  new TelemetryMeteredPlan({
+    productType: ProductType.Logs,
+    unitCostInUSD: TELEMETRY_UNIT_COST_IN_USD, // 0.10 per 15 days per GB
+    minimumBillableRetentionInDays:
+      TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS,
+  });
+
+export const METRICS_DATA_INGEST_METERED_PLAN: TelemetryMeteredPlan =
+  new TelemetryMeteredPlan({
+    productType: ProductType.Metrics,
+    unitCostInUSD: TELEMETRY_UNIT_COST_IN_USD, // 0.10 per 15 days per GB
+    minimumBillableRetentionInDays:
+      TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS,
+  });
+
+export const TRACES_DATA_INGEST_METERED_PLAN: TelemetryMeteredPlan =
+  new TelemetryMeteredPlan({
+    productType: ProductType.Traces,
+    unitCostInUSD: TELEMETRY_UNIT_COST_IN_USD, // 0.10 per 15 days per GB
+    minimumBillableRetentionInDays:
+      TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS,
+  });
+
+export const PROFILES_DATA_INGEST_METERED_PLAN: TelemetryMeteredPlan =
+  new TelemetryMeteredPlan({
+    productType: ProductType.Profiles,
+    unitCostInUSD: TELEMETRY_UNIT_COST_IN_USD, // 0.10 per 15 days per GB
+    minimumBillableRetentionInDays:
+      TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS,
+  });
+
+/*
+ * Session replay is priced above the other pillars on purpose.
+ *
+ * At telemetry parity (0.1 / 15) a project recording 100k sessions a month
+ * bills well under a dollar, which does not cover the cost and mis-signals the
+ * value of the feature. This rate is still far below comparable products while
+ * scaling with the actual driver, which is bytes of recording retained.
+ *
+ * It has no minimum billable retention, unlike the other pillars: at twenty
+ * times their rate, an application may keep its recordings for one day.
+ */
+export const SESSION_REPLAY_DATA_INGEST_METERED_PLAN: TelemetryMeteredPlan =
+  new TelemetryMeteredPlan({
+    productType: ProductType.SessionReplay,
+    unitCostInUSD:
+      SESSION_REPLAY_PRICE_IN_USD_PER_GB / TELEMETRY_PRICE_RETENTION_IN_DAYS, // 2.00 per 15 days per GB
+  });
+
+/*
+ * Security events are priced at telemetry parity: they ride the same
+ * ingest/storage machinery as logs and the driver is the same (bytes of
+ * events retained).
+ */
+export const SECURITY_EVENTS_DATA_INGEST_METERED_PLAN: TelemetryMeteredPlan =
+  new TelemetryMeteredPlan({
+    productType: ProductType.SecurityEvents,
+    unitCostInUSD: TELEMETRY_UNIT_COST_IN_USD, // 0.10 per 15 days per GB
+    minimumBillableRetentionInDays:
+      TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS,
+  });

@@ -30,7 +30,7 @@ On an issue's page, the **OneUptime AI** card above **How to Fix** shows the ana
 
 Under **AI Rules** on **Data Security → AI**, a rule says which issues OneUptime AI works on - by their check or check group, severity, and the store's sensitivity, kind, provider, environment, labels, data categories and service - and, for each kind of work, **Analyze**, **Contain**, **Fix** and **Judge**, whether it is **Off**, **Suggest** (it proposes, and waits for you) or **Automatically**. When several rules match an issue, a kind of work runs if any of them turns it on, and **Suggest** wins over **Automatically**. Each proposal says which rule decided it. **Contain** set to **Automatically** lets a proven scrub rule for personal data run on its own too, not only a secret's; a rule not proven safe always waits for you, whatever a rule says. With no rule, the project's defaults apply: analyze Critical and High issues, and suggest everything else.
 
-AI rules belong to the whole project, like the AI rules for incidents and alerts: Project Owners and Admins change them, and so does anyone given the AI rule permissions. The Security roles see what OneUptime AI proposed and did, but not the rules.
+AI rules belong to the whole project, like the AI rules for incidents and alerts: Project Owners and Project Admins change them, and so does anyone given the AI rule permissions. The Security roles see what OneUptime AI proposed and did, but not the rules.
 
 ## What OneUptime AI sees
 

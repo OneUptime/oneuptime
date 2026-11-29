@@ -316,6 +316,9 @@ export const ON_CALL_DUTY_POLICY_FEED_UPDATE_KINDS: Readonly<
   // Who and what the policy's escalation rules page.
   [OnCallDutyPolicyFeedEventType.OnCallDutyScheduleAdded]:
     NotificationRuleUpdateKind.PolicyChanges,
+  // And when: a rule that pages it pages at other times now (#11522).
+  [OnCallDutyPolicyFeedEventType.OnCallRuleChanged]:
+    NotificationRuleUpdateKind.PolicyChanges,
   [OnCallDutyPolicyFeedEventType.OnCallDutyScheduleRemoved]:
     NotificationRuleUpdateKind.PolicyChanges,
   [OnCallDutyPolicyFeedEventType.UserAdded]:

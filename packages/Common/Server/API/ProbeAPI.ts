@@ -27,6 +27,12 @@ import Probe from "../../Models/DatabaseModels/Probe";
 import SnmpTrapReceiverUtil, {
   SnmpTrapReceiverReport,
 } from "../../Types/Probe/SnmpTrapReceiver";
+import ProbeWorkRefusalsUtil, {
+  ProbeWorkRefusals,
+  ProbeWorkStatus,
+} from "../../Types/Probe/ProbeWorkRefusals";
+import OneUptimeDate from "../../Types/Date";
+import ProbeSchedulingFleetMetrics from "../Utils/Probe/ProbeSchedulingFleetMetrics";
 
 // What a caller that asks for no fields in particular gets back.
 const DEFAULT_GLOBAL_PROBE_SELECT: Select<Probe> = {
@@ -77,6 +83,9 @@ const GLOBAL_PROBE_FIELDS: Array<string> = [
  * whatever the row holds, so no project reads another's refused traps.
  */
 const GLOBAL_PROBE_SELECT_ONLY_FIELDS: Array<string> = ["snmpTrapReceiver"];
+
+// Where a probe's page asks whether OneUptime hands the probes their work.
+export const PROBE_WORK_STATUS_ROUTE: string = "/work-status";
 
 export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
   public constructor() {
@@ -165,6 +174,40 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             count,
             Probe,
           );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Whether OneUptime hands the probes their work (#11322), for a behind
+     * probe's page to say what is wrong: OneUptime not handing it its work,
+     * or the probe not keeping up. On 27 November 2026 every App replica
+     * answered every probe's request for work busy for twelve hours, and
+     * every probe's page told its owner to update the probe or raise
+     * PROBE_MONITORING_WORKERS. Read from the view every replica writes to
+     * Valkey (ProbeSchedulingFleetMetrics.readWorkRefusals), for anyone
+     * signed in: since when, never which replica, nor any count - a fact
+     * about OneUptime, as a status page's would be.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}${PROBE_WORK_STATUS_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const refusals: ProbeWorkRefusals | null =
+            await ProbeSchedulingFleetMetrics.readWorkRefusals();
+          const status: ProbeWorkStatus = ProbeWorkRefusalsUtil.getWorkStatus(
+            refusals,
+            OneUptimeDate.getCurrentDate(),
+          );
+
+          return Response.sendJsonObjectResponse(req, res, {
+            isKnown: status.isKnown,
+            refusedSince: status.refusedSince,
+          });
         } catch (err) {
           next(err);
         }

@@ -28,6 +28,8 @@ Every minute the probe reads each connection and sends what it read to OneUptime
 
 Each pool registers itself by its UUID with its first read, as the agent's pools do, and shows up under **XCP-ng → All Pools**.
 
+When a read fails, its pools get no new data until a read succeeds again. As the XCP-ng Agent does when a scrape fails, the probe marks each pool's `xcp_pool_connected` stale at the failed read, so the series ends there, and the next read that succeeds sends every series again.
+
 ## Which way to connect
 
 | | Xen Orchestra, from a probe | A pool's XAPI, from a probe | The XCP-ng Agent |
@@ -95,8 +97,10 @@ If no probe comes for the connection for 20 minutes, because it is offline or to
 
 A pool the XCP-ng Agent registered is taken over by the first connection that reads it: its history carries on as one line, and the pool's feed says the agent can be stopped.
 
-> [!WARNING]
-> Stop the XCP-ng Agent once a probe reads its pools. While both run, every metric arrives twice.
+From then on, OneUptime leaves out the metrics the agent still sends for that pool, so none arrives twice, and the pool's feed says once a day how many it left out and which agent sent them. What the agent sends for the pools no probe reads is kept.
+
+> [!TIP]
+> Stop the XCP-ng Agent once a probe reads every pool the agent sends, and the pools' feeds stop saying so.
 
 To go back, open the pool's **Settings** page. Its **Data Collection** card offers **Use the XCP-ng Agent** for a pool a probe reads, and **Collect With a Probe** for a pool the agent sends. A pool switched back to the agent is left to it, whatever the connection reads.
 
@@ -123,7 +127,9 @@ An API token is optional: the metrics come through the plugin's secret, and the 
 
 - **It only reads.** A token whose user is an administrator, or whose role may change anything, fails the test and is shown as a problem on the connection's page. OneUptime keeps only read-only tokens.
 - **It reads what OneUptime needs.** Xen Orchestra answers a list a user may not read with an empty list, so the token must read alarms, messages and backup logs. The built-in **Read only** role reads all three.
-- **When it expires.** Xen Orchestra forgets a token the moment it expires. Two weeks before, the connection's page and the feed of every pool it reads say so. Create a new token for the same user and enter it with **Edit Connection**.
+- **When it expires.** Xen Orchestra forgets a token the moment it expires. Two weeks before, and again on its last day, the connection's page and the feed of every pool it reads say so, and the owners of those pools are told; when those pools have no owners, the Project Owners are told. Create a new token for the same user and enter it with **Edit Connection**, which the notice's link opens, and the notices stop.
+
+Each person chooses how they hear of it with **XCP-ng API token about to expire**, under **User Settings → Notification Settings**: it starts on by email.
 
 ## Alarms, HA and backups
 

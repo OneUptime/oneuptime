@@ -29,7 +29,10 @@ import Express, {
   OneUptimeRequest,
 } from "../../../Server/Utils/Express";
 import logger from "../../../Server/Utils/Logger";
-import { REPORT_REQUEST_BODY_LIMIT } from "../../../Server/Utils/RequestBodyLimit";
+import {
+  ORDINARY_REQUEST_BODY_LIMIT,
+  REPORT_REQUEST_BODY_LIMIT,
+} from "../../../Server/Utils/RequestBodyLimit";
 import { REQUEST_BODY_REFUSAL_MESSAGES } from "../../../Server/Utils/RequestBodyRefusal";
 import { expressErrorHandler } from "../../../Server/Utils/StartServer";
 import {
@@ -49,6 +52,7 @@ import crypto from "crypto";
 import express from "express";
 import http from "http";
 import { AddressInfo } from "net";
+import stream from "stream";
 import timers from "timers";
 import zlib from "zlib";
 
@@ -189,6 +193,61 @@ function parsesOfAtLeast(bytes: number): number {
   return parseSpy.mock.calls.filter((call: Array<unknown>): boolean => {
     return typeof call[0] === "string" && call[0].length >= bytes;
   }).length;
+}
+
+/*
+ * What each gzip inflate made while `read` runs: the bytes each gunzip
+ * stream pushed out, inflated, in the order the streams first pushed.
+ * StartServer's gzip reader (GzipRequestBody) inflates each gzip body
+ * through one. Counted at the push zlib hands its output to - an own push
+ * on the gunzip streams' prototype, for the time of the read - so how a
+ * stream flows is left as it is, and zlib's exports (read-only) untouched.
+ */
+async function inflatedWhile(
+  read: () => Promise<HttpResult>,
+): Promise<{ result: HttpResult; inflated: Array<number> }> {
+  const probe: zlib.Gunzip = zlib.createGunzip();
+  const gunzipPrototype: Record<string, unknown> = Object.getPrototypeOf(
+    probe,
+  ) as Record<string, unknown>;
+  probe.destroy();
+
+  const ownPush: PropertyDescriptor | undefined =
+    Object.getOwnPropertyDescriptor(gunzipPrototype, "push");
+  const readablePush: stream.Readable["push"] = stream.Readable.prototype.push;
+  const inflated: Map<stream.Readable, number> = new Map<
+    stream.Readable,
+    number
+  >();
+
+  Object.defineProperty(gunzipPrototype, "push", {
+    configurable: true,
+    writable: true,
+    value: function (
+      this: stream.Readable,
+      chunk: unknown,
+      encoding?: Parameters<stream.Readable["push"]>[1],
+    ): boolean {
+      if (Buffer.isBuffer(chunk)) {
+        inflated.set(this, (inflated.get(this) || 0) + chunk.length);
+      }
+
+      return readablePush.call(this, chunk, encoding);
+    },
+  });
+
+  try {
+    return {
+      result: await read(),
+      inflated: Array.from(inflated.values()),
+    };
+  } finally {
+    if (ownPush) {
+      Object.defineProperty(gunzipPrototype, "push", ownPush);
+    } else {
+      delete gunzipPrototype["push"];
+    }
+  }
 }
 
 function describeBody(req: express.Request): Record<string, unknown> {
@@ -356,11 +415,12 @@ describe("an ordinary API route", () => {
     // Small on the wire: nginx's client_max_body_size never sees it.
     expect(wire.length).toBeLessThan(100 * 1024);
 
-    const started: number = Date.now();
-    const result: HttpResult = await post({
-      path: "/api/monitor/get-list",
-      body: wire,
-      headers: { "content-encoding": "gzip" },
+    const { result, inflated } = await inflatedWhile(() => {
+      return post({
+        path: "/api/monitor/get-list",
+        body: wire,
+        headers: { "content-encoding": "gzip" },
+      });
     });
 
     expect(result).toEqual({
@@ -369,8 +429,22 @@ describe("an ordinary API route", () => {
     });
     expect(reached).toEqual([]);
     expect(parsesOfAtLeast(100 * 1024)).toBe(0);
-    // It used to take three seconds and 667 MiB of heap to parse.
-    expect(Date.now() - started).toBeLessThan(1000);
+    /*
+     * It used to inflate and parse all 50 MiB, which took three seconds and
+     * 667 MiB of heap. The gzip reader stops inflating once it has counted
+     * more values than the route reads - 100,000 of "[]," are about 300 KB
+     * of the 50 MiB - within the zlib output chunk it counted them in. Held
+     * in bytes, not in the time it took, which a busy runner stretches
+     * (#11586).
+     */
+    const bytesOfTheValuesRead: number =
+      ORDINARY_REQUEST_BODY_LIMIT.values * "[],".length;
+
+    expect(inflated).toHaveLength(1);
+    expect(inflated[0]).toBeGreaterThan(bytesOfTheValuesRead);
+    expect(inflated[0]).toBeLessThan(
+      bytesOfTheValuesRead + 2 * zlib.constants.Z_DEFAULT_CHUNK,
+    );
     expectNoServerFault(result);
   }, 120000);
 
@@ -427,16 +501,20 @@ describe("an ordinary API route", () => {
     });
 
     // A gzip body is the route's to read: it gets the bytes, inflated.
-    expect(
-      await post({
+    const { result, inflated } = await inflatedWhile(() => {
+      return post({
         path: "/api/monitor/get-list",
         body: zlib.gzipSync(Buffer.from(body)),
         headers: { "content-encoding": "gzip" },
-      }),
-    ).toEqual({
+      });
+    });
+
+    expect(result).toEqual({
       status: 200,
       body: { isBuffer: true, bytes: body.length, keys: [] },
     });
+    // Inflated whole, and counted whole: what the gzip bomb's count reads.
+    expect(inflated).toEqual([body.length]);
   });
 
   test("refuses a body over 1 MiB in words that say the limit, which the front ends show as they are", async () => {

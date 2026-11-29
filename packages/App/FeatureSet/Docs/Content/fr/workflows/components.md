@@ -533,7 +533,7 @@ Lit les fichiers que contient un enregistrement, avec le nom, le type et les don
 
 | Paramètre | Ce qu'il fait |
 | --- | --- |
-| **Type d'enregistrement** | Le type d'enregistrement qui contient les fichiers : un incident, une note interne ou publique d'un incident, une alerte, une maintenance planifiée, et d'autres. |
+| **Type d'enregistrement** | Le type d'enregistrement qui contient les fichiers : un incident, une note interne ou publique d'un incident, une alerte, un événement de maintenance, et d'autres. |
 | **ID de l'enregistrement** | L'enregistrement à lire, en général celui qui a lancé le flux de travail, comme `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
 
 | Sortie | Quand |

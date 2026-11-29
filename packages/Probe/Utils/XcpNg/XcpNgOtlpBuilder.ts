@@ -25,7 +25,10 @@ import {
  *                            server.port and url.scheme on the resource.
  *                            A series served without a timestamp that is
  *                            gone from the next read is marked stale
- *                            (flags 1, no value), as the receiver does.
+ *                            (flags 1, no value), as the receiver does -
+ *                            and so is every one of them when the next
+ *                            read fails (buildStaleMarkers, #11318), as
+ *                            the receiver marks a failed scrape's.
  *   filter/xcp-ng-only       only xcp_* series.
  *   transform/xcp-ng-rates   the eight rates Xen Orchestra types `counter`
  *                            stay gauges, their values as served; any other
@@ -342,6 +345,44 @@ export default class XcpNgOtlpBuilder {
     result.poolIds = Array.from(poolIds).sort(byText);
 
     return result;
+  }
+
+  /*
+   * WHAT A FAILED READ SENDS (#11318): a stale marker (flags 1, no value),
+   * at the moment of the failed read, for every series the last good read
+   * served without a timestamp - what the agent's prometheus receiver sends
+   * for a scrape that fails. Prometheus takes a failed scrape for an empty
+   * one, so every series it tracks for staleness is gone from it; a series
+   * served with a timestamp of its own it does not track (honor_timestamps),
+   * and leaves to that time. The agent's recorded run shows the same for a
+   * pool Xen Orchestra lost: one stale xcp_pool_connected, nothing else.
+   *
+   * Without them the last good values stood: xcp_pool_connected, the one
+   * series Xen Orchestra and the XAPI mapping serve without a timestamp,
+   * read 1 for a pool that could not be read. Marking the timestamped
+   * series stale too would part from the agent - every host's, VM's and
+   * storage repository's series would get a marker no pool the agent reads
+   * ever gets - and a marker is stored as a reading with no value, which a
+   * monitor's criteria compare as 0 in a window that holds nothing else.
+   *
+   * `target` is the address the series were read from at the last good
+   * read: their resources carry it (server.address, server.port), so a
+   * marker names the very series it ends.
+   */
+  public static buildStaleMarkers(input: {
+    previousUntimedSeries: Map<string, OpenMetricsSample>;
+    scrapeTimeMs: number;
+    target: { host: string; port: number };
+    scopeVersion: string;
+  }): XcpNgOtlpBuildResult {
+    return XcpNgOtlpBuilder.build({
+      // A failed read served nothing: everything served untimed is gone.
+      samples: [],
+      scrapeTimeMs: input.scrapeTimeMs,
+      target: input.target,
+      scopeVersion: input.scopeVersion,
+      previousUntimedSeries: input.previousUntimedSeries,
+    });
   }
 
   private static emitMetric(metric: BuiltMetric): JSONObject {

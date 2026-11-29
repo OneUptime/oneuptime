@@ -164,6 +164,15 @@ export const AWS_READ_ONLY_ACTION_GROUPS: Array<AwsReadOnlyActionGroup> = [
        * from, which the blocklist never blocks.
        */
       "ec2:DescribeAddresses",
+      /*
+       * The network interfaces Elastic Load Balancing reaches targets from
+       * (#11492, #11495): an Application Load Balancer's private addresses,
+       * which Security Events trusts as its own, and a Network Load
+       * Balancer's, which it never trusts while it passes on what a client
+       * wrote. Read filtered to the load balancers' own; a role set up
+       * before reads everything else as it did.
+       */
+      "ec2:DescribeNetworkInterfaces",
       "autoscaling:DescribeAutoScalingGroups",
       /*
        * Every Describe of Elastic Load Balancing: its load balancers, their

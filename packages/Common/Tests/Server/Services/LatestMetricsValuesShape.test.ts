@@ -145,6 +145,8 @@ const CASES: Array<ServiceCase> = [
             cpuReadinessPercent: 1 + i,
             memoryBalloonedBytes: 10 + i,
             memorySwappedBytes: 20 + i,
+            memorySwapOutBytesPerSecond: null,
+            memorySwapInBytesPerSecond: null,
             hostCount: 1 + i,
             effectiveHostCount: 1 + i,
             poweredOnHostCount: 1 + i,

@@ -234,13 +234,15 @@ Su un server self-hosted, **Impostazioni > Notifiche > E-mail** nell'Admin Dashb
 
 ## Essere avvisati quando l'email o le sonde si fermano
 
-Quando l'email del server smette di funzionare, nessuna sonda globale invia più dati o una sonda globale resta indietro (i suoi monitor vengono controllati, o i suoi dispositivi di rete interrogati, meno spesso di quanto impostato), OneUptime avvisa gli amministratori principali, e ancora una volta quando tutto è a posto. Scegli dove nella scheda **Notifiche di interruzione** della stessa pagina:
+Quando l'email del server smette di funzionare, nessuna sonda globale invia più dati, una sonda globale resta indietro (i suoi monitor vengono controllati, o i suoi dispositivi di rete interrogati, meno spesso di quanto impostato) o le repliche App smettono di affidare il lavoro alle sonde (ne respingono la maggior parte delle richieste di lavoro per minuti), OneUptime avvisa gli amministratori principali, e ancora una volta quando tutto è a posto. Un server le cui sonde sono tutte personalizzate viene avvisato anche delle repliche App. Scegli dove nella scheda **Notifiche di interruzione** della stessa pagina:
 
 - **Push sui dispositivi degli amministratori principali** invia una notifica push a ogni dispositivo su cui un amministratore principale ha effettuato l'accesso all'app OneUptime. È attivo finché non lo disattivi.
 - **Invia SMS a questo numero** invia un SMS tramite le impostazioni SMS del server.
 - Anche l'**E-mail di notifica admin** viene avvisata delle sonde.
 
 Un messaggio non passa mai dal canale che si è fermato, quindi un messaggio sull'email non arriva mai per email, né da un canale da cui il server non può inviare in questo momento. Viene segnalato solo un cambiamento, al massimo una volta all'ora per ciascuno, e i membri dei progetti non vengono mai avvisati.
+
+Un messaggio sulle repliche App le nomina, dice da quanto tempo rifiutano il lavoro alle sonde e a quante sonde. Che distribuiscono di nuovo il lavoro viene detto solo quando nessuna ha rifiutato per mezz'ora, così una replica che si ferma e riparte di continuo viene segnalata una volta sola. Integrità di OneUptime nel Pannello amministratore le elenca sotto **Distribuzione del lavoro alle sonde**, con quando è cominciato, nel tuo fuso orario e nel tuo formato dell'ora.
 
 ## Risoluzione dei problemi
 

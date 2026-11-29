@@ -29,7 +29,7 @@ flowchart TB
 ## Avant de commencer
 
 - **Des coûts lus.** [Connectez un compte cloud](/docs/telemetry/cloud-accounts) et laissez-le [lire ses coûts](/docs/telemetry/cloud-costs).
-- **Des balises ou des propriétaires, si vous le souhaitez.** Les règles sur des balises demandent des coûts qui les portent ; sur AWS, activez [Coûts par ressource](/docs/telemetry/cloud-costs#coûts-par-ressource). Les équipes propriétaires viennent des propriétaires de chaque ressource, définis à la main ou par des [règles de propriétaire](/docs/configuration/label-and-owner-rules).
+- **Des étiquettes ou des propriétaires, si vous le souhaitez.** Les règles sur des étiquettes demandent des coûts qui les portent ; sur AWS, activez [Coûts par ressource](/docs/telemetry/cloud-costs#coûts-par-ressource). Les équipes propriétaires viennent des propriétaires de chaque ressource, définis à la main ou par des [règles de propriétaire](/docs/configuration/label-and-owner-rules).
 
 ## Créer une vue
 
@@ -38,10 +38,10 @@ Ouvrez **Cloud → Dépenses → Groupes de coûts**. Un projet sans vue se voit
 | Départ | Ce qui est créé |
 | --- | --- |
 | **Par équipe, depuis les propriétaires** | Un groupe pour chaque équipe propriétaire de ressources cloud, lié à l'équipe. |
-| **Par balise** | Un groupe pour chaque valeur d'une balise que portent vos coûts, comme `team` ou `cost-center`. |
+| **Par étiquette** | Un groupe pour chaque valeur d'une étiquette que portent vos coûts, comme `team` ou `cost-center`. |
 | **Vos propres groupes** | Une vue vide. Vous écrivez les règles de chaque groupe. |
 
-OneUptime crée les groupes d'une vue par balise ou par équipe propriétaire à l'enregistrement, puis toutes les heures à mesure que de nouvelles valeurs de balise et de nouveaux propriétaires apparaissent. Vous pouvez renommer ces groupes, les lier à une équipe ou les partager. Leurs règles restent celles d'OneUptime. Pour créer maintenant les groupes manquants, ouvrez la vue et cliquez sur **Créer les groupes maintenant**.
+OneUptime crée les groupes d'une vue par étiquette ou par équipe propriétaire à l'enregistrement, puis toutes les heures à mesure que de nouvelles valeurs d'étiquette et de nouveaux propriétaires apparaissent. Vous pouvez renommer ces groupes, les lier à une équipe ou les partager. Leurs règles restent celles d'OneUptime. Pour créer maintenant les groupes manquants, ouvrez la vue et cliquez sur **Créer les groupes maintenant**.
 
 ## Écrire les règles d'un groupe
 
@@ -151,7 +151,7 @@ Un coût va dans le premier groupe dont les règles lui correspondent. Faites gl
 :::
 
 :::details Une règle sur une balise ne correspond à rien
-Un coût garde les balises qu'il avait à sa lecture : les étiquettes d'un export de facturation Google Cloud, sinon les balises de la ressource à laquelle il est facturé, ce qui sur AWS demande [Coûts par ressource](/docs/telemetry/cloud-costs#coûts-par-ressource). La clé d'une balise est comparée telle qu'elle est écrite.
+Un coût garde les étiquettes qu'il avait à sa lecture : les libellés d'un export de facturation Google Cloud, sinon les étiquettes de la ressource à laquelle il est facturé, ce qui sur AWS demande [Coûts par ressource](/docs/telemetry/cloud-costs#coûts-par-ressource). La clé d'une étiquette est comparée telle qu'elle est écrite.
 :::
 
 :::details Il manque un groupe à une vue par balise ou par équipe propriétaire
