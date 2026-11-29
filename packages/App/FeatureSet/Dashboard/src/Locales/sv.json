@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "Svaret innehåller det nya objektet och dess _id.",
   "It prints the new one, with its _id.": "Kommandot skriver ut det nya objektet med dess _id.",
-  "Replace the values in angle brackets with your own.": "Ersätt värdena inom vinkelparenteser med dina egna."
+  "Replace the values in angle brackets with your own.": "Ersätt värdena inom vinkelparenteser med dina egna.",
+  "Tag (cloud tag)": "Tagg"
 }

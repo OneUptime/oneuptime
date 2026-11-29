@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "応答には新しい項目とその _id が含まれます。",
   "It prints the new one, with its _id.": "コマンドは新しい項目をその _id とともに出力します。",
-  "Replace the values in angle brackets with your own.": "山括弧内の値を自分の値に置き換えてください。"
+  "Replace the values in angle brackets with your own.": "山括弧内の値を自分の値に置き換えてください。",
+  "Tag (cloud tag)": "タグ"
 }

@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "يتضمن الرد العنصر الجديد ومعرّفه _id.",
   "It prints the new one, with its _id.": "يطبع الأمر العنصر الجديد مع معرّفه _id.",
-  "Replace the values in angle brackets with your own.": "استبدل القيم الموجودة بين الأقواس الزاوية بقيمك."
+  "Replace the values in angle brackets with your own.": "استبدل القيم الموجودة بين الأقواس الزاوية بقيمك.",
+  "Tag (cloud tag)": "الوسم"
 }

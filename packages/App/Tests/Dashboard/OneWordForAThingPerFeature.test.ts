@@ -21,7 +21,11 @@ import {
  * because the Tag Key key was the Schedules' and Cost Groups' too, which
  * said "balise" - in French, Danish and Persian. The Data Security pages
  * named a store's cloud tags both ways, and the session replay a page's
- * tags both ways, in Danish and Persian.
+ * tags both ways, in Danish and Persian. The AI agent setup's Tag row said
+ * the bare "Tag" key, a Microsoft Teams tag's too ("Balise", "Mærke",
+ * "Marca", 標籤), beside its "Only change resources tagged ...", and
+ * Chinese named a store's and a page's tags 标签 / 標籤 beside their "Tags",
+ * 标记 / 標記.
  *
  * Each string the Dashboard's sources draw is read by the feature that
  * draws it (Components/<X> and Pages/<X> are feature X), as the extractor
@@ -32,15 +36,46 @@ import {
 
 const DASHBOARD_SOURCES: string = "packages/App/FeatureSet/Dashboard/src";
 
+interface DrawnWithTheOtherWord {
+  // Where it is drawn, under the Dashboard's src.
+  file: string;
+  text: string;
+  why: string;
+}
+
+/*
+ * A string a feature draws with the other word on purpose, left out where
+ * it is drawn, and only there: the same key elsewhere is held.
+ */
+const DRAWN_WITH_THE_OTHER_WORD: ReadonlyArray<DrawnWithTheOtherWord> = [
+  {
+    file: "Components/Cloud/CostGroups/CloudCostGroupWords.ts",
+    text: "Tag",
+    why: "the cost group rule editor's Tag field, beside its Label field: the cloud word is the label's in French, until #11169 gives a cost tag a key of its own",
+  },
+];
+
 // Each English the Dashboard's sources draw, with the features that draw it.
 const FEATURES_OF: Map<string, Set<string>> = new Map<string, Set<string>>();
+
+// The strings DRAWN_WITH_THE_OTHER_WORD names, as the sources draw them.
+const LEFT_OUT: Set<string> = new Set<string>();
 
 for (const entry of scanSourceRoots([
   { directory: DASHBOARD_SOURCES, kind: "ui" },
 ]).strings as Array<ExtractedString>) {
-  const parts: Array<string> = entry.file
-    .slice(DASHBOARD_SOURCES.length + 1)
-    .split("/");
+  const where: string = entry.file.slice(DASHBOARD_SOURCES.length + 1);
+
+  if (
+    DRAWN_WITH_THE_OTHER_WORD.some((drawn: DrawnWithTheOtherWord): boolean => {
+      return drawn.file === where && drawn.text === entry.text;
+    })
+  ) {
+    LEFT_OUT.add(`${where}: ${entry.text}`);
+    continue;
+  }
+
+  const parts: Array<string> = where.split("/");
   const feature: string =
     parts.length > 2 && (parts[0] === "Components" || parts[0] === "Pages")
       ? parts[1]!
@@ -196,7 +231,6 @@ describe("a feature names a tag with one word", () => {
       "Connect a Microsoft Teams tag",
       "Microsoft Teams tags",
       "Tag the cluster with project labels",
-      "Tag",
     ]) {
       expect({ english, held: !french.except.test(english) }).toEqual({
         english,
@@ -204,11 +238,68 @@ describe("a feature names a tag with one word", () => {
       });
     }
 
-    for (const english of ["Tag Key", "Required Tags", "Cloud tags"]) {
+    for (const english of [
+      "Tag Key",
+      "Required Tags",
+      "Cloud tags",
+      "Tag",
+      "Tags",
+      "Tag (cloud tag)",
+    ]) {
       expect({ english, held: !french.except.test(english) }).toEqual({
         english,
         held: true,
       });
     }
+  });
+
+  test("leaves out only what it lists, where it is drawn, and each is still drawn there", () => {
+    expect(Array.from(LEFT_OUT).sort()).toEqual(
+      DRAWN_WITH_THE_OTHER_WORD.map((drawn: DrawnWithTheOtherWord): string => {
+        return `${drawn.file}: ${drawn.text}`;
+      }).sort(),
+    );
+
+    // The bare "Tag" is held where anything else draws it.
+    expect(Array.from(FEATURES_OF.get("Tag") || [])).not.toContain("Cloud");
+  });
+
+  test.each([
+    ["fr", "Balise"],
+    ["da", "Mærke"],
+    ["fa", "برچسب"],
+    ["pt", "Marca"],
+    ["zh-TW", "標籤"],
+  ])(
+    "%s: would find the AI agent setup's Tag row saying the bare Tag's word, %s (main before this fix)",
+    (language: string, bareTag: string) => {
+      const rule: FeatureWordRule = FEATURE_WORD_RULES.find(
+        (found: FeatureWordRule): boolean => {
+          return found.language === language;
+        },
+      )!;
+
+      expect(
+        featuresSayingBoth(rule, {
+          ...readDashboardLocale(language),
+          "Tag (cloud tag)": bareTag,
+        }),
+      ).toEqual(["Cloud: Tag (cloud tag)"]);
+    },
+  );
+
+  test("zh-CN: would find a page's tags named 标签 beside its Tags, 标记 (main before this fix)", () => {
+    const chinese: FeatureWordRule = FEATURE_WORD_RULES.find(
+      (rule: FeatureWordRule): boolean => {
+        return rule.language === "zh-CN";
+      },
+    )!;
+
+    expect(
+      featuresSayingBoth(chinese, {
+        ...readDashboardLocale("zh-CN"),
+        "Tags set": "已设置标签",
+      }),
+    ).toEqual(["SessionReplay: Tags set"]);
   });
 });

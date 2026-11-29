@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "It answers with the new one, and its _id.",
   "It prints the new one, with its _id.": "It prints the new one, with its _id.",
-  "Replace the values in angle brackets with your own.": "Replace the values in angle brackets with your own."
+  "Replace the values in angle brackets with your own.": "Replace the values in angle brackets with your own.",
+  "Tag (cloud tag)": "Tag (cloud tag)"
 }

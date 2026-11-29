@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "Svaret indeholder det nye element og dets _id.",
   "It prints the new one, with its _id.": "Kommandoen udskriver det nye element med dets _id.",
-  "Replace the values in angle brackets with your own.": "Erstat værdierne i vinkelparenteser med dine egne."
+  "Replace the values in angle brackets with your own.": "Erstat værdierne i vinkelparenteser med dine egne.",
+  "Tag (cloud tag)": "Tag"
 }

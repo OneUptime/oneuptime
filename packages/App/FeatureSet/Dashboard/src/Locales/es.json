@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "La respuesta incluye el nuevo elemento y su _id.",
   "It prints the new one, with its _id.": "El comando muestra el nuevo elemento, con su _id.",
-  "Replace the values in angle brackets with your own.": "Reemplaza los valores entre corchetes angulares por los tuyos."
+  "Replace the values in angle brackets with your own.": "Reemplaza los valores entre corchetes angulares por los tuyos.",
+  "Tag (cloud tag)": "Etiqueta"
 }

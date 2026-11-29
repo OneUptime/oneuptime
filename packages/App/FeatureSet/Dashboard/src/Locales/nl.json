@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "Het antwoord bevat het nieuwe item en zijn _id.",
   "It prints the new one, with its _id.": "De opdracht toont het nieuwe item, met zijn _id.",
-  "Replace the values in angle brackets with your own.": "Vervang de waarden tussen punthaken door je eigen waarden."
+  "Replace the values in angle brackets with your own.": "Vervang de waarden tussen punthaken door je eigen waarden.",
+  "Tag (cloud tag)": "Tag"
 }

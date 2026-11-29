@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "В ответе приходит новая запись и её _id.",
   "It prints the new one, with its _id.": "Команда выводит новую запись с её _id.",
-  "Replace the values in angle brackets with your own.": "Замените значения в угловых скобках своими."
+  "Replace the values in angle brackets with your own.": "Замените значения в угловых скобках своими.",
+  "Tag (cloud tag)": "Тег"
 }

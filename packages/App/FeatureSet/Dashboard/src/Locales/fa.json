@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "پاسخ، مورد تازه و _id آن را برمی‌گرداند.",
   "It prints the new one, with its _id.": "فرمان، مورد تازه را همراه با _id آن چاپ می‌کند.",
-  "Replace the values in angle brackets with your own.": "مقدارهای داخل براکت‌های زاویه‌ای را با مقدارهای خودتان جایگزین کنید."
+  "Replace the values in angle brackets with your own.": "مقدارهای داخل براکت‌های زاویه‌ای را با مقدارهای خودتان جایگزین کنید.",
+  "Tag (cloud tag)": "تگ"
 }

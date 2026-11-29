@@ -68919,5 +68919,6 @@
   "↓ {{received}} · ↑ {{sent}}": "↓ {{received}} · ↑ {{sent}}",
   "It answers with the new one, and its _id.": "जवाब में नया आइटम और उसका _id मिलता है।",
   "It prints the new one, with its _id.": "कमांड नया आइटम उसके _id के साथ दिखाती है।",
-  "Replace the values in angle brackets with your own.": "कोण कोष्ठकों में दिए मानों को अपने मानों से बदलें।"
+  "Replace the values in angle brackets with your own.": "कोण कोष्ठकों में दिए मानों को अपने मानों से बदलें।",
+  "Tag (cloud tag)": "टैग"
 }
