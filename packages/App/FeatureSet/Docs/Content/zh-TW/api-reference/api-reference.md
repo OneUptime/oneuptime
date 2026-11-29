@@ -481,8 +481,8 @@ curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
 在 OneUptime Cloud 上，只有當專案處於 **Growth** 以上的方案時，API 金鑰才能運作。金鑰會保留，專案回到該方案後會原樣恢復運作：請參閱 [低於其方案時的 API 金鑰和 SCIM](#低於其方案時的-api-金鑰和-scim)。
 :::
 
-:::details 每個請求都傳回 422 You do not have permissions
-該 API 金鑰沒有這類記錄的權限。用 **稍後選擇權限** 建立的金鑰在取得權限之前什麼也做不了：在 **專案設定 → 進階 → API 金鑰** 中開啟它，然後點選 **新增角色** 或 **新增權限**。訊息會列出能讓請求通過的權限。
+:::details 每個請求都傳回 422 You do not have permission
+該 API 金鑰沒有這類記錄的權限。用 **稍後選擇權限** 建立的金鑰在取得權限之前什麼也做不了：在 **專案設定 → 進階 → API 金鑰** 中開啟它，然後點選 **新增角色** 或 **新增權限**。訊息會列出能讓請求通過的權限，以及誰可以授予其中一項。
 :::
 
 :::details 我在儀表板中看得到的記錄傳回 404
