@@ -29,6 +29,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 
 /*
  * THE MASTER ADMINS' JOB, THROUGH THE 27 NOVEMBER 2026 OUTAGE (OneUptime
@@ -164,7 +165,9 @@ function standing(): ServerSendingStatusAnswer {
   };
 }
 
-const readWorkRefusals: jest.Mock = jest.fn();
+type ReadWorkRefusals = () => Promise<ProbeWorkRefusals | null>;
+
+const readWorkRefusals: Mock<ReadWorkRefusals> = jest.fn<ReadWorkRefusals>();
 
 beforeEach(() => {
   jest.useFakeTimers({
