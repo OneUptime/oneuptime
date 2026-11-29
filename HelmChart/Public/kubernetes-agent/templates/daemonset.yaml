@@ -91,6 +91,22 @@ spec:
                 secretKeyRef:
                   name: {{ include "kubernetes-agent.apiKeySecretName" . }}
                   key: api-key
+          ports:
+            - name: health
+              containerPort: 13133
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
           resources:
             {{- toYaml .Values.logs.resources | nindent 12 }}
           volumeMounts:

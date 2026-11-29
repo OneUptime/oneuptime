@@ -332,7 +332,7 @@ data:
                   replacement: $2:15090
                   target_label: __address__
                 - action: labelmap
-                  regex: __meta_kubernetes_pod_label_(.+)
+                  regex: __meta_kubernetes_pod_label_(app|app_kubernetes_io_name|app_kubernetes_io_component|app_kubernetes_io_instance|app_kubernetes_io_version|version|service_istio_io_canonical_name|service_istio_io_canonical_revision)$
                 - source_labels: [__meta_kubernetes_namespace]
                   action: replace
                   target_label: namespace
@@ -354,7 +354,7 @@ data:
                   action: keep
                   regex: linkerd-admin
                 - action: labelmap
-                  regex: __meta_kubernetes_pod_label_(.+)
+                  regex: __meta_kubernetes_pod_label_(app|app_kubernetes_io_name|app_kubernetes_io_component|app_kubernetes_io_instance|app_kubernetes_io_version|version)$
                 - source_labels: [__meta_kubernetes_namespace]
                   action: replace
                   target_label: namespace
@@ -383,7 +383,7 @@ data:
                   action: keep
                   regex: (metrics|http-metrics|csi-metrics)
                 - action: labelmap
-                  regex: __meta_kubernetes_pod_label_(.+)
+                  regex: __meta_kubernetes_pod_label_(app|app_kubernetes_io_name|app_kubernetes_io_component|app_kubernetes_io_instance|app_kubernetes_io_version)$
                 - source_labels: [__meta_kubernetes_namespace]
                   action: replace
                   target_label: namespace
@@ -963,8 +963,8 @@ data:
 
       # Batch telemetry for efficient export
       batch:
-        send_batch_size: 100
-        send_batch_max_size: 200
+        send_batch_size: 2048
+        send_batch_max_size: 4096
         timeout: 10s
 
       # Memory ceiling for the collector. limit_mib / spike_limit_mib are
@@ -980,13 +980,14 @@ data:
     exporters:
       {{ $otlpHttp }}:
         endpoint: "{{ .Values.oneuptime.url }}/otlp"
-        encoding: json
+        encoding: proto
+        compression: gzip
         headers:
           x-oneuptime-token: "${env:ONEUPTIME_API_KEY}"
         sending_queue:
           enabled: true
           num_consumers: 10
-          queue_size: 5000
+          queue_size: 512
         retry_on_failure:
           enabled: true
           initial_interval: 5s
