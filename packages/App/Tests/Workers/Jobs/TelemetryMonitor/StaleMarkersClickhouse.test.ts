@@ -1409,3 +1409,11 @@ integration("A stale marker against a real ClickHouse (#11647)", () => {
     });
   });
 });
+
+describe("StaleMarkersClickhouse suite wiring", () => {
+  test("runs whenever the suite is under CI", () => {
+    if (process.env["GITHUB_ACTIONS"] === "true") {
+      expect(endpoint).toBeTruthy();
+    }
+  });
+});
