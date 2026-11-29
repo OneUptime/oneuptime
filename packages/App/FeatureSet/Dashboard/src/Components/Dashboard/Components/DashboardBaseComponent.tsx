@@ -355,14 +355,48 @@ export const WIDGET_TYPE_BADGE_BOX_CLASS_NAME: string =
 
 export const WIDGET_EDIT_BUTTON_TEST_ID: string = "dashboard-widget-edit";
 
+export const WIDGET_DRAG_BAR_TEST_ID: string = "dashboard-widget-drag-bar";
+
 /*
  * While the board is edited, a widget's settings open from this button as
  * well as from a click on the widget: Tab reaches it and Enter opens them
  * (#9222). It sits in the drag bar's end, over the drag surface, and shows
- * with the bar - or as soon as the keyboard is on it.
+ * quietly in edit mode (rising to full contrast on hover, selection, or focus).
  */
 export const WIDGET_EDIT_BUTTON_CLASS_NAME: string =
   "absolute right-1 top-0.5 z-30 flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-gray-900 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-indigo-500";
+
+/*
+ * A concise human label for a widget's edit-mode drag bar. Keeping the title
+ * in the reserved 28px bar ensures 1-row KPI tiles remain identifiable even
+ * when edit-mode padding compacts their body, while giving every widget an
+ * unmistakable drag surface.
+ */
+const getWidgetBarLabel: (
+  component: DashboardBaseComponent,
+  fallbackTypeName: string,
+) => string = (
+  component: DashboardBaseComponent,
+  fallbackTypeName: string,
+): string => {
+  const args: Record<string, unknown> =
+    (component.arguments as Record<string, unknown> | undefined) || {};
+
+  for (const key of ["title", "chartTitle", "text"]) {
+    const raw: unknown = args[key];
+
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      const firstLine: string = raw.trim().split(/\r?\n/)[0] || "";
+      const cleaned: string = firstLine.replace(/^#+\s*/, "").trim();
+
+      if (cleaned.length > 0) {
+        return cleaned;
+      }
+    }
+  }
+
+  return fallbackTypeName;
+};
 
 interface ResizeHandleSpec {
   direction: ResizeDirection;
@@ -436,32 +470,43 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
   const showHandles: boolean =
     props.isEditMode && (props.isSelected || isHovered || isActive);
 
+  const isPlainTextWidget: boolean =
+    component.componentType === DashboardComponentType.Text &&
+    !(component.arguments as { isMarkdown?: boolean } | undefined)?.isMarkdown;
+  const isBorderlessHeading: boolean = isPlainTextWidget && !props.isEditMode;
+
   // ── card styling ──────────────────────────────────────────────────────
 
   let borderClass: string = "border-gray-200";
   let extraClass: string = "";
 
   if (isActive) {
-    borderClass = "border-blue-400";
-    extraClass = "ring-2 ring-blue-400/40";
+    borderClass = "border-indigo-500";
+    extraClass = "ring-2 ring-indigo-500/30";
   } else if (props.isSelected && props.isEditMode) {
-    borderClass = "border-blue-400";
-    extraClass = "ring-2 ring-blue-100";
+    borderClass = "border-indigo-500";
+    extraClass = "ring-2 ring-indigo-500/20";
   } else if (props.isEditMode && isHovered) {
-    borderClass = "border-blue-300";
+    borderClass = "border-indigo-300";
+  } else if (props.isEditMode) {
+    borderClass = "border-dashed border-indigo-200";
   }
 
-  const className: string = [
-    "relative rounded-xl bg-white border overflow-hidden w-full h-full",
-    borderClass,
-    extraClass,
-  ].join(" ");
+  const className: string = isBorderlessHeading
+    ? "relative w-full h-full overflow-hidden"
+    : [
+        "relative rounded-xl bg-white border overflow-hidden w-full h-full",
+        borderClass,
+        extraClass,
+      ].join(" ");
 
-  const cardShadow: string = isActive
-    ? "var(--ou-card-shadow-dragging, 0 20px 40px -8px rgba(59,130,246,0.18), 0 8px 16px -4px rgba(0,0,0,0.1))"
-    : props.isSelected && props.isEditMode
-      ? "var(--ou-card-shadow-selected, 0 4px 12px -2px rgba(59,130,246,0.12), 0 2px 4px -1px rgba(0,0,0,0.04))"
-      : "var(--ou-card-shadow, 0 2px 8px -2px rgba(0,0,0,0.08), 0 1px 4px -1px rgba(0,0,0,0.04))";
+  const cardShadow: string = isBorderlessHeading
+    ? "none"
+    : isActive
+      ? "var(--ou-card-shadow-dragging, 0 20px 40px -8px rgba(79,70,229,0.18), 0 8px 16px -4px rgba(0,0,0,0.1))"
+      : props.isSelected && props.isEditMode
+        ? "var(--ou-card-shadow-selected, 0 4px 12px -2px rgba(79,70,229,0.12), 0 2px 4px -1px rgba(0,0,0,0.04))"
+        : "var(--ou-card-shadow, 0 2px 8px -2px rgba(0,0,0,0.06), 0 1px 3px -1px rgba(0,0,0,0.04))";
 
   // ── chrome ────────────────────────────────────────────────────────────
 
@@ -484,29 +529,52 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
   };
 
   const getHeaderBar: GetReactElementFunction = (): ReactElement => {
-    if (!showHandles) {
+    if (!props.isEditMode) {
       return <></>;
     }
+
+    const typeBadgeText: string = getWidgetTypeBadgeText(
+      component.componentType,
+      translator,
+    );
+    const barLabel: string = getWidgetBarLabel(component, typeBadgeText);
+
     return (
       <div
-        className="absolute top-0 left-0 right-0 z-20 flex items-center justify-center pointer-events-none"
+        data-testid={WIDGET_DRAG_BAR_TEST_ID}
+        className={`absolute top-0 left-0 right-0 z-20 flex items-center gap-1.5 px-2 pr-8 pointer-events-none border-b transition-colors ${
+          showHandles
+            ? "bg-indigo-50 border-indigo-200"
+            : "bg-gray-50 border-gray-200"
+        }`}
         style={{
           height: "28px",
-          background:
-            "linear-gradient(180deg, rgba(59,130,246,0.08) 0%, rgba(59,130,246,0.02) 100%)",
-          borderBottom: "1px solid rgba(59,130,246,0.12)",
         }}
       >
-        <div className="flex items-center gap-0.5 opacity-40">
-          <svg width="20" height="10" viewBox="0 0 20 10" fill="none">
-            <circle cx="4" cy="3" r="1.2" fill="#3b82f6" />
-            <circle cx="10" cy="3" r="1.2" fill="#3b82f6" />
-            <circle cx="16" cy="3" r="1.2" fill="#3b82f6" />
-            <circle cx="4" cy="7" r="1.2" fill="#3b82f6" />
-            <circle cx="10" cy="7" r="1.2" fill="#3b82f6" />
-            <circle cx="16" cy="7" r="1.2" fill="#3b82f6" />
+        <div
+          className={`flex shrink-0 items-center ${
+            showHandles ? "text-indigo-500" : "text-gray-400"
+          }`}
+          aria-hidden="true"
+        >
+          <svg width="10" height="12" viewBox="0 0 10 12" fill="none">
+            <circle cx="3" cy="2.5" r="1.1" fill="currentColor" />
+            <circle cx="7" cy="2.5" r="1.1" fill="currentColor" />
+            <circle cx="3" cy="6" r="1.1" fill="currentColor" />
+            <circle cx="7" cy="6" r="1.1" fill="currentColor" />
+            <circle cx="3" cy="9.5" r="1.1" fill="currentColor" />
+            <circle cx="7" cy="9.5" r="1.1" fill="currentColor" />
           </svg>
         </div>
+        {barLabel ? (
+          <span
+            className={`min-w-0 truncate text-[11px] font-medium ${
+              showHandles ? "text-indigo-700" : "text-gray-600"
+            }`}
+          >
+            {barLabel}
+          </span>
+        ) : null}
       </div>
     );
   };
@@ -526,7 +594,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
         aria-label={editWidget}
         title={editWidget}
         className={`${WIDGET_EDIT_BUTTON_CLASS_NAME} ${
-          showHandles ? "opacity-100" : "opacity-0"
+          showHandles ? "opacity-100" : "opacity-75 hover:opacity-100"
         }`}
         onPointerDown={(event: React.PointerEvent) => {
           // A press on the button is not the start of a drag.
@@ -589,13 +657,31 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
   };
 
   const getResizeHandles: GetReactElementFunction = (): ReactElement => {
-    if (!showHandles) {
+    if (!props.isEditMode) {
       return <></>;
     }
 
+    if (!showHandles) {
+      return (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-1 right-1 z-20 text-gray-300"
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+            <path
+              d="M9 4L4 9M9 7.5L7.5 9"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+            />
+          </svg>
+        </div>
+      );
+    }
+
     const accent: string = props.isSelected
-      ? "rgba(59,130,246,0.8)"
-      : "rgba(59,130,246,0.5)";
+      ? "rgba(99,102,241,0.85)"
+      : "rgba(99,102,241,0.55)";
 
     return (
       <>
@@ -783,7 +869,11 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       <div
         className="w-full h-full"
         style={{
-          padding: props.isEditMode ? "28px 12px 12px 12px" : "12px",
+          padding: props.isEditMode
+            ? "28px 12px 12px 12px"
+            : isBorderlessHeading
+              ? "2px 4px"
+              : "12px",
         }}
       >
         {getWidgetContent()}
