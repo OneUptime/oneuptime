@@ -171,7 +171,10 @@ export type RecordMissedStatementRunner = (data: {
 }) => Promise<Array<PostgresRow>>;
 
 // Records a marker in the DataMigrations table, as the data migration runner records a migration.
-export type RecordMissedMarkerWriter = (name: string, at: Date) => Promise<void>;
+export type RecordMissedMarkerWriter = (
+  name: string,
+  at: Date,
+) => Promise<void>;
 
 // The markers recorded, by name: when each was first recorded.
 export const READ_MARKERS_SQL: string = `SELECT "name", MIN("executedAt") AS "executedAt" FROM "DataMigrations" WHERE "name" = ANY($1::text[]) AND "executed" = true AND "deletedAt" IS NULL GROUP BY "name"`;

@@ -795,7 +795,10 @@ describePostgres(
               sql: string,
               params?: Array<unknown>,
             ): Promise<Array<PostgresRow>> => {
-              return (await queryRunner.query(sql, params)) as Array<PostgresRow>;
+              return (await queryRunner.query(
+                sql,
+                params,
+              )) as Array<PostgresRow>;
             },
           },
           data,
@@ -1234,9 +1237,9 @@ describePostgres(
           }),
         ).toEqual([FIRST_RUN_MARKER]);
 
-        expect(await whoGets("pastedDuringRollout", ["incidentReader"])).toEqual(
-          [],
-        );
+        expect(
+          await whoGets("pastedDuringRollout", ["incidentReader"]),
+        ).toEqual([]);
       });
 
       test("hours into the rollout, a pod of the release before is still saving, and a run then records nothing", async () => {
@@ -1344,9 +1347,11 @@ describePostgres(
           "admin",
           "uploader",
         ]);
-        expect(await whoGets("templateUpdateDuringRollout", EVERYONE)).toEqual(
-          ["noteReader", "admin", "uploader"],
-        );
+        expect(await whoGets("templateUpdateDuringRollout", EVERYONE)).toEqual([
+          "noteReader",
+          "admin",
+          "uploader",
+        ]);
       });
 
       test("a member limited to a label gets an image of an incident carrying it, not of one without", async () => {
@@ -1441,9 +1446,9 @@ describePostgres(
         expect(await runJob(upgradedAt)).toBe(RecordMissedOutcome.Waiting);
         expect(await whoGets("rollout18_1_0", ["incidentReader"])).toEqual([]);
 
-        expect(
-          await runJob(new Date(upgradedAt.getTime() + DAY_IN_MS)),
-        ).toBe(RecordMissedOutcome.Recorded);
+        expect(await runJob(new Date(upgradedAt.getTime() + DAY_IN_MS))).toBe(
+          RecordMissedOutcome.Recorded,
+        );
 
         expect(await shownImageRows("rollout18_1_0")).toEqual([
           `Incident:${records["rollout18_1_0"]!.toString()}`,
@@ -1456,9 +1461,9 @@ describePostgres(
         ]);
 
         expect(await shownImageRows("savedBeforeTheWindow")).toEqual([]);
-        expect(await whoGets("savedBeforeTheWindow", ["incidentReader"])).toEqual(
-          [],
-        );
+        expect(
+          await whoGets("savedBeforeTheWindow", ["incidentReader"]),
+        ).toEqual([]);
       });
     });
 
@@ -1578,34 +1583,39 @@ describePostgres(
         );
         expect(backfillIncidents).not.toBe(BACKFILL_SHOWN_IMAGES_SQL);
 
-        const explain: (sql: string, params: Array<unknown>) => Promise<PlanCost> =
-          async (sql: string, params: Array<unknown>): Promise<PlanCost> => {
-            const queryRunner: QueryRunner = database.createQueryRunner();
-            await queryRunner.connect();
+        const explain: (
+          sql: string,
+          params: Array<unknown>,
+        ) => Promise<PlanCost> = async (
+          sql: string,
+          params: Array<unknown>,
+        ): Promise<PlanCost> => {
+          const queryRunner: QueryRunner = database.createQueryRunner();
+          await queryRunner.connect();
 
-            try {
-              // Run, and rolled back: what it writes is not kept.
-              await queryRunner.startTransaction();
+          try {
+            // Run, and rolled back: what it writes is not kept.
+            await queryRunner.startTransaction();
 
-              // The table's pages warm, so both read the same cache.
+            // The table's pages warm, so both read the same cache.
+            await queryRunner.query(
+              `SELECT count(*) FROM "${schema}"."Incident"`,
+            );
+
+            const cost: PlanCost = readPlanCost(
               await queryRunner.query(
-                `SELECT count(*) FROM "${schema}"."Incident"`,
-              );
+                `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`,
+                params,
+              ),
+            );
 
-              const cost: PlanCost = readPlanCost(
-                await queryRunner.query(
-                  `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`,
-                  params,
-                ),
-              );
+            await queryRunner.rollbackTransaction();
 
-              await queryRunner.rollbackTransaction();
-
-              return cost;
-            } finally {
-              await queryRunner.release();
-            }
-          };
+            return cost;
+          } finally {
+            await queryRunner.release();
+          }
+        };
 
         const backfill: PlanCost = await explain(backfillIncidents, []);
         const catchUp: PlanCost = await explain(
@@ -1636,7 +1646,8 @@ describePostgres(
 
           const startedAt: number = Date.now();
           await queryRunner.query(BACKFILL_SHOWN_IMAGES_SQL);
-          measurements["backfillAllTablesMilliseconds"] = Date.now() - startedAt;
+          measurements["backfillAllTablesMilliseconds"] =
+            Date.now() - startedAt;
 
           await queryRunner.rollbackTransaction();
         } finally {

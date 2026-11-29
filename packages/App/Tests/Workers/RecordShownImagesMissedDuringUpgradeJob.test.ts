@@ -123,7 +123,12 @@ describe("ShownImages:RecordMissedDuringUpgrade - wired into the worker", () => 
   test("Workers/Index.ts imports the job module as a top-level side effect", () => {
     expect(
       fs.existsSync(
-        path.join(WORKERS_DIR, "Jobs", "ShownImages", "RecordMissedDuringUpgrade.ts"),
+        path.join(
+          WORKERS_DIR,
+          "Jobs",
+          "ShownImages",
+          "RecordMissedDuringUpgrade.ts",
+        ),
       ),
     ).toBe(true);
 
@@ -139,7 +144,9 @@ describe("ShownImages:RecordMissedDuringUpgrade - wired into the worker", () => 
 
   test("registers once on the Worker queue, every 15 minutes, and runs at startup", () => {
     expect(JobDictionary.has(RECORD_MISSED_JOB_NAME)).toBe(true);
-    expect(RECORD_MISSED_JOB_NAME).toBe("ShownImages:RecordMissedDuringUpgrade");
+    expect(RECORD_MISSED_JOB_NAME).toBe(
+      "ShownImages:RecordMissedDuringUpgrade",
+    );
 
     // Queue.addJob(queueName, jobId, jobName, data, options): the schedule, then the run at startup.
     expect(registrationAddJobCalls).toEqual([

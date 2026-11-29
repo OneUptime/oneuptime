@@ -81,9 +81,9 @@ interface MarkerTable {
   failReads: Error | null;
 }
 
-const markerTable: (
-  initial?: Record<string, Date>,
-) => MarkerTable = (initial: Record<string, Date> = {}): MarkerTable => {
+const markerTable: (initial?: Record<string, Date>) => MarkerTable = (
+  initial: Record<string, Date> = {},
+): MarkerTable => {
   const table: MarkerTable = {
     rows: Object.entries(initial).map(([name, executedAt]: [string, Date]) => {
       return { name: name, executedAt: executedAt };
@@ -142,32 +142,34 @@ interface StatementCall {
 const statementsAnswering: (
   recordedByTable?: Record<string, number>,
   failingTables?: Record<string, Error>,
-) => { calls: Array<StatementCall>; runStatement: RecordMissedStatementRunner } =
-  (
-    recordedByTable: Record<string, number> = {},
-    failingTables: Record<string, Error> = {},
-  ) => {
-    const calls: Array<StatementCall> = [];
+) => {
+  calls: Array<StatementCall>;
+  runStatement: RecordMissedStatementRunner;
+} = (
+  recordedByTable: Record<string, number> = {},
+  failingTables: Record<string, Error> = {},
+) => {
+  const calls: Array<StatementCall> = [];
 
-    return {
-      calls: calls,
-      runStatement: async (data: StatementCall): Promise<Array<PostgresRow>> => {
-        calls.push(data);
+  return {
+    calls: calls,
+    runStatement: async (data: StatementCall): Promise<Array<PostgresRow>> => {
+      calls.push(data);
 
-        const table: string | undefined = SHOWN_IMAGE_SOURCES.find(
-          (source: ShownImageSource): boolean => {
-            return data.sql.includes(`FROM "${source.table}" WHERE`);
-          },
-        )?.table;
+      const table: string | undefined = SHOWN_IMAGE_SOURCES.find(
+        (source: ShownImageSource): boolean => {
+          return data.sql.includes(`FROM "${source.table}" WHERE`);
+        },
+      )?.table;
 
-        if (table && failingTables[table]) {
-          throw failingTables[table];
-        }
+      if (table && failingTables[table]) {
+        throw failingTables[table];
+      }
 
-        return [{ recorded: (table && recordedByTable[table]) || 0 }];
-      },
-    };
+      return [{ recorded: (table && recordedByTable[table]) || 0 }];
+    },
   };
+};
 
 // Which table each statement read, in order.
 const tablesRead: (calls: Array<StatementCall>) => Array<string> = (
@@ -389,9 +391,9 @@ describe("getRecordMissedSql: one table's records saved since then, as the backf
     expect(sql.startsWith('WITH "recorded" AS (INSERT INTO "ShownImage"')).toBe(
       true,
     );
-    expect(sql.endsWith('SELECT count(*)::int AS "recorded" FROM "recorded"')).toBe(
-      true,
-    );
+    expect(
+      sql.endsWith('SELECT count(*)::int AS "recorded" FROM "recorded"'),
+    ).toBe(true);
     expect(sql).toContain("DO NOTHING RETURNING 1)");
   });
 
@@ -429,7 +431,7 @@ describe("getRecordMissedSql: one table's records saved since then, as the backf
     expect(() => {
       return ShownImagesMissedDuringUpgrade.getRecordMissedSql({
         table: "Incident",
-        columns: ["description\"::text, (SELECT 1)"],
+        columns: ['description"::text, (SELECT 1)'],
       });
     }).toThrow("is not a table or column name the backfill could have listed");
     expect(() => {
@@ -469,7 +471,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("every run within the day after waits, and reads no table", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     const { written, recordMarker } = markerWriter(table);
     const { calls, runStatement } = statementsAnswering();
 
@@ -490,7 +494,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("a day after the first run, each table is read once, in the backfill's order, then the run records that it is done", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     const { written, recordMarker } = markerWriter(table);
     const { calls, runStatement } = statementsAnswering({
       Incident: 3,
@@ -607,7 +613,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("a table whose read fails is logged and left for the next run; the others go on", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     const { written, recordMarker } = markerWriter(table);
     const lockTimeout: Error & { code?: string } = new Error(
       "canceling statement due to lock timeout",
@@ -617,7 +625,10 @@ describe("run: when a run reads the tables, and what it records", () => {
     const failing: {
       calls: Array<StatementCall>;
       runStatement: RecordMissedStatementRunner;
-    } = statementsAnswering({ IncidentInternalNote: 1 }, { Incident: lockTimeout });
+    } = statementsAnswering(
+      { IncidentInternalNote: 1 },
+      { Incident: lockTimeout },
+    );
     const now: Date = new Date(FIRST_RUN_AT.getTime() + DAY_IN_MS + 1);
 
     expect(
@@ -666,7 +677,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("a run whose deadline has passed reads no table", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     const { written, recordMarker } = markerWriter(table);
     const { calls, runStatement } = statementsAnswering();
     const deadline: JobDeadline = new JobDeadline();
@@ -688,7 +701,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("a run whose time runs out between tables stops there, and the next run goes on", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     const { written, recordMarker } = markerWriter(table);
     const deadline: JobDeadline = new JobDeadline({
       endsAt: new Date(Date.now() + 60 * 60 * 1000),
@@ -746,7 +761,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("a run with too little of its time left reads no table", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     const { recordMarker } = markerWriter(table);
     const { calls, runStatement } = statementsAnswering();
 
@@ -790,7 +807,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("a settle period of its own is waited instead", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     const { recordMarker } = markerWriter(table);
     const { calls, runStatement } = statementsAnswering();
 
@@ -809,7 +828,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("markers that cannot be read: the run throws, and nothing is read or recorded", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     table.failReads = new Error("Connection terminated unexpectedly");
     const { written, recordMarker } = markerWriter(table);
     const { calls, runStatement } = statementsAnswering();
@@ -829,7 +850,9 @@ describe("run: when a run reads the tables, and what it records", () => {
   });
 
   test("by default, every table the backfill read", async () => {
-    const table: MarkerTable = markerTable({ [FIRST_RUN_MARKER]: FIRST_RUN_AT });
+    const table: MarkerTable = markerTable({
+      [FIRST_RUN_MARKER]: FIRST_RUN_AT,
+    });
     const { written, recordMarker } = markerWriter(table);
     const { calls, runStatement } = statementsAnswering();
 
@@ -1011,9 +1034,7 @@ describe("runInTransaction and runOnOwnConnection: a table's statement, on a con
       options: PostgresAdminConnectionOptions | undefined;
     }> = [];
 
-    jest
-      .spyOn(PostgresAdminConnection, "getAppTarget")
-      .mockReturnValue(target);
+    jest.spyOn(PostgresAdminConnection, "getAppTarget").mockReturnValue(target);
     jest
       .spyOn(PostgresAdminConnection, "withClient")
       .mockImplementation((async (
