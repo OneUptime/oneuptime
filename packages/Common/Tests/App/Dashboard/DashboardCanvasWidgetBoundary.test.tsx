@@ -90,6 +90,7 @@ jest.mock(
 import DashboardCanvas, {
   getCanvasComponents,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/Index";
+import { preloadDashboardWidgets } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
 import {
   COMPACT_WIDGET_FALLBACK_HEIGHT_IN_PX,
   DASHBOARD_WIDGET_FALLBACK_TEST_ID,
@@ -197,9 +198,13 @@ const ORIGINAL_RESIZE_OBSERVER: unknown = (
   globalThis as unknown as { ResizeObserver: unknown }
 ).ResizeObserver;
 
-beforeAll(() => {
+beforeAll(async () => {
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver =
     FakeResizeObserver;
+  await preloadDashboardWidgets([
+    DashboardComponentType.Clock,
+    DashboardComponentType.Text,
+  ]);
 });
 
 afterAll(() => {

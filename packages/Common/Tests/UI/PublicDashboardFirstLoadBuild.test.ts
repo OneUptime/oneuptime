@@ -119,18 +119,25 @@ describe("a public dashboard's first load", () => {
   /*
    * A Monitor List widget's rows say "No results yet" of a monitor whose
    * first check is overdue (MonitorRowStatus), by a rule that reads the
-   * monitor's schedule and its type's family. The family is read from a
-   * module of its own (MonitorTypeFamily): read from the monitor overview's
-   * layout, it brought every monitor type's metrics and the database metric
-   * catalog with it, some 45 KB before gzip that the rows never read.
+   * monitor's schedule and its type's family. With all widgets code-split via
+   * LazyDashboardWidget, these modules stay out of the first load and load
+   * only when a board draws a Monitor List widget.
    */
-  test("has the rule a Monitor List widget's rows say No results yet by, and the family it reads", () => {
+  test("defers the Monitor List widget's overdue rule and family until a Monitor List widget renders", () => {
     expect(
-      inputsUnder(built!.firstLoad, "Utils/Monitor/MonitorFirstCheckOverdue.ts")
-        .length,
+      inputsUnder(built!.firstLoad, "Utils/Monitor/MonitorFirstCheckOverdue.ts"),
+    ).toEqual([]);
+    expect(
+      inputsUnder(
+        built!.loadedLater,
+        "Utils/Monitor/MonitorFirstCheckOverdue.ts",
+      ).length,
     ).toBe(1);
     expect(
-      inputsUnder(built!.firstLoad, "Utils/Monitor/MonitorTypeFamily.ts")
+      inputsUnder(built!.firstLoad, "Utils/Monitor/MonitorTypeFamily.ts"),
+    ).toEqual([]);
+    expect(
+      inputsUnder(built!.loadedLater, "Utils/Monitor/MonitorTypeFamily.ts")
         .length,
     ).toBe(1);
   });
@@ -149,15 +156,20 @@ describe("a public dashboard's first load", () => {
 
   /*
    * The Ceph Pool List widget draws its own rows and writes their memory
-   * with ResourceMemoryValue. It read that from ResourceTable, which
-   * brought the table the helper was written for with it - the shared
-   * Table, its filters, its bulk update form and its pagination, some 140
-   * KB before gzip - though no widget draws a table of resources.
+   * with ResourceMemoryValue. With all widgets code-split, even that helper
+   * loads only when a board draws a Ceph Pool List widget, and ResourceTable
+   * is never pulled in.
    */
-  test("has the Ceph Pool List widget's memory figures, which its rows write", () => {
+  test("defers the Ceph Pool List widget's memory helper until a Ceph Pool List widget renders", () => {
     expect(
       inputsUnder(
         built!.firstLoad,
+        `${DASHBOARD}/Infrastructure/ResourceMemoryValue.ts`,
+      ),
+    ).toEqual([]);
+    expect(
+      inputsUnder(
+        built!.loadedLater,
         `${DASHBOARD}/Infrastructure/ResourceMemoryValue.ts`,
       ).length,
     ).toBe(1);
@@ -174,18 +186,19 @@ describe("a public dashboard's first load", () => {
   });
 
   /*
-   * The Storage Array widgets name a hardware component, a drive and a
-   * controller, and word a component's status as the Storage Array pages
-   * do. They read those words from StorageArrayResourceKindLabels and
-   * StorageArrayStatusWords: read from StorageArrayResourceKindUtil and the
-   * pages' health rules (StorageArrayHealth), they brought the storage
-   * platforms' registry with them, and with it every platform's metrics and
-   * alert templates - some 60 KB before gzip that no widget reads.
+   * The Storage Array widgets' labels and status words load lazily with the
+   * Storage Array widget chunks instead of sitting in the first load.
    */
-  test("has the Storage Array widgets' words, which their rows write", () => {
+  test("defers the Storage Array widgets' labels and status words until a Storage Array widget renders", () => {
     expect(
       inputsUnder(
         built!.firstLoad,
+        "Types/StorageArray/StorageArrayResourceKindLabels.ts",
+      ),
+    ).toEqual([]);
+    expect(
+      inputsUnder(
+        built!.loadedLater,
         "Types/StorageArray/StorageArrayResourceKindLabels.ts",
       ).length,
     ).toBe(1);
@@ -193,21 +206,22 @@ describe("a public dashboard's first load", () => {
       inputsUnder(
         built!.firstLoad,
         "Dashboard/src/Pages/StorageArray/Utils/StorageArrayStatusWords.ts",
+      ),
+    ).toEqual([]);
+    expect(
+      inputsUnder(
+        built!.loadedLater,
+        "Dashboard/src/Pages/StorageArray/Utils/StorageArrayStatusWords.ts",
       ).length,
     ).toBe(1);
   });
 
   /*
-   * A public dashboard cannot draw logs, traces, security events, product
-   * analytics or cloud costs (PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES): such a
-   * widget only says under its title that it is not available. The board's
-   * registry imported them statically, and with them the models they read -
-   * every cloud cost model since the Cloud Cost widget, a RUM
-   * application's, a security event's - some 250 KiB before gzip (53 KiB
-   * gzipped). Each is a file of its own now, loaded the first time a board
-   * draws one (LazyDashboardWidget).
+   * Every dashboard widget is split into its own chunk via LazyDashboardWidget
+   * so dashboards download only the widgets actually present in
+   * dashboardViewConfig.
    */
-  test("has the loader of the widgets it cannot draw, which the board draws them through", () => {
+  test("has the loader of lazy widgets, which the board draws them through", () => {
     expect(
       inputsUnder(
         built!.firstLoad,
@@ -217,6 +231,18 @@ describe("a public dashboard's first load", () => {
   });
 
   test.each([
+    ["the Chart widget", "DashboardChartComponent.tsx"],
+    ["the Value widget", "DashboardValueComponent.tsx"],
+    ["the Table widget", "DashboardTableComponent.tsx"],
+    ["the Gauge widget", "DashboardGaugeComponent.tsx"],
+    ["the Monitor List widget", "DashboardMonitorListComponent.tsx"],
+    ["the Kubernetes Pod List widget", "DashboardKubernetesPodListComponent.tsx"],
+    ["the Ceph Pool List widget", "DashboardCephPoolListComponent.tsx"],
+    [
+      "the Storage Array Volume List widget",
+      "DashboardStorageArrayVolumeListComponent.tsx",
+    ],
+    ["the Network Map widget", "DashboardNetworkMapComponent.tsx"],
     ["the Log Chart widget", "DashboardLogChartComponent.tsx"],
     ["the Trace Chart widget", "DashboardTraceChartComponent.tsx"],
     ["the Trace Table widget", "DashboardTraceTableComponent.tsx"],
@@ -235,7 +261,7 @@ describe("a public dashboard's first load", () => {
     ],
     ["the Cloud Cost widget", "DashboardCloudCostComponent.tsx"],
   ])(
-    "leaves out %s, which a public dashboard cannot draw, until a board draws one",
+    "leaves out %s from first load until a board draws one",
     (_name: string, file: string) => {
       const widget: string = `${DASHBOARD}/Dashboard/Components/${file}`;
 
