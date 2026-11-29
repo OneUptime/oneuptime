@@ -1,3 +1,7 @@
+import GuidedSetupSummaryCard, {
+  GuidedSetupSummaryDetailRow,
+  GuidedSetupSummaryNextLink,
+} from "../GuidedSetupSummaryCard";
 import WebsiteDownApi, {
   FirstCheckState,
   WebsiteDownFoundMonitor,
@@ -1100,47 +1104,82 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
 
   /*
    * A monitor found rather than made says so first, then what its check
-   * found. A name or host typed as one long word wraps inside the step.
+   * found in a clear live status banner (emerald when healthy, amber when
+   * down, neutral while waiting for the first probe answer). A name or host
+   * typed as one long word wraps inside the step.
    */
+  const isCheckDown: boolean = Boolean(checkSentence?.isDown);
+  const isCheckUp: boolean = Boolean(
+    check && check.answers.length > 0 && !isCheckDown,
+  );
+
   const checkContent: ReactElement = monitor ? (
     <div className="space-y-4">
-      {isExistingMonitor ? (
-        <p
-          className="break-words text-sm text-gray-500"
-          data-testid="guided-setup-existing-monitor"
-        >
-          {translator.translateTemplate(WEBSITE_DOWN_COPY.existingMonitor, {
-            name: monitor.name,
-          })}
-        </p>
-      ) : (
-        <></>
-      )}
-      <p
-        className={`break-words text-sm ${
-          checkSentence?.isDown ? "text-amber-700" : "text-gray-700"
+      <div
+        className={`flex items-start gap-3 rounded-xl border px-4 py-3.5 ${
+          isCheckDown
+            ? "border-amber-200 bg-amber-50"
+            : isCheckUp
+              ? "border-emerald-200 bg-emerald-50"
+              : "border-gray-200 bg-gray-50"
         }`}
-        data-testid="guided-setup-first-check"
-        aria-live="polite"
       >
-        {checkSentence?.text}
-      </p>
-      {/*
-       * What the answers mean under the probe agreement rule, a line of its
-       * own (#7410): the line above can end with a probe's reason as it
-       * wrote it.
-       */}
-      {checkSentence?.verdict ? (
-        <p
-          className="break-words text-sm text-gray-700"
-          data-testid="guided-setup-first-check-verdict"
-          aria-live="polite"
-        >
-          {checkSentence.verdict}
-        </p>
-      ) : (
-        <></>
-      )}
+        <Icon
+          icon={
+            isCheckDown
+              ? IconProp.ExclaimationCircle
+              : isCheckUp
+                ? IconProp.CheckCircle
+                : IconProp.Clock
+          }
+          className={`mt-0.5 h-5 w-5 flex-none ${
+            isCheckDown
+              ? "text-amber-600"
+              : isCheckUp
+                ? "text-emerald-600"
+                : "text-indigo-600"
+          }`}
+        />
+        <div className="min-w-0 flex-1 space-y-1">
+          {isExistingMonitor ? (
+            <p
+              className="break-words text-sm text-gray-600"
+              data-testid="guided-setup-existing-monitor"
+            >
+              {translator.translateTemplate(WEBSITE_DOWN_COPY.existingMonitor, {
+                name: monitor.name,
+              })}
+            </p>
+          ) : (
+            <></>
+          )}
+          <p
+            className={`break-words text-sm font-medium ${
+              isCheckDown ? "text-amber-700" : "text-gray-900"
+            }`}
+            data-testid="guided-setup-first-check"
+            aria-live="polite"
+          >
+            {checkSentence?.text}
+          </p>
+          {/*
+           * What the answers mean under the probe agreement rule, a line of its
+           * own (#7410): the line above can end with a probe's reason as it
+           * wrote it.
+           */}
+          {checkSentence?.verdict ? (
+            <p
+              className="break-words text-sm text-gray-700"
+              data-testid="guided-setup-first-check-verdict"
+              aria-live="polite"
+            >
+              {checkSentence.verdict}
+            </p>
+          ) : (
+            <></>
+          )}
+        </div>
+      </div>
       <div className={ACTIONS_CLASS_NAME}>
         <Button
           title={WEBSITE_DOWN_COPY.continueButton}
@@ -2282,91 +2321,71 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
         )
       : routeOf(pagedByPhonePage);
 
+  const summaryDetailRows: Array<GuidedSetupSummaryDetailRow> = summaryRows.map(
+    (row: WebsiteDownSummaryRow): GuidedSetupSummaryDetailRow => {
+      return {
+        key: row.key,
+        label: row.label,
+        value: row.text,
+        dataTestId: `guided-setup-summary-${row.key}`,
+      };
+    },
+  );
+
+  const summaryNextLinks: Array<GuidedSetupSummaryNextLink> = [];
+
+  if (statusPageShowing) {
+    // The page that shows it, as its customers open it (#7053).
+    summaryNextLinks.push({
+      key: "open-status-page",
+      label:
+        translator.translateText(WEBSITE_DOWN_COPY.nextOpenStatusPage) || "",
+      href: `${STATUS_PAGE_URL.toString()}/${statusPageShowing.id}`,
+      dataTestId: "guided-setup-next-open-status-page",
+    });
+  } else if (statusPageSetupRoute) {
+    /*
+     * The status page guided setup (#6806), with this monitor
+     * ticked: the project has no status page to add it to yet.
+     */
+    summaryNextLinks.push({
+      key: "status-page",
+      label: translator.translateText(WEBSITE_DOWN_COPY.nextStatusPage) || "",
+      to: statusPageSetupRoute,
+      dataTestId: "guided-setup-next-status-page",
+    });
+  }
+
+  /*
+   * The on-call guided setup turns SMS and calls on, adds balance on
+   * Cloud and verifies the number on one page (#7370): for whoever
+   * may use it. Anyone else adds a number to their methods.
+   */
+  summaryNextLinks.push({
+    key: "phone",
+    label: translator.translateText(WEBSITE_DOWN_COPY.nextPhone) || "",
+    to: pagedByPhoneRoute,
+    dataTestId: "guided-setup-next-phone",
+  });
+
+  if (monitor) {
+    summaryNextLinks.push({
+      key: "monitor",
+      label: translator.translateText(WEBSITE_DOWN_COPY.nextMonitor) || "",
+      to: routeOf(PageMap.MONITOR_VIEW, monitor.id),
+    });
+  }
+
   const summary: ReactElement = (
-    <div className="rounded-lg border border-gray-200 bg-white p-5">
-      <h2 className="text-lg font-semibold text-gray-900">
-        {translator.translateTemplate(WEBSITE_DOWN_COPY.summaryTitle, {
-          name: monitor?.name || host,
-        })}
-      </h2>
-      <dl className="mt-4 divide-y divide-gray-100">
-        {summaryRows.map((row: WebsiteDownSummaryRow) => {
-          return (
-            <div
-              key={row.key}
-              className="py-3 sm:grid sm:grid-cols-4 sm:gap-4"
-              data-testid={`guided-setup-summary-${row.key}`}
-            >
-              <dt className="text-sm font-medium text-gray-900">{row.label}</dt>
-              <dd className="mt-1 text-sm text-gray-700 sm:col-span-3 sm:mt-0">
-                {row.text}
-              </dd>
-            </div>
-          );
-        })}
-      </dl>
-      <h3 className="mt-5 text-sm font-semibold text-gray-900">
-        {translator.translateText(WEBSITE_DOWN_COPY.summaryNext)}
-      </h3>
-      <ul className="mt-2 space-y-1">
-        {statusPageShowing ? (
-          <li>
-            {/* The page that shows it, as its customers open it (#7053). */}
-            <a
-              href={`${STATUS_PAGE_URL.toString()}/${statusPageShowing.id}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={linkClassName}
-              data-testid="guided-setup-next-open-status-page"
-            >
-              {translator.translateText(WEBSITE_DOWN_COPY.nextOpenStatusPage)}
-            </a>
-          </li>
-        ) : statusPageSetupRoute ? (
-          <li>
-            {/*
-             * The status page guided setup (#6806), with this monitor
-             * ticked: the project has no status page to add it to yet.
-             */}
-            <AppLink
-              to={statusPageSetupRoute}
-              className={linkClassName}
-              dataTestId="guided-setup-next-status-page"
-            >
-              {translator.translateText(WEBSITE_DOWN_COPY.nextStatusPage) || ""}
-            </AppLink>
-          </li>
-        ) : (
-          <></>
-        )}
-        <li>
-          {/*
-           * The on-call guided setup turns SMS and calls on, adds balance on
-           * Cloud and verifies the number on one page (#7370): for whoever
-           * may use it. Anyone else adds a number to their methods.
-           */}
-          <AppLink
-            to={pagedByPhoneRoute}
-            className={linkClassName}
-            dataTestId="guided-setup-next-phone"
-          >
-            {translator.translateText(WEBSITE_DOWN_COPY.nextPhone) || ""}
-          </AppLink>
-        </li>
-        {monitor ? (
-          <li>
-            <AppLink
-              to={routeOf(PageMap.MONITOR_VIEW, monitor.id)}
-              className={linkClassName}
-            >
-              {translator.translateText(WEBSITE_DOWN_COPY.nextMonitor) || ""}
-            </AppLink>
-          </li>
-        ) : (
-          <></>
-        )}
-      </ul>
-      <div className={`mt-5 ${ACTIONS_CLASS_NAME}`}>
+    <GuidedSetupSummaryCard
+      title={translator.translateTemplate(WEBSITE_DOWN_COPY.summaryTitle, {
+        name: monitor?.name || host,
+      })}
+      rows={summaryDetailRows}
+      nextTitle={translator.translateText(WEBSITE_DOWN_COPY.summaryNext) || ""}
+      nextLinks={summaryNextLinks}
+      backToSetupRoute={routeOf(PageMap.HOME)}
+      actions={
         <Button
           title={WEBSITE_DOWN_COPY.startOver}
           buttonStyle={ButtonStyleType.NORMAL}
@@ -2419,8 +2438,8 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
             }
           }}
         />
-      </div>
-    </div>
+      }
+    />
   );
 
   return (

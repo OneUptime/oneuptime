@@ -1,3 +1,7 @@
+import GuidedSetupSummaryCard, {
+  GuidedSetupSummaryDetailRow,
+  GuidedSetupSummaryNextLink,
+} from "../GuidedSetupSummaryCard";
 import StatusPageSetupApi, {
   StatusPageSetupRecord,
   mayCreateStatusPage,
@@ -1195,57 +1199,44 @@ const StatusPageGuidedSetup: FunctionComponent<ComponentProps> = (
   /*
    * THE SUMMARY.
    */
-  const summary: ReactElement = (
-    <div className="rounded-lg border border-gray-200 bg-white p-5">
-      <h2
-        className="break-words text-lg font-semibold text-gray-900"
-        data-testid="guided-setup-summary-title"
-      >
-        {translator.translateTemplate(
-          STATUS_PAGE_SETUP_COPY.summaryTitle,
-          { name: statusPage?.name || "" },
-          STATUS_PAGE_NAME_SENTENCE,
-        )}
-      </h2>
-      <dl className="mt-4 divide-y divide-gray-100">
-        <div
-          className="py-3 sm:grid sm:grid-cols-4 sm:gap-4"
-          data-testid="guided-setup-summary-address"
-        >
-          <dt className="text-sm font-medium text-gray-900">
-            {translator.translateText(STATUS_PAGE_SETUP_COPY.summaryAddress)}
-          </dt>
-          <dd className="mt-1 sm:col-span-3 sm:mt-0">{publicLink}</dd>
-        </div>
-        <div
-          className="py-3 sm:grid sm:grid-cols-4 sm:gap-4"
-          data-testid="guided-setup-summary-shows"
-        >
-          <dt className="text-sm font-medium text-gray-900">
-            {translator.translateText(STATUS_PAGE_SETUP_COPY.summaryShows)}
-          </dt>
-          <dd className="mt-1 break-words text-sm text-gray-700 sm:col-span-3 sm:mt-0">
-            {describeShownMonitors({
-              translator: translator,
-              names: shown.names,
-              monitorCount: shown.count,
-            })}
-          </dd>
-        </div>
-        <div
-          className="py-3 sm:grid sm:grid-cols-4 sm:gap-4"
-          data-testid="guided-setup-summary-by-itself"
-        >
-          <dt className="text-sm font-medium text-gray-900">
-            {translator.translateText(STATUS_PAGE_SETUP_COPY.summaryByItself)}
-          </dt>
-          <dd className="mt-1 sm:col-span-3 sm:mt-0">{byItself}</dd>
-        </div>
-      </dl>
-      <h3 className="mt-5 text-sm font-semibold text-gray-900">
+  const summaryDetailRows: Array<GuidedSetupSummaryDetailRow> = [
+    {
+      key: "address",
+      label:
+        translator.translateText(STATUS_PAGE_SETUP_COPY.summaryAddress) || "",
+      value: publicLink,
+      dataTestId: "guided-setup-summary-address",
+    },
+    {
+      key: "shows",
+      label:
+        translator.translateText(STATUS_PAGE_SETUP_COPY.summaryShows) || "",
+      value: (
+        <span className="break-words">
+          {describeShownMonitors({
+            translator: translator,
+            names: shown.names,
+            monitorCount: shown.count,
+          })}
+        </span>
+      ),
+      dataTestId: "guided-setup-summary-shows",
+    },
+    {
+      key: "by-itself",
+      label:
+        translator.translateText(STATUS_PAGE_SETUP_COPY.summaryByItself) || "",
+      value: byItself,
+      dataTestId: "guided-setup-summary-by-itself",
+    },
+  ];
+
+  const summaryOptionalSection: ReactElement = (
+    <>
+      <h3 className="text-sm font-semibold text-gray-900">
         {translator.translateText(STATUS_PAGE_SETUP_COPY.summaryOptional)}
       </h3>
-      <ul className="mt-2 space-y-2" data-testid="guided-setup-extras">
+      <ul className="mt-2.5 space-y-2" data-testid="guided-setup-extras">
         {STATUS_PAGE_SETUP_EXTRAS.map((extra: StatusPageSetupExtra) => {
           const plan: string | null = describeExtraPlan({
             translator: translator,
@@ -1265,7 +1256,7 @@ const StatusPageGuidedSetup: FunctionComponent<ComponentProps> = (
               >
                 {translator.translateText(extra.title) || ""}
               </AppLink>
-              <span className="text-gray-500">
+              <span className="text-gray-600">
                 {" "}
                 {translator.translateText(extra.description)}
               </span>
@@ -1285,57 +1276,58 @@ const StatusPageGuidedSetup: FunctionComponent<ComponentProps> = (
           );
         })}
       </ul>
-      <h3 className="mt-5 text-sm font-semibold text-gray-900">
-        {translator.translateText(STATUS_PAGE_SETUP_COPY.summaryNext)}
-      </h3>
-      <ul className="mt-2 space-y-1">
-        <li>
-          <AppLink
-            to={routeOf(PageMap.ANNOUNCEMENT_CREATE)}
-            className={linkClassName}
-          >
-            {translator.translateText(
-              STATUS_PAGE_SETUP_COPY.nextAnnouncement,
-            ) || ""}
-          </AppLink>
-        </li>
-        <li>
-          <AppLink
-            to={routeOf(PageMap.SCHEDULED_MAINTENANCE_EVENT_CREATE)}
-            className={linkClassName}
-          >
-            {translator.translateText(STATUS_PAGE_SETUP_COPY.nextMaintenance) ||
-              ""}
-          </AppLink>
-        </li>
-        {statusPage ? (
-          <>
-            <li>
-              <AppLink
-                to={routeOf(PageMap.STATUS_PAGE_VIEW_EMBEDDED, statusPage.id)}
-                className={linkClassName}
-              >
-                {translator.translateText(STATUS_PAGE_SETUP_COPY.nextEmbed) ||
-                  ""}
-              </AppLink>
-            </li>
-            <li>
-              <AppLink
-                to={routeOf(PageMap.STATUS_PAGE_VIEW, statusPage.id)}
-                className={linkClassName}
-                dataTestId="guided-setup-open-status-page"
-              >
-                {translator.translateText(
-                  STATUS_PAGE_SETUP_COPY.nextStatusPage,
-                ) || ""}
-              </AppLink>
-            </li>
-          </>
-        ) : (
-          <></>
-        )}
-      </ul>
-      <div className={`mt-5 ${ACTIONS_CLASS_NAME}`}>
+    </>
+  );
+
+  const summaryNextLinks: Array<GuidedSetupSummaryNextLink> = [
+    {
+      key: "announcement",
+      label:
+        translator.translateText(STATUS_PAGE_SETUP_COPY.nextAnnouncement) || "",
+      to: routeOf(PageMap.ANNOUNCEMENT_CREATE),
+    },
+    {
+      key: "maintenance",
+      label:
+        translator.translateText(STATUS_PAGE_SETUP_COPY.nextMaintenance) || "",
+      to: routeOf(PageMap.SCHEDULED_MAINTENANCE_EVENT_CREATE),
+    },
+    ...(statusPage
+      ? [
+          {
+            key: "embed",
+            label:
+              translator.translateText(STATUS_PAGE_SETUP_COPY.nextEmbed) || "",
+            to: routeOf(PageMap.STATUS_PAGE_VIEW_EMBEDDED, statusPage.id),
+          },
+          {
+            key: "open-status-page",
+            label:
+              translator.translateText(STATUS_PAGE_SETUP_COPY.nextStatusPage) ||
+              "",
+            to: routeOf(PageMap.STATUS_PAGE_VIEW, statusPage.id),
+            dataTestId: "guided-setup-open-status-page",
+          },
+        ]
+      : []),
+  ];
+
+  const summary: ReactElement = (
+    <GuidedSetupSummaryCard
+      title={translator.translateTemplate(
+        STATUS_PAGE_SETUP_COPY.summaryTitle,
+        { name: statusPage?.name || "" },
+        STATUS_PAGE_NAME_SENTENCE,
+      )}
+      titleDataTestId="guided-setup-summary-title"
+      rows={summaryDetailRows}
+      extraSection={summaryOptionalSection}
+      nextTitle={
+        translator.translateText(STATUS_PAGE_SETUP_COPY.summaryNext) || ""
+      }
+      nextLinks={summaryNextLinks}
+      backToSetupRoute={routeOf(PageMap.HOME)}
+      actions={
         <Button
           title={STATUS_PAGE_SETUP_COPY.startOver}
           buttonStyle={ButtonStyleType.NORMAL}
@@ -1381,8 +1373,8 @@ const StatusPageGuidedSetup: FunctionComponent<ComponentProps> = (
             setOpenStepKey(StatusPageSetupStep.Pick);
           }}
         />
-      </div>
-    </div>
+      }
+    />
   );
 
   return (
