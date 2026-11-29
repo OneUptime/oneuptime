@@ -83,5 +83,5 @@ ENV IS_ENTERPRISE_EDITION=false
 WORKDIR /usr/src/app
 
 # The release's start command: run.sh renders the templates, then runs nginx
-# and the certificate sidecar.
-CMD ./run.sh
+# and the certificate sidecar. Exec form so run.sh is PID 1 directly.
+CMD ["./run.sh"]

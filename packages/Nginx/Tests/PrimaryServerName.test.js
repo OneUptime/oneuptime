@@ -135,7 +135,7 @@ const bashSkipReason = isOnPath("bash", ["-c", "exit 0"])
  * Live runs need the shipped image's nginx or newer: the config uses
  * `http2 on;`, which nginx before 1.25.1 refuses.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 const nginxSkipReason = (() => {
   if (scriptSkipReason) {
@@ -327,9 +327,14 @@ function renderModelled(host, listens, overrides = {}) {
   const source = template
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/,
+      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/g,
       "",
-    );
+    )
+    .replace(
+      /# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/g,
+      "",
+    )
+    .replace(/# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/g, "");
   const result = spawnSync(
     "envsubst",
     [

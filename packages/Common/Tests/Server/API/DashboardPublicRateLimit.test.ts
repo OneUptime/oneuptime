@@ -164,6 +164,21 @@ const buildPublicRoutes: (dashboardId: string) => Array<PublicRoute> = (
       params: { dashboardIdOrDomain: dashboardId },
     },
     {
+      method: "GET",
+      uri: "/dashboard/favicon/:dashboardIdOrDomain",
+      params: { dashboardIdOrDomain: dashboardId },
+    },
+    {
+      method: "GET",
+      uri: "/dashboard/logo/:dashboardIdOrDomain",
+      params: { dashboardIdOrDomain: dashboardId },
+    },
+    {
+      method: "GET",
+      uri: "/dashboard/dark-theme-logo/:dashboardIdOrDomain",
+      params: { dashboardIdOrDomain: dashboardId },
+    },
+    {
       method: "POST",
       uri: "/dashboard/overview/:dashboardIdOrDomain",
       params: { dashboardIdOrDomain: dashboardId },

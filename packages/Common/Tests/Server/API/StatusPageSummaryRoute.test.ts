@@ -267,20 +267,29 @@ describe("the status page summary route", () => {
     }
   });
 
-  it.each(["get", "post"] as const)(
-    "answers %s for a public page with the summary of its overview, never kept by a shared cache",
-    async (method: "get" | "post") => {
-      const pageId: string = ObjectID.generate().toString();
-      const answer: Answer = await ask({
-        method: method,
-        statusPageIdOrDomain: pageId,
-      });
+  it("answers POST for a public page with the summary of its overview, never kept by a shared cache", async () => {
+    const pageId: string = ObjectID.generate().toString();
+    const answer: Answer = await ask({
+      method: "post",
+      statusPageIdOrDomain: pageId,
+    });
 
-      expect(answer.error).toBeUndefined();
-      expect(answer.sent).toEqual(expectedSummary());
-      expect(Response.setNoCacheHeaders).toHaveBeenCalledTimes(1);
-    },
-  );
+    expect(answer.error).toBeUndefined();
+    expect(answer.sent).toEqual(expectedSummary());
+    expect(Response.setNoCacheHeaders).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers GET for a truly public page with the summary of its overview and public edge cache headers", async () => {
+    const pageId: string = ObjectID.generate().toString();
+    const answer: Answer = await ask({
+      method: "get",
+      statusPageIdOrDomain: pageId,
+    });
+
+    expect(answer.error).toBeUndefined();
+    expect(answer.sent).toEqual(expectedSummary());
+    expect(Response.setNoCacheHeaders).not.toHaveBeenCalled();
+  });
 
   it("says what the page shows: each resource's status, and what is under maintenance", async () => {
     const answer: Answer = await ask({

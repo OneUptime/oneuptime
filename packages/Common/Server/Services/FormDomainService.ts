@@ -44,6 +44,7 @@ import { getFormCustomDomainVerificationUrl } from "../../Types/Form/FormCustomD
 import CustomDomainConflicts, {
   CustomDomainKind,
 } from "../Utils/CustomDomain/CustomDomainConflicts";
+import CustomDomainResolutionCache from "../Utils/CustomDomain/CustomDomainResolutionCache";
 import UploadedCertificate, {
   UPLOADED_CERTIFICATE_SELECT,
   UploadedCertificateColumns,
@@ -173,7 +174,53 @@ export class Service extends ProjectReferencesService<FormDomain> {
       },
     });
 
-    return { updateBy, carryForward: null };
+    let affectedDomains: Array<string> = [];
+
+    if (updateBy.data.fullDomain !== undefined) {
+      const existingRows: Array<FormDomain> =
+        await this.findRowsAndHoldUpdateToThem(updateBy, {
+          fullDomain: true,
+        });
+      affectedDomains = existingRows
+        .map((row: FormDomain) => {
+          return row.fullDomain || "";
+        })
+        .filter((domain: string) => {
+          return Boolean(domain);
+        });
+    }
+
+    return { updateBy, carryForward: affectedDomains };
+  }
+
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<FormDomain>,
+    _updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<FormDomain>> {
+    const domainsToInvalidate: Set<string> = new Set<string>();
+
+    if (Array.isArray(onUpdate.carryForward)) {
+      for (const domain of onUpdate.carryForward as Array<string>) {
+        if (domain) {
+          domainsToInvalidate.add(domain);
+        }
+      }
+    }
+
+    if (typeof onUpdate.updateBy.data.fullDomain === "string") {
+      domainsToInvalidate.add(onUpdate.updateBy.data.fullDomain);
+    }
+
+    if (typeof onUpdate.updateBy.query.fullDomain === "string") {
+      domainsToInvalidate.add(onUpdate.updateBy.query.fullDomain);
+    }
+
+    for (const domain of domainsToInvalidate) {
+      await CustomDomainResolutionCache.invalidate(domain);
+    }
+
+    return onUpdate;
   }
 
   @CaptureSpan()
@@ -273,6 +320,18 @@ export class Service extends ProjectReferencesService<FormDomain> {
   }
 
   @CaptureSpan()
+  protected override async onCreateSuccess(
+    _onCreate: OnCreate<FormDomain>,
+    createdItem: FormDomain,
+  ): Promise<FormDomain> {
+    if (createdItem.fullDomain) {
+      await CustomDomainResolutionCache.invalidate(createdItem.fullDomain);
+    }
+
+    return createdItem;
+  }
+
+  @CaptureSpan()
   protected override async onBeforeDelete(
     deleteBy: DeleteBy<FormDomain>,
   ): Promise<OnDelete<FormDomain>> {
@@ -300,6 +359,8 @@ export class Service extends ProjectReferencesService<FormDomain> {
       if (!domain.fullDomain) {
         continue;
       }
+
+      await CustomDomainResolutionCache.invalidate(domain.fullDomain);
 
       if (await this.isNameClaimedByAnotherOwner(domain.fullDomain)) {
         continue;
