@@ -26,6 +26,14 @@ import {
 
 const APP_NAME: string = "workflow";
 
+const WORKFLOW_CONCURRENCY: number = (() => {
+  const parsed: number = parseInt(
+    process.env["WORKFLOW_CONCURRENCY"] || "",
+    10,
+  );
+  return !isNaN(parsed) && parsed > 0 ? parsed : 100;
+})();
+
 const WorkflowFeatureSet: FeatureSet = {
   init: async (): Promise<void> => {
     try {
@@ -112,6 +120,7 @@ const WorkflowFeatureSet: FeatureSet = {
           { service: "workflow" },
         );
       } else {
+        const effectiveTimeoutMs: number = WorkflowTimeoutInMs || 120_000;
         QueueWorker.getWorker(
           QueueName.Workflow,
           async (job: QueueJob) => {
@@ -119,11 +128,14 @@ const WorkflowFeatureSet: FeatureSet = {
             await new RunWorkflow().runWorkflow(
               getRunPropsFromJobData(
                 (job.data as JSONObject) || {},
-                WorkflowTimeoutInMs || 120000,
+                effectiveTimeoutMs,
               ),
             );
           },
-          { concurrency: 100 },
+          {
+            concurrency: WORKFLOW_CONCURRENCY,
+            lockDuration: effectiveTimeoutMs + 30_000,
+          },
         );
       }
     } catch (err) {

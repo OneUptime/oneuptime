@@ -737,7 +737,55 @@ describe("registering a cron replaces its schedules on other patterns", () => {
       return call[0];
     });
 
-    expect(removed.sort()).toEqual(["old-pattern", "same-pattern"]);
+    expect(removed.sort()).toEqual(["old-pattern"]);
+    // The matching schedule is kept in place without deleting and re-adding (#11749).
+    expect(bullQueue(QueueName.Worker).add).not.toHaveBeenCalled();
+  });
+
+  test("booting pods skip delete and re-add when an existing Worker repeatable already matches name and pattern", async () => {
+    bullQueue(QueueName.Worker).getRepeatableJobs.mockResolvedValue([
+      repeatable(
+        "Monitor:KeepCurrentStateConsistent",
+        "existing-key",
+        "*/5 * * * *",
+      ),
+    ]);
+
+    await registerCron("Monitor:KeepCurrentStateConsistent", "*/5 * * * *");
+
+    expect(
+      bullQueue(QueueName.Worker).removeRepeatableByKey,
+    ).not.toHaveBeenCalled();
+    expect(bullQueue(QueueName.Worker).add).not.toHaveBeenCalled();
+    // Claim is still written and refreshed for the kept schedule.
+    await expect(
+      Queue.getScheduleClaim(
+        QueueName.Worker,
+        "Monitor:KeepCurrentStateConsistent",
+      ),
+    ).resolves.toBe("14.0.103");
+  });
+
+  test("WorkerCritical and WorkerNotifications are also schedule-claimed queues", async () => {
+    expect(Queue.isScheduleClaimedQueue(QueueName.WorkerCritical)).toBe(true);
+    expect(Queue.isScheduleClaimedQueue(QueueName.WorkerNotifications)).toBe(
+      true,
+    );
+
+    await Queue.addJob(
+      QueueName.WorkerCritical,
+      "UserOnCallLog:ExecutePendingExecutions",
+      "UserOnCallLog:ExecutePendingExecutions",
+      {},
+      { scheduleAt: "* * * * *" },
+    );
+
+    await expect(
+      Queue.getScheduleClaim(
+        QueueName.WorkerCritical,
+        "UserOnCallLog:ExecutePendingExecutions",
+      ),
+    ).resolves.toBe("14.0.103");
   });
 
   test("a Workflow schedule on another pattern is left to its Workflow row", async () => {
