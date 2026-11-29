@@ -17,6 +17,13 @@ interface NotesSectionProps {
   isLoading?: boolean;
   isError?: boolean;
   onRetry?: () => unknown;
+  title?: string;
+  iconName?: keyof typeof Ionicons.glyphMap;
+  actionLabel?: string;
+  emptyTitle?: string;
+  emptyDescription?: string;
+  testIDPrefix?: string;
+  badgeLabel?: string;
 }
 
 const AVATAR_SIZE: number = 34;
@@ -27,8 +34,22 @@ export default function NotesSection({
   isLoading = false,
   isError = false,
   onRetry,
+  title = "Internal Notes",
+  iconName = "chatbubbles-outline",
+  actionLabel = "Add Note",
+  emptyTitle = "No notes yet.",
+  emptyDescription = "Record what you tried so the next responder can pick up from here.",
+  testIDPrefix = "notes",
+  badgeLabel,
 }: NotesSectionProps): React.JSX.Element {
   const { theme } = useTheme();
+  const isDefaultPrefix: boolean = testIDPrefix === "notes";
+  const addButtonTestId: string = isDefaultPrefix
+    ? "add-note-button"
+    : `${testIDPrefix}-add-button`;
+  const noteCardTestId: string = isDefaultPrefix
+    ? "note-card"
+    : `${testIDPrefix}-card`;
   const surface: {
     borderRadius: number;
     backgroundColor: string;
@@ -42,7 +63,10 @@ export default function NotesSection({
   };
 
   return (
-    <View testID="notes-section" style={{ marginBottom: spacing.sm }}>
+    <View
+      testID={`${testIDPrefix}-section`}
+      style={{ marginBottom: spacing.sm }}
+    >
       <View
         style={{
           flexDirection: "row",
@@ -53,7 +77,7 @@ export default function NotesSection({
         }}
       >
         <Ionicons
-          name="chatbubbles-outline"
+          name={iconName}
           size={18}
           color={theme.colors.textTertiary}
           style={{ width: 20, textAlign: "center" }}
@@ -66,11 +90,11 @@ export default function NotesSection({
             color: theme.colors.textPrimary,
           }}
         >
-          Internal Notes
+          {title}
         </Text>
         {notes && notes.length > 0 ? (
           <View
-            testID="notes-count"
+            testID={`${testIDPrefix}-count`}
             style={{
               minWidth: 24,
               paddingHorizontal: spacing.sm - 1,
@@ -97,8 +121,8 @@ export default function NotesSection({
         ) : null}
         <View style={{ flex: 1 }} />
         <GradientButton
-          testID="add-note-button"
-          label="Add Note"
+          testID={addButtonTestId}
+          label={actionLabel}
           icon="add"
           variant="tonal"
           size="sm"
@@ -111,7 +135,7 @@ export default function NotesSection({
 
       {isLoading ? (
         <View
-          testID="notes-loading"
+          testID={`${testIDPrefix}-loading`}
           style={{
             ...surface,
             flexDirection: "row",
@@ -153,7 +177,7 @@ export default function NotesSection({
             return (
               <View
                 key={note._id || `${note.createdAt}-${index}`}
-                testID="note-card"
+                testID={noteCardTestId}
                 style={{
                   ...surface,
                   ...elevation("card", theme.dark),
@@ -233,6 +257,29 @@ export default function NotesSection({
                       {formatResponseTimestamp(note.createdAt)}
                     </Text>
                   </View>
+                  {badgeLabel ? (
+                    <View
+                      style={{
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 2,
+                        borderRadius: radius.pill,
+                        backgroundColor: withAlpha(
+                          theme.colors.statusWarning,
+                          theme.dark ? 0.2 : 0.12,
+                        ),
+                      }}
+                    >
+                      <Text
+                        style={{
+                          ...typography.caption,
+                          fontWeight: "600",
+                          color: theme.colors.statusWarning,
+                        }}
+                      >
+                        {badgeLabel}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
                 <MarkdownContent content={noteText} />
               </View>
@@ -243,7 +290,7 @@ export default function NotesSection({
 
       {notes && notes.length === 0 && !isLoading && !isError ? (
         <View
-          testID="notes-empty"
+          testID={`${testIDPrefix}-empty`}
           style={{
             ...surface,
             alignItems: "center",
@@ -265,7 +312,7 @@ export default function NotesSection({
               color: theme.colors.textSecondary,
             }}
           >
-            No notes yet.
+            {emptyTitle}
           </Text>
           <Text
             style={{
@@ -274,7 +321,7 @@ export default function NotesSection({
               color: theme.colors.textTertiary,
             }}
           >
-            Record what you tried so the next responder can pick up from here.
+            {emptyDescription}
           </Text>
         </View>
       ) : null}

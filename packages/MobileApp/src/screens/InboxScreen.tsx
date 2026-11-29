@@ -20,6 +20,7 @@ import { useTheme } from "../theme";
 import { radius, spacing, typography } from "../theme/tokens";
 import { withAlpha } from "../utils/color";
 import ScreenIntro from "../components/ScreenIntro";
+import GradientButton from "../components/GradientButton";
 import {
   useContentGutters,
   usePane,
@@ -105,7 +106,7 @@ export function getInboxViewOfRoute(routeName: string): InboxView | null {
   if (routeName.startsWith("SecurityCase")) {
     return "security";
   }
-  if (routeName.startsWith("Incident")) {
+  if (routeName.startsWith("Incident") || routeName === "CreateIncident") {
     return "incidents";
   }
   if (routeName.startsWith("Alert")) {
@@ -215,7 +216,27 @@ export default function InboxScreen(): React.JSX.Element {
           ...gutters,
         }}
       >
-        {showTitle ? <ScreenIntro title="Inbox" compact /> : null}
+        {showTitle ? (
+          <ScreenIntro
+            title="Inbox"
+            compact
+            action={
+              selectedView === "incidents" ? (
+                <GradientButton
+                  testID="declare-incident-button"
+                  label="Declare"
+                  accessibilityLabel="Declare incident"
+                  icon="add"
+                  variant="tonal"
+                  size="sm"
+                  onPress={(): void => {
+                    navigation.navigate("CreateIncident");
+                  }}
+                />
+              ) : undefined
+            }
+          />
+        ) : null}
         {/*
          * The category switch is the page's own navigation, so it reads as
          * tabs: a hairline the width of the page with a rounded indicator

@@ -3,6 +3,7 @@ import {
   ScrollView,
   RefreshControl,
   Alert,
+  View,
   type ViewStyle,
 } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
@@ -23,6 +24,15 @@ import {
 import { useAlertNotes } from "../hooks/useAlertNotes";
 import { changeAlertState } from "../api/alerts";
 import { createAlertNote } from "../api/alertNotes";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
+import {
+  useOfflineMutationQueue,
+  type UseOfflineMutationQueueResult,
+} from "../hooks/useOfflineMutationQueue";
+import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { toPlainText } from "../utils/text";
@@ -37,6 +47,13 @@ import type { AlertState } from "../api/types";
 import AddNoteModal from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
+import GradientButton from "../components/GradientButton";
+import StatePickerSheet from "../components/StatePickerSheet";
+import {
+  OwnersManagerSheet,
+  PageOnCallSheet,
+  SeverityPickerSheet,
+} from "../components/CommanderActionSheets";
 import {
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -110,9 +127,18 @@ export default function AlertDetailScreen({
   } = useAlertNotes(projectId, alertId);
 
   const { successFeedback, errorFeedback } = useHaptics();
+  const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
+  const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
+    "alert",
+    alertId,
+  );
   const [changingState, setChangingState] = useState(false);
   const [noteModalVisible, setNoteModalVisible] = useState(false);
   const [submittingNote, setSubmittingNote] = useState(false);
+  const [stateSheetVisible, setStateSheetVisible] = useState(false);
+  const [severitySheetVisible, setSeveritySheetVisible] = useState(false);
+  const [ownersSheetVisible, setOwnersSheetVisible] = useState(false);
+  const [pageOnCallSheetVisible, setPageOnCallSheetVisible] = useState(false);
 
   // "Escalate", for the person an on-call policy is paging about it.
   const passOn: PassOnControls = usePassOnAction({
@@ -178,10 +204,23 @@ export default function AlertDetailScreen({
       }
       setChangingState(true);
       try {
-        await changeAlertState(projectId, alertId, stateId);
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "alert-state-change",
+            projectId,
+            alertId,
+            alertStateId: stateId,
+            stateName,
+          },
+          () => {
+            return changeAlertState(projectId, alertId, stateId);
+          },
+        );
         await successFeedback();
-        await Promise.all([refetchAlert(), refetchTimeline(), refetchFeed()]);
-        await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        if (outcome.status === "completed") {
+          await Promise.all([refetchAlert(), refetchTimeline(), refetchFeed()]);
+          await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
@@ -260,8 +299,22 @@ export default function AlertDetailScreen({
     async (noteText: string) => {
       setSubmittingNote(true);
       try {
-        await createAlertNote(projectId, alertId, noteText);
-        await refetchNotes();
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "alert-note",
+            projectId,
+            alertId,
+            note: noteText,
+          },
+          () => {
+            return createAlertNote(projectId, alertId, noteText);
+          },
+        );
+        if (outcome.status === "completed") {
+          await refetchNotes();
+        } else {
+          await successFeedback();
+        }
         setNoteModalVisible(false);
       } catch {
         Alert.alert("Error", "Failed to add note.");
@@ -269,7 +322,7 @@ export default function AlertDetailScreen({
         setSubmittingNote(false);
       }
     },
-    [projectId, alertId, refetchNotes],
+    [projectId, alertId, refetchNotes, successFeedback],
   );
 
   /*
@@ -459,6 +512,15 @@ export default function AlertDetailScreen({
           error={statesFailure}
         />
       ) : null}
+      {hasQueuedChanges ? (
+        <Banner
+          testID="queued-sync-banner"
+          tone="info"
+          icon="cloud-upload-outline"
+          message="Queued — will sync when online"
+          style={{ marginBottom: spacing.lg }}
+        />
+      ) : null}
       <ResponseGuidance
         {...getResponseStageAppearance(stage)}
         message={guidanceMessage}
@@ -476,6 +538,65 @@ export default function AlertDetailScreen({
           />
         ) : null}
       </ResponseGuidance>
+      <View
+        testID="alert-commander-actions"
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: spacing.sm,
+          marginBottom: spacing.xl,
+        }}
+      >
+        {states && states.length > 1 ? (
+          <GradientButton
+            testID="alert-change-state-button"
+            label={isResolved ? "Reopen" : "Change State"}
+            accessibilityLabel={
+              isResolved ? "Reopen alert" : "Change alert state"
+            }
+            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
+            variant="secondary"
+            size="sm"
+            disabled={changingState}
+            onPress={() => {
+              setStateSheetVisible(true);
+            }}
+          />
+        ) : null}
+        <GradientButton
+          testID="alert-change-severity-button"
+          label="Severity"
+          accessibilityLabel="Change alert severity"
+          icon="flame-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            setSeveritySheetVisible(true);
+          }}
+        />
+        <GradientButton
+          testID="alert-manage-owners-button"
+          label="Owners"
+          accessibilityLabel="Manage alert owners"
+          icon="people-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            setOwnersSheetVisible(true);
+          }}
+        />
+        <GradientButton
+          testID="alert-page-oncall-button"
+          label="Page On-Call"
+          accessibilityLabel="Page on-call policy"
+          icon="megaphone-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            setPageOnCallSheetVisible(true);
+          }}
+        />
+      </View>
       {descriptionText ? (
         <ResponseSection title="Description" iconName="document-text-outline">
           <MarkdownContent content={descriptionText} />
@@ -525,6 +646,69 @@ export default function AlertDetailScreen({
         }}
         onSubmit={handleAddNote}
         isSubmitting={submittingNote}
+      />
+      {states && states.length > 0 ? (
+        <StatePickerSheet
+          visible={stateSheetVisible}
+          recordLabel="alert"
+          states={states}
+          currentStateId={currentStateId}
+          isSubmitting={changingState}
+          onSelectState={(stateId: string, stateName: string) => {
+            setStateSheetVisible(false);
+            void handleStateChange(stateId, stateName);
+          }}
+          onClose={() => {
+            setStateSheetVisible(false);
+          }}
+        />
+      ) : null}
+      <SeverityPickerSheet
+        visible={severitySheetVisible}
+        kind="alert"
+        projectId={projectId}
+        recordId={alertId}
+        currentSeverityId={alert.alertSeverity?._id}
+        onUpdated={async () => {
+          await Promise.allSettled([refetchAlert(), refetchFeed()]);
+          await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        }}
+        onClose={() => {
+          setSeveritySheetVisible(false);
+        }}
+      />
+      <OwnersManagerSheet
+        visible={ownersSheetVisible}
+        kind="alert"
+        projectId={projectId}
+        recordId={alertId}
+        onUpdated={async () => {
+          await Promise.allSettled([
+            queryClient.invalidateQueries({
+              queryKey: ["record-owners", "alerts", projectId, alertId],
+            }),
+            refetchFeed(),
+          ]);
+        }}
+        onClose={() => {
+          setOwnersSheetVisible(false);
+        }}
+      />
+      <PageOnCallSheet
+        visible={pageOnCallSheetVisible}
+        kind="alert"
+        projectId={projectId}
+        recordId={alertId}
+        onPaged={async () => {
+          await Promise.allSettled([
+            refetchFeed(),
+            passOn.refetch(),
+            observer.refetch(),
+          ]);
+        }}
+        onClose={() => {
+          setPageOnCallSheetVisible(false);
+        }}
       />
     </ScrollView>
   );

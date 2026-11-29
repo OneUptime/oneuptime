@@ -60,7 +60,9 @@ import { getInitials } from "../components/RosterScheduleCard";
 import { formatShiftTime, formatShiftWindow } from "../utils/duration";
 import { getFriendlyErrorMessage } from "../utils/error";
 import {
+  adjustScheduledDate,
   buildOverrideRequest,
+  createDefaultScheduledWindow,
   describeOverride,
   describePolicyScope,
   DURATION_PRESETS,
@@ -165,6 +167,10 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
   const projectId: string | null = projectList[0]?._id ?? null;
   const [counterpart, setCounterpart] = useState<ProjectUserItem | null>(null);
   const [durationHours, setDurationHours] = useState<number>(4);
+  const [scheduleMode, setScheduleMode] = useState<"now" | "later">("now");
+  const [scheduledWindow, setScheduledWindow] = useState<OverrideWindow>(() => {
+    return createDefaultScheduledWindow(Date.now());
+  });
   const [isPickerOpen, setIsPickerOpen] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -277,24 +283,35 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     ? counterpart.name || counterpart.email
     : "a teammate";
 
+  const activeWindow: OverrideWindow | null =
+    prefilledWindow ?? (scheduleMode === "later" ? scheduledWindow : null);
+
   const windowLabel: string | null = useMemo((): string | null => {
-    if (!prefilledWindow) {
-      return null;
+    if (prefilledWindow) {
+      const range: string | null = formatShiftWindow(
+        prefilledWindow.startsAt.toISOString(),
+        prefilledWindow.endsAt.toISOString(),
+      );
+
+      const scheduleLabel: string = prefill?.scheduleName
+        ? ` on ${prefill.scheduleName}`
+        : "";
+
+      return range
+        ? `for your shift${scheduleLabel} (${range})`
+        : `for your shift${scheduleLabel}`;
     }
 
-    const range: string | null = formatShiftWindow(
-      prefilledWindow.startsAt.toISOString(),
-      prefilledWindow.endsAt.toISOString(),
-    );
+    if (scheduleMode === "later") {
+      const range: string | null = formatShiftWindow(
+        scheduledWindow.startsAt.toISOString(),
+        scheduledWindow.endsAt.toISOString(),
+      );
+      return range ? `from ${range}` : "for your scheduled window";
+    }
 
-    const scheduleLabel: string = prefill?.scheduleName
-      ? ` on ${prefill.scheduleName}`
-      : "";
-
-    return range
-      ? `for your shift${scheduleLabel} (${range})`
-      : `for your shift${scheduleLabel}`;
-  }, [prefilledWindow, prefill?.scheduleName]);
+    return null;
+  }, [prefilledWindow, prefill?.scheduleName, scheduleMode, scheduledWindow]);
 
   const previewSentence: string = describeOverride(
     direction,
@@ -304,17 +321,51 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
   );
 
   const endsAtLabel: string | null = useMemo(() => {
-    if (prefilledWindow) {
-      return formatShiftTime(prefilledWindow.endsAt.toISOString());
+    if (activeWindow) {
+      return formatShiftTime(activeWindow.endsAt.toISOString());
     }
 
     return formatShiftTime(
       new Date(now + durationHours * 60 * 60 * 1000).toISOString(),
     );
-  }, [durationHours, prefilledWindow, now]);
+  }, [durationHours, activeWindow, now]);
 
   const startsNow: boolean =
-    !prefilledWindow || prefilledWindow.startsAt.getTime() <= now;
+    !activeWindow || activeWindow.startsAt.getTime() <= now;
+
+  const updateScheduledStart: (deltaMinutes: number) => void = (
+    deltaMinutes: number,
+  ): void => {
+    selectionFeedback();
+    setError(null);
+    setScheduledWindow((prev: OverrideWindow): OverrideWindow => {
+      const nextStart: Date = adjustScheduledDate(prev.startsAt, deltaMinutes);
+      const minStartMs: number = Date.now() + 5 * 60 * 1000;
+      const clampedStart: Date =
+        nextStart.getTime() < minStartMs
+          ? adjustScheduledDate(new Date(minStartMs), 0)
+          : nextStart;
+      const nextEnd: Date =
+        prev.endsAt.getTime() <= clampedStart.getTime()
+          ? adjustScheduledDate(clampedStart, 60)
+          : prev.endsAt;
+      return { startsAt: clampedStart, endsAt: nextEnd };
+    });
+  };
+
+  const updateScheduledEnd: (deltaMinutes: number) => void = (
+    deltaMinutes: number,
+  ): void => {
+    selectionFeedback();
+    setError(null);
+    setScheduledWindow((prev: OverrideWindow): OverrideWindow => {
+      const nextEnd: Date = adjustScheduledDate(prev.endsAt, deltaMinutes);
+      const minEndMs: number = prev.startsAt.getTime() + 30 * 60 * 1000;
+      const clampedEnd: Date =
+        nextEnd.getTime() < minEndMs ? new Date(minEndMs) : nextEnd;
+      return { startsAt: prev.startsAt, endsAt: clampedEnd };
+    });
+  };
 
   const onSubmit: () => Promise<void> = async (): Promise<void> => {
     setError(null);
@@ -348,7 +399,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
         projectId,
         counterpartUserId: counterpart?.userId ?? null,
         durationHours,
-        window: prefilledWindow,
+        window: activeWindow,
         onCallDutyPolicyId: prefill?.policyId ?? null,
       },
       currentUserId,
@@ -813,87 +864,230 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
 
         {!prefilledWindow ? (
           <View style={{ marginTop: spacing.xxl }}>
-            <SectionHeader title="How long?" />
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                gap: spacing.sm,
+            <SectionHeader title="When?" />
+            <SegmentedControl<"now" | "later">
+              style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
+              segments={[
+                { key: "now", label: "Start now" },
+                { key: "later", label: "Schedule for later" },
+              ]}
+              selected={scheduleMode}
+              onSelect={(nextMode: "now" | "later") => {
+                selectionFeedback();
+                setScheduleMode(nextMode);
+                if (nextMode === "later") {
+                  setScheduledWindow(createDefaultScheduledWindow(Date.now()));
+                }
+                setError(null);
               }}
-            >
-              {DURATION_PRESETS.map(
-                (preset: { label: string; hours: number }) => {
-                  const isSelected: boolean = preset.hours === durationHours;
-                  return (
-                    <Pressable
-                      key={preset.hours}
-                      testID={`duration-${preset.hours}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Override lasts ${preset.label}`}
-                      {...getToggleAccessibilityProps(isSelected)}
-                      onPress={() => {
-                        selectionFeedback();
-                        setDurationHours(preset.hours);
-                        setError(null);
-                      }}
-                      style={({ pressed }: { pressed: boolean }): ViewStyle => {
-                        return {
-                          flexGrow: 1,
-                          flexBasis: "28%",
-                          paddingVertical: spacing.md,
-                          paddingHorizontal: spacing.sm,
-                          minHeight: touchTarget,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: isSelected
-                            ? theme.colors.actionPrimary
-                            : theme.colors.borderDefault,
-                          backgroundColor: isSelected
-                            ? theme.colors.actionPrimary
-                            : pressed
-                              ? theme.colors.backgroundTertiary
-                              : theme.colors.backgroundElevated,
-                        };
-                      }}
-                    >
-                      <AppText
-                        variant="subhead"
-                        weight="600"
-                        color={
-                          isSelected
-                            ? theme.colors.textInverse
-                            : theme.colors.textPrimary
-                        }
+            />
+
+            {scheduleMode === "now" ? (
+              <View style={{ marginTop: spacing.xl }}>
+                <SectionHeader title="How long?" />
+                <View
+                  style={{
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    gap: spacing.sm,
+                  }}
+                >
+                  {DURATION_PRESETS.map(
+                    (preset: { label: string; hours: number }) => {
+                      const isSelected: boolean =
+                        preset.hours === durationHours;
+                      return (
+                        <Pressable
+                          key={preset.hours}
+                          testID={`duration-${preset.hours}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Override lasts ${preset.label}`}
+                          {...getToggleAccessibilityProps(isSelected)}
+                          onPress={() => {
+                            selectionFeedback();
+                            setDurationHours(preset.hours);
+                            setError(null);
+                          }}
+                          style={({
+                            pressed,
+                          }: {
+                            pressed: boolean;
+                          }): ViewStyle => {
+                            return {
+                              flexGrow: 1,
+                              flexBasis: "28%",
+                              paddingVertical: spacing.md,
+                              paddingHorizontal: spacing.sm,
+                              minHeight: touchTarget,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              borderRadius: radius.md,
+                              borderWidth: 1,
+                              borderColor: isSelected
+                                ? theme.colors.actionPrimary
+                                : theme.colors.borderDefault,
+                              backgroundColor: isSelected
+                                ? theme.colors.actionPrimary
+                                : pressed
+                                  ? theme.colors.backgroundTertiary
+                                  : theme.colors.backgroundElevated,
+                            };
+                          }}
+                        >
+                          <AppText
+                            variant="subhead"
+                            weight="600"
+                            color={
+                              isSelected
+                                ? theme.colors.textInverse
+                                : theme.colors.textPrimary
+                            }
+                          >
+                            {preset.label}
+                          </AppText>
+                        </Pressable>
+                      );
+                    },
+                  )}
+                </View>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: spacing.xs + 2,
+                    marginTop: spacing.md,
+                    marginHorizontal: spacing.xs,
+                  }}
+                >
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={16}
+                    color={theme.colors.textTertiary}
+                    style={{ marginTop: 1 }}
+                  />
+                  <AppText
+                    variant="footnote"
+                    tone="secondary"
+                    style={{ flex: 1 }}
+                  >
+                    Starts when you confirm. Your usual routing resumes
+                    automatically when coverage ends.
+                  </AppText>
+                </View>
+              </View>
+            ) : (
+              <View
+                testID="future-override-schedule"
+                style={{ marginTop: spacing.xl, gap: spacing.md }}
+              >
+                {(
+                  [
+                    {
+                      key: "start" as const,
+                      label: "Starts",
+                      date: scheduledWindow.startsAt,
+                      onAdjust: updateScheduledStart,
+                    },
+                    {
+                      key: "end" as const,
+                      label: "Ends",
+                      date: scheduledWindow.endsAt,
+                      onAdjust: updateScheduledEnd,
+                    },
+                  ] as const
+                ).map(
+                  (boundary: {
+                    key: "start" | "end";
+                    label: string;
+                    date: Date;
+                    onAdjust: (deltaMinutes: number) => void;
+                  }) => {
+                    return (
+                      <Card
+                        key={boundary.key}
+                        testID={`override-${boundary.key}-card`}
+                        style={{ gap: spacing.md }}
                       >
-                        {preset.label}
-                      </AppText>
-                    </Pressable>
-                  );
-                },
-              )}
-            </View>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "flex-start",
-                gap: spacing.xs + 2,
-                marginTop: spacing.md,
-                marginHorizontal: spacing.xs,
-              }}
-            >
-              <Ionicons
-                name="information-circle-outline"
-                size={16}
-                color={theme.colors.textTertiary}
-                style={{ marginTop: 1 }}
-              />
-              <AppText variant="footnote" tone="secondary" style={{ flex: 1 }}>
-                Starts when you confirm. Your usual routing resumes
-                automatically when coverage ends.
-              </AppText>
-            </View>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: spacing.sm,
+                          }}
+                        >
+                          <AppText variant="subhead" tone="secondary">
+                            {boundary.label}
+                          </AppText>
+                          <AppText
+                            testID={`override-${boundary.key}-value`}
+                            variant="headline"
+                          >
+                            {formatShiftTime(boundary.date.toISOString()) ??
+                              boundary.date.toDateString()}
+                          </AppText>
+                        </View>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            flexWrap: "wrap",
+                            gap: spacing.xs,
+                          }}
+                        >
+                          {(
+                            [
+                              { label: "-1 day", delta: -24 * 60 },
+                              { label: "+1 day", delta: 24 * 60 },
+                              { label: "-1 hr", delta: -60 },
+                              { label: "+1 hr", delta: 60 },
+                              { label: "-30m", delta: -30 },
+                              { label: "+30m", delta: 30 },
+                            ] as const
+                          ).map((step: { label: string; delta: number }) => {
+                            return (
+                              <Pressable
+                                key={step.label}
+                                testID={`override-${boundary.key}-adjust-${step.delta}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${boundary.label} ${step.label}`}
+                                onPress={() => {
+                                  boundary.onAdjust(step.delta);
+                                }}
+                                style={({
+                                  pressed,
+                                }: {
+                                  pressed: boolean;
+                                }): ViewStyle => {
+                                  return {
+                                    flexGrow: 1,
+                                    minWidth: 68,
+                                    minHeight: 40,
+                                    paddingHorizontal: spacing.sm,
+                                    paddingVertical: spacing.xs,
+                                    borderRadius: radius.sm,
+                                    borderWidth: 1,
+                                    borderColor: theme.colors.borderDefault,
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    backgroundColor: pressed
+                                      ? theme.colors.backgroundTertiary
+                                      : theme.colors.backgroundPrimary,
+                                  };
+                                }}
+                              >
+                                <AppText variant="footnote" weight="600">
+                                  {step.label}
+                                </AppText>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </Card>
+                    );
+                  },
+                )}
+              </View>
+            )}
           </View>
         ) : null}
 
@@ -953,7 +1147,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
               <AppText variant="subhead" tone="secondary" style={{ flex: 1 }}>
                 {startsNow
                   ? `Starts now, ends ${endsAtLabel}.`
-                  : `Starts ${formatShiftTime(prefilledWindow?.startsAt.toISOString() ?? null) ?? "with the shift"}, ends ${endsAtLabel}.`}
+                  : `Starts ${formatShiftTime(activeWindow?.startsAt.toISOString() ?? null) ?? "with the shift"}, ends ${endsAtLabel}.`}
               </AppText>
             </View>
           ) : null}
