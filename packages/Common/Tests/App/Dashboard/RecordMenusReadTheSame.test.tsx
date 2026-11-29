@@ -200,7 +200,6 @@ const PAGE_SECTIONS: Readonly<Record<string, string>> = {
   Description: "Investigation",
   "Root Cause": "Investigation",
   Remediation: "Investigation",
-  "Remediation Notes": "Investigation",
   Runbooks: "Investigation",
   Postmortem: "Investigation",
   "Linked Alerts": "Investigation",
@@ -418,7 +417,7 @@ describe("pages they share are named the same", () => {
         href: pageRoute(PageMap.ALERT_EPISODE_VIEW_ROOT_CAUSE),
       },
       {
-        title: "Remediation Notes",
+        title: "Remediation",
         href: pageRoute(PageMap.ALERT_EPISODE_VIEW_REMEDIATION),
       },
       {

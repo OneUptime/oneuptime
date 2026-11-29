@@ -1187,7 +1187,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.INCIDENT_EPISODE_VIEW_REMEDIATION,
         section: "Investigation",
-        title: "Remediation Notes",
+        title: "Remediation",
+        formerTitles: ["Remediation Notes"],
       },
       {
         page: PageMap.INCIDENT_EPISODE_VIEW_POSTMORTEM,
@@ -1271,7 +1272,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.ALERT_EPISODE_VIEW_REMEDIATION,
         section: "Investigation",
-        title: "Remediation Notes",
+        title: "Remediation",
+        formerTitles: ["Remediation Notes"],
       },
       {
         page: PageMap.ALERT_EPISODE_VIEW_INTERNAL_NOTE,

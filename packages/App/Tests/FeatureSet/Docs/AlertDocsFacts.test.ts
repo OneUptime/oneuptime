@@ -666,7 +666,7 @@ describe("the episode page's menu table is the episode's own menu", () => {
         items: [
           "Description",
           "Root Cause",
-          "Remediation Notes",
+          "Remediation",
           "Private Notes",
         ],
       },
