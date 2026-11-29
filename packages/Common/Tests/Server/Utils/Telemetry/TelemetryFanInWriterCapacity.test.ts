@@ -6,7 +6,6 @@ import {
   TelemetryFanInWriter,
   TransientInsertError,
 } from "../../../../Server/Utils/Telemetry/TelemetryFanInWriter";
-import { runWithInsertDedup } from "../../../../Server/Utils/AnalyticsDatabase/InsertDedupContext";
 import { JSONObject } from "../../../../Types/JSON";
 import { setImmediate } from "timers";
 
@@ -417,22 +416,27 @@ describe("TelemetryFanInWriter capacity reservations", () => {
       },
     );
     const submissions: Array<Promise<FanInSubmitResult>> = [];
-    await runWithInsertDedup("capacity-scale-job", async () => {
-      for (let seq: number = 0; seq < totalSubmissions; seq++) {
-        submissions.push(
-          writer
-            .submit(
-              targets[seq % targets.length]!,
-              rows((seq % largestSubmission) + 1, seq),
-            )
-            .then((result: FanInSubmitResult) => {
-              checkCapacity();
-              return result;
-            }),
-        );
-        checkCapacity();
-      }
-    });
+    /*
+     * Each submission under a token of its own, as the writer tier hands
+     * them on, so each is inserted alone and counted by its token.
+     */
+    for (let seq: number = 0; seq < totalSubmissions; seq++) {
+      submissions.push(
+        writer
+          .submit(
+            targets[seq % targets.length]!,
+            rows((seq % largestSubmission) + 1, seq),
+            {
+              dedupToken: `capacity-scale-job:CapacityTable${seq % targets.length}:${Math.floor(seq / targets.length)}`,
+            },
+          )
+          .then((result: FanInSubmitResult) => {
+            checkCapacity();
+            return result;
+          }),
+      );
+      checkCapacity();
+    }
     /*
      * flushAll must also wait for rows whose capacity is reserved before their
      * submit continuation buffers them, including every later admission wave.
