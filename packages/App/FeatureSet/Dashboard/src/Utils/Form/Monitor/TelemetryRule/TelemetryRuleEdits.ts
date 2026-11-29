@@ -397,13 +397,6 @@ export const getMeasureChange: (data: {
     };
   }
 
-  if (data.rule.threshold === undefined) {
-    return {
-      measure,
-      threshold: getMeasureStartThreshold(data.measure),
-    };
-  }
-
   return { measure };
 };
 

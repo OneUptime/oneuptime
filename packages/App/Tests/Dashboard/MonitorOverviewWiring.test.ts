@@ -411,7 +411,15 @@ describe("Monitor overview page", () => {
 
   test("the custom fields card is last, stacked, and names the monitor's own models", () => {
     expect(SIDE_COLUMN_CODE).toContain(
-      '<OverviewCustomFields modelId={modelId} modelType={Monitor} customFieldType={MonitorCustomField} resourceName="Monitor" headerLayout="stacked" /> </div> </div> </Fragment>',
+      '<OverviewCustomFields modelId={modelId} modelType={Monitor} customFieldType={MonitorCustomField} resourceName="Monitor" headerLayout="stacked" /> </CardSections> </FoldedSection> </div> </div> </div> </Fragment>',
+    );
+
+    // Side column is consolidated into 4 focused top-level cards.
+    expect(SIDE_COLUMN_CODE).toContain(
+      'data-testid="monitor-overview-status-checks-card"',
+    );
+    expect(SIDE_COLUMN_CODE).toContain(
+      'data-testid="monitor-overview-details-connections-card"',
     );
 
     /*

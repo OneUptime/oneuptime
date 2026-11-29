@@ -1401,8 +1401,10 @@ export function getRepeatPolicyText(
   }
 
   if (repeatPolicy.isBroken) {
-    return translator.translateText(
-      "Repeat is turned on with 0 repeats, so paging stops after one pass.",
+    return (
+      translator.translateText(
+        "Repeat is turned on with 0 repeats, so paging stops after one pass.",
+      ) || "Repeat is turned on with 0 repeats, so paging stops after one pass."
     );
   }
 
@@ -1423,7 +1425,7 @@ export function getWorkspaceRuleText(
   const workspaceName: string = rule.workspaceType
     ? getWorkspaceTypeDisplayName(rule.workspaceType as WorkspaceType) ||
       rule.workspaceType
-    : translator.translateText("Chat");
+    : translator.translateText("Chat") || "Chat";
 
   if (!rule.name && rule.channelNames.length === 0) {
     return translator.translateTemplate(

@@ -671,7 +671,7 @@ describe("getRefusalMessage", () => {
       expect(message).toMatch(/^[A-Z]/);
       expect(message.endsWith(".")).toBe(true);
       expect(message).toContain(
-        "Monitors > Settings > Incoming Request Secrets",
+        "Monitors > Settings > Inbound Webhook Secrets",
       );
     }
   });

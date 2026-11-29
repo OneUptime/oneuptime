@@ -1924,7 +1924,7 @@ export function redactWhoIsTold(data: {
       (dep: WhoIsToldDependency): WhoIsToldDependency => {
         return readableMonitorIds.has(dep.monitorId)
           ? dep
-          : { ...dep, monitorName: "" };
+          : { ...dep, monitorName: "", currentStatusName: undefined };
       },
     );
   }

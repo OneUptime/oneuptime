@@ -521,7 +521,7 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
           </div>
         </div>
         <div>
-          <div className="p-4">
+          <div className="p-3 sm:p-4">
             <NetworkDeviceCriteriaCatalogueContext.Provider
               value={networkDeviceCatalogue}
             >
@@ -623,7 +623,7 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
           </div>
         </div>
         <div>
-          <div className="p-4">
+          <div className="p-3 sm:p-4">
             <div className="mt-2">
               <Toggle
                 value={Boolean(showMonitorStatusChangeControl)}

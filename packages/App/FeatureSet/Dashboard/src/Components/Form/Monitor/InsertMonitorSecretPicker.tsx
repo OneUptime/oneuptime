@@ -45,7 +45,7 @@ export function formatMonitorSecretReference(data: {
   const mode: MonitorSecretInsertMode = data.mode || "template";
 
   if (mode === "javascript" && MonitorSecretTypeUtil.isTotp(data.secretType)) {
-    return `oneuptime.getTotpCode(${JSON.stringify(data.name)})`;
+    return `await oneuptime.getTotpCode(${JSON.stringify(data.name)})`;
   }
 
   return `{{monitorSecrets.${data.name}}}`;
@@ -186,10 +186,10 @@ const InsertMonitorSecretPicker: FunctionComponent<ComponentProps> = (
       >
         <AppLink
           to={secretsSettingsRoute}
-          openInNewTab={true}
           className="text-xs font-medium text-indigo-600 hover:text-indigo-500 underline"
         >
-          {translator.translateText("Create a monitor secret")}
+          {translator.translateText("Create a monitor secret") ||
+            "Create a monitor secret"}
         </AppLink>
       </div>
     );

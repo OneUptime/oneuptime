@@ -190,7 +190,7 @@ const MonitorGroupWhoIsToldCard: FunctionComponent<ComponentProps> = (
                 <p>
                   {translator.translatePlural(
                     {
-                      one: "{{count}} of {{total}} monitor in this group has a gap in who is told.",
+                      one: "{{count}} of {{total}} monitors in this group has a gap in who is told.",
                       other:
                         "{{count}} of {{total}} monitors in this group have gaps in who is told.",
                     },
@@ -211,7 +211,7 @@ const MonitorGroupWhoIsToldCard: FunctionComponent<ComponentProps> = (
                 <span>
                   {translator.translatePlural(
                     {
-                      one: "All {{count}} monitor in this group has a complete notification chain.",
+                      one: "{{count}} monitor in this group has a complete notification chain.",
                       other:
                         "All {{count}} monitors in this group have complete notification chains.",
                     },
