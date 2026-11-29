@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}} wurde nicht erstellt.",
   "The {{itemName}} was not saved.": "{{itemName}} wurde nicht gespeichert.",
   "The {{itemName}} could not be loaded.": "{{itemName}} konnte nicht geladen werden.",
-  "Page Did Not Load": "Seite wurde nicht geladen"
+  "Page Did Not Load": "Seite wurde nicht geladen",
+  "Could Not Load Dashboard": "Dashboard konnte nicht geladen werden",
+  "We could not load this dashboard right now due to a server or network error.": "Dieses Dashboard konnte aufgrund eines Server- oder Netzwerkfehlers derzeit nicht geladen werden.",
+  "Try again in a moment, or check your internet connection.": "Versuchen Sie es gleich erneut oder überprüfen Sie Ihre Internetverbindung.",
+  "Refreshing": "Aktualisiere",
+  "Reset Zoom": "Zoom zurücksetzen",
+  "Reset to the time range before the zoom": "Auf den Zeitraum vor dem Zoom zurücksetzen",
+  "Auto-refresh settings": "Einstellungen für automatische Aktualisierung",
+  "Full Screen": "Vollbild",
+  "Exit Full Screen": "Vollbild beenden",
+  "Untitled Dashboard": "Unbenanntes Dashboard",
+  "Switch language": "Sprache wechseln"
 }

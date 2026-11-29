@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}} ساخته نشد.",
   "The {{itemName}} was not saved.": "{{itemName}} ذخیره نشد.",
   "The {{itemName}} could not be loaded.": "{{itemName}} بارگیری نشد.",
-  "Page Did Not Load": "صفحه بارگیری نشد"
+  "Page Did Not Load": "صفحه بارگیری نشد",
+  "Could Not Load Dashboard": "بارگذاری داشبورد ناموفق بود",
+  "We could not load this dashboard right now due to a server or network error.": "در حال حاضر به دلیل خطای سرور یا شبکه امکان بارگذاری این داشبورد وجود ندارد.",
+  "Try again in a moment, or check your internet connection.": "لحظه‌ای دیگر دوباره تلاش کنید یا اتصال اینترنت خود را بررسی کنید.",
+  "Refreshing": "در حال بازخوانی",
+  "Reset Zoom": "بازنشانی بزرگ‌نمایی",
+  "Reset to the time range before the zoom": "بازگشت به بازه زمانی پیش از بزرگ‌نمایی",
+  "Auto-refresh settings": "تنظیمات بازخوانی خودکار",
+  "Full Screen": "تمام‌صفحه",
+  "Exit Full Screen": "خروج از تمام‌صفحه",
+  "Untitled Dashboard": "داشبورد بدون عنوان",
+  "Switch language": "تغییر زبان"
 }

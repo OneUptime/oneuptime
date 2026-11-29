@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "Не удалось создать: {{itemName}}.",
   "The {{itemName}} was not saved.": "Не удалось сохранить: {{itemName}}.",
   "The {{itemName}} could not be loaded.": "Не удалось загрузить: {{itemName}}.",
-  "Page Did Not Load": "Страница не загрузилась"
+  "Page Did Not Load": "Страница не загрузилась",
+  "Could Not Load Dashboard": "Не удалось загрузить панель мониторинга",
+  "We could not load this dashboard right now due to a server or network error.": "Не удалось загрузить эту панель мониторинга из-за ошибки сервера или сети.",
+  "Try again in a moment, or check your internet connection.": "Попробуйте снова через мгновение или проверьте подключение к Интернету.",
+  "Refreshing": "Обновление",
+  "Reset Zoom": "Сбросить масштаб",
+  "Reset to the time range before the zoom": "Вернуться к временному диапазону до масштабирования",
+  "Auto-refresh settings": "Настройки автообновления",
+  "Full Screen": "На весь экран",
+  "Exit Full Screen": "Выйти из полноэкранного режима",
+  "Untitled Dashboard": "Панель без названия",
+  "Switch language": "Сменить язык"
 }
