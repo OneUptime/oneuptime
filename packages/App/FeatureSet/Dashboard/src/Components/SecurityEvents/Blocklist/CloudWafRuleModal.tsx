@@ -132,6 +132,7 @@ const CloudWafRuleModal: FunctionComponent<ComponentProps> = (
           <Tabs
             label={RULE_TABS_LABEL}
             wrap={true}
+            urlParamKey={false}
             onTabChange={() => {}}
             tabs={[
               {

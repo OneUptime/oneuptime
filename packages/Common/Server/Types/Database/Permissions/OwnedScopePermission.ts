@@ -4,6 +4,7 @@ import QueryHelper from "../QueryHelper";
 import QueryUtil from "../QueryUtil";
 import Select from "../Select";
 import TablePermission from "./TablePermission";
+import QueryColumnsCompared from "./QueryColumnsCompared";
 /*
  * Type-only import: keeps the OwnerTablePair shape available without
  * triggering a runtime load of the registry (which imports 20 owner
@@ -16,8 +17,6 @@ import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
-import MultiSearch from "../../../../Types/BaseDatabase/MultiSearch";
-import FilterGroups from "../../../../Types/BaseDatabase/FilterGroups";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import DatabaseCommonInteractionPropsUtil, {
@@ -1101,7 +1100,9 @@ export default class OwnedScopePermission {
   /*
    * Whether `query` filters on a column the caller reads only on the records
    * they or their teams own (getColumnsKeptToOwners) - by its name, or among
-   * the columns a free-text search reads.
+   * the columns a filter shape compares: a free-text search's fields, a
+   * filter group's columns, the relations a filter by linked records names
+   * (QueryColumnsCompared, #11429).
    */
   public static namesColumnsKeptToOwners<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
@@ -1137,30 +1138,15 @@ export default class OwnedScopePermission {
       return [];
     }
 
-    const named: Set<string> = new Set<string>();
-
-    for (const key of Object.keys(query || {})) {
-      const value: unknown = (query as Record<string, unknown>)[key];
-
-      if (value instanceof MultiSearch) {
-        for (const field of value.fields || []) {
-          named.add(field);
-        }
-
-        continue;
-      }
-
-      // Each column a group of the filter compares (#11211).
-      if (value instanceof FilterGroups) {
-        for (const column of value.columns) {
-          named.add(column);
-        }
-
-        continue;
-      }
-
-      named.add(key);
-    }
+    /*
+     * Every column the filter compares: its keys, a search's fields, each
+     * group's columns (#11211) and the relations a filter by linked records
+     * names (#11429) - every filter shape the query check knows
+     * (QueryColumnsCompared).
+     */
+    const named: Set<string> = new Set<string>(
+      QueryColumnsCompared.getColumns(query),
+    );
 
     return kept
       .filter((column: ColumnKeptToOwners): boolean => {

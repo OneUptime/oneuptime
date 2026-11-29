@@ -153,8 +153,10 @@ services:
       - ./agents:/usr/src/agents:ro
       - ./HelmChart/Public/kubernetes-agent/troubleshoot.sh:/usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh:ro
       - ./HelmChart/AirGap/install.sh:/usr/src/HelmChart/AirGap/install.sh:ro
-      # The CLI's installer, /install/cli.
+      # The CLI, Probe, and Runner installers (/install/cli, /install/probe, /install/runner).
       - ./packages/CLI/Install:/usr/src/packages/CLI/Install:ro
+      - ./packages/Probe/Install:/usr/src/packages/Probe/Install:ro
+      - ./packages/Runner/Install:/usr/src/packages/Runner/Install:ro
     extends:
       file: ./docker-compose.base.yml
       service: app

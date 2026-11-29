@@ -107,8 +107,15 @@ jobs:
 
       # READ_LOGS is granted before the tests start: granting it restarts the
       # app's process (Android adds the log group to it), the tests' own
-      # process included. `am instrument` exits 0 whatever the result, so
-      # its summary is checked.
+      # process included. Then the tests wait for the emulator to settle
+      # (#11275): just booted, it goes on compiling and setting itself up
+      # for minutes, and a timing test that takes 0.5 s on a settled one
+      # took up to 7.9 s of its 5. Settled is measured, not slept: the
+      # device's CPU time over windows of 5 seconds, until three in a row
+      # are at most a quarter busy (scripts/wait-for-device-to-settle.sh,
+      # which prints each window's share and warns if it never settles).
+      # `am instrument` exits 0 whatever the result, so its summary is
+      # checked. Each line of the script is a command of its own.
       - name: Run the on-device tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -122,5 +129,6 @@ jobs:
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell pm grant com.oneuptime.androidagent android.permission.READ_LOGS
+            sh scripts/wait-for-device-to-settle.sh
             adb shell am instrument -w com.oneuptime.androidagent.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/instrument.txt"
             grep -q "^OK (" "$RUNNER_TEMP/instrument.txt"

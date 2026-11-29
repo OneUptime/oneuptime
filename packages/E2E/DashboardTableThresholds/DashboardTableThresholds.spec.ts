@@ -10,7 +10,7 @@ import {
   getTableThresholdLevel,
   roundTableValue,
 } from "Common/Utils/Dashboard/TableThresholds";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
@@ -710,12 +710,11 @@ test.describe("metric tables on the dashboard inside OneUptime", () => {
     await expect(search).toBeVisible();
     await header.scrollIntoViewIfNeeded();
 
-    const titleBox: { x: number; y: number; width: number; height: number } =
-      (await title.boundingBox())!;
-    const descriptionBox: { y: number; height: number } =
-      (await description.boundingBox())!;
-    const searchBox: { x: number; y: number; width: number } =
-      (await search.boundingBox())!;
+    const [titleBox, descriptionBox, searchBox] = (await boxesInOneFrame([
+      title,
+      description,
+      search,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // The title is drawn whole, and its description on one line.
     expect(

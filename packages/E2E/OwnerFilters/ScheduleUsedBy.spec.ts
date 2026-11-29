@@ -8,6 +8,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * "USED BY" ON THE REAL ON-CALL SCHEDULE OVERVIEW (#7438).
@@ -105,19 +106,6 @@ async function open(
 // The card's frame: the Card around the card's body.
 function frame(card: Locator): Locator {
   return card.locator("xpath=ancestor::*[@data-testid='card'][1]");
-}
-
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-async function boxOf(locator: Locator): Promise<Box> {
-  const box: Box | null = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  return box as Box;
 }
 
 async function shoot(locator: Locator, name: string): Promise<void> {
@@ -249,10 +237,10 @@ test.describe("Used by on the on-call schedule overview", () => {
      * the right.
      */
     const firstRow: Locator = persian.getByTestId("used-by-row").first();
-    const name: Box = await boxOf(firstRow.getByRole("link"));
-    const detail: Box = await boxOf(
+    const [name, detail] = (await boxesInOneFrame([
+      firstRow.getByRole("link"),
       firstRow.getByTestId("used-by-row-detail").locator("span"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(name.x + name.width - (detail.x + detail.width)),
     ).toBeLessThan(1);

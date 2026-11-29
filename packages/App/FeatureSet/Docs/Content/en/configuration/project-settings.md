@@ -83,7 +83,7 @@ On a self-hosted server, a master admin can also switch a product off for every 
 
 Every product is shown until someone hides it here. Nothing hides a product by itself: what a Project Owner or Project Admin told Home the project came to do only sets up the first steps there, and a product that is not set up yet stays where it is in the menu.
 
-Each product says what it is to this project: **In use**, **Not set up**, or, on OneUptime Cloud, the plan it needs. When a hidden product starts receiving data, Home tells the Project Owners and Admins and offers **Show It** or **Keep Hidden**.
+Each product says what it is to this project: **In use**, **Not set up**, or, on OneUptime Cloud, the plan it needs. When a hidden product starts receiving data, Home tells the Project Owners and Project Admins and offers **Show It** or **Keep Hidden**.
 
 Project Owners, Project Admins and anyone who may edit the project change it; everyone else in the project can see it.
 

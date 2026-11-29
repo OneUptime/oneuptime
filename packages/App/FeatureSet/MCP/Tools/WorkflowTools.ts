@@ -257,6 +257,24 @@ const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
     },
     readOnly: true,
   },
+  {
+    name: "get_setup_health",
+    title: "Get Setup Health",
+    description:
+      "Check what is misconfigured or missing in this project (monitors with no on-call policy, unverified notification methods, disconnected probes, status pages without monitors) and the recommended fix for each finding. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        refresh: {
+          type: "boolean",
+          description:
+            "Recompute findings instead of returning cached results.",
+        },
+      },
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
 ];
 
 /*
@@ -401,6 +419,8 @@ export async function handleWorkflowTool(
       return getDataTableLineage(args, credential);
     case "oneuptime_whoami":
       return whoami(credential);
+    case "get_setup_health":
+      return getSetupHealth(args, credential);
     case MOVE_IN_LIST_TOOL_NAME:
       return moveInList(args, credential);
     default:
@@ -864,5 +884,30 @@ async function whoami(input: McpCredentialInput): Promise<JSONObject> {
       projects.length > 0
         ? "These are the project(s) your API key can access. projectId is inferred automatically on create operations."
         : "No project visible to this API key — it may lack read permission on Project.",
+  } as JSONObject;
+}
+
+/**
+ * Fetch the project's Setup Health findings (misconfigurations and recommended
+ * fixes) via GET /api/setup-health.
+ */
+async function getSetupHealth(
+  args: Record<string, unknown>,
+  credential: McpCredentialInput,
+): Promise<JSONObject> {
+  const refresh: boolean = args["refresh"] === true;
+
+  const response: unknown = await OneUptimeApiService.makeAuthenticatedApiCall({
+    method: "GET",
+    path: "/api/setup-health",
+    ...(refresh ? { params: { refresh: "true" } } : {}),
+    credential,
+    toolName: "get_setup_health",
+  });
+
+  return {
+    success: true,
+    operation: "get_setup_health",
+    data: response as JSONObject,
   } as JSONObject;
 }

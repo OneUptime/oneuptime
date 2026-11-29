@@ -85,8 +85,8 @@ Uma senha salva só é enviada ao endereço, pela sonda e ao certificado para os
 
 Abra a página **Configurações** do vCenter. O cartão **Coleta de dados** oferece **Coletar com uma sonda** para um vCenter que o agente envia, e **Usar o agente VMware** para um que uma sonda coleta. Ao mudar para o agente, a senha salva é esquecida.
 
-> [!WARNING]
-> Pare o agente VMware assim que a primeira coleta da sonda for concluída com sucesso. Enquanto os dois estiverem em execução, cada métrica chega duas vezes.
+> [!TIP]
+> Pare o agente VMware assim que a primeira coleta da sonda for concluída com sucesso. A partir daí, o OneUptime descarta as métricas que o agente ainda envia para o vCenter, então nenhuma chega duas vezes, e o feed do vCenter avisa isso uma vez por dia enquanto elas continuarem chegando.
 
 ## Referência
 

@@ -201,7 +201,7 @@ export const ROLE_AREAS: ReadonlyArray<RoleArea> = [
   {
     id: RoleAreaId.Workflows,
     title: translationKey("Workflows"),
-    icon: IconProp.FlowDiagram,
+    icon: IconProp.Workflow,
     roles: {
       [RoleLevel.Admin]: Permission.WorkflowAdmin,
       [RoleLevel.Member]: Permission.WorkflowMember,

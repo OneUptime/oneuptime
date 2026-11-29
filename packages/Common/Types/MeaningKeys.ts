@@ -260,6 +260,13 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * "Vertretung", Spanish "Sustitución"), which no health rule is.
    */
   "Override (health rule)",
+  /*
+   * A tag a cloud resource carries, as the Cloud pages name it: the AI
+   * agent setup's Tag row, beside its "Only change resources tagged ..."
+   * (#11569). The bare "Tag" is a Microsoft Teams tag's too ("Balise" in
+   * French, "Mærke" in Danish, "Marca" in Portuguese), which no cloud tag is.
+   */
+  "Tag (cloud tag)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

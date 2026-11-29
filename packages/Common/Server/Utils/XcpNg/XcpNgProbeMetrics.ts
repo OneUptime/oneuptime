@@ -263,4 +263,98 @@ export default class XcpNgProbeMetrics {
       droppedPoolIds: Array.from(dropped).sort(),
     };
   }
+
+  /*
+   * A FAILED READ'S STALE MARKERS (#11318), made ready as a read is
+   * (prepare) - but holding nothing else: every datapoint that is not a
+   * stale marker (flags 1, with no value) is dropped, and so is a metric or
+   * a resource left with none. A failed read reads nothing, so no value of
+   * it is ever stored, whatever a probe sends.
+   */
+  public static prepareStaleMarkers(data: {
+    resourceMetrics: unknown;
+    xenOrchestraName?: string | null | undefined;
+    // The pools the connection reads now; every other one is dropped.
+    poolIdsToKeep: ReadonlySet<string>;
+  }): XcpNgProbeMetricsPayload {
+    const prepared: XcpNgProbeMetricsPayload = XcpNgProbeMetrics.prepare(data);
+    const markersOnly: JSONArray = [];
+    let datapointCount: number = 0;
+
+    for (const entry of prepared.resourceMetrics) {
+      const scopeMetrics: JSONArray = [];
+
+      for (const scope of (entry as JSONObject)["scopeMetrics"] as JSONArray) {
+        if (!isObject(scope) || !Array.isArray(scope["metrics"])) {
+          continue;
+        }
+
+        const metrics: JSONArray = [];
+
+        for (const metric of scope["metrics"] as JSONArray) {
+          const kept: JSONObject | null = keepStaleMarkersOf(metric);
+
+          if (kept) {
+            metrics.push(kept);
+          }
+        }
+
+        if (metrics.length > 0) {
+          scopeMetrics.push({ ...scope, metrics: metrics });
+        }
+      }
+
+      if (scopeMetrics.length > 0) {
+        datapointCount += countDatapoints(scopeMetrics);
+        markersOnly.push({ ...(entry as JSONObject), scopeMetrics });
+      }
+    }
+
+    return {
+      resourceMetrics: markersOnly,
+      resourceCount: markersOnly.length,
+      datapointCount: datapointCount,
+      droppedPoolIds: prepared.droppedPoolIds,
+    };
+  }
+}
+
+/*
+ * A datapoint the prometheus receiver marks stale: NO_RECORDED_VALUE set
+ * (flags 1), and no value beside it.
+ */
+export function isXcpNgStaleMarker(datapoint: JSONValue | undefined): boolean {
+  return (
+    isObject(datapoint) &&
+    (Number(datapoint["flags"]) & 1) === 1 &&
+    datapoint["asDouble"] === undefined &&
+    datapoint["asInt"] === undefined
+  );
+}
+
+// A gauge or sum with its stale markers alone, or null when it has none.
+function keepStaleMarkersOf(metric: JSONValue): JSONObject | null {
+  if (!isObject(metric)) {
+    return null;
+  }
+
+  for (const kind of ["gauge", "sum"]) {
+    const body: JSONValue | undefined = metric[kind];
+
+    if (!isObject(body) || !Array.isArray(body["dataPoints"])) {
+      continue;
+    }
+
+    const markers: JSONArray = (body["dataPoints"] as JSONArray).filter(
+      (datapoint: JSONValue): boolean => {
+        return isXcpNgStaleMarker(datapoint);
+      },
+    );
+
+    return markers.length > 0
+      ? { ...metric, [kind]: { ...body, dataPoints: markers } }
+      : null;
+  }
+
+  return null;
 }

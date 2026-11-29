@@ -13,6 +13,12 @@ import PatternWorkScope from "Common/Server/Utils/PatternWorkScope";
 import ScrubAction from "Common/Server/Utils/Telemetry/ScrubAction";
 import { getScrubRulesOfRecord } from "Common/Types/Telemetry/ScrubRuleScope";
 import { getHintsOfKey } from "Common/Utils/Telemetry/ScrubBuiltInPatterns";
+import {
+  MAX_NAMING_KEY_LENGTH,
+  SessionReplayFormFieldNames,
+} from "../Utils/SessionReplayFormFields";
+import { findSensitiveKeyNumbers } from "Common/Utils/Telemetry/ScrubSensitiveKeyNumbers";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
 import { CompiledScrubRule as EngineCompiledScrubRule } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
 import LogScrubEngine from "Common/Server/Utils/Telemetry/ScrubEngine/LogScrubEngine";
 import { SessionReplayCustomEventTag } from "Common/Types/Rum/SessionReplayCustomEvents";
@@ -98,13 +104,15 @@ const walkBudgets: WeakMap<SessionReplayScrubResult, EventLoopBudget> =
 /*
  * The form fields a walk has seen, by node id, and the attributes that name
  * each one's value (#11501): what an input event for that node is read
- * under. One for each walk, so a chunk's input events read the fields its
- * own snapshot and mutations serialized.
+ * under. The session's (#11563): those its earlier chunks serialized too,
+ * when the caller hands them (SessionReplayFormFields), so a chunk the
+ * recorder's timer cut reads the input events of a field another chunk's
+ * snapshot serialized under its names. A walk of its own otherwise.
  */
 const formFieldsOfWalks: WeakMap<
   SessionReplayScrubResult,
-  Map<number, ReadonlyArray<string>>
-> = new WeakMap<SessionReplayScrubResult, Map<number, ReadonlyArray<string>>>();
+  SessionReplayFormFieldNames
+> = new WeakMap<SessionReplayScrubResult, SessionReplayFormFieldNames>();
 
 /*
  * Strings longer than this are not regex-scanned. A 2MB inlined stylesheet
@@ -257,17 +265,8 @@ const VALUE_NAMING_ATTRIBUTES: ReadonlyArray<string> = [
 // The attribute of a form field that holds what was typed or chosen in it.
 const VALUE_ATTRIBUTE: string = "value";
 
-// The longest naming attribute read: a field's name is never a paragraph.
-const MAX_NAMING_KEY_LENGTH: number = 256;
-
 // rrweb's incremental source of an input event: { source: 5, id, text }.
 const INPUT_EVENT_SOURCE: number = 5;
-
-/*
- * The most form fields one walk remembers the names of, for the input
- * events after them: a page holds a few hundred at most.
- */
-const MAX_REMEMBERED_FORM_FIELDS: number = 10_000;
 
 interface WalkContext {
   /*
@@ -365,10 +364,14 @@ export default class SessionReplayScrubService {
       return data.tags;
     }
 
+    /*
+     * The keys are the page's, so each is written as the copy's own key:
+     * one named "__proto__" is kept, never set as the copy's prototype.
+     */
     const attributes: JSONObject = {};
 
     for (const key of keys) {
-      attributes[key] = data.tags[key]!;
+      writeOwnValue(attributes, key, data.tags[key]!);
     }
 
     const record: JSONObject = {
@@ -385,9 +388,13 @@ export default class SessionReplayScrubService {
     const scrubbed: Record<string, string> = {};
 
     for (const key of keys) {
-      const value: JSONValue | undefined = left[key];
+      const value: JSONValue | undefined = readOwnValue(left, key);
 
-      scrubbed[key] = typeof value === "string" ? value : data.tags[key]!;
+      writeOwnValue(
+        scrubbed,
+        key,
+        typeof value === "string" ? value : data.tags[key]!,
+      );
     }
 
     return scrubbed;
@@ -497,10 +504,15 @@ export default class SessionReplayScrubService {
    * In place, rather than returning a copy, because the tree is already the
    * only copy the worker holds and duplicating a multi-hundred-KB structure
    * per chunk would double the worker's peak memory for no benefit.
+   *
+   * `formFields`: the session's form fields its earlier chunks serialized,
+   * which the walk reads its input events under and adds the chunk's own
+   * to (#11563). A walk of its own when left out.
    */
   public static async scrubEvents(
     events: Array<JSONValue>,
     compiledRules: Array<CompiledScrubRule>,
+    formFields?: SessionReplayFormFieldNames | undefined,
   ): Promise<SessionReplayScrubResult> {
     const state: SessionReplayScrubResult = {
       isComplete: true,
@@ -522,7 +534,10 @@ export default class SessionReplayScrubService {
     }
 
     walkBudgets.set(state, new EventLoopBudget());
-    formFieldsOfWalks.set(state, new Map<number, ReadonlyArray<string>>());
+    formFieldsOfWalks.set(
+      state,
+      formFields || new SessionReplayFormFieldNames(),
+    );
 
     await this.walkArray(events, compiledRules, 0, state, {
       isAttributeMap: false,
@@ -593,7 +608,7 @@ export default class SessionReplayScrubService {
       return undefined;
     }
 
-    const fields: Map<number, ReadonlyArray<string>> | undefined =
+    const fields: SessionReplayFormFieldNames | undefined =
       formFieldsOfWalks.get(state);
     const id: JSONValue | undefined = node["id"];
     const tagName: JSONValue | undefined = node["tagName"];
@@ -604,12 +619,9 @@ export default class SessionReplayScrubService {
         return undefined;
       }
 
-      if (
-        typeof id === "number" &&
-        fields &&
-        (fields.size < MAX_REMEMBERED_FORM_FIELDS || fields.has(id))
-      ) {
-        fields.set(id, own);
+      // Within the session's MAX_REMEMBERED_FORM_FIELDS (SessionReplayFormFields).
+      if (typeof id === "number" && fields) {
+        fields.remember(id, own);
       }
 
       return own;
@@ -901,7 +913,11 @@ export default class SessionReplayScrubService {
    * unless a pattern rule reads a number under that key - a Phone Number
    * rule under `phone`, an SSN rule under `ssn` - and hides some of its
    * text: then the rule's text, as a string. A key that names nothing
-   * keeps its number, as an id or a position must.
+   * keeps its number, as an id or a position must - but for one whose
+   * digits alone the rule's type's detectors find a value in, a card
+   * number (#11565). Under a key that looks secret, a Sensitive Attribute
+   * Keys rule hides a number Data Security finds sensitive data in, and
+   * keeps every other (ScrubSensitiveKeyNumbers).
    */
   private static scrubNumberForKey(
     key: string,
@@ -920,6 +936,20 @@ export default class SessionReplayScrubService {
       const patternType: string = (compiled.rule.patternType as string) || "";
 
       if (patternType === LogScrubPatternType.SensitiveKeys) {
+        if (
+          compiled.regex.test(key) &&
+          findSensitiveKeyNumbers(key, value)?.(text)
+        ) {
+          state.stringsScrubbed++;
+
+          return this.applyScrubAction(
+            text,
+            (compiled.rule.scrubAction as string) || LogScrubAction.Redact,
+            LogScrubPatternType.SensitiveKeys,
+            compiled.rule.projectId,
+          );
+        }
+
         continue;
       }
 

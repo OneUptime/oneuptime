@@ -5,6 +5,7 @@ import {
   Route as PlaywrightRoute,
   test,
 } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * CREATE MONITOR FROM WHERE THE DATA IS.
@@ -217,21 +218,14 @@ test.describe("Create monitor from the logs explorer", () => {
       await expect(label).toBeVisible();
       await expect(button).toHaveText("Create monitor");
 
-      const toolbar: { x: number; y: number; width: number } = await boxOf(
-        page.getByTestId("logs-viewer-toolbar"),
-      );
-      const controls: { x: number; y: number; width: number } = await boxOf(
-        page.getByTestId("logs-viewer-display-controls"),
-      );
-      const live: { y: number } = await boxOf(
-        page.getByRole("button", { name: /Live/ }).first(),
-      );
-      const views: { y: number } = await boxOf(
-        page.getByRole("button", { name: "List" }).first(),
-      );
-      const savedViews: { y: number } = await boxOf(
-        page.getByRole("button", { name: /^Saved Views/ }).first(),
-      );
+      const [toolbar, controls, live, views, savedViews] =
+        (await boxesInOneFrame([
+          page.getByTestId("logs-viewer-toolbar"),
+          page.getByTestId("logs-viewer-display-controls"),
+          page.getByRole("button", { name: /Live/ }).first(),
+          page.getByRole("button", { name: "List" }).first(),
+          page.getByRole("button", { name: /^Saved Views/ }).first(),
+        ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
       // Each group on one line of its own: Create monitor beside Live.
       expect(
@@ -337,10 +331,10 @@ test.describe("Create monitor from the trace explorer", () => {
       const button: Locator = page.getByTestId("traces-create-monitor");
       await expect(button).toBeVisible({ timeout: 60000 });
 
-      const searchBox: { x: number; y: number; width: number } =
-        await boxOf(search);
-      const buttonBox: { x: number; y: number; width: number } =
-        await boxOf(button);
+      const [searchBox, buttonBox] = (await boxesInOneFrame([
+        search,
+        button,
+      ])) as [FrameBox, FrameBox];
 
       expect(
         searchBox.width,

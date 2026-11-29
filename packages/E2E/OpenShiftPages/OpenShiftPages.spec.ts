@@ -4,6 +4,7 @@ import path from "path";
 import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * OpenShift in the Kubernetes product (issue #5477), in a browser, against
@@ -857,8 +858,10 @@ test.describe("the Overview's OpenShift card", () => {
     });
     const count: Locator = link.locator("span.rounded-full");
 
-    const linkBox: { x: number; width: number } = (await link.boundingBox())!;
-    const countBox: { x: number; width: number } = (await count.boundingBox())!;
+    const [linkBox, countBox] = (await boxesInOneFrame([link, count])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(countBox.x + countBox.width).toBeLessThanOrEqual(
       linkBox.x + linkBox.width,

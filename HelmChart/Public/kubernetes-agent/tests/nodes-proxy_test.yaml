@@ -315,6 +315,7 @@ tests:
       majorVersion: 1
       minorVersion: 35
     set:
+      cost.enabled: true
       cost.prometheus.nodesProxy: true
     documentSelector:
       path: kind
@@ -413,6 +414,8 @@ tests:
   # --- The cost Prometheus's cAdvisor scrape -------------------------------------
   - it: reads each node's kubelet for cAdvisor, with the service account's token
     template: templates/prometheus-cost.yaml
+    set:
+      cost.enabled: true
     documentSelector:
       path: kind
       value: ConfigMap
@@ -430,6 +433,8 @@ tests:
 
   - it: leaves EKS Fargate's nodes out, whose kubelets no pod reaches
     template: templates/prometheus-cost.yaml
+    set:
+      cost.enabled: true
     documentSelector:
       path: kind
       value: ConfigMap
@@ -460,6 +465,7 @@ tests:
   - it: reads it through the API server where cost.prometheus.nodesProxy says so
     template: templates/prometheus-cost.yaml
     set:
+      cost.enabled: true
       cost.prometheus.nodesProxy: true
     documentSelector:
       path: kind
@@ -489,6 +495,7 @@ tests:
   - it: keeps the job's name, which the cost agent reads memory peaks by, either way
     template: templates/prometheus-cost.yaml
     set:
+      cost.enabled: true
       cost.prometheus.nodesProxy: true
     documentSelector:
       path: kind
@@ -518,6 +525,8 @@ tests:
   # --reuse-values, whose values are unchanged, still reads the new scrape.
   - it: rolls Prometheus on a hash of the configuration it renders
     template: templates/prometheus-cost.yaml
+    set:
+      cost.enabled: true
     documentSelector:
       path: kind
       value: Deployment

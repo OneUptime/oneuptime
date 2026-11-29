@@ -1067,7 +1067,7 @@ describe("a request across the member's projects", () => {
     expect(result.status).toBe(200);
 
     const signedOut: Array<string> = namesOf(
-      UserPermissionUtil.getDefaultUserTenantAccessPermission(PROJECT_ID),
+      UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(PROJECT_ID),
     );
 
     expectListedAs({
@@ -1148,7 +1148,7 @@ describe("a request across the member's projects", () => {
         [PROJECT_ID.toString()]: [Permission.ProjectAdmin],
         [SECOND_PROJECT_ID.toString()]: [Permission.ProjectAdmin],
         [PROJECT_REQUIRING_SSO.toString()]: namesOf(
-          UserPermissionUtil.getDefaultUserTenantAccessPermission(
+          UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
             PROJECT_REQUIRING_SSO,
           ),
         ),

@@ -1,4 +1,4 @@
-# Runbook-agenter
+# Runners
 
 En **runbook-agent**, som heter **Runner** i instrumentpanelen, är en liten självhostad process som kör JavaScript-, Bash-, SSH- och kubectl-stegen i dina runbooks **i din egen infrastruktur**. OneUptime Worker kör aldrig dina skript: den köar dem, och den Runner som stegets författare valde tar varje jobb, kör det och skickar tillbaka resultatet. Den här sidan är till för dem som installerar och driver Runners. Ett steg som inte väljer någon Runner körs på [projektets standard-Runner](#projektets-standard-runner), om du har angett en; annars körs ett JavaScript-steg på en [global Runner](#globala-runners), en av dem som OneUptime kör för alla projekt.
 

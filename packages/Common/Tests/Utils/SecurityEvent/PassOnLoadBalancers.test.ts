@@ -117,6 +117,8 @@ describe("an AWS Network Load Balancer", () => {
       targetGroups: ["ingress-ip"],
       ranges: SUBNETS,
       areRangesIncomplete: false,
+      // Its own addresses were not on the record (#11495): its subnets, whole.
+      areOwnAddressesUnread: true,
     });
   });
 
@@ -851,6 +853,9 @@ describe("the kinds and the reasons", () => {
         "AWS Network Load Balancer",
       [PassOnLoadBalancerKind.AwsClassicLoadBalancer]:
         "AWS Classic Load Balancer",
+      // One with a TCP or TLS listener (#11494).
+      [PassOnLoadBalancerKind.AzureApplicationGateway]:
+        "Azure Application Gateway",
     });
   });
 

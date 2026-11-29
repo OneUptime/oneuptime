@@ -170,7 +170,7 @@ export const DASHBOARDS_SHOWCASE: ResourceShowcase = {
 };
 
 export const WORKFLOWS_SHOWCASE: ResourceShowcase = {
-  icon: IconProp.FlowDiagram,
+  icon: IconProp.Workflow,
   eyebrow: translationKey("Workflows"),
   title: translationKey("Automate what happens next"),
   description: translationKey(

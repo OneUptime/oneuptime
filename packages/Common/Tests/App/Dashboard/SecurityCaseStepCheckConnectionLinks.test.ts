@@ -36,6 +36,7 @@ import {
   CHECK_ACCOUNT_CHANGES_EDIT_CONNECTION,
   CHECK_ACCOUNT_CHANGES_OPEN_CLOUD_CONNECTIONS,
   CHECK_ACCOUNT_CHANGES_OPEN_SECURITY_EVENT_CONNECTIONS,
+  CHECK_ACCOUNT_CHANGES_VIEW_CONNECTION,
   STEP_CHECK_OPEN_BLOCKLIST,
 } from "../../../Utils/SecurityCase/ResponsePlan/StepCheckWords";
 
@@ -160,13 +161,24 @@ describe("what the card draws, by what the reader may do on Cloud > Connect", ()
     });
   });
 
-  test("one who may only see them: Open Cloud Connections, to the page", () => {
+  /*
+   * #11553: the link kept its connection only for a reader who may change
+   * it; one who may only see connections got the page, and with several
+   * connections had to guess which the line meant. Now the page opens on
+   * that one connection, named, for them too.
+   */
+  test("one who may only see them: View Connection, to the list on that one connection", () => {
     expect(where(getStepCheckLinkTarget(TO_CONNECTION, SEES))).toEqual({
-      route: CONNECT_PAGE,
+      route: `${CONNECT_PAGE}?connection=${CONNECTION_ID}`,
       url: undefined,
-      title: CHECK_ACCOUNT_CHANGES_OPEN_CLOUD_CONNECTIONS,
+      title: CHECK_ACCOUNT_CHANGES_VIEW_CONNECTION,
       values: {},
     });
+  });
+
+  test("the words say what each reader may do there: edit it, or see it", () => {
+    expect(CHECK_ACCOUNT_CHANGES_EDIT_CONNECTION).toBe("Edit Connection");
+    expect(CHECK_ACCOUNT_CHANGES_VIEW_CONNECTION).toBe("View Connection");
   });
 
   test("a link that names no connection is the page, whoever reads it", () => {
@@ -270,17 +282,36 @@ describe("what the card draws, by what the reader may do on Security Events > Co
     });
   });
 
-  test("one who may only see them - a Security Member: Open Security Event Connections, to the page", () => {
-    for (const link of [TO_SECURITY_CONNECTION, TO_SECURITY_CONNECTIONS]) {
-      expect(
-        where(getStepCheckLinkTarget(link, onSecurityConnections(SEES_ALL))),
-      ).toEqual({
-        route: SECURITY_CONNECTIONS_PAGE,
-        url: undefined,
-        title: CHECK_ACCOUNT_CHANGES_OPEN_SECURITY_EVENT_CONNECTIONS,
-        values: {},
-      });
-    }
+  test("one who may only see them - a Security Member: View Connection, to the list on that one connection (#11553)", () => {
+    expect(
+      where(
+        getStepCheckLinkTarget(
+          TO_SECURITY_CONNECTION,
+          onSecurityConnections(SEES_ALL),
+        ),
+      ),
+    ).toEqual({
+      route: `${SECURITY_CONNECTIONS_PAGE}?connection=${CONNECTION_ID}`,
+      url: undefined,
+      title: CHECK_ACCOUNT_CHANGES_VIEW_CONNECTION,
+      values: {},
+    });
+  });
+
+  test("one who may only see them, from a line that names no connection: Open Security Event Connections, to the page", () => {
+    expect(
+      where(
+        getStepCheckLinkTarget(
+          TO_SECURITY_CONNECTIONS,
+          onSecurityConnections(SEES_ALL),
+        ),
+      ),
+    ).toEqual({
+      route: SECURITY_CONNECTIONS_PAGE,
+      url: undefined,
+      title: CHECK_ACCOUNT_CHANGES_OPEN_SECURITY_EVENT_CONNECTIONS,
+      values: {},
+    });
   });
 
   test("a link that names no connection is the page, even for one who may change them", () => {
@@ -320,8 +351,8 @@ describe("what the card draws, by what the reader may do on Security Events > Co
         }),
       ),
     ).toMatchObject({
-      route: CONNECT_PAGE,
-      title: CHECK_ACCOUNT_CHANGES_OPEN_CLOUD_CONNECTIONS,
+      route: `${CONNECT_PAGE}?connection=${CONNECTION_ID}`,
+      title: CHECK_ACCOUNT_CHANGES_VIEW_CONNECTION,
     });
   });
 });

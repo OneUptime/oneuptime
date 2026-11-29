@@ -1,4 +1,5 @@
 import { GoogleTagManagerEnabled } from "Common/Server/EnvironmentConfig";
+import CodeExampleGenerator from "../Utils/CodeExampleGenerator";
 import { ViewsPath } from "../Utils/Config";
 import ResourceUtil, { ModelDocumentation } from "../Utils/Resources";
 import DataTypeUtil, { DataTypeDocumentation } from "../Utils/DataTypes";
@@ -18,7 +19,9 @@ export default class ServiceHandler {
     res: ExpressResponse,
   ): Promise<void> {
     const ctx: ReferencePageRenderContext = await buildPageRenderContext(req);
-    const pageData: Dictionary<unknown> = {};
+    const pageData: Dictionary<unknown> = {
+      hostUrl: CodeExampleGenerator.getBaseUrl(),
+    };
 
     return res.render(`${ViewsPath}/pages/index`, {
       page: "authentication",

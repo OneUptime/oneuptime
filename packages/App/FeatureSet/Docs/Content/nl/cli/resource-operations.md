@@ -205,7 +205,7 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 Hij antwoordt `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` Met `-o json` antwoordt hij met de `_id` van het record en `"deleted": true`.
 
 > [!CAUTION]
-> `delete` verwijdert het record meteen. De CLI vraagt je niet om te bevestigen, en het kan niet ongedaan worden gemaakt. Hij accepteert `--force`, voor scripts die ermee zijn geschreven, en `--force` verandert niets.
+> Dit kan niet ongedaan worden gemaakt. In een terminal vraagt `delete` om bevestiging voordat het record wordt verwijderd. In een niet-interactief script of pipe wordt dit geweigerd zonder `--force` of `-y` (`--yes`).
 
 ### Een aangepaste rol waarmee workflows draaien
 

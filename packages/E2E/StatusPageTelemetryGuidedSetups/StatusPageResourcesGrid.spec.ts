@@ -10,6 +10,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * STATUS PAGE > RESOURCES' GRID, AT REAL WIDTHS (#7239, #7430).
@@ -417,9 +418,10 @@ test("hovered, a chip's Edit and ⋯ are drawn inside it, and its name gives way
     await expect(actions).toHaveCSS("opacity", "1");
     await expect(actions).toHaveCSS("position", "static");
 
-    const chipBox: { x: number; width: number } = (await chip.boundingBox())!;
-    const actionsBox: { x: number; width: number } =
-      (await actions.boundingBox())!;
+    const [chipBox, actionsBox] = (await boxesInOneFrame([chip, actions])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(actionsBox.x).toBeGreaterThanOrEqual(chipBox.x);
     expect(actionsBox.x + actionsBox.width).toBeLessThanOrEqual(
@@ -518,8 +520,10 @@ test("in Arabic, the tiles run from the right, and a resource off the grid keeps
   // The first cell of a row is its line's rightmost tile.
   const firstRow: Locator = gridOf(page).locator("tbody > tr").first();
   const cells: Locator = firstRow.locator(":scope > td");
-  const first: { x: number } = (await cells.nth(0).boundingBox())!;
-  const second: { x: number } = (await cells.nth(1).boundingBox())!;
+  const [first, second] = (await boxesInOneFrame([
+    cells.nth(0),
+    cells.nth(1),
+  ])) as [FrameBox, FrameBox];
 
   expect(first.x).toBeGreaterThan(second.x);
 
@@ -544,8 +548,10 @@ test("in Arabic, the tiles run from the right, and a resource off the grid keeps
   await expect(axes.nth(1)).toContainText("Region");
   await expect(axes.nth(1)).toContainText("Asia Pacific");
 
-  const rowAxis: { y: number } = (await axes.nth(0).boundingBox())!;
-  const columnAxis: { y: number } = (await axes.nth(1).boundingBox())!;
+  const [rowAxis, columnAxis] = (await boxesInOneFrame([
+    axes.nth(0),
+    axes.nth(1),
+  ])) as [FrameBox, FrameBox];
 
   expect(columnAxis.y).toBeGreaterThan(rowAxis.y);
 

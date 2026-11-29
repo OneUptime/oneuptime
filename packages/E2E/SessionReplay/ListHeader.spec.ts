@@ -2,6 +2,7 @@ import { Locator, Page, Route, expect, test } from "@playwright/test";
 import { mkdir } from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The session list's header, measured in Chromium.
@@ -240,8 +241,10 @@ test.describe("the session list's header", () => {
     // 38px, as at 1280: a button is text-sm on a phone too (#9128).
     await expectOneHeight(controls(page), 38);
 
-    const card: Box = await box(listCard(page).first());
-    const search: Box = await box(page.getByTestId("session-search-slot"));
+    const [card, search] = (await boxesInOneFrame([
+      listCard(page).first(),
+      page.getByTestId("session-search-slot"),
+    ])) as [FrameBox, FrameBox];
 
     /* The card's width less its 20px padding and its border either side. */
     expect(Math.abs(search.width - (card.width - 42))).toBeLessThanOrEqual(1);
@@ -606,8 +609,10 @@ test.describe("the session list's header", () => {
 
     await expect(help).toBeVisible();
 
-    const panel: Box = await box(help);
-    const search: Box = await box(page.getByTestId("session-search-slot"));
+    const [panel, search] = (await boxesInOneFrame([
+      help,
+      page.getByTestId("session-search-slot"),
+    ])) as [FrameBox, FrameBox];
 
     expect(panel.x).toBeGreaterThanOrEqual(0);
     expect(panel.x + panel.width).toBeLessThanOrEqual(390);
@@ -617,9 +622,11 @@ test.describe("the session list's header", () => {
     /* Each row: the token and its example on a line, what it does under. */
     for (const row of await help.getByRole("row").all()) {
       const cells: Array<Locator> = await row.getByRole("cell").all();
-      const token: Box = await box(cells[0]!);
-      const words: Box = await box(cells[1]!);
-      const example: Box = await box(cells[2]!);
+      const [token, words, example] = (await boxesInOneFrame([
+        cells[0]!,
+        cells[1]!,
+        cells[2]!,
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect(Math.abs(example.y - token.y)).toBeLessThanOrEqual(2);
       expect(words.y).toBeGreaterThanOrEqual(token.y + token.height - 1);
@@ -722,15 +729,19 @@ test.describe("the Session Replay tables fit their cards", () => {
 
         await expect(scroll).toHaveAttribute("data-overflowing", "false");
 
-        const table: Box = await box(scroll.locator("table"));
-        const frame: Box = await box(scroll);
+        const [table, frame] = (await boxesInOneFrame([
+          scroll.locator("table"),
+          scroll,
+        ])) as [FrameBox, FrameBox];
 
         expect(table.width).toBeLessThanOrEqual(frame.width + 0.5);
 
         /* The last data column ends before the Actions column begins. */
         const headers: Array<Locator> = await scroll.locator("thead th").all();
-        const lastData: Box = await box(headers[headers.length - 2]!);
-        const actions: Box = await box(headers[headers.length - 1]!);
+        const [lastData, actions] = (await boxesInOneFrame([
+          headers[headers.length - 2]!,
+          headers[headers.length - 1]!,
+        ])) as [FrameBox, FrameBox];
 
         expect(lastData.x + lastData.width).toBeLessThanOrEqual(
           actions.x + 0.5,
@@ -780,8 +791,10 @@ test.describe("the Session Replay tables fit their cards", () => {
         }
 
         /* The short id is shown whole, beside the start, or not at all. */
-        const when: Box = await box(row.getByTestId("session-row-when"));
-        const id: Box = await box(row.getByTestId("session-row-id"));
+        const [when, id] = (await boxesInOneFrame([
+          row.getByTestId("session-row-when"),
+          row.getByTestId("session-row-id"),
+        ])) as [FrameBox, FrameBox];
         const isBeside: boolean = Math.abs(id.y - when.y) <= 1;
 
         if (isBeside) {

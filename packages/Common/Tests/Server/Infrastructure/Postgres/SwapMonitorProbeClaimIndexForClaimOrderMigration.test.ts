@@ -119,7 +119,7 @@ describe("SwapMonitorProbeClaimIndexForClaimOrder1809187821386", () => {
     ]);
   });
 
-  test("is registered once, last, after the migration before it, and named for its class", () => {
+  test("is registered once, after every older migration and before every newer one, and named for its class", () => {
     const registered: Array<unknown> = SchemaMigrations as Array<unknown>;
     const names: Array<string> = registered.map((migration: unknown) => {
       return (migration as { name: string }).name;
@@ -137,10 +137,43 @@ describe("SwapMonitorProbeClaimIndexForClaimOrder1809187821386", () => {
     ).toBeGreaterThan(
       names.indexOf("AddVMwareHealthSettingsAndSwapRates1809187811157"),
     );
-    // The newest of the registry: it runs after every migration before it.
-    expect(names[names.length - 1]).toBe(
+    /*
+     * It runs after every migration older than it and before every newer
+     * one, by the time each is named for: a migration added later is
+     * registered after it, and it never ran ahead of one it follows. This
+     * held it to being the registry's last, which every migration since
+     * broke.
+     */
+    // A migration's name ends with the time it is named for.
+    const NAMED_FOR: RegExp = /(\d{13})$/;
+    const timestampOf: (name: string) => number | null = (
+      name: string,
+    ): number | null => {
+      const match: RegExpExecArray | null = NAMED_FOR.exec(name);
+
+      return match ? Number(match[1]) : null;
+    };
+    const at: number = names.indexOf(
       "SwapMonitorProbeClaimIndexForClaimOrder1809187821386",
     );
+    const own: number = timestampOf(names[at]!)!;
+
+    expect(
+      names.slice(0, at).filter((name: string): boolean => {
+        const timestamp: number | null = timestampOf(name);
+
+        return timestamp !== null && timestamp > own;
+      }),
+    ).toEqual([]);
+    expect(
+      names.slice(at + 1).filter((name: string): boolean => {
+        const timestamp: number | null = timestampOf(name);
+
+        return timestamp !== null && timestamp < own;
+      }),
+    ).toEqual([]);
+    // Migrations were added since, so the check above reads some after it.
+    expect(at).toBeLessThan(names.length - 1);
     expect(
       new SwapMonitorProbeClaimIndexForClaimOrder1809187821386().name,
     ).toBe("SwapMonitorProbeClaimIndexForClaimOrder1809187821386");

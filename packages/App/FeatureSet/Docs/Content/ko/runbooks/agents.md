@@ -1,4 +1,4 @@
-# Runbook 에이전트
+# Runners
 
 대시보드에서 **Runner**라고 부르는 **Runbook 에이전트**는 Runbook의 JavaScript, Bash, SSH, kubectl 단계를 **자체 인프라에서** 실행하는 작은 자체 호스팅 프로세스입니다. OneUptime Worker는 스크립트를 실행하지 않습니다. Worker는 스크립트를 큐에 넣고, 단계 작성자가 고른 Runner가 각 작업을 가져가 실행한 뒤 결과를 돌려보냅니다. 이 페이지는 Runner를 설치하고 운영하는 사람을 위한 것입니다. Runner를 고르지 않은 단계는 설정해 두었다면 [프로젝트 기본 Runner](#프로젝트-기본-runner)에서 실행되고, 그렇지 않으면 JavaScript 단계는 [글로벌 Runner](#글로벌-runner)에서 실행됩니다. 글로벌 Runner는 OneUptime이 모든 프로젝트를 위해 실행하는 Runner입니다.
 

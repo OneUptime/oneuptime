@@ -4363,9 +4363,9 @@ test.describe("a task OneUptime started on its own, from slow code it found", ()
     );
 
     // The request sits under why, inside the same message.
-    const [why, request] = await Promise.all([
-      origin.locator("p").first().boundingBox(),
-      origin.getByTestId("code-turn-request-message").boundingBox(),
+    const [why, request] = await boxesInOneFrame([
+      origin.locator("p").first(),
+      origin.getByTestId("code-turn-request-message"),
     ]);
 
     expect(why).not.toBeNull();

@@ -114,12 +114,9 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
     server_name  _; # All domains. 
 
-    proxy_busy_buffers_size   512k;
-    proxy_buffers   4 512k;
-    proxy_buffer_size   256k;
-
-    fastcgi_buffers  16 16k;
-    fastcgi_buffer_size  32k;
+    proxy_busy_buffers_size   128k;
+    proxy_buffers   8 64k;
+    proxy_buffer_size   64k;
 
     set $billing_enabled ${BILLING_ENABLED};
 
@@ -574,12 +571,9 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
     server_name  _; # All domains. 
 
-    proxy_busy_buffers_size   512k;
-    proxy_buffers   4 512k;
-    proxy_buffer_size   256k;
-
-    fastcgi_buffers  16 16k;
-    fastcgi_buffer_size  32k;
+    proxy_busy_buffers_size   128k;
+    proxy_buffers   8 64k;
+    proxy_buffer_size   64k;
 
     location / {
 
@@ -933,12 +927,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # this server hands the app.
     server_name localhost ingress ${HOST_SERVER_NAME}; #All domains
 
-    proxy_busy_buffers_size   512k;
-    proxy_buffers   4 512k;
-    proxy_buffer_size   256k;
-
-    fastcgi_buffers  16 16k;
-    fastcgi_buffer_size  32k;
+    proxy_busy_buffers_size   128k;
+    proxy_buffers   8 64k;
+    proxy_buffer_size   64k;
 
     set $billing_enabled ${BILLING_ENABLED};
 

@@ -16,7 +16,8 @@ import java.util.regex.Matcher
  * card number was not), and nobody receives the value:
  *
  *   a payment card number (13 to 19 digits of any
- *     script, spaces or dashes allowed, a card
+ *     script, spaces or dashes allowed - and in a
+ *     URL "+", %20 or %2B (#11342) - a card
  *     network's first digit, and the Luhn check
  *     passed)                                      [card number]
  *   an e-mail address, in any script               [email]
@@ -98,8 +99,18 @@ object Redactor {
      * the other number once ended the run where a word's letter does, so the
      * device found the card in "有效 4111111111111111 123元" by chance; it
      * finds it now because each shorter run is checked (#10835).
+     *
+     * In a URL an app logs (#11342), a query string writes the space between
+     * a card's groups as "+" or %20 (card=4111+1111+1111+1111), and a URL
+     * inside another's escapes its "+"s once more (%2B) and starts the card
+     * right after an escaped "=" (next=%2Fpay%3Fcard%3D4111%2B1111...): each
+     * is a separator too, and a card may start right after a whole escape.
+     * Never inside one: an escape's hex digits are no card's
+     * (%2214250429702961 is the escape of a quote, then fourteen digits), so
+     * no place is right after a "%" or one hex digit of it.
+     * AndroidAgentRedactor.ts is the same, character for character.
      */
-    private val CARD_START: Regex = Regex("""(?:(?<![A-Za-z0-9_.])|(?<=[0-9])(?![0-9]))(?=(\p{Nd}(?:[ -]?\p{Nd}){12,18}))""")
+    private val CARD_START: Regex = Regex("""(?:(?<![A-Za-z0-9_.%])|(?<=[0-9])(?![0-9])|(?<=%[0-9A-Fa-f]{2}))(?=(\p{Nd}(?:(?:[ +-]|%20|%2[Bb])?\p{Nd}){12,18}))""")
 
     /*
      * An e-mail address written in ASCII, as the agent has read one since
@@ -317,8 +328,9 @@ object Redactor {
      * At each place a card may start (CARD_START), the longest card from
      * there. A place inside a card already taken out is passed over, and so
      * is one inside a longer number: right after a digit of its own script,
-     * or after any digit when scripts may mix. The text is read once, with
-     * one matcher, as replaceEach reads it.
+     * or after any digit when scripts may mix - but for an escape's hex
+     * digit, which is no number's (#11342): %224111... is a quote, then the
+     * card. The text is read once, with one matcher, as replaceEach reads it.
      */
     private fun redactCards(text: String, mixed: Boolean): String {
         val matcher: Matcher = CARD_START.toPattern().matcher(text)
@@ -326,7 +338,7 @@ object Redactor {
         var last = 0
         while (matcher.find()) {
             val start: Int = matcher.start()
-            if (start < last || (start > 0 && carriesOn(text[start - 1], zeroOf(text[start]), mixed))) {
+            if (start < last || (start > 0 && !isRightAfterAnEscape(text, start) && carriesOn(text[start - 1], zeroOf(text[start]), mixed))) {
                 continue
             }
             val length: Int = cardLength(text, start, matcher.end(1), mixed)
@@ -343,8 +355,8 @@ object Redactor {
     /*
      * How much of the text from [start] is a card number: the run of a card's
      * digits there, up to [end] (where CARD_START's capture ends), or the
-     * longest part of it that ends before one of its spaces or dashes and
-     * passes. Unless [mixed], the run is one script's digits, and ends where
+     * longest part of it that ends before one of its separators - a space, a
+     * dash, a "+", %20 or %2B (#11342) - and passes. Unless [mixed], the run is one script's digits, and ends where
      * another script's begin. The whole run counts only when what comes right
      * after it does not carry it on: an ASCII letter, "_" or ".", or a digit
      * of its number (CARD_START's capture stops at 19 digits). Zero when none
@@ -365,8 +377,13 @@ object Redactor {
         var index: Int = start
         while (index < end) {
             val char: Char = text[index]
-            if (char == ' ' || char == '-') {
+            if (char == ' ' || char == '-' || char == '+') {
                 index++
+                continue
+            }
+            // An escaped space or "+", as a URL's query string writes one between two groups (#11342).
+            if (char == '%' && isSeparatorEscapeAt(text, index)) {
+                index += 3
                 continue
             }
             val charZero: Int = zeroOf(char)
@@ -393,6 +410,17 @@ object Redactor {
         }
         return 0
     }
+
+    // Whether [char] is an ASCII hex digit, as an escape's two are written.
+    private fun isHexDigit(char: Char): Boolean = char in '0'..'9' || char in 'A'..'F' || char in 'a'..'f'
+
+    // Whether [index] is right after a whole escape, "%" and two hex digits (#11342).
+    private fun isRightAfterAnEscape(text: String, index: Int): Boolean =
+        index >= 3 && text[index - 3] == '%' && isHexDigit(text[index - 2]) && isHexDigit(text[index - 1])
+
+    // Whether an escaped space (%20) or "+" (%2B) starts at [index]: a separator between a card's groups in a URL (#11342).
+    private fun isSeparatorEscapeAt(text: String, index: Int): Boolean =
+        index + 2 < text.length && text[index] == '%' && text[index + 1] == '2' && (text[index + 2] == '0' || text[index + 2] == 'B' || text[index + 2] == 'b')
 
     // Whether the character at [index] carries on a number of [zero]'s digits: an ASCII letter, "_" or ".", or such a digit.
     private fun carriesOn(text: String, index: Int, zero: Int, mixed: Boolean): Boolean {

@@ -4703,5 +4703,20 @@
   "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.": "探測器上無需做任何變更：App 副本沒有把工作分派給它（見上方的探測器工作分派），一旦它們重新分派，它就會趕上進度。",
   "Rename": "重新命名",
   "Rename {{itemName}}": "重新命名 {{itemName}}",
-  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "選擇器只會以名稱顯示每個 {{kind}}。請為它取一個與此專案中其他 {{kind}} 都不同的名稱。"
+  "Pickers show each {{kind}} by its name alone. Give this one a name no other {{kind}} in this project has.": "選擇器只會以名稱顯示每個 {{kind}}。請為它取一個與此專案中其他 {{kind}} 都不同的名稱。",
+  "Your permission is limited to {{items}} labelled {{labels}}, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} with certain labels, and this {{otherItem}} carries none of them either.": "您的權限僅限於帶有特定標籤的{{items}}，而此{{otherItem}}也不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} labelled {{labels}}, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有標籤 {{labels}} 的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。",
+  "Your permission is limited to {{items}} with certain labels, and none of the {{items}} this is on carries one.": "您的權限僅限於帶有特定標籤的{{items}}，而此項所屬的{{items}}均不帶有其中任何一個標籤。",
+  "Personal Views": "個人檢視",
+  "Project Views": "專案檢視",
+  "Update Current View": "更新目前檢視",
+  "Share with project": "與專案共用",
+  "Everyone in this project can see and use this view.": "此專案中的每個人都可以檢視並使用此檢視。",
+  "Duplicate": "複製",
+  "Duplicate {{itemName}}": "複製{{itemName}}",
+  "Remove this filter": "移除此篩選",
+  "Remove {{filter}} filter": "移除{{filter}}篩選",
+  "Filter: {{count}} applied": "篩選器：已套用 {{count}} 個",
+  "Filter: {{count}} applied_one": "篩選器：已套用 {{count}} 個"
 }

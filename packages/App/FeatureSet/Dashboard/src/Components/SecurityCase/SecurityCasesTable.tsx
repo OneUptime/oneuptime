@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import AppLink from "../AppLink/AppLink";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import UserElement from "../User/User";
@@ -775,6 +776,7 @@ const SecurityCasesList: FunctionComponent<{
          */
         cardProps={{
           title: view.title,
+          titleGlossaryTerm: GlossaryTerm.SecurityCase,
           description: view.description,
         }}
         noItemsMessage={view.emptyMessage}

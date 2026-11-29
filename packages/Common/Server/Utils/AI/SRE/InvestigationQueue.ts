@@ -551,7 +551,7 @@ export default class AIInvestigationQueue {
       async (job: QueueJob): Promise<void> => {
         await this.processQueueJob(job.data as JSONObject);
       },
-      { concurrency: options.concurrency },
+      { concurrency: options.concurrency, drainDelay: 15 },
     );
 
     GracefulShutdown.registerHandler(

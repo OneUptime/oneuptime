@@ -724,7 +724,7 @@ describeRuntime("the Docker Compose guide's commands, run as written", () => {
     );
     fs.rmSync(npmCalls, { force: true });
 
-    const run = spawnSync("bash", ["-c", commands.join("\n")], {
+    const run = spawnSync("bash", ["--norc", "-c", commands.join("\n")], {
       cwd: directory,
       env: {
         ...process.env,

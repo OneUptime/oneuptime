@@ -20,14 +20,16 @@ On OneUptime Cloud, API keys work only while the project is on the **Growth** pl
 `oneuptime login` saves an API key and your OneUptime's address as a context, and makes it the current context:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument or option | What it is |
 | --- | --- |
-| `<api-key>` | An API key of your project |
-| `<instance-url>` | Your OneUptime's address: `https://oneuptime.com`, or your own server's, such as `https://oneuptime.example.com` |
+| `[api-key]` | An API key of your project (omit to prompt securely, use `--api-key-stdin` or set `ONEUPTIME_API_KEY`) |
+| `[instance-url]` | Your OneUptime's address: `https://oneuptime.com`, or your own server's, such as `https://oneuptime.example.com` |
 | `--context-name <name>` | The name to save the context under. Default: `default` |
+| `--api-key-stdin` | Read the API key from standard input |
+| `--skip-verify` | Save credentials without validating them against OneUptime |
 
 For example, a context named `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 It answers `Logged in successfully. Context "production" is now active.` A slash at the end of the address is removed, and logging in again under the same name replaces that context.
 
 > [!NOTE]
-> `login` saves the key without asking OneUptime about it. Run `oneuptime whoami --check` to see that OneUptime takes it.
+> `login` checks the key against OneUptime before saving it, unless `--skip-verify` is given. In a terminal, omit `[api-key]` to enter it at a hidden prompt, or pipe it with `--api-key-stdin`.
 
 ## Contexts
 

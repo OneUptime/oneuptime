@@ -72,17 +72,11 @@ const E2E_JOBS = [
   "test-e2e-release-enterprise",
 ];
 
-// The images the e2e jobs waited for, at their merges, before they waited for their builds.
-const IMAGES_THE_E2E_JOBS_WAIT_FOR = [
-  "app",
-  "e2e",
-  "home",
-  "nginx",
-  "probe",
-  "runner",
-  "test",
-  "test-server",
-];
+function releaseMergeJobFor(image) {
+  return image === "home"
+    ? "home-docker-image-merge"
+    : "merge-core-docker-images";
+}
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
@@ -243,16 +237,19 @@ describe(`${RELEASE}: the e2e jobs run the amd64 images this run's builds push`,
     test("waits for no merge, directly or through another job", () => {
       expect(
         [...ancestorsOf(jobs, name)].filter((ancestor) => {
-          return ancestor.endsWith("-docker-image-merge");
+          return (
+            ancestor.endsWith("-docker-image-merge") ||
+            ancestor.startsWith("merge-")
+          );
         }),
       ).toEqual([]);
     });
 
-    test("waits for the builds of the same images it waited for at their merges, and for what else it waited for", () => {
+    test("waits for the builds of exactly the images its compose stack boots, plus helm-chart-check and read-version", () => {
       expect([...needsOf(job)].sort()).toEqual(
         [
-          ...IMAGES_THE_E2E_JOBS_WAIT_FOR.map((image) => {
-            return `${image}-docker-image-build`;
+          ...images.map((image) => {
+            return `${imageName(image)}-docker-image-build`;
           }),
           "helm-chart-check",
           "read-version",
@@ -427,7 +424,7 @@ describe(`${RELEASE}: push-release-tags moves \`release\` only onto the images t
 
   test("still waits for every merge it moves `release` from, and for the three e2e jobs", () => {
     for (const image of releaseTagImages(job)) {
-      expect(needsOf(job)).toContain(`${image}-docker-image-merge`);
+      expect(needsOf(job)).toContain(releaseMergeJobFor(image));
     }
     for (const e2e of E2E_JOBS) {
       expect(needsOf(job)).toContain(e2e);
@@ -458,15 +455,17 @@ describe(`${RELEASE}: push-release-tags moves \`release\` only onto the images t
 
     expect(run.status).toBe(0);
     expect(images).toHaveLength(10);
-    expect(inspected(run.calls)).toEqual(
-      images.flatMap((image) => {
-        return [VERSION, `enterprise-${VERSION}`].flatMap((tag) => {
-          return [
-            `ghcr.io/oneuptime/${image}:${tag}`,
-            `ghcr.io/oneuptime/${image}:${tag}-amd64`,
-          ];
-        });
-      }),
+    expect(inspected(run.calls).sort()).toEqual(
+      images
+        .flatMap((image) => {
+          return [VERSION, `enterprise-${VERSION}`].flatMap((tag) => {
+            return [
+              `ghcr.io/oneuptime/${image}:${tag}`,
+              `ghcr.io/oneuptime/${image}:${tag}-amd64`,
+            ];
+          });
+        })
+        .sort(),
     );
   });
 
@@ -501,10 +500,12 @@ describe(`${RELEASE}: push-release-tags moves \`release\` only onto the images t
     expect(move.status).toBe(0);
     expect(moved.length).toBe(images.length * 2);
     expect(
-      inspected(check.calls).filter((reference) => {
-        return !reference.endsWith("-amd64");
-      }),
-    ).toEqual(moved);
+      inspected(check.calls)
+        .filter((reference) => {
+          return !reference.endsWith("-amd64");
+        })
+        .sort(),
+    ).toEqual([...moved].sort());
   });
 
   test("compares each merged tag with the -amd64 tag its merge job built it from", () => {
@@ -515,7 +516,7 @@ describe(`${RELEASE}: push-release-tags moves \`release\` only onto the images t
     for (const image of images) {
       const [call] = callsFor(jobs, "merge_docker_manifests.sh", image);
       expect(call).toBeDefined();
-      expect(call.job).toBe(`${image}-docker-image-merge`);
+      expect(call.job).toBe(releaseMergeJobFor(image));
 
       // The merge step's shell names the version sanitized, as a variable.
       const tags = mergedTags(call.command).map((tag) => {

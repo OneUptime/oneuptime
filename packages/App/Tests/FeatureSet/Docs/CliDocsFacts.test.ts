@@ -844,11 +844,13 @@ describe("Authentication", () => {
   const utility: string = cliSource("Commands/UtilityCommands.ts");
   const page: string = englishPage(AUTHENTICATION);
 
-  it("logs in under 'default' unless a name is given, without asking OneUptime, and makes the context current", () => {
+  it("logs in under 'default' unless a name is given, verifies credentials unless --skip-verify is set, and makes the context current", () => {
     expect(commands).toContain(
       '.option("--context-name <name>", "Name for this context", "default")',
     );
-    expect(commands).not.toContain("ApiClient");
+    expect(commands).toContain("readKeyProject");
+    expect(commands).toContain("--skip-verify");
+    expect(commands).toContain("--api-key-stdin");
     expect(flat(commands)).toContain(
       "ConfigManager.addContext(context); ConfigManager.setCurrentContext(context.name);",
     );
@@ -862,7 +864,7 @@ describe("Authentication", () => {
       "| `--context-name <name>` | The name to save the context under. Default: `default` |",
     );
     expect(page).toContain(
-      "`login` saves the key without asking OneUptime about it. Run `oneuptime whoami --check` to see that OneUptime takes it.",
+      "`login` checks the key against OneUptime before saving it, unless `--skip-verify` is given. In a terminal, omit `[api-key]` to enter it at a hidden prompt, or pipe it with `--api-key-stdin`.",
     );
     expect(englishPage(CLI_OVERVIEW)).toContain(
       "The CLI saves them as a context named `default` and uses it from now on:",
@@ -870,7 +872,7 @@ describe("Authentication", () => {
   });
 
   it("removes a slash at the end of the address, and replaces a context saved under the same name", () => {
-    expect(commands).toContain('apiUrl: instanceUrl.replace(/\\/+$/, ""),');
+    expect(commands).toContain('resolvedUrl.replace(/\\/+$/, "")');
     expect(config).toContain("config.contexts[context.name] = context;");
     expect(page).toContain(
       "A slash at the end of the address is removed, and logging in again under the same name replaces that context.",
@@ -1527,23 +1529,18 @@ describe("Resource Operations", () => {
     );
   });
 
-  it("deletes without asking, whatever --force says", () => {
+  it("requires confirmation on delete in a terminal and --force or -y in non-interactive mode", () => {
     const remove: string = resources.slice(
       resources.indexOf("function registerDeleteCommand("),
       resources.indexOf("function registerCountCommand("),
     );
 
     expect(remove).toContain('.option("--force", "Skip confirmation")');
-    /*
-     * The action never reads the option, and nothing asks the terminal: it
-     * reads its options only for what the delete says besides the record
-     * (#9949).
-     */
-    expect(flat(remove)).toContain(
-      ".action( async ( id: string, options: { force?: boolean } & Record<string, unknown>, cmd: Command, ) => {",
+    expect(remove).toContain(
+      '.option("-y, --yes", "Skip confirmation (alias for --force)")',
     );
-    expect(remove).not.toMatch(/options\.force|options\["force"\]/);
-    expect(resources).not.toContain("readline");
+    expect(flat(remove)).toContain("options.force || options.yes");
+    expect(remove).toContain("confirmAction(");
     expect(remove).toContain(
       "printSuccess(`${resource.singularName} ${id} deleted successfully.`);",
     );
@@ -1555,7 +1552,7 @@ describe("Resource Operations", () => {
         englishSection(COMMAND_REFERENCE, "### `oneuptime <resource> delete`"),
         "--force",
       )[2],
-    ).toBe("Accepted and changes nothing: `delete` never asks to confirm");
+    ).toBe("Skip confirmation (required in non-interactive mode)");
   });
 
   /*

@@ -10,6 +10,11 @@ import {
   TransientInsertError,
 } from "./TelemetryFanInWriter";
 import { type ClickHouseSettings } from "@clickhouse/client";
+import zlib from "zlib";
+import { promisify } from "util";
+
+const gzipAsync: (input: Buffer) => Promise<Buffer> = promisify(zlib.gzip);
+const TELEMETRY_WRITER_GZIP_THRESHOLD_BYTES: number = 4096;
 
 /*
  * Worker-side client for the telemetry-writer tier.
@@ -78,6 +83,13 @@ export function getTelemetryWriterMaxBodyBytes(): number {
   return !isNaN(parsed) && parsed > 0 ? parsed : 30_000_000;
 }
 
+export function isTelemetryWriterCompressionEnabled(): boolean {
+  return (
+    (process.env["TELEMETRY_WRITER_COMPRESS"] || "").trim().toLowerCase() ===
+    "true"
+  );
+}
+
 export interface WriterPostResult {
   statusCode: number;
   errorMessage?: string | undefined;
@@ -89,19 +101,44 @@ export type WriterPostFn = (args: {
   timeoutMs: number;
 }) => Promise<WriterPostResult>;
 
-const defaultPost: WriterPostFn = async (args: {
+const defaultPostWithBuffer: (args: {
   url: string;
   body: JSONObject;
+  serializedBuffer?: Buffer | undefined;
+  timeoutMs: number;
+}) => Promise<WriterPostResult> = async (args: {
+  url: string;
+  body: JSONObject;
+  serializedBuffer?: Buffer | undefined;
   timeoutMs: number;
 }): Promise<WriterPostResult> => {
   let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
   try {
+    /*
+     * Reuse the UTF-8 JSON buffer already serialized during byte-cap
+     * checking instead of letting axios re-run JSON.stringify() on up to
+     * 30 MB of telemetry rows a second time.
+     */
+    const jsonBuffer: Buffer =
+      args.serializedBuffer ?? Buffer.from(JSON.stringify(args.body), "utf8");
+    const headers: Record<string, string> = {
+      ...ClusterKeyAuthorization.getClusterKeyHeaders(),
+      "Content-Type": "application/json",
+    };
+
+    let dataToSend: Buffer = jsonBuffer;
+    if (
+      isTelemetryWriterCompressionEnabled() &&
+      jsonBuffer.byteLength >= TELEMETRY_WRITER_GZIP_THRESHOLD_BYTES
+    ) {
+      dataToSend = await gzipAsync(jsonBuffer);
+      headers["Content-Encoding"] = "gzip";
+    }
+
     response = await API.post<JSONObject>({
       url: URL.fromString(args.url),
-      data: args.body,
-      headers: {
-        ...ClusterKeyAuthorization.getClusterKeyHeaders(),
-      },
+      data: dataToSend,
+      headers: headers,
       options: {
         timeout: args.timeoutMs,
         skipAuthRefresh: true,
@@ -149,8 +186,6 @@ function isDefinitiveStatus(statusCode: number): boolean {
 export function createTelemetryWriterTransport(
   postFn?: WriterPostFn,
 ): FanInInsertTransport {
-  const post: WriterPostFn = postFn ?? defaultPost;
-
   const postGroup: (
     tableName: string,
     rows: Array<JSONObject>,
@@ -194,9 +229,23 @@ export function createTelemetryWriterTransport(
      * fan-in insert slot, and splitting must not multiply the pod's
      * concurrent load.
      */
+    let serializedBuffer: Buffer | undefined = undefined;
     if (rows.length > 1) {
-      const bodyBytes: number = Buffer.byteLength(JSON.stringify(body), "utf8");
+      /*
+       * The default post sends the buffer serialized here for the size
+       * check, rather than serializing the rows a second time; an injected
+       * post (tests) takes the body as it is.
+       */
+      let bodyBytes: number;
+      if (postFn) {
+        bodyBytes = Buffer.byteLength(JSON.stringify(body), "utf8");
+      } else {
+        serializedBuffer = Buffer.from(JSON.stringify(body), "utf8");
+        bodyBytes = serializedBuffer.byteLength;
+      }
+
       if (bodyBytes > maxBodyBytes) {
+        serializedBuffer = undefined;
         const split: GroupSplit = getGroupSplit({
           rowCount: rows.length,
           submissionRowCounts: submissionRowCounts,
@@ -223,11 +272,21 @@ export function createTelemetryWriterTransport(
       }
     }
 
-    const result: WriterPostResult = await post({
-      url: `${baseUrl}${TELEMETRY_WRITER_INSERT_ROUTE}`,
-      body: body,
-      timeoutMs: getTelemetryWriterRequestTimeoutMs(),
-    });
+    const requestUrl: string = `${baseUrl}${TELEMETRY_WRITER_INSERT_ROUTE}`;
+    const timeoutMs: number = getTelemetryWriterRequestTimeoutMs();
+
+    const result: WriterPostResult = postFn
+      ? await postFn({
+          url: requestUrl,
+          body: body,
+          timeoutMs: timeoutMs,
+        })
+      : await defaultPostWithBuffer({
+          url: requestUrl,
+          body: body,
+          serializedBuffer: serializedBuffer,
+          timeoutMs: timeoutMs,
+        });
 
     if (result.statusCode >= 200 && result.statusCode < 300) {
       return;

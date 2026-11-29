@@ -305,13 +305,14 @@ Svarets `forecast` har sin `method` (`pace`, `trend` eller `trendAndSeason`), de
 
 ## Vart pengarna går
 
-**Moln → Utgifter → Kostnader** delar upp en periods utgifter efter tjänst, region, konto eller resurs, och på tre sätt till:
+**Moln → Utgifter → Kostnader** delar upp en periods utgifter efter tjänst, region, konto eller resurs, och på fyra sätt till:
 
 - Efter miljö i appplattformar: varje miljös plattformstjänst i dess konto och region, som Amazon ECS eller Cloud Run, och en Elastic Beanstalk-miljös resurser efter taggen som AWS ger dem.
 - Efter app: det som en plattform fakturerar en app för med namn, som en Cloud Run-tjänst eller en Container App. Amazon ECS fakturerar sina uppgifter och App Service sina planer, så deras appars kostnader stannar hos miljön.
 - Efter tagg: varje värde av taggen du väljer. En kostnad behåller taggarna den hade när den lästes: etiketterna från en faktureringsexport från Google Cloud, annars taggarna för resursen den faktureras till, vilket på AWS kräver Kostnader per resurs.
+- Efter kostnadsgrupp: varje grupp i [kostnadsvyn](/docs/telemetry/cloud-cost-allocation) du väljer, så som dess regler fördelar utgifterna.
 
-Under listan anger kortet vad resten uppgick till: det som inte finns i någon miljö, det som faktureras till en miljö som helhet, eller det som inte har taggen. Kostnader som lästes innan taggar sparades läses igen en gång, så långt tillbaka som en första läsning, så att deras taggar fylls i.
+Under listan anger kortet vad resten uppgick till: det som inte finns i någon miljö, det som faktureras till en miljö som helhet, det som inte har taggen, eller det som inte ligger i någon grupp. Kostnader som lästes innan taggar sparades läses igen en gång, så långt tillbaka som en första läsning, så att deras taggar fylls i.
 
 ## Obligatoriska taggar
 

@@ -66,7 +66,7 @@ const IN_CI = Boolean(process.env["CI"]);
 jest.setTimeout(120000);
 
 function which(command) {
-  const found = spawnSync("bash", ["-c", `command -v ${command}`], {
+  const found = spawnSync("bash", ["--norc", "-c", `command -v ${command}`], {
     encoding: "utf8",
   });
   return found.status === 0 ? found.stdout.trim() : "";
@@ -512,7 +512,14 @@ function dotenv(envFile, name) {
     .match(/\ndotenv_get\(\) \{\n[\s\S]*?\n\}\n/)[0];
   const result = spawnSync(
     "bash",
-    ["-c", `${helper}\ndotenv_get "$1" "$2"`, "dotenv", name, envFile],
+    [
+      "--norc",
+      "-c",
+      `${helper}\ndotenv_get "$1" "$2"`,
+      "dotenv",
+      name,
+      envFile,
+    ],
     { encoding: "utf8" },
   );
   return result.stdout;
@@ -552,6 +559,7 @@ describe("install.sh reads XO_URL into the collector's scheme and address", () =
     const result = spawnSync(
       "bash",
       [
+        "--norc",
         "-c",
         `${helper}\nif parse_xo_url "$1"; then printf '%s|%s|%s|%s' "$XO_SCHEME" "$XO_ADDRESS" "$XO_HOST" "$XO_PORT"; else exit 1; fi`,
         "parse",
@@ -618,7 +626,7 @@ describe("install.sh reads XO_URL into the collector's scheme and address", () =
   ])("refuses %j", (url, reason) => {
     const result = spawnSync(
       "bash",
-      ["-c", `${helper}\nparse_xo_url "$1"`, "parse", url],
+      ["--norc", "-c", `${helper}\nparse_xo_url "$1"`, "parse", url],
       { encoding: "utf8" },
     );
     expect(result.status).toBe(1);

@@ -1,12 +1,20 @@
 import Button, { ButtonStyleType } from "../Button/Button";
+import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import { isShortTitleInName } from "../Button/ShortButtonWords";
 import { CardButtonSchema } from "../Card/Card";
 import CardMoreMenu from "../Card/CardMoreMenu";
 import Icon from "../Icon/Icon";
 import MoreMenuItem from "../MoreMenu/MoreMenuItem";
+import Pill, { PillSize } from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue from "../../Utils/Translation";
-import { translationKey } from "../../Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  Translator,
+  translationKey,
+} from "../../Utils/TranslateTemplate";
+import useTranslator from "../../Utils/UseTranslator";
 import useIsBelowWidth, {
   PHONE_BELOW_WIDTH_IN_PX,
 } from "../../Utils/UseIsBelowWidth";
@@ -105,7 +113,7 @@ export const TABLE_HEADER_BUTTONS_BOX_CLASS_NAME: string =
  * shrink keeps its width, as before.
  */
 export const TABLE_HEADER_BUTTONS_CLASS_NAME: string =
-  "min-w-0 max-w-[600px] gap-3 opacity-100 max-md:flex-wrap max-md:justify-end max-md:[&>button]:w-auto max-md:[&>*>button]:w-auto";
+  "min-w-0 max-w-[900px] gap-3 opacity-100 max-md:flex-wrap max-md:justify-end max-md:[&>button]:w-auto max-md:[&>*>button]:w-auto";
 
 /*
  * The main button and the ⋯, one item of that row
@@ -552,6 +560,96 @@ export const TableHeaderSearchSlot: FunctionComponent<
         {props.children}
       </div>
     </div>
+  );
+};
+
+export const TABLE_HEADER_FILTERS_APPLIED: PluralTemplate = {
+  one: "Filter: {{count}} applied",
+  other: "Filter: {{count}} applied",
+};
+
+export interface TableHeaderFilterButtonProps {
+  activeCount: number;
+  onClick: () => void;
+  isOpen?: boolean | undefined;
+  isLoading?: boolean | undefined;
+  dataTestId?: string | undefined;
+}
+
+/*
+ * First-class Filter button on the primary table toolbar beside Search.
+ * Shares the exact 38px frame and focus ring with Saved Views and Create,
+ * and shows an active filter count badge whenever filters are applied.
+ */
+export const TableHeaderFilterButton: FunctionComponent<
+  TableHeaderFilterButtonProps
+> = (props: TableHeaderFilterButtonProps): ReactElement => {
+  const translator: Translator = useTranslator();
+  const filterText: string = translator.translateText("Filter") || "Filter";
+  const hasActiveFilters: boolean = props.activeCount > 0;
+  const accessibleLabel: string = hasActiveFilters
+    ? translator.translatePlural(
+        TABLE_HEADER_FILTERS_APPLIED,
+        props.activeCount,
+      )
+    : filterText;
+
+  const restingToneClassName: string = hasActiveFilters
+    ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+    : "border-gray-200 bg-white text-gray-700";
+
+  const hoverToneClassName: string = hasActiveFilters
+    ? "hover:border-indigo-300 hover:bg-indigo-100"
+    : "hover:border-gray-300 hover:bg-gray-50";
+
+  const stateClassName: string = getHandDrawnButtonStateClassName({
+    isBusy: props.isLoading,
+    hoverClassName: hoverToneClassName,
+  });
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (props.isLoading) {
+          return;
+        }
+        props.onClick();
+      }}
+      disabled={props.isLoading}
+      aria-label={accessibleLabel}
+      aria-expanded={props.isOpen}
+      title={accessibleLabel}
+      data-filters-applied={hasActiveFilters ? "true" : undefined}
+      data-testid={props.dataTestId || "model-table-filter-button"}
+      className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 ${
+        props.isLoading ? "" : "cursor-pointer"
+      } ${restingToneClassName} ${stateClassName}`}
+    >
+      <Icon
+        icon={IconProp.Filter}
+        className={`h-4 w-4 flex-none ${
+          hasActiveFilters ? "text-indigo-500" : "text-gray-400"
+        }`}
+      />
+      <span className="whitespace-nowrap">{filterText}</span>
+      {hasActiveFilters && (
+        <span data-testid="model-table-filter-count" aria-hidden="true">
+          <Pill
+            isDotHidden={true}
+            tone={PillTone.Info}
+            size={PillSize.Normal}
+            text={translator.formatNumber(props.activeCount)}
+            isUserContent={true}
+            style={{
+              padding: "1px 6px",
+              fontSize: "12px",
+              lineHeight: "16px",
+            }}
+          />
+        </span>
+      )}
+    </button>
   );
 };
 

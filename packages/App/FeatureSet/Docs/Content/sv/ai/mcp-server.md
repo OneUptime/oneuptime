@@ -41,7 +41,7 @@ Servern är tillståndslös: den utfärdar inga sessions-id:n och varje begäran
 - **Schemalagt underhåll**: skapa och hantera underhållshändelser.
 - **Telemetri**: fråga efter loggar, mätvärden, spår, undantag, monitorloggar, säkerhetshändelser med mera, endast läsning.
 
-Det finns verktyg för att skapa, hämta, lista, uppdatera, ta bort och räkna för 60 sorters poster, verktyg för att lista och räkna för 9 sorters telemetri, och verktyg gjorda för incidenthantering. En sorts post utan något fält som du kan ändra när den väl har skapats, som en incidents koppling till ett larm, har inget verktyg för att uppdatera. Skrivskyddade verktyg har `readOnlyHint` och varje verktyg som ändrar något har `destructiveHint`, så att en klient själv kan köra skrivskyddade anrop och fråga dig före varje ändring. `openWorldHint` markerar verktygen som når utanför ditt projekt: verktygen för publika statussidor; de ändringar som visas på en statussida och skickas till dess prenumeranter, som en ny incident, en ändring av dess tillstånd eller en publik anteckning; inbjudningar, som mejlas till personer som ännu inte behöver vara med i ditt projekt; och de verktyg som skapar eller ändrar en monitor, ett datalager eller ett BI-verktyg, eftersom OneUptime sedan kontaktar adressen du anger. Ett misslyckat verktygsanrop kommer tillbaka som ett verktygsresultat (`isError: true`) med en `statusCode`, detaljerna och ett förslag, inte som ett fel i MCP-protokollet, så att agenten kan läsa felet och rätta sig själv.
+Det finns verktyg för att skapa, hämta, lista, uppdatera, ta bort och räkna för 66 sorters poster, verktyg för att lista och räkna för 9 sorters telemetri, och verktyg gjorda för incidenthantering. En sorts post utan något fält som du kan ändra när den väl har skapats, som en incidents koppling till ett larm, har inget verktyg för att uppdatera. Skrivskyddade verktyg har `readOnlyHint` och varje verktyg som ändrar något har `destructiveHint`, så att en klient själv kan köra skrivskyddade anrop och fråga dig före varje ändring. `openWorldHint` markerar verktygen som når utanför ditt projekt: verktygen för publika statussidor; de ändringar som visas på en statussida och skickas till dess prenumeranter, som en ny incident, en ändring av dess tillstånd eller en publik anteckning; inbjudningar, som mejlas till personer som ännu inte behöver vara med i ditt projekt; och de verktyg som skapar eller ändrar en monitor, ett datalager eller ett BI-verktyg, eftersom OneUptime sedan kontaktar adressen du anger. Ett misslyckat verktygsanrop kommer tillbaka som ett verktygsresultat (`isError: true`) med en `statusCode`, detaljerna och ett förslag, inte som ett fel i MCP-protokollet, så att agenten kan läsa felet och rätta sig själv. Som standard returnerar `tools/list` den utvalda `core`-verktygsuppsättningen (under 60 verktyg) så att IDE-klienter håller sig inom sina gränser; lägg till `?toolsets=core,incidents,monitors,telemetry` eller `?toolsets=all` för att välja vilka verktygsgrupper som listas. Datum- och färgfält godtar vanliga ISO-8601-strängar (`"2026-07-04T00:00:00Z"`) och hex-färger (`"#ff0000"`) utöver typade objekt.
 
 ## Innan du börjar
 
@@ -88,7 +88,7 @@ Lägg till det här i din MCP-konfiguration (se [VS Code med GitHub Copilot](#vs
 
 Alla andra klienter som stöder MCP-auktorisering fungerar på samma sätt: ge den adressen så upptäcker den allt annat själv. Se [Logga in (OAuth 2.1)](#logga-in-oauth-21) för protokollet.
 
-Instrumentpanelen har också de här stegen, med instansens adress redan ifylld: **Projektinställningar → AI → MCP-server**. Och från vilken resurs som helst (en monitor, en incident, en statussida och så vidare) fäller du ut **Utvecklare** i dess sidomeny och väljer **AI-assistenter**: den sidan föreslår också prompter som nämner resursen och dess ID, så att assistenten hittar den direkt. För en resurs som MCP-servern ännu inte har verktyg för, till exempel ett arbetsflöde, visar sidan hur en assistent som kan köra kommandon i stället kan arbeta med den via REST-API:t.
+Instrumentpanelen har också de här stegen, med instansens adress redan ifylld: **Projektinställningar → AI → MCP-server**. Och från vilken resurs som helst (en monitor, en incident, en statussida och så vidare) fäller du ut **Utvecklare** i dess sidomeny och väljer **AI-assistenter**: den sidan föreslår också prompter som nämner resursen och dess ID, så att assistenten hittar den direkt. För en resurs som MCP-servern ännu inte har verktyg för, till exempel en övervakningsgrupp, visar sidan hur en assistent som kan köra kommandon i stället kan arbeta med den via REST-API:t.
 
 ## Logga in med OneUptime
 
@@ -251,6 +251,8 @@ Utan en API-nyckel eller en inloggning kan en klient använda de publika verktyg
 - **`oneuptime_help`**: hjälp och vägledning om OneUptimes MCP-verktyg
 - **`oneuptime_list_resources`**: resurserna och vad du kan göra med var och en
 - **`oneuptime_describe_resource`**: en resurs fält och hur du filtrerar, sorterar och väljer på dem
+- **`search_docs`**: sök i OneUptimes inbyggda dokumentation
+- **`read_docs`**: läs en dokumentationssida i fullständig Markdown
 - **`get_public_status_page_overview`**: översikten för en publik statussida
 - **`get_public_status_page_incidents`**: incidenterna på en publik statussida
 - **`get_public_status_page_scheduled_maintenance`**: dess underhållshändelser
@@ -336,6 +338,8 @@ Utöver verktygen för varje sorts post har servern verktyg gjorda för att hant
 En typisk slinga: `list_incidents` → `acknowledge_incident` → undersök med `list_logs` → `add_incident_note` (publik) → `resolve_incident`.
 
 Verktyget **`oneuptime_whoami`** returnerar projektet som dina inloggningsuppgifter hör till (dess ID och namn). För en klient som loggade in säger det också vem den är inloggad som och om den får göra ändringar. Det är ett bra första anrop för att en agent ska orientera sig, och eftersom skapandeverktyg tar `projectId` från inloggningsuppgifterna behöver agenten aldrig skicka ett projekt-ID.
+
+Verktyget **`get_setup_health`** kontrollerar vad som är felkonfigurerat eller saknas i projektet (övervakare utan jourpolicy, overifierade aviseringsmetoder, frånkopplade prober, statussidor utan övervakare) och returnerar den rekommenderade åtgärden för varje fynd. Det ändrar ingenting.
 
 Verktyget **`get_data_table_freshness`** talar om för en agent om en tabell som Data Observability bevakar är färsk innan den använder datan: färsk eller sen mätt mot tabellens egen rytm, när den senast ändrades, dess öppna larm och hur den senaste körningen av varje pipeline som skriver den gick. Ange `table` som `schema.table`, bara tabellens namn eller dess ID. Det ändrar ingenting.
 
@@ -527,8 +531,10 @@ MCP-servern är tillståndslös: den varken utfärdar eller spårar sessions-id:
 | Larm | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statussidor | Status Page, Status Page Announcement |
 | Schemalagt underhåll | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Team och jour | Team, On-Call Policy |
+| Team och jour | Team, On-Call Policy, On-Call Schedule |
 | Etiketter | Label |
+| Tjänster, SLO:er och värdar | Service, Service Level Objective, Host |
+| Arbetsflöden och runbooks | Workflow, Runbook |
 | Säkerhet | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | Datasäkerhet | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Dataobserverbarhet | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

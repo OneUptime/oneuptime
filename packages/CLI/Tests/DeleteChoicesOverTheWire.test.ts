@@ -140,7 +140,12 @@ afterEach(() => {
 
 describe("oneuptime custom-role delete, against a stand-in for the API", () => {
   test("with nothing said, sends no body, and shows the API's refusal naming the workflows, then the flags", async () => {
-    const run: CliRun = await runCli(["custom-role", "delete", ROLE_ID]);
+    const run: CliRun = await runCli([
+      "custom-role",
+      "delete",
+      ROLE_ID,
+      "--force",
+    ]);
 
     expect(received).toEqual([
       {
@@ -165,6 +170,7 @@ describe("oneuptime custom-role delete, against a stand-in for the API", () => {
       "custom-role",
       "delete",
       ROLE_ID,
+      "--force",
       "--workflows-run-as",
       "default",
     ]);
@@ -186,6 +192,7 @@ describe("oneuptime custom-role delete, against a stand-in for the API", () => {
       "custom-role",
       "delete",
       ROLE_ID,
+      "--force",
       "--workflows-run-as",
       "CustomRole",
       "--workflows-run-as-custom-role-id",
@@ -230,6 +237,7 @@ describe("oneuptime custom-role delete, against a stand-in for the API", () => {
       "custom-role",
       "delete",
       ROLE_ID,
+      "--force",
       "--workflows-run-as",
       "Default",
     ]);
@@ -242,7 +250,12 @@ describe("oneuptime custom-role delete, against a stand-in for the API", () => {
   });
 
   test("another resource's delete sends no body, as it always did", async () => {
-    const run: CliRun = await runCli(["team", "delete", OTHER_ROLE_ID]);
+    const run: CliRun = await runCli([
+      "team",
+      "delete",
+      OTHER_ROLE_ID,
+      "--force",
+    ]);
 
     expect(received).toEqual([
       {

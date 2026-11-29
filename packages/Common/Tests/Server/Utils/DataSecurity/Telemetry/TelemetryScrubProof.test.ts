@@ -32,6 +32,7 @@ import {
   ScrubRuleProof,
 } from "../../../../../Types/Telemetry/ScrubRuleProof";
 import TraceScrubField from "../../../../../Types/Trace/TraceScrubField";
+import { TelemetrySampleSource } from "../../../../../Server/Utils/DataSecurity/Telemetry/TelemetrySampleSource";
 
 /*
  * THE VERIFIER: A RULE PROVEN ON THE VERY RECORDS A FINDING WAS SEEN IN
@@ -318,16 +319,44 @@ describe("what cannot be proven", () => {
     expect(outcome.failure).toBe(ScrubProofFailure.NothingToProveOn);
   });
 
-  test("a session replay's place: no rule is proven on recordings", async () => {
-    const outcome: ScrubProofOutcome = await prove({
-      rule: rule({}),
-      dataTypeId: "email-address",
-      location: "sessions.identifiedUserLabel",
-      kind: DataStoreKind.TelemetrySessionReplays,
-      readRows: reader([]),
-    });
+  /*
+   * A session's user, traits and attributes: session replay ingest runs no
+   * scrub rule over them, so no rule is proven there - not even read
+   * under the application whose sessions they are (#11534).
+   */
+  test("a session's user, its traits and its attributes: no rule of ingest reaches them", async () => {
+    for (const location of [
+      "sessions.identifiedUserLabel",
+      "sessions.identifiedUserTraits.email",
+      "sessions.attributes.user.email",
+    ]) {
+      let reads: number = 0;
+      const outcome: ScrubProofOutcome = await proveScrubRule({
+        projectId: PROJECT_ID,
+        rule: rule({ serviceId: "" }),
+        finding: {
+          kind: DataStoreKind.TelemetrySessionReplays,
+          dataTypeId: "email-address",
+          location,
+          sampleRecords: [
+            { time: "2026-11-22T09:30:00.000Z", sessionId: "s-tagged-1" },
+          ],
+        },
+        options: OPTIONS,
+        now: NOW,
+        ownerId: "0192f1a0-0000-7000-8000-000000011534",
+        readRows: async (): Promise<Array<JSONObject>> => {
+          reads++;
+          return [];
+        },
+      });
 
-    expect(outcome.failure).toBe(ScrubProofFailure.NotProvable);
+      expect({ location, failure: outcome.failure, reads }).toEqual({
+        location,
+        failure: ScrubProofFailure.NotProvable,
+        reads: 0,
+      });
+    }
   });
 
   test("a rule that scrubs nothing", async () => {
@@ -962,6 +991,353 @@ describe("a metric attribute's rule, proven on its data points", () => {
     });
 
     expect(outcome.failure).toBe(ScrubProofFailure.CouldNotRead);
+  });
+});
+
+/*
+ * #11534: A RUM APPLICATION'S RECORDS ARE PROVEN TOO.
+ *
+ * A session's tags are scrubbed at ingest by log rules, as a log's
+ * attributes under the application (SessionReplayScrubService.scrubTags),
+ * and its browser logs and spans by log and trace rules as any service's.
+ * So a rule is proven on them the same way: read back from the sessions -
+ * or the browser logs and spans - the finding was seen in, and the newest
+ * of the application with a value at the place, under the application, not
+ * a service. The rule is every service's, the narrowest a rule can be for a
+ * session: a rule names a service, never a RUM application.
+ */
+describe("a RUM application's records, proven under the application", () => {
+  const WEB_APP: string = "0192f1a0-0000-7000-8000-000000011534";
+  const TOKEN: string = ["ghp", "_R8sK2mQ9vX4tL7wN1pZ6cB3yH5jD0fG2aE8u"].join(
+    "",
+  );
+  const SEEN_IN: Array<{ time: string; sessionId: string }> = [
+    { time: "2026-11-22T09:30:00.000Z", sessionId: "s-tagged-1" },
+    { time: "2026-11-22T09:30:01.000Z", sessionId: "s-tagged-2" },
+  ];
+
+  // A session as the occurrences read returns it: its start, its id, the tag at the place.
+  function sessionRow(
+    sessionId: string,
+    tags: Array<[string, string]>,
+    recordTime?: number,
+  ): JSONObject {
+    rowCount++;
+
+    return {
+      ownerId: WEB_APP,
+      recordTime: recordTime || 1795000000000 + rowCount,
+      readSessionId: sessionId,
+      readTags: tags,
+    };
+  }
+
+  // The statements read, and whose records each was for.
+  interface Read {
+    source: string;
+    query: string;
+    params: string;
+  }
+
+  function recordingReader(
+    reads: Array<Read>,
+    kept: Array<JSONObject>,
+    newest: Array<JSONObject> = [],
+  ): ScrubProofRowReader {
+    return async (data: Parameters<ScrubProofRowReader>[0]) => {
+      reads.push({
+        source: data.source.source,
+        query: data.statement.query,
+        params: JSON.stringify(data.statement.query_params),
+      });
+
+      return reads.length === 1 ? kept : newest;
+    };
+  }
+
+  async function proveRum(data: {
+    rule: ScrubProofRule;
+    dataTypeId: string;
+    location: string;
+    readRows: ScrubProofRowReader;
+    ownerId?: string | undefined;
+    sampleRecords?: Array<{ time: string; sessionId?: string }> | undefined;
+  }): Promise<ScrubProofOutcome> {
+    return await proveScrubRule({
+      projectId: PROJECT_ID,
+      rule: data.rule,
+      finding: {
+        findingId: "0192f1a0-0000-7000-8000-0000000115a1",
+        kind: DataStoreKind.TelemetrySessionReplays,
+        dataTypeId: data.dataTypeId,
+        location: data.location,
+        sampleRecords: data.sampleRecords || SEEN_IN,
+      },
+      options: OPTIONS,
+      now: NOW,
+      readRows: data.readRows,
+      ownerId: "ownerId" in data ? data.ownerId : WEB_APP,
+    });
+  }
+
+  test("a secret in a session's tag: the Named Attributes rule for every service hides it on the sessions it was seen in, read under the application", async () => {
+    const reads: Array<Read> = [];
+    const outcome: ScrubProofOutcome = await proveRum({
+      rule: rule({
+        patternType: LogScrubPatternType.NamedKeys,
+        attributeKeys: ["github"],
+        serviceId: "",
+      }),
+      dataTypeId: "github-token",
+      location: "sessions.tags.github",
+      readRows: recordingReader(
+        reads,
+        [
+          sessionRow("s-tagged-1", [["github", TOKEN]]),
+          sessionRow("s-tagged-2", [["github", TOKEN]]),
+        ],
+        [sessionRow("s-tagged-3", [["github", TOKEN]])],
+      ),
+    });
+
+    expect(outcome.failure).toBeUndefined();
+    expect(outcome.covers).toBe(true);
+    expect(outcome.overreach).toBe(0);
+    expect(outcome.proof).toEqual(
+      expect.objectContaining({
+        findingRecordsRead: 2,
+        recordsRead: 3,
+        valuesWithData: 3,
+        valuesStillWithData: 0,
+        otherValues: 0,
+        otherValuesChanged: 0,
+        places: [
+          {
+            dataTypeId: "github-token",
+            location: "sessions.tags.github",
+            kind: DataStoreKind.TelemetrySessionReplays,
+            findingId: "0192f1a0-0000-7000-8000-0000000115a1",
+          },
+        ],
+      }),
+    );
+
+    // The sessions it was seen in, then the application's newest: its sessions' tags, under it.
+    expect(reads).toHaveLength(2);
+
+    for (const read of reads) {
+      expect(read.source).toBe(TelemetrySampleSource.RumSessions);
+      expect(read.query).toContain("rumApplicationId IN");
+      expect(read.query).toContain("AS readTags");
+      expect(read.params).toContain(WEB_APP);
+      // Nothing of the value is sent: only names, ids and times.
+      expect(read.params).not.toContain(TOKEN);
+    }
+
+    // The first: the very sessions it was seen in, by the millisecond each started.
+    expect(reads[0]!.params).toContain("2026-11-22 09:30:00.000000000");
+    expect(reads[0]!.params).toContain("2026-11-22 09:30:01.000000000");
+    expect(reads[1]!.params).not.toContain("2026-11-22 09:30:01.000000000");
+  });
+
+  test("an email in a tag, by the type's pattern as ingest runs it over a session's tags: covers, and keeps the tag's other values", async () => {
+    const outcome: ScrubProofOutcome = await proveRum({
+      rule: rule({ serviceId: "" }),
+      dataTypeId: "email-address",
+      location: "sessions.tags.customer",
+      readRows: reader(
+        [
+          sessionRow("s-tagged-1", [["customer", "noor.haddad@acmecorp.io"]]),
+          sessionRow("s-tagged-2", [["customer", "noor.haddad@acmecorp.io"]]),
+        ],
+        [sessionRow("s-guest-1", [["customer", "guest"]])],
+      ),
+    });
+
+    expect(outcome.covers).toBe(true);
+    expect(outcome.proof).toEqual(
+      expect.objectContaining({
+        valuesWithData: 2,
+        valuesStillWithData: 0,
+        otherValues: 1,
+        otherValuesChanged: 0,
+      }),
+    );
+  });
+
+  test("a pattern that changes a tag's other values says by how much", async () => {
+    const outcome: ScrubProofOutcome = await proveRum({
+      rule: rule({
+        patternType: LogScrubPatternType.Custom,
+        customRegex: "[a-z]+",
+        attributeKeys: ["customer"],
+        serviceId: "",
+      }),
+      dataTypeId: "email-address",
+      location: "sessions.tags.customer",
+      readRows: reader(
+        [sessionRow("s-tagged-1", [["customer", "noor.haddad@acmecorp.io"]])],
+        [
+          sessionRow("s-guest-1", [["customer", "guest"]]),
+          sessionRow("s-guest-2", [["customer", "1234"]]),
+        ],
+      ),
+    });
+
+    expect(outcome.covers).toBe(true);
+    expect(outcome.proof.otherValues).toBe(2);
+    expect(outcome.proof.otherValuesChanged).toBe(1);
+    expect(outcome.overreach).toBeCloseTo(1 / 2);
+  });
+
+  test("a rule for one service never reaches a session's tags, as at ingest: run on them, it hides nothing", async () => {
+    const outcome: ScrubProofOutcome = await proveRum({
+      // The checkout service's: ingest runs it on checkout's logs alone.
+      rule: rule({
+        patternType: LogScrubPatternType.NamedKeys,
+        attributeKeys: ["github"],
+        serviceId: CHECKOUT,
+      }),
+      dataTypeId: "github-token",
+      location: "sessions.tags.github",
+      readRows: reader([sessionRow("s-tagged-1", [["github", TOKEN]])]),
+    });
+
+    expect(outcome.covers).toBe(false);
+    expect(outcome.proof.valuesWithData).toBe(1);
+    expect(outcome.proof.valuesStillWithData).toBe(1);
+  });
+
+  test("a session read twice - kept, and among the newest - counts once; two sessions that started in the same millisecond count twice", async () => {
+    const at: number = 1795000123456;
+    const outcome: ScrubProofOutcome = await proveRum({
+      rule: rule({
+        patternType: LogScrubPatternType.NamedKeys,
+        attributeKeys: ["github"],
+        serviceId: "",
+      }),
+      dataTypeId: "github-token",
+      location: "sessions.tags.github",
+      readRows: reader(
+        [
+          sessionRow("s-tagged-1", [["github", TOKEN]], at),
+          sessionRow("s-tagged-2", [["github", TOKEN]], at),
+        ],
+        // The table keeps every version of a session: the same one again.
+        [sessionRow("s-tagged-1", [["github", TOKEN]], at)],
+      ),
+    });
+
+    expect(outcome.proof.recordsRead).toBe(2);
+    expect(outcome.proof.findingRecordsRead).toBe(2);
+    expect(outcome.proof.valuesWithData).toBe(2);
+  });
+
+  test("an email in a browser log's attribute, by a log rule: proven on the application's logs", async () => {
+    const reads: Array<Read> = [];
+    const outcome: ScrubProofOutcome = await proveRum({
+      rule: rule({ serviceId: "" }),
+      dataTypeId: "email-address",
+      location: "logs.attributes.user.email",
+      sampleRecords: [
+        { time: "2026-11-22T09:30:00.000Z", sessionId: "s-tagged-1" },
+      ],
+      readRows: recordingReader(
+        reads,
+        [
+          {
+            ownerId: WEB_APP,
+            recordTime: 1795000200001,
+            readLogId: ObjectID.generate().toString(),
+            readSessionId: "s-tagged-1",
+            readAttributes: [["user.email", "noor.haddad@acmecorp.io"]],
+          },
+        ],
+        [
+          {
+            ownerId: WEB_APP,
+            recordTime: 1795000200002,
+            readLogId: ObjectID.generate().toString(),
+            readSessionId: "s-other-1",
+            readAttributes: [["user.email", "not signed in"]],
+          },
+        ],
+      ),
+    });
+
+    expect(outcome.covers).toBe(true);
+    expect(outcome.proof).toEqual(
+      expect.objectContaining({
+        recordsRead: 2,
+        valuesWithData: 1,
+        otherValues: 1,
+        otherValuesChanged: 0,
+      }),
+    );
+
+    for (const read of reads) {
+      expect(read.source).toBe(TelemetrySampleSource.RumLogs);
+      expect(read.params).toContain(WEB_APP);
+    }
+  });
+
+  test("a token in a browser span's attribute, by a trace rule: proven on the application's spans", async () => {
+    const reads: Array<Read> = [];
+    const outcome: ScrubProofOutcome = await proveRum({
+      rule: rule({
+        signal: "trace",
+        patternType: LogScrubPatternType.NamedKeys,
+        attributeKeys: ["auth.token"],
+        fieldsToScrub: TraceScrubField.Attributes,
+        serviceId: "",
+      }),
+      dataTypeId: "github-token",
+      location: "spans.attributes.auth.token",
+      sampleRecords: [
+        { time: "2026-11-22T09:30:00.000Z", sessionId: "s-tagged-1" },
+      ],
+      readRows: recordingReader(reads, [
+        {
+          ownerId: WEB_APP,
+          recordTime: 1795000300001,
+          readTraceId: "t-1",
+          readSpanId: "sp-1",
+          readSessionId: "s-tagged-1",
+          readAttributes: [["auth.token", TOKEN]],
+        },
+      ]),
+    });
+
+    expect(outcome.covers).toBe(true);
+    expect(outcome.proof.valuesWithData).toBe(1);
+    expect(outcome.proof.valuesStillWithData).toBe(0);
+
+    for (const read of reads) {
+      expect(read.source).toBe(TelemetrySampleSource.RumSpans);
+      expect(read.params).toContain(WEB_APP);
+    }
+  });
+
+  test("without the application its records were sent under, nothing is read and nothing is proven", async () => {
+    let reads: number = 0;
+    const outcome: ScrubProofOutcome = await proveRum({
+      rule: rule({
+        patternType: LogScrubPatternType.NamedKeys,
+        attributeKeys: ["github"],
+        serviceId: "",
+      }),
+      dataTypeId: "github-token",
+      location: "sessions.tags.github",
+      ownerId: undefined,
+      readRows: async (): Promise<Array<JSONObject>> => {
+        reads++;
+        return [sessionRow("s-tagged-1", [["github", TOKEN]])];
+      },
+    });
+
+    expect(outcome.failure).toBe(ScrubProofFailure.NotProvable);
+    expect(outcome.covers).toBe(false);
+    expect(reads).toBe(0);
   });
 });
 

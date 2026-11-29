@@ -48,6 +48,12 @@ configure({ asyncUtilTimeout: 15000 });
 
 let deletedIds: Array<string> = [];
 const ownershipAsks: Array<Array<string>> = [];
+/*
+ * What a read of the probes answers (#11510): the probe with these labels,
+ * nothing (null), or a refusal - and how many times it was asked.
+ */
+let probeAnswer: Array<string> | "refused" | null = null;
+let probeReads: number = 0;
 let ownedBy: Record<
   string,
   { isOwnedByCaller: boolean; teamIds: Array<string> }
@@ -182,9 +188,11 @@ const ownerRow: () => MonitorOwnerUser = (): MonitorOwnerUser => {
   return row;
 };
 
+const PROBE_ID: string = "11435000-0000-4000-8000-0000000003f2";
+
 const probeRow: () => MonitorProbe = (): MonitorProbe => {
   const probe: Probe = new Probe();
-  probe._id = "11435000-0000-4000-8000-0000000003f2";
+  probe._id = PROBE_ID;
   probe.name = "Frankfurt";
 
   const row: MonitorProbe = new MonitorProbe();
@@ -211,6 +219,28 @@ const fakeApi: {
 
     if (modelType === MonitorProbe) {
       return [probeRow()];
+    }
+
+    if (modelType === Probe) {
+      probeReads++;
+
+      if (probeAnswer === "refused") {
+        throw new Error("You do not have permission to read probes.");
+      }
+
+      if (!probeAnswer) {
+        return [];
+      }
+
+      const probe: Probe = new Probe();
+      probe._id = PROBE_ID;
+      probe.labels = probeAnswer.map((id: string): Label => {
+        const value: Label = new Label();
+        value._id = id;
+        return value;
+      });
+
+      return [probe];
     }
 
     return [];
@@ -492,6 +522,8 @@ beforeEach(() => {
   clearLabelNames();
   deletedIds = [];
   ownershipAsks.length = 0;
+  probeAnswer = null;
+  probeReads = 0;
   ownedBy = {
     [SUPPORTS]: { isOwnedByCaller: false, teamIds: [SUPPORT_TEAM] },
   };
@@ -680,5 +712,103 @@ describe("a monitor's probes list", () => {
     );
 
     expect(await probeDelete()).toEqual({ isLocked: false, reason: null });
+  });
+});
+
+/*
+ * A MONITOR'S PROBE IS WEIGHED BY THE PROBE'S LABELS TOO (#11510). A grant
+ * limited to labels reaches a probe row through the monitor or the probe,
+ * and a block with labels takes it away through either, as the server
+ * weighs it. The list reads each probe's labels, for a reader whose grants
+ * of probes are limited to labels or blocked on some, and locks the rows
+ * neither record lets them change - saying why.
+ */
+describe("a monitor's probes list, weighed by each probe's labels too", () => {
+  const DELETE_ON_PRODUCTION: Array<UserPermission> = [
+    row(Permission.Viewer, { scope: PermissionScope.All }),
+    row(Permission.DeleteMonitorProbe, {
+      scope: PermissionScope.Labels,
+      labelIds: [LABEL_ID],
+    }),
+  ];
+
+  const settled: () => Promise<void> = async (): Promise<void> => {
+    await screen.findByText("Frankfurt");
+    await answered();
+    await answered();
+  };
+
+  test("neither the monitor nor the probe carries the label: Delete is locked, saying why", async () => {
+    probeAnswer = [];
+    signInAs(DELETE_ON_PRODUCTION);
+    render(pageOf(MONITOR_B, probesOf({ id: MONITOR_B })));
+    await settled();
+
+    expect(await probeDelete()).toEqual({
+      isLocked: true,
+      reason:
+        "You do not have permission to delete this Monitor Probe. Your permission is limited to monitors labelled Production, and this probe carries none of them either.",
+    });
+    expect(probeReads).toBeGreaterThan(0);
+  });
+
+  test("the probe carries the label: Delete is offered, as the server allows it", async () => {
+    probeAnswer = [LABEL_ID];
+    signInAs(DELETE_ON_PRODUCTION);
+    render(pageOf(MONITOR_B, probesOf({ id: MONITOR_B })));
+    await settled();
+
+    expect(await probeDelete()).toEqual({ isLocked: false, reason: null });
+  });
+
+  test("the monitor carries the label: Delete is offered, whatever the probe carries", async () => {
+    probeAnswer = [];
+    signInAs(DELETE_ON_PRODUCTION);
+    render(pageOf(MONITOR_A, probesOf({ id: MONITOR_A })));
+    await settled();
+
+    expect(await probeDelete()).toEqual({ isLocked: false, reason: null });
+  });
+
+  test("a team's block on the probe's label takes the row's Delete away, saying it of probes", async () => {
+    probeAnswer = [LABEL_ID];
+    signInAs([
+      row(Permission.Viewer, { scope: PermissionScope.All }),
+      row(Permission.DeleteMonitorProbe, { scope: PermissionScope.All }),
+      row(Permission.DeleteMonitorProbe, {
+        isBlock: true,
+        labelIds: [LABEL_ID],
+      }),
+    ]);
+    render(pageOf(MONITOR_B, probesOf({ id: MONITOR_B })));
+    await settled();
+
+    expect(await probeDelete()).toEqual({
+      isLocked: true,
+      reason:
+        "You do not have permission to delete this Monitor Probe. A team you are on blocks this on probes labelled Production.",
+    });
+  });
+
+  test("a probe the reader may not read is left to the server", async () => {
+    probeAnswer = "refused";
+    signInAs(DELETE_ON_PRODUCTION);
+    render(pageOf(MONITOR_B, probesOf({ id: MONITOR_B })));
+    await settled();
+
+    expect(await probeDelete()).toEqual({ isLocked: false, reason: null });
+  });
+
+  test("a reader whose grants of probes reach the whole project reads no probe's labels", async () => {
+    probeAnswer = [];
+    signInAs([
+      row(Permission.Viewer, { scope: PermissionScope.All }),
+      row(Permission.DeleteMonitorProbe, { scope: PermissionScope.All }),
+    ]);
+    render(pageOf(MONITOR_B, probesOf({ id: MONITOR_B })));
+    await settled();
+
+    expect(await probeDelete()).toEqual({ isLocked: false, reason: null });
+    expect(probeReads).toBe(0);
   });
 });

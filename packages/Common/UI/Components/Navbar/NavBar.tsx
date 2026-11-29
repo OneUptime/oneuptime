@@ -603,6 +603,8 @@ const Navbar: FunctionComponent<ComponentProps> = (
                 hiddenTitle={props.moreMenuHiddenTitle}
                 pinnedItems={props.pinnedItems}
                 pinnedLabel={props.pinnedLabel}
+                onTogglePin={props.onTogglePin}
+                canPinMore={props.canPinMore}
                 onNavigate={closeMobileMenu}
               />
             </div>
@@ -667,16 +669,18 @@ const Navbar: FunctionComponent<ComponentProps> = (
           {/* Separator and active product */}
           {activeMoreItem && (
             <>
-              <span aria-hidden="true" className="text-gray-400 mx-1">
-                /
-              </span>
+              <span
+                aria-hidden="true"
+                className="mx-1.5 h-4 w-px bg-gray-200"
+              />
               <button
+                type="button"
                 onClick={openMoreMenu}
-                className="group bg-gray-100 text-gray-900 hover:bg-gray-200 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors cursor-pointer"
+                className="group rounded-md border border-indigo-200 bg-indigo-50 py-1.5 px-3 text-indigo-700 hover:bg-indigo-100 inline-flex items-center text-sm font-medium transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 <Icon
                   icon={activeMoreItem.icon}
-                  className="mr-1.5 h-4 w-4 transition-transform duration-150 group-hover:scale-110"
+                  className="mr-1.5 h-4 w-4 text-indigo-600 transition-transform duration-150 group-hover:scale-110"
                   thick={ThickProp.Thick}
                 />
                 {/*
@@ -695,7 +699,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
                 </span>
                 <Icon
                   icon={IconProp.ChevronDown}
-                  className={`ml-1.5 h-3 w-3 text-gray-500 transition-transform duration-200 ${
+                  className={`ml-1.5 h-3 w-3 text-indigo-500 transition-transform duration-200 ${
                     isMoreMenuVisible ? "rotate-180" : ""
                   }`}
                 />
@@ -708,16 +712,18 @@ const Navbar: FunctionComponent<ComponentProps> = (
             props.moreMenuItems &&
             props.moreMenuItems.length > 0 && (
               <>
-                <span aria-hidden="true" className="text-gray-400 mx-1">
-                  /
-                </span>
+                <span
+                  aria-hidden="true"
+                  className="mx-1.5 h-4 w-px bg-gray-200"
+                />
                 <button
+                  type="button"
                   onClick={openMoreMenu}
-                  className="group text-gray-500 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors cursor-pointer"
+                  className="group rounded-md border border-gray-200 bg-gray-50 py-1.5 px-3 text-gray-700 hover:border-gray-300 hover:bg-gray-100 hover:text-gray-900 inline-flex items-center text-sm font-medium transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <Icon
                     icon={IconProp.Squares}
-                    className="mr-1.5 h-4 w-4 transition-transform duration-150 group-hover:scale-110 group-hover:text-indigo-600"
+                    className="mr-1.5 h-4 w-4 text-gray-500 transition-transform duration-150 group-hover:scale-110 group-hover:text-indigo-600"
                     thick={ThickProp.Thick}
                   />
                   {/*
@@ -731,7 +737,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
                   </span>
                   <Icon
                     icon={IconProp.ChevronDown}
-                    className={`ml-1.5 h-3 w-3 text-gray-400 transition-transform duration-200 ${
+                    className={`ml-1.5 h-3 w-3 text-gray-500 transition-transform duration-200 ${
                       isMoreMenuVisible ? "rotate-180" : ""
                     }`}
                   />

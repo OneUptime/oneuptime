@@ -10,6 +10,7 @@ import { readFileSync } from "fs";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame } from "../SuiteHelpers/Frames";
 
 /*
  * "WHEN THIS GOES DOWN" ON THE REAL MONITOR OVERVIEW (#6810).
@@ -895,9 +896,9 @@ test.describe("When this goes down", () => {
     // The reference and its button keep to one line.
     const copy: Locator = reference.getByRole("button");
     await expect(copy).toHaveAccessibleName("Copy");
-    const [codeBox, copyBox] = await Promise.all([
-      reference.locator("code").boundingBox(),
-      copy.boundingBox(),
+    const [codeBox, copyBox] = await boxesInOneFrame([
+      reference.locator("code"),
+      copy,
     ]);
     expect(codeBox).not.toBeNull();
     expect(copyBox).not.toBeNull();
@@ -998,10 +999,7 @@ test.describe("When this goes down", () => {
       expect({ label, lines }).toEqual({ label, lines: 1 });
 
       const copy: Locator = box.getByRole("button");
-      const [codeBox, copyBox] = await Promise.all([
-        code.boundingBox(),
-        copy.boundingBox(),
-      ]);
+      const [codeBox, copyBox] = await boxesInOneFrame([code, copy]);
 
       expect(codeBox).not.toBeNull();
       expect(copyBox).not.toBeNull();

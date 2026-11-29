@@ -8,6 +8,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * AN OWNER'S TOOLTIP IN THE FIRST ROW OF A LIST IS WHOLE (#9769).
@@ -219,8 +220,10 @@ interface Shown {
  */
 async function expectWhole(page: Page, tooltip: Locator): Promise<Shown> {
   const tooltipBox: Locator = tooltip.locator(".tippy-box");
-  const box: Box = await boxOf(tooltipBox);
-  const avatar: Box = await boxOf(firstRowOwner(page));
+  const [box, avatar] = (await boxesInOneFrame([
+    tooltipBox,
+    firstRowOwner(page),
+  ])) as [FrameBox, FrameBox];
   const window: { width: number; height: number } = page.viewportSize()!;
 
   expect(box.x).toBeGreaterThanOrEqual(0);

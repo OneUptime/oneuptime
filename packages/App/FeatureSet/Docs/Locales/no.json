@@ -2,6 +2,7 @@
   "ui": {
     "docs": "Dokumentasjon",
     "documentation": "Dokumentasjon",
+    "apiReference": "API-referanse",
     "homePage": "Hjemmeside",
     "menu": "Meny",
     "openNavigation": "Åpne navigasjon",
@@ -252,7 +253,7 @@
     "Running a Runbook": "Kjøre et runbook",
     "Runbook Triggers": "Runbook-utløsere",
     "Runbook Variables": "Runbook-variabler",
-    "Runbook Agents": "Runbook-agenter",
+    "Runners": "Runners",
     "Runbook Configuration & Safety": "Runbook-konfigurasjon & sikkerhet",
     "Forms Overview": "Skjemaer – oversikt",
     "Building a Form": "Bygg et skjema",

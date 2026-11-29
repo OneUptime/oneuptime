@@ -6,7 +6,13 @@ import {
   MAX_WILDCARD_PATTERNS,
   toLikePattern,
 } from "../../../Types/BaseDatabase/WildcardPattern";
-import { SQL, Statement, escapeIlikePattern } from "./Statement";
+import {
+  SQL,
+  Statement,
+  anyKeptOutOfPlan,
+  escapeIlikePattern,
+  isKeptOutOfPlan,
+} from "./Statement";
 
 /*
  * Attribute predicates for the hand-written aggregation builders (log /
@@ -57,7 +63,7 @@ type RequirePrimitiveFunction = (
   value: unknown,
 ) => string | number | boolean | null;
 type TextValueFunction = () => string;
-type LikeFunction = (pattern: string) => Statement;
+type LikeFunction = (pattern: string, keepOutOfPlan?: boolean) => Statement;
 type NumericFunction = (comparison: string) => Statement;
 type MembershipValuesFunction = () => Array<string>;
 type HasNonEmptyValueFunction = () => Statement;
@@ -89,6 +95,11 @@ export type AttributeValuesPresentFunction = (
  * String array and an Int32 one (NO_COMMON_TYPE), where the lambda's
  * `v IN (500, 503)` converts quietly.
  *
+ * Values that must stay out of ClickHouse's records (isKeptOutOfPlan: the
+ * address search's address beside its token, a scan's word) are decoded by
+ * a scalar subquery, which the bloom filter still prunes by (readByIndex,
+ * issues #11622 and #11623).
+ *
  * Exported so a test can name the exact fragment it expects.
  */
 export const attributeValuesPresent: AttributeValuesPresentFunction = (
@@ -100,16 +111,20 @@ export const attributeValuesPresent: AttributeValuesPresentFunction = (
     );
   }
 
+  const readByIndex: boolean = anyKeptOutOfPlan(values);
+
   if (values.length === 1) {
     return SQL`has(mapValues(attributes), ${{
       type: TableColumnType.Text,
       value: values[0]!,
+      readByIndex,
     }})`;
   }
 
   return SQL`hasAny(mapValues(attributes), ${{
     type: TableColumnType.ArrayText,
     value: values,
+    readByIndex,
   }})`;
 };
 
@@ -172,10 +187,20 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
       return primitive === null ? "" : String(primitive);
     };
 
-    const like: LikeFunction = (pattern: string): Statement => {
+    /*
+     * No index reads an ILIKE inside the lambda: a pattern that must stay
+     * out of ClickHouse's records is kept out of the plan for free. Its
+     * caller says so by the text it was built from, which escaping may
+     * have changed (a scan's "%24%7bjndi").
+     */
+    const like: LikeFunction = (
+      pattern: string,
+      keepOutOfPlan: boolean = false,
+    ): Statement => {
       return SQL`v ILIKE ${{
         type: TableColumnType.Text,
         value: pattern,
+        keepOutOfPlan: keepOutOfPlan || isKeptOutOfPlan(pattern),
       }}`;
     };
 
@@ -227,7 +252,7 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
      * one), and the wire shape is whatever JSON arrived — accept both so a
      * client that sends the scalar form still works.
      */
-    const globPatterns: MembershipValuesFunction = (): Array<string> => {
+    const globTexts: MembershipValuesFunction = (): Array<string> => {
       const globs: Array<unknown> = Array.isArray(rawValue)
         ? rawValue
         : [rawValue];
@@ -241,10 +266,13 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
         })
         .filter((glob: string) => {
           return glob.length > 0;
-        })
-        .map((glob: string) => {
-          return toLikePattern(glob);
         });
+    };
+
+    const globPatterns: MembershipValuesFunction = (): Array<string> => {
+      return globTexts().map((glob: string) => {
+        return toLikePattern(glob);
+      });
     };
 
     const membershipValues: MembershipValuesFunction = (): Array<string> => {
@@ -292,6 +320,7 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
                 SQL`v = ${{
                   type: TableColumnType.Text,
                   value: textValue(),
+                  keepOutOfPlan: isKeptOutOfPlan(textValue()),
                 }}`,
               ),
             ),
@@ -320,6 +349,7 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
               SQL`v = ${{
                 type: TableColumnType.Text,
                 value: textValue(),
+                keepOutOfPlan: isKeptOutOfPlan(textValue()),
               }}`,
             ),
           ),
@@ -336,7 +366,12 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
       case ObjectType.Search:
         statement.append(
           SQL` AND `.append(
-            matches(like(`%${escapeIlikePattern(textValue())}%`)),
+            matches(
+              like(
+                `%${escapeIlikePattern(textValue())}%`,
+                isKeptOutOfPlan(textValue()),
+              ),
+            ),
           ),
         );
         return;
@@ -344,7 +379,12 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
       case ObjectType.NotContains:
         statement.append(
           SQL` AND NOT `.append(
-            matches(like(`%${escapeIlikePattern(textValue())}%`)),
+            matches(
+              like(
+                `%${escapeIlikePattern(textValue())}%`,
+                isKeptOutOfPlan(textValue()),
+              ),
+            ),
           ),
         );
         return;
@@ -352,7 +392,12 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
       case ObjectType.StartsWith:
         statement.append(
           SQL` AND `.append(
-            matches(like(`${escapeIlikePattern(textValue())}%`)),
+            matches(
+              like(
+                `${escapeIlikePattern(textValue())}%`,
+                isKeptOutOfPlan(textValue()),
+              ),
+            ),
           ),
         );
         return;
@@ -360,7 +405,12 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
       case ObjectType.EndsWith:
         statement.append(
           SQL` AND `.append(
-            matches(like(`%${escapeIlikePattern(textValue())}`)),
+            matches(
+              like(
+                `%${escapeIlikePattern(textValue())}`,
+                isKeptOutOfPlan(textValue()),
+              ),
+            ),
           ),
         );
         return;
@@ -389,6 +439,8 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
           );
         }
 
+        // Every glob kept out of the plan when any, as typed, must be: they travel together.
+        const keepGlobsOutOfPlan: boolean = anyKeptOutOfPlan(globTexts());
         const disjunction: Statement = SQL`(`;
 
         patterns.forEach((pattern: string, index: number) => {
@@ -396,7 +448,7 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
             disjunction.append(SQL` OR `);
           }
 
-          disjunction.append(like(pattern));
+          disjunction.append(like(pattern, keepGlobsOutOfPlan));
         });
 
         disjunction.append(SQL`)`);
@@ -448,10 +500,15 @@ export const appendAttributeOperatorFilter: AppendAttributeOperatorFilterFunctio
           return;
         }
 
+        /*
+         * A list that holds a value no record may keep is a set built from
+         * a subquery inside the lambda (issue #11623).
+         */
         const membership: Statement = matches(
           SQL`v IN (${{
             type: TableColumnType.Text,
             value: new Includes(values),
+            keepOutOfPlan: anyKeptOutOfPlan(values),
           }})`,
         );
 

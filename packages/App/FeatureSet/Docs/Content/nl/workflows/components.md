@@ -533,7 +533,7 @@ Leest de bestanden die een record bevat, met de naam, het type en de gegevens va
 
 | Instelling | Wat het doet |
 | --- | --- |
-| **Recordtype** | Het soort record dat de bestanden bevat: een incident, een interne of openbare notitie van een incident, een waarschuwing, gepland onderhoud en meer. |
+| **Recordtype** | Het soort record dat de bestanden bevat: een incident, een interne of openbare notitie van een incident, een waarschuwing, een onderhoudsgebeurtenis en meer. |
 | **Record-ID** | Het record dat gelezen wordt, meestal het record waarmee de workflow begon, zoals `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
 
 | Uitgang | Wanneer |

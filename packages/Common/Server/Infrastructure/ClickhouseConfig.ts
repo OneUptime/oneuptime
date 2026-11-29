@@ -69,6 +69,22 @@ const keepAliveIdleSocketTtlInMs: number =
     ? keepAliveIdleSocketTtlParsedValue
     : DEFAULT_KEEP_ALIVE_IDLE_SOCKET_TTL_MS;
 
+const parseBooleanEnvDefaultTrue: (envKey: string) => boolean = (
+  envKey: string,
+): boolean => {
+  const raw: string = (process.env[envKey] || "").trim().toLowerCase();
+  if (raw === "false" || raw === "0" || raw === "no") {
+    return false;
+  }
+  return true;
+};
+
+const clickhouseRequestCompressionEnabled: boolean = parseBooleanEnvDefaultTrue(
+  "CLICKHOUSE_COMPRESSION_REQUEST",
+);
+const clickhouseResponseCompressionEnabled: boolean =
+  parseBooleanEnvDefaultTrue("CLICKHOUSE_COMPRESSION_RESPONSE");
+
 const options: ClickHouseClientConfigOptions = {
   url: `${hostProtocol}://${clickhouseHost.toString()}:${clickhousePort}`,
   username: ClickhouseUsername,
@@ -115,8 +131,8 @@ const options: ClickHouseClientConfigOptions = {
    * user runs DDL and inserts, so that condition is satisfied.
    */
   compression: {
-    request: true,
-    response: true,
+    request: clickhouseRequestCompressionEnabled,
+    response: clickhouseResponseCompressionEnabled,
   },
   /*
    * Reuse pooled sockets across fan-in flush windows — see the note on

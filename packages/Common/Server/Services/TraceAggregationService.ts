@@ -1495,15 +1495,10 @@ export class TraceAggregationService {
 
     if (request.spanNames && request.spanNames.length > 0) {
       statement.append(
-        SQL` AND name IN (${{
-          type: TableColumnType.Text,
-          value: new Includes(
-            HashedAddressSearch.withHashedForms(
-              request.spanNames,
-              request.hashedAddresses,
-            )!,
-          ),
-        }})`,
+        SQL` AND name IN (${HashedAddressSearch.listParameter(
+          request.spanNames,
+          request.hashedAddresses,
+        )})`,
       );
     }
 
@@ -1538,15 +1533,10 @@ export class TraceAggregationService {
 
     if (request.excludedSpanNames && request.excludedSpanNames.length > 0) {
       statement.append(
-        SQL` AND name NOT IN (${{
-          type: TableColumnType.Text,
-          value: new Includes(
-            HashedAddressSearch.withHashedForms(
-              request.excludedSpanNames,
-              request.hashedAddresses,
-            )!,
-          ),
-        }})`,
+        SQL` AND name NOT IN (${HashedAddressSearch.listParameter(
+          request.excludedSpanNames,
+          request.hashedAddresses,
+        )})`,
       );
     }
 
@@ -1619,15 +1609,10 @@ export class TraceAggregationService {
 
     if (request.statusMessages && request.statusMessages.length > 0) {
       statement.append(
-        SQL` AND statusMessage IN (${{
-          type: TableColumnType.Text,
-          value: new Includes(
-            HashedAddressSearch.withHashedForms(
-              request.statusMessages,
-              request.hashedAddresses,
-            )!,
-          ),
-        }})`,
+        SQL` AND statusMessage IN (${HashedAddressSearch.listParameter(
+          request.statusMessages,
+          request.hashedAddresses,
+        )})`,
       );
     }
 

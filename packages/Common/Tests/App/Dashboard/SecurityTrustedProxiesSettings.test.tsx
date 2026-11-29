@@ -51,14 +51,17 @@ import {
   OWN_LOAD_BALANCERS_ON,
   OWN_LOAD_BALANCERS_TITLE,
   OWN_LOAD_BALANCERS_UNREAD,
+  OWN_LOAD_BALANCER_PRIVATE_UNREAD,
   PASS_ON_CLIENT_IP_NOT_PRESERVED,
   PASS_ON_CLIENT_IP_UNKNOWN,
   PASS_ON_DESCRIPTION,
   PASS_ON_DUALSTACK,
   PASS_ON_GOOGLE_FRONT_ENDS,
+  PASS_ON_OWN_ADDRESSES_UNREAD,
   PASS_ON_PROXY_ONLY_SUBNET,
   PASS_ON_RANGES_UNREAD,
   PASS_ON_TCP_LISTENER,
+  PASS_ON_TCP_OR_TLS_LISTENER,
   PASS_ON_TITLE,
   PRIVATE_ADDRESSES_CHIP,
   PRIVATE_ADDRESSES_OFF,
@@ -260,12 +263,14 @@ const FOUND: AutomaticTrustedProxies = {
       name: "shop-alb",
       where: "Production AWS",
       addresses: ["203.0.113.10", "203.0.113.11"],
+      arePrivateAddressesUnread: false,
     },
     {
       kind: OwnLoadBalancerKind.AzureApplicationGateway,
       name: "web-gateway",
       where: "Azure Subscription",
       addresses: ["2001:db8::20"],
+      arePrivateAddressesUnread: false,
     },
   ],
   googleFrontEnds: null,
@@ -288,6 +293,7 @@ const TCP_INGRESS: AutomaticTrustedProxies["passOnLoadBalancers"][0] = {
   targetGroups: ["ingress-ip"],
   ranges: ["10.0.1.0/24", "10.0.2.0/24"],
   areRangesIncomplete: false,
+  areOwnAddressesUnread: false,
 };
 
 const DB_PROXY: AutomaticTrustedProxies["passOnLoadBalancers"][0] = {
@@ -298,6 +304,7 @@ const DB_PROXY: AutomaticTrustedProxies["passOnLoadBalancers"][0] = {
   targetGroups: [],
   ranges: ["10.129.0.0/23"],
   areRangesIncomplete: false,
+  areOwnAddressesUnread: false,
 };
 
 const PASSING_ON: AutomaticTrustedProxies = {
@@ -851,6 +858,67 @@ describe("Trusted Automatically", () => {
       OWN_LOAD_BALANCERS_NOT_TRUSTED,
     );
     expect(ownLoadBalancers()).not.toHaveTextContent(OWN_LOAD_BALANCERS_MORE);
+    expect(
+      screen.queryByTestId(TRUSTED_PROXIES_TEST_IDS.privateAddressesUnread),
+    ).toBeNull();
+  });
+
+  /*
+   * #11492, #11494: an AWS load balancer is trusted by its own private
+   * addresses too - the ones it reaches the app from - and an Azure
+   * Application Gateway by its subnet, each listed with the rest of its
+   * addresses.
+   */
+  test("an AWS load balancer's own private addresses, and an Application Gateway's subnet, are listed with it", async () => {
+    automaticAnswer = automaticTrustedProxiesToJSON({
+      ...FOUND,
+      loadBalancers: [
+        {
+          ...FOUND.loadBalancers[0]!,
+          addresses: ["52.16.4.21", "10.0.1.57", "10.0.2.57"],
+        },
+        {
+          ...FOUND.loadBalancers[1]!,
+          addresses: ["20.50.1.7", "10.1.2.0/24"],
+        },
+      ],
+    });
+
+    await renderPage(TRUSTED_AUTOMATICALLY_CARD_KEY);
+
+    const rows: Array<HTMLElement> = await loadBalancerRows();
+
+    expect(rows[0]).toHaveTextContent("52.16.4.21, 10.0.1.57, 10.0.2.57");
+    expect(rows[1]).toHaveTextContent("20.50.1.7, 10.1.2.0/24");
+    expect(
+      screen.queryByTestId(TRUSTED_PROXIES_TEST_IDS.privateAddressesUnread),
+    ).toBeNull();
+  });
+
+  test("an internet-facing AWS load balancer whose private addresses could not be read says so under it, and what to do", async () => {
+    automaticAnswer = automaticTrustedProxiesToJSON({
+      ...FOUND,
+      loadBalancers: [
+        { ...FOUND.loadBalancers[0]!, arePrivateAddressesUnread: true },
+        FOUND.loadBalancers[1]!,
+      ],
+    });
+
+    await renderPage(TRUSTED_AUTOMATICALLY_CARD_KEY);
+
+    const rows: Array<HTMLElement> = await loadBalancerRows();
+    const notes: Array<HTMLElement> = screen.getAllByTestId(
+      TRUSTED_PROXIES_TEST_IDS.privateAddressesUnread,
+    );
+
+    expect(notes).toHaveLength(1);
+    expect(rows[0]!.contains(notes[0]!)).toBe(true);
+    expect(notes[0]).toHaveTextContent(OWN_LOAD_BALANCER_PRIVATE_UNREAD);
+    // Its public addresses are trusted all the same.
+    expect(rows[0]).toHaveTextContent("203.0.113.10, 203.0.113.11");
+    expect(ownLoadBalancers()).not.toHaveTextContent(
+      OWN_LOAD_BALANCERS_NOT_TRUSTED,
+    );
   });
 
   /*
@@ -868,6 +936,7 @@ describe("Trusted Automatically", () => {
           name: "shop-https",
           where: "Google Cloud shop",
           addresses: ["34.120.1.2"],
+          arePrivateAddressesUnread: false,
         },
       ],
       googleFrontEnds: {
@@ -1531,6 +1600,20 @@ describe("Trusted Automatically: not trusted, even if listed", () => {
       },
       PASS_ON_GOOGLE_FRONT_ENDS,
     ],
+    // #11494: its subnet and its public address.
+    [
+      "an Azure Application Gateway with a TCP or TLS listener",
+      {
+        ...TCP_INGRESS,
+        kind: PassOnLoadBalancerKind.AzureApplicationGateway,
+        name: "tcp-gateway",
+        where: "Azure Subscription",
+        reasons: [PassOnReason.TcpOrTlsListener],
+        targetGroups: [],
+        ranges: ["10.1.3.0/24", "20.50.2.9"],
+      },
+      PASS_ON_TCP_OR_TLS_LISTENER,
+    ],
   ])(
     "%s says why",
     async (
@@ -1568,6 +1651,37 @@ describe("Trusted Automatically: not trusted, even if listed", () => {
     expect(rows[0]).not.toHaveTextContent("10.0.1.0/24");
   });
 
+  /*
+   * #11495: an AWS Network Load Balancer is untrusted by its own addresses,
+   * one in each of its subnets, so the rest of those subnets keeps what it
+   * is trusted for; while they could not be read, by its subnets, whole,
+   * and the line says why.
+   */
+  test("a Network Load Balancer by its own addresses, or by its subnets while those could not be read, saying so", async () => {
+    automaticAnswer = automaticTrustedProxiesToJSON({
+      ...FOUND,
+      passOnLoadBalancers: [
+        { ...TCP_INGRESS, ranges: ["10.0.1.37", "10.0.2.37"] },
+        { ...TCP_INGRESS, name: "tcp-legacy", areOwnAddressesUnread: true },
+      ],
+    });
+
+    await renderPage(TRUSTED_AUTOMATICALLY_CARD_KEY);
+
+    const rows: Array<HTMLElement> = await passOnRows();
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("10.0.1.37, 10.0.2.37");
+    expect(rows[0]).not.toHaveTextContent(PASS_ON_OWN_ADDRESSES_UNREAD);
+    expect(rows[1]).toHaveTextContent("tcp-legacy");
+    expect(rows[1]).toHaveTextContent("10.0.1.0/24, 10.0.2.0/24");
+    expect(rows[1]).toHaveTextContent(PASS_ON_OWN_ADDRESSES_UNREAD);
+    // Why it passes on what a client wrote, said all the same.
+    expect(rows[1]).toHaveTextContent(
+      "Client IP preservation is off for target group ingress-ip",
+    );
+  });
+
   test("words each of its sentences once, for every language to word", () => {
     expect(PASS_ON_CLIENT_IP_NOT_PRESERVED.one).toContain("{{targetGroups}}");
     expect(PASS_ON_CLIENT_IP_NOT_PRESERVED.other).toContain("{{targetGroups}}");
@@ -1590,6 +1704,7 @@ describe("Trusted Proxies: a listed range a load balancer that passes on connect
     targetGroups: [],
     ranges: ["35.191.0.0/16", "130.211.0.0/22", "2600:2d00:1:1::/64"],
     areRangesIncomplete: false,
+    areOwnAddressesUnread: false,
   };
 
   function warnings(): HTMLElement {

@@ -39,6 +39,9 @@ type BullBoardQueues = Parameters<typeof createBullBoard>[0]["queues"];
 
 export default class Queue {
   private static queueDict: Dictionary<BullQueue> = {};
+  // Coalesce concurrent getRepeatableJobs() calls during boot (~287 crons -> 1 Redis call).
+  private static inFlightRepeatableJobs: Dictionary<Promise<RepeatableJob[]>> =
+    {};
   // track queues we have already run initial cleanup on
   private static cleanedQueueNames: Set<string> = new Set<string>();
   private static queueSizeMetricRegistered: boolean = false;
@@ -431,20 +434,28 @@ export default class Queue {
       return this.queueDict[queueName] as BullQueue;
     }
 
+    const isHighVolumeTelemetryQueue: boolean =
+      queueName === QueueName.Telemetry;
+    const connection: ReturnType<typeof Redis.getBullMQConnection> =
+      typeof Redis.getBullMQConnection === "function"
+        ? Redis.getBullMQConnection()
+        : Redis.getRedisOptions();
+
     const queue: BullQueue = new BullQueue(queueName, {
-      connection: Redis.getRedisOptions(),
+      connection,
+      skipVersionCheck: true,
       // Keep BullMQ data under control to avoid Redis bloat
       defaultJobOptions: {
-        // keep only recent completed/failed jobs
-        removeOnComplete: { count: 500 }, // keep last 500 completed jobs
-        removeOnFail: { count: 100 }, // keep last 100 failed jobs
+        // High-volume Telemetry jobs retain fewer terminal hashes to save Valkey RAM
+        removeOnComplete: { count: isHighVolumeTelemetryQueue ? 50 : 500 },
+        removeOnFail: { count: isHighVolumeTelemetryQueue ? 50 : 100 },
       },
       /*
-       * Optionally cap the event stream length (supported in BullMQ >= v5)
-       * This helps prevent the :events stream from growing indefinitely
+       * Cap the event stream tightly — no QueueEvents consumers listen to these
+       * streams, so keeping 1000 entries per queue wastes Valkey RAM and XADD CPU.
        */
       streams: {
-        events: { maxLen: 1000 },
+        events: { maxLen: 50 },
       },
     });
 
@@ -836,7 +847,21 @@ export default class Queue {
         this.startScheduleClaimRefresh();
       }
 
-      const repeatableJobs: RepeatableJob[] = await queue.getRepeatableJobs();
+      let repeatableJobsPromise: Promise<RepeatableJob[]> | undefined =
+        this.inFlightRepeatableJobs[queueName];
+
+      if (!repeatableJobsPromise) {
+        repeatableJobsPromise = queue.getRepeatableJobs().finally(() => {
+          if (
+            this.inFlightRepeatableJobs[queueName] === repeatableJobsPromise
+          ) {
+            delete this.inFlightRepeatableJobs[queueName];
+          }
+        });
+        this.inFlightRepeatableJobs[queueName] = repeatableJobsPromise;
+      }
+
+      const repeatableJobs: RepeatableJob[] = await repeatableJobsPromise;
 
       for (const repeatableJob of repeatableJobs) {
         /*
@@ -855,7 +880,7 @@ export default class Queue {
       }
     }
 
-    if (!options?.skipExistenceCheck) {
+    if (!options?.skipExistenceCheck && !options?.scheduleAt) {
       const job: Job | undefined = await queue.getJob(sanitizedJobId);
 
       if (job) {
@@ -913,32 +938,48 @@ export default class Queue {
         callback: async (
           result: ObservableResult<Attributes>,
         ): Promise<void> => {
-          for (const queueName of Object.keys(this.queueDict)) {
-            try {
-              const stats: {
-                waiting: number;
-                active: number;
-                completed: number;
-                failed: number;
-                delayed: number;
-                total: number;
-              } = await this.getQueueStats(queueName as QueueName);
+          await Promise.all(
+            Object.keys(this.queueDict).map(
+              async (queueName: string): Promise<void> => {
+                try {
+                  const stats: {
+                    waiting: number;
+                    active: number;
+                    completed: number;
+                    failed: number;
+                    delayed: number;
+                    total: number;
+                  } = await this.getQueueStats(queueName as QueueName);
 
-              const baseAttrs: Attributes = {
-                "messaging.system": "bullmq",
-                "messaging.destination.name": queueName,
-              };
+                  const baseAttrs: Attributes = {
+                    "messaging.system": "bullmq",
+                    "messaging.destination.name": queueName,
+                  };
 
-              result.observe(stats.waiting, { ...baseAttrs, state: "waiting" });
-              result.observe(stats.active, { ...baseAttrs, state: "active" });
-              result.observe(stats.delayed, { ...baseAttrs, state: "delayed" });
-              result.observe(stats.failed, { ...baseAttrs, state: "failed" });
-            } catch (err) {
-              // Don't let one queue's stat failure break others.
-              logger.debug("Failed to read queue stats");
-              logger.debug(err);
-            }
-          }
+                  result.observe(stats.waiting, {
+                    ...baseAttrs,
+                    state: "waiting",
+                  });
+                  result.observe(stats.active, {
+                    ...baseAttrs,
+                    state: "active",
+                  });
+                  result.observe(stats.delayed, {
+                    ...baseAttrs,
+                    state: "delayed",
+                  });
+                  result.observe(stats.failed, {
+                    ...baseAttrs,
+                    state: "failed",
+                  });
+                } catch (err) {
+                  // Don't let one queue's stat failure break others.
+                  logger.debug("Failed to read queue stats");
+                  logger.debug(err);
+                }
+              },
+            ),
+          );
         },
       });
 
@@ -969,14 +1010,37 @@ export default class Queue {
   @CaptureSpan()
   public static async getQueueSize(queueName: QueueName): Promise<number> {
     const queue: BullQueue = this.getQueue(queueName);
-    // Jobs waiting with a priority are waiting too (getPrioritizedJobCount).
-    const waitingCount: number =
-      (await queue.getWaitingCount()) +
-      (await this.getPrioritizedJobCount(queue));
-    const activeCount: number = await queue.getActiveCount();
-    const delayedCount: number = await queue.getDelayedCount();
 
-    return waitingCount + activeCount + delayedCount;
+    if (typeof queue.getJobCounts === "function") {
+      const counts: Record<string, number> = await queue.getJobCounts(
+        "waiting",
+        "prioritized",
+        "active",
+        "delayed",
+      );
+
+      return (
+        (counts["waiting"] || 0) +
+        (counts["prioritized"] || 0) +
+        (counts["active"] || 0) +
+        (counts["delayed"] || 0)
+      );
+    }
+
+    // Jobs waiting with a priority are waiting too (getPrioritizedJobCount).
+    const [waitingCount, prioritizedCount, activeCount, delayedCount]: [
+      number,
+      number,
+      number,
+      number,
+    ] = await Promise.all([
+      queue.getWaitingCount(),
+      this.getPrioritizedJobCount(queue),
+      queue.getActiveCount(),
+      queue.getDelayedCount(),
+    ]);
+
+    return waitingCount + prioritizedCount + activeCount + delayedCount;
   }
 
   /*
@@ -1116,14 +1180,56 @@ export default class Queue {
     total: number;
   }> {
     const queue: BullQueue = this.getQueue(queueName);
+
+    if (typeof queue.getJobCounts === "function") {
+      const counts: Record<string, number> = await queue.getJobCounts(
+        "waiting",
+        "prioritized",
+        "active",
+        "completed",
+        "failed",
+        "delayed",
+      );
+
+      const waitingCount: number =
+        (counts["waiting"] || 0) + (counts["prioritized"] || 0);
+      const activeCount: number = counts["active"] || 0;
+      const completedCount: number = counts["completed"] || 0;
+      const failedCount: number = counts["failed"] || 0;
+      const delayedCount: number = counts["delayed"] || 0;
+
+      return {
+        waiting: waitingCount,
+        active: activeCount,
+        completed: completedCount,
+        failed: failedCount,
+        delayed: delayedCount,
+        total:
+          waitingCount +
+          activeCount +
+          completedCount +
+          failedCount +
+          delayedCount,
+      };
+    }
+
     // Jobs waiting with a priority are waiting too (getPrioritizedJobCount).
-    const waitingCount: number =
-      (await queue.getWaitingCount()) +
-      (await this.getPrioritizedJobCount(queue));
-    const activeCount: number = await queue.getActiveCount();
-    const completedCount: number = await queue.getCompletedCount();
-    const failedCount: number = await queue.getFailedCount();
-    const delayedCount: number = await queue.getDelayedCount();
+    const [
+      rawWaitingCount,
+      prioritizedCount,
+      activeCount,
+      completedCount,
+      failedCount,
+      delayedCount,
+    ]: [number, number, number, number, number, number] = await Promise.all([
+      queue.getWaitingCount(),
+      this.getPrioritizedJobCount(queue),
+      queue.getActiveCount(),
+      queue.getCompletedCount(),
+      queue.getFailedCount(),
+      queue.getDelayedCount(),
+    ]);
+    const waitingCount: number = rawWaitingCount + prioritizedCount;
 
     return {
       waiting: waitingCount,

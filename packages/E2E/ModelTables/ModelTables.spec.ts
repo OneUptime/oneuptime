@@ -4,6 +4,7 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { NO_BREAK_SPACE, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Tables (ModelTable -> BaseModelTable -> Table) in real Chromium, against
@@ -1532,8 +1533,10 @@ test.describe("the Alerts list of the screenshot", () => {
     const chip: Locator = bar
       .getByTestId("filter-chip")
       .filter({ hasText: FIRST_MONITOR });
-    const chipBox: Box = await box(chip);
-    const barBox: Box = await box(bar);
+    const [chipBox, barBox] = (await boxesInOneFrame([chip, bar])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(
       barBox.x + barBox.width + 1,
@@ -1652,8 +1655,10 @@ test.describe("the Alerts list of the screenshot", () => {
     expect(await drawnChips(bar)).toEqual([]);
 
     // Folded: the row is one line, Filter alone.
-    const folded: Box = await box(bar);
-    const button: Box = await box(filter);
+    const [folded, button] = (await boxesInOneFrame([bar, filter])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(folded.height).toBeLessThanOrEqual(button.height + 1);
 
     // The first alert's card starts on the first screen, its number and title in sight.
@@ -1723,11 +1728,11 @@ test.describe("the Alerts list of the screenshot", () => {
      * holds the filter on the line under them: two lines, not three. At the
      * row's end it wrapped onto a line of its own under the chip.
      */
-    const filterBox: Box = await box(filter);
-    const clearBox: Box = await box(clearAll);
-    const chipBox: Box = await box(
+    const [filterBox, clearBox, chipBox] = (await boxesInOneFrame([
+      filter,
+      clearAll,
       bar.locator('[data-filter-chip-set="true"]').first(),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(
       Math.abs(
         clearBox.y + clearBox.height / 2 - (filterBox.y + filterBox.height / 2),
@@ -2304,10 +2309,10 @@ test.describe("a row's labels, one under another, in natural order", () => {
       expect(heights[3]).toBe(heights[1]);
 
       // Its box starts where the labels do, its words just inside it.
-      const firstPill: Box = await box(
+      const [firstPill, link] = (await boxesInOneFrame([
         assign.getByTestId("table-labels").getByTestId("pill").first(),
-      );
-      const link: Box = await box(more);
+        more,
+      ])) as [FrameBox, FrameBox];
 
       expect(Math.abs(link.x - firstPill.x)).toBeLessThan(1);
       expect(Math.round(link.height)).toBe(20);
@@ -4111,10 +4116,10 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const card: Box = await box(page.getByTestId("card").first());
-    const title: Box = await box(
+    const [card, title] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
       page.getByTestId("card-details-heading").first(),
-    );
+    ])) as [FrameBox, FrameBox];
     const cards: Locator = page.locator("#Monitors-table-body > div");
 
     await expect(cards).toHaveCount(4);
@@ -4169,10 +4174,10 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const title: Box = await box(
+    const [title, card] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
-    );
-    const card: Box = await box(page.getByTestId("card").first());
+      page.getByTestId("card").first(),
+    ])) as [FrameBox, FrameBox];
     // The card's text runs from its title's start to as far from its right edge.
     const textRight: number = card.x + card.width - (title.x - card.x);
     const slot: Locator = page.getByTestId("model-table-search-slot");
@@ -4215,13 +4220,11 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${INCIDENTS}?data=rich`, 640, 900);
 
-    const title: Box = await box(
+    const [title, search, declare] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
-    );
-    const search: Box = await box(page.getByTestId("model-table-search-slot"));
-    const declare: Box = await box(
+      page.getByTestId("model-table-search-slot"),
       page.getByRole("button", { name: "Declare Incident" }),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
     // On one line with the buttons, up to them.
@@ -4241,10 +4244,10 @@ test.describe("the header's search, opened on a wide screen", () => {
     await open(page, `${MONITORS}?data=rich`, 1280, 900);
 
     const header: Locator = page.getByTestId("card-header").first();
-    const before: Box = await box(header);
-    const title: Box = await box(
+    const [before, title] = (await boxesInOneFrame([
+      header,
       page.getByTestId("card-details-heading").first(),
-    );
+    ])) as [FrameBox, FrameBox];
 
     await page.getByRole("button", { name: "Open search" }).click();
     await expect(

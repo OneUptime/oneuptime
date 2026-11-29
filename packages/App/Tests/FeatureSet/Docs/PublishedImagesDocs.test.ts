@@ -96,7 +96,8 @@ describe("Incident notes docs: an image is public only while the status pages sh
 
   it("says a public note's images are shown only while its incident is", () => {
     expect(page).toContain(
-      "A public note is shown with its incident, never without it: while the incident is hidden from status pages or private, its notes' images are shown only to the members of the project too.",
+      // Only to those of them who may read the notes, since #11478.
+      "A public note is shown with its incident, never without it: while the incident is hidden from status pages or private, its notes' images are shown only to the members of the project who may read them too.",
     );
 
     // As the rule has it: every public note is shown under its record.

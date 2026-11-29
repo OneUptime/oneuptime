@@ -14,7 +14,7 @@ import {
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
 import ProductKey from "Common/Types/Product/ProductKey";
-import { getOffProducts } from "Common/Types/Product/ServerProducts";
+import { getUnlistedProducts } from "Common/Types/Product/ProjectProducts";
 import NeedsAttention from "../../Components/Home/NeedsAttention";
 import {
   ProjectHealthKind,
@@ -34,7 +34,6 @@ import { PaletteCreateActionGates } from "../../Components/CommandPalette/Dashbo
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
-import { HomeFrame } from "./Layout";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
@@ -50,7 +49,6 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { useOutletContext } from "react-router-dom";
 
 /*
  * Home: the first page of a project, and the one people come back to.
@@ -72,9 +70,9 @@ import { useOutletContext } from "react-router-dom";
  * eight. Only what cannot wait shows above it: an incident or anything
  * else that needs someone (the health card), and a server that is not set
  * up, to its admin. Hiding the quickstart, or finishing it, brings the
- * rest of Home back, and the line left behind shows it again. While the
- * quickstart is all of Home, Home's frame centres the page, as a guided
- * setup's is (HomeFrame, #10276).
+ * rest of Home back, and the line left behind shows it again. Home keeps
+ * the full page width in both modes so breadcrumbs, the title, and cards
+ * never jump horizontally.
  *
  * The headline, the strip and the open-work list are drawn from ONE parallel
  * batch (UseHomeOverview / HomeOverviewData), so they always agree and the
@@ -210,16 +208,18 @@ const Home: FunctionComponent<ComponentProps> = (
   const overview: UseHomeOverviewResult = useHomeOverview(currentProjectId);
 
   /*
-   * What Home shows of it on this server (#7478): a product switched off
-   * here has no rows in Needs attention and no number in the headline, as
-   * its cell is gone from the strip.
+   * What Home shows of it in this project (#7478, #11666): a product switched
+   * off on the server or hidden for this project has no rows in Needs
+   * attention and no number in the headline, as its cell is gone from the
+   * strip and its resources from the sidebar.
    */
   const products: ProjectProductsState = useProjectProducts();
-  const offProducts: Array<ProductKey> = getOffProducts(
-    products.answer.offOnServer || {},
-  );
+  const unlistedProducts: Array<ProductKey> = getUnlistedProducts({
+    hidden: products.answer.hidden,
+    offOnServer: products.answer.offOnServer,
+  });
   const data: HomeOverviewData | null = overview.data
-    ? getHomeOverviewOnServer(overview.data, offProducts)
+    ? getHomeOverviewOnServer(overview.data, unlistedProducts)
     : null;
 
   // Re-read once a minute, so "2 minutes ago" does not stay "just now".
@@ -270,25 +270,6 @@ const Home: FunctionComponent<ComponentProps> = (
 
   const mode: HomeMode = getHomeMode(welcome);
 
-  /*
-   * Home's frame centres the page while the quickstart is all of it, and
-   * gives it back its width when Home leaves (#10276). Undefined where Home
-   * is drawn without its frame.
-   */
-  const frame: HomeFrame | undefined = useOutletContext<
-    HomeFrame | undefined
-  >();
-
-  useEffect(() => {
-    frame?.setIsQuickstart(mode === HomeMode.Quickstart);
-  }, [frame, mode]);
-
-  useEffect(() => {
-    return () => {
-      frame?.setIsQuickstart(false);
-    };
-  }, [frame]);
-
   if (!currentProjectId || !currentProjectIdString) {
     return <PageSkeleton />;
   }
@@ -316,9 +297,10 @@ const Home: FunctionComponent<ComponentProps> = (
       now={now}
       onRefresh={refresh}
       canCreateMonitor={isCreateFirstMonitorShown({
-        // Monitors switched off on the server: no monitor to create (#7478).
+        // Monitors off on the server or hidden in this project: no monitor prompt (#7478, #11666).
         canCreateMonitor:
-          gates.canCreateMonitor && !offProducts.includes(ProductKey.Monitors),
+          gates.canCreateMonitor &&
+          !unlistedProducts.includes(ProductKey.Monitors),
         welcome: welcome,
       })}
     />
@@ -445,11 +427,15 @@ const Home: FunctionComponent<ComponentProps> = (
                 }
                 refreshKey={refreshKey}
               />
-              <UpcomingMaintenance
-                projectId={currentProjectId}
-                now={now}
-                refreshKey={refreshKey}
-              />
+              {unlistedProducts.includes(ProductKey.ScheduledMaintenance) ? (
+                <></>
+              ) : (
+                <UpcomingMaintenance
+                  projectId={currentProjectId}
+                  now={now}
+                  refreshKey={refreshKey}
+                />
+              )}
             </div>
           </div>
 

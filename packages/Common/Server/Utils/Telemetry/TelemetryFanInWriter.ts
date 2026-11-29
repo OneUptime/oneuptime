@@ -179,6 +179,17 @@ export interface FanInWriterOptions {
    * may cross it once; later submit() calls wait for capacity to be released.
    */
   maxPendingRows: number;
+  /**
+   * Optional byte ceiling per ClickHouse batch (estimated without calling
+   * JSON.stringify). Keeps wide log/span/replay payloads from accumulating
+   * hundreds of megabytes under a row-count-only threshold.
+   */
+  maxBatchBytes?: number | undefined;
+  /**
+   * Optional byte ceiling for reserved+buffered+in-flight rows across all
+   * tables. Bounds per-pod heap memory under wide-row workloads.
+   */
+  maxPendingBytes?: number | undefined;
   retryMaxAttempts: number;
   retryBaseDelayMs: number;
   retryMaxDelayMs: number;
@@ -238,6 +249,7 @@ export class FanInInsertError extends Error {
 
 type PendingSubmission = {
   rows: Array<JSONObject>;
+  estimatedBytes: number;
   clickhouseSettings: ClickHouseSettings | undefined;
   /*
    * The token the submission named (submit's options.dedupToken): the
@@ -253,6 +265,74 @@ type PendingSubmission = {
 };
 
 /*
+ * Fast approximate JSON byte-size estimator used for byte-bounded batching
+ * and backpressure without paying JSON.stringify() CPU or allocations.
+ */
+const MAX_BYTE_ESTIMATE_DEPTH: number = 3;
+const MAX_ARRAY_SAMPLE_ITEMS: number = 32;
+
+function estimateJsonValueBytes(value: unknown, depth: number): number {
+  if (value === null || value === undefined) {
+    return 4;
+  }
+
+  const valueType: string = typeof value;
+  if (valueType === "string") {
+    return (value as string).length + 2;
+  }
+  if (valueType === "number") {
+    return 12;
+  }
+  if (valueType === "boolean") {
+    return 5;
+  }
+  if (valueType !== "object") {
+    return 8;
+  }
+
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return value.byteLength;
+  }
+
+  if (depth >= MAX_BYTE_ESTIMATE_DEPTH) {
+    return 64;
+  }
+
+  if (Array.isArray(value)) {
+    const len: number = value.length;
+    if (len === 0) {
+      return 2;
+    }
+    const sampleCount: number =
+      len > MAX_ARRAY_SAMPLE_ITEMS ? MAX_ARRAY_SAMPLE_ITEMS : len;
+    let sum: number = 0;
+    for (let i: number = 0; i < sampleCount; i++) {
+      sum += estimateJsonValueBytes(value[i], depth + 1) + 1;
+    }
+    return sampleCount < len
+      ? Math.ceil((sum * len) / sampleCount) + 2
+      : sum + 2;
+  }
+
+  let total: number = 2;
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+  for (const key in record) {
+    if (Object.prototype.hasOwnProperty.call(record, key)) {
+      total += key.length + 4 + estimateJsonValueBytes(record[key], depth + 1);
+    }
+  }
+  return total;
+}
+
+export function estimateRowsBytes(rows: Array<JSONObject>): number {
+  let total: number = 0;
+  for (let i: number = 0; i < rows.length; i++) {
+    total += estimateJsonValueBytes(rows[i], 0) + 1;
+  }
+  return total;
+}
+
+/*
  * A batch links to at most this many of its submissions - the SDK keeps 128
  * links a span - and counts them all in oneuptime.fanin.submissions.
  */
@@ -262,6 +342,7 @@ type TableBuffer = {
   target: FanInInsertTarget;
   submissions: Array<PendingSubmission>;
   rowCount: number;
+  byteCount: number;
   timer: NodeJS.Timeout | null;
   /*
    * Due - flushAtSubmissions submissions waited - but every insert slot was
@@ -272,6 +353,7 @@ type TableBuffer = {
 
 type CapacityWaiter = {
   rowCount: number;
+  byteCount: number;
   resolve: () => void;
 };
 
@@ -465,6 +547,20 @@ export function readFanInWriterOptionsFromEnv(): FanInWriterOptions {
       "TELEMETRY_FANIN_MAX_PENDING_ROWS",
       200_000,
     ),
+    /*
+     * Byte-bounded ceilings paired with the row caps above: wide log/span
+     * rows can reach tens of kilobytes each, so capping batch size at 32 MiB
+     * (aligned with TelemetryWriterClient's 30 MB wire cap) and total pending
+     * bytes at 128 MiB prevents worker/writer OOMs under fat payloads.
+     */
+    maxBatchBytes: readPositiveInt(
+      "TELEMETRY_FANIN_MAX_BATCH_BYTES",
+      32 * 1024 * 1024,
+    ),
+    maxPendingBytes: readPositiveInt(
+      "TELEMETRY_FANIN_MAX_PENDING_BYTES",
+      128 * 1024 * 1024,
+    ),
     retryMaxAttempts: readPositiveInt("TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS", 6),
     retryBaseDelayMs: readPositiveInt(
       "TELEMETRY_FANIN_RETRY_BASE_DELAY_MS",
@@ -481,6 +577,7 @@ export class TelemetryFanInWriter {
   private options: FanInWriterOptions;
   private buffers: Map<string, TableBuffer> = new Map();
   private pendingRows: number = 0;
+  private pendingBytes: number = 0;
   private capacityWaiters: Set<CapacityWaiter> = new Set();
   private activeInserts: number = 0;
   private insertSlotWaiters: Array<() => void> = [];
@@ -520,6 +617,19 @@ export class TelemetryFanInWriter {
   /** Test hook: override options on the shared instance (e.g. shrink maxWaitMs). */
   public configure(partial: Partial<FanInWriterOptions>): void {
     this.options = { ...this.options, ...partial };
+  }
+
+  public getPendingBytes(): number {
+    return this.pendingBytes;
+  }
+
+  private hasByteLimits(): boolean {
+    const maxBatchBytes: number | undefined = this.options.maxBatchBytes;
+    const maxPendingBytes: number | undefined = this.options.maxPendingBytes;
+    return (
+      (typeof maxBatchBytes === "number" && maxBatchBytes > 0) ||
+      (typeof maxPendingBytes === "number" && maxPendingBytes > 0)
+    );
   }
 
   public getStats(): {
@@ -596,10 +706,13 @@ export class TelemetryFanInWriter {
 
     // Started before the capacity wait, so the span shows that wait too.
     const span: Span | undefined = startSubmissionSpan(tableName, rows.length);
+    const estimatedBytes: number = this.hasByteLimits()
+      ? estimateRowsBytes(rows)
+      : 0;
 
     this.acceptingSubmits++;
     try {
-      await this.waitForCapacity(rows.length);
+      await this.waitForCapacity(rows.length, estimatedBytes);
 
       span?.addEvent("fanin.buffered");
 
@@ -609,6 +722,7 @@ export class TelemetryFanInWriter {
           target,
           submissions: [],
           rowCount: 0,
+          byteCount: 0,
           timer: null,
           waitsForSlot: false,
         };
@@ -647,6 +761,7 @@ export class TelemetryFanInWriter {
 
       buffer.submissions.push({
         rows,
+        estimatedBytes,
         clickhouseSettings: options?.clickhouseSettings,
         dedupToken,
         resolveAck,
@@ -654,9 +769,19 @@ export class TelemetryFanInWriter {
         span,
       });
       buffer.rowCount += rows.length;
+      buffer.byteCount += estimatedBytes;
       this.bufferedSubmissions++;
 
-      if (buffer.rowCount >= this.getMaxBatchRows(tableName)) {
+      const maxBatchBytes: number | undefined = this.options.maxBatchBytes;
+      const reachedByteCap: boolean =
+        typeof maxBatchBytes === "number" &&
+        maxBatchBytes > 0 &&
+        buffer.byteCount >= maxBatchBytes;
+
+      if (
+        buffer.rowCount >= this.getMaxBatchRows(tableName) ||
+        reachedByteCap
+      ) {
         this.cutAndDispatch(tableName, false);
       }
 
@@ -736,21 +861,41 @@ export class TelemetryFanInWriter {
     );
   }
 
-  private async waitForCapacity(rowCount: number): Promise<void> {
+  private hasPendingCapacity(): boolean {
+    if (this.pendingRows >= this.options.maxPendingRows) {
+      return false;
+    }
+    const maxPendingBytes: number | undefined = this.options.maxPendingBytes;
+    if (
+      typeof maxPendingBytes === "number" &&
+      maxPendingBytes > 0 &&
+      this.pendingBytes >= maxPendingBytes
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private async waitForCapacity(
+    rowCount: number,
+    byteCount: number,
+  ): Promise<void> {
     /*
      * Reserve before yielding: concurrent submitters otherwise all observe
      * the same available capacity and buffer their rows after the await,
      * multiplying the memory limit by the number of submitters. Keep whole
      * submissions intact: one submission may cross the high-water mark,
-     * but every later submission waits until pending rows fall below it.
+     * but every later submission waits until pending rows and bytes fall
+     * below their caps.
      */
-    if (this.pendingRows < this.options.maxPendingRows) {
+    if (this.hasPendingCapacity()) {
       this.pendingRows += rowCount;
+      this.pendingBytes += byteCount;
       return;
     }
 
     await new Promise<void>((resolve: () => void) => {
-      this.capacityWaiters.add({ rowCount, resolve });
+      this.capacityWaiters.add({ rowCount, byteCount, resolve });
     });
   }
 
@@ -763,10 +908,11 @@ export class TelemetryFanInWriter {
      * remaining queue or retaining consumed entries.
      */
     for (const waiter of this.capacityWaiters) {
-      if (this.pendingRows >= this.options.maxPendingRows) {
+      if (!this.hasPendingCapacity()) {
         break;
       }
       this.pendingRows += waiter.rowCount;
+      this.pendingBytes += waiter.byteCount;
       this.capacityWaiters.delete(waiter);
       waiter.resolve();
     }
@@ -883,21 +1029,38 @@ export class TelemetryFanInWriter {
     }
 
     const maxBatchRows: number = this.getMaxBatchRows(tableName);
+    const maxBatchBytes: number | undefined = this.options.maxBatchBytes;
+    const hasMaxBatchBytes: boolean =
+      typeof maxBatchBytes === "number" && maxBatchBytes > 0;
 
-    while (buffer.rowCount >= maxBatchRows || (drain && buffer.rowCount > 0)) {
+    while (
+      buffer.rowCount >= maxBatchRows ||
+      (hasMaxBatchBytes && buffer.byteCount >= maxBatchBytes!) ||
+      (drain && buffer.rowCount > 0)
+    ) {
       const batch: Array<PendingSubmission> = [];
       let batchRows: number = 0;
+      let batchBytes: number = 0;
 
       while (buffer.submissions.length > 0) {
         const next: PendingSubmission = buffer.submissions[0]!;
-        if (batch.length > 0 && batchRows + next.rows.length > maxBatchRows) {
+        if (
+          batch.length > 0 &&
+          (batchRows + next.rows.length > maxBatchRows ||
+            (hasMaxBatchBytes &&
+              batchBytes + next.estimatedBytes > maxBatchBytes!))
+        ) {
           break;
         }
         buffer.submissions.shift();
         this.bufferedSubmissions--;
         batch.push(next);
         batchRows += next.rows.length;
-        if (batchRows >= maxBatchRows) {
+        batchBytes += next.estimatedBytes;
+        if (
+          batchRows >= maxBatchRows ||
+          (hasMaxBatchBytes && batchBytes >= maxBatchBytes!)
+        ) {
           break;
         }
       }
@@ -907,12 +1070,14 @@ export class TelemetryFanInWriter {
       }
 
       buffer.rowCount -= batchRows;
+      buffer.byteCount -= batchBytes;
 
       const dispatch: Promise<void> = this.dispatchInsert(
         buffer.target,
         tableName,
         batch,
         batchRows,
+        batchBytes,
       );
       this.inFlightDispatches.add(dispatch);
       dispatch.finally(() => {
@@ -952,6 +1117,7 @@ export class TelemetryFanInWriter {
     tableName: string,
     batch: Array<PendingSubmission>,
     batchRows: number,
+    batchBytes: number,
   ): Promise<void> {
     const batchSpan: Span | undefined = startBatchSpan(
       tableName,
@@ -960,11 +1126,15 @@ export class TelemetryFanInWriter {
     );
 
     if (!batchSpan) {
-      return this.insertBatch(target, tableName, batch, batchRows).then(
-        (): void => {
-          // Outcomes went to the submissions' acks.
-        },
-      );
+      return this.insertBatch(
+        target,
+        tableName,
+        batch,
+        batchRows,
+        batchBytes,
+      ).then((): void => {
+        // Outcomes went to the submissions' acks.
+      });
     }
 
     /*
@@ -974,7 +1144,13 @@ export class TelemetryFanInWriter {
      */
     return OpenTelemetryAPI.context
       .with(OpenTelemetryAPI.trace.setSpan(ROOT_CONTEXT, batchSpan), () => {
-        return this.insertBatch(target, tableName, batch, batchRows);
+        return this.insertBatch(
+          target,
+          tableName,
+          batch,
+          batchRows,
+          batchBytes,
+        );
       })
       .then((failedGroups: number): void => {
         if (failedGroups > 0) {
@@ -996,6 +1172,7 @@ export class TelemetryFanInWriter {
     tableName: string,
     batch: Array<PendingSubmission>,
     batchRows: number,
+    batchBytes: number,
   ): Promise<number> {
     await this.acquireInsertSlot();
 
@@ -1033,6 +1210,7 @@ export class TelemetryFanInWriter {
       }
     } finally {
       this.pendingRows -= batchRows;
+      this.pendingBytes -= batchBytes;
       this.releaseCapacity();
       this.releaseInsertSlot();
     }

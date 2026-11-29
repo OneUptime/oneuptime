@@ -8,6 +8,12 @@ Nogle ting i OneUptime ligner hinanden. Denne side stiller hvert sæt op side om
 - [Monitorgruppe, tjeneste eller etiket?](#monitorgruppe-tjeneste-eller-etiket): Hvordan du grupperer det, du overvåger.
 - [Sonde, agent, collector eller Runner?](#sonde-agent-collector-eller-runner): Hvad du skal installere, og den nøgle, hver af dem bruger.
 - [Dashboard, offentligt dashboard eller statusside?](#dashboard-offentligt-dashboard-eller-statusside): Hvad du skal dele, og med hvem.
+- [Server- / VM-monitor eller Værter?](#server-vm-monitor-eller-værter): To måder at overvåge en maskine på.
+- [Webside, API, Syntetisk eller Real User Monitoring?](#webside-api-syntetisk-eller-real-user-monitoring): Sådan overvåger du det, brugerne rammer.
+- [Drop-filter, rensningsregel, logpipeline eller Scrub It?](#drop-filter-rensningsregel-logpipeline-eller-scrub-it): Hvor du filtrerer, maskerer eller omformer telemetri.
+- [Hvilken AI-funktion skal jeg bruge?](#hvilken-ai-funktion-skal-jeg-bruge): Alle AI-funktioner i OneUptime side om side.
+- [Cloud, App Platforms eller Serverless?](#cloud-app-platforms-eller-serverless): Hvilken cloud-visning du skal åbne.
+- [Hvilket databaseprodukt skal jeg bruge?](#hvilket-databaseprodukt-skal-jeg-bruge): Overvågning, sundhedstjek, SQL-kontroller, datakvalitet og sikkerhed.
 :::
 
 ## Hændelse, advarsel eller en anden slags problem?
@@ -80,6 +86,84 @@ Vælg ud fra, hvem der skal se det.
 | [Statusside](/docs/status-pages/index) | Dine kunder, offentligt, eller kun de private brugere, du lukker ind. | Kunderne vil vide, om dine tjenester virker, og have besked om hændelser og vedligeholdelse. |
 
 En statusside taler i hændelser og i de navne, du giver dine monitorer; et dashboard viser tallene bag dem.
+
+## Server- / VM-monitor eller Værter?
+
+Begge sporer CPU, hukommelse, diske og processer på en maskine. Vælg efter, om du vil have en enkel oppetidsmonitor med kriterier eller fuld værtstelemetri.
+
+| Valg | Hvad det giver dig | Brug det når |
+| --- | --- | --- |
+| [Server- / VM-monitor](/docs/monitor/server-monitor) | En monitor fødet af infrastrukturagenten med kriterier, der opretter advarsler eller hændelser for CPU, hukommelse, disk eller processer. | Du vil have tærskelbaserede advarsler og oppetidssporing for enkelte servere eller VM'er. |
+| [Værter](/docs/telemetry/hosts) | Fuld værtstelemetri fra OpenTelemetry Collector med metrikker, logfiler, processer samt koblinger til tjenester og spor. | Du vil have infrastrukturovervågning på tværs af hele flåden koblet til logfiler, metrikker og spor. |
+
+En Server- / VM-monitor bruger monitorens hemmelige nøgle; Værter bruger en indlæsningsnøgle.
+
+## Webside, API, Syntetisk eller Real User Monitoring?
+
+De tre første kører kontroller fra prober efter en tidsplan. Den fjerde måler, hvad rigtige browsere og mobilapps faktisk oplever.
+
+| Valg | Sådan kontrollerer den | Brug det når |
+| --- | --- | --- |
+| [Webside-monitor](/docs/monitor/website-monitor) | Indlæser en URL fra en probe og kontrollerer HTTP-status, svartid, headere og sidetekst. | Du vil have hurtige oppetidskontroller for en webside eller webshop. |
+| [API-monitor](/docs/monitor/api-monitor) | Sender en HTTP-forespørgsel med egen metode, headere og brødtekst og kontrollerer JSON-felter, status og latenstid. | Du vil verificere REST-, GraphQL- eller webhook-slutpunkter. |
+| [Syntetisk monitor](/docs/monitor/synthetic-monitor) | Kører et Playwright-script i en ægte hovedløs browser gennem flertrinsforløb som login og betaling. | Du har brug for at teste interaktive brugerrejser, JavaScript-rendering eller skærmbilleder. |
+| [Real User Monitoring](/docs/rum/index) | Indsamler sideindlæsninger, Core Web Vitals, netværkskald og frontend-fejl fra rigtige besøg. | Du vil se, hvordan rigtige brugere oplever din app på tværs af enheder og regioner. |
+
+Brug prober til at opdage nedbrud selv uden trafik, og Real User Monitoring til at se rigtige brugeres oplevelse.
+
+## Drop-filter, rensningsregel, logpipeline eller Scrub It?
+
+Alle fire styrer, hvad der gemmes i din telemetri. Vælg efter, om du vil kassere data, maskere felter, omforme logfiler eller køre automatisk PII-beskyttelse.
+
+| Værktøj | Hvad det gør | Brug det når |
+| --- | --- | --- |
+| [Drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) | Kasserer matchende logfiler, metrikker eller spor ved indlæsning, før de gemmes eller faktureres. | Støjende sundhedstjek eller fejlfindingsdata spilder lagerplads og budget. |
+| [Rensningsregel](/docs/telemetry/drop-filters-and-scrub-rules) | Maskerer eller hasher følsomme felter i logfiler, spor eller metrikker ved indlæsning. | Du kender de præcise nøgler eller mønstre, som tokens eller e-mails, der skal skjules ved modtagelse. |
+| [Logpipeline](/docs/telemetry/log-pipelines) | Parser, beriger, omdøber og kortlægger logattributter med ordnede processorer. | Rå loglinjer skal have strukturerede felter, alvorlighedsgrad eller normalisering. |
+| [Scrub It](/docs/data-security/telemetry) | Datasikkerheds automatiske opdagelse af PII og hemmeligheder i telemetristrømme med politikstyring og fund. | Du vil have løbende opdagelse af følsomme data og compliance-maskering på tværs af al telemetri. |
+
+Drop-filtre og rensningsregler kører ved indlæsning før lagring; logpipelines omformer resten.
+
+## Hvilken AI-funktion skal jeg bruge?
+
+OneUptime har seks AI-funktioner til forskellige opgaver: stille spørgsmål, undersøge hændelser, køre driftsopgaver, rette kode, koble eksterne agenter på og overvåge dine egne LLM'er.
+
+| Funktion | Hvad den gør | Brug den når |
+| --- | --- | --- |
+| [Ask AI](/docs/ai/ask-ai) | Interaktiv chat over dit projekts logfiler, metrikker, spor, hændelser og monitorer med kildehenvisninger. | Du vil have hurtige svar og forespørgsler på dine aktuelle driftsdata. |
+| [OneUptime AI](/docs/ai/ai-sre) | Undersøger nye hændelser og advarsler automatisk på tværs af telemetri og skriver fund på tidslinjen. | Du vil have automatisk årsagsanalyse, hver gang noget alarmerer. |
+| [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | Autonome agenter, der diagnosticerer og udbedrer infrastrukturproblemer med dine runbooks og Runners. | Du vil have vejledte eller automatiske driftsrettelser på værter og klynger. |
+| [Code](/docs/ai/ai-agent) | Forbinder til dine koderepositorier, diagnosticerer fejl fra undtagelser eller hændelser og åbner pull requests. | Du vil have AI til at spore fejl til kodelinjer og udarbejde rettelser. |
+| [MCP Server](/docs/ai/mcp-server) | Eksponerer OneUptime-værktøjer via Model Context Protocol til eksterne AI-klienter som Claude, Cursor og VS Code. | Du vil lade din egen kode- eller driftsassistent læse og handle i OneUptime. |
+| [AI / LLM Observability](/docs/telemetry/ai-llm-observability) | Overvåger dine egne AI-applikationer: modellatenstid, tokenforbrug, omkostninger, prompts og fejl via OpenTelemetry. | Du bygger LLM-funktioner og vil overvåge ydeevne og forbrug. |
+
+De første fem hjælper dig med at drive OneUptime; AI / LLM Observability overvåger de AI-apps, du selv bygger.
+
+## Cloud, App Platforms eller Serverless?
+
+Alle tre henter telemetri og inventar fra cloud-udbydere. Vælg efter det abstraktionslag, din arbejdsbelastning kører på.
+
+| Visning | Hvad den sporer | Brug den når |
+| --- | --- | --- |
+| [Cloud](/docs/telemetry/cloud-accounts) | Cloud-udbyderkonti (AWS, GCP, Azure), infrastrukturressourcer, IAM-status og cloud-udgifter. | Du vil have kontooverblik over VM'er, buckets, netværk og fakturering. |
+| [App Platforms](/docs/telemetry/cloud-environments) | Administrerede udrulningsplatforme som Vercel, Render, Fly.io, Heroku og Railway. | Dine apps kører på en PaaS, hvor builds, udrulninger og logfiler bor på platformen. |
+| [Serverless](/docs/telemetry/serverless-functions) | Function-as-a-Service-arbejdsbelastninger som AWS Lambda, Cloud Functions og Azure Functions. | Du sporer kald, kolde starter, varighed og fejl pr. funktion. |
+
+Forbind en cloud-konto én gang, så udfylder OneUptime både Cloud- og Serverless-visningerne.
+
+## Hvilket databaseprodukt skal jeg bruge?
+
+Databaser optræder fem steder i OneUptime, fordi telemetri, oppetidskontrol, forespørgselskontrol, datakvalitet og sikkerhed besvarer forskellige spørgsmål.
+
+| Produkt | Hvad det kontrollerer | Brug det når |
+| --- | --- | --- |
+| [Databases](/docs/telemetry/databases) | Databasetelemetri: forespørgselslatens, langsomme forespørgsler, forbindelser, låse og gennemstrømning via OpenTelemetry. | Du vil have dyb ydelsesovervågning af PostgreSQL, MySQL, MongoDB eller Redis. |
+| [Database Health monitor](/docs/monitor/database-health-monitor) | Kontrollerer forbindelse, replikeringsforsinkelse, pool-mætning og motorsundhed efter tidsplan. | Du vil have advarsler, når en database bliver utilgængelig eller usund. |
+| [SQL monitor](/docs/monitor/sql-monitor) | Kører en brugerdefineret SQL-forespørgsel efter tidsplan og tjekker rækker eller værdier mod kriterier. | Du vil verificere forretnings- eller driftsregler direkte ud fra forespørgselsresultater. |
+| [Data Observability](/docs/data-observability/index) | Sporer tabelfriskhed, volumen, skemaændringer og afvigelser i data warehouses og pipelines. | Datateams skal vide, når analytiske tabeller bliver forældede eller fejler stille. |
+| [Data Security](/docs/data-security/index) | Finder følsomme data, overvåger risikable adgangsmønstre og håndhæver compliance-politikker i datalagre. | Sikkerhedsteams skal finde eksponeret PII og revidere databaseadgang. |
+
+Begynd med Databases til ydeevne, Database Health monitor til oppetid og Data Observability til friskhed i data warehouses.
 
 ## Næste trin
 

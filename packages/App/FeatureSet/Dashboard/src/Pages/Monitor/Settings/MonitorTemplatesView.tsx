@@ -969,11 +969,11 @@ const MonitorTemplatesView: FunctionComponent<
         }}
       />
 
-      {/* Monitoring Criteria — only meaningful for non-Manual monitor types. */}
+      {/* Criteria — only meaningful for non-Manual monitor types. */}
       {monitorType && monitorType !== MonitorType.Manual && (
         <CardModelDetail<MonitorTemplate>
           key={monitorType}
-          name="Monitoring Criteria"
+          name="Criteria"
           cardProps={{
             title: "Criteria",
             description:

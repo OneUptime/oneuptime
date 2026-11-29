@@ -45,8 +45,10 @@ export interface WelcomeGoalEntry {
    */
   outcome: string;
   icon: IconProp;
-  // The disc behind the card's icon: the colour of the goal's first step.
+  // Tonal badge behind the card's icon, matching the product directory's palette.
   iconBackgroundClassName: string;
+  // Icon glyph colour inside the tonal badge.
+  iconColorClassName: string;
 }
 
 /*
@@ -63,7 +65,8 @@ export const WELCOME_GOALS: ReadonlyArray<WelcomeGoalEntry> = [
       "OneUptime checks it around the clock and tells you the moment it goes down.",
     ),
     icon: IconProp.AltGlobe,
-    iconBackgroundClassName: "bg-indigo-500",
+    iconBackgroundClassName: "bg-indigo-50 ring-1 ring-inset ring-indigo-200",
+    iconColorClassName: "text-indigo-600",
   },
   {
     goal: ProjectGoal.OnCall,
@@ -72,7 +75,8 @@ export const WELCOME_GOALS: ReadonlyArray<WelcomeGoalEntry> = [
       "Whoever is on call is paged, and the page goes further if nobody answers.",
     ),
     icon: IconProp.Call,
-    iconBackgroundClassName: "bg-rose-500",
+    iconBackgroundClassName: "bg-rose-50 ring-1 ring-inset ring-rose-200",
+    iconColorClassName: "text-rose-600",
   },
   {
     goal: ProjectGoal.StatusPage,
@@ -81,7 +85,8 @@ export const WELCOME_GOALS: ReadonlyArray<WelcomeGoalEntry> = [
       "A public page shows your customers what is up, what is down and what is planned.",
     ),
     icon: IconProp.CheckCircle,
-    iconBackgroundClassName: "bg-emerald-500",
+    iconBackgroundClassName: "bg-emerald-50 ring-1 ring-inset ring-emerald-200",
+    iconColorClassName: "text-emerald-600",
   },
   {
     goal: ProjectGoal.Telemetry,
@@ -90,7 +95,8 @@ export const WELCOME_GOALS: ReadonlyArray<WelcomeGoalEntry> = [
       "Your app sends them with OpenTelemetry, and you search and alert on them here.",
     ),
     icon: IconProp.Logs,
-    iconBackgroundClassName: "bg-violet-500",
+    iconBackgroundClassName: "bg-violet-50 ring-1 ring-inset ring-violet-200",
+    iconColorClassName: "text-violet-600",
   },
   {
     goal: ProjectGoal.Infrastructure,
@@ -99,7 +105,8 @@ export const WELCOME_GOALS: ReadonlyArray<WelcomeGoalEntry> = [
       "See the health of every server, cluster and cloud account in one place.",
     ),
     icon: IconProp.ServerStack,
-    iconBackgroundClassName: "bg-cyan-600",
+    iconBackgroundClassName: "bg-cyan-50 ring-1 ring-inset ring-cyan-200",
+    iconColorClassName: "text-cyan-600",
   },
   {
     goal: ProjectGoal.Import,
@@ -108,7 +115,8 @@ export const WELCOME_GOALS: ReadonlyArray<WelcomeGoalEntry> = [
       "Bring your schedules, escalation policies and monitors over from the tool you use today.",
     ),
     icon: IconProp.InboxArrowDown,
-    iconBackgroundClassName: "bg-sky-500",
+    iconBackgroundClassName: "bg-sky-50 ring-1 ring-inset ring-sky-200",
+    iconColorClassName: "text-sky-600",
   },
   {
     goal: ProjectGoal.Explore,
@@ -117,7 +125,8 @@ export const WELCOME_GOALS: ReadonlyArray<WelcomeGoalEntry> = [
       "Go straight to Home, and come back to this checklist whenever you like.",
     ),
     icon: IconProp.Compass,
-    iconBackgroundClassName: "bg-gray-500",
+    iconBackgroundClassName: "bg-gray-100 ring-1 ring-inset ring-gray-300",
+    iconColorClassName: "text-gray-600",
   },
 ];
 
@@ -151,6 +160,8 @@ export const WELCOME_QUESTION_COPY: {
   cancelButton: string;
   stepsToSetUp: PluralTemplate;
   pickHint: string;
+  focusMenuTitle: string;
+  focusMenuDescription: string;
 } = {
   title: translationKey("What do you want to do first?"),
   description: translationKey(
@@ -170,6 +181,15 @@ export const WELCOME_QUESTION_COPY: {
   },
   // Beside Continue while nothing is picked: why it cannot be pressed yet.
   pickHint: translationKey("Pick at least one to continue."),
+  /*
+   * Opt-in product focus during brand-new project onboarding (#11666): keeps
+   * Essentials plus the products for the chosen goals visible, while moving
+   * the rest under More products and Search.
+   */
+  focusMenuTitle: translationKey("Focus the menu on these goals"),
+  focusMenuDescription: translationKey(
+    "All other products stay one click away under More products and Search.",
+  ),
 };
 
 /*
@@ -346,6 +366,7 @@ export interface WelcomeStepEntry {
     | undefined;
   icon: IconProp;
   iconBackgroundClassName: string;
+  iconColorClassName: string;
   // Today's page for the job, open to everyone who may read it.
   pageMap?: PageMap | undefined;
   // A query the page reads, such as where it was opened from.
@@ -404,7 +425,8 @@ export const WELCOME_STEPS: ReadonlyArray<WelcomeStepEntry> = [
       "Bring your on-call schedules, escalation policies and monitors over from the tool you use today. Done when an import finishes.",
     ),
     icon: IconProp.InboxArrowDown,
-    iconBackgroundClassName: "bg-sky-500",
+    iconBackgroundClassName: "bg-sky-50 ring-1 ring-inset ring-sky-200",
+    iconColorClassName: "text-sky-600",
     // Where the importer says it was opened from (importer/opened's `from`).
     pageMap: PageMap.SETTINGS_IMPORT_FROM_TOOL,
     pageQuery: { from: "welcome" },
@@ -416,7 +438,8 @@ export const WELCOME_STEPS: ReadonlyArray<WelcomeStepEntry> = [
       "Check a website, an API or a server around the clock. Done when its first check comes in.",
     ),
     icon: IconProp.AltGlobe,
-    iconBackgroundClassName: "bg-indigo-500",
+    iconBackgroundClassName: "bg-indigo-50 ring-1 ring-inset ring-indigo-200",
+    iconColorClassName: "text-indigo-600",
     pageMap: PageMap.MONITORS,
     // The step says "create", so it opens the form, not the (empty) list.
     createPage: {
@@ -437,7 +460,8 @@ export const WELCOME_STEPS: ReadonlyArray<WelcomeStepEntry> = [
       "Install the agent on a server, or connect Kubernetes or a cloud account. Done when its first metrics arrive.",
     ),
     icon: IconProp.ServerStack,
-    iconBackgroundClassName: "bg-cyan-600",
+    iconBackgroundClassName: "bg-cyan-50 ring-1 ring-inset ring-cyan-200",
+    iconColorClassName: "text-cyan-600",
     pageMap: PageMap.HOSTS,
   },
   {
@@ -447,7 +471,8 @@ export const WELCOME_STEPS: ReadonlyArray<WelcomeStepEntry> = [
       "Point OpenTelemetry at OneUptime from your app. Done when the first data arrives.",
     ),
     icon: IconProp.Logs,
-    iconBackgroundClassName: "bg-violet-500",
+    iconBackgroundClassName: "bg-violet-50 ring-1 ring-inset ring-violet-200",
+    iconColorClassName: "text-violet-600",
     pageMap: PageMap.LOGS,
     /*
      * The guided setup (#6806): the OpenTelemetry guide, the wait for the
@@ -477,7 +502,8 @@ export const WELCOME_STEPS: ReadonlyArray<WelcomeStepEntry> = [
       forOthers: SERVER_EMAIL_COPY.onCallStepDescription,
     },
     icon: IconProp.Call,
-    iconBackgroundClassName: "bg-rose-500",
+    iconBackgroundClassName: "bg-rose-50 ring-1 ring-inset ring-rose-200",
+    iconColorClassName: "text-rose-600",
     pageMap: PageMap.ON_CALL_DUTY,
     /*
      * The guided setup (#6805): how you are reached, who is paged first,
@@ -493,7 +519,8 @@ export const WELCOME_STEPS: ReadonlyArray<WelcomeStepEntry> = [
       "Keep customers in the loop on uptime, incidents and maintenance. Done when the page shows a monitor.",
     ),
     icon: IconProp.CheckCircle,
-    iconBackgroundClassName: "bg-emerald-500",
+    iconBackgroundClassName: "bg-emerald-50 ring-1 ring-inset ring-emerald-200",
+    iconColorClassName: "text-emerald-600",
     pageMap: PageMap.STATUS_PAGES,
     /*
      * The guided setup (#6806): a name, the monitors it shows and what
@@ -512,7 +539,8 @@ export const WELCOME_STEPS: ReadonlyArray<WelcomeStepEntry> = [
       "Bring teammates in so the right people respond when something breaks. Done when someone accepts your invitation.",
     ),
     icon: IconProp.Team,
-    iconBackgroundClassName: "bg-amber-500",
+    iconBackgroundClassName: "bg-amber-50 ring-1 ring-inset ring-amber-200",
+    iconColorClassName: "text-amber-600",
     /*
      * Users, not Teams: the Teams page lists the three built-in teams and
      * offers "Create Team", with no way to invite anyone. "Invite User" is on

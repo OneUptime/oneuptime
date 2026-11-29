@@ -1,29 +1,29 @@
-#!/bin/bash
-
-# This file takes last 30 days backup. Make sure you run this file at least once/day.
-# The backup will be in the format of db-(date of the month).backup
-# Before the backup, please make sure DATABASE_RESTORE_* ENV vars in config.env is set properly.
-
-
-# IMPORTANT: Before restore, all database containers should be stopped.
-# Restoring to a new database,
-# Delete existing db.
-# Create a new db.
-# Make sure you have created the database and user before running this script.
-
+#!/usr/bin/env bash
+#
+# Restores a PostgreSQL backup produced by backup.sh (`npm run restore`).
+# Configure DATABASE_RESTORE_* in config.env (leaving DATABASE_RESTORE_PASSWORD
+# empty automatically reuses DATABASE_PASSWORD, and set DATABASE_RESTORE_FILENAME
+# to the dump file to restore, such as db-31.backup).
+#
+# IMPORTANT:
+#   - PostgreSQL MUST be running (`docker compose up -d postgres`).
+#   - Stop the OneUptime app before restoring (`docker compose stop app`) so
+#     nothing writes to the database while objects are dropped and recreated,
+#     then start OneUptime again with `npm start`.
+#   - Make sure the target database (DATABASE_RESTORE_NAME) already exists and
+#     that ENCRYPTION_SECRET in config.env matches the installation that created
+#     the backup.
+#
 # DESTRUCTIVE: pg_restore below runs with --clean --if-exists, so it DROPs every
 # object contained in the dump from DATABASE_RESTORE_NAME before recreating it.
 # Point this at the wrong database — or at one that is already populated — and
 # that data is gone, with no undo and no prompt from pg_restore itself.
 #
-# This is a change in blast radius. The restore used to run without --clean, so
-# pointing it at a populated database failed noisily on the pre-existing objects
-# and nothing was lost. That accident was the only thing protecting you. --clean
-# is now required (backup.sh emits an archive-format dump, and pg_dump ignores
-# --clean for archive formats, so the drop has to happen at restore time), which
-# is why the confirmation prompt below exists instead.
-#
 # Set DATABASE_RESTORE_ASSUME_YES=1 to skip the prompt for unattended restores.
+# Pass --with-clickhouse (or set RESTORE_CLICKHOUSE=true) to also restore a
+# ClickHouse backup directory produced by `backup.sh --with-clickhouse`.
+
+set -euo pipefail
 
 # config.env's settings, each value as written - a value with spaces, quotes or
 # a * in it included - read the way npm start reads them: the script runs
@@ -33,23 +33,60 @@ if [ "${ONEUPTIME_WITH_CONFIG:-}" != "1" ]; then
     ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"
 fi
 
+WITH_CLICKHOUSE="${RESTORE_CLICKHOUSE:-false}"
+for arg in "$@"; do
+    case "$arg" in
+        --with-clickhouse) WITH_CLICKHOUSE="true" ;;
+    esac
+done
+
 # PostgreSQL's port on this server: DATABASE_RESTORE_PORT, or else the port
 # docker-compose.yml publishes it on (DATABASE_PUBLISHED_PORT, 5400 by default).
 DATABASE_RESTORE_PORT="${DATABASE_RESTORE_PORT:-${DATABASE_PUBLISHED_PORT:-5400}}"
+DATABASE_RESTORE_HOST="${DATABASE_RESTORE_HOST:-host.docker.internal}"
+DATABASE_RESTORE_NAME="${DATABASE_RESTORE_NAME:-oneuptimedb}"
+DATABASE_RESTORE_USERNAME="${DATABASE_RESTORE_USERNAME:-postgres}"
+DATABASE_RESTORE_FILENAME="${DATABASE_RESTORE_FILENAME:-db-31.backup}"
+
+# Resolve DATABASE_RESTORE_PASSWORD: empty or an unexpanded literal
+# "${DATABASE_PASSWORD}" / "$DATABASE_PASSWORD" falls back to DATABASE_PASSWORD.
+if [ -z "${DATABASE_RESTORE_PASSWORD:-}" ] || [ "${DATABASE_RESTORE_PASSWORD}" = '${DATABASE_PASSWORD}' ] || [ "${DATABASE_RESTORE_PASSWORD}" = '$DATABASE_PASSWORD' ]; then
+    DATABASE_RESTORE_PASSWORD="${DATABASE_PASSWORD:-}"
+fi
+
+# Resolve DATABASE_RESTORE_DIRECTORY the same way backup.sh resolves its folder.
+resolve_restore_directory() {
+    local dir="${1:-./Backups}"
+
+    if [ "$dir" = "/Backups" ] && [ ! -d "/Backups" ]; then
+        printf '%s' "$(pwd)/Backups"
+        return 0
+    fi
+
+    case "$dir" in
+        /*) printf '%s' "$dir" ;;
+        ./*) printf '%s' "$(pwd)/${dir#./}" ;;
+        *) printf '%s' "$(pwd)/$dir" ;;
+    esac
+}
+
+RESTORE_FOLDER="$(resolve_restore_directory "${DATABASE_RESTORE_DIRECTORY:-./Backups}")"
+DUMP_PATH="$RESTORE_FOLDER/$DATABASE_RESTORE_FILENAME"
 
 echo "WARNING: this restore is DESTRUCTIVE."
 echo "  Target database : $DATABASE_RESTORE_NAME on $DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT"
-echo "  Dump file       : $DATABASE_RESTORE_DIRECTORY/$DATABASE_RESTORE_FILENAME"
+echo "  Dump file       : $DUMP_PATH"
 echo ""
 echo "pg_restore runs with --clean --if-exists: every object in that dump is DROPPED"
 echo "from the target database and recreated. Anything currently in that database"
 echo "that the dump also defines will be destroyed. There is no undo."
 echo ""
 
-if [ "$DATABASE_RESTORE_ASSUME_YES" = "1" ]; then
+if [ "${DATABASE_RESTORE_ASSUME_YES:-}" = "1" ]; then
     echo "DATABASE_RESTORE_ASSUME_YES=1 is set, skipping confirmation."
 else
-    read -r -p "Do you want to restore into $DATABASE_RESTORE_NAME? [y/N] " response
+    response=""
+    read -r -p "Do you want to restore into $DATABASE_RESTORE_NAME? [y/N] " response || true
     if [[ "$response" =~ ^([yY][eE][sS]|[yY])+$ ]]
     then
         echo "OK!"
@@ -59,6 +96,11 @@ else
     fi
 fi
 
+if [ ! -s "$DUMP_PATH" ]; then
+    echo "Restore failed: backup file not found or empty: $DUMP_PATH" >&2
+    exit 1
+fi
+
 echo "Starting restore...."
 
 # No `git pull` here, for the reasons in backup.sh: restoring does not update
@@ -66,28 +108,66 @@ echo "Starting restore...."
 # release nor depend on reaching GitHub.
 
 # DATABASE_RESTORE_FILENAME must name a custom-format (-Fc) dump produced by
-# backup.sh — i.e. db-(date of the month).backup. backup.sh used to emit only
-# db-DD.sql / db-DD.tar, so this line pointed at a .backup file that never existed
-# and the restore path was broken out of the box; it now writes exactly that name.
+# backup.sh — i.e. db-(date of the month).backup.
 #
-# --clean --if-exists drops each object before recreating it. backup.sh cannot carry
-# --clean any more (pg_dump ignores it for archive formats), so it has to be applied
-# here to keep the old drop-then-recreate behaviour. --create is intentionally NOT
-# passed: this connects straight to DATABASE_RESTORE_NAME, which per the note above
-# you are expected to have created already.
+# --clean --if-exists drops each object before recreating it. --create is
+# intentionally NOT passed: this connects straight to DATABASE_RESTORE_NAME,
+# which must already exist.
 #
 # host.docker.internal (the DATABASE_RESTORE_HOST config.example.env ships) is
 # this server's own loopback address: the container shares the server's
-# network, and docker-compose.yml publishes PostgreSQL on 127.0.0.1 only. It
-# used to be Docker's host-gateway (the docker0 address), which reaches the
-# port only while it is published on every interface.
+# network, and docker-compose.yml publishes PostgreSQL on 127.0.0.1 only.
 #
-# The folder, the connection and the file are quoted, so a value with a space
-# or a * in it reaches pg_restore as one argument, as config.env holds it.
-sudo docker run --net=host --rm \
---env-file config.env \
---add-host=host.docker.internal:127.0.0.1 \
---volume="$(pwd)$DATABASE_RESTORE_DIRECTORY:/var/lib/postgresql/data" \
-postgres:latest /usr/bin/pg_restore --clean --if-exists --dbname="postgresql://$DATABASE_RESTORE_USERNAME:$DATABASE_RESTORE_PASSWORD@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$DATABASE_RESTORE_NAME" "/var/lib/postgresql/data/$DATABASE_RESTORE_FILENAME"
+# The postgres:15 image matches docker-compose.base.yml's PostgreSQL 15 server.
+# The password rides in PGPASSWORD via `-e PGPASSWORD` (never in argv or
+# --dbname) so special characters work without URL-encoding and `ps` never
+# exposes credentials.
+RESTORE_STATUS=0
+PGPASSWORD="$DATABASE_RESTORE_PASSWORD" docker run --net=host --rm \
+    -e PGPASSWORD \
+    --add-host=host.docker.internal:127.0.0.1 \
+    --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
+    postgres:15 /usr/bin/pg_restore --clean --if-exists --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$DATABASE_RESTORE_NAME" "/var/lib/postgresql/data/$DATABASE_RESTORE_FILENAME" || RESTORE_STATUS=$?
+
+if [ "$RESTORE_STATUS" -ne 0 ]; then
+    echo "Restore failed: pg_restore exited with $RESTORE_STATUS. Check DATABASE_RESTORE_* in config.env and that PostgreSQL is running." >&2
+    exit "$RESTORE_STATUS"
+fi
+
+# Optional ClickHouse analytics restore (--with-clickhouse or RESTORE_CLICKHOUSE=true).
+if [ "$WITH_CLICKHOUSE" = "true" ]; then
+    CH_DAY="${DATABASE_RESTORE_FILENAME#db-}"
+    CH_DAY="${CH_DAY%.backup}"
+    CLICKHOUSE_DIR="${CLICKHOUSE_RESTORE_DIRECTORY:-$RESTORE_FOLDER/clickhouse-$CH_DAY}"
+    CLICKHOUSE_DB="${CLICKHOUSE_DATABASE:-oneuptime}"
+    CLICKHOUSE_USER_NAME="${CLICKHOUSE_USER:-default}"
+    CLICKHOUSE_PASS="${CLICKHOUSE_PASSWORD:-}"
+
+    if [ ! -d "$CLICKHOUSE_DIR" ]; then
+        echo "ClickHouse restore failed: directory not found: $CLICKHOUSE_DIR" >&2
+        exit 1
+    fi
+
+    echo "Starting ClickHouse restore for database $CLICKHOUSE_DB from $CLICKHOUSE_DIR...."
+    for schema_file in "$CLICKHOUSE_DIR"/*.ddl; do
+        [ -e "$schema_file" ] || continue
+        table="$(basename "$schema_file" .ddl)"
+        native_file="$CLICKHOUSE_DIR/${table}.native"
+
+        docker compose exec -T clickhouse \
+            clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
+            --database="$CLICKHOUSE_DB" --query="DROP TABLE IF EXISTS \`$table\`"
+        docker compose exec -T clickhouse \
+            clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
+            --database="$CLICKHOUSE_DB" < "$schema_file"
+        if [ -s "$native_file" ]; then
+            docker compose exec -T clickhouse \
+                clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
+                --database="$CLICKHOUSE_DB" --query="INSERT INTO \`$table\` FORMAT Native" < "$native_file"
+        fi
+    done
+    echo "ClickHouse restore completed successfully."
+fi
 
 echo "Restore Completed"
+echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup, then run npm start."

@@ -3,7 +3,7 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
@@ -828,10 +828,10 @@ test.describe("steps written with a credential", () => {
       0,
     );
     // The sign sits on the title's line, after the title.
-    const titleBox: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("runbook-step-2-title-text").boundingBox())!;
-    const signBox: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("runbook-step-2-no-longer-runs").boundingBox())!;
+    const [titleBox, signBox] = (await boxesInOneFrame([
+      page.getByTestId("runbook-step-2-title-text"),
+      page.getByTestId("runbook-step-2-no-longer-runs"),
+    ])) as [FrameBox, FrameBox];
     expect(signBox.x).toBeGreaterThan(titleBox.x + titleBox.width - 1);
     // At a laptop's width it says it in words.
     expect(signBox.width).toBeGreaterThan(60);
