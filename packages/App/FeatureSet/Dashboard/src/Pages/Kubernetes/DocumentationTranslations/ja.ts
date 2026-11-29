@@ -19,13 +19,13 @@ const TRANSLATION: SetupGuideTranslation = {
     "`my-cluster` をこのクラスターの名前 (例: `prod-us-east-1`) に置き換えます。OneUptime ではこの名前でクラスターが表示されるので、変えないでください。新しい名前は新しいクラスターとして登録されます。",
   "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
     "`--set aiAgent.enabled=true` は、chart の既定どおり **AI 調査** をオンにします。OneUptime AI は Kubernetes AI エージェントを通じて、読み取り専用の kubectl でこのクラスターのインシデントやアラートを調査します。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_API_KEY>` に入ります。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_INGESTION_KEY>` に入ります。",
   "You should see:": "次のように表示されます:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "コレクターと Kubernetes AI エージェント、さらに各ノードに `-logs` と `-ebpf` の Pod が 1 つずつ。これらが `Running` になると、クラスターは **Kubernetes** セクションに自動で表示されます。通常は 1、2 分です。",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI エージェント (既定でオン、読み取り専用)。** `kubernetes-agent-ai-agent` Pod は、同じ API キーを使い、読み取り専用の kubectl (`get`、`describe`、`logs`、`events`、`top`) で OneUptime AI がこのクラスターのインシデントやアラートを調査できるようにします。後で書き込み権限を与えない限り、何も変更できません。確認するには、クラスターを開いて **AI → エージェント** に移動します。不要ですか？ `--set aiAgent.enabled=true` の代わりに `--set aiAgent.enabled=false` を付けてインストールしてください。",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI エージェント (既定でオン、読み取り専用)。** `kubernetes-agent-ai-agent` Pod は、同じ取り込みキーを使い、読み取り専用の kubectl (`get`、`describe`、`logs`、`events`、`top`) で OneUptime AI がこのクラスターのインシデントやアラートを調査できるようにします。後で書き込み権限を与えない限り、何も変更できません。確認するには、クラスターを開いて **AI → エージェント** に移動します。不要ですか？ `--set aiAgent.enabled=true` の代わりに `--set aiAgent.enabled=false` を付けてインストールしてください。",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "名前空間のルールで、エージェントが各名前空間から何を収集するかが決まります。`default`、`production`、`staging` からだけ Pod のログと eBPF データを収集するには:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

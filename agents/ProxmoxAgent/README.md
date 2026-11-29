@@ -60,7 +60,7 @@ Then create a `.env` file next to them:
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -90,7 +90,7 @@ PVE_EXPORTER_URL=your-exporter-host:9221
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) |
+| `ONEUPTIME_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) (legacy alias `ONEUPTIME_TELEMETRY_INGESTION_KEY` is also accepted) |
 | `PROXMOX_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `proxmox.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `proxmox-cluster`) |
 | `PVE_HOST` | Yes | The node whose Proxmox VE API the exporter reads the cluster from and the AI agent queries, e.g. `192.168.1.10`. While its API does not answer, both use the next node in `PVE_NODES` that does (see [When a node goes down](#when-a-node-goes-down)) |
 | `PVE_NODES` | On a cluster | Every node's own API address, comma-separated in square brackets, e.g. `[192.168.1.10,192.168.1.11,192.168.1.12]`: the exporter reads start-on-boot, replication and the subscription from each node in turn, and the agent reads the cluster from the next of them when `PVE_HOST` goes down. Defaults to `PVE_HOST` alone, which is enough for a single node (see [Every node, not just one](#every-node-not-just-one)) |
@@ -425,3 +425,7 @@ docker run --rm --network container:oneuptime-pve-exporter curlimages/curl -s "h
 # ... and one node's start-on-boot and replication data
 docker run --rm --network container:oneuptime-pve-exporter curlimages/curl -s "http://localhost:9221/pve?target=<NODE>&cluster=0&node=1" | head
 ```
+
+## Remote Configuration (OpAMP) Roadmap
+
+Today, **Hosts** in OneUptime already receive centralized collector configuration over [OpAMP](https://oneuptime.com/docs/telemetry/hosts). The Proxmox Agent currently reads its local `otel-collector-config.yaml` and `.env` (using `ONEUPTIME_INGESTION_KEY`, with `ONEUPTIME_TELEMETRY_INGESTION_KEY` accepted as a legacy alias). Planned OpAMP support will let OneUptime push non-secret collector configuration updates remotely while keeping Proxmox API credentials local to the agent host and preserving full backwards compatibility with Docker Compose installs.

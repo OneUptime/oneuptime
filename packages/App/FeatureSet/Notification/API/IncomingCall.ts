@@ -37,7 +37,9 @@ import OnCallDutyPolicyScheduleService, {
   CurrentOnCallInSchedule,
 } from "Common/Server/Services/OnCallDutyPolicyScheduleService";
 import UserService from "Common/Server/Services/UserService";
+import UserCallService from "Common/Server/Services/UserCallService";
 import UserIncomingCallNumberService from "Common/Server/Services/UserIncomingCallNumberService";
+import UserCall from "Common/Models/DatabaseModels/UserCall";
 import UserIncomingCallNumber from "Common/Models/DatabaseModels/UserIncomingCallNumber";
 import ProjectMembership from "Common/Server/Utils/TeamMember/ProjectMembership";
 import Express, {
@@ -902,8 +904,42 @@ async function getUserToCall(
       },
     });
 
-  if (!verifiedIncomingCallNumber || !verifiedIncomingCallNumber.phone) {
-    // No verified incoming call number for this user in this project
+  let routingNumber: Phone | undefined = verifiedIncomingCallNumber?.phone;
+
+  if (!routingNumber) {
+    /*
+     * Fall back to an already-verified Call notification phone number for this
+     * user in this project so responders do not have to verify the exact same
+     * phone number a second time via SMS (issue #11675). The same project
+     * membership check applies.
+     */
+    const verifiedCallNumber: UserCall | null = await UserCallService.findOneBy(
+      {
+        query: {
+          userId: ProjectMembership.userIdWhileMember({
+            userId: userId,
+            projectId: projectId,
+          }),
+          projectId: projectId,
+          isVerified: true,
+        },
+        select: {
+          phone: true,
+        },
+        sort: {
+          createdAt: SortOrder.Ascending,
+        },
+        props: {
+          isRoot: true,
+        },
+      },
+    );
+
+    routingNumber = verifiedCallNumber?.phone;
+  }
+
+  if (!routingNumber) {
+    // No verified incoming call or call notification number for this user in this project
     return null;
   }
 
@@ -922,7 +958,7 @@ async function getUserToCall(
 
   return {
     userId: userId,
-    phoneNumber: verifiedIncomingCallNumber.phone,
+    phoneNumber: routingNumber,
     name: user?.name?.toString(),
     email: user?.email?.toString(),
   };

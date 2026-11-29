@@ -54,8 +54,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 변수 | 필수 | 설명 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 예 | OneUptime 인스턴스의 URL(예: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | 텔레메트리 수집 키, 1단계에서 선택한 키 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 예 | 텔레메트리 수집 키, 1단계에서 선택한 키 |",
   "| `VMWARE_VCENTER_NAME` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the `vmware.vcenter.name` resource attribute. Keep it stable — changing it registers a new vCenter (default: `vmware-vcenter`) |":
     "| `VMWARE_VCENTER_NAME` | 예 | 이 vCenter가 OneUptime에 등록되는 이름. 모든 메트릭에 `vmware.vcenter.name` 리소스 속성으로 찍힙니다. 바꾸지 마세요. 바꾸면 새 vCenter로 등록됩니다(기본값: `vmware-vcenter`) |",
   "| `VCENTER_ENDPOINT` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** `/sdk`, e.g. `https://vcsa.example.com` |":
@@ -182,8 +182,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `VCENTER_INSECURE_SKIP_VERIFY=true`는 vCenter의 기본 자체 서명(VMCA) 인증서를 받아들입니다.",
   "It holds a password, so make it private, then start the agent:":
     "비밀번호가 들어 있으므로 파일을 비공개로 만든 다음 에이전트를 시작하세요:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "에이전트는 `docker-compose.yml` 옆의 `.env` 파일에서 이 값들을 읽습니다. 값을 바꾼 뒤에는 `docker-compose.yml`이 있는 폴더에서 `docker compose up -d`로 적용하세요.",
   "| `VCENTER_PASSWORD` | Yes | That user's password. If it contains `$`, `#`, spaces or quotes, single-quote it in `.env` — see **vCenter rejects the login** under Troubleshooting |":

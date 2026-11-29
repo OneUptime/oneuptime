@@ -68,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true
 ```
@@ -78,7 +78,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=gke-autopilot
@@ -89,7 +89,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=eks-fargate
@@ -100,7 +100,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=openshift
@@ -409,7 +409,7 @@ kubectl create secret generic oneuptime-ingestion-key \
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
-  --set oneuptime.apiKey="" \
+  --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
@@ -435,7 +435,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production","staging"],"scopes":["podLogs","ebpfDiscovery"]}]'
 ```
@@ -612,7 +612,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set logs.enabled=false
 ```
@@ -744,7 +744,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="prod" \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -810,7 +810,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set ebpf.enabled=false
 ```
@@ -1232,7 +1232,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 3. OneUptime에 키가 받아들여지는지 물어보세요(`200`은 유효, `401`은 알 수 없거나 취소됨):
 
 ```bash
-curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/validate
+curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/v1/validate
 ```
 
 4. `401`이 반환되면 릴리스의 키가 잘못되었거나 취소된 것입니다. **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**에서 유효한 키를 복사해 배포하세요:
@@ -1240,7 +1240,7 @@ curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/val
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --reset-then-reuse-values \
-  --set oneuptime.apiKey=<LIVE_KEY>
+  --set oneuptime.ingestionKey=<LIVE_KEY>
 ```
 
 5. `oneuptime.url`이 올바르고 클러스터가 네트워크를 통해 도달할 수 있는지 확인하세요.

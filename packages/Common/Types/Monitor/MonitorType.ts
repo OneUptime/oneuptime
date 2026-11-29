@@ -484,7 +484,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.Host,
         title: "Host",
         description:
-          "CPU, memory, disk, network, and load for hosts running the Infrastructure Agent.",
+          "CPU, memory, disk, network, and load for hosts running the OpenTelemetry Collector.",
         icon: IconProp.Server,
         keywords: [
           "server",
@@ -715,7 +715,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.Server,
         title: "Server / VM",
         description:
-          "Any server, VM, or machine, reporting in through the OneUptime agent.",
+          "Legacy lightweight server monitor using the Infrastructure Agent. Use Hosts and Host monitors for new servers.",
         icon: IconProp.Cube,
         keywords: [
           "vm",

@@ -68,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true
 ```
@@ -78,7 +78,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=gke-autopilot
@@ -89,7 +89,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=eks-fargate
@@ -100,7 +100,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=openshift
@@ -409,7 +409,7 @@ kubectl create secret generic oneuptime-ingestion-key \
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
-  --set oneuptime.apiKey="" \
+  --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
@@ -435,7 +435,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production","staging"],"scopes":["podLogs","ebpfDiscovery"]}]'
 ```
@@ -612,7 +612,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set logs.enabled=false
 ```
@@ -744,7 +744,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="prod" \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -810,7 +810,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set ebpf.enabled=false
 ```
@@ -1232,7 +1232,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 3. OneUptime से पूछें कि आपकी कुंजी स्वीकार होती है या नहीं (`200` यानी मान्य, `401` यानी अज्ञात या रद्द):
 
 ```bash
-curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/validate
+curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/v1/validate
 ```
 
 4. अगर जवाब `401` है, तो आपकी रिलीज़ की कुंजी गलत है या रद्द कर दी गई है। **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से एक चालू कुंजी कॉपी करें और उसे डिप्लॉय करें:
@@ -1240,7 +1240,7 @@ curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/val
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --reset-then-reuse-values \
-  --set oneuptime.apiKey=<LIVE_KEY>
+  --set oneuptime.ingestionKey=<LIVE_KEY>
 ```
 
 5. जाँचें कि `oneuptime.url` सही है और क्लस्टर नेटवर्क पर उस तक पहुँच सकता है।

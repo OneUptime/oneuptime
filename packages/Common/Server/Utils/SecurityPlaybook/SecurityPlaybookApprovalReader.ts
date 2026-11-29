@@ -69,6 +69,7 @@ import SecurityEventConnectionService from "../../Services/SecurityEventConnecti
 import SecurityPlaybookRunService from "../../Services/SecurityPlaybookRunService";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
+  getIndicatorMatchedValue,
 } from "../../Services/ThreatIntelIndicatorService";
 import UserService from "../../Services/UserService";
 import FeedPersonName from "../Feed/FeedPersonName";
@@ -846,9 +847,10 @@ export default class SecurityPlaybookApprovalReader {
           now: OneUptimeDate.getCurrentDate(),
         });
 
+      // What each indicator answers for: an address inside a range too (#11518).
       const known: Set<string> = new Set(
         indicators.map((indicator: ActiveIndicator): string => {
-          return indicator.indicatorValue.trim().toLowerCase();
+          return getIndicatorMatchedValue(indicator).trim().toLowerCase();
         }),
       );
 

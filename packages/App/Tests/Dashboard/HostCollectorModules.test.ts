@@ -28,9 +28,12 @@ import {
 } from "../../FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorConfigVersions";
 import {
   DEFAULT_HOST_ADD_OPTION,
+  HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
+  HOST_ADD_AI_AGENT_STEP_TITLE,
   HOST_ADD_OPTIONS,
   HOST_ADD_PLACEHOLDER_NOTE,
   HostAddOption,
+  getHostAddAiAgentCommand,
   getHostAddCommand,
   getHostAddGuide,
   getHostAddOptionForOsType,
@@ -970,6 +973,59 @@ describe("the Add Host guide", () => {
     expect(guide.steps[0]!.description).toContain(
       "It also stops the collector installed by hand (otelcol-contrib)",
     );
+  });
+
+  test("optional Host AI agent toggle adds a Linux install step using ONEUPTIME_INGESTION_KEY", () => {
+    const linuxGuide: ReturnType<typeof getHostAddGuide> = getHostAddGuide({
+      oneuptimeUrl: `${URL}/`,
+      apiKey: KEY,
+      option: "linux",
+      includeAiAgent: true,
+    });
+
+    expect(linuxGuide.steps).toHaveLength(2);
+    expect(linuxGuide.steps[1]!.title).toBe(HOST_ADD_AI_AGENT_STEP_TITLE);
+    expect(linuxGuide.steps[1]!.description).toBe(
+      HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
+    );
+    expect(DASHBOARD_EN[HOST_ADD_AI_AGENT_STEP_TITLE]).toBe(
+      HOST_ADD_AI_AGENT_STEP_TITLE,
+    );
+    expect(DASHBOARD_EN[HOST_ADD_AI_AGENT_STEP_DESCRIPTION]).toBe(
+      HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
+    );
+    expect(linuxGuide.steps[1]!.markdown).toContain(
+      getHostAddAiAgentCommand({ oneuptimeUrl: URL, apiKey: KEY }),
+    );
+    expect(linuxGuide.steps[1]!.markdown).toContain(
+      `curl -fsSL ${URL}/install/host-ai-agent -o install.sh`,
+    );
+    expect(linuxGuide.steps[1]!.markdown).toContain(
+      `ONEUPTIME_INGESTION_KEY=${KEY}`,
+    );
+    expect(linuxGuide.steps[1]!.note).toBeUndefined();
+
+    // Without a selected key, the AI agent step also shows the placeholder note.
+    const placeholderGuide: ReturnType<typeof getHostAddGuide> =
+      getHostAddGuide({
+        oneuptimeUrl: URL,
+        apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
+        option: "linux",
+        includeAiAgent: true,
+      });
+    expect(placeholderGuide.steps[1]!.note).toBe(HOST_ADD_PLACEHOLDER_NOTE);
+
+    // Non-Linux options never append the Linux-only Host AI agent step.
+    for (const option of ["windows", "darwin"] as Array<HostAddOption>) {
+      expect(
+        getHostAddGuide({
+          oneuptimeUrl: URL,
+          apiKey: KEY,
+          option,
+          includeAiAgent: true,
+        }).steps,
+      ).toHaveLength(1);
+    }
   });
 });
 

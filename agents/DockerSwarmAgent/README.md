@@ -42,7 +42,7 @@ Then create a `.env`:
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -75,7 +75,7 @@ The cluster auto-registers in OneUptime on first telemetry (keyed by `DOCKER_SWA
 | Variable                            | Required | Default                 | Notes                                                                                        |
 | ----------------------------------- | -------- | ----------------------- | -------------------------------------------------------------------------------------------- |
 | `ONEUPTIME_URL`                     | yes      | `https://oneuptime.com` | Your OneUptime instance                                                                      |
-| `ONEUPTIME_SERVICE_TOKEN`           | yes      | —                       | Telemetry ingestion key                                                                      |
+| `ONEUPTIME_INGESTION_KEY`           | yes      | —                       | Telemetry ingestion key (legacy alias `ONEUPTIME_SERVICE_TOKEN` is also accepted)            |
 | `DOCKER_SWARM_CLUSTER_NAME`         | yes      | `docker-swarm`          | The cluster join key (matches the cluster's Name in OneUptime)                               |
 | `DOCKER_SWARM_NODE_NAME`            | no       | empty                   | This node's name, stamped as `docker.swarm.node.name`; `install.sh` writes the node's hostname |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | no       | `300`                   | How often the poller refreshes the inventory snapshot                                        |
@@ -103,7 +103,7 @@ sh install.sh
 
 ## AI agent
 
-`docker-compose.yml` also runs the **OneUptime AI agent** for the swarm: a third container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent`), that runs the `docker` commands OneUptime AI asks for while it investigates an incident or alert on this cluster. Like the inventory poller it **must run on a manager node**: on a worker it runs nothing and does not register for the cluster until the node is a manager, and `install.sh` leaves it out on a node that is not a manager (removing one it installed there before). It shares the collector's `.env` (`ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN`, `DOCKER_SWARM_CLUSTER_NAME`), so it serves exactly the cluster the collector reports, and it appears on the cluster's **AI → AI agent** page in OneUptime.
+`docker-compose.yml` also runs the **OneUptime AI agent** for the swarm: a third container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent`), that runs the `docker` commands OneUptime AI asks for while it investigates an incident or alert on this cluster. Like the inventory poller it **must run on a manager node**: on a worker it runs nothing and does not register for the cluster until the node is a manager, and `install.sh` leaves it out on a node that is not a manager (removing one it installed there before). It shares the collector's `.env` (`ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `DOCKER_SWARM_CLUSTER_NAME`), so it serves exactly the cluster the collector reports, and it appears on the cluster's **AI → AI agent** page in OneUptime.
 
 - **Read-only by default.** It runs commands such as `docker node ls`, `docker service ls`, `docker service ps NAME` and `docker service logs --tail 200 NAME`, never `service create`/`rm`, `stack deploy`/`rm`, secrets, configs, `exec` or docker's global flags. Environment values in `docker service inspect` output are masked before anything leaves the node.
 - **Fixes are opt-in.** Set `ONEUPTIME_AI_ALLOW_WRITES=true` in `.env` and run `docker compose up -d` (or run `install.sh` with it: it writes `ONEUPTIME_AI_ALLOW_WRITES`, `ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`, `ONEUPTIME_AI_WRITE_TARGETS` and `ONEUPTIME_AI_PROTECTED_TARGETS` into `.env`, and a re-run keeps what `.env` already has for the last four unless you pass that variable) to let it roll a named service (`docker service update --force`), roll it back or scale it. `ONEUPTIME_AI_FIXES` beside it says whether each fix needs approval (`ask-for-approval`, `automatic` or `bypass-approval`), and the cluster's AI agent page in OneUptime shows it, read-only. Draining a node always needs a person's approval. `ONEUPTIME_AI_WRITE_TARGETS` (comma-separated globs of service and node names) limits what fixes may touch; `ONEUPTIME_AI_PROTECTED_TARGETS` adds services it must never change. It never changes itself, the collector or the inventory poller.
@@ -124,7 +124,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 ```
 
 - **No inventory appears**: confirm the poller is on a manager (`docker node ls` works there). Check `docker compose logs oneuptime-docker-swarm-inventory` for `failed to emit ...` lines.
-- **Cluster not appearing at all**: check the collector logs and that `ONEUPTIME_SERVICE_TOKEN` / `ONEUPTIME_URL` are correct.
+- **Cluster not appearing at all**: check the collector logs and that `ONEUPTIME_INGESTION_KEY` / `ONEUPTIME_URL` are correct.
 - **Status flaps to Disconnected**: the cluster is marked disconnected after 15 minutes without telemetry; make sure the collector container stays up.
 
 ### Collector exits with "client version is too new"

@@ -294,7 +294,7 @@ describe("agents/StorageArrayAgent/otel-collector-config.powerscale.yaml", () =>
     expect(CONFIG.exporters.otlphttp).toEqual({
       endpoint: "${env:ONEUPTIME_URL}/otlp",
       headers: {
-        "x-oneuptime-token": "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+        "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
       },
     });
   });
@@ -348,7 +348,7 @@ describe("agents/StorageArrayAgent/otel-collector-config.powerscale.yaml", () =>
     const install = fs.readFileSync(path.join(AGENT_DIR, "install.sh"), "utf8");
     const written = new Set([
       "ONEUPTIME_URL",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "STORAGE_ARRAY_NAME",
       "STORAGE_SYSTEM",
       "POWERSCALE_ENDPOINT",
@@ -502,7 +502,7 @@ describe("install.sh for a PowerScale cluster", () => {
     );
     expect(envLines(run.envFile)).toEqual({
       ONEUPTIME_URL: "'https://oneuptime.example.com'",
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: `'${INGESTION_KEY}'`,
+      ONEUPTIME_INGESTION_KEY: `'${INGESTION_KEY}'`,
       STORAGE_ARRAY_NAME: "'ps-prod'",
       STORAGE_SYSTEM: "dell.powerscale",
       STORAGE_ARRAY_COLLECTOR_CONFIG: CONFIG_NAME,

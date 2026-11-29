@@ -6,6 +6,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import BadDataException from "../../Types/Exception/BadDataException";
+import Includes from "../../Types/BaseDatabase/Includes";
 import ObjectID from "../../Types/ObjectID";
 import SecurityEventConnectorProvider from "../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import {
@@ -15,26 +16,43 @@ import {
   THREAT_INTEL_POLL_INTERVAL_MIN_IN_MINUTES,
 } from "../../Types/SecurityEvent/ThreatIntelConstants";
 import ThreatIntelFeedType, {
+  THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND,
   THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES,
   isThreatIntelFeedType,
   readThreatIntelFeedType,
 } from "../../Types/SecurityEvent/ThreatIntelFeedType";
 import DataSourceEgressGuard from "../Utils/DataSource/EgressGuard";
 import RelationValueUtil from "../Utils/Database/RelationValueUtil";
+import { normalizeLapiUrl } from "../Utils/SecurityEvent/Response/CrowdSecLapiClient";
 import TaxiiClient from "../Utils/SecurityEvent/ThreatIntel/TaxiiClient";
 import ThreatIntelListSource from "../Utils/SecurityEvent/ThreatIntel/ThreatIntelListSource";
 
 /*
  * What each source needs, said in the words the feed form shows: a TAXII
  * feed reads a collection, a list feed a list's address, a Google SecOps
- * feed a connection. Fields of another source are refused rather than kept,
- * so a feed never holds a credential it does not use.
+ * feed a connection, a CrowdSec feed its Local API with a bouncer's key.
+ * Fields of another source are refused rather than kept, so a feed never
+ * holds a credential it does not use.
  */
 const TAXII_ONLY_FIELDS: Array<{ key: keyof Model; title: string }> = [
   { key: "apiRootUrl", title: "TAXII API root URL" },
   { key: "collectionId", title: "Collection ID" },
   { key: "apiToken", title: "API token" },
 ];
+
+// What a source is called in a message that says a field is not its own.
+function sourceName(feedType: ThreatIntelFeedType): string {
+  switch (feedType) {
+    case ThreatIntelFeedType.List:
+      return "list";
+    case ThreatIntelFeedType.CrowdSec:
+      return "CrowdSec";
+    case ThreatIntelFeedType.GoogleSecOps:
+      return "Google SecOps";
+    default:
+      return "TAXII";
+  }
+}
 
 /*
  * A user name and password, which a TAXII collection and a list behind a
@@ -109,13 +127,24 @@ export class Service extends ProjectReferencesService<Model> {
    */
   private validateFeed(data: {
     apiRootUrl?: string | undefined;
+    // The feed's source, when the write says it: an update's is read later.
+    feedType?: ThreatIntelFeedType | undefined;
     collectionId?: string | undefined;
     pollIntervalInMinutes?: number | undefined;
     minimumConfidence?: number | undefined;
     indicatorConfidence?: number | null | undefined;
     listUrl?: string | undefined;
   }): void {
-    if (data.apiRootUrl !== undefined && data.apiRootUrl !== null) {
+    /*
+     * A TAXII API root, or the Local API a CrowdSec feed reads: both an
+     * http(s) address with no query or fragment. A new CrowdSec feed's is
+     * read in its own words, as a bouncer's api_url (validateCrowdSecSource).
+     */
+    if (
+      data.apiRootUrl !== undefined &&
+      data.apiRootUrl !== null &&
+      data.feedType !== ThreatIntelFeedType.CrowdSec
+    ) {
       TaxiiClient.validateApiRootUrl(data.apiRootUrl);
     }
 
@@ -176,6 +205,8 @@ export class Service extends ProjectReferencesService<Model> {
     feed: Partial<Record<keyof Model, unknown>>;
     // The fields the write sets.
     written: Partial<Record<keyof Model, unknown>>;
+    // A new feed's: what it must be made with.
+    isCreate?: boolean | undefined;
   }): Promise<void> {
     const { feedType, feed, written } = data;
 
@@ -192,12 +223,19 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
+    if (feedType === ThreatIntelFeedType.CrowdSec) {
+      await this.validateCrowdSecSource({
+        feed,
+        written,
+        isCreate: data.isCreate === true,
+      });
+      return;
+    }
+
     for (const field of TAXII_ONLY_FIELDS) {
       if (hasValue(written[field.key])) {
         throw new BadDataException(
-          `${field.title} is for a TAXII collection. A ${
-            feedType === ThreatIntelFeedType.List ? "list" : "Google SecOps"
-          } feed does not use it: leave it empty.`,
+          `${field.title} is for a TAXII collection. A ${sourceName(feedType)} feed does not use it: leave it empty.`,
         );
       }
     }
@@ -206,7 +244,7 @@ export class Service extends ProjectReferencesService<Model> {
       for (const field of BASIC_AUTH_FIELDS) {
         if (hasValue(written[field.key])) {
           throw new BadDataException(
-            `${field.title} is for a TAXII collection or a list behind a sign-in. A Google SecOps feed does not use it: leave it empty.`,
+            `${field.title} is for a TAXII collection or a list behind a sign-in. A ${sourceName(feedType)} feed does not use it: leave it empty.`,
           );
         }
       }
@@ -276,6 +314,62 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * A CrowdSec feed (#11521) reads its Local API as a bouncer does: the
+   * Local API's URL, read by every poll, and a bouncer's key, required when
+   * the feed is made and replaced, never cleared, after. A TAXII
+   * collection's, a list's or a connection's fields are refused.
+   */
+  private async validateCrowdSecSource(data: {
+    feed: Partial<Record<keyof Model, unknown>>;
+    written: Partial<Record<keyof Model, unknown>>;
+    isCreate: boolean;
+  }): Promise<void> {
+    const { feed, written } = data;
+
+    for (const field of [
+      { key: "collectionId", title: "Collection ID" },
+      { key: "listUrl", title: "List URL" },
+      ...BASIC_AUTH_FIELDS,
+    ] as Array<{ key: keyof Model; title: string }>) {
+      if (hasValue(written[field.key])) {
+        throw new BadDataException(
+          `${field.title} is not a CrowdSec feed's: it reads its Local API with a bouncer's key. Leave it empty.`,
+        );
+      }
+    }
+
+    if (hasValue(written["securityEventConnectionId"])) {
+      throw new BadDataException(
+        "A CrowdSec feed reads its Local API itself, with a bouncer's key: it reads through no connection. Leave the connection empty.",
+      );
+    }
+
+    if (!hasValue(feed["apiRootUrl"])) {
+      throw new BadDataException(
+        "Local API URL is required: where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url, such as http://127.0.0.1:8080.",
+      );
+    }
+
+    if (hasValue(written["apiRootUrl"])) {
+      const lapiUrl: string = normalizeLapiUrl(String(written["apiRootUrl"]));
+
+      // A form error, not a poll that fails forever.
+      await DataSourceEgressGuard.assertUrlAllowed(lapiUrl, {
+        targetLabel: "CrowdSec Local API",
+      });
+    }
+
+    if (
+      (data.isCreate && !hasValue(written["apiToken"])) ||
+      ("apiToken" in written && !hasValue(written["apiToken"]))
+    ) {
+      throw new BadDataException(
+        `Bouncer API key is required: the key \`${THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND}\` prints on the CrowdSec host.`,
+      );
+    }
+  }
+
   private readFeedType(value: unknown): ThreatIntelFeedType {
     if (
       value !== undefined &&
@@ -283,7 +377,7 @@ export class Service extends ProjectReferencesService<Model> {
       !isThreatIntelFeedType(value)
     ) {
       throw new BadDataException(
-        "Source must be a TAXII collection (taxii), a list of indicators (list) or Google SecOps (google-secops).",
+        "Source must be a TAXII collection (taxii), a list of indicators (list), Google SecOps (google-secops) or CrowdSec decisions (crowdsec).",
       );
     }
 
@@ -309,6 +403,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     this.validateFeed({
       apiRootUrl: createBy.data.apiRootUrl,
+      feedType,
       collectionId: createBy.data.collectionId,
       pollIntervalInMinutes: createBy.data.pollIntervalInMinutes,
       minimumConfidence: createBy.data.minimumConfidence,
@@ -334,6 +429,7 @@ export class Service extends ProjectReferencesService<Model> {
       projectId: createBy.data.projectId || createBy.props.tenantId,
       feed: written,
       written,
+      isCreate: true,
     });
 
     return { createBy, carryForward: null };
@@ -376,7 +472,16 @@ export class Service extends ProjectReferencesService<Model> {
      */
     const { repointed } = await this.validateSourceOnUpdate(updateBy);
 
-    return { updateBy, carryForward: { repointed } };
+    /*
+     * A new key is another bouncer of a CrowdSec feed's Local API (#11521),
+     * at another place in its decision stream: onUpdateSuccess starts the
+     * feed's cursor again once it knows which feeds are CrowdSec's. Read
+     * after the write, so rotating a TAXII token reads nothing first.
+     */
+    const tokenWritten: boolean =
+      updateBy.data.apiToken !== undefined && updateBy.data.apiToken !== null;
+
+    return { updateBy, carryForward: { repointed, tokenWritten } };
   }
 
   /*
@@ -495,27 +600,54 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
-    if (
-      (onUpdate.carryForward as { repointed?: boolean } | null)?.repointed ===
-      true
-    ) {
-      for (const updatedItemId of updatedItemIds) {
-        /*
-         * Cannot recurse: this inner update carries no source field, so its
-         * own onBeforeUpdate flags nothing.
-         */
-        await this.updateOneById({
-          id: updatedItemId,
-          data: {
-            cursor: null as unknown as string,
-            nextPageToken: null as unknown as string,
-            lastPolledAt: null as unknown as Date,
-          },
-          props: {
-            isRoot: true,
-          },
+    const carried: { repointed?: boolean; tokenWritten?: boolean } | null =
+      onUpdate.carryForward as {
+        repointed?: boolean;
+        tokenWritten?: boolean;
+      } | null;
+
+    let repointedIds: Array<ObjectID> = [];
+
+    if (carried?.repointed === true) {
+      repointedIds = updatedItemIds;
+    } else if (carried?.tokenWritten === true && updatedItemIds.length > 0) {
+      // The feeds a new key repoints: CrowdSec's, whose key is a bouncer.
+      const feeds: Array<Model> = await this.findBy({
+        query: { _id: new Includes(updatedItemIds) },
+        select: { _id: true, feedType: true },
+        skip: 0,
+        limit: updatedItemIds.length,
+        props: { isRoot: true },
+      });
+
+      repointedIds = feeds
+        .filter((feed: Model): boolean => {
+          return (
+            readThreatIntelFeedType(feed.feedType) ===
+            ThreatIntelFeedType.CrowdSec
+          );
+        })
+        .map((feed: Model): ObjectID => {
+          return feed.id!;
         });
-      }
+    }
+
+    for (const updatedItemId of repointedIds) {
+      /*
+       * Cannot recurse: this inner update carries no source field and no
+       * key, so its own onBeforeUpdate flags nothing.
+       */
+      await this.updateOneById({
+        id: updatedItemId,
+        data: {
+          cursor: null as unknown as string,
+          nextPageToken: null as unknown as string,
+          lastPolledAt: null as unknown as Date,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
     }
 
     return onUpdate;

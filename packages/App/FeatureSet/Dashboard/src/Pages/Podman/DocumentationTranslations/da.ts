@@ -18,8 +18,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Start derefter OneUptime AI-agenten ved siden af, med samme URL, nøgle og værtsnavn. **AI-undersøgelser er slået til som standard**: mens OneUptime AI undersøger en hændelse eller advarsel på denne vært, kører den skrivebeskyttede `docker`-kommandoer gennem AI-agenten mod Podmans Docker-kompatible socket, og den ændrer intet, medmindre du tillader rettelser; se **OneUptime AI-agenten** under Avanceret. Spring denne kommando over for at køre collectoren uden AI-undersøgelser.",
   "Replace `my-podman-host` with a name for this host, such as `prod-podman-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "Erstat `my-podman-host` med et navn til denne vært, f.eks. `prod-podman-01`. Det er sådan, værten vises i OneUptime, så hold det stabilt: et nyt navn registrerer en ny vært.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Vælg en indtagelsesnøgle i trin 1 for at udfylde `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Vælg en indtagelsesnøgle i trin 1 for at udfylde `<YOUR_INGESTION_KEY>`.",
   "Look for this line in the logs:": "Kig efter denne linje i protokollerne:",
   "Once the agent connects, the host appears automatically in the **Podman** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "Så snart agenten forbinder, vises værten automatisk i afsnittet **Podman**, som regel inden for et minuts tid. OneUptime AI-agenten vises som Forbundet på værtens side **AI → AI-agent** og nederst i dens **Oversigt**.",
@@ -29,8 +29,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabel | Påkrævet | Beskrivelse |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | URL'en til din OneUptime-instans (f.eks. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | Ja | Telemetri-indtagelsesnøglen fra trin 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Telemetri-indtagelsesnøglen fra trin 1 |",
   "| `PODMAN_HOST_NAME` | No | Friendly name for this host. Defaults to `podman-host` |":
     "| `PODMAN_HOST_NAME` | Nej | Et genkendeligt navn til denne vært. Standard er `podman-host` |",
   "| `DOCKER_API_VERSION` | No | Docker API version the agent speaks to the Podman socket. Empty by default: the agent negotiates it with the socket. Set it only to pin a version (see Troubleshooting) |":

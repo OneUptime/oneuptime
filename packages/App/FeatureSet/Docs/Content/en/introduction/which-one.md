@@ -61,7 +61,7 @@ Most of OneUptime needs nothing installed: install something only to reach what 
 | Install | What it does | Install it when | Key it takes |
 | --- | --- | --- | --- |
 | [Custom probe](/docs/probe/custom-probe) | Runs your monitors' checks from inside your network. | What you check is behind your firewall. OneUptime's own probes check what is public. | Its own probe ID and key |
-| [Infrastructure agent](/docs/monitor/server-monitor) | Reports one machine's CPU, memory, disks and processes to a Server / VM monitor. | You want one monitor of one server, with criteria on its numbers. | The monitor's secret key |
+| [Infrastructure agent](/docs/monitor/server-monitor) | Reports one machine's CPU, memory, disks and processes to a legacy Server / VM monitor. | You maintain an existing Server / VM monitor; use Hosts for new servers. | The monitor's secret key |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Sends a machine's metrics, logs and processes. **Add Host** installs it with one command. | You want a machine under **Hosts**, with its telemetry. | An ingestion key |
 | [Kubernetes agent](/docs/telemetry/kubernetes-agent) | Collects a cluster's metrics, events, logs and traces. You install it with Helm. | You run Kubernetes. | An ingestion key |
 | [Runner](/docs/runbooks/agents) | Runs runbook steps, such as Bash, SSH and kubectl, inside your infrastructure. | Your runbooks need to reach your own hosts and clusters. | Its own Runner ID and key |
@@ -89,12 +89,12 @@ A status page speaks in incidents and in the names you give your monitors; a das
 
 ## Server / VM monitor or Hosts?
 
-Both track CPU, memory, disks and processes on a machine. Pick by whether you want a simple uptime monitor with criteria or full host telemetry.
+Use Hosts for all new Linux, Windows and macOS servers. Server / VM monitors are legacy: existing ones keep working, and Create Monitor no longer offers them.
 
 | Choice | What it gives you | Use it when |
 | --- | --- | --- |
-| [Server / VM monitor](/docs/monitor/server-monitor) | A monitor fed by the Infrastructure Agent, with criteria that raise alerts or incidents on CPU, memory, disk or processes. | You want threshold-based alerting and uptime tracking for individual servers or VMs. |
-| [Hosts](/docs/telemetry/hosts) | Full host telemetry fed by the OpenTelemetry Collector, with metrics, logs, processes and links to services and traces. | You want fleet-wide infrastructure observability tied into logs, metrics and traces. |
+| [Server / VM monitor](/docs/monitor/server-monitor) | Legacy monitor fed by the Infrastructure Agent, with criteria that raise alerts or incidents on CPU, memory, disk or processes. | You already have Server / VM monitors running and want to keep them as they are. |
+| [Hosts](/docs/telemetry/hosts) | Recommended for all new servers: OpenTelemetry Collector managed over OpAMP, with metrics, logs, processes, Host monitors and links to services and traces. | You are onboarding any new server or VM, or want fleet-wide infrastructure observability and remote config. |
 
 A Server / VM monitor uses the monitor's secret key; Hosts uses an ingestion key.
 

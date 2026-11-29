@@ -96,7 +96,7 @@ export function getPowerScaleEnvFile(data: {
 }): string {
   return [
     `ONEUPTIME_URL=${data.oneuptimeUrl}`,
-    `ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}`,
+    `ONEUPTIME_INGESTION_KEY=${data.apiKey}`,
     `STORAGE_ARRAY_NAME=${shellQuote(data.arrayName)}`,
     "STORAGE_SYSTEM=dell.powerscale",
     `STORAGE_ARRAY_COLLECTOR_CONFIG=${POWERSCALE_COLLECTOR_CONFIG}`,
@@ -217,7 +217,7 @@ function getEnvironmentVariablesTopic(
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${input.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`STORAGE_ARRAY_NAME\` | Yes | The name this cluster registers under in OneUptime, stamped on every metric as \`storage.array.name\`. Keep it stable — changing it registers a new storage array |
 | \`STORAGE_SYSTEM\` | Yes | \`dell.powerscale\` |
 | \`STORAGE_ARRAY_COLLECTOR_CONFIG\` | Yes | \`${POWERSCALE_COLLECTOR_CONFIG}\` |

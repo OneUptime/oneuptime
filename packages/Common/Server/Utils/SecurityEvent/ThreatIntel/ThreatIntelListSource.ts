@@ -9,6 +9,10 @@ import {
   THREAT_INTEL_LIST_MAX_INDICATORS,
   THREAT_INTEL_LIST_VALID_DAYS,
 } from "../../../../Types/SecurityEvent/ThreatIntelFeedType";
+import {
+  THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH,
+  THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH,
+} from "../../../../Types/SecurityEvent/ThreatIntelConstants";
 import IndicatorListParser, {
   IndicatorListParseResult,
 } from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorListParser";
@@ -24,9 +28,10 @@ import {
 } from "./IndicatorRows";
 
 /*
- * A list feed's poll: download the list (one IP address, domain, URL or file
- * hash a line - abuse.ch's Feodo Tracker, the Emerging Threats blocklists,
- * the Tor exit nodes, a team's own list), read it with IndicatorListParser,
+ * A list feed's poll: download the list (one IP address, address range,
+ * domain, URL or file hash a line - abuse.ch's Feodo Tracker, the Emerging
+ * Threats blocklists, the Tor exit nodes, CrowdSec's Console blocklists with
+ * IP aggregation on, a team's own list), read it with IndicatorListParser,
  * and keep the feed's indicators the same as the list:
  *
  *   - every value on the list is written as the latest version of its
@@ -58,7 +63,11 @@ export interface ListFeedPollResult {
   lines: number;
   // Indicators on the list now.
   indicators: number;
+  // Of them, the address ranges (#11518).
+  ranges: number;
   duplicates: number;
+  // Address ranges too broad to match, left out.
+  broadRanges: number;
   unsupported: number;
   overLimit: number;
   // The list is the one last written, so nothing was written.
@@ -238,16 +247,25 @@ export default class ThreatIntelListSource {
       maxValues: THREAT_INTEL_LIST_MAX_INDICATORS,
     });
 
-    if (parsed.values.length === 0 && parsed.unsupported > 0) {
+    if (
+      parsed.values.length === 0 &&
+      parsed.unsupported + parsed.broadRanges > 0
+    ) {
       throw new BadDataException(
-        `The list has ${plural(parsed.unsupported, "line", "lines")} but no IP address, domain, URL or file hash OneUptime can match. Check that the address downloads a list with one indicator a line.`,
+        `The list has ${plural(parsed.unsupported + parsed.broadRanges, "line", "lines")} but no IP address, address range, domain, URL or file hash OneUptime can match${
+          parsed.broadRanges > 0
+            ? ` (${plural(parsed.broadRanges, "address range is", "address ranges are")} too broad to match)`
+            : ""
+        }. Check that the address downloads a list with one indicator a line.`,
       );
     }
 
     const result: ListFeedPollResult = {
       lines: parsed.lines,
       indicators: parsed.values.length,
+      ranges: parsed.ranges,
       duplicates: parsed.duplicates,
+      broadRanges: parsed.broadRanges,
       unsupported: parsed.unsupported,
       overLimit: parsed.overLimit,
       unchanged: false,
@@ -365,10 +383,15 @@ export default class ThreatIntelListSource {
 
   // What a poll did, in the words the feed's Last poll shows.
   public static describeResult(result: ListFeedPollResult): string {
+    const ranges: string =
+      result.ranges > 0
+        ? ` (${plural(result.ranges, "address range", "address ranges")})`
+        : "";
+
     const parts: Array<string> = [
       result.unchanged
-        ? `The list has not changed: ${plural(result.indicators, "indicator", "indicators")}`
-        : `Read ${plural(result.indicators, "indicator", "indicators")} from the list`,
+        ? `The list has not changed: ${plural(result.indicators, "indicator", "indicators")}${ranges}`
+        : `Read ${plural(result.indicators, "indicator", "indicators")}${ranges} from the list`,
     ];
 
     if (result.letGo > 0) {
@@ -377,9 +400,15 @@ export default class ThreatIntelListSource {
       );
     }
 
+    if (result.broadRanges > 0) {
+      parts.push(
+        `skipped ${plural(result.broadRanges, "address range", "address ranges")} too broad to match (wider than /${THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH}, or /${THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH} for IPv6)`,
+      );
+    }
+
     if (result.unsupported > 0) {
       parts.push(
-        `skipped ${plural(result.unsupported, "line", "lines")} OneUptime cannot match (an address range or a word)`,
+        `skipped ${plural(result.unsupported, "line", "lines")} OneUptime cannot match (a word, or a line too long)`,
       );
     }
 

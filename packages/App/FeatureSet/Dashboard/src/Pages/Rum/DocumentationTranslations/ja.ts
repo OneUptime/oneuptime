@@ -19,8 +19,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`storefront-web` をアプリケーションの名前に置き換えてください。この名前で OneUptime にアプリが表示されるので、変えないでください: 新しい名前は新しいアプリケーションとして登録されます。",
   "> **Keep `browserDetector`.** Everything a Browser key sends is filed as this application, but the OpenTelemetry browser SDKs add no `browser.*` attributes unless you enable the browser resource detector or set them yourself — and without `browser.platform` the **Clients** tab lists no platforms.":
     "> **`browserDetector` は残してください。** ブラウザーキーが送るものはすべてこのアプリケーションとして記録されますが、OpenTelemetry のブラウザー SDK は、ブラウザーのリソース検出器を有効にするか自分で設定しない限り `browser.*` 属性を追加しません — `browser.platform` がないと、**クライアント** タブにプラットフォームが表示されません。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_API_KEY>` が埋められます。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_INGESTION_KEY>` が埋められます。",
   "Merge it into your existing `connect-src` directive. No Content Security Policy on your site? Skip this step.":
     "既存の `connect-src` ディレクティブにマージしてください。サイトに Content Security Policy がありませんか？ それならこのステップは飛ばしてください。",
   '`200` with `"valid": true` means OneUptime accepts the key — for a Browser key the message adds that it only works from a browser, from one of its allowed origins. `401` means it is unknown, revoked, disabled or expired.':

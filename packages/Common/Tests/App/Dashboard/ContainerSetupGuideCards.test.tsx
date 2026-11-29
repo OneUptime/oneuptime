@@ -146,7 +146,7 @@ describe("the container setup guide cards", () => {
         ),
       ).toBeInTheDocument();
 
-      await waitForText(container, `-e ONEUPTIME_SERVICE_TOKEN="${SECRET}"`);
+      await waitForText(container, `-e ONEUPTIME_INGESTION_KEY="${SECRET}"`);
       expect(container.textContent).toContain("docker run -d");
       expect(container.textContent).not.toContain("docker compose up -d");
     });
@@ -156,13 +156,13 @@ describe("the container setup guide cards", () => {
       const container: HTMLElement = renderInRouter(
         <DockerDocumentationCard title="Connect a host" description="Guide." />,
       );
-      await waitForText(container, `-e ONEUPTIME_SERVICE_TOKEN="${SECRET}"`);
+      await waitForText(container, `-e ONEUPTIME_INGESTION_KEY="${SECRET}"`);
 
       fireEvent.click(radio(/^Docker Compose/));
 
       expect(screen.getByText("Create docker-compose.yml")).toBeInTheDocument();
       expect(container.textContent).toContain(
-        `- ONEUPTIME_SERVICE_TOKEN=${SECRET}`,
+        `- ONEUPTIME_INGESTION_KEY=${SECRET}`,
       );
       expect(container.textContent).toContain("docker compose up -d");
       expect(container.textContent).not.toContain("docker run -d");
@@ -191,7 +191,7 @@ describe("the container setup guide cards", () => {
       );
       await waitForNoKeys();
       expect(container.textContent).toContain(
-        `-e ONEUPTIME_SERVICE_TOKEN="${SETUP_GUIDE_API_KEY_PLACEHOLDER}"`,
+        `-e ONEUPTIME_INGESTION_KEY="${SETUP_GUIDE_API_KEY_PLACEHOLDER}"`,
       );
     });
   });
@@ -210,7 +210,7 @@ describe("the container setup guide cards", () => {
       ).toBeInTheDocument();
       expect(radio(/^Podman CLI/)).toHaveAttribute("aria-checked", "true");
 
-      await waitForText(container, `-e ONEUPTIME_SERVICE_TOKEN="${SECRET}"`);
+      await waitForText(container, `-e ONEUPTIME_INGESTION_KEY="${SECRET}"`);
       expect(container.textContent).toContain("podman run -d");
       // The log driver note is on screen before anything is folded open.
       expect(container.textContent).toContain("Metrics but no logs?");
@@ -218,7 +218,7 @@ describe("the container setup guide cards", () => {
       fireEvent.click(radio(/^Podman Compose/));
 
       expect(container.textContent).toContain(
-        `- ONEUPTIME_SERVICE_TOKEN=${SECRET}`,
+        `- ONEUPTIME_INGESTION_KEY=${SECRET}`,
       );
       expect(container.textContent).toContain("podman compose up -d");
       expect(container.textContent).not.toContain("podman run -d");
@@ -269,7 +269,7 @@ describe("the container setup guide cards", () => {
       expect(
         screen.getByTestId("setup-guide-step-2").textContent,
       ).not.toContain(SECRET);
-      expect(container.textContent).not.toContain("ONEUPTIME_SERVICE_TOKEN=");
+      expect(container.textContent).not.toContain("ONEUPTIME_INGESTION_KEY=");
     });
 
     test("an empty project gets the create-key button the E2E spec clicks", async () => {
@@ -304,11 +304,11 @@ describe("the container setup guide cards", () => {
         screen.getAllByRole("radio", { name: /Docker Compose/ }),
       ).toHaveLength(1);
       fireEvent.click(screen.getByRole("radio", { name: /Docker Compose/ }));
-      await waitForText(container, `ONEUPTIME_SERVICE_TOKEN=${SECRET}`);
+      await waitForText(container, `ONEUPTIME_INGESTION_KEY=${SECRET}`);
 
       const text: string = container.textContent || "";
-      expect(text).toMatch(/ONEUPTIME_SERVICE_TOKEN=([0-9a-fA-F-]{36})/);
-      expect(text.match(/ONEUPTIME_SERVICE_TOKEN=([0-9a-fA-F-]{36})/)![1]).toBe(
+      expect(text).toMatch(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/);
+      expect(text.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)![1]).toBe(
         SECRET,
       );
       expect(text).toMatch(/ONEUPTIME_URL=/);

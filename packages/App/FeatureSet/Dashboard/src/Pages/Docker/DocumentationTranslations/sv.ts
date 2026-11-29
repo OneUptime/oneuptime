@@ -18,8 +18,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Starta sedan OneUptimes AI-agent bredvid, med samma URL, nyckel och värdnamn. **AI-utredningar är påslagna som standard**: medan OneUptime AI utreder en incident eller ett larm på den här värden kör den skrivskyddade `docker`-kommandon via AI-agenten, och den ändrar ingenting om du inte tillåter åtgärder; se **OneUptimes AI-agent** under Avancerad. Hoppa över det här kommandot för att köra insamlaren utan AI-utredningar.",
   "Replace `my-docker-host` with a name for this host, such as `prod-docker-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "Ersätt `my-docker-host` med ett namn för den här värden, till exempel `prod-docker-01`. Det är så värden visas i OneUptime, så håll det stabilt: ett nytt namn registrerar en ny värd.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_INGESTION_KEY>`.",
   "Look for this line in the logs:": "Leta efter den här raden i loggarna:",
   "Once the agent connects, the host appears automatically in the **Docker** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "Så snart agenten ansluter visas värden automatiskt i avsnittet **Docker**, oftast inom någon minut. OneUptimes AI-agent visas som Ansluten på värdens sida **AI → AI-agent** och längst ner i dess **Översikt**.",
@@ -27,8 +27,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabel | Obligatorisk | Beskrivning |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | URL:en till din OneUptime-instans (t.ex. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | Ja | Telemetrins intagningsnyckel från steg 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Telemetrins intagningsnyckel från steg 1 |",
   "| `DOCKER_HOST_NAME` | No | Friendly name for this host. Defaults to `docker-host` |":
     "| `DOCKER_HOST_NAME` | Nej | Ett lättigenkännligt namn för den här värden. Standard är `docker-host` |",
   "| `DOCKER_API_VERSION` | No | Docker Engine API version the agent speaks. Empty by default: the agent negotiates it with the daemon, so any Docker Engine from 20.10 on works. Set it only to pin a version (see Troubleshooting) |":

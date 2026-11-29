@@ -1,16 +1,23 @@
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
 import User from "Common/Models/DatabaseModels/User";
+import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
 import Email from "Common/Types/Email";
+import Recurring from "Common/Types/Events/Recurring";
+import { JSONObject } from "Common/Types/JSON";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
+import RestrictionTimes from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
 import {
   ScheduleLayersSaveLayer,
   ScheduleLayersSaveRequest,
   ScheduleLayersSaveUser,
   ScheduleLayersState,
 } from "Common/Types/OnCallDutyPolicy/ScheduleLayersSave";
+import WeeklyWindowDays from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
+import WorkingHours from "Common/Types/OnCallDutyPolicy/WorkingHours";
+import TimezoneAlias from "Common/Types/TimezoneAlias";
 
 /*
  * THE CHANGES MADE ON THE LAYERS PAGE, BEFORE THEY ARE SAVED.
@@ -29,6 +36,225 @@ const addedRowKeys: WeakMap<OnCallDutyPolicyScheduleLayerUser, string> =
   new WeakMap<OnCallDutyPolicyScheduleLayerUser, string>();
 
 let addedRowCount: number = 0;
+
+// Prefix kept for tests/callers inspecting draft IDs; real draft layers use UUIDs tracked in draftAddedLayerIds.
+export const isDraftLayerId: (
+  layerId: string,
+  draftAddedLayerIds: Set<string>,
+) => boolean = (layerId: string, draftAddedLayerIds: Set<string>): boolean => {
+  return draftAddedLayerIds.has(layerId);
+};
+
+// Deep copy of a layer's configuration so draft edits never mutate saved state.
+export const cloneScheduleLayer: (
+  layer: OnCallDutyPolicyScheduleLayer,
+) => OnCallDutyPolicyScheduleLayer = (
+  layer: OnCallDutyPolicyScheduleLayer,
+): OnCallDutyPolicyScheduleLayer => {
+  const copy: OnCallDutyPolicyScheduleLayer =
+    new OnCallDutyPolicyScheduleLayer();
+
+  if (layer._id) {
+    copy._id = layer._id;
+  }
+  if (layer.id) {
+    copy.id = layer.id;
+  }
+  if (layer.onCallDutyPolicyScheduleId) {
+    copy.onCallDutyPolicyScheduleId = layer.onCallDutyPolicyScheduleId;
+  }
+  if (layer.projectId) {
+    copy.projectId = layer.projectId;
+  }
+  if (layer.order !== undefined) {
+    copy.order = layer.order;
+  }
+
+  copy.name = layer.name?.toString() || "";
+  copy.description = layer.description?.toString() || "";
+
+  if (layer.startsAt) {
+    copy.startsAt = new Date(
+      OneUptimeDate.fromString(layer.startsAt).getTime(),
+    );
+  }
+
+  if (layer.handOffTime) {
+    copy.handOffTime = new Date(
+      OneUptimeDate.fromString(layer.handOffTime).getTime(),
+    );
+  }
+
+  if (layer.rotation) {
+    copy.rotation = Recurring.fromJSON(
+      Recurring.fromJSON(layer.rotation).toJSON(),
+    );
+  }
+
+  if (layer.restrictionTimes) {
+    const parsed: RestrictionTimes = RestrictionTimes.fromJSON(
+      layer.restrictionTimes as RestrictionTimes | JSONObject,
+    );
+    const copiedRestrictions: RestrictionTimes = new RestrictionTimes();
+    copiedRestrictions.restrictionType = parsed.restrictionType;
+    copiedRestrictions.dayRestrictionTimes = parsed.dayRestrictionTimes
+      ? { ...parsed.dayRestrictionTimes }
+      : null;
+    copiedRestrictions.weeklyRestrictionTimes = (
+      parsed.weeklyRestrictionTimes || []
+    ).map((window: (typeof parsed.weeklyRestrictionTimes)[number]) => {
+      return { ...window };
+    });
+    copy.restrictionTimes = copiedRestrictions;
+  }
+
+  return copy;
+};
+
+const dateMillis: (value: Date | string | undefined) => number | null = (
+  value: Date | string | undefined,
+): number | null => {
+  if (!value) {
+    return null;
+  }
+  try {
+    const ms: number = OneUptimeDate.fromString(value).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  } catch {
+    return null;
+  }
+};
+
+const serializeRestrictionTimes: (
+  value: RestrictionTimes | JSONObject | undefined,
+) => string = (value: RestrictionTimes | JSONObject | undefined): string => {
+  if (!value) {
+    return "";
+  }
+  try {
+    return JSON.stringify(RestrictionTimes.fromJSON(value).toDatabaseJSON());
+  } catch {
+    return JSON.stringify(value);
+  }
+};
+
+const serializeRotation: (value: Recurring | undefined) => string = (
+  value: Recurring | undefined,
+): string => {
+  if (!value) {
+    return "";
+  }
+  try {
+    return JSON.stringify(Recurring.fromJSON(value).toJSON());
+  } catch {
+    return JSON.stringify(value);
+  }
+};
+
+// Whether a draft layer's settings differ from its saved counterpart.
+export const hasLayerConfigChanged: (
+  saved: OnCallDutyPolicyScheduleLayer,
+  draft: OnCallDutyPolicyScheduleLayer,
+) => boolean = (
+  saved: OnCallDutyPolicyScheduleLayer,
+  draft: OnCallDutyPolicyScheduleLayer,
+): boolean => {
+  if ((saved.name?.toString() || "") !== (draft.name?.toString() || "")) {
+    return true;
+  }
+
+  if (
+    (saved.description?.toString() || "") !==
+    (draft.description?.toString() || "")
+  ) {
+    return true;
+  }
+
+  if (dateMillis(saved.startsAt) !== dateMillis(draft.startsAt)) {
+    return true;
+  }
+
+  if (dateMillis(saved.handOffTime) !== dateMillis(draft.handOffTime)) {
+    return true;
+  }
+
+  if (serializeRotation(saved.rotation) !== serializeRotation(draft.rotation)) {
+    return true;
+  }
+
+  if (
+    serializeRestrictionTimes(saved.restrictionTimes) !==
+    serializeRestrictionTimes(draft.restrictionTimes)
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
+/*
+ * Re-projects a layer's wall-clock times (rotation start, hand-off, and
+ * active-hours restriction windows) onto `toTimezone`, preserving each
+ * wall-clock (date/weekday, HH:mm) so changing the schedule timezone never
+ * desyncs weekdays or shifts a 09:00 hand-off to another hour.
+ */
+export const reprojectLayerToTimezone: (data: {
+  layer: OnCallDutyPolicyScheduleLayer;
+  fromTimezone: string | undefined;
+  toTimezone: string | undefined;
+}) => OnCallDutyPolicyScheduleLayer = (data: {
+  layer: OnCallDutyPolicyScheduleLayer;
+  fromTimezone: string | undefined;
+  toTimezone: string | undefined;
+}): OnCallDutyPolicyScheduleLayer => {
+  const fromZone: string | undefined = data.fromTimezone?.trim() || undefined;
+  const toZone: string | undefined = data.toTimezone?.trim() || undefined;
+
+  if (
+    !fromZone ||
+    !toZone ||
+    !WorkingHours.isKnownTimezone(fromZone) ||
+    !WorkingHours.isKnownTimezone(toZone) ||
+    TimezoneAlias.getCanonicalTimezone(fromZone) ===
+      TimezoneAlias.getCanonicalTimezone(toZone)
+  ) {
+    return data.layer;
+  }
+
+  const moved: OnCallDutyPolicyScheduleLayer = cloneScheduleLayer(data.layer);
+
+  if (moved.startsAt) {
+    moved.startsAt = WeeklyWindowDays.moveMomentToTimezone(
+      OneUptimeDate.fromString(moved.startsAt),
+      fromZone,
+      toZone,
+    );
+  }
+
+  if (moved.handOffTime) {
+    moved.handOffTime = WeeklyWindowDays.moveMomentToTimezone(
+      OneUptimeDate.fromString(moved.handOffTime),
+      fromZone,
+      toZone,
+    );
+  }
+
+  if (moved.restrictionTimes) {
+    try {
+      const parsed: RestrictionTimes = RestrictionTimes.fromJSON(
+        moved.restrictionTimes as RestrictionTimes | JSONObject,
+      );
+      moved.restrictionTimes = WeeklyWindowDays.withDaysOfTheirTimes(
+        WeeklyWindowDays.moveWindowsToTimezone(parsed, fromZone, toZone),
+        toZone,
+      );
+    } catch {
+      // Unreadable restriction left as-is.
+    }
+  }
+
+  return moved;
+};
 
 const sameId: (a: string, b: string) => boolean = (
   a: string,
@@ -217,17 +443,21 @@ export const buildScheduleLayersSaveRequest: (data: {
   layerOrder: Array<string>;
   deletedLayerIds: Set<string>;
   layerUsers: Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>;
+  excludeLayerIds?: Set<string> | undefined;
 }) => ScheduleLayersSaveRequest = (data: {
   basedOnVersion: string;
   layerOrder: Array<string>;
   deletedLayerIds: Set<string>;
   layerUsers: Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>;
+  excludeLayerIds?: Set<string> | undefined;
 }): ScheduleLayersSaveRequest => {
+  const excluded: Set<string> = data.excludeLayerIds || new Set<string>();
+
   return {
     basedOnVersion: data.basedOnVersion,
     layers: data.layerOrder
       .filter((layerId: string): boolean => {
-        return !data.deletedLayerIds.has(layerId);
+        return !excluded.has(layerId) && !data.deletedLayerIds.has(layerId);
       })
       .map((layerId: string): ScheduleLayersSaveLayer => {
         return {
@@ -246,7 +476,7 @@ export const buildScheduleLayersSaveRequest: (data: {
         };
       }),
     deletedLayerIds: data.layerOrder.filter((layerId: string): boolean => {
-      return data.deletedLayerIds.has(layerId);
+      return !excluded.has(layerId) && data.deletedLayerIds.has(layerId);
     }),
   };
 };

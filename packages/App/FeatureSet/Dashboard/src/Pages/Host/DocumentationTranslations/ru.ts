@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Сетевой доступ с хоста к вашему экземпляру OneUptime",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "Сохраните это как `config.yaml` в каталоге, из которого будете запускать `docker run`, — шаг 3 смонтирует файл в контейнер.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Выберите ключ приёма на шаге 1, чтобы подставить `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Выберите ключ приёма на шаге 1, чтобы подставить `<YOUR_INGESTION_KEY>`.",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`, `--pid host` и монтирование `/hostfs` позволяют скрейперам `hostmetrics` и `process` читать сведения о ЦП, памяти, дисках и каждом процессе из ядра хоста, а не контейнера. Без них вы увидите только метрики самого контейнера коллектора.",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "Вы должны увидеть:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "Коллектор и ИИ-агент Kubernetes, а также по одному поду `-logs` и `-ebpf` на каждом узле. Когда они перейдут в `Running`, кластер автоматически появится в разделе **Kubernetes**, обычно через минуту-две.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**ИИ-агент Kubernetes (включён по умолчанию, только чтение).** Под `kubernetes-agent-ai-agent` позволяет ИИ OneUptime расследовать инциденты и оповещения этого кластера с помощью kubectl только для чтения (`get`, `describe`, `logs`, `events`, `top`) с тем же ключом API, и он ничего не может изменить, пока вы позже не дадите ему права на запись. Откройте кластер и перейдите в **ИИ → Агент**, чтобы его увидеть. Не нужен? Устанавливайте с `--set aiAgent.enabled=false` вместо `--set aiAgent.enabled=true`.",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**ИИ-агент Kubernetes (включён по умолчанию, только чтение).** Под `kubernetes-agent-ai-agent` позволяет ИИ OneUptime расследовать инциденты и оповещения этого кластера с помощью kubectl только для чтения (`get`, `describe`, `logs`, `events`, `top`) с тем же ключом приёма, и он ничего не может изменить, пока вы позже не дадите ему права на запись. Откройте кластер и перейдите в **ИИ → Агент**, чтобы его увидеть. Не нужен? Устанавливайте с `--set aiAgent.enabled=false` вместо `--set aiAgent.enabled=true`.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "Правила для пространств имён определяют, что агент собирает из каждого пространства имён. Чтобы собирать журналы подов и данные eBPF только из `default`, `production` и `staging`:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

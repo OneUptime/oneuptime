@@ -144,7 +144,7 @@ export function getPodmanRunCommand(data: {
     `  -v ${PODMAN_SOCKET_PATH}:${PODMAN_SOCKET_PATH}:ro`,
     `  -v ${PODMAN_STORAGE_PATH}:${PODMAN_STORAGE_PATH}:ro`,
     `  -e ONEUPTIME_URL="${data.oneuptimeUrl}"`,
-    `  -e ONEUPTIME_SERVICE_TOKEN="${data.apiKey}"`,
+    `  -e ONEUPTIME_INGESTION_KEY="${data.apiKey}"`,
     `  -e PODMAN_HOST_NAME="${data.hostName}"`,
     `  ${PODMAN_AGENT_IMAGE}`,
   ].join(" \\\n");
@@ -171,7 +171,7 @@ export function getPodmanComposeFile(data: {
       - ${PODMAN_STORAGE_PATH}:${PODMAN_STORAGE_PATH}:ro
     environment:
       - ONEUPTIME_URL=${data.oneuptimeUrl}
-      - ONEUPTIME_SERVICE_TOKEN=${data.apiKey}
+      - ONEUPTIME_INGESTION_KEY=${data.apiKey}
       - PODMAN_HOST_NAME=${data.hostName}
     logging:
       driver: json-file
@@ -217,7 +217,7 @@ export function getPodmanAiAgentRunCommand(data: {
     "  --read-only --tmpfs /tmp",
     `  -v ${PODMAN_SOCKET_PATH}:${PODMAN_SOCKET_PATH}:ro`,
     `  -e ONEUPTIME_URL="${data.oneuptimeUrl}"`,
-    `  -e ONEUPTIME_SERVICE_TOKEN="${data.apiKey}"`,
+    `  -e ONEUPTIME_INGESTION_KEY="${data.apiKey}"`,
     "  -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman",
     `  -e PODMAN_HOST_NAME="${data.hostName}"`,
     `  ${PODMAN_AI_AGENT_IMAGE}`,
@@ -242,7 +242,7 @@ export function getPodmanAiAgentComposeService(data: {
       - ${PODMAN_SOCKET_PATH}:${PODMAN_SOCKET_PATH}:ro
     environment:
       - ONEUPTIME_URL=${data.oneuptimeUrl}
-      - ONEUPTIME_SERVICE_TOKEN=${data.apiKey}
+      - ONEUPTIME_INGESTION_KEY=${data.apiKey}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=${data.hostName}`;
 }
@@ -381,7 +381,7 @@ function getAdvancedTopics(data: GuideData): Array<SetupGuideTopic> {
       markdown: `| Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${data.oneuptimeUrl}\`) |
-| \`ONEUPTIME_SERVICE_TOKEN\` | Yes | The telemetry ingestion key from step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | The telemetry ingestion key from step 1 |
 | \`PODMAN_HOST_NAME\` | No | Friendly name for this host. Defaults to \`${PODMAN_DEFAULT_HOST_NAME}\` |
 | \`DOCKER_API_VERSION\` | No | Docker API version the agent speaks to the Podman socket. Empty by default: the agent negotiates it with the socket. Set it only to pin a version (see Troubleshooting) |
 | \`ONEUPTIME_LOG_OPERATOR_1\` to \`ONEUPTIME_LOG_OPERATOR_5\` | No | Collector operators of your own, one each as JSON, for a log format the agent does not read |

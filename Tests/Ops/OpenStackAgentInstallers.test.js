@@ -459,7 +459,7 @@ describe("agents/OpenStackAgent/install.sh, a fresh install", () => {
     expect(run.status).toBe(0);
     expect(envLines(run.envFile)).toEqual({
       ONEUPTIME_URL: `'${URL}'`,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: `'${KEY}'`,
+      ONEUPTIME_INGESTION_KEY: `'${KEY}'`,
       // Unquoted, Compose would cut it at " #".
       OPENSTACK_CLOUD_NAME: "'prod #1'",
       OPENSTACK_AUTH_URL: `'${AUTH_URL}'`,
@@ -1172,7 +1172,7 @@ describe("nothing secret goes on a command line", () => {
     const script = agentFile("install.sh");
 
     for (const name of [
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "OPENSTACK_APPLICATION_CREDENTIAL_ID",
       "OPENSTACK_APPLICATION_CREDENTIAL_SECRET",
       "OPENSTACK_PASSWORD",
@@ -2658,7 +2658,7 @@ describe("install.sh, as the upgrade", () => {
     expect(run.status).toBe(0);
     expect(composeReadAll(run.envFile)).toEqual({
       ONEUPTIME_URL: URL,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+      ONEUPTIME_INGESTION_KEY: KEY,
       OPENSTACK_CLOUD_NAME: "cost$$ly",
       OPENSTACK_AUTH_URL: AUTH_URL,
       OPENSTACK_EXPORTER_CLOUDS: "[RegionOne,RegionTwo]",
@@ -2700,9 +2700,7 @@ describe("install.sh, as the upgrade", () => {
     });
 
     expect(run.status).toBe(0);
-    expect(envLines(run.envFile).ONEUPTIME_TELEMETRY_INGESTION_KEY).toBe(
-      `'${NEW_KEY}'`,
-    );
+    expect(envLines(run.envFile).ONEUPTIME_INGESTION_KEY).toBe(`'${NEW_KEY}'`);
     expect(envLines(run.envFile).OPENSTACK_CLOUD_NAME).toBe("'prod #1'");
   });
 
@@ -3086,7 +3084,10 @@ describe("agents/OpenStackAgent/install.sh, statically", () => {
   test("keeps every variable docker-compose.yml reads and writes exactly those, with what it and the doctor read", () => {
     const names = envNames(script);
     const expected = new Set([
-      ...composeVariables(),
+      // ONEUPTIME_TELEMETRY_INGESTION_KEY is a legacy fallback alias read by docker-compose.yml (#11671).
+      ...composeVariables().filter((name) => {
+        return name !== "ONEUPTIME_TELEMETRY_INGESTION_KEY";
+      }),
       // Compose itself reads which profiles to start from .env.
       "COMPOSE_PROFILES",
       // This script and troubleshoot.sh, and the AI agent's own credential in the compose file.
@@ -3255,7 +3256,7 @@ describe("the .env the installer writes, as the real Docker Compose reads it (re
         serviceEnvironment(config, "oneuptime-openstack-ai-agent"),
       ).toMatchObject({
         ONEUPTIME_URL: URL,
-        ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+        ONEUPTIME_INGESTION_KEY: KEY,
         ONEUPTIME_AI_AGENT_RESOURCE_TYPE: "openstack",
         OPENSTACK_CLOUD_NAME: cloudName,
         OPENSTACK_EXPORTER_CLOUDS: "[RegionOne,RegionTwo]",
@@ -3273,7 +3274,7 @@ describe("the .env the installer writes, as the real Docker Compose reads it (re
         serviceEnvironment(config, "oneuptime-openstack-agent"),
       ).toMatchObject({
         ONEUPTIME_URL: URL,
-        ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+        ONEUPTIME_INGESTION_KEY: KEY,
         OPENSTACK_CLOUD_NAME: cloudName,
         // The YAML list the collector's scrape targets read.
         OPENSTACK_EXPORTER_CLOUDS: "[RegionOne,RegionTwo]",

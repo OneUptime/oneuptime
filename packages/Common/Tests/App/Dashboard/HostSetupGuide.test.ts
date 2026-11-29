@@ -1137,7 +1137,7 @@ describe("the Kubernetes option", () => {
       `helm install ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent`,
     );
     expect(markdown).toContain(`--set oneuptime.url="${URL}"`);
-    expect(markdown).toContain(`--set oneuptime.apiKey="${KEY}"`);
+    expect(markdown).toContain(`--set oneuptime.ingestionKey="${KEY}"`);
   });
 
   test("keeps the Kubernetes guide's Advanced, Troubleshooting and links", () => {
@@ -1169,7 +1169,7 @@ describe("the Kubernetes option", () => {
       guideFor("kubernetes", { apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER }),
     );
     expect(placeholder).toContain(
-      `--set oneuptime.apiKey="${SETUP_GUIDE_API_KEY_PLACEHOLDER}"`,
+      `--set oneuptime.ingestionKey="${SETUP_GUIDE_API_KEY_PLACEHOLDER}"`,
     );
     expect(placeholder).toContain("Pick an ingestion key in step 1");
   });

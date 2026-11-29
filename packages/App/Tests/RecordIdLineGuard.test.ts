@@ -667,7 +667,7 @@ describe("the record's own ID on details cards", () => {
     expect(titlesByFile).toEqual(
       expect.arrayContaining([
         "packages/App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Index.tsx Status Page ID",
-        "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx On-Call Policy ID",
+        "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Index.tsx On-Call Schedule ID",
         "packages/App/FeatureSet/Dashboard/src/Pages/Incidents/View/Index.tsx Incident ID",
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorOverviewDetailsCard.tsx Monitor ID",
         "packages/App/FeatureSet/Dashboard/src/Pages/Users/View/Index.tsx User ID",

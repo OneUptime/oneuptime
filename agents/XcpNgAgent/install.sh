@@ -738,7 +738,7 @@ CA_PEM="$INSTALL_DIR/xo-ca.pem"
 # certificate is trusted (XO_TLS_FINGERPRINT, XO_CA_FILE), so an upgrade
 # checks the certificate the same way, and COMPOSE_PROFILES, which starts the
 # AI agent.
-ENV_NAMES="ONEUPTIME_URL ONEUPTIME_TELEMETRY_INGESTION_KEY XO_URL XO_SCHEME XO_ADDRESS \
+ENV_NAMES="ONEUPTIME_URL ONEUPTIME_INGESTION_KEY XO_URL XO_SCHEME XO_ADDRESS \
 XO_OPENMETRICS_SECRET XO_NAME XO_TLS_FINGERPRINT XO_CA_FILE XO_TLS_SERVER_NAME \
 COMPOSE_PROFILES XCP_NG_POOL_ID ONEUPTIME_AI_AGENT_RESOURCE_NAME \
 ONEUPTIME_AI_XO_READ_TOKEN ONEUPTIME_AI_XO_WRITE_TOKEN \
@@ -762,6 +762,12 @@ KEPT_CONTAINER_NAME=""
 if [ -f "$ENV_FILE" ]; then
     KEPT_CONTAINER_NAME="$(dotenv_get XCP_NG_AGENT_CONTAINER_NAME "$ENV_FILE")"
 fi
+# Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_TELEMETRY_INGESTION_KEY.
+# Merge shell-provided values before reading .env so an exported override of either name wins over .env.
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -n "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
+    ONEUPTIME_INGESTION_KEY="$ONEUPTIME_TELEMETRY_INGESTION_KEY"
+fi
+
 if [ -f "$ENV_FILE" ]; then
     REUSED_ENV=1
     echo "Found an existing configuration in $ENV_FILE — reusing it."
@@ -776,6 +782,9 @@ if [ -f "$ENV_FILE" ]; then
             fi
         fi
     done
+    if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+        ONEUPTIME_INGESTION_KEY="$(dotenv_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+    fi
     # An .env written by hand from the Docker Compose guide may give the
     # scheme and address without XO_URL.
     if [ -z "$XO_URL" ] && [ -n "$XO_ADDRESS" ]; then
@@ -791,8 +800,8 @@ fi
 # The collector appends /otlp itself.
 ONEUPTIME_URL="${ONEUPTIME_URL%/}"
 
-if [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
-    read -rp "OneUptime Telemetry Ingestion Key: " ONEUPTIME_TELEMETRY_INGESTION_KEY
+if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+    read -rp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
 fi
 
 while [ -z "$XO_URL" ]; do
@@ -1342,7 +1351,7 @@ chmod 600 "$ENV_FILE"
 cat > "$ENV_FILE" <<ENVEOF
 $COLLECTOR_ESCAPE_MARKER
 ONEUPTIME_URL=$(compose_env_quote "$ONEUPTIME_URL")
-ONEUPTIME_TELEMETRY_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_TELEMETRY_INGESTION_KEY")
+ONEUPTIME_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_INGESTION_KEY")
 XO_URL=$(compose_env_quote "$XO_URL")
 XO_SCHEME=$XO_SCHEME
 XO_ADDRESS=$(compose_env_quote "$XO_ADDRESS")
@@ -1375,7 +1384,7 @@ cd "$INSTALL_DIR"
 # script's variables are exported whenever the user exported them to answer
 # a prompt. Hand Compose none of them, so this start runs exactly what every
 # later `docker compose up` (and the systemd unit) will: .env alone.
-for name in $ENV_NAMES; do
+for name in $ENV_NAMES ONEUPTIME_TELEMETRY_INGESTION_KEY; do
     export -n "$name"
 done
 # Pull first, so a re-run also moves an image whose tag does not change. A

@@ -1,5 +1,6 @@
 import IconProp from "Common/Types/Icon/IconProp";
 import { ScheduleLayersChanges } from "Common/Types/OnCallDutyPolicy/ScheduleLayersSave";
+import TimezoneAlias from "Common/Types/TimezoneAlias";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import ErrorMessageText from "Common/UI/Components/ErrorMessage/ErrorMessageText";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -71,18 +72,61 @@ export const getLayersChangeLines: (data: {
   changes: ScheduleLayersChanges | null;
   getLayerName: (layerId: string) => string;
   translator: Translator;
+  timezoneChange?:
+    | {
+        from: string | undefined;
+        to: string | undefined;
+      }
+    | undefined;
+  addedLayerIds?: Array<string> | undefined;
+  editedConfigLayerIds?: Array<string> | undefined;
 }) => Array<string> = (data: {
   changes: ScheduleLayersChanges | null;
   getLayerName: (layerId: string) => string;
   translator: Translator;
+  timezoneChange?:
+    | {
+        from: string | undefined;
+        to: string | undefined;
+      }
+    | undefined;
+  addedLayerIds?: Array<string> | undefined;
+  editedConfigLayerIds?: Array<string> | undefined;
 }): Array<string> => {
   const translator: Translator = data.translator;
+  const lines: Array<string> = [];
 
-  if (!data.changes) {
-    return [translator.translateText("Changes to the layers") || ""];
+  if (data.timezoneChange) {
+    if (data.timezoneChange.to) {
+      lines.push(
+        translator.translateTemplate(
+          "Schedule timezone changed to {{timezone}}",
+          {
+            timezone: TimezoneAlias.getCanonicalTimezone(
+              data.timezoneChange.to,
+            ),
+          },
+        ),
+      );
+    } else {
+      lines.push(translator.translateText("Schedule timezone cleared") || "");
+    }
   }
 
-  const lines: Array<string> = [];
+  for (const layerId of data.addedLayerIds || []) {
+    lines.push(
+      translator.translateTemplate("{{name}} will be added", {
+        name: data.getLayerName(layerId),
+      }),
+    );
+  }
+
+  if (!data.changes) {
+    if (lines.length === 0) {
+      return [translator.translateText("Changes to the layers") || ""];
+    }
+    return lines;
+  }
 
   for (const layerId of data.changes.deletedLayerIds) {
     lines.push(
@@ -95,6 +139,14 @@ export const getLayersChangeLines: (data: {
   if (data.changes.isLayerOrderChanged) {
     lines.push(
       translator.translateText("Layers in a new priority order") || "",
+    );
+  }
+
+  for (const layerId of data.editedConfigLayerIds || []) {
+    lines.push(
+      translator.translateTemplate("Settings updated in {{name}}", {
+        name: data.getLayerName(layerId),
+      }),
     );
   }
 

@@ -9,11 +9,16 @@
  *     found in the events it holds, read through a Google SecOps
  *     connection, so OneUptime watches the rest of the project's events
  *     for them too.
+ *   - crowdsec: the decisions a CrowdSec Local API holds - its own
+ *     detections', its community blocklist's, a person's - read as a
+ *     bouncer reads them, with a bouncer's API key (#11521), so the
+ *     addresses CrowdSec bans are matched in the events it never saw.
  */
 enum ThreatIntelFeedType {
   Taxii = "taxii",
   List = "list",
   GoogleSecOps = "google-secops",
+  CrowdSec = "crowdsec",
 }
 
 export default ThreatIntelFeedType;
@@ -22,6 +27,7 @@ export const THREAT_INTEL_FEED_TYPES: ReadonlyArray<ThreatIntelFeedType> = [
   ThreatIntelFeedType.Taxii,
   ThreatIntelFeedType.List,
   ThreatIntelFeedType.GoogleSecOps,
+  ThreatIntelFeedType.CrowdSec,
 ];
 
 export function isThreatIntelFeedType(
@@ -51,7 +57,7 @@ export const THREAT_INTEL_FEED_TYPE_DEFINITIONS: ReadonlyArray<ThreatIntelFeedTy
       type: ThreatIntelFeedType.List,
       title: "List of indicators",
       description:
-        "A list at an https address, one IP address, domain, URL or file hash a line.",
+        "A list at an https address, one IP address or range, domain, URL or file hash a line.",
     },
     {
       type: ThreatIntelFeedType.Taxii,
@@ -64,6 +70,12 @@ export const THREAT_INTEL_FEED_TYPE_DEFINITIONS: ReadonlyArray<ThreatIntelFeedTy
       title: "Google SecOps",
       description:
         "The indicators Google SecOps found in your events, read through a Google SecOps connection.",
+    },
+    {
+      type: ThreatIntelFeedType.CrowdSec,
+      title: "CrowdSec decisions",
+      description:
+        "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.",
     },
   ];
 
@@ -122,6 +134,44 @@ export const THREAT_INTEL_GOOGLE_SECOPS_MAX_WINDOW_IN_DAYS: number = 7;
  */
 export const THREAT_INTEL_LIST_INDICATOR_ID: string = "list";
 export const THREAT_INTEL_GOOGLE_SECOPS_INDICATOR_ID: string = "google-secops";
+
+/*
+ * A CrowdSec feed's indicators (#11521) are each one decision of its Local
+ * API, identified by the decision: "crowdsec-decision:<id>", the id
+ * `cscli decisions list` shows. Two decisions about one address are two
+ * indicators of it, and the address matches while either lasts.
+ */
+export const THREAT_INTEL_CROWDSEC_INDICATOR_ID_PREFIX: string =
+  "crowdsec-decision:";
+
+export function getCrowdSecDecisionIndicatorId(decisionId: string): string {
+  return `${THREAT_INTEL_CROWDSEC_INDICATOR_ID_PREFIX}${decisionId}`;
+}
+
+/*
+ * The bouncer a CrowdSec feed reads as, and the command that adds it on the
+ * CrowdSec host and prints its key. A bouncer of OneUptime's own: the Local
+ * API keeps where each bouncer is in its decisions, so two readers of one
+ * key would each miss what the other was sent.
+ */
+export const THREAT_INTEL_CROWDSEC_BOUNCER_NAME: string =
+  "oneuptime-threat-intel";
+
+export const THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND: string = `sudo cscli bouncers add ${THREAT_INTEL_CROWDSEC_BOUNCER_NAME}`;
+
+/*
+ * A CrowdSec feed reads every decision in force (a full read: the decision
+ * stream's startup) at least this often, and the changes since its last
+ * read in between, as a bouncer does.
+ */
+export const THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS: number = 24;
+
+/*
+ * The poll interval a new CrowdSec feed starts with: what changed since the
+ * last read is small, and a ban CrowdSec makes is an indicator within
+ * minutes. Its bouncers ask every 10 seconds.
+ */
+export const THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES: number = 5;
 
 /*
  * Free lists a project adds in one click, from the Threat Intel page. Each

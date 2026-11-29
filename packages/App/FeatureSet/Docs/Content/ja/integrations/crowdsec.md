@@ -1,6 +1,6 @@
 # CrowdSec
 
-[CrowdSec](https://www.crowdsec.net/) が発生させたアラートを、その都度 OneUptime のセキュリティイベントで受信し、プロジェクトのブロックリストにあるアドレスを CrowdSec でブロックします。CrowdSec 自身の通知プラグインが各アラートを CrowdSec 接続に送信し、接続は CrowdSec の検出からケースを開きます。ブロックをオンにすると、OneUptime はブロックした各アドレスとネットワークを CrowdSec の Local API を通じて BAN し、バウンサーが CAPTCHA を表示できる場所では CAPTCHA でチャレンジし、Local API を読み取るすべてのバウンサーがそれを適用します。CrowdSec が独自の判断でプロジェクト自身のアドレスのいずれかを BAN したときは、OneUptime がすぐにそれを知らせます。
+[CrowdSec](https://www.crowdsec.net/) が発生させたアラートを、その都度 OneUptime のセキュリティイベントで受信し、プロジェクトのブロックリストにあるアドレスを CrowdSec でブロックし、CrowdSec が BAN しているアドレスとイベントを照合します。CrowdSec 自身の通知プラグインが各アラートを CrowdSec 接続に送信し、接続は CrowdSec の検出からケースを開きます。ブロックをオンにすると、OneUptime はブロックした各アドレスとネットワークを CrowdSec の Local API を通じて BAN し、バウンサーが CAPTCHA を表示できる場所では CAPTCHA でチャレンジし、Local API を読み取るすべてのバウンサーがそれを適用します。CrowdSec が独自の判断でプロジェクト自身のアドレスのいずれかを BAN したときは、OneUptime がすぐにそれを知らせます。脅威インテリジェンスのフィードはバウンサーと同じように CrowdSec の決定を読むので、CrowdSec が別の場所で BAN したアドレスからのサインインや VPN セッションも一致します。
 
 :::cards
 - [接続を設定する](#接続を設定する): 接続と、CrowdSec のアラートをそこへ送信する通知。
@@ -8,6 +8,7 @@
 - [CrowdSec でアドレスをブロック](#crowdsec-でアドレスをブロック): ブロックリストにあるアドレスとネットワークを CrowdSec で BAN するか、CAPTCHA でチャレンジします。
 - [独自の CA と、証明書を使うマシン](#独自の-ca-の背後にある-local-api): 独自の CA が署名した Local API に接続し、TLS 証明書でサインインします。
 - [CrowdSec がプロジェクト自身のアドレスを BAN したとき](#crowdsec-がプロジェクト自身のアドレスを-ban-したとき): 開かれるケースと、その対処。
+- [CrowdSec の決定を読み込む](#crowdsec-の決定を読み込む): CrowdSec が BAN しているアドレスを、コミュニティブロックリストも含めて、脅威インテリジェンスのフィードとして。
 - [CrowdSec のブロックリストを読み込む](#crowdsec-のブロックリストを読み込む): CrowdSec Console が提供するリストを、脅威インテリジェンスのフィードとして。
 - [トラブルシューティング](#トラブルシューティング): 各エラーの意味と変更すべき点。
 :::
@@ -29,6 +30,7 @@ CrowdSec の Local API は、プロファイルが通知に送る各アラート
 - CrowdSec 1.5 以降と、その Local API、および同梱の `http` 通知プラグイン。このページは CrowdSec v1.8.2 に基づいて書かれています。
 - CrowdSec の Local API を実行するホストから OneUptime への送信 HTTPS。
 - アドレスもブロックする場合: OneUptime から到達できる Local API と、パスワードまたは TLS クライアント証明書を使う OneUptime 用のマシン ([CrowdSec でアドレスをブロック](#crowdsec-でアドレスをブロック) を参照)。
+- CrowdSec の決定を読み込む場合: OneUptime から到達できる Local API と、OneUptime 用のバウンサー ([CrowdSec の決定を読み込む](#crowdsec-の決定を読み込む) を参照)。
 
 ## 接続を設定する
 
@@ -219,11 +221,45 @@ CrowdSec が送信したアラートに、それらのアドレスのいずれ�
 
 アドレスがプロキシのものである場合、CrowdSec がそれを BAN したのは、プロキシのリクエストをプロキシ自身のものとして読み取ったからです。プロキシの背後にある Web サーバーで各リクエストのクライアントアドレス (`X-Forwarded-For`) をログに記録し、CrowdSec がクライアントを判定するようにしてください。
 
+## CrowdSec の決定を読み込む
+
+ソースが **CrowdSec の決定** の [脅威インテリジェンスのフィード](/docs/telemetry/threat-intelligence) は、Local API が保持する決定をそのバウンサーのひとつと同じように読み込み、残りのイベントと照合します。CrowdSec が BAN しているアドレスからのサインイン、VPN セッション、フローは、CrowdSec 自身が見ていなくても一致します。誰が下した決定でも、すべて読み込みます。CrowdSec 自身の検出、Security Engine だけが受け取るコミュニティブロックリスト、Console とそれが購読するブロックリスト、そして `cscli decisions add` を実行した人の決定です。
+
+:::steps
+### OneUptime 用のバウンサーを追加する
+
+CrowdSec ホストで OneUptime 専用のバウンサーを追加します。このコマンドがその API キーを出力します。
+
+```bash
+sudo cscli bouncers add oneuptime-threat-intel
+```
+
+バウンサーのキーは決定を読むことしかできません。別のバウンサーのキーを使い回さないでください。Local API は各バウンサーが決定のどこまで読んだかを記録しているので、1 つのキーを 2 か所で読むと、それぞれがもう一方に送られた分を取りこぼします。
+
+### OneUptime が Local API に到達できるようにする
+
+Local API は、特に指定しない限り `127.0.0.1:8080` で待ち受けます。CrowdSec の `config.yaml` で `api.server.listen_uri` を設定し、Local API を TLS で、または `https` プロキシの背後で提供し、ファイアウォールで OneUptime のアドレスを通します。フィードは Local API の証明書を、OneUptime がすべてのリクエストで信頼する CA を基準に検証し、独自の CA 証明書は受け付けません。独自の CA が署名した Local API は、フィードではなく接続が読み込みます ([独自の CA の背後にある Local API](#独自の-ca-の背後にある-local-api) を参照)。
+
+### フィードを作成する
+
+**製品 → セキュリティイベント → 検出 → 脅威インテリジェンス** を開き、**脅威インテリジェンスのフィードを作成** をクリックし、**CrowdSec の決定** を選び、**Local API の URL** (バウンサーの `api_url` と同じ) と **バウンサーの API キー** を入力します。新しい CrowdSec のフィードは 5 分ごとに読み込まれます。
+:::
+
+フィードが決定を読み込む方法:
+
+- バウンサーと同じように、決定ストリーム `GET /v1/decisions/stream` を通じて読み込みます。最初のポーリングと 1 日 1 回は有効なすべての決定を読み (`startup=true`)、その間は前回のポーリング以降に変わったものを読みます。すべての決定 (`dedup=false`) を、アドレスと範囲の両方について要求し、OneUptime 自身の決定は要求しません (`scenarios_not_containing=oneuptime/`)。
+- 各決定は、そのシナリオを名前とするインジケーターになり、決定が続く間だけ有効です。決定が終わると、ポーリングの有無にかかわらず一致しなくなります。`cscli decisions delete` で削除された決定は、次のポーリングで一致しなくなります。
+- Console のブロックリストが作るような範囲の決定には、その範囲内のすべてのアドレスが一致します。CrowdSec がどこにも適用しないシミュレーション中の決定は読み込みません。
+- [CrowdSec でアドレスをブロック](#crowdsec-でアドレスをブロック) がオンのときにシナリオ `oneuptime/blocklist` の下で作成される OneUptime 自身の BAN は、インジケーターとして読み戻されることはありません。そのため、ブロックがインテリジェンスとして戻ってきて、それ自身を再びブロックすることはありません。
+- ポーリングが失敗したときは、Local API がすでにバウンサーの読み取り位置を進めている可能性があるため、次のポーリングですべての決定を読み直します。新しい **Local API の URL** や **バウンサーの API キー** を設定した後の最初のポーリングも同様です。
+
+決定は CrowdSec のものです。Security Engine が受け取ったものを自分のツールで使うことはできますが、他に渡すことはできません。フィードのインジケーターは、そのフィード自身のプロジェクトのイベントとだけ照合され、他のプロジェクトと共有されることはありません。
+
 ## CrowdSec のブロックリストを読み込む
 
 CrowdSec Console は、組織が購読しているブロックリストを Raw IP List 連携として提供します。1 行に 1 つのアドレスで、ユーザー名とパスワードで保護されています。[脅威インテリジェンスのフィード](/docs/telemetry/threat-intelligence) がそれらを読み込み、イベントと照合します。
 
-1. CrowdSec Console で、IP 集約 (IP aggregation) をオフにした Raw IP List 連携を作成します。OneUptime が照合するのはアドレスで、範囲ではありません。その連携のエンドポイント、ユーザー名、パスワードをコピーします。
+1. CrowdSec Console で Raw IP List 連携を作成します。IP 集約 (IP aggregation) はオンのままでかまいません。集約で作られる `198.51.100.0/24` のような範囲には、その範囲内のすべてのアドレスが一致します。その連携のエンドポイント、ユーザー名、パスワードをコピーします。
 2. OneUptime で **製品 → セキュリティイベント → 検出 → 脅威インテリジェンス** を開き、**脅威インテリジェンスのフィードを作成** をクリックし、**インジケーターのリスト** を選びます。
 3. エンドポイントを **リストの URL** に貼り付け、**サインイン** で **ユーザー名とパスワード** を選び、両方を貼り付けます。1 日 1 回のダウンロードしか許可されない CrowdSec の Community プランでは、**ポーリング間隔（分）** を `1440` に設定します。
 
@@ -276,6 +312,10 @@ CrowdSec Console は、組織が購読しているブロックリストを Raw I
 その **適用先** にカーソルを合わせます。アドレスを含む許可リスト、**CAPTCHA でチャレンジ** がオフの間は CrowdSec が適用しないチャレンジ、または Local API のエラーが示されます。CrowdSec が保持しているブロックには、それを何として保持しているかと、適用しないバウンサーが示されます。CAPTCHA はファイアウォールのバウンサーでは表示されず、AS 単位のネットワークは AS の決定を読み取るバウンサーだけが適用します。Local API に到達できない間も OneUptime は再試行を続け、CrowdSec がすでに保持している BAN は有効なままです。
 :::
 
+:::details CrowdSec の決定のフィードの最終エラーに、Local API がバウンサーの API キーを拒否したと出る
+`HTTP 403: {"message":"access forbidden"}`: Local API はそのキーを持つバウンサーを知りません。`sudo cscli bouncers list` で確認し、`sudo cscli bouncers add oneuptime-threat-intel` でバウンサーを追加し、そのキーをフィードの **認証情報を更新** で保存します。`could not be reached` は、OneUptime が **Local API の URL** に到達できないことを意味します。[CrowdSec の決定を読み込む](#crowdsec-の決定を読み込む) を参照してください。
+:::
+
 :::details CrowdSec はアラートを送信するが、何も保存されない
 CrowdSec が送信したものは、バックグラウンド worker が保存します。ジョブを処理する別の worker デプロイがないままアプリで `DISABLE_QUEUE_WORKERS=true` になっているセルフホスト環境では、アラートは受け付けられても保存されません。**接続をテスト** では、**Background workers** のチェックの失敗として表示されます。`false` に設定するか、worker デプロイを実行します（Helm: `worker.enabled: true`）。
 :::
@@ -285,6 +325,6 @@ CrowdSec が送信したものは、バックグラウンド worker が保存し
 :::cards
 - [セキュリティイベント](/docs/telemetry/security-events): CrowdSec が送信したものを検索、相関付けし、アラートを出します。
 - [セキュリティケース](/docs/telemetry/security-cases): CrowdSec の検出が開いたケースに対応し、そこからブロックします。
-- [脅威インテリジェンス](/docs/telemetry/threat-intelligence): イベントを CrowdSec のブロックリストと照合します。
+- [脅威インテリジェンス](/docs/telemetry/threat-intelligence): イベントを CrowdSec の決定およびブロックリストと照合します。
 - [インテグレーションの概要](/docs/integrations/index): 接続できるその他のツール。
 :::

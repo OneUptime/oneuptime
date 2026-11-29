@@ -276,7 +276,10 @@ DATABASE_SERVER_ADDRESS=$(agent_env DATABASE_SERVER_ADDRESS)
 DATABASE_SERVER_PORT=$(agent_env DATABASE_SERVER_PORT)
 DATABASE_USERNAME=$(agent_env DATABASE_USERNAME)
 ONEUPTIME_URL=$(agent_env ONEUPTIME_URL)
-TOKEN=$(agent_env ONEUPTIME_TELEMETRY_INGESTION_KEY)
+TOKEN=$(agent_env ONEUPTIME_INGESTION_KEY)
+if [ -z "$TOKEN" ]; then
+  TOKEN=$(agent_env ONEUPTIME_TELEMETRY_INGESTION_KEY)
+fi
 
 AGENT_CONFIG="$(config_for_engine "$DATABASE_SYSTEM")"
 if [ -n "$AGENT_CONFIG" ]; then
@@ -503,7 +506,7 @@ section "4. OneUptime ingestion"
 # ----------------------------------------------------------------------------
 BASE_URL="${ONEUPTIME_URL%/}"
 if [ -z "$BASE_URL" ] || [ -z "$TOKEN" ]; then
-  fail "ONEUPTIME_URL or ONEUPTIME_TELEMETRY_INGESTION_KEY is empty."
+  fail "ONEUPTIME_URL or ONEUPTIME_INGESTION_KEY is empty."
   add_finding "Set both in $ENV_FILE (Project Settings → Telemetry & APM → Ingestion Keys)."
 else
   # The body is kept (it ends with the status curl appends) because a 200
@@ -517,7 +520,7 @@ else
       case "$OUT" in
         *'"keyType":"Browser"'*)
           fail "Reached OneUptime, but the ingestion key is a BROWSER key: it validates, yet ingest refuses it from a collector (422)."
-          add_finding "Use a server ingestion key: create one under Project Settings → Telemetry & APM → Ingestion Keys and set ONEUPTIME_TELEMETRY_INGESTION_KEY in $ENV_FILE."
+          add_finding "Use a server ingestion key: create one under Project Settings → Telemetry & APM → Ingestion Keys and set ONEUPTIME_INGESTION_KEY in $ENV_FILE."
           ;;
         *) pass "Reached OneUptime and the ingestion key is VALID (/otlp/v1/validate → 200)." ;;
       esac

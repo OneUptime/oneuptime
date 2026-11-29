@@ -1,5 +1,7 @@
 # OneUptime Infrastructure Agent
 
+> **Monitoring new servers?** Use **Hosts** ([Hosts documentation](https://oneuptime.com/docs/telemetry/hosts)), which installs the OpenTelemetry Collector managed over OpAMP with a single command and provides full host metrics, logs, processes, Host monitors, and remote configuration. The Infrastructure Agent is maintained for existing **Server / VM** monitors and lightweight legacy setups; **Create Monitor** no longer offers **Server / VM** for new servers.
+
 The OneUptime Infrastructure Agent is a lightweight, open-source agent that collects system metrics and sends them to the OneUptime platform. It is designed to be easy to install and use, and to be extensible.
 
 ### Installation

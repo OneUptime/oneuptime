@@ -31,7 +31,7 @@ Silence alone never fails the agent. A healthy cost agent is idle most of the ti
 | Env var | Required | Default | Description |
 | --- | --- | --- | --- |
 | `ONEUPTIME_URL` | yes | — | Base URL of your OneUptime host, e.g. `https://oneuptime.com` |
-| `ONEUPTIME_API_KEY` | yes | — | Ingestion key (Project Settings > Telemetry & APM > Ingestion Keys) |
+| `ONEUPTIME_INGESTION_KEY` (legacy fallback: `ONEUPTIME_API_KEY`) | yes | — | Telemetry ingestion key (Project Settings > Telemetry & APM > Ingestion Keys) |
 | `CLUSTER_NAME` | yes | — | Cluster identifier; must match the `k8s.cluster.name` the metrics agent stamps |
 | `COST_ENGINE_URL` | yes | — | Cost engine base URL, any of the engine's Services, e.g. `http://opencost.opencost.svc.cluster.local:9003` or Kubecost's `http://kubecost-cost-analyzer.kubecost.svc.cluster.local:9090` (2.x) or `http://kubecost-frontend.kubecost.svc.cluster.local:9090` (3.x), or `auto` to find the OpenCost or Kubecost the cluster runs |
 | `COST_PREFER_EXISTING_ENGINE` | no | `false` | `true` when `COST_ENGINE_URL` is the chart's bundled engine: read the cluster's own engine instead when it runs one that answers |
@@ -66,5 +66,5 @@ Besides the allocation rows, the server derives four metrics from each hour this
 
 ```
 npm install
-ONEUPTIME_URL=... ONEUPTIME_API_KEY=... CLUSTER_NAME=dev COST_ENGINE_URL=http://localhost:9003 npm start
+ONEUPTIME_URL=... ONEUPTIME_INGESTION_KEY=... CLUSTER_NAME=dev COST_ENGINE_URL=http://localhost:9003 npm start
 ```

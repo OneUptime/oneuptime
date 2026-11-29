@@ -427,7 +427,7 @@ describe("creating a threat intel feed", () => {
     expect(saved["securityMatchRaises"]).toBeUndefined();
   });
 
-  test("a list of indicators: its address and how sure it is, and never a sign-in", async () => {
+  test("a list of indicators: its address and how sure it is, and no sign-in unless it asks one", async () => {
     const dialog: HTMLElement = await openCreate(
       <ThreatIntelPage {...pageProps()} />,
       ThreatIntelFeed,
@@ -469,11 +469,23 @@ describe("creating a threat intel feed", () => {
 
     await next(dialog);
 
-    // Straight to On Match: a list signs in to nothing.
+    /*
+     * A list behind a sign-in asks a username and password (#11158): its
+     * Sign-in starts on No sign-in, and offers no bearer token.
+     */
+    await waitFor(() => {
+      expect(radio(dialog, "No sign-in")).toBeChecked();
+    }, WAIT);
+    expect(
+      within(dialog).queryByRole("radio", { name: /^Bearer token/ }),
+    ).toBeNull();
+    expect(within(dialog).queryByText("Basic Auth Password")).toBeNull();
+
+    await next(dialog);
+
     await waitFor(() => {
       expect(radio(dialog, "Create an alert")).toBeChecked();
     }, WAIT);
-    expect(within(dialog).queryByText("No sign-in")).toBeNull();
 
     fireEvent.click(within(dialog).getByTestId("modal-footer-submit-button"));
 
@@ -490,6 +502,96 @@ describe("creating a threat intel feed", () => {
     expect(saved["apiRootUrl"]).toBeUndefined();
     expect(saved["collectionId"]).toBeUndefined();
     expect(saved["apiToken"]).toBeUndefined();
+    expect(saved["basicAuthUsername"]).toBeUndefined();
+    expect(saved["basicAuthPassword"]).toBeUndefined();
+    expect(saved["taxiiSignIn"]).toBeUndefined();
+    expect(saved["listSignIn"]).toBeUndefined();
+  });
+
+  /*
+   * A CrowdSec feed (#11521): its Local API and a bouncer's key, on a step
+   * of its own, read every 5 minutes unless the person says otherwise, and
+   * no Sign-in: the key is how it signs in.
+   */
+  test("CrowdSec decisions: its Local API and a bouncer's key, read every 5 minutes", async () => {
+    const dialog: HTMLElement = await openCreate(
+      <ThreatIntelPage {...pageProps()} />,
+      ThreatIntelFeed,
+    );
+
+    expect(within(dialog).getByPlaceholderText("e.g. 60")).toHaveValue(60);
+
+    fireEvent.click(radio(dialog, "CrowdSec decisions"));
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("e.g. Partner threat feed"),
+      {
+        target: { value: "CrowdSec decisions" },
+      },
+    );
+    await settle();
+
+    // Its own default, as its bouncers read what changed every few seconds.
+    expect(within(dialog).getByPlaceholderText("e.g. 60")).toHaveValue(5);
+
+    await next(dialog);
+
+    // The CrowdSec step: no TAXII collection, no list, no connection.
+    expect(within(dialog).getByText("Local API URL")).toBeVisible();
+    expect(within(dialog).getByText("Bouncer API Key")).toBeVisible();
+    expect(
+      within(dialog).queryByPlaceholderText("https://taxii.example.com/api1/"),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByPlaceholderText(
+        "https://lists.example.com/blocklist.txt",
+      ),
+    ).toBeNull();
+
+    // Both are required: Next stops on the step until they are given.
+    await next(dialog);
+    expect(within(dialog).getByText("Local API URL")).toBeVisible();
+
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("http://127.0.0.1:8080"),
+      { target: { value: "http://127.0.0.1:8080" } },
+    );
+    await settle();
+    await next(dialog);
+    expect(within(dialog).getByText("Bouncer API Key")).toBeVisible();
+
+    const key: HTMLElement = dialog.querySelector(
+      'input[type="password"]',
+    ) as HTMLElement;
+
+    fireEvent.change(key, { target: { value: "bouncer-secret" } });
+    await settle();
+    await next(dialog);
+
+    // Straight to On Match: the bouncer's key is how it signs in.
+    await waitFor(() => {
+      expect(radio(dialog, "Create an alert")).toBeChecked();
+    }, WAIT);
+    expect(within(dialog).queryByText("No sign-in")).toBeNull();
+
+    fireEvent.click(within(dialog).getByTestId("modal-footer-submit-button"));
+
+    await waitFor(() => {
+      expect(mockCreateOrUpdate).toHaveBeenCalledTimes(1);
+    }, WAIT);
+
+    const saved: Record<string, unknown> = savedModel();
+
+    expect(saved["name"]).toBe("CrowdSec decisions");
+    expect(saved["feedType"]).toBe("crowdsec");
+    expect(saved["apiRootUrl"]).toBe("http://127.0.0.1:8080");
+    // A password field's value, as ModelForm hands it to the API.
+    expect(JSON.stringify(saved["apiToken"])).toContain("bouncer-secret");
+    expect(saved["pollIntervalInMinutes"]).toBe(5);
+    expect(saved["collectionId"]).toBeUndefined();
+    expect(saved["listUrl"]).toBeUndefined();
+    expect(saved["securityEventConnection"]).toBeUndefined();
+    expect(saved["basicAuthUsername"]).toBeUndefined();
+    expect(saved["basicAuthPassword"]).toBeUndefined();
     expect(saved["taxiiSignIn"]).toBeUndefined();
   });
 

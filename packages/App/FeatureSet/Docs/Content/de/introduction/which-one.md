@@ -61,7 +61,7 @@ Das meiste in OneUptime braucht keine Installation: Installieren Sie nur dann et
 | Installation | Was es tut | Wann Sie es installieren | Welchen Schlüssel es braucht |
 | --- | --- | --- | --- |
 | [Benutzerdefinierte Sonde](/docs/probe/custom-probe) | Führt die Prüfungen Ihrer Monitore aus Ihrem Netzwerk heraus aus. | Was Sie prüfen, liegt hinter Ihrer Firewall. Die eigenen Sonden von OneUptime prüfen, was öffentlich ist. | Eigene Sonden-ID und eigener Schlüssel |
-| [Infrastruktur-Agent](/docs/monitor/server-monitor) | Meldet CPU, Arbeitsspeicher, Festplatten und Prozesse eines Rechners an eine Server- / VM-Überwachung. | Sie wollen einen Monitor für einen Server, mit Kriterien auf seine Werte. | Der geheime Schlüssel des Monitors |
+| [Infrastruktur-Agent](/docs/monitor/server-monitor) | Meldet CPU, Arbeitsspeicher, Festplatten und Prozesse eines Rechners an eine ältere Server- / VM-Überwachung. | Sie betreiben einen bestehenden Server- / VM-Monitor; für neue Server verwenden Sie Hosts. | Der geheime Schlüssel des Monitors |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Sendet die Metriken, Protokolle und Prozesse eines Rechners. **Host hinzufügen** installiert ihn mit einem Befehl. | Sie wollen einen Rechner unter **Hosts**, mit seiner Telemetrie. | Ein Ingestion-Schlüssel |
 | [Kubernetes-Agent](/docs/telemetry/kubernetes-agent) | Sammelt die Metriken, Ereignisse, Protokolle und Traces eines Clusters. Sie installieren ihn mit Helm. | Sie betreiben Kubernetes. | Ein Ingestion-Schlüssel |
 | [Runner](/docs/runbooks/agents) | Führt Runbook-Schritte wie Bash, SSH und kubectl in Ihrer Infrastruktur aus. | Ihre Runbooks müssen Ihre eigenen Hosts und Cluster erreichen. | Eigene Runner-ID und eigener Schlüssel |
@@ -89,12 +89,12 @@ Eine Statusseite spricht in Vorfällen und in den Namen, die Sie Ihren Monitoren
 
 ## Server- / VM-Monitor oder Hosts?
 
-Beide erfassen CPU, Speicher, Laufwerke und Prozesse auf einem Rechner. Wählen Sie danach, ob Sie einen einfachen Verfügbarkeitsmonitor mit Kriterien oder vollständige Host-Telemetrie möchten.
+Verwenden Sie Hosts für alle neuen Linux-, Windows- und macOS-Server. Server- / VM-Monitore sind veraltet: Bestehende funktionieren weiter, aber beim Erstellen neuer Monitore werden sie nicht mehr angeboten.
 
 | Wahl | Was es liefert | Verwenden, wenn |
 | --- | --- | --- |
-| [Server- / VM-Monitor](/docs/monitor/server-monitor) | Ein Monitor, der vom Infrastruktur-Agenten gespeist wird, mit Kriterien für Warnungen oder Vorfälle bei CPU, Speicher, Festplatte oder Prozessen. | Sie schwellenwertbasierte Alarmierung und Verfügbarkeitsüberwachung für einzelne Server oder VMs wünschen. |
-| [Hosts](/docs/telemetry/hosts) | Vollständige Host-Telemetrie über den OpenTelemetry Collector mit Metriken, Logs, Prozessen und Verknüpfungen zu Diensten und Traces. | Sie flottenweite Infrastruktur-Observability verbunden mit Logs, Metriken und Traces benötigen. |
+| [Server- / VM-Monitor](/docs/monitor/server-monitor) | Älterer Monitor, der vom Infrastruktur-Agenten gespeist wird, mit Kriterien für Warnungen oder Vorfälle bei CPU, Speicher, Festplatte oder Prozessen. | Sie bereits Server- / VM-Monitore betreiben und sie unverändert weiterführen möchten. |
+| [Hosts](/docs/telemetry/hosts) | Empfohlen für alle neuen Server: über OpAMP verwalteter OpenTelemetry Collector mit Metriken, Logs, Prozessen, Host-Monitoren und Verknüpfungen zu Diensten und Traces. | Sie einen neuen Server oder eine neue VM anbinden oder flottenweite Infrastruktur-Observability mit Remote-Konfiguration möchten. |
 
 Ein Server- / VM-Monitor nutzt den geheimen Schlüssel des Monitors; Hosts nutzt einen Ingestion Key.
 

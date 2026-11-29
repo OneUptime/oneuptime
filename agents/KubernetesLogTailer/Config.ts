@@ -30,7 +30,21 @@ export const ONEUPTIME_URL: string = required("ONEUPTIME_URL").replace(
   /\/+$/,
   "",
 );
-export const ONEUPTIME_API_KEY: string = required("ONEUPTIME_API_KEY");
+
+export function resolveIngestionKey(env: NodeJS.ProcessEnv): string {
+  const value: string | undefined =
+    env["ONEUPTIME_INGESTION_KEY"]?.trim() || env["ONEUPTIME_API_KEY"]?.trim();
+  if (!value) {
+    throw new Error(
+      "Missing required environment variable: ONEUPTIME_INGESTION_KEY (or legacy ONEUPTIME_API_KEY)",
+    );
+  }
+  return value;
+}
+
+export const ONEUPTIME_INGESTION_KEY: string = resolveIngestionKey(process.env);
+// Legacy export alias kept for backwards compatibility.
+export const ONEUPTIME_API_KEY: string = ONEUPTIME_INGESTION_KEY;
 export const CLUSTER_NAME: string = required("CLUSTER_NAME");
 
 /*

@@ -29,8 +29,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabel | Obligatorisk | Beskrivning |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | URL:en till din OneUptime-instans (t.ex. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | Ja | Telemetrins intagningsnyckel från steg 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Telemetrins intagningsnyckel från steg 1 |",
   "| `DOCKER_SWARM_CLUSTER_NAME` | Yes | The cluster's name in OneUptime, and its join key: stamped on every signal as the `docker.swarm.cluster.name` resource attribute. Defaults to `docker-swarm` |":
     "| `DOCKER_SWARM_CLUSTER_NAME` | Ja | Klustrets namn i OneUptime och dess kopplingsnyckel: stämplas på varje signal som resursattributet `docker.swarm.cluster.name`. Standard är `docker-swarm` |",
   "| `DOCKER_SWARM_NODE_NAME` | No | This node's name, stamped on its containers' metrics and logs as `docker.swarm.node.name` — what a Docker Swarm monitor's **Node Name** filter matches. The install script sets it to the node's hostname, the name `docker node ls` shows. Empty: no node name is stamped |":
@@ -81,8 +81,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Varje uppgifts mätvärden bär dess container (`container.name`, `container.image.name` och `container.runtime=docker`, som mottagaren `docker_stats` lägger till), dess tjänst (`docker.swarm.service.name`) och dess nod (`docker.swarm.node.id`, och `docker.swarm.node.name` från `DOCKER_SWARM_NODE_NAME`). Agenten stämplar `docker.swarm.cluster.name` på allt och aldrig `host.name`, så OneUptime tillskriver telemetrin det här swarm-klustret i stället för att registrera varje nod som en fristående Värd eller Docker-värd.",
   "Run the diagnostic script on the manager node. It checks the containers, that the inventory poller is on a manager, the snapshot file, the cluster name and the key — and asks OneUptime directly whether it accepts the ingestion key. A rejected key (`401` or `422`) otherwise shows only as an easy-to-miss `Exporting failed` line in the collector's logs.":
     "Kör diagnosskriptet på manager-noden. Det kontrollerar containrarna, att inventariepollern körs på en manager, ögonblicksbildens fil, klusternamnet och nyckeln, och det frågar OneUptime direkt om den accepterar intagningsnyckeln. En avvisad nyckel (`401` eller `422`) syns annars bara som en lättmissad rad `Exporting failed` i insamlarens loggar.",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
-    "Kontrollera annars insamlarens loggar (`docker compose logs oneuptime-docker-swarm-agent` i `/opt/oneuptime-docker-swarm-agent`), att `ONEUPTIME_SERVICE_TOKEN` och `ONEUPTIME_URL` i `/opt/oneuptime-docker-swarm-agent/.env` är rätt och att managern kan nå din OneUptime-instans.",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
+    "Kontrollera annars insamlarens loggar (`docker compose logs oneuptime-docker-swarm-agent` i `/opt/oneuptime-docker-swarm-agent`), att `ONEUPTIME_INGESTION_KEY` och `ONEUPTIME_URL` i `/opt/oneuptime-docker-swarm-agent/.env` är rätt och att managern kan nå din OneUptime-instans.",
   "Confirm the poller runs on a manager: `docker node ls` must succeed there. Then look for `failed to emit ...` lines in its logs:":
     "Bekräfta att pollern körs på en manager: `docker node ls` måste lyckas där. Leta sedan efter rader med `failed to emit ...` i dess loggar:",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in `/opt/oneuptime-docker-swarm-agent` shows it.":
@@ -100,8 +100,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "När den frågar anger du OneUptime-URL:en och intagningsnyckeln från steg 1 och **`swarm-1`** som klusternamn, exakt så, annars registreras data som ett nytt kluster.",
   "Replace `my-swarm` with a name for this cluster, such as `prod-swarm`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "Ersätt `my-swarm` med ett namn på det här klustret, till exempel `prod-swarm`. Det är så klustret visas i OneUptime, så håll det stabilt: ett nytt namn registrerar ett nytt kluster.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_INGESTION_KEY>`.",
   "Add this node's name to it. The collector puts it on the node's container metrics, and a Docker Swarm monitor's **Node Name** filter matches it:":
     "Lägg till den här nodens namn i den. Insamlaren stämplar det på nodens containermätvärden, och filtret **Nodnamn** i en Docker Swarm-övervakare matchar det:",
   "Then start it:": "Starta den sedan:",
@@ -119,8 +119,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**Uppgradera**: insamlarens avbild är låst i docker-compose.yml och dess konfiguration är en fil bredvid, så att bara hämta avbilden för inte agenten framåt. Ladda ner de tre filerna igen (kommandona i steg 2, och tillämpa sedan på nytt alla ändringar du har gjort i docker-compose.yml), och i agentens mapp:",
   "**Uninstall** — in the agent's folder:":
     "**Avinstallera**: i agentens mapp:",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
-    "Kontrollera annars insamlarens loggar (`docker compose logs oneuptime-docker-swarm-agent` i agentens mapp), att `ONEUPTIME_SERVICE_TOKEN` och `ONEUPTIME_URL` i `.env` bredvid docker-compose.yml är rätt och att managern kan nå din OneUptime-instans.",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
+    "Kontrollera annars insamlarens loggar (`docker compose logs oneuptime-docker-swarm-agent` i agentens mapp), att `ONEUPTIME_INGESTION_KEY` och `ONEUPTIME_URL` i `.env` bredvid docker-compose.yml är rätt och att managern kan nå din OneUptime-instans.",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in the agent's folder shows it.":
     "Klustret markeras som frånkopplat efter 15 minuter utan telemetri. Se till att insamlarens container (`oneuptime-docker-swarm-agent`) fortsätter att köras: `docker compose ps` i agentens mapp visar den.",
   "The daemon refuses a client newer than its own maximum, the collector exits with it, and the container restart-loops. The collector pins a version only when `DOCKER_API_VERSION` names one, and older agent files pinned `1.44`, which Docker Engine 20.10 to 24 refuse. Download the agent's files again (step 2), which leave the version empty. Then take any `DOCKER_API_VERSION=` line with a version out of the `.env` next to docker-compose.yml, or set it empty — `DOCKER_API_VERSION=` — and run `docker compose up -d` in the agent's folder, on every node the collector runs on. The collector then negotiates the version with the daemon.":

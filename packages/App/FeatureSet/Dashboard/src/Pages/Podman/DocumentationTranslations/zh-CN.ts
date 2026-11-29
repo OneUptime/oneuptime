@@ -18,8 +18,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "然后在旁边用相同的 URL、密钥和主机名启动 OneUptime AI 代理。**AI 调查默认开启**：OneUptime AI 调查此主机上的事件或警报时，会通过 AI 代理对 Podman 的 Docker 兼容套接字运行只读的 `docker` 命令，除非你允许修复，否则不会做任何更改——参见 高级 中的 **OneUptime AI 智能体**。跳过此命令即可在没有 AI 调查的情况下运行收集器。",
   "Replace `my-podman-host` with a name for this host, such as `prod-podman-01`. It is how the host appears in OneUptime, so keep it stable: a new name registers a new host.":
     "将 `my-podman-host` 替换为此主机的名称，例如 `prod-podman-01`。主机在 OneUptime 中就以这个名称显示，所以请保持不变：新名称会注册为新主机。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步选择一个摄取密钥，即可填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步选择一个摄取密钥，即可填入 `<YOUR_INGESTION_KEY>`。",
   "Look for this line in the logs:": "在日志中查找这一行：",
   "Once the agent connects, the host appears automatically in the **Podman** section — usually within a minute or so. The OneUptime AI agent shows as Connected on the host's **AI → AI agent** page, and at the bottom of its **Overview**.":
     "代理连接后，主机会自动出现在 **Podman** 部分，通常在一分钟左右。OneUptime AI 代理会在主机的 **人工智能 → AI 代理** 页面和其 **概览** 底部显示为 已连接。",
@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 变量 | 必填 | 说明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 是 | 你的 OneUptime 实例的 URL（例如 `<YOUR_ONEUPTIME_URL>`） |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | 是 | 第 1 步中的遥测摄取密钥 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 第 1 步中的遥测摄取密钥 |",
   "| `PODMAN_HOST_NAME` | No | Friendly name for this host. Defaults to `podman-host` |":
     "| `PODMAN_HOST_NAME` | 否 | 此主机的易记名称。默认为 `podman-host` |",
   "| `DOCKER_API_VERSION` | No | Docker API version the agent speaks to the Podman socket. Empty by default: the agent negotiates it with the socket. Set it only to pin a version (see Troubleshooting) |":

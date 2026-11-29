@@ -1,6 +1,6 @@
 # CrowdSec
 
-[CrowdSec](https://www.crowdsec.net/)이 경고를 발생시키는 즉시 OneUptime의 보안 이벤트에서 받고, 프로젝트의 차단 목록에 있는 주소를 CrowdSec으로 차단합니다. CrowdSec 자체 알림 플러그인이 각 경고를 CrowdSec 연결로 보내고, 연결은 CrowdSec의 탐지로부터 케이스를 엽니다. 차단을 켜면 OneUptime은 차단한 각 주소와 네트워크를 CrowdSec의 Local API를 통해 밴하고, 바운서가 캡차를 표시할 수 있는 곳에서는 캡차로 챌린지하며, Local API를 읽는 모든 바운서가 이를 적용합니다. CrowdSec이 자체적으로 내 주소 중 하나를 밴하면 OneUptime이 즉시 알려 줍니다.
+[CrowdSec](https://www.crowdsec.net/)이 경고를 발생시키는 즉시 OneUptime의 보안 이벤트에서 받고, 프로젝트의 차단 목록에 있는 주소를 CrowdSec으로 차단하며, CrowdSec이 밴하는 주소와 이벤트를 대조합니다. CrowdSec 자체 알림 플러그인이 각 경고를 CrowdSec 연결로 보내고, 연결은 CrowdSec의 탐지로부터 케이스를 엽니다. 차단을 켜면 OneUptime은 차단한 각 주소와 네트워크를 CrowdSec의 Local API를 통해 밴하고, 바운서가 캡차를 표시할 수 있는 곳에서는 캡차로 챌린지하며, Local API를 읽는 모든 바운서가 이를 적용합니다. CrowdSec이 자체적으로 내 주소 중 하나를 밴하면 OneUptime이 즉시 알려 줍니다. 위협 인텔리전스 피드는 바운서처럼 CrowdSec의 결정을 읽으므로, CrowdSec이 다른 곳에서 밴한 주소에서 온 로그인이나 VPN 세션도 일치합니다.
 
 :::cards
 - [연결 설정](#연결-설정): 연결, 그리고 CrowdSec의 경고를 그 연결로 보내는 알림.
@@ -8,6 +8,7 @@
 - [CrowdSec으로 주소 차단](#crowdsec으로-주소-차단): 차단 목록에 있는 주소와 네트워크를 CrowdSec에서 밴하거나 캡차로 챌린지합니다.
 - [자체 CA와 인증서를 쓰는 머신](#자체-ca-뒤의-local-api): 자체 CA가 서명한 Local API에 연결하고, TLS 인증서로 로그인합니다.
 - [CrowdSec이 내 주소를 밴할 때](#crowdsec이-내-주소-중-하나를-밴할-때): 열리는 케이스와 해결 방법.
+- [CrowdSec 결정 읽기](#crowdsec-결정-읽기): CrowdSec이 밴하는 주소를, 커뮤니티 차단 목록을 포함해 위협 인텔리전스 피드로.
 - [CrowdSec 차단 목록 읽기](#crowdsec-차단-목록-읽기): CrowdSec Console이 제공하는 목록을 위협 인텔리전스 피드로.
 - [문제 해결](#문제-해결): 각 오류의 의미와 바꿔야 할 점.
 :::
@@ -29,6 +30,7 @@ CrowdSec의 Local API는 프로필이 알림으로 보내는 각 경고를 그 �
 - CrowdSec 1.5 이상과 그 Local API, 그리고 함께 제공되는 `http` 알림 플러그인. 이 페이지는 CrowdSec v1.8.2를 기준으로 작성되었습니다.
 - CrowdSec의 Local API를 실행하는 호스트에서 OneUptime으로 나가는 HTTPS.
 - 주소도 차단하려면: OneUptime이 도달할 수 있는 Local API와, 비밀번호나 TLS 클라이언트 인증서를 쓰는 OneUptime용 머신([CrowdSec으로 주소 차단](#crowdsec으로-주소-차단) 참고).
+- CrowdSec의 결정을 읽으려면: OneUptime이 도달할 수 있는 Local API와, OneUptime용 바운서([CrowdSec 결정 읽기](#crowdsec-결정-읽기) 참고).
 
 ## 연결 설정
 
@@ -219,11 +221,45 @@ CrowdSec이 보낸 경고에 그런 주소 중 하나에 대한 결정(CrowdSec 
 
 주소가 프록시의 것이라면 CrowdSec은 프록시의 요청을 프록시 자신의 요청으로 읽었기 때문에 밴한 것입니다. 프록시 뒤의 웹 서버가 각 요청의 클라이언트 주소(`X-Forwarded-For`)를 로그에 남기게 해서 CrowdSec이 클라이언트를 판단하게 하세요.
 
+## CrowdSec 결정 읽기
+
+소스가 **CrowdSec 결정** 인 [위협 인텔리전스 피드](/docs/telemetry/threat-intelligence)는 Local API가 보유한 결정을 그 바운서 중 하나처럼 읽고, 나머지 이벤트를 그 결정과 대조합니다. CrowdSec이 밴하는 주소에서 온 로그인, VPN 세션, 플로는 CrowdSec이 본 적이 없어도 일치합니다. 누가 내린 결정이든 모든 결정을 읽습니다. CrowdSec 자체 탐지, Security Engine만 받는 커뮤니티 차단 목록, Console과 Console이 구독하는 차단 목록, 그리고 `cscli decisions add`를 실행한 사람의 결정입니다.
+
+:::steps
+### OneUptime용 바운서 추가
+
+CrowdSec 호스트에서 OneUptime 전용 바운서를 추가합니다. 이 명령이 그 API 키를 출력합니다:
+
+```bash
+sudo cscli bouncers add oneuptime-threat-intel
+```
+
+바운서의 키는 결정을 읽기만 합니다. 다른 바운서의 키를 절대 재사용하지 마세요. Local API는 각 바운서가 결정을 어디까지 받았는지 기억하므로, 한 키를 두 곳에서 읽으면 각자 상대방에게 보낸 것을 놓치게 됩니다.
+
+### OneUptime이 Local API에 도달하게 하기
+
+Local API는 따로 지정하지 않으면 `127.0.0.1:8080`에서 수신 대기합니다. CrowdSec의 `config.yaml`에서 `api.server.listen_uri`를 설정하고, Local API를 TLS로 또는 `https` 프록시 뒤에서 제공하며, 방화벽에서 OneUptime의 주소를 허용합니다. 피드는 Local API의 인증서를 OneUptime이 모든 요청에서 신뢰하는 CA를 기준으로 검증하며, 자체 CA 인증서는 받지 않습니다. 자체 CA가 서명한 Local API는 피드가 아니라 연결이 읽습니다([자체 CA 뒤의 Local API](#자체-ca-뒤의-local-api) 참고).
+
+### 피드 만들기
+
+**제품 → 보안 이벤트 → 탐지 → 위협 인텔리전스**를 열고, **위협 인텔리전스 피드 만들기**를 클릭한 다음 **CrowdSec 결정**을 고르고, **Local API의 URL**(바운서의 `api_url`과 같음)과 **바운서 API 키**를 입력합니다. 새 CrowdSec 피드는 5분마다 읽습니다.
+:::
+
+피드가 결정을 읽는 방식:
+
+- 결정 스트림 `GET /v1/decisions/stream`을 통해 바운서처럼 읽습니다. 첫 폴링과 하루에 한 번은 유효한 모든 결정을 읽고(`startup=true`), 그 사이에는 마지막 폴링 이후 바뀐 것을 읽습니다. 주소와 범위에 대한 모든 결정(`dedup=false`)을 요청하며, OneUptime 자체의 결정은 요청하지 않습니다(`scenarios_not_containing=oneuptime/`).
+- 각 결정은 시나리오를 이름으로 하는 지표가 되며, 결정이 지속되는 동안 유효합니다. 결정이 끝나면 폴링 여부와 관계없이 더 이상 일치하지 않습니다. `cscli decisions delete`로 삭제한 결정은 다음 폴링부터 일치하지 않습니다.
+- Console의 차단 목록이 만드는 것과 같은 범위의 결정에는 그 안의 모든 주소가 일치합니다. CrowdSec이 어디에도 적용하지 않는 시뮬레이션 중인 결정은 읽지 않습니다.
+- [CrowdSec으로 주소 차단](#crowdsec으로-주소-차단)이 켜져 있을 때 시나리오 `oneuptime/blocklist` 아래에 만들어지는 OneUptime 자체의 밴은 지표로 다시 읽히지 않으므로, 차단이 그 자신을 다시 차단하는 인텔리전스로 되돌아오는 일은 없습니다.
+- 폴링이 실패하면 Local API가 이미 바운서의 읽기 위치를 옮겼을 수 있으므로, 다음 폴링은 모든 결정을 다시 읽습니다. 새 **Local API의 URL**이나 **바운서 API 키**를 넣은 뒤의 첫 폴링도 마찬가지입니다.
+
+결정은 CrowdSec의 것입니다. Security Engine이 받는 것을 자체 도구에서 쓸 수는 있지만 다른 곳에 넘길 수는 없습니다. 피드의 지표는 그 피드가 속한 프로젝트의 이벤트와만 대조되며, 다른 프로젝트와 공유되지 않습니다.
+
 ## CrowdSec 차단 목록 읽기
 
 CrowdSec Console은 조직이 구독하는 차단 목록을 Raw IP List 연동으로 제공합니다. 한 줄에 주소 하나이며, 사용자 이름과 비밀번호로 보호됩니다. [위협 인텔리전스 피드](/docs/telemetry/threat-intelligence)가 이를 읽고 이벤트와 대조합니다:
 
-1. CrowdSec Console에서 IP 집계(IP aggregation)를 끈 Raw IP List 연동을 만듭니다. OneUptime은 범위가 아니라 주소를 대조합니다. 연동의 엔드포인트, 사용자 이름, 비밀번호를 복사합니다.
+1. CrowdSec Console에서 Raw IP List 연동을 만듭니다. IP 집계(IP aggregation)는 켜 둔 채로 두어도 됩니다. 집계가 만드는 `198.51.100.0/24` 같은 범위에는 그 안의 모든 주소가 일치합니다. 연동의 엔드포인트, 사용자 이름, 비밀번호를 복사합니다.
 2. OneUptime에서 **제품 → 보안 이벤트 → 탐지 → 위협 인텔리전스**를 열고, **위협 인텔리전스 피드 만들기**를 클릭한 다음 **지표 목록**을 고릅니다.
 3. 엔드포인트를 **목록 URL**에 붙여 넣고, **로그인** 아래에서 **사용자 이름과 비밀번호**를 고른 다음 둘 다 붙여 넣습니다. 하루에 한 번만 다운로드할 수 있는 CrowdSec Community 플랜에서는 **폴링 간격(분)** 을 `1440`으로 설정합니다.
 
@@ -276,6 +312,10 @@ CrowdSec Console은 조직이 구독하는 차단 목록을 Raw IP List 연동�
 차단의 **적용 위치**에 마우스를 올립니다. 주소를 포함한 허용 목록, **캡차로 챌린지**가 꺼져 있는 동안 CrowdSec이 적용하지 않는 챌린지, 또는 Local API의 오류가 표시됩니다. CrowdSec이 유지하는 차단에는 무엇으로 유지하는지와 어떤 바운서가 적용하지 않는지가 표시됩니다. 캡차는 방화벽 바운서에서 표시되지 않고, AS 기준 네트워크는 AS 결정을 읽는 바운서만 적용합니다. Local API에 도달할 수 없는 동안 OneUptime은 계속 다시 시도하며, CrowdSec이 이미 가진 밴은 계속 유효합니다.
 :::
 
+:::details CrowdSec 결정 피드의 마지막 오류에 Local API가 바운서 API 키를 거부했다고 나옴
+`HTTP 403: {"message":"access forbidden"}`: Local API가 그 키를 가진 바운서를 알지 못합니다. `sudo cscli bouncers list`로 확인하고, `sudo cscli bouncers add oneuptime-threat-intel`로 바운서를 추가한 다음, 그 키를 피드의 **자격 증명 업데이트**로 저장합니다. `could not be reached`는 OneUptime이 **Local API의 URL**에 도달할 수 없다는 뜻입니다. [CrowdSec 결정 읽기](#crowdsec-결정-읽기)를 참고하세요.
+:::
+
 :::details CrowdSec이 경고를 보내지만 아무것도 저장되지 않음
 CrowdSec이 보낸 것은 백그라운드 워커가 저장합니다. 앱에 `DISABLE_QUEUE_WORKERS=true`가 설정되어 있고 별도의 워커 배포가 없는 자체 호스팅 설치에서는 경고를 받기만 하고 저장하지 않습니다. **연결 테스트**에서는 실패한 **Background workers** 검사로 나타납니다. 이를 `false`로 설정하거나 워커 배포를 실행하세요(Helm: `worker.enabled: true`).
 :::
@@ -285,6 +325,6 @@ CrowdSec이 보낸 것은 백그라운드 워커가 저장합니다. 앱에 `DIS
 :::cards
 - [보안 이벤트](/docs/telemetry/security-events): CrowdSec이 보내는 것을 검색하고, 상관 분석하고, 경고를 받습니다.
 - [보안 케이스](/docs/telemetry/security-cases): CrowdSec의 탐지가 연 케이스를 처리하고, 그 케이스에서 차단합니다.
-- [위협 인텔리전스](/docs/telemetry/threat-intelligence): 이벤트를 CrowdSec의 차단 목록과 대조합니다.
+- [위협 인텔리전스](/docs/telemetry/threat-intelligence): 이벤트를 CrowdSec의 결정 및 차단 목록과 대조합니다.
 - [통합 개요](/docs/integrations/index): 연결할 수 있는 다른 도구.
 :::
