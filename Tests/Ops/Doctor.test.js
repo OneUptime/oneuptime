@@ -27,6 +27,7 @@ const {
   MINIMUM_FREE_DISK_TO_RUN_BYTES,
   http2SettingOf,
   http2Findings,
+  applySafeConfigFixes,
   sslConfigFindings,
   reminder,
   configFindings,
@@ -3071,4 +3072,165 @@ describe("the Docker Compose guide", () => {
       ).toContain("`npm run doctor`");
     },
   );
+});
+
+describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687)", () => {
+  const yaml = require("js-yaml");
+
+  test("configFindings flags ENCRYPTION_SECRET placeholder, CNAME placeholder, and broken backup passwords", () => {
+    const found = configFindings(
+      settingsOf([
+        "HOST=oneuptime.mycompany.io",
+        "HTTP_PROTOCOL=https",
+        "PROVISION_SSL=false",
+        "ENCRYPTION_SECRET=please-change-this-to-random-value",
+        "STATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com",
+        "DASHBOARD_CNAME_RECORD=oneuptime.yourcompany.com",
+        "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
+        "DATABASE_RESTORE_PASSWORD=${DATABASE_PASSWORD}",
+      ]),
+      {},
+    );
+
+    const text = found
+      .map((entry) => {
+        return `${entry.level}:${entry.message}`;
+      })
+      .join("\n");
+
+    expect(text).toContain("warn:ENCRYPTION_SECRET in config.env is still");
+    expect(text).toContain(
+      "warn:STATUS_PAGE_CNAME_RECORD and DASHBOARD_CNAME_RECORD in config.env still point at the example placeholder oneuptime.yourcompany.com",
+    );
+    expect(text).toContain(
+      "warn:DATABASE_BACKUP_PASSWORD and DATABASE_RESTORE_PASSWORD in config.env hold an unexpanded or placeholder password",
+    );
+  });
+
+  test("serviceFindings diagnoses OOMKilled containers and probe passive-port collisions", () => {
+    const oom = serviceFindings(
+      ["app"],
+      [running("app", { State: "exited", ExitCode: 137, OOMKilled: true })],
+      () => {
+        return ["Killed"];
+      },
+    );
+
+    expect(oom[0].level).toBe("fix");
+    expect(oom[0].message).toContain("OOMKilled");
+    expect(oom[0].fix).toContain("docker-compose.low-ram.yml");
+
+    const collision = serviceFindings(
+      ["probe-1"],
+      [running("probe-1", { State: "restarting" })],
+      () => {
+        return ["Error: listen EADDRINUSE: address already in use 0.0.0.0:5140"];
+      },
+    );
+
+    expect(collision[0].level).toBe("fix");
+    expect(collision[0].fix).toContain("PROBE_SYSLOG_RECEIVER_ENABLED=false");
+    expect(collision[0].fix).toContain("PROBE_NETFLOW_RECEIVER_ENABLED=false");
+  });
+
+  test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD and ENCRYPTION_SECRET untouched", () => {
+    const input = [
+      "HOST=oneuptime.mycompany.io",
+      "HTTP_PROTOCOL=https",
+      "PROVISION_SSL=true",
+      "LETS_ENCRYPT_ACCOUNT_KEY=",
+      "ONEUPTIME_SECRET=please-change-this-to-random-value",
+      "DATABASE_PASSWORD=please-change-this-to-random-value",
+      "ENCRYPTION_SECRET=please-change-this-to-random-value",
+      "STATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com",
+      "DASHBOARD_CNAME_RECORD=oneuptime.yourcompany.com",
+      "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
+      "DATABASE_RESTORE_PASSWORD=${DATABASE_PASSWORD}",
+      "",
+    ].join("\n");
+
+    const fixed = applySafeConfigFixes(input, {
+      makeSecret: () => {
+        return "9".repeat(64);
+      },
+      makeLetsEncryptKey: () => {
+        return VALID_ACME_KEY;
+      },
+    });
+
+    expect(fixed.fixes.length).toBe(3);
+    const updated = readSettings(fixed.contents);
+    expect(updated.get("ONEUPTIME_SECRET")).toBe("9".repeat(64));
+    expect(updated.get("LETS_ENCRYPT_ACCOUNT_KEY")).toBe(VALID_ACME_KEY);
+    expect(updated.get("STATUS_PAGE_CNAME_RECORD")).toBe(
+      "oneuptime.mycompany.io",
+    );
+    expect(updated.get("DASHBOARD_CNAME_RECORD")).toBe(
+      "oneuptime.mycompany.io",
+    );
+    expect(updated.get("DATABASE_BACKUP_PASSWORD")).toBe("");
+    expect(updated.get("DATABASE_RESTORE_PASSWORD")).toBe("");
+    // Must NEVER silently rotate DATABASE_PASSWORD or ENCRYPTION_SECRET.
+    expect(updated.get("DATABASE_PASSWORD")).toBe(
+      "please-change-this-to-random-value",
+    );
+    expect(updated.get("ENCRYPTION_SECRET")).toBe(
+      "please-change-this-to-random-value",
+    );
+
+    // Idempotent on second run.
+    const second = applySafeConfigFixes(fixed.contents);
+    expect(second.fixes).toEqual([]);
+  });
+
+  test("run() with --fix writes safe config fixes before running checks", async () => {
+    const result = await runDoctor({
+      argv: ["--fix"],
+      config: healthyConfig([
+        "LETS_ENCRYPT_ACCOUNT_KEY=",
+        "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
+        "STATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com",
+      ]),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain("Fixed: Generated values for LETS_ENCRYPT_ACCOUNT_KEY");
+    expect(result.output).toContain("Fixed: Cleared unexpanded ${DATABASE_PASSWORD}");
+    expect(result.output).toContain("Fixed: Updated STATUS_PAGE_CNAME_RECORD");
+    expect(result.output).toContain("Everything looks right.");
+  });
+
+  test("docker-compose.base.yml sets 50m x 3 log rotation and docker-compose.low-ram.yml is valid Compose YAML", () => {
+    const base = yaml.load(
+      fs.readFileSync(path.join(REPO_ROOT, "docker-compose.base.yml"), "utf8"),
+    );
+
+    for (const [name, definition] of Object.entries(base.services)) {
+      if (definition.logging && definition.logging.options) {
+        expect({
+          service: name,
+          options: definition.logging.options,
+        }).toEqual({
+          service: name,
+          options: { "max-size": "50m", "max-file": "3" },
+        });
+      }
+    }
+
+    expect(base.services.app.environment).toHaveProperty(
+      "SESSION_REPLAY_ENABLED_BY_DEFAULT",
+    );
+
+    const lowRam = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "docker-compose.low-ram.yml"),
+        "utf8",
+      ),
+    );
+    expect(lowRam.services.app.environment.DISABLE_TELEMETRY_INGESTION).toBe(
+      "true",
+    );
+    expect(lowRam.services.app.environment.GLOBAL_RUNNER_REPLICAS).toBe("0");
+    expect(lowRam.services["global-runner"].profiles).toContain("full-stack");
+  });
 });

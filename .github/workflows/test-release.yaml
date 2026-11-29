@@ -1281,6 +1281,15 @@ jobs:
           # so `docker compose` interpolates ${KEY} straight from the process
           # env and does not depend on the config.env round-trip.
           echo "${KEY}=true" >> "$GITHUB_ENV"
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if [ -f config.env ] && grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together: the App image the check
       # below inspects, the rest of the stack, and the e2e image. compose pulls
       # them in parallel, which overlaps everything else with home (~8 GB, the
@@ -1416,6 +1425,15 @@ jobs:
           else
             echo "APP_TAG=${SANITIZED_VERSION}" > config.env
           fi
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together; see the same step in
       # test-e2e-test-saas.
       - name: Pull the stack's images and the e2e image
@@ -1603,6 +1621,15 @@ jobs:
           # so `docker compose` interpolates ${KEY} straight from the process
           # env and does not depend on the config.env round-trip.
           echo "${KEY}=true" >> "$GITHUB_ENV"
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if [ -f config.env ] && grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together; see the same step in
       # test-e2e-test-saas.
       - name: Pull the stack's images and the e2e image
