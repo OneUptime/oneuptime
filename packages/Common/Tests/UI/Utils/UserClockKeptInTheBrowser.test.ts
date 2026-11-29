@@ -114,7 +114,13 @@ describe("the clock this browser keeps", () => {
 
   test("a browser that keeps nothing still writes this page on the clock", () => {
     jest.spyOn(Logger, "error").mockImplementation((): void => {});
-    jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    // Every browser's storage, as Storage's own setItem.
+    const storage: { setItem: (key: string, value: string) => void } =
+      Storage.prototype as unknown as {
+        setItem: (key: string, value: string) => void;
+      };
+
+    jest.spyOn(storage, "setItem").mockImplementation((): void => {
       throw new Error("The quota has been exceeded.");
     });
 

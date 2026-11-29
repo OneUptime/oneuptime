@@ -48,7 +48,9 @@ jest.mock("../../../UI/Utils/Translation", () => {
     default: () => {
       const locales: {
         readDashboardLocale: (language: string) => Record<string, string>;
-      } = jest.requireActual("../../Helpers/DashboardLocales");
+      } = jest.requireActual("../../Helpers/DashboardLocales") as {
+        readDashboardLocale: (language: string) => Record<string, string>;
+      };
       const words: Record<string, string> =
         mockReaderLanguage === "en"
           ? {}

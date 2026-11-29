@@ -80,7 +80,8 @@ export const getUserClockText: (
 
   return clock
     ? getUserClockLabel(translator, clock)
-    : translator.translateText(USER_CLOCK_COPY.automatic);
+    : translator.translateText(USER_CLOCK_COPY.automatic) ||
+        USER_CLOCK_COPY.automatic;
 };
 
 /*
