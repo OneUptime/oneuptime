@@ -592,15 +592,21 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
       {(props.component.arguments.chartTitle ||
         props.component.arguments.chartDescription ||
         showOpenInExplorer) && (
-        <div className="px-2 pt-2 pb-1 flex-shrink-0 flex items-start justify-between gap-2">
-          <div className="min-w-0">
+        <div className="px-1 pt-0 pb-1 mb-0.5 border-b border-gray-100 flex-shrink-0 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
             {props.component.arguments.chartTitle && (
-              <h3 className="text-sm font-semibold text-gray-700 tracking-tight">
+              <h3
+                className="truncate text-sm font-semibold text-gray-800 tracking-tight"
+                title={props.component.arguments.chartTitle}
+              >
                 {props.component.arguments.chartTitle}
               </h3>
             )}
             {props.component.arguments.chartDescription && (
-              <p className="mt-0.5 text-xs text-gray-500">
+              <p
+                className="mt-0.5 truncate text-xs text-gray-500"
+                title={props.component.arguments.chartDescription}
+              >
                 {props.component.arguments.chartDescription}
               </p>
             )}
@@ -782,6 +788,7 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
           metricTypes={props.metricTypes}
           metricViewData={chartMetricViewData}
           hideCard={true}
+          isCompact={true}
           topNOverrideScope={topNOverrideScope}
           enableSeriesActions={enableSeriesActions}
           enableExemplarActions={!isPreview}

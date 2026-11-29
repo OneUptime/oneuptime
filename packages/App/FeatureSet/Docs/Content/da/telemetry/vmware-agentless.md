@@ -85,8 +85,8 @@ En gemt adgangskode sendes kun nogensinde til den adresse, gennem den sonde og t
 
 Åbn vCenterens side **Indstillinger**. Dens kort **Dataindsamling** tilbyder **Indsaml med en sonde** for en vCenter, som agenten sender, og **Brug VMware-agenten** for en, som en sonde indsamler. Skift til agenten glemmer den gemte adgangskode.
 
-> [!WARNING]
-> Stop VMware-agenten, så snart sondens første indsamling lykkes. Mens begge kører, ankommer hver metrik to gange.
+> [!TIP]
+> Stop VMware-agenten, så snart sondens første indsamling lykkes. Fra da af udelader OneUptime de metrikker, agenten stadig sender for vCenteren, så ingen ankommer to gange, og vCenterens feed siger det én gang om dagen, så længe de bliver ved med at komme.
 
 ## Reference
 

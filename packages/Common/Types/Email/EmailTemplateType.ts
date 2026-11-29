@@ -46,6 +46,12 @@ enum EmailTemplateType {
   ProbeMajorReleaseBehind = "ProbeMajorReleaseBehind.hbs",
   // A cloud budget passed an early threshold (#11008).
   CloudBudgetThresholdPassed = "CloudBudgetThresholdPassed.hbs",
+  /*
+   * An XCP-ng connection's Xen Orchestra API token expires soon, told to
+   * the owners of the pools it reads (#11316, Server/Utils/XcpNg/
+   * XcpNgApiTokenExpiryNotice).
+   */
+  XcpNgApiTokenExpiring = "XcpNgApiTokenExpiring.hbs",
   AIAgentConnectionStatusChange = "AIAgentConnectionStatusChange.hbs",
   AIAgentOwnerAdded = "AIAgentOwnerAdded.hbs",
   ConfirmStatusPageSubscription = "ConfirmStatusPageSubscription.hbs",

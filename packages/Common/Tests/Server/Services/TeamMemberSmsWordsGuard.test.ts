@@ -52,6 +52,9 @@ const SMS_WRITTEN_ELSEWHERE: Record<string, string> = {
   // A probe a major release behind (#10885): its notice's words are built in Common.
   "packages/App/FeatureSet/Workers/Jobs/Probe/NotifyMajorReleaseBehind.ts":
     "packages/Common/Server/Utils/Probe/ProbeMajorReleaseNotification.ts",
+  // An XCP-ng API token about to expire (#11316): its notice's words, likewise.
+  "packages/Common/Server/Utils/XcpNg/XcpNgApiTokenExpiry.ts":
+    "packages/Common/Server/Utils/XcpNg/XcpNgApiTokenExpiryNotice.ts",
 };
 
 // The service that sends them, which defines sendUserNotification.

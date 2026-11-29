@@ -1563,6 +1563,18 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       NotificationSettingEventType.SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION,
     );
 
+    /*
+     * By email, as the owner events start: the API token of an XCP-ng
+     * connection that reads pools they own is about to expire (#11316).
+     * The job seeds it too before it tells, for the members who joined
+     * before it existed (Workers XcpNg:WarnExpiringApiTokens).
+     */
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION,
+    );
+
     await this.addNotificationSettingIfNotExists(
       userId,
       projectId,

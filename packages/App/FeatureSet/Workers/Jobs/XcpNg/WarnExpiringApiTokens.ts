@@ -7,12 +7,14 @@ import XcpNgApiTokenExpiry from "Common/Server/Utils/XcpNg/XcpNgApiTokenExpiry";
  * ------------------------------------------------------------------
  * XcpNg:WarnExpiringApiTokens
  *
- * Every hour, warn about the Xen Orchestra API tokens that expire within
- * two weeks (XCP_NG_API_TOKEN_WARNING_DAYS): once per token, on the feed of
- * every pool read through its connection, with how to make a new one
- * (XcpNgApiTokenExpiry). Hourly, so a token whose expiry the probe reads
- * for the first time already inside the window is warned about the same
- * day.
+ * Every hour, tell of the Xen Orchestra API tokens that expire soon, at two
+ * steps - two weeks before (XCP_NG_API_TOKEN_WARNING_DAYS) and on the last
+ * day - each once (XcpNgApiTokenExpiry): on the feed of every pool read
+ * through the connection, and to the owners of those pools by email, and
+ * by SMS, a call or push as their notification settings have it, with a
+ * link that opens Edit Connection (#11316). Hourly, so a token whose expiry
+ * the probe reads for the first time already inside a step is told of the
+ * same hour, and a new token stops it at once.
  * ------------------------------------------------------------------
  */
 

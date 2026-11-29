@@ -22,6 +22,7 @@ import XcpNgProbeEvents, {
 import { XcpNgCollectionReportOutcome } from "Common/Server/Utils/XcpNg/XcpNgProbeCollectionStore";
 import XcpNgProbeMetrics, {
   XcpNgProbeMetricsPayload,
+  readReportedPoolIds,
   readReportedPools,
 } from "Common/Server/Utils/XcpNg/XcpNgProbeMetrics";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -167,8 +168,13 @@ router.post(
 
 /*
  * A probe sends a read gzip-compressed: a large Xen Orchestra's metrics are
- * megabytes of JSON. Its key is checked before the report is parsed
- * (ProbeCollectionRequest).
+ * megabytes of JSON, up to 48 MiB. Its key is checked before the report is
+ * read (ProbeCollectionRequest), and the report is then read whole, up to a
+ * collection's 8,000,000 values - which only holds because StartServer
+ * leaves this route's body unread (RequestBodyLimit's
+ * PROBE_COLLECTION_PATHS). Before it was listed there (#11560), StartServer
+ * parsed every read before the key was looked at, and refused a large
+ * pool's at a large route's 1,000,000 values: the read was lost.
  */
 router.post(
   "/probe/xcp-ng/collection",
@@ -314,6 +320,54 @@ router.post(
           },
         });
         deliveredMessageCount = events.recordCount;
+      }
+
+      /*
+       * A failed read (#11318) sends the stale markers of what its last
+       * good read sent, as the agent's prometheus receiver does for a
+       * scrape that fails: stored for the pools the connection reads
+       * already, and only for its current settings - a failure of settings
+       * since replaced says nothing of the series the new ones read. It
+       * never makes, takes over or renames a pool, and only markers are
+       * kept of it (prepareStaleMarkers): a failed read stores no value.
+       */
+      if (
+        report.status === XcpNgCollectionStatus.Failed &&
+        outcome.isCurrent &&
+        Array.isArray(report.resourceMetrics) &&
+        report.resourceMetrics.length > 0 &&
+        !TelemetryIngestionDisabled.isDisabled()
+      ) {
+        const connectionType: XcpNgConnectionType =
+          outcome.connectionType || XcpNgConnectionType.XenOrchestra;
+
+        const poolIdsToKeep: Set<string> =
+          await XcpNgPoolService.findPoolIdentifiersReadByConnection({
+            projectId: outcome.projectId,
+            xcpNgConnectionId: new ObjectID(report.xcpNgConnectionId),
+            poolIdentifiers: readReportedPoolIds(report.resourceMetrics),
+          });
+
+        const staleMarkers: XcpNgProbeMetricsPayload =
+          XcpNgProbeMetrics.prepareStaleMarkers({
+            resourceMetrics: report.resourceMetrics,
+            xenOrchestraName:
+              connectionType === XcpNgConnectionType.XenOrchestra
+                ? outcome.connectionName
+                : undefined,
+            poolIdsToKeep: poolIdsToKeep,
+          });
+
+        if (staleMarkers.resourceCount > 0) {
+          await TelemetryQueueService.addMetricIngestJob({
+            projectId: outcome.projectId,
+            body: { resourceMetrics: staleMarkers.resourceMetrics },
+            headers: {},
+            productType: ProductType.Metrics,
+          } as unknown as TelemetryRequest);
+
+          queuedResourceCount = staleMarkers.resourceCount;
+        }
       }
 
       logger.debug(

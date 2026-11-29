@@ -415,7 +415,7 @@ export default class VMwareVCenterConnection {
       change.feedLines.push(
         mdText`A probe now collects it from ${FeedMarkdown.code(
           next["vcenterUrl"] as string,
-        )}, instead of the VMware agent. Stop the agent once the first collection succeeds, or every metric arrives twice.`,
+        )}, instead of the VMware agent. Stop the agent once the first collection succeeds: from then on OneUptime leaves out what the agent still sends for this vCenter, and says so here once a day while it does.`,
       );
       change.feedColor = Blue500;
     } else {
