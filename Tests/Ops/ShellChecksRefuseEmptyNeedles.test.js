@@ -195,9 +195,12 @@ describe("the Proxmox failover rig's failover_says and failover_matches", () => 
       ),
     ).toEqual({
       status: 0,
-      out: ["said pve1", "never said pve3", "moved to pve2", "never moved to pve3"].join(
-        "\n",
-      ),
+      out: [
+        "said pve1",
+        "never said pve3",
+        "moved to pve2",
+        "never moved to pve3",
+      ].join("\n"),
     });
   });
 
@@ -232,7 +235,9 @@ describe("the collector validation's validate_refused and schema_refuses", () =>
   };
 
   test("an empty text the collector must say is a failure, not a refusal taken", () => {
-    expect(check('validate_refused "an operator named move" "$CONFIG" ""')).toBe(
+    expect(
+      check('validate_refused "an operator named move" "$CONFIG" ""'),
+    ).toBe(
       [
         "==> an operator named move",
         "    FAILED: an operator named move: the text the collector must say is empty, which any text holds",
@@ -242,7 +247,9 @@ describe("the collector validation's validate_refused and schema_refuses", () =>
   });
 
   test("an empty pattern the schema's message must match is a failure", () => {
-    expect(check("schema_refuses \"a value that is not a list\" '\"inhouse\"' \"\"")).toBe(
+    expect(
+      check('schema_refuses "a value that is not a list" \'"inhouse"\' ""'),
+    ).toBe(
       [
         "==> logs.extraOperators: the schema refuses a value that is not a list",
         "    FAILED: the pattern the schema's message must match is empty, which any message matches",
@@ -256,8 +263,8 @@ describe("the collector validation's validate_refused and schema_refuses", () =>
       [
         'validate_refused "an operator named move" "$CONFIG" "operator with id \'move\' already exists in pipeline"',
         'validate_refused "an operator named move1" "$CONFIG" "operator with id \'move1\' already exists"',
-        "schema_refuses \"a value that is not a list\" '\"inhouse\"' \"logs[./]extraOperators('|:).*array\"",
-        "schema_refuses \"an item that is not a map\" '[\"x\"]' \"logs[./]extraOperators[./]0('|:).*object\"",
+        'schema_refuses "a value that is not a list" \'"inhouse"\' "logs[./]extraOperators(\'|:).*array"',
+        'schema_refuses "an item that is not a map" \'["x"]\' "logs[./]extraOperators[./]0(\'|:).*object"',
       ].join("\n"),
     );
 
@@ -344,7 +351,10 @@ describe("the XCP-ng rig's fake_says and collector_says", () => {
   };
 
   test.each([
-    ['fake_says ""', "FAIL: fake_says: the text to look for is empty, which any log holds"],
+    [
+      'fake_says ""',
+      "FAIL: fake_says: the text to look for is empty, which any log holds",
+    ],
     [
       'collector_says ""',
       "FAIL: collector_says: the text to look for is empty, which any log holds",
@@ -365,9 +375,12 @@ describe("the XCP-ng rig's fake_says and collector_says", () => {
       ),
     ).toEqual({
       status: 0,
-      out: ["listening", "asked nothing", "refused", "no certificate error"].join(
-        "\n",
-      ),
+      out: [
+        "listening",
+        "asked nothing",
+        "refused",
+        "no certificate error",
+      ].join("\n"),
     });
   });
 });
