@@ -33,6 +33,10 @@ import GoogleSecOpsIndicatorSource, {
   GoogleSecOpsFeedPollResult,
   GoogleSecOpsIocReaderFactory,
 } from "./GoogleSecOpsIndicatorSource";
+import CrowdSecDecisionSource, {
+  CrowdSecFeedPollResult,
+} from "./CrowdSecDecisionSource";
+import { CrowdSecStreamFetch } from "./CrowdSecDecisionStream";
 import ThreatIntelFeedType, {
   readThreatIntelFeedType,
 } from "../../../../Types/SecurityEvent/ThreatIntelFeedType";
@@ -42,7 +46,8 @@ import { isIndicatorRange } from "../../../../Utils/SecurityEvent/ThreatIntel/In
  * The threat-intel feed poller: every enabled feed that is due (per-feed
  * poll interval) reads its source (pollFeedFromSource): a list at an https
  * address (ThreatIntelListSource), Google SecOps's IOC matches
- * (GoogleSecOpsIndicatorSource) or, as below, a TAXII collection.
+ * (GoogleSecOpsIndicatorSource), a CrowdSec Local API's decisions
+ * (CrowdSecDecisionSource) or, as below, a TAXII collection.
  *
  * A TAXII feed fetches new STIX objects from its collection, parses the
  * indicator patterns this platform supports into normalized IOC rows,
@@ -298,9 +303,16 @@ export default class ThreatIntelFeedPoller {
        * connection poller and the detection engine. The saved page token is
        * cleared too: a failing fetch is how an expired token surfaces,
        * and the added_after cursor restarts the window cleanly.
+       *
+       * A CrowdSec feed's cursor goes with it (#11521): its Local API moved
+       * the bouncer on as soon as it had sent its decisions, whether or not
+       * they were stored here, so the next poll reads every decision again.
        */
       if (feed.id) {
         const feedId: ObjectID = feed.id;
+        const isCrowdSec: boolean =
+          readThreatIntelFeedType(feed.feedType) ===
+          ThreatIntelFeedType.CrowdSec;
 
         await ConnectorErrorMessage.recordFailure({
           label: `ThreatIntelFeedPoller: feed ${feedId.toString()}`,
@@ -311,6 +323,7 @@ export default class ThreatIntelFeedPoller {
                 lastPolledAt: OneUptimeDate.getCurrentDate(),
                 lastError: ConnectorErrorMessage.toMessage(error),
                 nextPageToken: null as unknown as string,
+                ...(isCrowdSec ? { cursor: null as unknown as string } : {}),
               },
               props: {
                 isRoot: true,
@@ -323,8 +336,9 @@ export default class ThreatIntelFeedPoller {
   }
 
   /*
-   * One feed's poll, from its source. A list or Google SecOps poll records
-   * what it did on the feed here; a TAXII poll records it itself (pollFeed).
+   * One feed's poll, from its source. A list, Google SecOps or CrowdSec poll
+   * records what it did on the feed here; a TAXII poll records it itself
+   * (pollFeed).
    */
   @CaptureSpan()
   public static async pollFeedFromSource(
@@ -332,6 +346,7 @@ export default class ThreatIntelFeedPoller {
     sources: {
       listFetch?: ListFetchLike | undefined;
       googleSecOpsReaderFactory?: GoogleSecOpsIocReaderFactory | undefined;
+      crowdSecFetch?: CrowdSecStreamFetch | undefined;
     } = {},
   ): Promise<void> {
     const feedType: ThreatIntelFeedType = readThreatIntelFeedType(
@@ -360,6 +375,15 @@ export default class ThreatIntelFeedPoller {
       summary = ThreatIntelListSource.describeResult(result);
       cursor = result.cursor;
       wroteIndicators = !result.unchanged;
+    } else if (feedType === ThreatIntelFeedType.CrowdSec) {
+      const result: CrowdSecFeedPollResult = await CrowdSecDecisionSource.poll(
+        feed,
+        { fetchImplementation: sources.crowdSecFetch },
+      );
+
+      summary = CrowdSecDecisionSource.describeResult(result);
+      cursor = result.cursor;
+      wroteIndicators = result.indicators > 0 || result.ended > 0;
     } else {
       const result: GoogleSecOpsFeedPollResult =
         await GoogleSecOpsIndicatorSource.poll(feed, {

@@ -237,6 +237,8 @@ export interface StoredIndicatorVersion {
   validFrom: string;
   validUntil: string;
   retentionDate: string;
+  // Whether the latest version revoked it: a CrowdSec feed lets go only what it holds (#11521).
+  revoked: boolean;
 }
 
 /*
@@ -1047,6 +1049,7 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
       max(version) AS versionLatest,
       argMax(validFrom, version) AS validFromLatest,
       argMax(validUntil, version) AS validUntilLatest,
+      argMax(revoked, version) AS revokedLatest,
       max(retentionDate) AS retentionDateHighest
     FROM `;
 
@@ -1084,6 +1087,11 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
           validFrom: String(row["validFromLatest"] ?? ""),
           validUntil: String(row["validUntilLatest"] ?? ""),
           retentionDate: String(row["retentionDateHighest"] ?? ""),
+          revoked:
+            row["revokedLatest"] === true ||
+            row["revokedLatest"] === 1 ||
+            row["revokedLatest"] === "1" ||
+            row["revokedLatest"] === "true",
         };
       },
     );

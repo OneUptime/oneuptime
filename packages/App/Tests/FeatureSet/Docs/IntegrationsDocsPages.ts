@@ -986,11 +986,11 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Challenge a network by its ASN",
     ],
     /*
-     * CrowdSec's own name, and the checks its test reports, which the
-     * server names (#11158).
+     * The checks CrowdSec's test reports, which the server names (#11158).
+     * (CrowdSec's own name was kept too until the threat intel feed's
+     * CrowdSec step gave it a key, the same in every language, #11521.)
      */
     [CROWDSEC]: [
-      "CrowdSec",
       "Reach CrowdSec's Local API",
       "Sign in to the Local API",
       "Read CrowdSec's allowlists",

@@ -68826,5 +68826,21 @@
   "Which One": "Vilket objekt",
   "Whole vCenter": "Hela vCentern",
   "Worked out from the last two reports": "Uträknad utifrån de två senaste rapporterna",
-  "vCenter {{name}}": "vCenter {{name}}"
+  "vCenter {{name}}": "vCenter {{name}}",
+  "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.": "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.",
+  "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.": "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.",
+  "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.": "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.",
+  "Bouncer API Key": "Bouncer API Key",
+  "CrowdSec": "CrowdSec",
+  "CrowdSec decisions": "CrowdSec decisions",
+  "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.": "Every {{min}}–{{max}} minutes (default {{default}}), OneUptime downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided.",
+  "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.": "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.",
+  "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.": "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.",
+  "Paste the new key": "Paste the new key",
+  "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.": "The addresses a CrowdSec Local API bans, its community blocklist included, read with a bouncer's API key.",
+  "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.": "Threat intel feeds bring in known-bad IPs, domains, URLs, email addresses and file hashes from lists, TAXII collections, Google SecOps and CrowdSec, and alert when your security events mention them.",
+  "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.": "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.",
+  "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.": "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.",
+  "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.": "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.",
+  "A list at an https address, one IP address or range, domain, URL or file hash a line.": "A list at an https address, one IP address or range, domain, URL or file hash a line."
 }

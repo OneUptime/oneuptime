@@ -485,8 +485,40 @@ describe("ThreatIntelIndicatorService.findLatestVersionsByStixIds", () => {
         validFrom: "2026-08-01 00:00:00",
         validUntil: "2026-12-31 00:00:00",
         retentionDate: "2027-01-01",
+        revoked: false,
       },
     ]);
+  });
+
+  test("says whether the latest version of each identity revoked it", async () => {
+    const spy: Spy = stubExecuteQuery([
+      {
+        stixId: "crowdsec-decision:7",
+        indicatorValue: "192.0.2.7",
+        revokedLatest: true,
+      },
+      {
+        stixId: "crowdsec-decision:8",
+        indicatorValue: "192.0.2.8",
+        revokedLatest: false,
+      },
+    ]);
+
+    const result: Array<StoredIndicatorVersion> =
+      await ThreatIntelIndicatorService.findLatestVersionsByStixIds({
+        projectId: PROJECT_ID,
+        feedId: FEED_ID,
+        stixIds: ["crowdsec-decision:7", "crowdsec-decision:8"],
+      });
+
+    expect(capturedQueryText(spy)).toContain(
+      "argMax(revoked, version) AS revokedLatest",
+    );
+    expect(
+      result.map((version: StoredIndicatorVersion): boolean => {
+        return version.revoked;
+      }),
+    ).toEqual([true, false]);
   });
 });
 
