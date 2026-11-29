@@ -99,6 +99,7 @@ import MetricExplorerUrl, {
   SerializedMetricFormula,
   SerializedMetricQuery,
 } from "Common/Utils/Metrics/MetricExplorerUrl";
+import { MetricMonitorQueryLanguage } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import {
   buildFormulaConfigsFromSerializedFormulas,
   buildQueryConfigsFromSerializedQueries,
@@ -803,6 +804,80 @@ const MonitorCreate: FunctionComponent<
           MONITOR_DESCRIPTION_QUERY_PARAM,
         ),
       }),
+      monitorType: MonitorType.Metrics,
+      monitorSteps: monitorSteps.toJSON(),
+      monitoringInterval: "*/5 * * * *",
+    });
+  };
+
+  /*
+   * "Create monitor" from the Metrics > PromQL explorer (#11684): seeds a
+   * Metrics monitor in PromQL mode carrying the expression from ?promQL=.
+   */
+  const preSeedFromPromQLLink: (rawPromQL: string) => Promise<void> = async (
+    rawPromQL: string,
+  ): Promise<void> => {
+    const trimmedQuery: string = rawPromQL.trim();
+    if (!trimmedQuery) {
+      return;
+    }
+
+    const monitorSteps: MonitorStepsType = new MonitorStepsType();
+    const monitorStep: MonitorStep | undefined =
+      monitorSteps.data?.monitorStepsInstanceArray[0];
+
+    if (!monitorStep || !monitorStep.data) {
+      return;
+    }
+
+    const rollingTime: RollingTime = getNearestRollingTimeForWindow();
+
+    monitorStep.data.metricMonitor = {
+      queryLanguage: MetricMonitorQueryLanguage.PromQL,
+      promQLQuery: trimmedQuery,
+      metricViewConfig: {
+        queryConfigs: [],
+        formulaConfigs: [],
+      },
+      rollingTime: rollingTime,
+    };
+
+    try {
+      const monitorStatusList: ListResult<MonitorStatus> =
+        await ModelAPI.getList({
+          modelType: MonitorStatus,
+          query: {},
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            isOperationalState: true,
+            priority: true,
+          },
+          sort: {
+            priority: SortOrder.Ascending,
+          },
+        });
+
+      const operationalStatus: MonitorStatus | undefined =
+        monitorStatusList.data.find((status: MonitorStatus) => {
+          return status.isOperationalState;
+        });
+
+      if (operationalStatus?.id) {
+        monitorSteps.setDefaultMonitorStatusId(operationalStatus.id);
+      }
+    } catch {
+      // Recoverable: the user can still pick the default status in the form.
+    }
+
+    const shortLabel: string =
+      trimmedQuery.length > 60
+        ? `${trimmedQuery.slice(0, 57)}...`
+        : trimmedQuery;
+
+    setInitialValues({
+      name: `${shortLabel} Monitor`,
+      description: `Monitors PromQL query: ${trimmedQuery}`,
       monitorType: MonitorType.Metrics,
       monitorSteps: monitorSteps.toJSON(),
       monitoringInterval: "*/5 * * * *",
@@ -1741,6 +1816,16 @@ const MonitorCreate: FunctionComponent<
        */
       setIsLoading(true);
       preSeedFromMetricExplorerLink(rawMetricQueries).finally(() => {
+        setIsLoading(false);
+      });
+      return;
+    }
+
+    const rawPromQL: string | null = Navigation.getQueryStringByName("promQL");
+
+    if (rawPromQL && rawPromQL.trim()) {
+      setIsLoading(true);
+      preSeedFromPromQLLink(rawPromQL).finally(() => {
         setIsLoading(false);
       });
       return;
