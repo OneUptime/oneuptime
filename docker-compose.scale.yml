@@ -1,0 +1,238 @@
+# Scale & High-RAM Docker Compose overlay for larger self-hosted servers
+# (16+ GB RAM, 8+ CPU cores) that want to isolate queue workers, ClickHouse
+# telemetry writes, and PostgreSQL connection pooling onto dedicated containers.
+#
+# Usage:
+#   # High-RAM datastore tuning alone:
+#   sh ./Scripts/Install/WithConfig.sh docker compose \
+#     -f docker-compose.yml -f docker-compose.scale.yml up -d
+#
+#   # Enable dedicated worker, telemetry-writer, and pgbouncer tiers:
+#   sh ./Scripts/Install/WithConfig.sh docker compose \
+#     -f docker-compose.yml -f docker-compose.scale.yml \
+#     --profile worker --profile telemetry-writer --profile pgbouncer up -d
+#
+# Tier wiring (set in config.env or inline environment when enabling a profile):
+#   - --profile worker:
+#       Set DISABLE_QUEUE_WORKERS=true so `app` serves only API/UI/ingest while
+#       `worker` (WORKER_REPLICAS, default 2) processes all BullMQ queues.
+#   - --profile telemetry-writer:
+#       Set TELEMETRY_WRITER_URL=http://telemetry-writer:3002 so `app` and
+#       `worker` batch ClickHouse telemetry inserts through the fixed-size
+#       `telemetry-writer` tier (TELEMETRY_WRITER_REPLICAS, default 2).
+#   - --profile pgbouncer:
+#       Set DATABASE_HOST=pgbouncer and DATABASE_PORT=6432 so `app`, `worker`,
+#       `telemetry-writer`, and `ingress` multiplex connections through
+#       PgBouncer (transaction pooling) onto PostgreSQL.
+
+x-scale-app-depends-on: &scale-app-depends-on
+  postgres:
+    condition: service_healthy
+  valkey:
+    condition: service_healthy
+  clickhouse:
+    condition: service_healthy
+  app:
+    condition: service_healthy
+
+services:
+  postgres:
+    shm_size: ${POSTGRES_SHM_SIZE:-1g}
+    stop_grace_period: 60s
+    command:
+      - postgres
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-500}
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-1GB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-6GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-8MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-256MB}
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - wal_compression=on
+      - -c
+      - wal_buffers=32MB
+      - -c
+      - min_wal_size=1GB
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - bgwriter_lru_maxpages=600
+      - -c
+      - bgwriter_lru_multiplier=4.0
+      - -c
+      - jit=off
+      - -c
+      - lock_timeout=3s
+      - -c
+      - idle_in_transaction_session_timeout=60s
+      - -c
+      - autovacuum_max_workers=${POSTGRES_AUTOVACUUM_MAX_WORKERS:-4}
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
+      - -c
+      - autovacuum_vacuum_cost_limit=1500
+      - -c
+      - autovacuum_vacuum_cost_delay=2ms
+      - -c
+      - autovacuum_work_mem=${POSTGRES_AUTOVACUUM_WORK_MEM:-256MB}
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_temp_files=10MB
+
+  clickhouse:
+    stop_grace_period: 60s
+    environment:
+      # High-RAM metadata cache sizing (1 GiB mark cache, 512 MiB index mark
+      # cache) for heavy telemetry ingestion and dashboard query concurrency.
+      CLICKHOUSE_MAX_CONCURRENT_QUERIES: "${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-10000}"
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: "${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}"
+      CLICKHOUSE_MARK_CACHE_SIZE: "${CLICKHOUSE_MARK_CACHE_SIZE:-1073741824}"
+      CLICKHOUSE_INDEX_MARK_CACHE_SIZE: "${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-536870912}"
+
+  valkey:
+    stop_grace_period: 60s
+    environment:
+      # Larger queue/cache headroom on high-RAM hosts; read inside the container
+      # via sh -c in docker-compose.base.yml so it overrides the 2gb default.
+      VALKEY_MAX_MEMORY: "${SCALE_VALKEY_MAX_MEMORY:-4gb}"
+
+  # Dedicated BullMQ worker tier (opt-in: --profile worker).
+  # Runs the same oneuptime/app image with queue consumers enabled, no ingress
+  # traffic, and schema migrations disabled (app applies migrations once).
+  worker:
+    profiles:
+      - worker
+    image: oneuptime/app:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: app
+    stop_grace_period: 30s
+    deploy:
+      replicas: ${WORKER_REPLICAS:-2}
+    environment:
+      PORT: ${WORKER_PORT:-3002}
+      DISABLE_QUEUE_WORKERS: "false"
+      RECEIVES_INGRESS_TRAFFIC: "false"
+      RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+    depends_on:
+      <<: *scale-app-depends-on
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # Fixed-size ClickHouse fan-in telemetry writer tier (opt-in: --profile telemetry-writer).
+  # Bounds ClickHouse insert concurrency regardless of how many worker replicas run.
+  # TELEMETRY_WRITER_URL is deliberately empty here so this tier inserts directly
+  # into ClickHouse; set TELEMETRY_WRITER_URL=http://telemetry-writer:3002 for
+  # app/worker containers to ship batched inserts here.
+  telemetry-writer:
+    profiles:
+      - telemetry-writer
+    image: oneuptime/app:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: app
+    stop_grace_period: 30s
+    deploy:
+      replicas: ${TELEMETRY_WRITER_REPLICAS:-2}
+    environment:
+      PORT: ${TELEMETRY_WRITER_PORT:-3002}
+      DISABLE_QUEUE_WORKERS: "true"
+      RECEIVES_INGRESS_TRAFFIC: "false"
+      RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+      TELEMETRY_WRITER_URL: ""
+      TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS: ${TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS:-100}
+    depends_on:
+      <<: *scale-app-depends-on
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # PgBouncer transaction connection pooler (opt-in: --profile pgbouncer).
+  # Mirrors HelmChart/Public/oneuptime/templates/pgbouncer.yaml (pinned to the
+  # same edoburu/pgbouncer image, query_wait_timeout < DATABASE_QUERY_TIMEOUT_MS,
+  # and ignore_startup_parameters for node-postgres). Internal network only.
+  pgbouncer:
+    profiles:
+      - pgbouncer
+    image: edoburu/pgbouncer:v1.26.1-p0
+    restart: always
+    stop_grace_period: 30s
+    networks:
+      - oneuptime
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGB_BACKEND_HOST: ${PGBOUNCER_BACKEND_HOST:-postgres}
+      PGB_BACKEND_PORT: ${PGBOUNCER_BACKEND_PORT:-5432}
+      PGB_DB_USER: ${DATABASE_USERNAME}
+      PGB_DB_PASSWORD: ${DATABASE_PASSWORD}
+      PGB_POOL_MODE: ${PGBOUNCER_POOL_MODE:-transaction}
+      PGB_MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-10000}
+      PGB_DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-200}
+      PGB_MAX_DB_CONNECTIONS: ${PGBOUNCER_MAX_DB_CONNECTIONS:-450}
+      PGB_SERVER_IDLE_TIMEOUT: ${PGBOUNCER_SERVER_IDLE_TIMEOUT:-600}
+      PGB_QUERY_WAIT_TIMEOUT: ${PGBOUNCER_QUERY_WAIT_TIMEOUT:-30}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        umask 077
+        printf '"%s" "%s"\n' "$$PGB_DB_USER" "$$PGB_DB_PASSWORD" > /tmp/userlist.txt
+        cat > /tmp/pgbouncer.ini <<EOF
+        [databases]
+        * = host=$${PGB_BACKEND_HOST} port=$${PGB_BACKEND_PORT}
+
+        [pgbouncer]
+        listen_addr = 0.0.0.0
+        listen_port = 6432
+        unix_socket_dir = /tmp
+        auth_type = plain
+        auth_file = /tmp/userlist.txt
+        pool_mode = $${PGB_POOL_MODE}
+        max_client_conn = $${PGB_MAX_CLIENT_CONN}
+        default_pool_size = $${PGB_DEFAULT_POOL_SIZE}
+        max_db_connections = $${PGB_MAX_DB_CONNECTIONS}
+        server_idle_timeout = $${PGB_SERVER_IDLE_TIMEOUT}
+        query_wait_timeout = $${PGB_QUERY_WAIT_TIMEOUT}
+        ignore_startup_parameters = extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout,lock_timeout,idle_session_timeout
+        admin_users = $${PGB_DB_USER}
+        stats_users = $${PGB_DB_USER}
+        EOF
+        exec pgbouncer /tmp/pgbouncer.ini
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 6432"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
