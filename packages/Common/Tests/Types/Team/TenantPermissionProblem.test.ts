@@ -79,6 +79,15 @@ const RETIRED_FOR_GRANTING_NOTHING: Array<string> = [
   "ReadOnCallDutyPolicyScheduleLayerUser",
 ];
 
+/*
+ * OneUptime's own, added after RemovePermissionsTeamsCannotBeGiven was
+ * written and never offered by a picker: no team, key or role was ever
+ * given one, so no migration takes it away - the services refuse it with
+ * getTenantPermissionProblem's words, as they refuse every value here.
+ * Project API Key, which every API key holds by itself (#11653).
+ */
+const NEVER_OFFERED: Array<string> = ["ProjectApiKey"];
+
 describe("PermissionHelper: what may be given to a team or an API key", () => {
   test("the permissions no picker offers are OneUptime's own, Customer Support, the retired four and the 28 that grant nothing", () => {
     expect(NOT_FOR_TEAMS).toEqual(
@@ -93,6 +102,7 @@ describe("PermissionHelper: what may be given to a team or an API key", () => {
         "ReadServiceTelemetryService",
         "UnAuthorizedSsoUser",
         "User",
+        ...NEVER_OFFERED,
         ...RETIRED_FOR_GRANTING_NOTHING,
       ].sort(),
     );
@@ -180,6 +190,7 @@ describe("getTenantPermissionProblem", () => {
     // No props, so no title: its value stands for it.
     [Permission.AuthenticatedRequest, "AuthenticatedRequest"],
     [Permission.UnAuthorizedSsoUser, "UnAuthorizedSsoUser"],
+    [Permission.ProjectApiKey, "ProjectApiKey"],
     // Retired as they grant nothing (#8275, #8276, #8277).
     [Permission.EditIncidentFeed, "Edit Incident Feed"],
     [
@@ -320,17 +331,40 @@ describe("every permission no team may hold was taken from the teams that held i
   ]);
 
   test.each(
-    NOT_FOR_TEAMS.map((permission: string) => {
+    NOT_FOR_TEAMS.filter((permission: string): boolean => {
+      return !NEVER_OFFERED.includes(permission);
+    }).map((permission: string) => {
       return [permission];
     }),
   )("%s is removed by a migration", (permission: string) => {
     expect(TAKEN_AWAY_BY_A_MIGRATION.has(permission)).toBe(true);
   });
 
+  test.each(
+    NEVER_OFFERED.map((permission: string) => {
+      return [permission];
+    }),
+  )(
+    "%s was never offered, so no team, key or role holds it, and it may not be given",
+    (permission: string) => {
+      expect(TAKEN_AWAY_BY_A_MIGRATION.has(permission)).toBe(false);
+      expect(PermissionHelper.isAssignableToTenant(permission)).toBe(false);
+      expect(
+        getTenantPermissionProblem({
+          permission,
+          holder: PermissionHolder.ApiKey,
+        }),
+      ).toBe(`${permission} can't be given to an API key. ${API_KEY_PICK_ONE}`);
+    },
+  );
+
   test("RemovePermissionsTeamsCannotBeGiven takes every one no picker offered when it was written, the retired four again too", () => {
     expect([...REMOVED_PERMISSIONS].sort()).toEqual(
       NOT_FOR_TEAMS.filter((permission: string): boolean => {
-        return !RETIRED_FOR_GRANTING_NOTHING.includes(permission);
+        return (
+          !RETIRED_FOR_GRANTING_NOTHING.includes(permission) &&
+          !NEVER_OFFERED.includes(permission)
+        );
       }),
     );
   });

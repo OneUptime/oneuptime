@@ -36,17 +36,19 @@ type ModelType = { new (): BaseModel };
 const MODEL_TYPES: Array<ModelType> = AllModelTypes as Array<ModelType>;
 
 /*
- * The only two permissions a model may reference without a PermissionProps
- * entry. Both are internal markers rather than capabilities an administrator
+ * The only permissions a model may reference without a PermissionProps
+ * entry. All are internal markers rather than capabilities an administrator
  * hands out — AuthenticatedRequest marks "some authenticated principal made
- * this call" and UnAuthorizedSsoUser marks a user who has not yet passed the
- * project's SSO. Neither belongs in the picker, so neither has props.
+ * this call", UnAuthorizedSsoUser what a session reads before it signs in
+ * with the SSO its project requires, and ProjectApiKey every API key of a
+ * project (#11653). None belongs in the picker, so none has props.
  *
  * Anything else appearing here means a permission is referenced by a live model
  * but cannot be granted on its own, which is a bug, not a policy.
  */
 const PERMISSIONS_WITHOUT_PROPS_BY_DESIGN: Array<string> = [
   "AuthenticatedRequest",
+  "ProjectApiKey",
   "UnAuthorizedSsoUser",
 ];
 
@@ -884,8 +886,22 @@ describe("read lists name their own record's permissions", () => {
 
       expect(recordList).toContain(ownPermission);
 
-      // Exactly the record's own list, so it reads as the record does.
-      expect([...read].sort()).toEqual([...recordList].sort());
+      /*
+       * Exactly the record's own list, so it reads as the record does - but
+       * for the SSO marker. A record's list names it only so a session that
+       * has not signed in with the SSO its project requires finds the
+       * project in its project list (#11653), and a column read beyond that
+       * names Project API Key in its place (UnAuthorizedSsoUserReads).
+       */
+      const recordReaders: Array<Permission> = recordList.map(
+        (permission: Permission): Permission => {
+          return permission === Permission.UnAuthorizedSsoUser
+            ? Permission.ProjectApiKey
+            : permission;
+        },
+      );
+
+      expect([...read].sort()).toEqual([...recordReaders].sort());
 
       for (const former of formerPermissions) {
         expect([former, read.includes(former)]).toEqual([former, false]);
