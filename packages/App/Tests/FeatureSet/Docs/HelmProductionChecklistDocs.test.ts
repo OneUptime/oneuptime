@@ -685,8 +685,10 @@ describe("the numbers the checklist quotes", () => {
     expect(valueAt(VALUES, "image.pullPolicy")).toBe("Always");
     expect(text).toContain("The default tag, `release`, follows every release");
 
-    expect(valueAt(VALUES, "postgresql.image.tag")).toBe("latest");
-    expect(text).toContain("Its default tag is `latest`");
+    expect(String(valueAt(VALUES, "postgresql.image.tag"))).toMatch(/^\d+/);
+    expect(text).toContain(
+      "The chart pins PostgreSQL (`postgresql.image.tag`)",
+    );
 
     for (const tag of [
       valueAt(VALUES, "clickhouse.image.tag"),
