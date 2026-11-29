@@ -755,6 +755,19 @@ export default class WorkingHours {
     return `${day} ${time} (${timezone})`;
   }
 
+  /*
+   * Whether a moment is inside a window: after the moment it last opened,
+   * and before the moment it closes. Each is the window's day and time of
+   * day placed on the zone's clock as getNextStart places an opening - a
+   * time the clock skips, the night it springs forward, is the hour after
+   * it; a time that comes twice, the night it falls back, the first of the
+   * two - so the two never disagree (#11522). Reading the clock alone did:
+   * a window opening at 02:30 on that spring night was inside from 03:00
+   * while a page held before was told 03:30, and one opening at 01:30 on
+   * the autumn night was outside during the second 01:00 to 01:30, though
+   * it had opened at the first 01:30, and its next opening read as the next
+   * day's - a page held for a day.
+   */
   private static isWithinWindows(data: {
     windows: Array<WorkingHoursWindow>;
     timezone: string;
@@ -766,20 +779,73 @@ export default class WorkingHours {
       return false;
     }
 
-    const minuteOfWeek: number =
-      this.getWeekdayIndex(at) * MINUTES_IN_A_DAY +
-      at.hour() * 60 +
-      at.minute() +
-      at.second() / 60 +
-      at.millisecond() / 60_000;
+    const instant: number = at.valueOf();
+
+    // The date the zone's clock reads, to count days on without its changes.
+    const today: moment.Moment = moment.utc({
+      year: at.year(),
+      month: at.month(),
+      date: at.date(),
+    });
 
     return data.windows.some((window: WorkingHoursWindow): boolean => {
-      const intoWindow: number =
-        (minuteOfWeek - window.startMinuteOfWeek + MINUTES_IN_A_WEEK) %
-        MINUTES_IN_A_WEEK;
+      const weekday: number = Math.floor(
+        window.startMinuteOfWeek / MINUTES_IN_A_DAY,
+      );
+      const minuteOfDay: number = window.startMinuteOfWeek % MINUTES_IN_A_DAY;
 
-      return intoWindow < window.lengthInMinutes;
+      /*
+       * Its openings from eight days before today to tomorrow: a window is
+       * open for a week at most, and the clock goes back an hour at most.
+       */
+      for (let daysAgo: number = -1; daysAgo <= 8; daysAgo++) {
+        const day: moment.Moment = today.clone().subtract(daysAgo, "days");
+
+        if (day.isoWeekday() - 1 !== weekday) {
+          continue;
+        }
+
+        const opens: moment.Moment = day.clone().add(minuteOfDay, "minutes");
+        const closes: moment.Moment = opens
+          .clone()
+          .add(window.lengthInMinutes, "minutes");
+
+        if (
+          this.placeOnClock(opens, data.timezone) <= instant &&
+          instant < this.placeOnClock(closes, data.timezone)
+        ) {
+          return true;
+        }
+      }
+
+      return false;
     });
+  }
+
+  /*
+   * A reading of the zone's clock - a date and a time of day, held as UTC
+   * only to count on - placed as the moment it is there, as getNextStart
+   * places an opening: a time skipped is the hour after it, a time that
+   * comes twice the first of the two.
+   */
+  private static placeOnClock(
+    reading: moment.Moment,
+    timezone: string,
+  ): number {
+    return moment
+      .tz(
+        {
+          year: reading.year(),
+          month: reading.month(),
+          date: reading.date(),
+          hour: reading.hour(),
+          minute: reading.minute(),
+          second: 0,
+          millisecond: 0,
+        },
+        timezone,
+      )
+      .valueOf();
   }
 
   /*

@@ -419,11 +419,13 @@ describe("working hours move to another zone as a schedule's windows do", () => 
  * inside. They must agree at every instant checked: every 20 minutes, 30
  * seconds past the minute so no instant is a window's own edge.
  *
- * Over the weeks the clocks change, a window's edges are kept from 05:00 to
- * 23:00, where no zone here changes its clocks: inside a skipped or a
- * repeated hour the two place an edge differently (the engine at the next
- * hour, working hours where its clock reads it), which is how each always
- * placed it and is not about days.
+ * Over the weeks the clocks change too, an edge at any minute - inside the
+ * hour that is skipped, or the one that comes twice, as well. Both place a
+ * time the clock skips at the hour after it, and one that comes twice at
+ * the first of the two: working hours read only the clock, and placed such
+ * an edge where the clock read it, until #11522 placed it as the engine and
+ * its own next opening did. The nights themselves are checked minute by
+ * minute below.
  */
 const ALICE: User = user("alice");
 
@@ -469,15 +471,15 @@ interface DrawnCase {
 
 function drawCase(
   random: SeededRandom,
-  options: { quietHoursOnly: boolean; zone?: string | undefined },
+  options: { zone?: string | undefined },
 ): DrawnCase {
   const zone: string = options.zone || ZONES[random(ZONES.length)]!;
   const windows: Array<WeeklyResctriction> = [];
   const count: number = 1 + random(3);
 
-  // A minute of the day an edge may be at.
+  // A minute of the day an edge may be at: any.
   const edgeMinute: () => number = (): number => {
-    return options.quietHoursOnly ? 5 * 60 + random(18 * 60) : random(24 * 60);
+    return random(24 * 60);
   };
 
   for (let index: number = 0; index < count; index++) {
@@ -545,7 +547,7 @@ describe("the schedule engine and working hours read every window alike", () => 
     const random: SeededRandom = seededRandom(11522);
 
     for (let index: number = 0; index < 60; index++) {
-      const drawn: DrawnCase = drawCase(random, { quietHoursOnly: false });
+      const drawn: DrawnCase = drawCase(random, {});
 
       expect({
         case: index,
@@ -568,10 +570,7 @@ describe("the schedule engine and working hours read every window alike", () => 
       const random: SeededRandom = seededRandom(1152200 + seed);
 
       for (let index: number = 0; index < 25; index++) {
-        const drawn: DrawnCase = drawCase(random, {
-          quietHoursOnly: true,
-          zone: zone,
-        });
+        const drawn: DrawnCase = drawCase(random, { zone: zone });
 
         expect({
           case: index,
@@ -580,4 +579,217 @@ describe("the schedule engine and working hours read every window alike", () => 
       }
     },
   );
+});
+
+/*
+ * THE NIGHTS THE CLOCKS CHANGE, MINUTE BY MINUTE (#11522).
+ *
+ * A window that opens or closes inside the hour a zone's clock skips, or
+ * inside the hour it repeats. Working hours read the clock alone, so a
+ * window opening at 02:30 on New York's spring night was inside from 03:00
+ * while a page held before it was told 03:30, and one opening at 02:30 on
+ * Warsaw's autumn night was outside through the second 02:00 to 02:30 -
+ * and its next opening read as the next week's. The engine, and working
+ * hours now, place a skipped time at the hour after it and a time that
+ * comes twice at the first of the two. Every minute from 22:00 the night
+ * before to 07:00, 30 seconds past it.
+ */
+describe("on the nights the clocks change, the engine and working hours open and close a window at the same moments", () => {
+  function windowOf(
+    zone: string,
+    startDay: DayOfWeek,
+    start: string,
+    endDay: DayOfWeek,
+    end: string,
+  ): RestrictionTimes {
+    return weekly([
+      {
+        startDay: startDay,
+        endDay: endDay,
+        startTime: tzInstant(start, zone),
+        endTime: tzInstant(end, zone),
+      },
+    ]);
+  }
+
+  function minuteByMinute(
+    zone: string,
+    restriction: RestrictionTimes,
+    from: string,
+  ): Array<string> {
+    const start: Date = tzInstant(from, zone);
+    const end: Date = new Date(start.getTime() + 9 * 60 * MINUTE_MS);
+    const shifts: Array<CalendarEvent> = engineShifts(
+      zone,
+      restriction,
+      new Date(start.getTime() - 7 * 24 * 60 * MINUTE_MS),
+      new Date(end.getTime() + 24 * 60 * MINUTE_MS),
+    );
+    const found: Array<string> = [];
+
+    for (
+      let at: number = start.getTime() + 30 * 1000;
+      at < end.getTime();
+      at += MINUTE_MS
+    ) {
+      const instant: Date = new Date(at);
+      const engine: boolean = isOnCall(shifts, instant);
+      const workingHours: boolean = WorkingHours.isWithin({
+        hours: restriction,
+        timezone: zone,
+        at: instant,
+      });
+
+      if (engine !== workingHours) {
+        found.push(
+          `${instant.toISOString()}: engine ${String(engine)}, working hours ${String(workingHours)}`,
+        );
+      }
+    }
+
+    return found;
+  }
+
+  test.each([
+    [
+      "opening at 02:30 on New York's spring night, a time it skips",
+      NEW_YORK,
+      DayOfWeek.Sunday,
+      "2026-01-11 02:30",
+      DayOfWeek.Sunday,
+      "2026-01-11 06:00",
+      "2026-03-07 22:00",
+    ],
+    [
+      "closing at 02:30 on New York's spring night",
+      NEW_YORK,
+      DayOfWeek.Saturday,
+      "2026-01-10 22:00",
+      DayOfWeek.Sunday,
+      "2026-01-11 02:30",
+      "2026-03-07 22:00",
+    ],
+    [
+      "opening at 02:30 on Warsaw's autumn night, a time that comes twice",
+      WARSAW,
+      DayOfWeek.Sunday,
+      "2026-01-11 02:30",
+      DayOfWeek.Sunday,
+      "2026-01-11 05:00",
+      "2026-10-24 22:00",
+    ],
+    [
+      "closing at 02:30 on Warsaw's autumn night",
+      WARSAW,
+      DayOfWeek.Saturday,
+      "2026-01-10 22:00",
+      DayOfWeek.Sunday,
+      "2026-01-11 02:30",
+      "2026-10-24 22:00",
+    ],
+    [
+      "opening at 02:15 on Sydney's spring night",
+      SYDNEY,
+      DayOfWeek.Sunday,
+      "2026-01-11 02:15",
+      DayOfWeek.Sunday,
+      "2026-01-11 05:00",
+      "2026-10-03 22:00",
+    ],
+    [
+      "closing at 02:45 on Sydney's autumn night",
+      SYDNEY,
+      DayOfWeek.Saturday,
+      "2026-01-10 23:00",
+      DayOfWeek.Sunday,
+      "2026-01-11 02:45",
+      "2026-04-04 22:00",
+    ],
+  ])(
+    "a window %s",
+    (
+      _name: string,
+      zone: string,
+      startDay: DayOfWeek,
+      start: string,
+      endDay: DayOfWeek,
+      end: string,
+      night: string,
+    ) => {
+      expect(
+        minuteByMinute(
+          zone,
+          windowOf(zone, startDay, start, endDay, end),
+          night,
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  test("REGRESSION #11522: on New York's spring night a window opening at 02:30 opens at 03:30, for paging held before and paging asked at 03:10 alike", () => {
+    const hours: RestrictionTimes = windowOf(
+      NEW_YORK,
+      DayOfWeek.Sunday,
+      "2026-01-11 02:30",
+      DayOfWeek.Sunday,
+      "2026-01-11 06:00",
+    );
+    const opensAt: string = tzInstant(
+      "2026-03-08 03:30",
+      NEW_YORK,
+    ).toISOString();
+
+    expect(
+      WorkingHours.getNextStart({
+        hours,
+        timezone: NEW_YORK,
+        at: tzInstant("2026-03-08 01:30", NEW_YORK),
+      })?.toISOString(),
+    ).toBe(opensAt);
+    expect(
+      WorkingHours.isWithin({
+        hours,
+        timezone: NEW_YORK,
+        at: tzInstant("2026-03-08 03:10", NEW_YORK),
+      }),
+    ).toBe(false);
+    expect(
+      WorkingHours.getNextStart({
+        hours,
+        timezone: NEW_YORK,
+        at: tzInstant("2026-03-08 03:10", NEW_YORK),
+      })?.toISOString(),
+    ).toBe(opensAt);
+  });
+
+  test("REGRESSION #11522: on Warsaw's autumn night a window that opened at the first 02:30 is open through the second 02:00 to 02:30, and pages there at once", () => {
+    const hours: RestrictionTimes = windowOf(
+      WARSAW,
+      DayOfWeek.Sunday,
+      "2026-01-11 02:30",
+      DayOfWeek.Sunday,
+      "2026-01-11 05:00",
+    );
+    // The first 02:30 is 00:30 UTC; the second 02:10 is 01:10 UTC.
+    const secondTwoTen: Date = new Date("2026-10-25T01:10:00.000Z");
+
+    expect(
+      WorkingHours.isWithin({ hours, timezone: WARSAW, at: secondTwoTen }),
+    ).toBe(true);
+    expect(
+      WorkingHours.getNextStart({
+        hours,
+        timezone: WARSAW,
+        at: secondTwoTen,
+      })?.toISOString(),
+    ).toBe(secondTwoTen.toISOString());
+    // At the first 02:10, before it opens: it opens at the first 02:30.
+    expect(
+      WorkingHours.getNextStart({
+        hours,
+        timezone: WARSAW,
+        at: new Date("2026-10-25T00:10:00.000Z"),
+      })?.toISOString(),
+    ).toBe("2026-10-25T00:30:00.000Z");
+  });
 });
