@@ -1765,7 +1765,8 @@ export class Service extends DatabaseService<Model> {
                 cachedAgent.lastAliveAt = new Date(parsed.agent.lastAliveAt);
               }
               if (parsed.agent.connectionStatus !== undefined) {
-                cachedAgent.connectionStatus = parsed.agent.connectionStatus;
+                cachedAgent.connectionStatus = parsed.agent
+                  .connectionStatus as KubernetesAiAgentConnectionStatus;
               }
               if (parsed.agent.lastRegisteredAt) {
                 cachedAgent.lastRegisteredAt = new Date(
@@ -1783,8 +1784,8 @@ export class Service extends DatabaseService<Model> {
                 );
               }
               if (parsed.agent.lastRefusedRegistrationReason !== undefined) {
-                cachedAgent.lastRefusedRegistrationReason =
-                  parsed.agent.lastRefusedRegistrationReason;
+                cachedAgent.lastRefusedRegistrationReason = parsed.agent
+                  .lastRefusedRegistrationReason as KubernetesAiAgentRegistrationRefusalReason;
               }
               return cachedAgent;
             }
