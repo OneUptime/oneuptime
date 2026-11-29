@@ -13,6 +13,7 @@ import LinkedPullRequestReader, {
 } from "../../../../Server/Utils/CodeRepository/LinkedPullRequests/LinkedPullRequestReader";
 import SecurityCasePullRequestFollower, {
   PullRequestFollowed,
+  SECURITY_CASE_PULL_REQUESTS,
   SECURITY_CASE_PULL_REQUEST_FOLLOW_BATCH,
 } from "../../../../Server/Utils/SecurityCase/SecurityCasePullRequestFollower";
 import {
@@ -28,6 +29,7 @@ import CodeRepositoryType from "../../../../Types/CodeRepository/CodeRepositoryT
 import PullRequestState from "../../../../Types/CodeRepository/PullRequestState";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import ModelEventType from "../../../../Types/Realtime/ModelEventType";
 import { pullRequestShippedMarkdown } from "../../../../Utils/SecurityCase/SecurityCaseMarkdown";
 import {
   afterEach,
@@ -459,5 +461,147 @@ describe("every link still to follow", () => {
         id: linkRow().id!,
       }),
     ).toEqual({ isChanged: false, isShipped: false });
+  });
+});
+
+/*
+ * A link is written without the hooks a person's change runs, so nothing
+ * told the case's Response Plan that it merged, closed or shipped (#11290):
+ * a colleague watching the case saw it only after a reload, or when the
+ * steps' check happened to change. The follower now announces each change
+ * it writes, through the link's own service, so it reaches only those who
+ * may read the link.
+ */
+describe("the case's Response Plan hears each change as it happens (#11290)", () => {
+  let order: Array<string>;
+  let announced: SpyInstance;
+
+  beforeEach(() => {
+    order = [];
+    jest
+      .spyOn(SecurityCasePullRequestService, "updateColumnsByIdWithoutHooks")
+      .mockImplementation(async (asked: unknown): Promise<void> => {
+        writes.push(asked as JSONObject);
+        order.push("write");
+      });
+    jest
+      .spyOn(SecurityCaseStepChecks, "requestCheck")
+      .mockImplementation(async (asked: unknown): Promise<void> => {
+        checksAsked.push(asked as JSONObject);
+        order.push("steps checked");
+      });
+    announced = jest
+      .spyOn(SecurityCasePullRequestService, "onTriggerRealtime")
+      .mockImplementation(async (): Promise<void> => {
+        order.push("announced");
+      });
+  });
+
+  test("merged: announced once, as the link's update, right after it is written and before the steps are checked", async () => {
+    read = async (): Promise<CodeHostPullRequestState> => {
+      return {
+        state: PullRequestState.Merged,
+        mergeCommitSha: MERGE_SHA,
+        mergedAt: MERGED_AT,
+      };
+    };
+
+    await follow(linkRow());
+
+    expect(announced).toHaveBeenCalledTimes(1);
+    expect(announced.mock.calls[0]).toEqual([
+      linkRow().id,
+      PROJECT_ID,
+      ModelEventType.Update,
+    ]);
+    expect(order).toEqual(["write", "announced", "steps checked"]);
+  });
+
+  test("closed without merging: announced once", async () => {
+    read = async (): Promise<CodeHostPullRequestState> => {
+      return { state: PullRequestState.Closed };
+    };
+
+    await follow(linkRow());
+
+    expect(announced).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["write", "announced", "steps checked"]);
+  });
+
+  test("shipped: the deploy found is announced once", async () => {
+    deploy = {
+      changeId: "change-1",
+      time: DEPLOYED_AT,
+      version: "2.4.1",
+      commitSha: DEPLOY_SHA,
+    };
+
+    expect(
+      await follow(
+        linkRow({
+          pullRequestState: PullRequestState.Merged,
+          mergeCommitSha: MERGE_SHA,
+          mergedAt: MERGED_AT,
+        }),
+      ),
+    ).toEqual({ isChanged: true, isShipped: true });
+    expect(announced).toHaveBeenCalledTimes(1);
+    expect(announced.mock.calls[0]![0]).toEqual(linkRow().id);
+  });
+
+  test("still open, or a host that does not answer: only when it was followed is written, and nothing is announced", async () => {
+    await follow(linkRow());
+
+    read = async (): Promise<CodeHostPullRequestState> => {
+      throw new LinkedPullRequestReadError(
+        LinkedPullRequestReadProblem.ReadFailed,
+        "The server did not answer.",
+      );
+    };
+
+    await follow(linkRow());
+
+    expect(writes).toHaveLength(2);
+    expect(announced).not.toHaveBeenCalled();
+  });
+
+  test("a write that fails announces nothing: the change is not there to show", async () => {
+    read = async (): Promise<CodeHostPullRequestState> => {
+      return { state: PullRequestState.Closed };
+    };
+    jest
+      .spyOn(SecurityCasePullRequestService, "updateColumnsByIdWithoutHooks")
+      .mockRejectedValue(new Error("The database did not answer."));
+
+    await follow(linkRow());
+
+    expect(announced).not.toHaveBeenCalled();
+    expect(checksAsked).toEqual([]);
+  });
+
+  test("an announcement that fails fails nothing: the change stays written and the steps are still checked", async () => {
+    read = async (): Promise<CodeHostPullRequestState> => {
+      return { state: PullRequestState.Closed };
+    };
+    announced.mockRejectedValue(
+      new Error("The socket server is restarting.") as never,
+    );
+
+    expect(await follow(linkRow())).toEqual({
+      isChanged: true,
+      isShipped: false,
+    });
+    expect(writes).toHaveLength(1);
+    expect(checksAsked).toEqual([
+      { projectId: PROJECT_ID, securityCaseId: CASE_ID },
+    ]);
+  });
+
+  test("a link with no project is never announced", async () => {
+    await SECURITY_CASE_PULL_REQUESTS.announce(
+      linkRow({ projectId: undefined }),
+    );
+
+    expect(announced).not.toHaveBeenCalled();
   });
 });
