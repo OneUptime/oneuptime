@@ -259,7 +259,8 @@ describe("RuleLimitLists", () => {
   });
 
   test("a list is one of its rule kind's, and of the records it holds", () => {
-    expect(lists.length).toBe(155);
+    // 158: the latest, the pool labels of an XCP-ng pool's label and owner rules (#11093).
+    expect(lists.length).toBe(158);
 
     for (const list of lists) {
       expect(getRuleLimitListsOf(list.ruleTable)).toContain(list);

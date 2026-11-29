@@ -7,6 +7,9 @@ import ServiceLevelObjectiveService from "../../../Server/Services/ServiceLevelO
 import SecurityCaseService from "../../../Server/Services/SecurityCaseService";
 import SecurityCaseTaskService from "../../../Server/Services/SecurityCaseTaskService";
 import SecurityCaseStepCheckService from "../../../Server/Services/SecurityCaseStepCheckService";
+import SecurityCaseAiActionService from "../../../Server/Services/SecurityCaseAiActionService";
+import SecurityCasePullRequestService from "../../../Server/Services/SecurityCasePullRequestService";
+import DataSecurityIssuePullRequestService from "../../../Server/Services/DataSecurityIssuePullRequestService";
 import SecurityPlaybookRunService from "../../../Server/Services/SecurityPlaybookRunService";
 import IncidentPostmortemActionItemService from "../../../Server/Services/IncidentPostmortemActionItemService";
 import AIRunService from "../../../Server/Services/AIRunService";
@@ -190,6 +193,14 @@ const SERVICES: Array<DatabaseService<BaseModel>> = [
   SecurityCaseTaskService,
   // A step's check, read like its case, announces each one OneUptime writes (#10340).
   SecurityCaseStepCheckService,
+  /*
+   * What OneUptime AI did and asked on a case (#10352), and a pull request
+   * a person linked to its Fix step (#10604): each shows on the case at once.
+   */
+  SecurityCaseAiActionService,
+  SecurityCasePullRequestService,
+  // And one a person linked to a Data Security issue (#10831): on the issue at once.
+  DataSecurityIssuePullRequestService,
   IncidentPostmortemActionItemService,
   SecurityPlaybookRunService,
   AIRunService,

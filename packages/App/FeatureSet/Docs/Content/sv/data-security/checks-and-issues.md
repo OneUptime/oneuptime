@@ -1,10 +1,10 @@
 # Kontroller och problem i Datasäkerhet
 
-Datasäkerhet kör 34 kontroller på varje datalager, i nio grupper. En kontroll läser det som är känt om ett datalager - hur det är konfigurerat, vad som har hittats i det, vem som kan nå det, var det finns - och godkänns, underkänns eller kan inte avgöra. En kontroll som underkänns öppnar ett problem på det datalagret, och problemet stängs av sig självt när kontrollen godkänns. Den här sidan listar varje kontroll, hur ett problems allvarlighetsgrad och riskpoäng räknas fram och vad som händer med ett problem under dess livstid. Säkerhetshändelser, Network Flows och säkerhetsadressvalvet är OneUptimes egna, sparade för din säkerhet: angivna, aldrig skannade eller kontrollerade (se [Datalager som OneUptime sparar för din säkerhet](/docs/data-security/compliance#datalager-som-oneuptime-sparar-för-din-säkerhet)).
+Datasäkerhet kör 35 kontroller på varje datalager, i nio grupper. En kontroll läser det som är känt om ett datalager - hur det är konfigurerat, vad som har hittats i det, vem som kan nå det, var det finns - och godkänns, underkänns eller kan inte avgöra. En kontroll som underkänns öppnar ett problem på det datalagret, och problemet stängs av sig självt när kontrollen godkänns. Den här sidan listar varje kontroll, hur ett problems allvarlighetsgrad och riskpoäng räknas fram och vad som händer med ett problem under dess livstid. Säkerhetshändelser, Network Flows och säkerhetsadressvalvet är OneUptimes egna, sparade för din säkerhet: angivna, aldrig skannade eller kontrollerade (se [Datalager som OneUptime sparar för din säkerhet](/docs/data-security/compliance#datalager-som-oneuptime-sparar-för-din-säkerhet)).
 
 :::cards
 - [Hur en kontroll avgör](#hur-en-kontroll-avgör): Godkänd, underkänd eller kan inte avgöra, och hur allvarligt ett underkännande är.
-- [Varje kontroll](#varje-kontroll): Alla 34, med vad var och en kontrollerar och hur det åtgärdas.
+- [Varje kontroll](#varje-kontroll): Alla 35, med vad var och en kontrollerar och hur det åtgärdas.
 - [Riskpoäng](#riskpoäng): Hur problem ordnas inom en allvarlighetsgrad.
 - [Vad som händer med ett problem](#vad-som-händer-med-ett-problem): Öppet, löst, accepterat, inte ett problem, hur vart och ett löstes, och åtgärder som följs ända till produktion.
 - [OneUptime AI:s analys](#oneuptime-ais-analys): Om ett problem är verkligt, vad det sätter på spel, vad åtgärden skulle förstöra och den kortaste vägen till åtgärdat.
@@ -22,6 +22,8 @@ Varje kontroll läser fakta om ett datalager och svarar på ett av fyra sätt:
 | Underkänd | Kontrollen hittar problemet och säger i en mening vad den såg: problemets bevis. | Ett problem öppnas, eller så uppdateras det öppna. |
 | Kan inte avgöra | Ett faktum kunde inte läsas: en behörighet som rollen inte har, ett anrop som misslyckades. | Ingenting ändras: ett öppet problem förblir öppet, eftersom ingen får dra slutsatsen att ett problem är åtgärdat när OneUptime inte kunde titta. |
 | Gäller inte | Datalagrets sort har ingen sådan inställning. | Ett öppet problem löses. |
+
+Ett faktum som inte kan avgöras från där det lästes gissas inte heller: om internet når ett datalager som tillfrågades inifrån ditt nätverk, eller om ett klusters anonyma användare får skriva, vilket bara en skrivning skulle visa. Dess kontroll kan inte avgöra det, och den raden i datalagrets **Konfiguration** visar **Kan inte kontrolleras**.
 
 ### Allvarlighetsgraden följer data
 
@@ -45,6 +47,7 @@ Allvarlighetsgraden anges för data som är Begränsad, Konfidentiell, Intern oc
 | En ögonblicksbild av det kan återställas av vem som helst (`snapshot-public`) | Databas, ögonblicksbild | En ögonblicksbild av en databas delas offentligt, så att vilket molnkonto som helst kan återställa en fullständig kopia. | Kritisk / Kritisk / Kritisk / Hög | Gör ögonblicksbilden privat. |
 | En ögonblicksbild av det delas med andra konton (`snapshot-shared-externally`) | Databas, ögonblicksbild | En ögonblicksbild av en databas delas med konton utanför dina anslutna konton. | Hög / Hög / Medel / Låg | Sluta dela ögonblicksbilden med de konton som inte ska ha den. |
 | Konton utanför din organisation kan nå det (`shared-with-external-accounts`) | Alla datalager utom telemetri | Datalagrets policy ger åtkomst till konton, klientorganisationer eller projekt som inte är anslutna till OneUptime. | Hög / Hög / Medel / Låg | Granska varje externt huvudkonto och ta bort dem som inte behöver åtkomst. |
+| Alla som når det kan läsa det utan autentiseringsuppgifter (`readable-without-credentials`) | sökning | Det svarade OneUptime utan autentiseringsuppgifter: den som kan nå dess adress kan läsa dess data, och ändra dem om det inte har någon åtkomstkontroll alls. | Kritisk / Hög / Medel / Låg | Aktivera klustrets säkerhet, ta bort alla roller från dess anonyma användare och ge varje applikation en egen användare med enbart läsbehörighet. Ett kluster som tar emot skrivningar utan autentiseringsuppgifter är Kritisk för data som är Begränsad och Konfidentiell, och Hög för alla andra. |
 
 ### Kryptering
 
@@ -123,7 +126,7 @@ risk = severity + 10 × exposure + 6 × volume + 5 × activity + 4 × production
 | Faktor | Poäng |
 | --- | --- |
 | Allvarlighetsgrad | 75 för Kritisk, 50 för Hög, 25 för Medel, 0 för Låg |
-| Exponering | 10 för Offentlig, 8 för Andra konton, 6 för Nåbar från internet, 3 för Okänd, 0 för Privat |
+| Exponering | 10 för Offentlig, 8 för Andra konton, 6 för Nåbar från internet, 3 för Okänd, Inte kontrollerad ännu eller Kan inte kontrolleras, 0 för Privat |
 | Volym | Upp till 6, efter datalagrets uppskattade antal känsliga poster på en logaritmisk skala: 1 för 10 poster, 3 för 1 000, 5 för en miljon, 6 för tio miljoner eller fler |
 | Aktivitet | 5 när Security Operations har sett detektioner på datalagret under den senaste veckan |
 | Produktion | 4 för ett datalager i produktion |
@@ -269,7 +272,7 @@ Ett telemetriproblem - **Känsliga data når din telemetri** eller **Hemligheter
 
 - **Vad och var.** Varje datatyp med sin känslighet och platsen i telemetrin där den finns: ett attribut som `attributes.user.pps`, texten i en loggrad, meddelandet i ett undantag, en prompt. Under, hur många av provvärdena som matchade, när en skanning senast såg den och dess maskerade prov. Tjänsten, eller RUM-applikationen, länkar till sina loggar, spår, mätvärden, undantag eller sessionsuppspelningar.
 - **Posterna där data sågs.** **Visa posterna de sågs i** visar just de poster som den senaste skanningen hittade data i - varje skanning sparar upp till 10 av dem med fyndet - eller, för ett fynd från innan skanningar sparade dem, posterna som skrevs under den timme som skanningen läste. Var och en visar sin rad - en loggrad, ett spans attribut, ett undantags meddelande, en prompt - beskuren kring data, som är markerade, med varje känsligt värde i den maskerat som ett fynds prov är, och säger vad posten är (en loggrad och dess allvarlighetsgrad, ett span och dess namn, ett undantag och dess typ, ett AI-anrop, en session, en datapunkt i ett mätvärde och dess mätvärde), när den skrevs och vilken tjänst som skickade den. Var och en öppnas där OneUptime redan visar den: **Öppna spår** fokuserar spårvyn på spannet, **Öppna i Loggar** öppnar just den raden i loggutforskaren, ovanför raderna från dess span under minuterna runt den, **Öppna undantag** visar undantagets grupp, **Öppna sessionsuppspelning** spelar upp sessionen och **Öppna i Mätvärden** öppnar mätvärdesutforskaren på punktens mätvärde, grupperat efter det attribut som data finns under. De tre första posterna visas, resten finns ett klick bort, och det första fyndet visar sina poster när sidan öppnas. När telemetrins lagring inte längre behåller dem säger fyndet det och visar sina maskerade prov i stället.
-- **Rensa.** Bredvid varje fynd som ännu inte är maskerat skapar **Rensa** den regel som maskerar det vid inmatning (se [Rensa](/docs/data-security/telemetry#rensa)). Där ingen regel kan det, som för ett mätvärdes namn eller en sessions egna uppgifter, säger den varför i stället. På ett mätvärdes namn kan **Kassera det här mätvärdet** sluta lagra de mätvärdena tills koden är rättad (se [Kassera det här mätvärdet](/docs/data-security/telemetry#kassera-det-här-mätvärdet)). Ett fynd som redan är rensat stannar kvar i listan, markerat **Rensat** (**Kasserade** för ett mätvärdes namn), så att du ser vad som återstår. Problemet löses av sig självt så snart alla fynd bakom det är rensade och datalagret kontrolleras igen.
+- **Rensa.** Bredvid varje fynd som ännu inte är maskerat skapar **Rensa** den regel som maskerar det vid inmatning (se [Rensa](/docs/data-security/telemetry#rensa)). Där ingen regel kan det, som för ett mätvärdes namn eller en sessions användare, egenskaper och attribut, säger den varför i stället. På ett mätvärdes namn kan **Kassera det här mätvärdet** sluta lagra de mätvärdena tills koden är rättad (se [Kassera det här mätvärdet](/docs/data-security/telemetry#kassera-det-här-mätvärdet)). Ett fynd som redan är rensat stannar kvar i listan, markerat **Rensat** (**Kasserade** för ett mätvärdes namn), så att du ser vad som återstår. Problemet löses av sig självt så snart alla fynd bakom det är rensade och datalagret kontrolleras igen.
 
 **Datasäkerhet > I din telemetri** listar fynden i varje tjänsts telemetri, och de som ingen regel maskerar står först. **Visa poster** på varje rad öppnar samma poster bredvid listan, med **Rensa** under dem, för den som får läsa maskerade prov.
 

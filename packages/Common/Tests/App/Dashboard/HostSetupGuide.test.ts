@@ -590,14 +590,43 @@ describe("the shared collector config", () => {
     }
   });
 
-  test("runs one metrics pipeline through resourcedetection to OneUptime", () => {
+  /*
+   * resourcedetection/cloud follows the host's own detection (#11013): on a
+   * cloud VM it stamps the cloud, account, Region and instance, which link
+   * the host to the VM its cloud connection lists.
+   */
+  test("runs one metrics pipeline through both detection steps to OneUptime", () => {
     expect(config["service"]["pipelines"]).toEqual({
       metrics: {
         receivers: ["hostmetrics"],
-        processors: ["resourcedetection", "resource", "batch"],
+        processors: [
+          "resourcedetection",
+          "resourcedetection/cloud",
+          "resource",
+          "batch",
+        ],
         exporters: ["otlphttp/oneuptime"],
       },
     });
+  });
+
+  test("asks the EC2, Google Cloud and Azure metadata services, and keeps the host's own name", () => {
+    const cloud: YamlMap = config["processors"]["resourcedetection/cloud"];
+
+    expect(cloud["detectors"]).toEqual(["ec2", "gcp", "azure"]);
+
+    for (const detector of ["ec2", "gcp", "azure"]) {
+      expect({
+        detector,
+        hostName: cloud[detector]?.["resource_attributes"]?.["host.name"],
+      }).toEqual({ detector, hostName: { enabled: false } });
+    }
+
+    // The host's own detection still runs first, and stamps the name the host is filed under.
+    expect(config["processors"]["resourcedetection"]["detectors"]).toEqual([
+      "system",
+      "env",
+    ]);
   });
 
   /*
@@ -629,16 +658,17 @@ describe("the shared collector config", () => {
      */
     const doc: string = squash(readRepoFile(HOST_DOCS_PAGE));
     expect(doc).toContain(
-      "its processors are `resourcedetection`, `resource` and `batch`, and its exporter is `otlphttp/oneuptime`",
+      "its processors are `resourcedetection`, `resourcedetection/cloud`, `resource` and `batch`, and its exporter is `otlphttp/oneuptime`",
     );
     // The block it tells them to merge keeps every processor the config has.
     expect(doc).toContain(
-      "processors: [filter/drop-metrics, resourcedetection, resource, batch]",
+      "processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]",
     );
     expect(Object.keys(config["processors"]).sort()).toEqual([
       "batch",
       "resource",
       "resourcedetection",
+      "resourcedetection/cloud",
     ]);
     expect(Object.keys(config["exporters"])).toEqual(["otlphttp/oneuptime"]);
     expect(Object.keys(config["service"]["pipelines"])).toEqual(["metrics"]);
@@ -1203,33 +1233,45 @@ describe("the guide's claims match ingest", () => {
     expect(reported).toContain("`host.id` is the instance's UUID");
   });
 
-  test("a host needs host.name plus os.type, container.runtime or host metrics", () => {
+  test("a host needs host.name plus os.type or host metrics", () => {
     expect(reported).toContain("carries `host.name` also carries any of");
     expect(reported).toContain(
-      "an `os.type` or `container.runtime` resource attribute",
+      "- an `os.type` resource attribute, on metrics, logs or traces",
     );
     expect(ingest).toContain(
       'const hostName: string | null = this.getStringAttribute( data.attributes, "host.name", ); if (!hostName) { return null; }',
     );
     expect(ingest).toContain(
-      "const hasResourceSignal: boolean = Boolean(osType || containerRuntime); if (!hasResourceSignal && !data.hasInfraSignal) { return null; }",
+      "if (!osType && !data.hasInfraSignal) { return null; }",
     );
     expect(ingest).toContain(
       'if (name.startsWith("system.") || name.startsWith("process.")) { result.hasInfraSignal = true; }',
     );
   });
 
-  test("Kubernetes identities never register a host", () => {
+  /*
+   * One rule keeps telemetry that is not a host's own off Hosts (#11257):
+   * Common/Utils/Telemetry/HostResource, which the gate reads.
+   */
+  test("a Kubernetes identity, a container runtime, a container or an app's SDK never registers a host", () => {
     expect(reported).toContain("is filed under its Kubernetes cluster instead");
+    expect(reported).toContain("never registers a host");
     expect(ingest).toContain(
-      "if (this.hasKubernetesIdentity(data.attributes)) { return null; }",
+      "if (this.getNotAHostReason(data.attributes)) { return null; }",
     );
-    const entity: string = squash(
-      readRepoFile("packages/Common/Server/Utils/Telemetry/TelemetryEntity.ts"),
+    const rule: string = squash(
+      readRepoFile("packages/Common/Utils/Telemetry/HostResource.ts"),
     );
-    for (const key of ["k8s.cluster.name", "k8s.node.name", "k8s.pod.name"]) {
+    for (const key of [
+      "k8s.cluster.name",
+      "k8s.node.name",
+      "k8s.pod.name",
+      "container.runtime",
+      "container.id",
+      "telemetry.sdk.name",
+    ]) {
       expect(reported).toContain(`\`${key}\``);
-      expect(entity).toContain(`"${key}",`);
+      expect(rule).toContain(`"${key}"`);
     }
   });
 

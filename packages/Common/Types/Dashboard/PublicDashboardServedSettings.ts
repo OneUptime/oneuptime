@@ -58,6 +58,11 @@ export const PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES: ReadonlyArray<DashboardCompo
      */
     DashboardComponentType.ProductAnalyticsFunnel,
     DashboardComponentType.ProductAnalyticsRetention,
+    /*
+     * What the clouds cost is read only by those who may read the project's
+     * cloud costs (#11009): a page anyone with the link opens never shows it.
+     */
+    DashboardComponentType.CloudCost,
   ];
 
 /*
@@ -252,6 +257,15 @@ export const PUBLIC_DASHBOARD_WIDGET_SETTINGS: Readonly<
   ]),
   [DashboardComponentType.ProductAnalyticsFunnel]: undrawn(["savedViewId"]),
   [DashboardComponentType.ProductAnalyticsRetention]: undrawn(["savedViewId"]),
+  [DashboardComponentType.CloudCost]: undrawn([
+    "display",
+    "scope",
+    "cloudAccountId",
+    "cloudCostGroupId",
+    "cloudCostViewId",
+    "breakdownBy",
+    "basis",
+  ]),
   [DashboardComponentType.TraceList]: drawn([
     "title",
     "statusFilter",
@@ -402,6 +416,16 @@ export const PUBLIC_DASHBOARD_WIDGET_SETTINGS: Readonly<
     "vmwareVCenterIds",
     "powerStateFilter",
     "templateFilter",
+  ]),
+  [DashboardComponentType.XcpNgHostList]: drawn([
+    ...LIST,
+    "xcpNgPoolIds",
+    "statusFilter",
+  ]),
+  [DashboardComponentType.XcpNgVmList]: drawn([
+    ...LIST,
+    "xcpNgPoolIds",
+    "statusFilter",
   ]),
   [DashboardComponentType.DockerSwarmNodeList]: drawn([
     ...LIST,
@@ -611,9 +635,10 @@ export const PUBLIC_DASHBOARD_VARIABLE_TYPE_FIELDS: Readonly<
   [DashboardVariableType.Query]: ["customListValues"],
   /*
    * The attribute its choices are the values of (/attribute-values), and
-   * its pick filters every widget on.
+   * its pick filters every widget on; and the kind of resource it picks
+   * among, which its "All" means and its widgets read (issue #11258).
    */
-  [DashboardVariableType.TelemetryAttribute]: ["attributeKey"],
+  [DashboardVariableType.TelemetryAttribute]: ["attributeKey", "resourceScope"],
   // The labels it offers, by their names.
   [DashboardVariableType.ProjectLabel]: ["labelOptions"],
 };

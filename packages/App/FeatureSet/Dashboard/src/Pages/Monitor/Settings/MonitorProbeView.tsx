@@ -40,6 +40,7 @@ import ProbeBehindUtil, {
 } from "Common/Types/Probe/ProbeBehind";
 import CustomProbeDocumentation from "../../../Components/Probe/CustomProbeDocumentation";
 import ProbePacketCaptures from "../../../Components/PacketCapture/ProbePacketCaptures";
+import ProbeSnmpTraps from "../../../Components/Probe/ProbeSnmpTraps";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
@@ -248,11 +249,15 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
           id: "model-detail-team",
           /*
            * When its checks, and its device polls, first and last ran
-           * late: whether it is behind on either.
+           * late: whether it is behind on either. And when the
+           * longest-waiting one was due at the last late reading: how far
+           * behind ("Behind by 15 minutes").
            */
           selectMoreFields: {
             checksLastLateAt: true,
+            checksLastLateDueAt: true,
             devicePollsLastLateAt: true,
+            devicePollsLastLateDueAt: true,
           },
           fields: [
             {
@@ -392,6 +397,13 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
       />
 
       {/*
+       * Its SNMP trap receiver (#11005): the SNMPv3 engine ID a device that
+       * sends informs needs, the SNMPv3 users it takes traps from, and the
+       * SNMPv3 traps it refused, with what to change.
+       */}
+      <ProbeSnmpTraps probeId={modelId} />
+
+      {/*
        * Captures of the traffic this probe sees, started here and downloaded
        * for Wireshark - once whoever runs the probe has turned them on.
        */}
@@ -412,7 +424,7 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
         ownerUserModelType={ProbeOwnerUser}
         ownerTeamModelType={ProbeOwnerTeam}
         description="People and teams who own this probe. They are alerted when its status changes, and once when it falls a major release behind OneUptime."
-        emptyDescription="Add a teammate or a team so they are alerted when this probe's status changes or it falls a major release behind. Until then, the Project Owners are alerted."
+        emptyDescription="Add a teammate or a team so they are alerted when this probe changes status or falls a major release behind. Until then, Project Owners are alerted."
       />
 
       <ResetObjectID<Probe>

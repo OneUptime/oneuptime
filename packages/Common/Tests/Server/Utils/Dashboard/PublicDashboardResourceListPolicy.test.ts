@@ -207,7 +207,9 @@ const MAPPING_CASES: Array<MappingCase> = [
       statusFilter: "connected",
       osTypeFilter: "linux",
     },
+    // Archived hosts are left out, as the Hosts list leaves them (#11257).
     expectedQuery: {
+      isArchived: false,
       otelCollectorStatus: "connected",
       osType: "linux",
     },
@@ -327,7 +329,7 @@ const MAPPING_CASES: Array<MappingCase> = [
     componentType: DashboardComponentType.DockerHostList,
     resourceType: "docker-host",
     argumentsObject: { statusFilter: "disconnected" },
-    expectedQuery: { otelCollectorStatus: "disconnected" },
+    expectedQuery: { isArchived: false, otelCollectorStatus: "disconnected" },
     expectedSort: { name: SortOrder.Ascending },
     expectedLimit: 25,
   },
@@ -389,7 +391,7 @@ const MAPPING_CASES: Array<MappingCase> = [
     componentType: DashboardComponentType.PodmanHostList,
     resourceType: "podman-host",
     argumentsObject: { statusFilter: "connected" },
-    expectedQuery: { otelCollectorStatus: "connected" },
+    expectedQuery: { isArchived: false, otelCollectorStatus: "connected" },
     expectedSort: { name: SortOrder.Ascending },
     expectedLimit: 25,
   },
@@ -511,6 +513,55 @@ const MAPPING_CASES: Array<MappingCase> = [
       vmwareVCenterId: new Includes(["vcenter"]),
       isPoweredOn: true,
       isTemplate: false,
+    },
+    expectedSort: { name: SortOrder.Ascending },
+    expectedLimit: 25,
+  },
+  {
+    name: "xcp-ng host, disabled ones",
+    componentType: DashboardComponentType.XcpNgHostList,
+    resourceType: "xcp-ng-resource",
+    argumentsObject: {
+      xcpNgPoolIds: ["pool"],
+      statusFilter: "disabled",
+    },
+    expectedQuery: {
+      kind: "Host",
+      xcpNgPoolId: new Includes(["pool"]),
+      isEnabled: false,
+    },
+    expectedSort: { name: SortOrder.Ascending },
+    expectedLimit: 25,
+  },
+  {
+    name: "xcp-ng host, not running ones",
+    componentType: DashboardComponentType.XcpNgHostList,
+    resourceType: "xcp-ng-resource",
+    argumentsObject: {
+      xcpNgPoolIds: ["pool"],
+      statusFilter: "not-running",
+    },
+    expectedQuery: {
+      kind: "Host",
+      xcpNgPoolId: new Includes(["pool"]),
+      isUp: false,
+    },
+    expectedSort: { name: SortOrder.Ascending },
+    expectedLimit: 25,
+  },
+  {
+    name: "xcp-ng VM, never a control domain",
+    componentType: DashboardComponentType.XcpNgVmList,
+    resourceType: "xcp-ng-resource",
+    argumentsObject: {
+      xcpNgPoolIds: ["pool"],
+      statusFilter: "running",
+    },
+    expectedQuery: {
+      kind: "VM",
+      isControlDomain: false,
+      xcpNgPoolId: new Includes(["pool"]),
+      isUp: true,
     },
     expectedSort: { name: SortOrder.Ascending },
     expectedLimit: 25,
@@ -737,6 +788,17 @@ describe("PublicDashboardResourceListPolicy", () => {
       const vmwareVirtualMachine: JSONObject = build({
         componentType: DashboardComponentType.VMwareVirtualMachineList,
       }).select;
+      const xcpNgHost: JSONObject = build({
+        componentType: DashboardComponentType.XcpNgHostList,
+      }).select;
+      const xcpNgVm: JSONObject = build({
+        componentType: DashboardComponentType.XcpNgVmList,
+      }).select;
+
+      expect(xcpNgHost["isEnabled"]).toBe(true);
+      expect(xcpNgHost["parentHostName"]).toBeUndefined();
+      expect(xcpNgVm["parentHostName"]).toBe(true);
+      expect(xcpNgVm["isEnabled"]).toBeUndefined();
 
       expect(vmwareHost["cpuCapacityMhz"]).toBe(true);
       expect(vmwareHost["maxMemoryBytes"]).toBe(true);

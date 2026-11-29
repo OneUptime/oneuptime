@@ -8,6 +8,7 @@
 - [最初のフォームを作成する](#最初のフォームを作成する): 空のフォームから、共有できるリンクまで。
 - [フォームの作成](/docs/forms/building): 質問、回答の種類、非表示の質問、テンプレート、ブランディング。
 - [送信で作成されるもの](/docs/forms/on-submit): 回答と設定がインシデントやメンテナンスイベントになるまで。
+- [送信のフォローアップ](/docs/forms/follow-ups): 送信した人が自分のリクエストをフォローし、チームに連絡し、ほかの人を追加できます。
 - [共有とセキュリティ](/docs/forms/sharing-and-security): リンク、IP 許可リスト、レート制限、トラブルシューティング。
 :::
 
@@ -19,9 +20,9 @@ flowchart TB
     page -->|送信| checks["保護と回答のチェック"]
     checks --> submission["フォームとともに<br/>保存される送信"]
     submission --> target{"送信ごとに作成されるもの"}
-    target -->|インシデント| incident["インシデント<br/>(ステータスページには非表示)"]
+    target -->|インシデント| incident["インシデント<br/>(ステータスページ<br/>には非表示)"]
     target -->|アラート| alert["アラート<br/>(所有者が確認する)"]
-    target -->|定期メンテナンス| event["メンテナンスイベント<br/>(設定しない限り非表示)"]
+    target -->|定期メンテナンス| event["メンテナンスイベント<br/>(設定しない限り<br/>非表示)"]
     incident --> response["オンコールポリシーと<br/>ルールが実行される"]
     alert --> response
     incident --> note["非公開メモ: 送信者と<br/>その他の回答"]
@@ -290,6 +291,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
 :::cards
 - [フォームの作成](/docs/forms/building): 質問、回答の種類、リンクされた項目、カスタムフィールド、プレビュー。
 - [送信で作成されるもの](/docs/forms/on-submit): 回答と送信時の設定がインシデントやメンテナンスイベントになるまで。
+- [送信のフォローアップ](/docs/forms/follow-ups): 送信した人が自分のリクエストをフォローし、チームに連絡し、ほかの人を追加できます。
 - [共有とセキュリティ](/docs/forms/sharing-and-security): リンク、IP 許可リスト、レート制限、キャプチャ、トラブルシューティング。
 - [インシデントの宣言](/docs/incidents/declaring-incidents): インシデントを宣言するその他の方法。
 :::

@@ -1,7 +1,13 @@
 import { Say } from "../../../Types/Call/CallRequest";
-import { CallVoice, getCallVoice } from "../../../Types/Call/CallVoice";
 import {
+  SpokenCallVoice,
+  getSpokenCallVoice,
+} from "../../../Types/Call/CallVoice";
+import {
+  CALL_CODE_PAUSE,
+  SayRecordNumber,
   SpeechPart,
+  getSpeechCharacters,
   getSpeechParts,
   isSsmlVoice,
   renderSpeechAsText,
@@ -19,8 +25,9 @@ import VoiceResponse from "twilio/lib/twiml/VoiceResponse";
  * here, so one call speaks with one voice and spells a record's number one
  * way:
  *
- *   - the voice, when the call names one of OneUptime's list
- *     (Types/Call/CallVoice), with the language it speaks: Twilio may fail a
+ *   - the voice, when the call names one of OneUptime's lists
+ *     (Types/Call/CallVoice) - another language's too, for a call in the
+ *     person's language (#11066) - with the language it speaks: Twilio may fail a
  *     <Say> whose voice and language do not go together, and <Say>'s
  *     language is en-US unless it says otherwise. A voice the list does not
  *     hold is never written: the account's default voice speaks, as it did
@@ -28,9 +35,11 @@ import VoiceResponse from "twilio/lib/twiml/VoiceResponse";
  *   - a record's number ("INC-42") spelled with SSML's
  *     <say-as interpret-as="characters"> for a voice that reads it, and with
  *     spaced letters ("I N C 42") for any other, the account's default among
- *     them (Utils/Call/CallSpeech). The number is the only SSML a call ever
- *     carries, so a <Say> that has no number - the keys' prompt, a goodbye -
- *     is plain text in any voice;
+ *     them (Utils/Call/CallSpeech). A code a sentence says (Say.code,
+ *     #11461) is spelled the same way, a character at a time, with a
+ *     <break> between each. The number and the code are the only SSML a call
+ *     ever carries, so a <Say> that has neither - the keys' prompt, a
+ *     goodbye - is plain text in any voice;
  *   - every text in characters TwiML can carry, through Twilio's builder,
  *     which escapes it: a title, a name or a voice is never TwiML or SSML.
  */
@@ -57,6 +66,12 @@ export interface CallSpeechOptions {
    * built again without it (CallService), in spaced letters.
    */
   isSsmlAllowed?: boolean | undefined;
+  /*
+   * How "#42", a number without a prefix, is said: in the words of the
+   * call's language (Utils/Call/CallSpeech getSayRecordNumber). English's
+   * "number 42" when left out.
+   */
+  sayNumber?: SayRecordNumber | undefined;
 }
 
 // A text as it is: what a call says, when nothing measures it.
@@ -64,11 +79,33 @@ const AS_IT_IS: (text: string) => string = (text: string): string => {
   return text;
 };
 
-// The voice a call names, from OneUptime's list, or null for the account's default.
+/*
+ * A code's characters into a <Say>, one at a time (#11461): each its own
+ * <say-as interpret-as="characters">, which every voice of OneUptime's lists
+ * reads as that one character - a digit as its name, in the voice's language
+ * - with a pause of CALL_CODE_PAUSE between two, so the code is heard as
+ * its characters, never as a number.
+ */
+const sayCodeInto: (node: VoiceResponse.Say, characters: string) => void = (
+  node: VoiceResponse.Say,
+  characters: string,
+): void => {
+  getSpeechCharacters(characters).forEach(
+    (character: string, index: number): void => {
+      if (index > 0) {
+        node.break({ time: CALL_CODE_PAUSE });
+      }
+
+      node.sayAs({ "interpret-as": "characters" }, character);
+    },
+  );
+};
+
+// The voice a call names, from OneUptime's lists, or null for the account's default.
 export function getCallSpeechVoice(
   speech: CallSpeechOptions,
-): CallVoice | null {
-  return getCallVoice(speech.voice);
+): SpokenCallVoice | null {
+  return getSpokenCallVoice(speech.voice);
 }
 
 /*
@@ -76,7 +113,7 @@ export function getCallSpeechVoice(
  * speaks, for a voice of OneUptime's list; none for the account's default.
  */
 export function getSayAttributes(
-  voice: CallVoice | null,
+  voice: SpokenCallVoice | null,
 ): VoiceResponse.SayAttributes {
   if (!voice) {
     return {};
@@ -105,10 +142,11 @@ export function sayInto(
   speech: CallSpeechOptions,
   say: (text: string) => string = AS_IT_IS,
 ): void {
-  const voice: CallVoice | null = getCallSpeechVoice(speech);
+  const voice: SpokenCallVoice | null = getCallSpeechVoice(speech);
   const parts: Array<SpeechPart> = getSpeechParts(
     typeof sentence === "string" ? { sayMessage: sentence } : sentence,
     speech.recordNumberPrefixes,
+    speech.sayNumber,
   );
 
   const attributes: VoiceResponse.SayAttributes = getSayAttributes(voice);
@@ -125,7 +163,7 @@ export function sayInto(
     const text: string = renderSpeechAsText(
       parts.map((part: SpeechPart): SpeechPart => {
         return "characters" in part
-          ? { characters: toTwimlText(part.characters) }
+          ? { characters: toTwimlText(part.characters), isPaced: part.isPaced }
           : { text: toSpokenText(part.text) };
       }),
     );
@@ -141,7 +179,10 @@ export function sayInto(
   const spoken: Array<SpeechPart> = parts
     .map((part: SpeechPart): SpeechPart => {
       return "characters" in part
-        ? { characters: toTwimlText(part.characters).trim() }
+        ? {
+            characters: toTwimlText(part.characters).trim(),
+            isPaced: part.isPaced,
+          }
         : { text: toSpokenText(part.text) };
     })
     .filter((part: SpeechPart): boolean => {
@@ -159,7 +200,9 @@ export function sayInto(
   const node: VoiceResponse.Say = parent.say(attributes, "");
 
   for (const part of spoken) {
-    if ("characters" in part) {
+    if ("characters" in part && part.isPaced) {
+      sayCodeInto(node, part.characters);
+    } else if ("characters" in part) {
       node.sayAs({ "interpret-as": "characters" }, part.characters);
     } else {
       node.addText(say(part.text));

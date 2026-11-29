@@ -87,6 +87,12 @@ export interface ComplianceRuleDefinition {
   title: string;
   // One sentence on what the rule checks.
   description: string;
+  /*
+   * The same sentence where the server's admins took the mobile app away
+   * (Admin Dashboard > Settings > Help and Support, #10945), for a rule
+   * whose sentence names the app; undefined for every other rule.
+   */
+  descriptionWithoutApp?: string | undefined;
   // NotificationMethod rules: the channel whose verified method is required.
   methodChannel?: ComplianceMethodChannel | undefined;
   // OnCallRule rules: the notification rule type the member must have.
@@ -101,7 +107,12 @@ export const COMPLIANCE_CHANNEL_DEFINITIONS: ReadonlyArray<ComplianceChannelDefi
   [
     {
       channel: ComplianceNotificationChannel.Call,
-      label: translationKey("Call"),
+      /*
+       * A phone call, by a key that names its meaning (#11418): the bare
+       * "Call" is a function call in Chinese (调用), Korean (호출) and
+       * Russian (Вызов). English reads "Call".
+       */
+      label: translationKey("Call (phone call)"),
       method: { noun: "phone number for calls", hasVerification: true },
     },
     {
@@ -162,17 +173,22 @@ const methodRule: (data: {
   channel: ComplianceMethodChannel;
   title: string;
   description: string;
+  descriptionWithoutApp?: string | undefined;
 }) => ComplianceRuleDefinition = (data: {
   ruleType: ComplianceRuleType;
   channel: ComplianceMethodChannel;
   title: string;
   description: string;
+  descriptionWithoutApp?: string | undefined;
 }): ComplianceRuleDefinition => {
   return {
     ruleType: data.ruleType,
     category: ComplianceRuleCategory.NotificationMethod,
     title: data.title,
     description: data.description,
+    ...(data.descriptionWithoutApp
+      ? { descriptionWithoutApp: data.descriptionWithoutApp }
+      : {}),
     methodChannel: data.channel,
   };
 };
@@ -273,6 +289,9 @@ export const COMPLIANCE_RULE_DEFINITIONS: ReadonlyArray<ComplianceRuleDefinition
       title: translationKey("Verified push device"),
       description: translationKey(
         "Members have the mobile app or a browser registered for push notifications.",
+      ),
+      descriptionWithoutApp: translationKey(
+        "Members have a browser registered for push notifications.",
       ),
     }),
     methodRule({

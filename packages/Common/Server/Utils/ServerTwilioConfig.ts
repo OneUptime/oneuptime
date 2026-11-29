@@ -1,7 +1,10 @@
 import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
+import { IsBillingEnabled } from "../EnvironmentConfig";
 import { toCallVoiceValue } from "../../Types/Call/CallVoice";
 import ServerTwilioEnvironment, {
+  ServerTwilioCallVoiceReading,
   ServerTwilioEnvironmentReading,
+  ServerTwilioProjectCallVoicesReading,
 } from "../../Types/CallAndSMS/ServerTwilioEnvironment";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
 import TwilioConfigUses, {
@@ -104,11 +107,72 @@ const toTwilioConfig: (
 };
 
 /*
- * The account, with the voice its calls speak with: the one chosen in the
- * Admin Dashboard (GlobalConfig.twilioCallVoice, #10948), from OneUptime's
- * list, whoever set the account - the row, or the GLOBAL_TWILIO_ variables,
- * which say nothing of a voice. None is the account's default voice.
+ * The voice GLOBAL_TWILIO_CALL_VOICE sets (#11064), read again on every
+ * call, as the account's variables are.
  */
+export const getServerTwilioCallVoice: () => ServerTwilioCallVoiceReading =
+  (): ServerTwilioCallVoiceReading => {
+    return ServerTwilioEnvironment.readCallVoice(process.env);
+  };
+
+/*
+ * Whether GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE sets the switch that
+ * lets projects choose their call voice (#11462), read again on every call,
+ * as the voice's variable is: never on OneUptime Cloud (IsBillingEnabled).
+ */
+export const getServerTwilioProjectCallVoices: () => ServerTwilioProjectCallVoicesReading =
+  (): ServerTwilioProjectCallVoicesReading => {
+    return ServerTwilioEnvironment.readLetProjectsChooseCallVoice(process.env, {
+      isBillingEnabled: IsBillingEnabled,
+    });
+  };
+
+/*
+ * Whether the server lets projects choose the voice of their calls through
+ * its Twilio account, as every reader of the switch takes it - the calls,
+ * a project's write of its voice, what the Dashboard is told: what
+ * GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE says once it is set (#11462)
+ * - no, while it is neither true nor false - else the switch saved in the
+ * Admin Dashboard (GlobalConfig.letProjectsChooseCallVoice, #11065), as it
+ * was read. ProjectCallVoice.areOffered still says no on OneUptime Cloud,
+ * whatever this is.
+ */
+export const getLetProjectsChooseCallVoice: (saved: unknown) => unknown = (
+  saved: unknown,
+): unknown => {
+  const environment: ServerTwilioProjectCallVoicesReading =
+    getServerTwilioProjectCallVoices();
+
+  if (environment.isSet) {
+    return environment.letProjectsChoose;
+  }
+
+  return saved;
+};
+
+/*
+ * The voice the server's calls speak with, whoever set the account - the
+ * row, or the GLOBAL_TWILIO_ variables: the one GLOBAL_TWILIO_CALL_VOICE
+ * names once it is set (#11064) - none, the account's default, while it
+ * names a voice OneUptime does not offer - else the one chosen in the Admin
+ * Dashboard (GlobalConfig.twilioCallVoice, #10948), from OneUptime's list.
+ * None is the account's default voice.
+ */
+export const getServerCallVoice: (
+  globalConfig: GlobalConfig | null | undefined,
+) => string | undefined = (
+  globalConfig: GlobalConfig | null | undefined,
+): string | undefined => {
+  const environment: ServerTwilioCallVoiceReading = getServerTwilioCallVoice();
+
+  if (environment.isSet) {
+    return environment.voice;
+  }
+
+  return toCallVoiceValue(globalConfig?.twilioCallVoice);
+};
+
+// The account, with the voice its calls speak with (getServerCallVoice).
 const withCallVoice: (
   config: TwilioConfig | null,
   globalConfig: GlobalConfig | null | undefined,
@@ -116,9 +180,7 @@ const withCallVoice: (
   config: TwilioConfig | null,
   globalConfig: GlobalConfig | null | undefined,
 ): TwilioConfig | null => {
-  const callVoice: string | undefined = toCallVoiceValue(
-    globalConfig?.twilioCallVoice,
-  );
+  const callVoice: string | undefined = getServerCallVoice(globalConfig);
 
   if (!config || !callVoice) {
     return config;

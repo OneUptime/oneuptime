@@ -39,9 +39,11 @@ De sjablonen, per categorie waaronder de kiezer ze toont:
 | --- | --- |
 | Bewaking en APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incidentrespons | Incident Dashboard, Alert Dashboard |
-| Infrastructuur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastructuur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Aanbevolen** bevat Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard en Metrics Dashboard. Een sjabloon is een beginpunt, geen koppeling: zodra het dashboard is gemaakt, pas je het aan zoals je wilt. Het sjabloon werkt het later niet meer bij.
+
+Elk infrastructuursjabloon toont alleen zijn eigen soort resource, via het [Resourcetype](/docs/dashboards/variables#telemetry-attribute) van zijn variabele: een Docker Swarm Dashboard in een project zonder swarm blijft leeg, en zegt dat, in plaats van de containers en logs van al het andere te tonen.
 
 ## Bewerken en opslaan
 

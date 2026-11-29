@@ -1,4 +1,4 @@
-import { CLAIMED_IP } from "./ClaimedClientAddressCopy";
+import { CLAIMED_IP, FORWARDED_BY } from "./ClaimedClientAddressCopy";
 import { HIDDEN_BY_A_SCRUB_RULE } from "./HiddenClientAddressCopy";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import { JSONObject } from "Common/Types/JSON";
@@ -6,6 +6,7 @@ import { SECURITY_REQUEST_ATTRIBUTES } from "Common/Types/SecurityEvent/Security
 import {
   ClaimedClientAddress,
   readClaimedClientAddress,
+  readForwardedBy,
 } from "Common/Utils/SecurityEvent/ClientAddressTrust";
 import { SECURITY_EVENT_ATTRIBUTE_FACET_PREFIX } from "Common/Utils/SecurityEvent/SecurityEventSearch";
 import {
@@ -17,11 +18,13 @@ import {
   readHiddenTargetAddress,
 } from "Common/Utils/SecurityEvent/ScrubbedAddress";
 import {
+  HashedUserSource,
   SCRUBBED_USER_ATTRIBUTES,
   ScrubbedUserRole,
   USER_HIDDEN_BY_SCRUB_RULE,
   isEventUserErased,
   readHashedEventUser,
+  readHashedUserSource,
   readHiddenEventUser,
 } from "Common/Utils/SecurityEvent/ScrubbedUser";
 import {
@@ -68,6 +71,11 @@ export interface SecurityEventDetailField {
    */
   claimedAddress?: ClaimedClientAddress | undefined;
   /*
+   * The proxies the event's verified address came through (#11046), each
+   * an address: what Check a log line says each is trusted for.
+   */
+  forwardedBy?: Array<string> | undefined;
+  /*
    * A user a scrub rule redacted or masked (#10435): what Principal User or
    * Target User says in the user's place, whose filter shows every event
    * whose user a rule hid.
@@ -92,6 +100,11 @@ export interface HashedEventUser {
   hashed: string;
   // The kind of record it was read from.
   signal: HashedUserSignal;
+  /*
+   * The field of the record it was read from, `body` or `attributes.<key>`,
+   * when the event says (#11045): its records are searched there.
+   */
+  field?: string | undefined;
   // When the event happened: its records are searched around it.
   time?: Date | undefined;
 }
@@ -116,6 +129,12 @@ export function buildEventUserField(
   }
 
   const hashed: string = readHashedEventUser(event, role);
+  /*
+   * Where the token was read: a log line's user may come from the trace its
+   * request was followed into, so the event's own kind of record is only
+   * the answer when the event does not say (#11045).
+   */
+  const source: HashedUserSource = readHashedUserSource(event, role);
 
   return {
     label:
@@ -127,7 +146,13 @@ export function buildEventUserField(
       ? {
           hashedUser: {
             hashed,
-            signal: getSecurityEventSignal(event),
+            signal:
+              source.signal === "trace"
+                ? HashedUserSignal.Trace
+                : source.signal === "log"
+                  ? HashedUserSignal.Log
+                  : getSecurityEventSignal(event),
+            ...(source.field ? { field: source.field } : {}),
             time: event.time ? new Date(event.time) : undefined,
           },
         }
@@ -195,6 +220,29 @@ export function buildClaimedIpField(
           facetValue: claimedAddress.address,
         }
       : {}),
+  };
+}
+
+/*
+ * Forwarded By, after Claimed IP (#11046): the proxies the project trusts
+ * that the event's verified address came through, in the order
+ * X-Forwarded-For lists them, the connection's own address last - why the
+ * event names the client they forwarded and not the first of them. Null
+ * for an event whose address no trusted proxy forwarded.
+ */
+export function buildForwardedByField(
+  event: SecurityEventDetailSource,
+): SecurityEventDetailField | null {
+  const forwardedBy: Array<string> = readForwardedBy(event);
+
+  if (forwardedBy.length === 0) {
+    return null;
+  }
+
+  return {
+    label: FORWARDED_BY,
+    value: forwardedBy.join(", "),
+    forwardedBy,
   };
 }
 
@@ -381,6 +429,8 @@ export function buildSecurityEventOverviewFields(
     },
     // An address the request only claimed: said as claimed, never blamed.
     buildClaimedIpField(event) || { label: CLAIMED_IP, value: "" },
+    // The proxies the verified address came through, when a proxy forwarded it.
+    buildForwardedByField(event) || { label: FORWARDED_BY, value: "" },
     { label: "Principal Process", value: text(event.principalProcess) },
     /*
      * The process the event is about - the one started, in a process

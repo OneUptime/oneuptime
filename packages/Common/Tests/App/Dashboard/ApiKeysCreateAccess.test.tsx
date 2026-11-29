@@ -227,6 +227,7 @@ import { FormType } from "../../../UI/Components/Forms/ModelForm";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
+import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
 import { getJestSpyOn } from "../../Spy";
 import {
   hasSetChip,
@@ -286,6 +287,23 @@ beforeEach(() => {
       navigateCalls.push(String(route));
     },
   );
+
+  /*
+   * An API key's name is one of its kind in a project that requires unique
+   * names, so the create form asks the server, a moment after a name is typed,
+   * whether another key has it (DuplicateNameNotice, #10761): none has it here.
+   */
+  getJestSpyOn(UniqueNamesApi, "check").mockResolvedValue({
+    isRequired: false,
+    takenBy: null,
+    isTakenByUnreadable: false,
+  });
+
+  // The list asks which keys share a name, to mark them (#11021): none do here.
+  getJestSpyOn(UniqueNamesApi, "readSharedNames").mockResolvedValue({
+    groups: [],
+    createdAt: {},
+  });
 
   getListMock.mockImplementation(async (): Promise<any> => {
     // A project with no keys yet.

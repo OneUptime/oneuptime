@@ -1,4 +1,3 @@
-import { performance } from "perf_hooks";
 import { SlicedWorkSteps } from "../../Utils/SlicedWork";
 
 /*
@@ -61,6 +60,15 @@ export default class EventLoop {
   /*
    * The clock an EventLoopBudget reads: milliseconds that never go back,
    * whatever happens to the wall clock - and that a test can replace.
+   *
+   * It is the global performance clock, which the timers the loop is handed
+   * back through (setImmediate) keep time by. In a server they are Node's
+   * own, the same clock as perf_hooks'. Under a test's fake timers both are
+   * the test's: a budget is spent only once the test moves time on, and a
+   * hand-back never waits on a setImmediate nothing will run. Read from
+   * perf_hooks, the budget kept real time while setImmediate was faked, so
+   * on a slow runner an evaluation that took the budget handed the loop
+   * back and waited until the test timed out (#11583).
    */
   public static now(): number {
     return performance.now();

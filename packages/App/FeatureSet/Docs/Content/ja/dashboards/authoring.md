@@ -39,9 +39,11 @@
 | --- | --- |
 | 監視と APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | インシデント対応 | Incident Dashboard, Alert Dashboard |
-| インフラストラクチャ | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| インフラストラクチャ | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **おすすめ** には Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard、Metrics Dashboard が入っています。テンプレートは出発点であり、つながりではありません。ダッシュボードを作成したら、自由に変更してください。あとからテンプレートがダッシュボードを更新することはありません。
+
+各インフラストラクチャテンプレートは、変数の [リソースタイプ](/docs/dashboards/variables#telemetry-attribute) によって、自分の種類のリソースだけを表示します。swarm のないプロジェクトの Docker Swarm Dashboard は、ほかのすべてのコンテナやログを表示するのではなく、空のままになり、その旨を表示します。
 
 ## 編集と保存
 

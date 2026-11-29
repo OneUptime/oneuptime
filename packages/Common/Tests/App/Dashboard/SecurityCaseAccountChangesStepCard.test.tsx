@@ -95,17 +95,33 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import Realtime from "../../../UI/Utils/Realtime";
 import UserUtil from "../../../UI/Utils/User";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
+import { ResponseLinkKind } from "../../../Types/SecurityCase/SecurityCaseResponseLink";
 import {
   CHECK_ACCOUNT_CHANGES_ALL_UNDONE,
   CHECK_ACCOUNT_CHANGES_BACK,
+  CHECK_ACCOUNT_CHANGES_CANNOT_READ,
   CHECK_ACCOUNT_CHANGES_CONFIRM_REST,
   CHECK_ACCOUNT_CHANGES_FACT_AWS_NOT_GRANTED,
+  CHECK_ACCOUNT_CHANGES_FACT_AWS_NO_CONNECTION,
+  CHECK_ACCOUNT_CHANGES_FACT_AWS_RUN_AGAIN,
   CHECK_ACCOUNT_CHANGES_FACT_GOOGLE_GROUPS,
+  CHECK_ACCOUNT_CHANGES_FACT_GOOGLE_GROUPS_SCOPE,
+  CHECK_ACCOUNT_CHANGES_FACT_NO_CONNECTION,
   CHECK_ACCOUNT_CHANGES_STILL_THERE,
   CHECK_ACCOUNT_CHANGE_GROUP_CONFIRM,
   CHECK_ACCOUNT_CHANGE_GROUP_UNDONE,
   CHECK_ACCOUNT_CHANGE_KEY_CONFIRM,
   CHECK_ACCOUNT_CHANGE_POLICY_STILL,
+  CHECK_ACCOUNT_CHANGE_PROVIDER_ANY_ORGANIZATION,
+  CHECK_ACCOUNT_CHANGE_PROVIDER_HELD,
+  CHECK_ACCOUNT_CHANGE_PROVIDER_SAML,
+  CHECK_ACCOUNT_CHANGE_ROLE_MADE_STILL,
+  CHECK_ACCOUNT_CHANGE_ROLE_POLICY_UNDONE,
+  CHECK_ACCOUNT_CHANGE_TRUSTS_ACCOUNT,
+  CHECK_ACCOUNT_CHANGE_TRUSTS_ACCOUNTS,
+  CHECK_ACCOUNT_CHANGE_TRUSTS_EVERY_ACCOUNT,
+  CHECK_ACCOUNT_CHANGE_TRUST_CONFIRM,
+  CHECK_ACCOUNT_CHANGE_TRUST_STILL,
 } from "../../../Utils/SecurityCase/ResponsePlan/StepCheckWords";
 import {
   fixCaseMatches,
@@ -499,5 +515,573 @@ describe("a check written before its lines had marks", () => {
     ).toHaveLength(0);
     expect(list.querySelectorAll("li")).toHaveLength(5);
     expect(list.querySelector("svg")).toBeNull();
+  });
+});
+
+/*
+ * THE LINES THAT SAY WHAT TO GRANT LINK TO WHERE IT IS GRANTED (#11039):
+ * "edit its AWS connection ... turn on Security case checks" opens that
+ * connection's form on Cloud > Connect, and "No AWS connection reads the
+ * account" opens Cloud > Connect - routed through the Dashboard's own
+ * routes, and drawn only for a reader who may see the page: one who may
+ * change connections is taken to the form, one who may only see them to
+ * the page, and one who may not see Cloud > Connect gets the words alone,
+ * which name the menu path for someone who may.
+ */
+const CONNECTION_ID: string = "5d0c2a7e-0000-4000-8000-00000000c0de";
+const CONNECT_PAGE: string = `/dashboard/${PROJECT_ID}/cloud/connect`;
+
+const LOOKS_DONE_WITH_LINKS: SecurityCaseStepCheckEvidence = {
+  sentence: {
+    template: CHECK_ACCOUNT_CHANGES_CONFIRM_REST,
+    values: {},
+    count: 2,
+  },
+  facts: [
+    {
+      template: CHECK_ACCOUNT_CHANGE_KEY_CONFIRM,
+      values: {
+        account: "deploy-bot",
+        object: "AKIAEXAMPLE",
+        provider: "AWS",
+      },
+      mark: StepCheckFactMark.Confirm,
+    },
+    {
+      template: CHECK_ACCOUNT_CHANGE_KEY_CONFIRM,
+      values: {
+        account: "ci-bot",
+        object: "AKIAOTHER",
+        provider: "AWS",
+      },
+      mark: StepCheckFactMark.Confirm,
+    },
+    {
+      template: CHECK_ACCOUNT_CHANGES_FACT_AWS_NOT_GRANTED,
+      values: { cloudAccount: "123456789012" },
+      mark: StepCheckFactMark.HowToCheck,
+      link: {
+        kind: ResponseLinkKind.OpenCloudConnection,
+        connectionId: CONNECTION_ID,
+      },
+    },
+    {
+      template: CHECK_ACCOUNT_CHANGES_FACT_AWS_NO_CONNECTION,
+      values: { cloudAccount: "210987654321" },
+      mark: StepCheckFactMark.HowToCheck,
+      link: { kind: ResponseLinkKind.OpenCloudConnection },
+    },
+    {
+      template: CHECK_ACCOUNT_CHANGE_GROUP_UNDONE,
+      values: {
+        account: "alice@acme.com",
+        object: "Admins",
+        provider: "Okta",
+      },
+      mark: StepCheckFactMark.Done,
+    },
+  ],
+  links: [],
+  docsPath: "/telemetry/security-cases#how-oneuptime-checks-a-step",
+  data: { changes: 3, stillThere: 0, undone: 1, toConfirm: 2 },
+};
+
+function readAs(permissions: Array<Permission>): void {
+  jest.spyOn(PermissionUtil, "getAllPermissions").mockImplementation(() => {
+    return [Permission.SecurityMember, ...permissions];
+  });
+  PermissionGate.clearPermissionPropsCache();
+}
+
+// Each line's own link, as drawn: its words and where it goes.
+function factLinks(step: HTMLElement): Array<[string, string]> {
+  return within(step)
+    .queryAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.checkFactLink)
+    .map((link: HTMLElement): [string, string] => {
+      return [(link.textContent || "").trim(), link.getAttribute("href") || ""];
+    });
+}
+
+describe("the lines that say what to grant link to where it is granted (#11039)", () => {
+  test("a reader who may change connections: the connection's form, and Cloud > Connect to connect one", async () => {
+    readAs([Permission.ProjectAdmin]);
+    stepChecks = [
+      check(SecurityCaseStepCheckState.LooksDone, LOOKS_DONE_WITH_LINKS),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(factLinks(step)).toEqual([
+      ["Edit Connection", `${CONNECT_PAGE}?connection=${CONNECTION_ID}`],
+      ["Open Cloud Connections", CONNECT_PAGE],
+    ]);
+    // Each after the words of its own line, which still read whole.
+    expect(lines(step)[2]).toEqual([
+      StepCheckFactMark.HowToCheck,
+      "To read IAM back in the account 123456789012, edit its AWS connection under Cloud → Connect, turn on Security case checks, and run the command it shows. Edit Connection",
+    ]);
+    expect(lines(step)[3]).toEqual([
+      StepCheckFactMark.HowToCheck,
+      "No AWS connection reads the account 210987654321, so OneUptime cannot read its IAM back. Connect it under Cloud → Connect, with Security case checks on. Open Cloud Connections",
+    ]);
+    // The other lines link nowhere; the step's own links are where they were.
+    expect(
+      within(step).queryAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.checkLink),
+    ).toHaveLength(0);
+  });
+
+  test("a reader who may see connections but not change them: Cloud > Connect, where Edit says what it takes", async () => {
+    readAs([Permission.ProjectMember]);
+    stepChecks = [
+      check(SecurityCaseStepCheckState.LooksDone, LOOKS_DONE_WITH_LINKS),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(factLinks(step)).toEqual([
+      ["Open Cloud Connections", CONNECT_PAGE],
+      ["Open Cloud Connections", CONNECT_PAGE],
+    ]);
+  });
+
+  test("a reader who may not see Cloud > Connect gets no link: the words name the menu path, for someone who may", async () => {
+    stepChecks = [
+      check(SecurityCaseStepCheckState.LooksDone, LOOKS_DONE_WITH_LINKS),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(factLinks(step)).toEqual([]);
+    expect(lines(step)[2]).toEqual([
+      StepCheckFactMark.HowToCheck,
+      "To read IAM back in the account 123456789012, edit its AWS connection under Cloud → Connect, turn on Security case checks, and run the command it shows.",
+    ]);
+  });
+
+  test("checks on and refused all the same: run its command again, on the connection's form", async () => {
+    readAs([Permission.ProjectOwner]);
+    stepChecks = [
+      check(SecurityCaseStepCheckState.CannotTell, {
+        sentence: {
+          template: CHECK_ACCOUNT_CHANGES_CANNOT_READ,
+          values: {},
+          count: 1,
+        },
+        facts: [
+          {
+            template: CHECK_ACCOUNT_CHANGE_TRUST_CONFIRM,
+            values: { account: "Deploy", object: "", provider: "AWS" },
+            mark: StepCheckFactMark.Confirm,
+          },
+          {
+            template: CHECK_ACCOUNT_CHANGES_FACT_AWS_RUN_AGAIN,
+            values: { cloudAccount: "123456789012" },
+            mark: StepCheckFactMark.HowToCheck,
+            link: {
+              kind: ResponseLinkKind.OpenCloudConnection,
+              connectionId: CONNECTION_ID,
+            },
+          },
+        ],
+        links: [],
+        docsPath: "/telemetry/security-cases#how-oneuptime-checks-a-step",
+        data: { changes: 1, stillThere: 0, undone: 0, toConfirm: 1 },
+      }),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(lines(step)).toEqual([
+      [
+        StepCheckFactMark.Confirm,
+        "Confirm the role Deploy in AWS trusts only whom you expect: the attack changed its trust policy.",
+      ],
+      [
+        StepCheckFactMark.HowToCheck,
+        "AWS refused OneUptime's read of IAM in the account 123456789012, though its AWS connection has Security case checks on. Edit the connection under Cloud → Connect and run the command it shows again. Edit Connection",
+      ],
+    ]);
+    expect(factLinks(step)).toEqual([
+      ["Edit Connection", `${CONNECT_PAGE}?connection=${CONNECTION_ID}`],
+    ]);
+  });
+});
+
+describe("an IAM role's changes (#11038)", () => {
+  test("a role still there, then whom it trusts outside its account on a line of its own under it, unmarked", async () => {
+    stepChecks = [
+      check(SecurityCaseStepCheckState.NotDone, {
+        sentence: {
+          template: CHECK_ACCOUNT_CHANGES_STILL_THERE,
+          values: {},
+          count: 2,
+        },
+        facts: [
+          {
+            template: CHECK_ACCOUNT_CHANGE_ROLE_MADE_STILL,
+            values: { account: "backdoor", object: "", provider: "AWS" },
+            mark: StepCheckFactMark.NotDone,
+          },
+          {
+            template: CHECK_ACCOUNT_CHANGE_TRUSTS_ACCOUNT,
+            values: {
+              account: "backdoor",
+              cloudAccount: "123456789012",
+              trusted: "444455556666",
+            },
+          },
+          {
+            template: CHECK_ACCOUNT_CHANGE_TRUST_STILL,
+            values: { account: "Deploy", object: "", provider: "AWS" },
+            mark: StepCheckFactMark.NotDone,
+          },
+          {
+            template: CHECK_ACCOUNT_CHANGE_TRUSTS_ACCOUNTS,
+            values: {
+              account: "Deploy",
+              cloudAccount: "123456789012",
+              trusted: "444455556666",
+            },
+            count: 3,
+          },
+          {
+            template: CHECK_ACCOUNT_CHANGE_ROLE_POLICY_UNDONE,
+            values: {
+              account: "Deploy",
+              object: "AdministratorAccess",
+              provider: "AWS",
+            },
+            mark: StepCheckFactMark.Done,
+          },
+        ],
+        links: [],
+        data: { changes: 3, stillThere: 2, undone: 1, toConfirm: 0 },
+      }),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(lines(step)).toEqual([
+      [
+        StepCheckFactMark.NotDone,
+        "The role backdoor the attack made is still in AWS.",
+      ],
+      [
+        "",
+        "The role backdoor trusts 444455556666, an AWS account outside 123456789012.",
+      ],
+      [
+        StepCheckFactMark.NotDone,
+        "The role Deploy still has the trust policy the attack set in AWS.",
+      ],
+      [
+        "",
+        "The role Deploy trusts 3 AWS accounts outside 123456789012, 444455556666 among them.",
+      ],
+      [
+        StepCheckFactMark.Done,
+        "The role Deploy no longer has the policy AdministratorAccess in AWS.",
+      ],
+    ]);
+
+    // The line under a role has no icon of its own: it says more of the line above.
+    const drawnLines: Array<HTMLElement> = within(step).getAllByTestId(
+      SECURITY_CASE_RESPONSE_TEST_IDS.checkFact,
+    );
+
+    expect(drawnLines[1]!.querySelector("svg")).toBeNull();
+    expect(drawnLines[0]!.querySelector("svg")).not.toBeNull();
+  });
+
+  test("every AWS account trusted is said as anyone in AWS", async () => {
+    stepChecks = [
+      check(SecurityCaseStepCheckState.NotDone, {
+        sentence: {
+          template: CHECK_ACCOUNT_CHANGES_STILL_THERE,
+          values: {},
+          count: 1,
+        },
+        facts: [
+          {
+            template: CHECK_ACCOUNT_CHANGE_ROLE_MADE_STILL,
+            values: { account: "backdoor", object: "", provider: "AWS" },
+            mark: StepCheckFactMark.NotDone,
+          },
+          {
+            template: CHECK_ACCOUNT_CHANGE_TRUSTS_EVERY_ACCOUNT,
+            values: { account: "backdoor" },
+          },
+        ],
+        links: [],
+        data: { changes: 1, stillThere: 1, undone: 0, toConfirm: 0 },
+      }),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(lines(step)[1]).toEqual([
+      "",
+      "Anyone in AWS may assume the role backdoor: its trust policy trusts every AWS account.",
+    ]);
+  });
+});
+
+describe("the Google Workspace line links to its connection under Security Events > Connections (#11376)", () => {
+  const GOOGLE_CONNECTION_ID: string = "9a7e6c5d-0000-4000-8000-0000000060a1";
+  const SECURITY_CONNECTIONS_PAGE: string = `/dashboard/${PROJECT_ID}/security-events/connections`;
+  const GOOGLE_LINE: string = `To read Google Workspace groups back, add the scope ${SCOPE} to the domain-wide delegation of the Google Workspace connection under Security Events → Connections, for an administrator who may read groups.`;
+  const WITH_GOOGLE_LINK: SecurityCaseStepCheckEvidence = {
+    sentence: {
+      template: CHECK_ACCOUNT_CHANGES_CANNOT_READ,
+      values: {},
+      count: 2,
+    },
+    facts: [
+      {
+        template: CHECK_ACCOUNT_CHANGE_GROUP_CONFIRM,
+        values: {
+          account: "alice@acme.com",
+          object: "finance@acme.com",
+          provider: "Google Workspace",
+        },
+        mark: StepCheckFactMark.Confirm,
+      },
+      {
+        template: CHECK_ACCOUNT_CHANGES_FACT_GOOGLE_GROUPS_SCOPE,
+        values: { scope: SCOPE },
+        mark: StepCheckFactMark.HowToCheck,
+        link: {
+          kind: ResponseLinkKind.OpenSecurityEventConnection,
+          connectionId: GOOGLE_CONNECTION_ID,
+        },
+      },
+      {
+        template: CHECK_ACCOUNT_CHANGES_FACT_NO_CONNECTION,
+        values: { provider: "Okta" },
+        mark: StepCheckFactMark.HowToCheck,
+        link: { kind: ResponseLinkKind.OpenSecurityEventConnection },
+      },
+    ],
+    links: [],
+    docsPath: "/telemetry/security-cases#how-oneuptime-checks-a-step",
+    data: { changes: 2, stillThere: 0, undone: 0, toConfirm: 2 },
+  };
+
+  test("a reader who may change the connection - a Security Admin: its form, and the page to connect Okta", async () => {
+    readAs([Permission.SecurityAdmin]);
+    stepChecks = [
+      check(SecurityCaseStepCheckState.CannotTell, WITH_GOOGLE_LINK),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(factLinks(step)).toEqual([
+      [
+        "Edit Connection",
+        `${SECURITY_CONNECTIONS_PAGE}?connection=${GOOGLE_CONNECTION_ID}`,
+      ],
+      ["Open Security Event Connections", SECURITY_CONNECTIONS_PAGE],
+    ]);
+    // After the words of its own line, which say where the connection is.
+    expect(lines(step)[1]).toEqual([
+      StepCheckFactMark.HowToCheck,
+      `${GOOGLE_LINE} Edit Connection`,
+    ]);
+  });
+
+  test("a reader who may see connections but not change them - a Security Member: the page, where Edit says what it takes", async () => {
+    stepChecks = [
+      check(SecurityCaseStepCheckState.CannotTell, WITH_GOOGLE_LINK),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(factLinks(step)).toEqual([
+      ["Open Security Event Connections", SECURITY_CONNECTIONS_PAGE],
+      ["Open Security Event Connections", SECURITY_CONNECTIONS_PAGE],
+    ]);
+  });
+
+  test("a reader who may not see Security Events > Connections gets no link: the words say where, for someone who may", async () => {
+    jest.spyOn(PermissionUtil, "getAllPermissions").mockImplementation(() => {
+      return [Permission.ProjectMember];
+    });
+    PermissionGate.clearPermissionPropsCache();
+    stepChecks = [
+      check(SecurityCaseStepCheckState.CannotTell, WITH_GOOGLE_LINK),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(factLinks(step)).toEqual([]);
+    expect(lines(step)[1]).toEqual([StepCheckFactMark.HowToCheck, GOOGLE_LINE]);
+  });
+
+  test("a Project Admin may change both kinds: each line links to its own page", async () => {
+    readAs([Permission.ProjectAdmin]);
+    stepChecks = [
+      check(SecurityCaseStepCheckState.CannotTell, {
+        ...WITH_GOOGLE_LINK,
+        facts: [
+          ...WITH_GOOGLE_LINK.facts.slice(0, 2),
+          {
+            template: CHECK_ACCOUNT_CHANGES_FACT_AWS_NOT_GRANTED,
+            values: { cloudAccount: "123456789012" },
+            mark: StepCheckFactMark.HowToCheck,
+            link: {
+              kind: ResponseLinkKind.OpenCloudConnection,
+              connectionId: CONNECTION_ID,
+            },
+          },
+        ],
+      }),
+    ];
+
+    const step: HTMLElement = await drawn();
+
+    expect(factLinks(step)).toEqual([
+      [
+        "Edit Connection",
+        `${SECURITY_CONNECTIONS_PAGE}?connection=${GOOGLE_CONNECTION_ID}`,
+      ],
+      ["Edit Connection", `${CONNECT_PAGE}?connection=${CONNECTION_ID}`],
+    ]);
+  });
+});
+
+describe("a way in open to anyone, under its role (#11378)", () => {
+  const OPEN_ROLE: SecurityCaseStepCheckEvidence = {
+    sentence: {
+      template: CHECK_ACCOUNT_CHANGES_STILL_THERE,
+      values: {},
+      count: 1,
+    },
+    facts: [
+      {
+        template: CHECK_ACCOUNT_CHANGE_ROLE_MADE_STILL,
+        values: { account: "backdoor", object: "", provider: "AWS" },
+        mark: StepCheckFactMark.NotDone,
+      },
+      {
+        template: CHECK_ACCOUNT_CHANGE_TRUSTS_EVERY_ACCOUNT,
+        values: { account: "backdoor" },
+        mark: StepCheckFactMark.Exposed,
+      },
+      {
+        template: CHECK_ACCOUNT_CHANGE_PROVIDER_ANY_ORGANIZATION,
+        values: {
+          account: "backdoor",
+          provider: "token.actions.githubusercontent.com",
+          claim: "sub",
+        },
+        mark: StepCheckFactMark.Exposed,
+      },
+      {
+        template: CHECK_ACCOUNT_CHANGE_PROVIDER_HELD,
+        values: {
+          account: "backdoor",
+          provider: "accounts.google.com",
+          claim: "aud",
+          value: "666777888999000",
+        },
+      },
+      {
+        template: CHECK_ACCOUNT_CHANGE_PROVIDER_SAML,
+        values: { account: "backdoor", provider: "Okta" },
+      },
+    ],
+    links: [],
+    data: { changes: 1, stillThere: 1, undone: 0, toConfirm: 0 },
+  };
+
+  test("each line under the role says plainly whom it lets in; the open ones are marked", async () => {
+    stepChecks = [check(SecurityCaseStepCheckState.NotDone, OPEN_ROLE)];
+
+    const step: HTMLElement = await drawn();
+
+    expect(lines(step)).toEqual([
+      [
+        StepCheckFactMark.NotDone,
+        "The role backdoor the attack made is still in AWS.",
+      ],
+      [
+        StepCheckFactMark.Exposed,
+        "Anyone in AWS may assume the role backdoor: its trust policy trusts every AWS account.",
+      ],
+      [
+        StepCheckFactMark.Exposed,
+        "Anyone with a token from token.actions.githubusercontent.com, in any organization, may assume the role backdoor: its trust policy does not limit the token's sub.",
+      ],
+      [
+        "",
+        "Tokens from accounts.google.com may assume the role backdoor when their aud matches 666777888999000.",
+      ],
+      [
+        "",
+        "The SAML provider Okta may sign people in to AWS as the role backdoor.",
+      ],
+    ]);
+  });
+
+  test("an open one starts where the role's words do, its own mark there, so it reads as part of the role", async () => {
+    stepChecks = [check(SecurityCaseStepCheckState.NotDone, OPEN_ROLE)];
+
+    const step: HTMLElement = await drawn();
+    const drawnLines: Array<HTMLElement> = within(step).getAllByTestId(
+      SECURITY_CASE_RESPONSE_TEST_IDS.checkFact,
+    );
+    const role: HTMLElement = drawnLines[0]!;
+    const open: HTMLElement = drawnLines[1]!;
+    const held: HTMLElement = drawnLines[3]!;
+
+    // The role's line: its mark first, then its words.
+    expect(role.children).toHaveLength(2);
+    expect(role.children[0]!.querySelector("svg")).not.toBeNull();
+    // The open line: the room of the role's mark, then its own, then its words.
+    expect(open.children).toHaveLength(3);
+    expect(open.children[0]!.tagName.toLowerCase()).toBe("span");
+    expect(open.children[0]!.getAttribute("aria-hidden")).toBe("true");
+    expect(open.children[0]!.querySelector("svg")).toBeNull();
+    expect(
+      open.children[1]!.querySelector("svg")?.getAttribute("class"),
+    ).toContain("text-orange-600");
+    expect(open.children[2]!.getAttribute("class")).toContain("text-gray-700");
+    // A held one is a plain line under the role: no mark of its own.
+    expect(held.querySelector("svg")).toBeNull();
+    expect(held.children[0]!.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  test("its mark is its own: an icon and a colour no other mark has", async () => {
+    stepChecks = [
+      check(SecurityCaseStepCheckState.NotDone, {
+        ...OPEN_ROLE,
+        facts: [...OPEN_ROLE.facts.slice(0, 2), ...LOOKS_DONE_TO_CONFIRM.facts],
+      }),
+    ];
+
+    const step: HTMLElement = await drawn();
+    const byMark: Map<string, string> = new Map();
+
+    for (const line of within(step).getAllByTestId(
+      SECURITY_CASE_RESPONSE_TEST_IDS.checkFact,
+    )) {
+      const mark: string = line.getAttribute("data-fact-mark") || "";
+      const icon: Element | null = line.querySelector("svg");
+
+      if (mark && icon) {
+        byMark.set(mark, `${icon.getAttribute("class")} ${icon.innerHTML}`);
+      }
+    }
+
+    expect([...byMark.keys()].sort()).toEqual(
+      [
+        StepCheckFactMark.Confirm,
+        StepCheckFactMark.Done,
+        StepCheckFactMark.Exposed,
+        StepCheckFactMark.HowToCheck,
+        StepCheckFactMark.NotDone,
+      ].sort(),
+    );
+    expect(new Set(byMark.values()).size).toBe(byMark.size);
   });
 });
