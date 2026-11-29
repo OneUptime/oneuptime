@@ -421,6 +421,43 @@ export function echoStatementAsPlanned(statement: Statement): string {
   });
 }
 
+/*
+ * Every text a statement sends hex encoded, decoded, an array's each: the
+ * words a scan reads for, all of them - a group's "audit.k8s.io/" as much
+ * as "${jndi:".
+ */
+export function hexEncodedTexts(statement: Statement): Array<string> {
+  const texts: Set<string> = new Set<string>();
+
+  for (const parameter of readParameters(
+    statement.query,
+    statement.query_params,
+  )) {
+    if (parameter.kind === "hex") {
+      texts.add(String(parameter.value));
+    }
+
+    if (parameter.kind === "hexArray") {
+      for (const value of parameter.value as Array<string>) {
+        texts.add(value);
+      }
+    }
+  }
+
+  return [...texts];
+}
+
+/*
+ * A text as ClickHouse prints a constant of it - in a query it writes down
+ * with its parameters filled in, and in a folded condition it prints of
+ * the plan: between quotes, a quote and a backslash escaped. What a test
+ * looks for, rather than the bare text: a short id like 4697 can turn up
+ * inside hex by chance, its quoted literal never does.
+ */
+export function clickHouseLiteral(text: string): string {
+  return quoteText(text);
+}
+
 // Whether every hex encoded parameter of a statement is kept out of its plan.
 export function isWholeStatementOutOfPlan(statement: Statement): boolean {
   return readParameters(statement.query, statement.query_params)
