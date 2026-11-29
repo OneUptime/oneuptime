@@ -242,7 +242,7 @@ describe("the endpoint destinations a project has", () => {
 
     // Each holder names the connection it is enforced through (#11519).
     const production: string = connectionsOf(
-      SecurityEventConnectorProvider.MicrosoftDefender,
+      SecurityEventConnectorProvider.MicrosoftDefenderXdr,
     )[0]!.id!.toString();
 
     expect(holders).toEqual(
