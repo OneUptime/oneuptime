@@ -8,6 +8,11 @@ import {
   getTableReaders,
   scanSelectedColumns,
 } from "./SelectedColumnsScan";
+import {
+  READS_11615_FOUND_REFUSED,
+  ROLES_11615_NAMED,
+  getColumnOfRead,
+} from "./ProjectSettingsReadsOf11615";
 import { SelectedColumnSite } from "./RelationSelectScan";
 import CloudBudget from "Common/Models/DatabaseModels/CloudBudget";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -64,64 +69,13 @@ import path from "path";
  * the server gives every member of a project - Project User and the rows
  * every project's set starts with, which those settings' lists name
  * (getReaderHeldPermissions) - so the server answers them all
- * (READS_11615_FOUND_REFUSED below; on the real server:
+ * (ProjectSettingsReadsOf11615; on the real server:
  * Common/Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres). The
  * other two were a video call connection's account and configuration,
  * read by members who may read only its name: they are asked for only of
  * who may read them now (VideoCallConnectionReads). So the list is gone,
  * and every finding fails the guard.
  */
-
-/*
- * The 34 reads of the project's settings the guard found refused when it
- * came (#11615), weighed for the billing roles and Security Admin without
- * what every member holds. Every one is still made as it was, and none is
- * refused to anyone: each column's list names Project User.
- */
-const READS_11615_FOUND_REFUSED: Array<string> = [
-  "App/FeatureSet/Dashboard/src/Components/AISettings/useProjectAiReadiness.ts Project.enableAi",
-  "App/FeatureSet/Dashboard/src/Components/AutoRemediation/useTwoApprovalsRule.ts Project.requireTwoApprovalsForRiskierFixes",
-  "App/FeatureSet/Dashboard/src/Components/DashboardRecording/DashboardRecording.tsx Project.disableDashboardRecording",
-  "App/FeatureSet/Dashboard/src/Components/GuidedSetup/WebsiteDown/WebsiteDownApi.ts Project.doNotAddGlobalProbesByDefaultOnNewMonitors",
-  "App/FeatureSet/Dashboard/src/Components/Incident/useDeclareIncidentDefaults.ts Project.notifyStatusPageSubscribersOfNewIncidentsByDefault",
-  "App/FeatureSet/Dashboard/src/Components/Incident/useDeclareIncidentDefaults.ts Project.startIncidentsDeclaredByHandAcknowledged",
-  "App/FeatureSet/Dashboard/src/Components/IncomingRequestSecret/UseIncomingRequestSecretStatus.ts Project.requireIncomingRequestSecret",
-  "App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/DefaultPagingLadderCard.tsx Project.defaultPagingLadder",
-  "App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/PagingLadderApi.ts Project.defaultPagingLadder",
-  "App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/PagingLadderApi.ts Project.requirePhoneMethodForOnCall",
-  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/Readiness/ApplyDefaultLadder.tsx Project.defaultPagingLadder",
-  "App/FeatureSet/Dashboard/src/Components/Project/RequireSsoForLoginLeftover.tsx Project.manageSignInWithSso",
-  "App/FeatureSet/Dashboard/src/Components/Project/RequireSsoForLoginLeftover.tsx Project.requireSsoForLogin",
-  "App/FeatureSet/Dashboard/src/Components/Runner/RunnerChoices.ts Project.useGlobalRunners",
-  "App/FeatureSet/Dashboard/src/Components/SecurityEvents/EntityRisk/useEntityRiskSettings.ts Project.enableSecurityRiskCases",
-  "App/FeatureSet/Dashboard/src/Components/SecurityEvents/EntityRisk/useEntityRiskSettings.ts Project.securityRiskCaseThreshold",
-  "App/FeatureSet/Dashboard/src/Components/SecurityEvents/TrustedProxies/SecurityAccessLogsCard.tsx Project.securityAccessLogFormat",
-  "App/FeatureSet/Dashboard/src/Components/SecurityEvents/TrustedProxies/SecurityTrustedAutomaticallyCard.tsx Project.securityTrustPrivateAddresses",
-  "App/FeatureSet/Dashboard/src/Components/Topology/NetworkTopologyDefaultLayout.ts Project.defaultNetworkTopologyLayout",
-  "App/FeatureSet/Dashboard/src/Components/UserSettings/SetupChecklist/useSetupChecklist.ts Project.disableOnCallNotificationFallback",
-  "App/FeatureSet/Dashboard/src/Pages/Global/ActiveAlertEpisodes.tsx Project.name",
-  "App/FeatureSet/Dashboard/src/Pages/Global/ActiveAlerts.tsx Project.name",
-  "App/FeatureSet/Dashboard/src/Pages/Global/ActiveIncidentEpisodes.tsx Project.name",
-  "App/FeatureSet/Dashboard/src/Pages/Global/ActiveIncidents.tsx Project.name",
-  "App/FeatureSet/Dashboard/src/Pages/Global/MyOnCallPolicies.tsx Project.name",
-  "App/FeatureSet/Dashboard/src/Pages/Monitor/Create.tsx Project.doNotAddGlobalProbesByDefaultOnNewMonitors",
-  "App/FeatureSet/Dashboard/src/Pages/Settings/Billing.tsx Project.billingMarketplace",
-  "App/FeatureSet/Dashboard/src/Pages/Settings/Billing.tsx Project.paymentProviderPlanId",
-  "App/FeatureSet/Dashboard/src/Pages/Settings/Billing.tsx Project.paymentProviderSubscriptionSeats",
-  "App/FeatureSet/Dashboard/src/Pages/Settings/Billing.tsx Project.trialEndsAt",
-  "App/FeatureSet/Dashboard/src/Pages/Settings/Invoices.tsx Project.paymentProviderMeteredSubscriptionStatus",
-  "App/FeatureSet/Dashboard/src/Pages/Settings/Invoices.tsx Project.paymentProviderSubscriptionStatus",
-  "App/FeatureSet/Dashboard/src/Pages/Users/View/OnCall/Context.tsx Project.disableOnCallNotificationFallback",
-  "Common/UI/Components/ModelTable/ProjectDefaultColumns.ts Project.defaultTableColumns",
-];
-
-// The readers #11615 named: the project's billing roles and Security Admin.
-const ROLES_11615_NAMED: Array<Permission> = [
-  Permission.BillingAdmin,
-  Permission.BillingMember,
-  Permission.BillingViewer,
-  Permission.SecurityAdmin,
-];
 
 describe("every column a select names is one every reader of its table reads", () => {
   let result: SelectedColumnsScan;
@@ -208,7 +162,7 @@ describe("every column a select names is one every reader of its table reads", (
     expect(new Set(READS_11615_FOUND_REFUSED).size).toBe(34);
 
     for (const key of READS_11615_FOUND_REFUSED) {
-      const column: string = key.split(" Project.")[1]!;
+      const column: string = getColumnOfRead(key);
 
       expect({
         column,
@@ -418,7 +372,7 @@ describe("the readers a table lets in, as the server weighs them", () => {
     }
 
     for (const key of READS_11615_FOUND_REFUSED) {
-      const column: string = key.split(" Project.")[1]!;
+      const column: string = getColumnOfRead(key);
 
       expect(project.getColumnAccessControlFor(column)?.read).toEqual(
         expect.arrayContaining([Permission.ProjectUser]),
@@ -430,7 +384,7 @@ describe("the readers a table lets in, as the server weighs them", () => {
   test("a column kept from some members is still refused them: a project's AI context, a video call connection's account and configuration", () => {
     // Narrower than membership on purpose: no Project User in its list.
     expect(getRefusedReaders(new Project(), "aiContext")).toEqual(
-      expect.arrayContaining(ROLES_11615_NAMED),
+      expect.arrayContaining([...ROLES_11615_NAMED]),
     );
     expect(getRefusedReaders(new Project(), "aiContext")).not.toContain(
       Permission.ProjectMember,
@@ -658,7 +612,7 @@ describe("the guard finds a planted select some readers are refused", () => {
     expect(findings[0]!.site.column).toBe("aiContext");
     expect(findings[0]!.site.writtenAt).toContain("PlantedSettingSelect.ts");
     expect(findings[0]!.refusedReaders).toEqual(
-      expect.arrayContaining(ROLES_11615_NAMED),
+      expect.arrayContaining([...ROLES_11615_NAMED]),
     );
   });
 
