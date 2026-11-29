@@ -28,6 +28,7 @@ import NetworkAlertPolicyService from "../../../Server/Services/NetworkAlertPoli
 import NetworkDeviceAutoImportRuleEngineService from "../../../Server/Services/NetworkDeviceAutoImportRuleEngineService";
 import logger from "../../../Server/Utils/Logger";
 import MonitorTemplateChangeRunner from "../../../Server/Utils/Monitor/MonitorTemplateChangeRunner";
+import PolicyMonitorsLetGoEarlier from "../../../Server/Utils/NetworkDevice/PolicyMonitorsLetGoEarlier";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
 import WorkspaceActionAuthorization from "../../../Server/Utils/Workspace/WorkspaceActionAuthorization";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -1990,6 +1991,102 @@ describePostgres(
       );
 
       expect(Number(total[0]!.count)).toBe(8);
+    }, 1200000);
+
+    test("#11541 a monitor a person moved off a policy before the policy it was let go from was recorded has it recorded, and its device gets no second monitor once the policy is pointed elsewhere", async () => {
+      const race: PolicyRace = await policyRace({
+        prefix: "RB",
+        subnet: 34,
+        count: 4,
+      });
+      const policyId: string = race.policy.id!.toString();
+      const [moved, unlinked, stillThePolicys, untouched] = race.fleet as [
+        FleetMonitor,
+        FleetMonitor,
+        FleetMonitor,
+        FleetMonitor,
+      ];
+
+      await personMoves({
+        monitorId: moved.monitorId,
+        to: race.thirdTemplate,
+      });
+      await personMoves({ monitorId: unlinked.monitorId, to: null });
+
+      // As an earlier release let them go: with no policy kept on them.
+      await database.query(
+        `UPDATE "${schema}"."Monitor" SET "releasedFromNetworkAlertPolicyId" = NULL WHERE "_id" = ANY($1::uuid[])`,
+        [[moved.monitorId.toString(), unlinked.monitorId.toString()]],
+      );
+
+      expect(await PolicyMonitorsLetGoEarlier.record()).toBe(2);
+      // A second run finds nothing more to record.
+      expect(await PolicyMonitorsLetGoEarlier.record()).toBe(0);
+
+      const recorded: Map<string, Array<Monitor>> = await monitorsOfDevices(
+        race,
+      );
+
+      expect({
+        moved: placedOn(recorded.get(moved.deviceId.toString())!),
+        unlinked: placedOn(recorded.get(unlinked.deviceId.toString())!),
+        stillThePolicys: placedOn(
+          recorded.get(stillThePolicys.deviceId.toString())!,
+        ),
+      }).toEqual({
+        moved: {
+          monitorId: moved.monitorId.toString(),
+          count: 1,
+          linkedTo: race.thirdTemplate.id!.toString(),
+          policy: null,
+          releasedFrom: policyId,
+        },
+        unlinked: {
+          monitorId: unlinked.monitorId.toString(),
+          count: 1,
+          linkedTo: null,
+          policy: null,
+          releasedFrom: policyId,
+        },
+        // The policy's own: nothing to record.
+        stillThePolicys: {
+          monitorId: stillThePolicys.monitorId.toString(),
+          count: 1,
+          linkedTo: race.oldTemplate.id!.toString(),
+          policy: policyId,
+          releasedFrom: null,
+        },
+      });
+
+      // Pointed elsewhere, its monitors moved, the engine settled.
+      await repoint(race);
+      await MonitorTemplateChangeRunner.runProjectChanges(projectId);
+      await engineSettles(race);
+
+      const devices: Map<string, Array<Monitor>> = await monitorsOfDevices(
+        race,
+      );
+
+      expect({
+        moved: placedOn(devices.get(moved.deviceId.toString())!).count,
+        unlinked: placedOn(devices.get(unlinked.deviceId.toString())!).count,
+        stillThePolicys: placedOn(
+          devices.get(stillThePolicys.deviceId.toString())!,
+        ),
+        untouched: placedOn(devices.get(untouched.deviceId.toString())!)
+          .linkedTo,
+      }).toEqual({
+        moved: 1,
+        unlinked: 1,
+        stillThePolicys: {
+          monitorId: stillThePolicys.monitorId.toString(),
+          count: 1,
+          linkedTo: race.newTemplate.id!.toString(),
+          policy: policyId,
+          releasedFrom: null,
+        },
+        untouched: race.newTemplate.id!.toString(),
+      });
     }, 1200000);
 
     test("#11541 people moving a third of a policy's monitors while its own move and the engine's sweep run, all at once: one monitor per device, each where its mover put it", async () => {

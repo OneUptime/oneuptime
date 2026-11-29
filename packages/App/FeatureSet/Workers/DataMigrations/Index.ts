@@ -169,6 +169,7 @@ import MoveWeeklyWindowsOntoTheirDays from "./MoveWeeklyWindowsOntoTheirDays";
 import ArchiveHostsRegisteredFromNonHostTelemetry from "./ArchiveHostsRegisteredFromNonHostTelemetry";
 import ScopeTemplateDashboardVariablesToTheirResources from "./ScopeTemplateDashboardVariablesToTheirResources";
 import GroupHostsDashboardChartsByHost from "./GroupHostsDashboardChartsByHost";
+import RecordPoliciesMonitorsWereLetGoFrom from "./RecordPoliciesMonitorsWereLetGoFrom";
 import RemoveNotificationSettingsOfFormerMembers from "./RemoveNotificationSettingsOfFormerMembers";
 import NotifyOwnersOfStoppedApiKeysAndScim from "./NotifyOwnersOfStoppedApiKeysAndScim";
 import RepairGoogleSecOpsDetectionSeverity from "./RepairGoogleSecOpsDetectionSeverity";
@@ -1808,6 +1809,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * no ordering requirement of its own; before the two slots kept last.
    */
   new GroupHostsDashboardChartsByHost(),
+  /*
+   * The alert policy each monitor a person moved off a policy, before this
+   * release, was let go from (Monitor.releasedFromNetworkAlertPolicyId,
+   * #11541), so the policy gives its device no second monitor once it is
+   * pointed at another template. After the schema migration that adds the
+   * column; Postgres only, idempotent; before the two slots kept last.
+   */
+  new RecordPoliciesMonitorsWereLetGoFrom(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams
