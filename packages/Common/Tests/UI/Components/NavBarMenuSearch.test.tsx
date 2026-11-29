@@ -479,5 +479,49 @@ describe.each(MENU_KINDS)(
       expect(resultTitles()).toEqual(["Real User Monitoring"]);
       expect(selectedOption()).toHaveTextContent("Real User Monitoring");
     });
+
+    test("noResultsAction renders only on a 0-result non-empty search and receives trimmed query and onClose (#11668)", () => {
+      const onClose: Mock<() => void> = jest.fn<() => void>();
+      const onAction: Mock<(q: string) => void> =
+        jest.fn<(q: string) => void>();
+
+      render(
+        <NavBarMenuModal
+          items={ITEMS}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={onClose}
+          noResultsAction={(searchQuery: string, closeMenu: () => void) => {
+            return (
+              <button
+                type="button"
+                data-testid="custom-no-results-action"
+                onClick={() => {
+                  closeMenu();
+                  onAction(searchQuery);
+                }}
+              >
+                Search everywhere for {searchQuery}
+              </button>
+            );
+          }}
+        />,
+      );
+
+      // Hidden while idle or when products match.
+      expect(screen.queryByTestId("custom-no-results-action")).toBeNull();
+      queryFor("rum");
+      expect(screen.queryByTestId("custom-no-results-action")).toBeNull();
+
+      // Shown when a trimmed query returns zero product matches.
+      queryFor("  INC-42  ");
+      const action: HTMLElement = screen.getByTestId(
+        "custom-no-results-action",
+      );
+      expect(action).toHaveTextContent("Search everywhere for INC-42");
+
+      fireEvent.click(action);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onAction).toHaveBeenCalledWith("INC-42");
+    });
   },
 );

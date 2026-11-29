@@ -23,6 +23,13 @@ export const BELL_ITEM_PRODUCTS: Readonly<Record<string, ProductKey>> = {
   oncall: ProductKey.OnCall,
   // How the person is reached when they are on duty: On-Call's setup.
   [NOTIFICATION_SETUP_NUDGE_ITEM_ID]: ProductKey.OnCall,
+  // Product-gated attention signals (#11668).
+  securityCases: ProductKey.SecurityEvents,
+  securityApprovals: ProductKey.SecurityEvents,
+  dataSecurityIssues: ProductKey.DataSecurity,
+  dataObservabilityIssues: ProductKey.DataObservability,
+  unresolvedExceptions: ProductKey.Exceptions,
+  aiInsights: ProductKey.AIInsights,
 };
 
 // The items to draw: every one except products off on the server or hidden.

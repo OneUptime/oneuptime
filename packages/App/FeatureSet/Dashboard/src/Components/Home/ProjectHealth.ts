@@ -91,6 +91,12 @@ export const OPERATIONAL_SUMMARY: PluralTemplate = {
     "{{count}} monitors are operational, and there are no open incidents or alerts.",
 };
 
+export const ACTIVE_PRODUCTS_OPERATIONAL_SUMMARY: PluralTemplate = {
+  one: "{{count}} active product is running, and there are no open incidents, alerts, or issues.",
+  other:
+    "{{count}} active products are running, and there are no open incidents, alerts, or issues.",
+};
+
 export const NOT_SET_UP_HEADLINE: string = translationKey(
   "Nothing is being monitored yet",
 );
@@ -100,8 +106,10 @@ export const NOT_SET_UP_SUMMARY: string = translationKey(
 );
 
 /*
- * Alerts, monitors that are not operational and SLOs whose budget is burning:
- * the problems for the team, not yet for users. The strip shows each.
+ * Alerts, monitors that are not operational, SLOs whose budget is burning,
+ * and open work from active products (security cases, playbook approvals,
+ * data issues, unresolved exceptions, AI insights): problems for the team,
+ * not yet declared as user-facing incidents.
  */
 export const getIssuesNeedingAttentionCount: (counts: HomeCounts) => number = (
   counts: HomeCounts,
@@ -109,7 +117,13 @@ export const getIssuesNeedingAttentionCount: (counts: HomeCounts) => number = (
   return (
     Math.max(0, counts.activeAlerts) +
     Math.max(0, counts.notOperationalMonitors) +
-    Math.max(0, counts.slosNeedingAttention)
+    Math.max(0, counts.slosNeedingAttention) +
+    Math.max(0, counts.openSecurityCases || 0) +
+    Math.max(0, counts.pendingSecurityApprovals || 0) +
+    Math.max(0, counts.openDataSecurityIssues || 0) +
+    Math.max(0, counts.openDataObservabilityIssues || 0) +
+    Math.max(0, counts.unresolvedExceptions || 0) +
+    Math.max(0, counts.newAiInsights || 0)
   );
 };
 
@@ -153,19 +167,39 @@ export const getProjectHealth: (counts: HomeCounts) => ProjectHealth = (
   }
 
   const totalMonitors: number = Math.max(0, counts.totalMonitors);
+  const activeProductsCount: number = Math.max(
+    0,
+    counts.activeProductsCount || 0,
+  );
 
   /*
-   * "All systems operational" over zero monitors would read as though
-   * something were watching and had found nothing wrong - the wrong
-   * impression for someone who has not created a monitor. Say so instead.
+   * "All systems operational" over zero monitors AND zero active products
+   * would read as though something were watching and had found nothing wrong
+   * - the wrong impression for a brand-new project. When a project has no
+   * synthetic monitors yet IS actively using other products (Kubernetes,
+   * Logs, Hosts, Security Events, etc.), report it as operational instead of
+   * falsely claiming nothing is being monitored (#11668).
    */
-  if (totalMonitors === 0) {
+  if (totalMonitors === 0 && activeProductsCount === 0) {
     return {
       kind: ProjectHealthKind.NotSetUp,
       tone: ProjectHealthTone.Neutral,
       icon: IconProp.AltGlobe,
       headline: { text: NOT_SET_UP_HEADLINE },
       summary: { text: NOT_SET_UP_SUMMARY },
+    };
+  }
+
+  if (totalMonitors === 0) {
+    return {
+      kind: ProjectHealthKind.Operational,
+      tone: ProjectHealthTone.Success,
+      icon: IconProp.CheckCircle,
+      headline: { text: OPERATIONAL_HEADLINE },
+      summary: {
+        plural: ACTIVE_PRODUCTS_OPERATIONAL_SUMMARY,
+        count: activeProductsCount,
+      },
     };
   }
 

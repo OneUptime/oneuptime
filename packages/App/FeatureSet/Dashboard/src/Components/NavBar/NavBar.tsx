@@ -1,3 +1,4 @@
+import EventName from "../../Utils/EventName";
 import useDashboardProductsMenu, {
   DashboardProductsMenu,
 } from "../../Utils/ProjectProducts/UseDashboardProductsMenu";
@@ -9,6 +10,7 @@ import { getItemProduct } from "../../Utils/ProjectProducts/ProductsMenu";
 import { loadQuietly } from "../../Utils/ProjectProducts/UseProjectProducts";
 import { HiddenProductsMenuNote } from "./HiddenProductsMenuNote";
 import URL from "Common/Types/API/URL";
+import IconProp from "Common/Types/Icon/IconProp";
 import {
   ONEUPTIME_REPORT_ISSUE_URL,
   isOneUptimeGitHubShown,
@@ -16,9 +18,14 @@ import {
 import { useHelpAndSupport } from "Common/UI/Utils/HelpAndSupport";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { canPinAnotherProduct } from "Common/Types/Product/ProductPins";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import NavBar, { MoreMenuItem } from "Common/UI/Components/Navbar/NavBar";
 import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import API from "Common/UI/Utils/API/API";
+import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Toast from "Common/UI/Utils/Toast";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -54,6 +61,11 @@ export const PIN_FAILED_TITLE: string = translationKey(
 
 export const UNPIN_FAILED_TITLE: string = translationKey(
   "Couldn't unpin {{product}}.",
+);
+
+// 1-click bridge from 0-result Products modal search into Cmd+K (#11668).
+export const SEARCH_EVERYWHERE_FOR_QUERY_TITLE: string = translationKey(
+  'Search all pages, settings & records for "{{query}}"',
 );
 
 const DashboardNavbar: FunctionComponent<ComponentProps> = (
@@ -158,6 +170,31 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
       isMoreMenuSearchPlaceholderTranslated={true}
       moreMenuNoResultsText={t("navbar.search.noResults")}
       isMoreMenuNoResultsTextTranslated={true}
+      moreMenuNoResultsAction={(
+        searchQuery: string,
+        closeMenu: () => void,
+      ): ReactElement => {
+        return (
+          <Button
+            buttonStyle={ButtonStyleType.OUTLINE}
+            buttonSize={ButtonSize.Small}
+            icon={IconProp.Search}
+            dataTestId="navbar-menu-search-all-button"
+            isTitleTranslated={true}
+            title={translator.translateTemplate(
+              SEARCH_EVERYWHERE_FOR_QUERY_TITLE,
+              { query: searchQuery },
+            )}
+            onClick={() => {
+              closeMenu();
+              GlobalEvents.dispatchEvent(EventName.COMMAND_PALETTE_TOGGLE, {
+                open: true,
+                initialQuery: searchQuery,
+              });
+            }}
+          />
+        );
+      }}
       moreMenuKeyboardHint={t("navbar.search.hint")}
       isMoreMenuKeyboardHintTranslated={true}
       moreMenuRecentLabel={t("navbar.search.recent")}
