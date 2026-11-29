@@ -65,7 +65,9 @@ export interface ComponentProps {
   isLoading: boolean;
   error?: string | undefined;
   onRefresh: () => void;
-  rulesByStage: Partial<Record<SimulatedRuleStageKey, Array<SimulatedRuleItem>>>;
+  rulesByStage: Partial<
+    Record<SimulatedRuleStageKey, Array<SimulatedRuleItem>>
+  >;
   stageRoutes: Partial<Record<SimulatedRuleStageKey, Route>>;
   auditLogsRoute: Route;
   severities: Array<RulesHubSimpleOption>;
@@ -707,10 +709,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
                                     <span className="text-sm font-medium text-gray-900">
                                       {result.rule.name}
                                     </span>
-                                    <Pill
-                                      text={badge.text}
-                                      tone={badge.tone}
-                                    />
+                                    <Pill text={badge.text} tone={badge.tone} />
                                     {result.usedCascadedLabels && (
                                       <Pill
                                         text="Matched via Label Rules"
@@ -879,7 +878,9 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
   return (
     <Card
       title={
-        isIncident ? "All Incident Rules & Simulator" : "All Alert Rules & Simulator"
+        isIncident
+          ? "All Incident Rules & Simulator"
+          : "All Alert Rules & Simulator"
       }
       description={
         isIncident

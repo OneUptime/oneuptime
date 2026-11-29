@@ -400,8 +400,9 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
 
         <PageRoute
           path={
-            IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES] ||
-            ""
+            IncidentsRoutePath[
+              PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES
+            ] || ""
           }
           element={
             <IncidentTemplatesAndNotesSettings

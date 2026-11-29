@@ -43,15 +43,18 @@ import {
 } from "../../../Utils/Rules/EventRuleSimulator";
 import PageComponentProps from "../../PageComponentProps";
 
-function extractIds(
-  items: Array<{ _id?: string | ObjectID | undefined; id?: ObjectID | null }> | undefined,
-): Array<string> {
+interface HasIdLike {
+  _id?: string | ObjectID | undefined;
+  id?: ObjectID | null;
+}
+
+function extractIds(items: Array<HasIdLike> | undefined): Array<string> {
   if (!items) {
     return [];
   }
 
   return items
-    .map((item): string => {
+    .map((item: HasIdLike): string => {
       return item._id?.toString() || item.id?.toString() || "";
     })
     .filter((id: string): boolean => {
@@ -89,7 +92,19 @@ const IncidentRulesHub: FunctionComponent<
     setError("");
 
     try {
-      const results = await Promise.allSettled([
+      const results: [
+        PromiseSettledResult<ListResult<IncidentPrivacyRule>>,
+        PromiseSettledResult<ListResult<IncidentOwnerRule>>,
+        PromiseSettledResult<ListResult<IncidentLabelRule>>,
+        PromiseSettledResult<ListResult<IncidentOnCallRule>>,
+        PromiseSettledResult<ListResult<RunbookRule>>,
+        PromiseSettledResult<ListResult<IncidentSlaRule>>,
+        PromiseSettledResult<ListResult<IncidentReminderRule>>,
+        PromiseSettledResult<ListResult<IncidentGroupingRule>>,
+        PromiseSettledResult<ListResult<IncidentSeverity>>,
+        PromiseSettledResult<ListResult<Monitor>>,
+        PromiseSettledResult<ListResult<Label>>,
+      ] = await Promise.allSettled([
         ModelAPI.getList<IncidentPrivacyRule>({
           modelType: IncidentPrivacyRule,
           query: { projectId },
@@ -305,25 +320,25 @@ const IncidentRulesHub: FunctionComponent<
         }),
       ]);
 
-      const privacyRules: Array<SimulatedRuleItem> = settledData(results[0]).map(
-        (rule: IncidentPrivacyRule): SimulatedRuleItem => {
-          return {
-            id: rule._id?.toString() || "",
-            name: rule.name || "Untitled rule",
-            description: rule.description,
-            isEnabled: rule.isEnabled !== false,
-            criteria: rule.criteria,
-            monitorIds: extractIds(rule.monitors),
-            severityIds: extractIds(rule.incidentSeverities),
-            labelIds: extractIds(rule.incidentLabels),
-            monitorLabelIds: extractIds(rule.monitorLabels),
-            titlePattern: rule.incidentTitlePattern,
-            descriptionPattern: rule.incidentDescriptionPattern,
-            monitorNamePattern: rule.monitorNamePattern,
-            monitorDescriptionPattern: rule.monitorDescriptionPattern,
-          };
-        },
-      );
+      const privacyRules: Array<SimulatedRuleItem> = settledData(
+        results[0],
+      ).map((rule: IncidentPrivacyRule): SimulatedRuleItem => {
+        return {
+          id: rule._id?.toString() || "",
+          name: rule.name || "Untitled rule",
+          description: rule.description,
+          isEnabled: rule.isEnabled !== false,
+          criteria: rule.criteria,
+          monitorIds: extractIds(rule.monitors),
+          severityIds: extractIds(rule.incidentSeverities),
+          labelIds: extractIds(rule.incidentLabels),
+          monitorLabelIds: extractIds(rule.monitorLabels),
+          titlePattern: rule.incidentTitlePattern,
+          descriptionPattern: rule.incidentDescriptionPattern,
+          monitorNamePattern: rule.monitorNamePattern,
+          monitorDescriptionPattern: rule.monitorDescriptionPattern,
+        };
+      });
 
       const ownerRules: Array<SimulatedRuleItem> = settledData(results[1]).map(
         (rule: IncidentOwnerRule): SimulatedRuleItem => {
@@ -341,12 +356,16 @@ const IncidentRulesHub: FunctionComponent<
             descriptionPattern: rule.incidentDescriptionPattern,
             monitorNamePattern: rule.monitorNamePattern,
             monitorDescriptionPattern: rule.monitorDescriptionPattern,
-            ownerTeamNames: (rule.ownerTeams || []).map((team: Team): string => {
-              return team.name || "";
-            }),
-            ownerUserNames: (rule.ownerUsers || []).map((user: User): string => {
-              return user.name?.toString() || user.email?.toString() || "";
-            }),
+            ownerTeamNames: (rule.ownerTeams || []).map(
+              (team: Team): string => {
+                return team.name || "";
+              },
+            ),
+            ownerUserNames: (rule.ownerUsers || []).map(
+              (user: User): string => {
+                return user.name?.toString() || user.email?.toString() || "";
+              },
+            ),
           };
         },
       );
@@ -404,28 +423,30 @@ const IncidentRulesHub: FunctionComponent<
         },
       );
 
-      const runbookRules: Array<SimulatedRuleItem> = settledData(results[4]).map(
-        (rule: RunbookRule): SimulatedRuleItem => {
-          return {
-            id: rule._id?.toString() || "",
-            name: rule.name || "Untitled rule",
-            description: rule.description,
-            isEnabled: rule.isEnabled !== false,
-            criteria: rule.criteria,
-            monitorIds: extractIds(rule.monitors),
-            severityIds: extractIds(rule.incidentSeverities),
-            labelIds: extractIds(rule.labels),
-            monitorLabelIds: extractIds(rule.monitorLabels),
-            titlePattern: rule.titlePattern,
-            descriptionPattern: rule.descriptionPattern,
-            monitorNamePattern: rule.monitorNamePattern,
-            monitorDescriptionPattern: rule.monitorDescriptionPattern,
-            runbookNames: (rule.runbooks || []).map((runbook: Runbook): string => {
+      const runbookRules: Array<SimulatedRuleItem> = settledData(
+        results[4],
+      ).map((rule: RunbookRule): SimulatedRuleItem => {
+        return {
+          id: rule._id?.toString() || "",
+          name: rule.name || "Untitled rule",
+          description: rule.description,
+          isEnabled: rule.isEnabled !== false,
+          criteria: rule.criteria,
+          monitorIds: extractIds(rule.monitors),
+          severityIds: extractIds(rule.incidentSeverities),
+          labelIds: extractIds(rule.labels),
+          monitorLabelIds: extractIds(rule.monitorLabels),
+          titlePattern: rule.titlePattern,
+          descriptionPattern: rule.descriptionPattern,
+          monitorNamePattern: rule.monitorNamePattern,
+          monitorDescriptionPattern: rule.monitorDescriptionPattern,
+          runbookNames: (rule.runbooks || []).map(
+            (runbook: Runbook): string => {
               return runbook.name || "";
-            }),
-          };
-        },
-      );
+            },
+          ),
+        };
+      });
 
       const slaRules: Array<SimulatedRuleItem> = settledData(results[5]).map(
         (rule: IncidentSlaRule): SimulatedRuleItem => {
@@ -510,14 +531,16 @@ const IncidentRulesHub: FunctionComponent<
       );
 
       setMonitors(
-        settledData(results[9]).map((monitor: Monitor): RulesHubMonitorOption => {
-          return {
-            id: monitor._id?.toString() || "",
-            name: monitor.name || "",
-            description: monitor.description,
-            labelIds: extractIds(monitor.labels),
-          };
-        }),
+        settledData(results[9]).map(
+          (monitor: Monitor): RulesHubMonitorOption => {
+            return {
+              id: monitor._id?.toString() || "",
+              name: monitor.name || "",
+              description: monitor.description,
+              labelIds: extractIds(monitor.labels),
+            };
+          },
+        ),
       );
 
       setLabels(
@@ -539,8 +562,8 @@ const IncidentRulesHub: FunctionComponent<
     void loadData();
   }, [loadData]);
 
-  const stageRoutes: Partial<Record<SimulatedRuleStageKey, Route>> = useMemo(
-    () => {
+  const stageRoutes: Partial<Record<SimulatedRuleStageKey, Route>> =
+    useMemo(() => {
       return {
         privacy: RouteUtil.populateRouteParams(
           RouteMap[PageMap.INCIDENTS_SETTINGS_PRIVACY_RULES] as Route,
@@ -567,9 +590,7 @@ const IncidentRulesHub: FunctionComponent<
           RouteMap[PageMap.INCIDENTS_SETTINGS_GROUPING_RULES] as Route,
         ),
       };
-    },
-    [],
-  );
+    }, []);
 
   return (
     <EventRulesHub

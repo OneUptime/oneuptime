@@ -240,7 +240,8 @@ export const ALERT_RULE_STAGES: ReadonlyArray<SimulatedStageDefinition> = [
     key: "onCall",
     order: 4,
     title: "On-Call Rules",
-    description: "Attaches and pages on-call duty policies for matching alerts.",
+    description:
+      "Attaches and pages on-call duty policies for matching alerts.",
     matchMode: "all-matches",
   },
   {
@@ -585,9 +586,7 @@ function buildEffectSummary(
     }
     case "onCall": {
       const policies: Array<string> = rule.onCallPolicyNames || [];
-      return policies.length > 0
-        ? policies.join(", ")
-        : "Pages on-call policy";
+      return policies.length > 0 ? policies.join(", ") : "Pages on-call policy";
     }
     case "runbook": {
       const runbooks: Array<string> = rule.runbookNames || [];
@@ -645,7 +644,9 @@ function dedupeStrings(values: Array<string>): Array<string> {
 export function simulateEventRules(data: {
   eventKind: SimulatedEventKind;
   input: SimulatedEventInput;
-  rulesByStage: Partial<Record<SimulatedRuleStageKey, Array<SimulatedRuleItem>>>;
+  rulesByStage: Partial<
+    Record<SimulatedRuleStageKey, Array<SimulatedRuleItem>>
+  >;
 }): SimulationResult {
   const stageDefinitions: ReadonlyArray<SimulatedStageDefinition> =
     getRuleStages(data.eventKind);
@@ -673,8 +674,10 @@ export function simulateEventRules(data: {
 
     if (stage.matchMode === "first-match") {
       rawRules.sort((a: SimulatedRuleItem, b: SimulatedRuleItem): number => {
-        return (a.order ?? Number.MAX_SAFE_INTEGER) -
-          (b.order ?? Number.MAX_SAFE_INTEGER);
+        return (
+          (a.order ?? Number.MAX_SAFE_INTEGER) -
+          (b.order ?? Number.MAX_SAFE_INTEGER)
+        );
       });
     }
 

@@ -1703,7 +1703,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     <AlertAffectedResources
                       alertId={modelId}
                       seriesLabels={seriesLabels}
-                      embedded={true}
+                      hideCard={true}
                     />
                   </CardModelDetail>
 

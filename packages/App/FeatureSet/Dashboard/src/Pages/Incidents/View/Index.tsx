@@ -1694,7 +1694,7 @@ const IncidentView: FunctionComponent<
                     <IncidentAffectedResources
                       incidentId={modelId}
                       seriesLabels={seriesLabels}
-                      embedded={true}
+                      hideCard={true}
                     />
                   </CardModelDetail>
 

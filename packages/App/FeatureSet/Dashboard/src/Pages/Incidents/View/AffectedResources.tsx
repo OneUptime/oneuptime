@@ -39,7 +39,7 @@ export interface ComponentProps {
    * Embedded inside the unified Affected Resources card: renders series labels
    * and debug commands as clean inline sections with no nested <Card>.
    */
-  embedded?: boolean | undefined;
+  hideCard?: boolean | undefined;
 }
 
 type NormalizeLabelsFunction = (
@@ -193,7 +193,7 @@ const IncidentAffectedResources: FunctionComponent<ComponentProps> = (
       metricNames: metricNames,
     }).length > 0;
 
-  if (props.embedded) {
+  if (props.hideCard) {
     return (
       <div
         className="mt-3 space-y-3 border-t border-gray-100 pt-3"

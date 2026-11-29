@@ -522,8 +522,9 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
 
     if (!projectId) {
       Toast.error(
-        (translator.translateText("Could not acknowledge incident") as string) ||
+        (translator.translateText(
           "Could not acknowledge incident",
+        ) as string) || "Could not acknowledge incident",
         {
           description: (
             <ErrorLine
@@ -577,8 +578,9 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
       );
     } catch (err: unknown) {
       Toast.error(
-        (translator.translateText("Could not acknowledge incident") as string) ||
+        (translator.translateText(
           "Could not acknowledge incident",
+        ) as string) || "Could not acknowledge incident",
         {
           description: (
             <ErrorLine message={API.getFriendlyMessage(err as Exception)} />

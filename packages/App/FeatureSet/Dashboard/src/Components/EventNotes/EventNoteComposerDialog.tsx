@@ -48,7 +48,8 @@ function EventNoteComposerDialog<TNote extends BaseModel>(
       projectId={ProjectUtil.getCurrentProjectId()}
       presentation={{
         type: "dialog",
-        title: props.title || NOTE_COMPOSER_DIALOG_TITLES[props.kind.visibility],
+        title:
+          props.title || NOTE_COMPOSER_DIALOG_TITLES[props.kind.visibility],
         onClose: props.onClose,
         headerElement: props.headerElement,
       }}
