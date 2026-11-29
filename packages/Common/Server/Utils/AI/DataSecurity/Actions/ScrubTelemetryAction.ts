@@ -916,6 +916,11 @@ function buildLaneChange(data: {
     }),
   };
   const isMadeOnItsOwn: boolean = data.lane !== ScrubLane.Ask;
+  // Whose newest records each rule was run on too: a session replay's are its RUM application's (#11534).
+  const ownerWord: string =
+    data.kind === DataStoreKind.TelemetrySessionReplays
+      ? "application"
+      : "service";
 
   return {
     title:
@@ -955,8 +960,8 @@ function buildLaneChange(data: {
     proofMarkdown: FeedMarkdown.join(
       [
         isMadeOnItsOwn
-          ? mdText`Each rule was proven before anything was made: run through the code ingest runs on the records the data was seen in and the newest of its service, it hid the data in every value that held it, changed none of the others at its place, and nothing in the project reads what it hides.`
-          : mdText`Each rule proven before it was offered was run through the code ingest runs on the records the data was seen in and the newest of its service; what each changed is said above.`,
+          ? mdText`Each rule was proven before anything was made: run through the code ingest runs on the records the data was seen in and the newest of its ${ownerWord}, it hid the data in every value that held it, changed none of the others at its place, and nothing in the project reads what it hides.`
+          : mdText`Each rule proven before it was offered was run through the code ingest runs on the records the data was seen in and the newest of its ${ownerWord}; what each changed is said above.`,
         mdText`The issue's own check decides. Once the rules are made, the store is checked again: the issue resolves when none of its data is left unscrubbed, and every later scan keeps checking.`,
       ],
       " ",
@@ -1335,6 +1340,13 @@ const ScrubTelemetryAction: DataSecurityAiAction = {
         isTakenBack: merged.places.some((planned: PlannedPlace): boolean => {
           return takenBack.has(placeKey(planned.place));
         }),
+        /*
+         * A session replay's rule is every service's, the narrowest a rule
+         * can be for a session (#11534): proven on the sessions it was seen
+         * in, it waits only for what any rule waits for.
+         */
+        isEveryServiceTheNarrowest:
+          kind === DataStoreKind.TelemetrySessionReplays,
       });
     }
 

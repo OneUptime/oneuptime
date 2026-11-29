@@ -23,6 +23,9 @@ import RealTimeDetections from "../RealTime/RealTimeDetections";
 import SecurityEventDedupe from "../SecurityEventDedupe";
 import { buildSecurityEventDbRow } from "../SecurityEventRow";
 import ThreatIntelEnricher from "../ThreatIntel/ThreatIntelEnricher";
+import CrowdSecOwnAddressBans, {
+  CrowdSecOwnAddressBan,
+} from "./CrowdSec/CrowdSecOwnAddressBans";
 
 /*
  * ALERTS A PRODUCT SENDS THROUGH ITS CONNECTION (#11158).
@@ -42,7 +45,12 @@ import ThreatIntelEnricher from "../ThreatIntel/ThreatIntelEnricher";
  *     the connection's Open Cases From opens one, or joins the open case
  *     about the same host, user or address (SecurityConnectionCases) - not
  *     a person's decision, a test, or OneUptime's own ban coming back,
- *     which are no detection of the product's.
+ *     which are no detection of the product's;
+ *   - and a decision CrowdSec took on one of the project's own addresses
+ *     (#11519) - whoever decided it, CrowdSec, a person, a list - said on
+ *     its finding, and opened as a case of its own, at once, whatever the
+ *     connection's Open Cases From, its security owners told
+ *     (CrowdSecOwnAddressBans).
  *
  * A connection that is not enabled keeps its alerts as events, and opens
  * no case from them. Never throws past the batch: what could not be done
@@ -58,6 +66,8 @@ export interface PushedAlertsResult {
   stored: number;
   detections: number;
   casesOpened: number;
+  // Decisions CrowdSec took on the project's own addresses (#11519).
+  ownAddressBans?: number | undefined;
 }
 
 const cache: InMemoryTTLCache<SecurityEventConnection | null> =
@@ -204,6 +214,22 @@ export default class PushedConnectionAlerts {
       events: fresh,
     });
 
+    /*
+     * A decision CrowdSec took on one of the project's own addresses - its
+     * proxy, its load balancer, its probe (#11519) - said on its finding
+     * before it is stored, and opened as a case of its own below.
+     */
+    const ownAddressBans: Array<CrowdSecOwnAddressBan> =
+      data.connection.provider === SecurityEventConnectorProvider.CrowdSec
+        ? await CrowdSecOwnAddressBans.find({
+            projectId: data.projectId,
+            events: fresh,
+          })
+        : [];
+
+    CrowdSecOwnAddressBans.markFindings(ownAddressBans);
+    result.ownAddressBans = ownAddressBans.length;
+
     const rows: Array<JSONObject> = fresh.map(
       (event: NormalizedSecurityEvent): JSONObject => {
         event.vendorName = definition.vendorName;
@@ -231,6 +257,19 @@ export default class PushedConnectionAlerts {
 
     await RealTimeDetections.screen({ projectId: data.projectId, rows });
 
+    /*
+     * First, so the address's own case opens under its own title, whatever
+     * the connection's Open Cases From: everyone behind it is cut off.
+     */
+    if (ownAddressBans.length > 0 && data.connection.isEnabled !== false) {
+      result.casesOpened += await CrowdSecOwnAddressBans.record({
+        projectId: data.projectId,
+        connection: data.connection,
+        bans: ownAddressBans,
+        rows,
+      });
+    }
+
     const detections: Array<NormalizedSecurityEvent> = fresh.filter(
       (event: NormalizedSecurityEvent): boolean => {
         return isDetectionOf(data.connection.provider, event);
@@ -240,7 +279,7 @@ export default class PushedConnectionAlerts {
     result.detections = detections.length;
 
     if (detections.length > 0 && data.connection.isEnabled !== false) {
-      result.casesOpened = await SecurityConnectionCases.recordImportedAlerts({
+      result.casesOpened += await SecurityConnectionCases.recordImportedAlerts({
         connection: data.connection,
         definition,
         events: detections,
