@@ -262,7 +262,7 @@ describe("agents/StorageArrayAgent/install.sh", () => {
     expect(envLines(run.envFile)).toEqual({
       // The trailing slash goes: the collector appends /otlp itself.
       ONEUPTIME_URL: "'https://oneuptime.example.com'",
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: `'${INGESTION_KEY}'`,
+      ONEUPTIME_INGESTION_KEY: `'${INGESTION_KEY}'`,
       STORAGE_ARRAY_NAME: "'fa-prod-01'",
       STORAGE_SYSTEM: "purestorage.flasharray",
       STORAGE_ARRAY_COLLECTOR_CONFIG: "otel-collector-config.yaml",
@@ -487,7 +487,7 @@ describe("agents/StorageArrayAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(envLines(run.envFile)).toEqual({
       ONEUPTIME_URL: "'https://oneuptime.example.com'",
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: `'${INGESTION_KEY}'`,
+      ONEUPTIME_INGESTION_KEY: `'${INGESTION_KEY}'`,
       STORAGE_ARRAY_NAME: "'ontap-prod-01'",
       STORAGE_SYSTEM: "netapp.ontap",
       STORAGE_ARRAY_COLLECTOR_CONFIG: "otel-collector-config.netapp-ontap.yaml",

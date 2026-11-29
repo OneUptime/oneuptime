@@ -43,8 +43,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabel | Obligatorisk | Beskrivning |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | URL:en till din OneUptime-instans (t.ex. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Telemetri-intagningsnyckeln, den som valdes i steg 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Telemetri-intagningsnyckeln, den som valdes i steg 1 |",
   "| `XO_ADDRESS` | Yes | Xen Orchestra's `host` or `host:port`, without a scheme |":
     "| `XO_ADDRESS` | Ja | Xen Orchestras `host` eller `host:port`, utan schema |",
   "| `XO_SCHEME` | No | `https` (default). `http` only in a lab: the secret then crosses the network in clear |":
@@ -182,8 +182,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "When a CA of your own issued it, copy that CA's certificate to `xo-ca.pem` instead; when a public CA did, copy this machine's CA bundle (`cp /etc/ssl/certs/ca-certificates.crt xo-ca.pem`).":
     "Om en egen CA utfärdade det kopierar du i stället den CA:ns certifikat till `xo-ca.pem`; om en offentlig CA gjorde det kopierar du den här maskinens CA-paket (`cp /etc/ssl/certs/ca-certificates.crt xo-ca.pem`).",
   "Start the agent:": "Starta agenten:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_INGESTION_KEY>`.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "Agenten läser dessa från `.env`-filen bredvid `docker-compose.yml`. När du har ändrat en tillämpar du den med `docker compose up -d` i mappen med `docker-compose.yml`.",
   "When the certificate names Xen Orchestra by another name than the address in `XO_ADDRESS`, set `XO_TLS_SERVER_NAME` to that name. When the certificate in `xo-ca.pem` is renewed, read it again as in step 3, then run `docker compose up -d --force-recreate`.":

@@ -1,5 +1,9 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import {
+  getAllSubscribePages,
+  getFirstEnabledSubscribePage,
+} from "../../Pages/Subscribe/FirstEnabledSubscribeChannel";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import NavBarOfItems from "Common/UI/Components/Navbar/NavBarOfItems";
@@ -194,12 +198,39 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
       props.enableMicrosoftTeamsSubscribers ||
       props.enableWebhookSubscribers)
   ) {
-    addNavItem({
-      id: "subscribe-nav-bar-item",
-      title: t("nav.subscribe"),
-      icon: IconProp.Email,
-      route: getRoute(PageMap.SUBSCRIBE_EMAIL, PageMap.PREVIEW_SUBSCRIBE_EMAIL),
-    });
+    const firstEnabledSubscribePage: PageMap | null =
+      getFirstEnabledSubscribePage({
+        channels: {
+          enableEmailSubscribers: props.enableEmailSubscribers,
+          enableSMSSubscribers: props.enableSMSSubscribers,
+          enableSlackSubscribers: props.enableSlackSubscribers,
+          enableMicrosoftTeamsSubscribers:
+            props.enableMicrosoftTeamsSubscribers,
+          enableWebhookSubscribers: props.enableWebhookSubscribers,
+        },
+        isPreview: props.isPreview,
+      });
+
+    if (firstEnabledSubscribePage) {
+      const subscribeRoute: Route = RouteUtil.populateRouteParams(
+        RouteMap[firstEnabledSubscribePage] as Route,
+      );
+      const isOnAnySubscribePage: boolean = getAllSubscribePages(
+        props.isPreview,
+      ).some((page: PageMap): boolean => {
+        return Navigation.isOnThisPage(
+          RouteUtil.populateRouteParams(RouteMap[page] as Route),
+        );
+      });
+
+      navItems.push({
+        id: "subscribe-nav-bar-item",
+        title: t("nav.subscribe"),
+        icon: IconProp.Email,
+        route: subscribeRoute,
+        isActive: isOnAnySubscribePage,
+      });
+    }
   }
 
   if (props.isPrivateStatusPage) {

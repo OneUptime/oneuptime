@@ -41,7 +41,7 @@ The chart sets all of these; you normally only touch `aiAgent.*` chart values.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | — (required) | Your OneUptime address, e.g. `https://oneuptime.com`. |
-| `ONEUPTIME_API_KEY` | — (required) | The chart's API key (a telemetry ingestion key of the project). |
+| `ONEUPTIME_INGESTION_KEY` (legacy fallback: `ONEUPTIME_API_KEY`) | — (required) | The project's telemetry ingestion key (**Project Settings → Telemetry & APM → Ingestion Keys**), set by the chart's `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`). |
 | `ONEUPTIME_KUBERNETES_CLUSTER_NAME` | — (required) | The chart's `clusterName`. The agent only runs commands for this cluster. |
 | `ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION` | — | Shown on the AI → Agent page. |
 | `ONEUPTIME_AI_INVESTIGATION` | — (on) | `true` or `false` (`aiAgent.investigation`): whether OneUptime AI runs read-only `kubectl` while it investigates. |

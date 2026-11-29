@@ -7,12 +7,14 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import RouteParams from "../../Utils/RouteParams";
 import StatusPageUtil from "../../Utils/StatusPage";
+import UserUtil from "../../Utils/User";
 import {
   canRenderStatusPageCustomHtml,
   canUseStatusPageCustomizations,
   getPermittedStatusPageCustomization,
   releaseCredentialsBeforeCustomCode,
 } from "../../Utils/StatusPageCustomizations";
+import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import {
   AddressNotSetUpError,
   AddressNotSetUpFacts,
@@ -139,10 +141,23 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
 
   /*
    * Pages shown on their own, without the page's header, navigation and
-   * footer: the sign-in pages, and the unsubscribe page, which a subscriber
-   * of a private status page reaches without signing in and which must show
-   * them nothing of the page but its name and logo.
+   * footer: the sign-in pages, the unsubscribe page, and - on a private
+   * status page when the visitor has not signed in - token-authenticated
+   * subscription confirmation and management pages, so nothing of the
+   * private page's chrome or custom HTML is exposed.
    */
+  const currentRoutePath: string = Navigation.getCurrentRoute().toString();
+  const isPrivateVisitorSignedIn: boolean = Boolean(
+    statusPageId &&
+      (UserUtil.isLoggedIn(statusPageId) ||
+        (StatusPageUtil.requiresMasterPassword() &&
+          StatusPageUtil.isMasterPasswordValidated())),
+  );
+  const isTokenSubscriptionPage: boolean =
+    currentRoutePath.includes("/confirm-subscription") ||
+    currentRoutePath.includes(
+      `/${StatusPageSubscriberUnsubscribe.MANAGE_PAGE_ROUTE_SEGMENT}`,
+    );
   const isShownOnItsOwn: boolean =
     Navigation.getCurrentRoute().toString().includes("login") ||
     Navigation.getCurrentRoute().toString().includes("forgot-password") ||
@@ -151,7 +166,10 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     Navigation.getCurrentRoute().toString().includes("magic-link") ||
     Navigation.getCurrentRoute().toString().includes("forbidden") ||
     Navigation.getCurrentRoute().toString().includes("master-password") ||
-    Navigation.getCurrentRoute().toString().includes("/unsubscribe");
+    Navigation.getCurrentRoute().toString().includes("/unsubscribe") ||
+    (props.isPrivateStatusPage &&
+      !isPrivateVisitorSignedIn &&
+      isTokenSubscriptionPage);
 
   /*
    * The page's custom header and footer HTML, where it may show: never on a
@@ -564,6 +582,8 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
               <Footer
                 hidePoweredByOneUptimeBranding={hidePoweredByOneUptimeBranding}
                 enabledLanguages={statusPage?.enabledLanguages || null}
+                isPrivateStatusPage={props.isPrivateStatusPage}
+                isPreview={props.isPreview}
                 className="mt-8 w-full border-t border-gray-200"
                 innerClassName="w-full gap-4 py-6 md:flex md:items-center md:justify-between"
                 copyrightClassName="mt-5 md:order-1 md:mt-0"

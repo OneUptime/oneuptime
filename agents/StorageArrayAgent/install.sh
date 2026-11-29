@@ -625,10 +625,16 @@ ENV_FILE="$INSTALL_DIR/.env"
 # existing configuration: every value already in .env is reused unless the
 # same variable is exported in the shell, and nothing is prompted for again.
 # Edit .env directly, export the variable, or delete the file to change one.
+# Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_TELEMETRY_INGESTION_KEY.
+# Merge shell-provided values before reading .env so an exported override of either name wins over .env.
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -n "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
+    ONEUPTIME_INGESTION_KEY="$ONEUPTIME_TELEMETRY_INGESTION_KEY"
+fi
+
 if [ -f "$ENV_FILE" ]; then
     echo "Found an existing configuration in $ENV_FILE — reusing it."
     echo "(Exported variables override it; edit or delete the file to change a value.)"
-    for name in ONEUPTIME_URL ONEUPTIME_TELEMETRY_INGESTION_KEY STORAGE_ARRAY_NAME \
+    for name in ONEUPTIME_URL ONEUPTIME_INGESTION_KEY STORAGE_ARRAY_NAME \
                 STORAGE_SYSTEM STORAGE_ARRAY_COLLECTOR_CONFIG \
                 $PLATFORM_VARIABLES \
                 STORAGE_ARRAY_INSECURE_SKIP_VERIFY STORAGE_ARRAY_AGENT_CONTAINER_NAME; do
@@ -636,6 +642,9 @@ if [ -f "$ENV_FILE" ]; then
             printf -v "$name" '%s' "$(dotenv_get "$name" "$ENV_FILE")"
         fi
     done
+    if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+        ONEUPTIME_INGESTION_KEY="$(dotenv_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+    fi
     echo ""
 fi
 
@@ -646,8 +655,8 @@ fi
 # The collector appends /otlp itself.
 ONEUPTIME_URL="${ONEUPTIME_URL%/}"
 
-if [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
-    read -rp "OneUptime Telemetry Ingestion Key: " ONEUPTIME_TELEMETRY_INGESTION_KEY
+if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+    read -rp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
 fi
 
 # ----------------------------------------------------------------------------
@@ -976,7 +985,7 @@ touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 cat > "$ENV_FILE" <<ENVEOF
 ONEUPTIME_URL=$(compose_env_quote "$ONEUPTIME_URL")
-ONEUPTIME_TELEMETRY_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_TELEMETRY_INGESTION_KEY")
+ONEUPTIME_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_INGESTION_KEY")
 STORAGE_ARRAY_NAME=$(compose_env_quote "$STORAGE_ARRAY_NAME")
 STORAGE_SYSTEM=$STORAGE_SYSTEM
 STORAGE_ARRAY_COLLECTOR_CONFIG=$STORAGE_ARRAY_COLLECTOR_CONFIG

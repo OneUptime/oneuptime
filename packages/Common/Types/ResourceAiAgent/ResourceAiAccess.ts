@@ -172,10 +172,13 @@ export const RESOURCE_AI_AGENT_RESOURCE_NAME_ENV: string =
 export const RESOURCE_AI_ALLOW_WRITES_ENV: string = "ONEUPTIME_AI_ALLOW_WRITES";
 export const RESOURCE_AI_WRITE_TARGETS_ENV: string =
   "ONEUPTIME_AI_WRITE_TARGETS";
+// Canonical telemetry ingestion key env var shared across OneUptime agents.
+export const ONEUPTIME_INGESTION_KEY_ENV: string = "ONEUPTIME_INGESTION_KEY";
 // A Cloud AI agent's own key (Types/CloudConnection/CloudAiAgentKey).
 export const RESOURCE_AI_AGENT_KEY_ENV: string = "ONEUPTIME_AI_AGENT_KEY";
 export const RESOURCE_AI_AGENT_API_KEY_ENVS: ReadonlyArray<string> = [
   RESOURCE_AI_AGENT_KEY_ENV,
+  ONEUPTIME_INGESTION_KEY_ENV,
   "ONEUPTIME_API_KEY",
   "ONEUPTIME_TELEMETRY_INGESTION_KEY",
   "ONEUPTIME_SERVICE_TOKEN",

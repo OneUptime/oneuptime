@@ -511,7 +511,7 @@ AGENT_FILES_RECORD="$INSTALL_DIR/.agent-files.sha256"
 # Every variable docker-compose.yml reads. The .env holds all of them, so a
 # value set by hand (what OneUptime AI may do here, the AI agent's log
 # level) survives a re-run.
-ENV_NAMES="ONEUPTIME_URL ONEUPTIME_TELEMETRY_INGESTION_KEY CEPH_CLUSTER_NAME \
+ENV_NAMES="ONEUPTIME_URL ONEUPTIME_INGESTION_KEY CEPH_CLUSTER_NAME \
 CEPH_MGR_ENDPOINTS CEPH_CLIENT_ID \
 ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES ONEUPTIME_AI_ALLOW_WRITES \
 ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS \
@@ -531,6 +531,12 @@ fi
 # variable is exported in the shell, and nothing is prompted for again (an
 # .env written before the OneUptime AI agent existed keeps it read-only).
 # Edit .env directly, export the variable, or delete the file to change one.
+# Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_TELEMETRY_INGESTION_KEY.
+# Merge shell-provided values before reading .env so an exported override of either name wins over .env.
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -n "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
+    ONEUPTIME_INGESTION_KEY="$ONEUPTIME_TELEMETRY_INGESTION_KEY"
+fi
+
 REUSED_ENV=0
 if [ -f "$ENV_FILE" ]; then
     REUSED_ENV=1
@@ -541,6 +547,9 @@ if [ -f "$ENV_FILE" ]; then
             printf -v "$name" '%s' "$(dotenv_get "$name" "$ENV_FILE")"
         fi
     done
+    if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+        ONEUPTIME_INGESTION_KEY="$(dotenv_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+    fi
     echo ""
 fi
 
@@ -549,8 +558,8 @@ if [ -z "$ONEUPTIME_URL" ]; then
     read -rp "OneUptime URL (e.g., https://oneuptime.com): " ONEUPTIME_URL
 fi
 
-if [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
-    read -rp "OneUptime Telemetry Ingestion Key: " ONEUPTIME_TELEMETRY_INGESTION_KEY
+if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+    read -rp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
 fi
 
 if [ -z "$CEPH_CLUSTER_NAME" ]; then
@@ -801,7 +810,7 @@ touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 cat > "$ENV_FILE" <<ENVEOF
 ONEUPTIME_URL=$(compose_env_quote "$ONEUPTIME_URL")
-ONEUPTIME_TELEMETRY_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_TELEMETRY_INGESTION_KEY")
+ONEUPTIME_INGESTION_KEY=$(compose_env_quote "$ONEUPTIME_INGESTION_KEY")
 CEPH_CLUSTER_NAME=$(compose_env_quote "$CEPH_CLUSTER_NAME")
 CEPH_MGR_ENDPOINTS=$(compose_env_quote "$CEPH_MGR_ENDPOINTS")
 CEPH_CLIENT_ID=$CEPH_CLIENT_ID
@@ -826,7 +835,7 @@ cd "$INSTALL_DIR"
 # a prompt (a mgr list without its brackets, say). Hand Compose none of them,
 # so this start runs exactly what every later `docker compose up` (and the
 # systemd unit) will: .env alone.
-for name in $ENV_NAMES; do
+for name in $ENV_NAMES ONEUPTIME_TELEMETRY_INGESTION_KEY; do
     export -n "$name"
 done
 # Pull first, so a re-run also moves the AI agent, whose image tag (release)

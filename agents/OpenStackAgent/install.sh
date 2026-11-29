@@ -34,7 +34,7 @@ ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS ONEUPTIME_AI_AGENT_RES
 CONTAINER_NAME_NAMES="OPENSTACK_AGENT_CONTAINER_NAME OPENSTACK_EXPORTER_CONTAINER_NAME \
 OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME \
 OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME OPENSTACK_AI_AGENT_CONTAINER_NAME"
-ENV_NAMES="ONEUPTIME_URL ONEUPTIME_TELEMETRY_INGESTION_KEY OPENSTACK_CLOUD_NAME \
+ENV_NAMES="ONEUPTIME_URL ONEUPTIME_INGESTION_KEY OPENSTACK_CLOUD_NAME \
 OPENSTACK_AUTH_URL OPENSTACK_EXPORTER_CLOUDS OPENSTACK_EXPORTER_ADDRESS \
 OPENSTACK_EXPORTER_USER OPENSTACK_CA_FILE COMPOSE_PROFILES OPENSTACK_COLLECT_QUOTAS \
 OPENSTACK_QUOTA_CLOUDS OPENSTACK_QUOTA_EXPORTER_ADDRESS \
@@ -50,7 +50,7 @@ OPENSTACK_USER_DOMAIN_NAME OPENSTACK_PROJECT_DOMAIN_NAME"
 # to no program it runs: not curl, not Docker, not Compose, which gives variables
 # in its environment precedence over .env, so every start runs what every later
 # `docker compose up` (and the systemd unit) will: .env alone.
-for name in $ENV_NAMES $CREDENTIAL_NAMES; do
+for name in $ENV_NAMES $CREDENTIAL_NAMES ONEUPTIME_TELEMETRY_INGESTION_KEY; do
     export -n "$name"
 done
 
@@ -796,6 +796,12 @@ fi
 # configuration: every value already in .env is reused unless the same
 # variable is exported in the shell, and nothing is prompted for again.
 # Edit .env directly, export the variable, or delete the file to change one.
+# Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_TELEMETRY_INGESTION_KEY.
+# Merge shell-provided values before reading .env so an exported override of either name wins over .env.
+if [ -z "$ONEUPTIME_INGESTION_KEY" ] && [ -n "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; then
+    ONEUPTIME_INGESTION_KEY="$ONEUPTIME_TELEMETRY_INGESTION_KEY"
+fi
+
 REUSED_ENV=0
 if [ -f "$ENV_FILE" ]; then
     if [ ! -r "$ENV_FILE" ]; then
@@ -814,6 +820,13 @@ if [ -f "$ENV_FILE" ]; then
             fi
         fi
     done
+    if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
+        if [ "$ENV_FILE_IS_SYSTEMDS" = 1 ]; then
+            ONEUPTIME_INGESTION_KEY="$(systemd_env_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+        else
+            ONEUPTIME_INGESTION_KEY="$(dotenv_get ONEUPTIME_TELEMETRY_INGESTION_KEY "$ENV_FILE")"
+        fi
+    fi
     echo ""
 fi
 
@@ -823,9 +836,9 @@ while [ -z "$ONEUPTIME_URL" ]; do
 done
 ONEUPTIME_URL="${ONEUPTIME_URL%/}"
 
-while [ -z "$ONEUPTIME_TELEMETRY_INGESTION_KEY" ]; do
+while [ -z "$ONEUPTIME_INGESTION_KEY" ]; do
     # -s: never echo it to the terminal.
-    read -rsp "OneUptime Telemetry Ingestion Key: " ONEUPTIME_TELEMETRY_INGESTION_KEY
+    read -rsp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
     echo ""
 done
 
@@ -1776,7 +1789,7 @@ touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 cat > "$ENV_FILE" <<ENVEOF
 ONEUPTIME_URL=$(env_value "$ONEUPTIME_URL")
-ONEUPTIME_TELEMETRY_INGESTION_KEY=$(env_value "$ONEUPTIME_TELEMETRY_INGESTION_KEY")
+ONEUPTIME_INGESTION_KEY=$(env_value "$ONEUPTIME_INGESTION_KEY")
 OPENSTACK_CLOUD_NAME=$(env_value "$OPENSTACK_CLOUD_NAME")
 OPENSTACK_AUTH_URL=$(env_value "$OPENSTACK_AUTH_URL")
 OPENSTACK_EXPORTER_CLOUDS=$(env_value "$OPENSTACK_EXPORTER_CLOUDS")

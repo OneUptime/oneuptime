@@ -137,7 +137,16 @@
     "declaredAtTime": "أُعلنت في {{time}}",
     "report": "تقرير الحادثة",
     "notFound": "تحقق من الرابط، أو افتح علامة تبويب الحوادث في هذه الصفحة.",
-    "notFoundTitle": "لم يُعثر على الحادثة"
+    "notFoundTitle": "لم يُعثر على الحادثة",
+    "searchLabel": "البحث في الحوادث",
+    "searchPlaceholder": "البحث في الحوادث",
+    "filterByResourceLabel": "التصفية حسب المورد",
+    "allResources": "جميع الموارد",
+    "clearFilters": "مسح عوامل التصفية",
+    "noMatchingTitle": "لا توجد حوادث مطابقة",
+    "noMatchingDescription": "جرّب تعديل البحث أو عامل تصفية المورد.",
+    "loadOlder": "تحميل الحوادث الأقدم",
+    "showingCount": "عرض {{shown}} من {{total}}"
   },
   "announcements": {
     "title": "الإعلانات",
@@ -199,7 +208,8 @@
       "sms": "رسائل SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "خطافات الويب"
+      "webhooks": "خطافات الويب",
+      "rss": "RSS"
     },
     "email": {
       "title": "الاشتراك عبر البريد الإلكتروني",
@@ -250,7 +260,9 @@
       "description": "ستُرسل جميع تحديثاتنا كطلبات JSON POST إلى عنوان URL لخطاف الويب هذا.",
       "webhookUrl": "عنوان URL لخطاف الويب",
       "webhookUrlDescription": "سيُرسل طلب JSON POST إلى عنوان URL هذا عند كل حدث في صفحة الحالة.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "يرجى إدخال رابط Webhook الذي اشتركت به",
+      "manageDescription": "سنرسل رابط إدارة الاشتراك إلى رابط Webhook هذا."
     },
     "resources": {
       "all": "الاشتراك في جميع الموارد",
@@ -279,7 +291,10 @@
       "title": "تأكيد الاشتراك",
       "success": "تم تأكيد الاشتراك بنجاح",
       "linkNotValid": "انتهت صلاحية رابط تأكيد اشتراكك هذا أو أنه غير صالح. يعمل الرابط لمدة 24 ساعة بعد إرساله. للحصول على رابط جديد، اشترك مرة أخرى.",
-      "subscribeAgain": "اشترك مرة أخرى"
+      "subscribeAgain": "اشترك مرة أخرى",
+      "successTitle": "تم تأكيد الاشتراك",
+      "returnToStatusPage": "العودة إلى صفحة الحالة",
+      "managePreferences": "إدارة التفضيلات"
     },
     "unsubscribe": {
       "title": "إلغاء الاشتراك",
@@ -418,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "مدعوم من OneUptime"
+    "poweredBy": "مدعوم من OneUptime",
+    "rssFeed": "موجز RSS"
   },
   "statusNames": {
     "identified": "تم التحديد",

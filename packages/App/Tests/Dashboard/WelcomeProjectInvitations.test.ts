@@ -124,13 +124,20 @@ describe("the welcome page's pending invitations", () => {
      * it has to survive in BOTH shapes the page can take - the full empty
      * state, and the quiet line under an invitation.
      */
-    test("keeps a create-project button in both shapes of the page", () => {
+    test("keeps a create-project path in both shapes of the page", () => {
       expect(
         countOccurrences(
           WELCOME_SOURCE,
           'dataTestId="create-new-project-button"',
         ),
-      ).toBe(2);
+      ).toBe(1);
+      expect(
+        countOccurrences(
+          WELCOME_SOURCE,
+          'data-testid="welcome-create-project-form"',
+        ),
+      ).toBe(1);
+      expect(WELCOME_SOURCE).toContain("<ModelForm<Project>");
     });
 
     test("still tells a user on a locked-down server why they cannot create one", () => {

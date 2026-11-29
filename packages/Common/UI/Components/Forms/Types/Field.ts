@@ -710,6 +710,9 @@ export default interface Field<TEntity> {
   sectionTitle?: string | undefined;
   sectionDescription?: string | ReactElement | undefined;
 
+  // If true, a password field renders an accessible show/hide visibility toggle.
+  showPasswordToggle?: boolean | undefined;
+
   // Consecutive visible fields with the same id share one collapsible section.
   collapsibleSection?: FormFieldCollapsibleSection<TEntity> | undefined;
 }

@@ -134,6 +134,13 @@ export interface ComponentProps {
   // The placeholder is in the reader's words already: drawn as given (#7682).
   isMoreMenuSearchPlaceholderTranslated?: boolean | undefined;
   moreMenuNoResultsText?: string; // Empty-state text when search matches nothing
+  /*
+   * Optional action rendered under the empty state when a products-menu search
+   * returns zero product matches (#11668).
+   */
+  moreMenuNoResultsAction?:
+    | ((query: string, closeMenu: () => void) => ReactElement)
+    | undefined;
   moreMenuKeyboardHint?: string; // Keyboard hint shown in the menu footer
   moreMenuRecentLabel?: string; // Heading for the recently-visited products row
   moreMenuFooter?: {
@@ -839,6 +846,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
             }
             noResultsText={props.moreMenuNoResultsText}
             isNoResultsTextTranslated={props.isMoreMenuNoResultsTextTranslated}
+            noResultsAction={props.moreMenuNoResultsAction}
             showCommandKShortcutHint={!props.disableCommandKShortcut}
             keyboardHint={props.moreMenuKeyboardHint}
             isKeyboardHintTranslated={props.isMoreMenuKeyboardHintTranslated}

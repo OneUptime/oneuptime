@@ -2519,6 +2519,59 @@ const Overview: FunctionComponent<PageComponentProps> = (
               )}
           </div>
 
+          {/*
+           * Surface active incidents and ongoing scheduled maintenance directly
+           * beneath the overall status banner so visitors immediately see what
+           * is impacted during an outage without scrolling past 90-day uptime bars.
+           */}
+          {(activeIncidentsInIncidentGroup.length > 0 ||
+            activeEpisodesInEpisodeGroup.length > 0) && (
+            <div id="incidents-list">
+              <Section title={t("overview.activeIncidents")} />
+              {activeIncidentCards.map(
+                (card: { element: ReactElement }): ReactElement => {
+                  return card.element;
+                },
+              )}
+            </div>
+          )}
+
+          {activeScheduledMaintenanceEventsInScheduledMaintenanceGroup &&
+            activeScheduledMaintenanceEventsInScheduledMaintenanceGroup.length >
+              0 && (
+              <div id="scheduled-events-list">
+                <Section title={t("overview.scheduledMaintenanceEvents")} />
+                {activeScheduledMaintenanceEventsInScheduledMaintenanceGroup.map(
+                  (
+                    scheduledEventGroup: ScheduledMaintenanceGroup,
+                    i: number,
+                  ) => {
+                    return (
+                      <EventItem
+                        key={i}
+                        {...getScheduledEventEventItem({
+                          scheduledMaintenance:
+                            scheduledEventGroup.scheduledMaintenance,
+                          scheduledMaintenanceEventsPublicNotes:
+                            scheduledEventGroup.publicNotes || [],
+                          scheduledMaintenanceStateTimelines:
+                            scheduledEventGroup.scheduledMaintenanceStateTimelines,
+                          statusPageResources:
+                            scheduledEventGroup.scheduledEventResources,
+                          monitorsInGroup: scheduledEventGroup.monitorsInGroup,
+                          isPreviewPage: StatusPageUtil.isPreviewPage(),
+                          isSummary: true,
+                          scheduledMaintenanceStates:
+                            scheduledMaintenanceStates,
+                        })}
+                        isDetailItem={false}
+                      />
+                    );
+                  },
+                )}
+              </div>
+            )}
+
           {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
             statusPageResourceCount: statusPageResources.length,
             statusPageGroupCount: resourceGroups.length,
@@ -2614,56 +2667,6 @@ const Overview: FunctionComponent<PageComponentProps> = (
               )}
             </div>
           )}
-
-          {/* Load Active Incidents and Episodes */}
-          {(activeIncidentsInIncidentGroup.length > 0 ||
-            activeEpisodesInEpisodeGroup.length > 0) && (
-            <div id="incidents-list">
-              <Section title={t("overview.activeIncidents")} />
-              {activeIncidentCards.map(
-                (card: { element: ReactElement }): ReactElement => {
-                  return card.element;
-                },
-              )}
-            </div>
-          )}
-
-          {/* Load Active ScheduledEvent */}
-          {activeScheduledMaintenanceEventsInScheduledMaintenanceGroup &&
-            activeScheduledMaintenanceEventsInScheduledMaintenanceGroup.length >
-              0 && (
-              <div id="scheduled-events-list">
-                <Section title={t("overview.scheduledMaintenanceEvents")} />
-                {activeScheduledMaintenanceEventsInScheduledMaintenanceGroup.map(
-                  (
-                    scheduledEventGroup: ScheduledMaintenanceGroup,
-                    i: number,
-                  ) => {
-                    return (
-                      <EventItem
-                        key={i}
-                        {...getScheduledEventEventItem({
-                          scheduledMaintenance:
-                            scheduledEventGroup.scheduledMaintenance,
-                          scheduledMaintenanceEventsPublicNotes:
-                            scheduledEventGroup.publicNotes || [],
-                          scheduledMaintenanceStateTimelines:
-                            scheduledEventGroup.scheduledMaintenanceStateTimelines,
-                          statusPageResources:
-                            scheduledEventGroup.scheduledEventResources,
-                          monitorsInGroup: scheduledEventGroup.monitorsInGroup,
-                          isPreviewPage: StatusPageUtil.isPreviewPage(),
-                          isSummary: true,
-                          scheduledMaintenanceStates:
-                            scheduledMaintenanceStates,
-                        })}
-                        isDetailItem={false}
-                      />
-                    );
-                  },
-                )}
-              </div>
-            )}
 
           {StatusPageGroupNestingLayoutUtil.shouldRenderOverviewEmptyState({
             statusPageResourceCount: statusPageResources.length,

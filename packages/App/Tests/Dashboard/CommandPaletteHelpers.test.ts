@@ -9,9 +9,12 @@ import {
   canSearchMembers,
   canSearchRecordsOf,
   computeCreateActionGates,
+  CORE_ENTITY_SEARCH_KIND_IDS,
   getEntitySearchResultTitle,
   getEntitySearchSpecs,
   getVisibleActionIds,
+  isEntitySearchKindScopedIn,
+  isProductShownInPaletteBrowse,
   isQuestion,
   isRoutePathNavigable,
   PALETTE_ACTION_PRODUCTS,
@@ -28,22 +31,59 @@ import {
   withoutActionsOfProductsOff,
 } from "../../FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
 import PageMap from "../../FeatureSet/Dashboard/src/Utils/PageMap";
-import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import Alert from "Common/Models/DatabaseModels/Alert";
-import Incident from "Common/Models/DatabaseModels/Incident";
-import Monitor from "Common/Models/DatabaseModels/Monitor";
-import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
-import StatusPage from "Common/Models/DatabaseModels/StatusPage";
-import Service from "Common/Models/DatabaseModels/Service";
-import Host from "Common/Models/DatabaseModels/Host";
-import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
-import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import CloudAccount from "Common/Models/DatabaseModels/CloudAccount";
+import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
+import CustomRole from "Common/Models/DatabaseModels/CustomRole";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
-import Workflow from "Common/Models/DatabaseModels/Workflow";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
+import DataProduct from "Common/Models/DatabaseModels/DataProduct";
+import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
+import DataStore from "Common/Models/DatabaseModels/DataStore";
+import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
+import Form from "Common/Models/DatabaseModels/Form";
+import Host from "Common/Models/DatabaseModels/Host";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
+import IncomingCallPolicy from "Common/Models/DatabaseModels/IncomingCallPolicy";
+import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
+import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
+import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import MessageQueue from "Common/Models/DatabaseModels/MessageQueue";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorGroup from "Common/Models/DatabaseModels/MonitorGroup";
+import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
+import RumApplication from "Common/Models/DatabaseModels/RumApplication";
 import Runbook from "Common/Models/DatabaseModels/Runbook";
+import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
+import SecurityPlaybook from "Common/Models/DatabaseModels/SecurityPlaybook";
+import ServerlessFunction from "Common/Models/DatabaseModels/ServerlessFunction";
+import Service from "Common/Models/DatabaseModels/Service";
+import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
+import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import StatusPageAnnouncement from "Common/Models/DatabaseModels/StatusPageAnnouncement";
+import StorageArray from "Common/Models/DatabaseModels/StorageArray";
 import Team from "Common/Models/DatabaseModels/Team";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import Workflow from "Common/Models/DatabaseModels/Workflow";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import ProductKey from "Common/Types/Product/ProductKey";
+import { ProductUsage } from "Common/Types/Product/ProductUsage";
+import { ProductPlacement } from "Common/Types/Product/ProjectProducts";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
 import { TableColumnMetadata } from "Common/Types/Database/TableColumn";
 import TableColumnType from "Common/Types/Database/TableColumnType";
@@ -747,6 +787,42 @@ describe("entity search specs and query construction", () => {
     workflows: Workflow,
     runbooks: Runbook,
     teams: Team,
+    slos: ServiceLevelObjective,
+    "security-cases": SecurityCase,
+    "security-playbooks": SecurityPlaybook,
+    "kubernetes-clusters": KubernetesCluster,
+    "database-servers": DatabaseServer,
+    "message-queues": MessageQueue,
+    "cloud-accounts": CloudAccount,
+    "cloud-resources": CloudResource,
+    "app-platform-environments": CloudResource,
+    "rum-applications": RumApplication,
+    "code-repositories": CodeRepository,
+    "data-security-stores": DataStore,
+    "data-security-issues": DataSecurityIssue,
+    "data-products": DataProduct,
+    "ai-insights": AIInsight,
+    "network-devices": NetworkDevice,
+    "network-sites": NetworkSite,
+    "inventory-items": InventoryItem,
+    forms: Form,
+    "monitor-groups": MonitorGroup,
+    "incident-episodes": IncidentEpisode,
+    "alert-episodes": AlertEpisode,
+    announcements: StatusPageAnnouncement,
+    "incoming-call-policies": IncomingCallPolicy,
+    "custom-roles": CustomRole,
+    "docker-hosts": DockerHost,
+    "docker-swarm-clusters": DockerSwarmCluster,
+    "podman-hosts": PodmanHost,
+    "serverless-functions": ServerlessFunction,
+    "proxmox-clusters": ProxmoxCluster,
+    "openstack-clouds": OpenStackCloud,
+    "vmware-vcenters": VMwareVCenter,
+    "xcp-ng-pools": XcpNgPool,
+    "ceph-clusters": CephCluster,
+    "storage-arrays": StorageArray,
+    "iot-fleets": IoTFleet,
   };
 
   test("every spec searches real text columns of its model", () => {
@@ -915,13 +991,9 @@ describe("entity search specs and query construction", () => {
     });
   });
 
-  test("the fan-out stays cheap: thirteen kinds in one round, five rows each, as before", () => {
-    /*
-     * Nine more kinds were asked for (#6816), users among them; users are
-     * team memberships, not a column a search box reads, and are left out.
-     * The limit per kind is the one Search always had.
-     */
-    expect(getEntitySearchSpecs()).toHaveLength(13);
+  test("all 49 entity search specs are unique, with five rows per kind and 13 core fallbacks (#11668)", () => {
+    expect(getEntitySearchSpecs()).toHaveLength(49);
+    expect(CORE_ENTITY_SEARCH_KIND_IDS).toHaveLength(13);
     expect(PALETTE_ENTITY_SEARCH_LIMIT).toBe(5);
     expect(
       new Set(
@@ -929,7 +1001,126 @@ describe("entity search specs and query construction", () => {
           return spec.id;
         }),
       ).size,
-    ).toBe(13);
+    ).toBe(49);
+  });
+
+  test("live search fan-out scopes to in-use visible products once usage is loaded (#11668)", () => {
+    const usage: Partial<Record<ProductKey, ProductUsage>> = {
+      [ProductKey.Monitors]: ProductUsage.InUse,
+      [ProductKey.Kubernetes]: ProductUsage.InUse,
+      [ProductKey.SecurityEvents]: ProductUsage.InUse,
+      [ProductKey.Databases]: ProductUsage.NotSetUp,
+      [ProductKey.Incidents]: ProductUsage.NothingYet,
+    };
+
+    // In-use visible product is searched.
+    expect(
+      isEntitySearchKindScopedIn({
+        specId: "kubernetes-clusters",
+        product: ProductKey.Kubernetes,
+        usage,
+        hiddenProducts: [],
+        offProducts: [],
+      }),
+    ).toBe(true);
+
+    // Unused product is skipped once usage is populated.
+    expect(
+      isEntitySearchKindScopedIn({
+        specId: "database-servers",
+        product: ProductKey.Databases,
+        usage,
+        hiddenProducts: [],
+        offProducts: [],
+      }),
+    ).toBe(false);
+
+    // Hidden product is skipped even if previously in use.
+    expect(
+      isEntitySearchKindScopedIn({
+        specId: "security-cases",
+        product: ProductKey.SecurityEvents,
+        usage,
+        hiddenProducts: [ProductKey.SecurityEvents],
+        offProducts: [],
+      }),
+    ).toBe(false);
+
+    // Server-off product is never searched.
+    expect(
+      isEntitySearchKindScopedIn({
+        specId: "monitors",
+        product: ProductKey.Monitors,
+        usage,
+        hiddenProducts: [],
+        offProducts: [ProductKey.Monitors],
+      }),
+    ).toBe(false);
+
+    // Always-shown settings models (Teams, Custom Roles) stay searchable.
+    expect(
+      isEntitySearchKindScopedIn({
+        specId: "teams",
+        product: ProductKey.Teams,
+        usage,
+        hiddenProducts: [],
+        offProducts: [],
+      }),
+    ).toBe(true);
+
+    // Before usage arrives (empty usage), fall back to the 13 core kinds only.
+    expect(
+      isEntitySearchKindScopedIn({
+        specId: "monitors",
+        product: ProductKey.Monitors,
+        usage: {},
+        hiddenProducts: [],
+        offProducts: [],
+      }),
+    ).toBe(true);
+    expect(
+      isEntitySearchKindScopedIn({
+        specId: "kubernetes-clusters",
+        product: ProductKey.Kubernetes,
+        usage: {},
+        hiddenProducts: [],
+        offProducts: [],
+      }),
+    ).toBe(false);
+  });
+
+  test("empty-query browse mode keeps only Essentials and pinned products (#11668)", () => {
+    expect(
+      isProductShownInPaletteBrowse({
+        product: ProductKey.Monitors,
+        placement: ProductPlacement.Listed,
+        pinned: [],
+      }),
+    ).toBe(true);
+
+    expect(
+      isProductShownInPaletteBrowse({
+        product: ProductKey.Kubernetes,
+        placement: ProductPlacement.Listed,
+        pinned: [],
+      }),
+    ).toBe(false);
+
+    expect(
+      isProductShownInPaletteBrowse({
+        product: ProductKey.Kubernetes,
+        placement: ProductPlacement.Listed,
+        pinned: [ProductKey.Kubernetes],
+      }),
+    ).toBe(true);
+
+    expect(
+      isProductShownInPaletteBrowse({
+        product: ProductKey.Monitors,
+        placement: ProductPlacement.Hidden,
+        pinned: [ProductKey.Monitors],
+      }),
+    ).toBe(false);
   });
 
   test("the recents storage key is the agreed dashboard-wide constant", () => {

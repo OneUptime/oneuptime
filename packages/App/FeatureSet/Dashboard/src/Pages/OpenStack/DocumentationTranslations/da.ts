@@ -264,8 +264,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabel | Påkrævet | Beskrivelse |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | URL'en til din OneUptime-instans (f.eks. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Indtagelsesnøgle til telemetri: den, du valgte i trin 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøgle til telemetri: den, du valgte i trin 1 |",
   "| `OPENSTACK_CLOUD_NAME` | Yes | The cloud's name in OneUptime, stamped on every metric as the `openstack.cloud.name` resource attribute. Keep it stable: changing it registers a new cloud |":
     "| `OPENSTACK_CLOUD_NAME` | Ja | Cloud'ens navn i OneUptime, sat på hver metrik som ressourceattributten `openstack.cloud.name`. Hold det stabilt: ændres det, registreres en ny cloud |",
   "| `OPENSTACK_EXPORTER_CLOUDS` | Yes | The `clouds.yaml` entries to read, one per region and named for the region, in square brackets: `[RegionOne,RegionTwo]` |":
@@ -434,8 +434,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent` starter den medfølgende exporter, som læser cloud'en med `clouds.yaml`, og OneUptimes AI-agent, som læser den med den samme fil, mens OneUptime AI undersøger.",
   "Both files hold secrets, so keep them to their owner. The exporter runs as uid 65532, and must be the one account that can read `clouds.yaml`. Then start the agent:":
     "Begge filer indeholder hemmeligheder, så hold dem for deres ejer. Exporteren kører som uid 65532 og skal være den eneste konto, der kan læse `clouds.yaml`. Start derefter agenten:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Vælg en indtagelsesnøgle i trin 1 for at udfylde `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Vælg en indtagelsesnøgle i trin 1 for at udfylde `<YOUR_INGESTION_KEY>`.",
   "A cloud is one Keystone, however many regions it has, and one agent reads them all. Add one `clouds.yaml` entry per region, and list them all in `OPENSTACK_EXPORTER_CLOUDS`. Each entry must be named for its region: the collector stamps that name on the exporter's series as `openstack.region.name`, because the series do not say which region they are from. Every list in OneUptime then filters by region.":
     "En cloud er én Keystone, uanset hvor mange regioner den har, og én agent læser dem alle. Tilføj én `clouds.yaml`-post pr. region, og angiv dem alle i `OPENSTACK_EXPORTER_CLOUDS`. Hver post skal være opkaldt efter sin region: collectoren sætter det navn på exporterens serier som `openstack.region.name`, fordi serierne ikke siger, hvilken region de kommer fra. Hver liste i OneUptime kan så filtreres efter region.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":

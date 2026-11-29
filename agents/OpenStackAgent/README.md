@@ -266,7 +266,7 @@ Then a `.env` (`chmod 600 .env`):
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -521,7 +521,7 @@ Answers to the installer. Set any of them in the environment to skip its questio
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) |
+| `ONEUPTIME_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) (legacy alias `ONEUPTIME_TELEMETRY_INGESTION_KEY` is also accepted) |
 | `OPENSTACK_CLOUD_NAME` | Yes | The name this cloud has in OneUptime, stamped on every metric as `openstack.cloud.name`. Keep it stable: changing it registers a new cloud (default: `openstack`) |
 | `OPENSTACK_AUTH_URL` | Bundled exporter | The Keystone auth URL. `/v3` is added if it is missing |
 | `OPENSTACK_EXPORTER_CLOUDS` | Yes | The regions, comma-separated, with or without square brackets. `.env` holds them in brackets, which the collector reads as a list: `[RegionOne,RegionTwo]` (default: `RegionOne`) |

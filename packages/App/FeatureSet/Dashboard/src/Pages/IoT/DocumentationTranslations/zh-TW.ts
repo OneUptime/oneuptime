@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "裝置到你的 OneUptime 執行個體的網路存取",
   "Replace `building-a-sensors` and `sensor-001` with your fleet name and device id. Keep `iot.fleet.name` stable: changing it registers a brand-new fleet.":
     "將 `building-a-sensors` 和 `sensor-001` 換成你的裝置群名稱和裝置 id。請保持 `iot.fleet.name` 不變：變更它會註冊一個全新的裝置群。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_INGESTION_KEY>`。",
   "Emit your readings as metrics named after the `iot_*` conventions, and give every datapoint a `device.id` attribute — for example:":
     "將讀數以依照 `iot_*` 慣例命名的指標送出，並為每個資料點加上 `device.id` 屬性，例如：",
   "| Metric | Value | Datapoint attribute |": "| 指標 | 值 | 資料點屬性 |",

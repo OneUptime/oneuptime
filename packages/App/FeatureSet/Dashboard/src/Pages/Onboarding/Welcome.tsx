@@ -1,31 +1,40 @@
 import PageComponentProps from "../PageComponentProps";
 import { ONBOARDING_PAGE_CLASS_NAME } from "../../Components/GuidedSetup/OnboardingPage";
 import PageMap from "../../Utils/PageMap";
+import { recordProjectCreated } from "../../Utils/ProjectCreatedAnalytics";
 import RouteMap from "../../Utils/RouteMap";
 import RouteParams from "../../Utils/RouteParams";
 import Route from "Common/Types/API/Route";
+import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import IconProp from "Common/Types/Icon/IconProp";
+import { JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import Button, {
-  ButtonSize,
-  ButtonStyleType,
-} from "Common/UI/Components/Button/Button";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import EmptyState, {
   EmptyStateSize,
 } from "Common/UI/Components/EmptyState/EmptyState";
+import ModelForm, {
+  FormType,
+  ModelField,
+} from "Common/UI/Components/Forms/ModelForm";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Page from "Common/UI/Components/Page/Page";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import { getCreateProjectFormFields } from "Common/UI/Components/Project/CreateProjectFormFields";
 import PendingProjectInvitations from "Common/UI/Components/ProjectInvitations/PendingProjectInvitations";
-import { BILLING_ENABLED } from "Common/UI/Config";
+import { BILLING_ENABLED, getAllEnvVars } from "Common/UI/Config";
 import GlobalConfigUtil from "Common/UI/Utils/GlobalConfig";
+import LocalStorage from "Common/UI/Utils/LocalStorage";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import User from "Common/UI/Utils/User";
+import Project from "Common/Models/DatabaseModels/Project";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -81,6 +90,7 @@ export const WELCOME_ROADMAP_STEPS: ReadonlyArray<WelcomeRoadmapStep> = [
 
 export interface ComponentProps extends PageComponentProps {
   onClickShowProjectModal: () => void;
+  onProjectCreated?: ((project: Project) => void) | undefined;
 }
 
 const Welcome: FunctionComponent<ComponentProps> = (
@@ -88,6 +98,25 @@ const Welcome: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [canCreateProject, setCanCreateProject] = useState<boolean>(true);
+
+  const projectInitialValues: FormValues<Project> = useMemo(() => {
+    const promoCode: JSONValue = LocalStorage.getItem("promoCode");
+
+    return promoCode
+      ? ({
+          paymentProviderPromoCode: promoCode.toString(),
+        } as FormValues<Project>)
+      : {};
+  }, []);
+
+  const projectFields: Array<ModelField<Project>> = useMemo(() => {
+    return getCreateProjectFormFields({
+      isBillingEnabled: BILLING_ENABLED,
+      plans: BILLING_ENABLED
+        ? SubscriptionPlan.getSubscriptionPlans(getAllEnvVars())
+        : [],
+    }) as Array<ModelField<Project>>;
+  }, []);
 
   /*
    * Null until the invitations have been read - not zero. This page is the
@@ -207,16 +236,16 @@ const Welcome: FunctionComponent<ComponentProps> = (
 
       /*
        * Someone who has just signed up does not know what a project is, and
-       * this page is all they see. Say it - in the words the create project
-       * dialog uses - rather than only that they have none, and show the
-       * three short stages that follow so the first click feels natural.
+       * this page is all they see. Put the Create First Project form inline
+       * directly on the page — no dead-end "No projects yet" screen or extra
+       * modal click — with the three short stages that follow right beneath.
        */
       return (
         <section
           id="empty-state-no-projects"
           className="my-6 w-full overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
         >
-          <div className="px-6 py-10 text-center sm:px-10 sm:py-12">
+          <div className="px-6 pt-8 pb-6 text-center sm:px-10 sm:pt-10">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 ring-1 ring-inset ring-indigo-200">
               <Icon
                 icon={IconProp.RocketLaunch}
@@ -224,7 +253,7 @@ const Welcome: FunctionComponent<ComponentProps> = (
               />
             </div>
             <h2 className="mt-5 text-2xl font-semibold tracking-tight text-gray-900">
-              {translator.translateText("No projects yet")}
+              {translator.translateText("Create your first project")}
             </h2>
             <p className="mx-auto mt-2.5 max-w-xl text-sm leading-6 text-gray-600">
               {translator.translateText(
@@ -240,18 +269,30 @@ const Welcome: FunctionComponent<ComponentProps> = (
                 <span>{translator.translateText(WELCOME_CARD_LINE)}</span>
               )}
             </p>
-            <div className="mt-6 flex justify-center">
-              <Button
-                icon={IconProp.Add}
-                title={"Create Project"}
-                buttonStyle={ButtonStyleType.PRIMARY}
-                buttonSize={ButtonSize.Large}
-                onClick={() => {
-                  props.onClickShowProjectModal();
-                }}
-                dataTestId="create-new-project-button"
-              />
-            </div>
+          </div>
+          <div
+            className="mx-auto max-w-xl px-6 pb-8 sm:px-10"
+            data-testid="welcome-create-project-form"
+          >
+            <ModelForm<Project>
+              modelType={Project}
+              id="create-project-from"
+              name="Create New Project"
+              formType={FormType.Create}
+              fields={projectFields}
+              initialValues={projectInitialValues}
+              submitButtonText="Create Project"
+              maxPrimaryButtonWidth={true}
+              saveRequestOptions={{
+                isMultiTenantRequest: true,
+              }}
+              onSuccess={(project: Project) => {
+                recordProjectCreated(project);
+                if (project && props.onProjectCreated) {
+                  props.onProjectCreated(project);
+                }
+              }}
+            />
           </div>
           <div className="border-t border-gray-200 bg-gray-50 px-6 py-6 sm:px-10">
             <ol

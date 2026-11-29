@@ -3,7 +3,10 @@ import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
 import useDashboardNavigationItems, {
   DashboardNavigationItems,
 } from "../../Utils/NavigationItems";
-import { getItemPlacement } from "../../Utils/ProjectProducts/ProductsMenu";
+import {
+  getItemPlacement,
+  getItemProduct,
+} from "../../Utils/ProjectProducts/ProductsMenu";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { withResourcePagesShown } from "../../Utils/ProjectProducts/ProductsInResources";
@@ -27,6 +30,8 @@ import {
   getEntitySearchSpecs,
   getPageSearchCommandRanking,
   getVisibleActionIds,
+  isEntitySearchKindScopedIn,
+  isProductShownInPaletteBrowse,
   withoutActionsOfProductsOff,
   isQuestion,
   isRoutePathNavigable,
@@ -128,21 +133,56 @@ import ThemeUtil, {
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import User from "Common/UI/Utils/User";
+import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
+import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import CloudAccount from "Common/Models/DatabaseModels/CloudAccount";
+import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
+import CustomRole from "Common/Models/DatabaseModels/CustomRole";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
+import DataProduct from "Common/Models/DatabaseModels/DataProduct";
+import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
+import DataStore from "Common/Models/DatabaseModels/DataStore";
+import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
+import Form from "Common/Models/DatabaseModels/Form";
 import Host from "Common/Models/DatabaseModels/Host";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
+import IncomingCallPolicy from "Common/Models/DatabaseModels/IncomingCallPolicy";
+import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
+import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
+import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import MessageQueue from "Common/Models/DatabaseModels/MessageQueue";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorGroup from "Common/Models/DatabaseModels/MonitorGroup";
+import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
 import Project from "Common/Models/DatabaseModels/Project";
+import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
+import RumApplication from "Common/Models/DatabaseModels/RumApplication";
 import Runbook from "Common/Models/DatabaseModels/Runbook";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
+import SecurityPlaybook from "Common/Models/DatabaseModels/SecurityPlaybook";
+import ServerlessFunction from "Common/Models/DatabaseModels/ServerlessFunction";
 import Service from "Common/Models/DatabaseModels/Service";
+import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import StatusPageAnnouncement from "Common/Models/DatabaseModels/StatusPageAnnouncement";
+import StorageArray from "Common/Models/DatabaseModels/StorageArray";
 import Team from "Common/Models/DatabaseModels/Team";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -241,6 +281,171 @@ export const ENTITY_SEARCH_KINDS: ReadonlyArray<EntitySearchKind> = [
   { specId: "workflows", modelType: Workflow, sectionTitle: "Workflows" },
   { specId: "runbooks", modelType: Runbook, sectionTitle: "Runbooks" },
   { specId: "teams", modelType: Team, sectionTitle: "Teams" },
+  // Expanded live entity search models (#11668)
+  { specId: "slos", modelType: ServiceLevelObjective, sectionTitle: "SLOs" },
+  {
+    specId: "security-cases",
+    modelType: SecurityCase,
+    sectionTitle: "Security Cases",
+  },
+  {
+    specId: "security-playbooks",
+    modelType: SecurityPlaybook,
+    sectionTitle: "Security Playbooks",
+  },
+  {
+    specId: "kubernetes-clusters",
+    modelType: KubernetesCluster,
+    sectionTitle: "Kubernetes Clusters",
+  },
+  {
+    specId: "database-servers",
+    modelType: DatabaseServer,
+    sectionTitle: "Databases",
+  },
+  { specId: "message-queues", modelType: MessageQueue, sectionTitle: "Queues" },
+  {
+    specId: "cloud-accounts",
+    modelType: CloudAccount,
+    sectionTitle: "Cloud Accounts",
+  },
+  {
+    specId: "cloud-resources",
+    modelType: CloudResource,
+    sectionTitle: "Cloud Resources",
+  },
+  {
+    specId: "app-platform-environments",
+    modelType: CloudResource,
+    sectionTitle: "App Platform Environments",
+  },
+  {
+    specId: "rum-applications",
+    modelType: RumApplication,
+    sectionTitle: "RUM Applications",
+  },
+  {
+    specId: "code-repositories",
+    modelType: CodeRepository,
+    sectionTitle: "Code Repositories",
+  },
+  {
+    specId: "data-security-stores",
+    modelType: DataStore,
+    sectionTitle: "Data Stores",
+  },
+  {
+    specId: "data-security-issues",
+    modelType: DataSecurityIssue,
+    sectionTitle: "Data Security Issues",
+  },
+  {
+    specId: "data-products",
+    modelType: DataProduct,
+    sectionTitle: "Data Products",
+  },
+  {
+    specId: "ai-insights",
+    modelType: AIInsight,
+    sectionTitle: "AI Insights",
+  },
+  {
+    specId: "network-devices",
+    modelType: NetworkDevice,
+    sectionTitle: "Network Devices",
+  },
+  {
+    specId: "network-sites",
+    modelType: NetworkSite,
+    sectionTitle: "Network Sites",
+  },
+  {
+    specId: "inventory-items",
+    modelType: InventoryItem,
+    sectionTitle: "Inventory",
+  },
+  { specId: "forms", modelType: Form, sectionTitle: "Forms" },
+  {
+    specId: "monitor-groups",
+    modelType: MonitorGroup,
+    sectionTitle: "Monitor Groups",
+  },
+  {
+    specId: "incident-episodes",
+    modelType: IncidentEpisode,
+    sectionTitle: "Incident Episodes",
+  },
+  {
+    specId: "alert-episodes",
+    modelType: AlertEpisode,
+    sectionTitle: "Alert Episodes",
+  },
+  {
+    specId: "announcements",
+    modelType: StatusPageAnnouncement,
+    sectionTitle: "Announcements",
+  },
+  {
+    specId: "incoming-call-policies",
+    modelType: IncomingCallPolicy,
+    sectionTitle: "Incoming Call Policies",
+  },
+  {
+    specId: "custom-roles",
+    modelType: CustomRole,
+    sectionTitle: "Custom Roles",
+  },
+  {
+    specId: "docker-hosts",
+    modelType: DockerHost,
+    sectionTitle: "Docker Hosts",
+  },
+  {
+    specId: "docker-swarm-clusters",
+    modelType: DockerSwarmCluster,
+    sectionTitle: "Docker Swarm Clusters",
+  },
+  {
+    specId: "podman-hosts",
+    modelType: PodmanHost,
+    sectionTitle: "Podman Hosts",
+  },
+  {
+    specId: "serverless-functions",
+    modelType: ServerlessFunction,
+    sectionTitle: "Serverless Functions",
+  },
+  {
+    specId: "proxmox-clusters",
+    modelType: ProxmoxCluster,
+    sectionTitle: "Proxmox Clusters",
+  },
+  {
+    specId: "openstack-clouds",
+    modelType: OpenStackCloud,
+    sectionTitle: "OpenStack Clouds",
+  },
+  {
+    specId: "vmware-vcenters",
+    modelType: VMwareVCenter,
+    sectionTitle: "vCenters",
+  },
+  {
+    specId: "xcp-ng-pools",
+    modelType: XcpNgPool,
+    sectionTitle: "XCP-ng Pools",
+  },
+  {
+    specId: "ceph-clusters",
+    modelType: CephCluster,
+    sectionTitle: "Ceph Clusters",
+  },
+  {
+    specId: "storage-arrays",
+    modelType: StorageArray,
+    sectionTitle: "Storage Arrays",
+  },
+  { specId: "iot-fleets", modelType: IoTFleet, sectionTitle: "IoT Fleets" },
 ];
 
 export interface ComponentProps {
@@ -438,6 +643,7 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
     i18n?.resolvedLanguage || i18n?.language || undefined;
   const translator: Translator = useTranslator();
   const [isOpen, setIsOpen] = useState<boolean>(false);
+  const [initialQuery, setInitialQuery] = useState<string>("");
   const theme: Theme = useTheme();
   const themePreference: ThemePreference = useThemePreference();
   // Give feedback is offered once the server says it takes feedback (#6832).
@@ -453,6 +659,7 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
 
   const closePalette: () => void = useCallback((): void => {
     setIsOpen(false);
+    setInitialQuery("");
   }, []);
 
   /*
@@ -557,9 +764,23 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
     };
   }, [openRecordKey]);
 
-  // Toggle from anywhere via the global event bus.
+  // Toggle from anywhere via the global event bus (optionally prefilled with a query, #11668).
   useEffect(() => {
-    const toggle: () => void = (): void => {
+    const toggle: (event?: CustomEvent) => void = (
+      event?: CustomEvent,
+    ): void => {
+      const detail: { open?: boolean; initialQuery?: string } | undefined =
+        event?.detail as { open?: boolean; initialQuery?: string } | undefined;
+      const nextQuery: string =
+        typeof detail?.initialQuery === "string" ? detail.initialQuery : "";
+
+      setInitialQuery(nextQuery);
+
+      if (detail?.open === true) {
+        setIsOpen(true);
+        return;
+      }
+
       setIsOpen((open: boolean) => {
         return !open;
       });
@@ -596,6 +817,7 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
       }
 
       event.preventDefault();
+      setInitialQuery("");
       setIsOpen((open: boolean) => {
         return !open;
       });
@@ -682,9 +904,26 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
   // What the page rows are built from, while the palette is open.
   let pageCatalogEntries: Array<PaletteNavigationCatalogEntry> = [];
   let pageAvailability: PageSearchAvailability | null = null;
+  let browseHint: string | undefined = undefined;
 
   if (isOpen) {
     const essentialsCategory: string = t("navbar.categories.essentials");
+
+    const availableProducts: Array<MoreMenuItem> = moreMenuItems.filter(
+      (item: MoreMenuItem): boolean => {
+        return (
+          getItemPlacement({ item: item, answer: products.answer }) !==
+          ProductPlacement.Off
+        );
+      },
+    );
+
+    browseHint = translator.translateTemplate(
+      "Type to search all {{count}} products, settings, and records",
+      {
+        count: translator.formatNumber(availableProducts.length),
+      },
+    );
 
     // --- pages from the shared catalog -----------------------------------
     const catalogEntries: Array<PaletteNavigationCatalogEntry> = [
@@ -698,14 +937,24 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
           templatePath: (item.activeRoute || item.route).toString(),
         };
       }),
-      ...moreMenuItems
-        .filter((item: MoreMenuItem): boolean => {
-          return (
-            getItemPlacement({ item: item, answer: products.answer }) !==
-            ProductPlacement.Off
-          );
-        })
-        .map((item: MoreMenuItem): PaletteNavigationCatalogEntry => {
+      ...availableProducts.map(
+        (item: MoreMenuItem): PaletteNavigationCatalogEntry => {
+          const placement: ProductPlacement = getItemPlacement({
+            item: item,
+            answer: products.answer,
+          });
+          const product: ProductKey | null = getItemProduct(item);
+          /*
+           * Keep empty-query browse mode focused on Recent + Quick Actions +
+           * Pinned/Essentials (#11668). Every other product stays 100%
+           * searchable when typing (isSearchOnly: true).
+           */
+          const isShownInBrowse: boolean = isProductShownInPaletteBrowse({
+            product,
+            placement,
+            pinned: products.answer.pinned,
+          });
+
           return {
             title: item.title,
             description: item.description,
@@ -715,11 +964,10 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
             category: item.category || essentialsCategory,
             routePath: item.route.toString(),
             templatePath: (item.activeRoute || item.route).toString(),
-            isSearchOnly:
-              getItemPlacement({ item: item, answer: products.answer }) ===
-              ProductPlacement.Hidden,
+            isSearchOnly: !isShownInBrowse,
           };
-        }),
+        },
+      ),
       {
         title: rightElement.title,
         description: rightElement.description,
@@ -1229,7 +1477,7 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
 
       searchProviders = ENTITY_SEARCH_KINDS.filter(
         (kind: EntitySearchKind): boolean => {
-          // Records of a product switched off on the server are not offered.
+          // Scope live fan-out to products active/in-use and not hidden/off (#11668).
           const viewPage: PageMap | undefined = specs.find(
             (spec: PaletteEntitySearchSpec): boolean => {
               return spec.id === kind.specId;
@@ -1239,7 +1487,15 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
             ? getProductOfPage(viewPage)
             : null;
 
-          if (product && offProducts.includes(product)) {
+          if (
+            !isEntitySearchKindScopedIn({
+              specId: kind.specId,
+              product,
+              usage: products.answer.usage,
+              hiddenProducts: products.answer.hidden,
+              offProducts,
+            })
+          ) {
             return false;
           }
 
@@ -1520,6 +1776,8 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
       isOpen={isOpen}
       onClose={closePalette}
       recentStorageKey={PALETTE_RECENTS_STORAGE_KEY}
+      initialQuery={initialQuery}
+      browseHint={browseHint}
       onSearchFoundNothing={recordSearchFoundNothing}
       getFallbackCommands={getFallbackCommands}
     />

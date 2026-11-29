@@ -31,7 +31,7 @@ services:
       - oneuptime-openstack-logs-state:/var/lib/otelcol/file_storage
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       # The name this cloud has in OneUptime: the one its agent reports under.
       - OPENSTACK_CLOUD_NAME=${OPENSTACK_CLOUD_NAME:-openstack}
       # The region this machine serves, which a cloud's Logs page narrows by.

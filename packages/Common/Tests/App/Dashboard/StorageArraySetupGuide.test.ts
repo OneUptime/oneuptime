@@ -573,7 +573,7 @@ describe("the install script", () => {
       expect(command.split("\n")).toEqual([
         `curl -fsSL ${SERVED} -o install.sh`,
         `ONEUPTIME_URL=${URL} \\`,
-        `  ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} \\`,
+        `  ONEUPTIME_INGESTION_KEY=${KEY} \\`,
         `  STORAGE_ARRAY_COLLECTOR_CONFIG=${STORAGE_ARRAY_PLATFORM_SETTINGS[platform].collectorConfigFile} \\`,
         "  bash install.sh",
       ]);
@@ -642,7 +642,7 @@ describe("the install script", () => {
       platform: "flashblade",
     });
     expect(command).not.toContain("ONEUPTIME_URL=");
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
   });
 
   test("before a key is picked, the guide says the script asks for the URL and key", () => {
@@ -743,7 +743,7 @@ describe("the Docker Compose install", () => {
         STORAGE_ARRAY_PLATFORM_SETTINGS[platform];
 
       expect(variables.get("ONEUPTIME_URL")).toBe(URL);
-      expect(variables.get("ONEUPTIME_TELEMETRY_INGESTION_KEY")).toBe(KEY);
+      expect(variables.get("ONEUPTIME_INGESTION_KEY")).toBe(KEY);
       expect(variables.get("STORAGE_ARRAY_NAME")).toBe(
         STORAGE_ARRAY_EXAMPLE_NAME,
       );
@@ -785,7 +785,7 @@ describe("the Docker Compose install", () => {
   test("shows the placeholder, and where to pick a key, until one is picked", () => {
     const guide: SetupGuideContent = noKeyGuideFor("flasharray");
     expect(
-      envVariablesOf(envFileOf(guide)).get("ONEUPTIME_TELEMETRY_INGESTION_KEY"),
+      envVariablesOf(envFileOf(guide)).get("ONEUPTIME_INGESTION_KEY"),
     ).toBe(SETUP_GUIDE_API_KEY_PLACEHOLDER);
     expect(variantOf(guide, "Docker Compose").markdown).toContain(
       `Pick an ingestion key in step 1 to fill in \`${SETUP_GUIDE_API_KEY_PLACEHOLDER}\`.`,
@@ -1171,7 +1171,7 @@ describe("drift guards against agents/StorageArrayAgent", () => {
     const install: string = readAgentFile("install.sh");
     for (const variable of [
       "ONEUPTIME_URL",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "STORAGE_ARRAY_NAME",
       "STORAGE_ARRAY_COLLECTOR_CONFIG",
     ]) {

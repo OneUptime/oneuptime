@@ -1876,3 +1876,57 @@ describe("Host collector OneUptime installed: the install command, run again", (
     },
   );
 });
+
+describe("Infrastructure agent: upgrade by package manager or install script", () => {
+  test("covers apt, dnf, Homebrew, winget, and the install script with the reader's URL", () => {
+    const guide: AgentUpgradeGuide = guideFor(AgentKind.InfrastructureAgent);
+
+    expect(labelsOf(guide)).toEqual([
+      "Debian / Ubuntu (apt)",
+      "RHEL / Fedora (dnf)",
+      "macOS (Homebrew)",
+      "Windows (winget)",
+      "Install script",
+    ]);
+
+    expect(
+      codesOf(methodLabelled(guide, "Debian / Ubuntu (apt)"))[0],
+    ).toContain(
+      "apt-get install --only-upgrade oneuptime-infrastructure-agent",
+    );
+    expect(codesOf(methodLabelled(guide, "RHEL / Fedora (dnf)"))[0]).toContain(
+      "dnf upgrade -y oneuptime-infrastructure-agent",
+    );
+    expect(codesOf(methodLabelled(guide, "macOS (Homebrew)"))[0]).toContain(
+      "brew upgrade oneuptime-infrastructure-agent",
+    );
+    const wingetMethod: AgentUpgradeMethod = methodLabelled(
+      guide,
+      "Windows (winget)",
+    );
+    expect(wingetMethod.steps[0]!.language).toBe("powershell");
+    expect(codesOf(wingetMethod)[0]).toContain(
+      "winget upgrade --id OneUptime.InfrastructureAgent --exact",
+    );
+    expect(codesOf(methodLabelled(guide, "Install script"))[0]).toContain(
+      `${URL}/docs/static/scripts/infrastructure-agent/install.sh`,
+    );
+  });
+});
+
+describe("Android agent: upgrade over ADB or via device manager", () => {
+  test("offers ADB install -r first and device manager fleet rollout second", () => {
+    const guide: AgentUpgradeGuide = guideFor(AgentKind.AndroidAgent);
+
+    expect(labelsOf(guide)).toEqual([
+      "ADB / Direct APK",
+      "Device manager (EMM / MDM)",
+    ]);
+    expect(codesOf(guide.methods[0]!)).toEqual([
+      "adb install -r oneuptime-android-agent.apk",
+    ]);
+    expect(guide.methods[1]!.steps[0]!.description).toContain(
+      "oneuptime-android-agent.apk",
+    );
+  });
+});

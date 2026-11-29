@@ -137,7 +137,16 @@
     "declaredAtTime": "Rapporterad den {{time}}",
     "report": "Incidentrapport",
     "notFound": "Kontrollera länken eller öppna fliken Incidenter på den här sidan.",
-    "notFoundTitle": "Incidenten hittades inte"
+    "notFoundTitle": "Incidenten hittades inte",
+    "searchLabel": "Sök händelser",
+    "searchPlaceholder": "Sök händelser",
+    "filterByResourceLabel": "Filtrera efter resurs",
+    "allResources": "Alla resurser",
+    "clearFilters": "Rensa filter",
+    "noMatchingTitle": "Inga matchande händelser",
+    "noMatchingDescription": "Prova att justera sökningen eller resursfiltret.",
+    "loadOlder": "Läs in äldre händelser",
+    "showingCount": "Visar {{shown}} av {{total}}"
   },
   "announcements": {
     "title": "Meddelanden",
@@ -199,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "Prenumerera via e-post",
@@ -250,7 +260,9 @@
       "description": "Alla våra uppdateringar skickas som JSON POST-förfrågningar till den här webhook-URL:en.",
       "webhookUrl": "Webhook-URL",
       "webhookUrlDescription": "En JSON POST-förfrågan skickas till den här URL:en vid varje händelse på statussidan.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Ange den webhook-URL du prenumererar med",
+      "manageDescription": "Vi skickar en länk för att hantera prenumerationen till den här webhook-URL:en."
     },
     "resources": {
       "all": "Prenumerera på alla resurser",
@@ -279,7 +291,10 @@
       "title": "Bekräfta prenumeration",
       "success": "Prenumeration bekräftad",
       "linkNotValid": "Den här länken för att bekräfta din prenumeration har gått ut eller är ogiltig. En länk fungerar i 24 timmar efter att den skickats. Prenumerera igen för att få en ny.",
-      "subscribeAgain": "Prenumerera igen"
+      "subscribeAgain": "Prenumerera igen",
+      "successTitle": "Prenumeration bekräftad",
+      "returnToStatusPage": "Tillbaka till statussidan",
+      "managePreferences": "Hantera inställningar"
     },
     "unsubscribe": {
       "title": "Avsluta prenumeration",
@@ -418,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Drivs av OneUptime"
+    "poweredBy": "Drivs av OneUptime",
+    "rssFeed": "RSS-flöde"
   },
   "statusNames": {
     "identified": "Identifierad",

@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`DATABASE_ENDPOINT` はエージェントの接続先です（データベースのマシン上で動かす場合は `host.docker.internal:<port>`）。`DATABASE_SERVER_ADDRESS` はデータベースの ID で、**アプリケーション** がデータベースに接続するときに使うホスト名です。`localhost` にはしないでください。この値は変えないでください。変更すると 2 つ目のデータベースとして登録されます。",
   "In a hand-written `.env`, single-quote the password and write every `$` in it as `$$`: the collector expands `$$` and `${...}` inside it once more. The first line says so, in the words of the `.env` the install script writes — and the script, re-run on this folder, reads the file the same way.":
     "手書きの `.env` では、パスワードを一重引用符で囲み、その中の `$` をすべて `$$` と書いてください。コレクターはその中の `$$` と `${...}` をもう一度展開します。1 行目には、インストールスクリプトが書き込む `.env` と同じ言葉でそのことが書かれており、このフォルダーで再実行したスクリプトも同じようにファイルを読み取ります。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_API_KEY>` に入ります。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_INGESTION_KEY>` に入ります。",
   "After the first collection (about one `DATABASE_COLLECTION_INTERVAL`, 30 seconds by default) the database appears under **Databases** — or, when OneUptime already shows it from traces or containers at the same address, its **Engine metrics** status turns to Connected and its Overview charts the engine.":
     "最初の収集の後（約 1 回分の `DATABASE_COLLECTION_INTERVAL`、デフォルトでは 30 秒）、データベースは **データベース** に表示されます。OneUptime が同じアドレスのトレースやコンテナからすでにそのデータベースを表示している場合は、その **エンジンのメトリクス** の状態が「接続済み」に変わり、概要にエンジンのグラフが表示されます。",
   "If nothing arrives, run the diagnostic script where the agent runs. It checks the container, the identity in `.env`, the connection to the database, the collector's log and the ingestion key, and names the most likely problem:":
@@ -49,8 +49,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 変数 | 必須 | 説明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime URL |":
     "| `ONEUPTIME_URL` | はい | OneUptime の URL |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | 上で選んだテレメトリの取り込みキー |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
+    "| `ONEUPTIME_INGESTION_KEY` | はい | 上で選んだテレメトリの取り込みキー |",
   "| `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached` |":
     "| `DATABASE_SYSTEM` | はい | `db.system.name` として記録されるエンジン: `postgresql`、`mysql`、`mariadb`、`redis`、`valkey`、`keydb`、`dragonfly`、`mongodb`、`microsoft.sql_server`、`oracle.db`、`elasticsearch`、`opensearch`、または `memcached` |",
   "| `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to (a `http://` or `https://` URL for Elasticsearch / OpenSearch) |":

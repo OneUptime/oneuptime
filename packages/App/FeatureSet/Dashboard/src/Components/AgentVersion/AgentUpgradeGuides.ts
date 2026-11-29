@@ -701,6 +701,124 @@ function getResourceAiAgentGuide(
 }
 
 /*
+ * The Infrastructure Agent (agents/InfrastructureAgent, used by legacy
+ * Server / VM monitors): upgraded through whichever package manager or
+ * install script put it on the server, then restarted.
+ */
+function getInfrastructureAgentGuide(oneuptimeUrl: string): AgentUpgradeGuide {
+  const baseUrl: string = oneuptimeUrl.replace(/\/+$/, "");
+
+  return {
+    methods: [
+      {
+        label: translationKey("Debian / Ubuntu (apt)"),
+        steps: [
+          {
+            title: translationKey("Upgrade the package and restart the agent"),
+            description: translationKey(
+              "Run this on the server. Restart the service so the new release takes over.",
+            ),
+            code: "sudo apt-get update && sudo apt-get install --only-upgrade oneuptime-infrastructure-agent && sudo oneuptime-infrastructure-agent restart",
+          },
+        ],
+      },
+      {
+        label: translationKey("RHEL / Fedora (dnf)"),
+        steps: [
+          {
+            title: translationKey("Upgrade the package and restart the agent"),
+            description: translationKey(
+              "Run this on the server (use yum where dnf is not available).",
+            ),
+            code: "sudo dnf upgrade -y oneuptime-infrastructure-agent && sudo oneuptime-infrastructure-agent restart",
+          },
+        ],
+      },
+      {
+        label: translationKey("macOS (Homebrew)"),
+        steps: [
+          {
+            title: translationKey("Upgrade the formula and restart the agent"),
+            description: translationKey("Run this on the Mac."),
+            code: "brew upgrade oneuptime-infrastructure-agent && sudo oneuptime-infrastructure-agent restart",
+          },
+        ],
+      },
+      {
+        label: translationKey("Windows (winget)"),
+        steps: [
+          {
+            title: translationKey("Stop, upgrade and start the agent"),
+            description: translationKey(
+              "Run in an Administrator Command Prompt or PowerShell. Stop the service first so winget can replace the binary.",
+            ),
+            language: "powershell",
+            code: [
+              "oneuptime-infrastructure-agent stop",
+              "winget upgrade --id OneUptime.InfrastructureAgent --exact",
+              "oneuptime-infrastructure-agent start",
+            ].join("\n"),
+          },
+        ],
+      },
+      {
+        label: translationKey("Install script"),
+        steps: [
+          {
+            title: translationKey(
+              "Re-run the install script and restart the agent",
+            ),
+            description: translationKey(
+              "Run this on the server. Your existing configuration is kept.",
+            ),
+            code: `curl -sSL ${baseUrl}/docs/static/scripts/infrastructure-agent/install.sh | sudo bash && sudo oneuptime-infrastructure-agent restart`,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/*
+ * The Android Agent (agents/AndroidAgent, Android kiosks and managed
+ * devices under Hosts): upgraded over ADB with `adb install -r` or by
+ * uploading the release APK to the fleet's device manager (EMM / MDM).
+ */
+function getAndroidAgentGuide(): AgentUpgradeGuide {
+  return {
+    methods: [
+      {
+        label: translationKey("ADB / Direct APK"),
+        steps: [
+          {
+            title: translationKey(
+              "Download the newest APK and install over the existing app",
+            ),
+            description: translationKey(
+              "Download oneuptime-android-agent.apk from the latest OneUptime release and run this over ADB. Managed configuration and READ_LOGS permissions are kept across upgrades.",
+            ),
+            code: "adb install -r oneuptime-android-agent.apk",
+          },
+        ],
+      },
+      {
+        label: translationKey("Device manager (EMM / MDM)"),
+        steps: [
+          {
+            title: translationKey(
+              "Upload the newest APK to your device manager",
+            ),
+            description: translationKey(
+              "Download oneuptime-android-agent.apk from the latest OneUptime release, upload it to Esper, Intune, Workspace ONE or SOTI (or approve the update in Managed Google Play), and converge the fleet. Existing settings and permissions are preserved.",
+            ),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/*
  * The upgrade guide for a kind of agent, or null for a kind OneUptime does
  * not release (its version is never outdated, so nothing asks for one).
  */
@@ -786,6 +904,10 @@ export function getAgentUpgradeGuide(
         download: getXcpNgAgentDownloadCommand(oneuptimeUrl),
         recreate: XCP_NG_AGENT_RECREATE_COMMAND,
       });
+    case AgentKind.InfrastructureAgent:
+      return getInfrastructureAgentGuide(oneuptimeUrl);
+    case AgentKind.AndroidAgent:
+      return getAndroidAgentGuide();
     default:
       return null;
   }

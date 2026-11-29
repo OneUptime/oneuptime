@@ -137,7 +137,16 @@
     "declaredAtTime": "Declarado em {{time}}",
     "report": "Relatório de incidente",
     "notFound": "Verifique o link ou abra a aba Incidentes desta página.",
-    "notFoundTitle": "Incidente não encontrado"
+    "notFoundTitle": "Incidente não encontrado",
+    "searchLabel": "Pesquisar incidentes",
+    "searchPlaceholder": "Pesquisar incidentes",
+    "filterByResourceLabel": "Filtrar por recurso",
+    "allResources": "Todos os recursos",
+    "clearFilters": "Limpar filtros",
+    "noMatchingTitle": "Nenhum incidente correspondente",
+    "noMatchingDescription": "Tente ajustar sua pesquisa ou o filtro de recursos.",
+    "loadOlder": "Carregar incidentes mais antigos",
+    "showingCount": "Mostrando {{shown}} de {{total}}"
   },
   "announcements": {
     "title": "Anúncios",
@@ -199,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "Inscrever-se por e-mail",
@@ -250,7 +260,9 @@
       "description": "Todas as nossas atualizações serão enviadas como requisições JSON POST para esta URL de webhook.",
       "webhookUrl": "URL do webhook",
       "webhookUrlDescription": "Uma requisição JSON POST será enviada para esta URL a cada evento da página de status.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Informe a URL de webhook usada na sua inscrição",
+      "manageDescription": "Enviaremos um link para gerenciar a inscrição para esta URL de webhook."
     },
     "resources": {
       "all": "Inscrever-se em todos os recursos",
@@ -279,7 +291,10 @@
       "title": "Confirmar inscrição",
       "success": "Inscrição confirmada com sucesso",
       "linkNotValid": "Este link para confirmar sua inscrição expirou ou não é válido. Um link funciona por 24 horas após o envio. Para receber um novo, inscreva-se novamente.",
-      "subscribeAgain": "Inscrever-se novamente"
+      "subscribeAgain": "Inscrever-se novamente",
+      "successTitle": "Inscrição confirmada",
+      "returnToStatusPage": "Voltar à página de status",
+      "managePreferences": "Gerenciar preferências"
     },
     "unsubscribe": {
       "title": "Cancelar inscrição",
@@ -418,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Desenvolvido por OneUptime"
+    "poweredBy": "Desenvolvido por OneUptime",
+    "rssFeed": "Feed RSS"
   },
   "statusNames": {
     "identified": "Identificado",

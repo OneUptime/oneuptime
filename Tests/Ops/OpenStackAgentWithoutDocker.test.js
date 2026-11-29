@@ -570,7 +570,7 @@ describe("install.sh --without-docker", () => {
     );
     expect(systemdRead(run.envFile)).toEqual({
       ONEUPTIME_URL: URL,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+      ONEUPTIME_INGESTION_KEY: KEY,
       OPENSTACK_CLOUD_NAME: name,
       OPENSTACK_AUTH_URL: AUTH_URL,
       OPENSTACK_EXPORTER_CLOUDS: "[RegionOne]",

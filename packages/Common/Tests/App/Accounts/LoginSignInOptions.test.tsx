@@ -1266,7 +1266,7 @@ describe("The other ways to sign in", () => {
       expect(screen.queryByText("or")).not.toBeInTheDocument();
     });
 
-    test("with Google: under Sign Up, 'or', then Continue with Google, then Sign up with Microsoft", async () => {
+    test("with Google: Continue with Google, then Sign up with Microsoft, then 'or' above the email form", async () => {
       googleClientIdForTest = "google-client-id";
       microsoftClientIdForTest = "microsoft-client-id";
       await renderRegister();
@@ -1278,9 +1278,9 @@ describe("The other ways to sign in", () => {
 
       expect(screen.getAllByTestId("sign-up-options-divider")).toHaveLength(1);
       expect(divider).toHaveTextContent(/^or$/);
-      expect(comesAfter(divider, submit)).toBe(true);
-      expect(comesAfter(googleOption(), divider)).toBe(true);
       expect(comesAfter(microsoftOption(), googleOption())).toBe(true);
+      expect(comesAfter(divider, microsoftOption())).toBe(true);
+      expect(comesAfter(submit, divider)).toBe(true);
       expect(googleOption()).toHaveAccessibleName("Continue with Google");
       expect(googleOption()).toHaveAttribute("href", GOOGLE_ROUTE);
       expect(googleOption()).toHaveClass("ou-google-sign-in");
@@ -1290,20 +1290,23 @@ describe("The other ways to sign in", () => {
       );
       expect(googleOption().parentElement).toHaveClass("space-y-3");
       expect(
-        comesAfter(
-          screen.getByTestId("register-have-account"),
-          microsoftOption(),
-        ),
+        comesAfter(screen.getByTestId("register-have-account"), submit),
       ).toBe(true);
     });
 
-    test("with Google alone: 'or', then Continue with Google", async () => {
+    test("with Google alone: Continue with Google, then 'or' above the email form", async () => {
       googleClientIdForTest = "google-client-id";
       await renderRegister();
 
       expect(
         comesAfter(
+          screen.getByTestId("sign-up-options-divider"),
           googleOption(),
+        ),
+      ).toBe(true);
+      expect(
+        comesAfter(
+          screen.getByTestId("Sign Up"),
           screen.getByTestId("sign-up-options-divider"),
         ),
       ).toBe(true);
@@ -1330,7 +1333,7 @@ describe("The other ways to sign in", () => {
       });
     });
 
-    test("with it: under Sign Up, 'or', then Sign up with Microsoft, drawn like the sign-in page's options", async () => {
+    test("with Microsoft alone: Sign up with Microsoft, then 'or' above the email form, drawn like the sign-in page's options", async () => {
       microsoftClientIdForTest = "microsoft-client-id";
       await renderRegister();
 
@@ -1340,20 +1343,17 @@ describe("The other ways to sign in", () => {
       );
 
       expect(divider).toHaveTextContent(/^or$/);
-      expect(comesAfter(divider, submit)).toBe(true);
-      expect(comesAfter(microsoftOption(), divider)).toBe(true);
+      expect(comesAfter(divider, microsoftOption())).toBe(true);
+      expect(comesAfter(submit, divider)).toBe(true);
       expect(microsoftOption()).toHaveAccessibleName("Sign up with Microsoft");
       expect(microsoftOption()).toHaveAttribute("href", MICROSOFT_ROUTE);
       expect(microsoftOption()).toHaveClass(...optionClasses("ready"));
       /*
-       * The way back to sign in stays under it. A self-hosted server (as
+       * The way back to sign in stays under the form. A self-hosted server (as
        * here) never asks for a card, so "No credit card required." is gone.
        */
       expect(
-        comesAfter(
-          screen.getByTestId("register-have-account"),
-          microsoftOption(),
-        ),
+        comesAfter(screen.getByTestId("register-have-account"), submit),
       ).toBe(true);
       expect(
         screen.queryByText(english.register.noCreditCard),

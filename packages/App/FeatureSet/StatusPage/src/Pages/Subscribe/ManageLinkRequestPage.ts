@@ -4,7 +4,7 @@ import PageMap from "../../Utils/PageMap";
  * Where a visitor asks for a new link to manage their subscription: the
  * Subscribe page of a channel the status page offers, whose Manage Existing
  * Subscription tab sends the link to the subscription's own contact. Email,
- * SMS, Slack and Microsoft Teams have that tab; webhooks do not. The first
+ * SMS, Slack, Microsoft Teams and webhooks all have that tab. The first
  * channel the page offers, in the order the Subscribe side menu lists them.
  *
  * The manage page shows it when its link has expired or is not valid, and
@@ -20,6 +20,7 @@ export interface ManageLinkChannels {
   enableSMSSubscribers: boolean;
   enableSlackSubscribers: boolean;
   enableMicrosoftTeamsSubscribers: boolean;
+  enableWebhookSubscribers?: boolean | undefined;
 }
 
 interface ChannelPages {
@@ -56,6 +57,13 @@ const CHANNEL_PAGES: ReadonlyArray<ChannelPages> = [
     },
     page: PageMap.SUBSCRIBE_MICROSOFT_TEAMS,
     previewPage: PageMap.PREVIEW_SUBSCRIBE_MICROSOFT_TEAMS,
+  },
+  {
+    isOffered: (channels: ManageLinkChannels): boolean => {
+      return Boolean(channels.enableWebhookSubscribers);
+    },
+    page: PageMap.SUBSCRIBE_WEBHOOKS,
+    previewPage: PageMap.PREVIEW_SUBSCRIBE_WEBHOOKS,
   },
 ];
 

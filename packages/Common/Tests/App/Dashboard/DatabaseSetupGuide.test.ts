@@ -488,7 +488,7 @@ describe.each(SYSTEMS)("the %s guide on the product page", (system: string) => {
       "The first line downloads the script as `install.sh`, so you can read it before you run it.",
     );
     expect(installCommandOf(script)).toBe(
-      `ONEUPTIME_URL=${URL} ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} DATABASE_SYSTEM=${system} bash install.sh`,
+      `ONEUPTIME_URL=${URL} ONEUPTIME_INGESTION_KEY=${KEY} DATABASE_SYSTEM=${system} bash install.sh`,
     );
     // It asks for the rest, never for what the command line already gives.
     expect(script).not.toContain("your OneUptime URL");
@@ -516,9 +516,7 @@ describe.each(SYSTEMS)("the %s guide on the product page", (system: string) => {
       }),
     );
     expect(envBlockOf(compose)).toContain(`\nONEUPTIME_URL=${URL}\n`);
-    expect(envBlockOf(compose)).toContain(
-      `\nONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}\n`,
-    );
+    expect(envBlockOf(compose)).toContain(`\nONEUPTIME_INGESTION_KEY=${KEY}\n`);
     expect(envBlockOf(compose)).toContain(`\nDATABASE_SYSTEM=${system}\n`);
     expect(envBlockOf(compose)).toMatch(/\nDATABASE_SERVER_ID=$/);
     expect(compose).toContain("```bash\ndocker compose up -d\n```");
@@ -910,7 +908,7 @@ describe("before a key is picked", () => {
       const commands: Array<string> = installCommandsOf(markdown);
       expect(commands.length).toBeGreaterThanOrEqual(3);
       for (const command of commands) {
-        expect(command).not.toContain("ONEUPTIME_TELEMETRY_INGESTION_KEY");
+        expect(command).not.toContain("ONEUPTIME_INGESTION_KEY");
         expect(command).not.toContain("ONEUPTIME_URL");
         expect(command).not.toContain(SETUP_GUIDE_API_KEY_PLACEHOLDER);
       }
@@ -918,7 +916,7 @@ describe("before a key is picked", () => {
       // The hand-written .env shows where the key goes, and says so.
       const compose: string = variantOf(guide, "Docker Compose");
       expect(envBlockOf(compose)).toContain(
-        `\nONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}\n`,
+        `\nONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}\n`,
       );
       expect(compose).toContain(
         `Pick an ingestion key in step 1 to fill in \`${SETUP_GUIDE_API_KEY_PLACEHOLDER}\`.`,
@@ -942,7 +940,7 @@ describe("before a key is picked", () => {
       engine: "postgresql",
     });
     expect(installCommandOf(variantOf(withKey, "Install script"))).toBe(
-      `ONEUPTIME_URL=${URL} ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} DATABASE_SYSTEM=postgresql bash install.sh`,
+      `ONEUPTIME_URL=${URL} ONEUPTIME_INGESTION_KEY=${KEY} DATABASE_SYSTEM=postgresql bash install.sh`,
     );
   });
 
@@ -962,7 +960,7 @@ describe("before a key is picked", () => {
     });
     const script: string = variantOf(guide, "Install script");
     expect(installCommandOf(script)).toBe(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} DATABASE_SYSTEM=postgresql bash install.sh`,
+      `ONEUPTIME_INGESTION_KEY=${KEY} DATABASE_SYSTEM=postgresql bash install.sh`,
     );
     expect(script).toContain(
       "The script asks for your OneUptime URL, the endpoint",
@@ -978,7 +976,7 @@ describe("before a key is picked", () => {
       variantOf(guide, "Install script"),
     );
     expect(command).toBe(
-      `ONEUPTIME_URL=${URL} ONEUPTIME_TELEMETRY_INGESTION_KEY='it'\\''s $ecret; really' DATABASE_SYSTEM=postgresql bash install.sh`,
+      `ONEUPTIME_URL=${URL} ONEUPTIME_INGESTION_KEY='it'\\''s $ecret; really' DATABASE_SYSTEM=postgresql bash install.sh`,
     );
     const words: Array<string> = command
       .replace(/ bash install\.sh$/, "")
@@ -1020,7 +1018,7 @@ describe("a database's own guide", () => {
 
   test("installs for this database: its identity and id on the command line, after the URL and key", () => {
     expect(installCommandOf(variantOf(guide, "Install script"))).toBe(
-      `ONEUPTIME_URL=${URL} ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} DATABASE_SYSTEM=postgresql DATABASE_SERVER_ADDRESS=db.prod.internal DATABASE_SERVER_PORT=5432 DATABASE_SERVER_ID=${DATABASE_ID} bash install.sh`,
+      `ONEUPTIME_URL=${URL} ONEUPTIME_INGESTION_KEY=${KEY} DATABASE_SYSTEM=postgresql DATABASE_SERVER_ADDRESS=db.prod.internal DATABASE_SERVER_PORT=5432 DATABASE_SERVER_ID=${DATABASE_ID} bash install.sh`,
     );
     expect(envBlockOf(variantOf(guide, "Docker Compose"))).toContain(
       `\nDATABASE_SERVER_ID=${DATABASE_ID}`,
@@ -1238,7 +1236,7 @@ describe("a Kubernetes database's guide", () => {
       "kubectl -n cache create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml",
     );
     expect(kubernetes).toContain(
-      `--from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='${KEY}'`,
+      `--from-literal=ONEUPTIME_INGESTION_KEY='${KEY}'`,
     );
     expect(kubernetes).toContain(
       getDatabaseAgentKubernetesManifest({
@@ -1290,7 +1288,7 @@ describe("a Kubernetes database's guide", () => {
       "Kubernetes",
     );
     expect(kubernetes).toContain(
-      `--from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='${SETUP_GUIDE_API_KEY_PLACEHOLDER}'`,
+      `--from-literal=ONEUPTIME_INGESTION_KEY='${SETUP_GUIDE_API_KEY_PLACEHOLDER}'`,
     );
     expect(kubernetes).toContain("Pick an ingestion key in step 1");
   });
@@ -1328,7 +1326,7 @@ describe("a row the guide cannot fully prefill", () => {
       dbSystem: "postgresql",
     });
     expect(installCommandOf(variantOf(guide, "Install script"))).toBe(
-      `ONEUPTIME_URL=${URL} ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} DATABASE_SYSTEM=postgresql DATABASE_SERVER_ID=${DATABASE_ID} bash install.sh`,
+      `ONEUPTIME_URL=${URL} ONEUPTIME_INGESTION_KEY=${KEY} DATABASE_SYSTEM=postgresql DATABASE_SERVER_ID=${DATABASE_ID} bash install.sh`,
     );
     expect(guide.intro).toContain(
       "the install script asks for the host name your applications use to reach it, and in the samples below replace `db.example.com` with that name",
@@ -1348,7 +1346,7 @@ describe("a row the guide cannot fully prefill", () => {
       variantOf(guide, "Install script"),
     );
     expect(command).toBe(
-      `ONEUPTIME_URL=${URL} ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} DATABASE_SYSTEM=microsoft.sql_server DATABASE_SERVER_ADDRESS=sql1.corp.example.com DATABASE_SERVER_ID=${DATABASE_ID} bash install.sh`,
+      `ONEUPTIME_URL=${URL} ONEUPTIME_INGESTION_KEY=${KEY} DATABASE_SYSTEM=microsoft.sql_server DATABASE_SERVER_ADDRESS=sql1.corp.example.com DATABASE_SERVER_ID=${DATABASE_ID} bash install.sh`,
     );
     expect(command).not.toContain("\\");
     expect(guide.intro).toContain("named instance `inst01`");
@@ -1458,7 +1456,7 @@ describe("the agent's own files back what the guide says", () => {
       /if \[ -z "\$ONEUPTIME_URL" \]; then\n\s+prompt_required ONEUPTIME_URL/,
     );
     expect(installScript).toMatch(
-      /if \[ -z "\$ONEUPTIME_TELEMETRY_INGESTION_KEY" \]; then\n\s+prompt_required ONEUPTIME_TELEMETRY_INGESTION_KEY/,
+      /if \[ -z "\$ONEUPTIME_INGESTION_KEY" \]; then\n\s+prompt_required ONEUPTIME_INGESTION_KEY/,
     );
     expect(installScript).toMatch(/if \[ -z "\$DATABASE_SYSTEM" \]; then/);
     expect(installScript).toMatch(

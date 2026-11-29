@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}}は作成されませんでした。",
   "The {{itemName}} was not saved.": "{{itemName}}は保存されませんでした。",
   "The {{itemName}} could not be loaded.": "{{itemName}}を読み込めませんでした。",
-  "Page Did Not Load": "ページを読み込めませんでした"
+  "Page Did Not Load": "ページを読み込めませんでした",
+  "Could Not Load Dashboard": "ダッシュボードを読み込めませんでした",
+  "We could not load this dashboard right now due to a server or network error.": "サーバーまたはネットワークエラーのため、現在このダッシュボードを読み込めませんでした。",
+  "Try again in a moment, or check your internet connection.": "しばらくしてからもう一度お試しいただくか、インターネット接続を確認してください。",
+  "Refreshing": "更新中",
+  "Reset Zoom": "ズームをリセット",
+  "Reset to the time range before the zoom": "ズーム前の時間範囲に戻す",
+  "Auto-refresh settings": "自動更新設定",
+  "Full Screen": "全画面表示",
+  "Exit Full Screen": "全画面表示を終了",
+  "Untitled Dashboard": "無題のダッシュボード",
+  "Switch language": "言語を切り替え"
 }

@@ -32,7 +32,7 @@ services:
       # - /etc/machine-id:/etc/machine-id:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - PROXMOX_CLUSTER_NAME=${PROXMOX_CLUSTER_NAME:-proxmox-cluster}
       # Address (host:port, no scheme) of prometheus-pve-exporter. The
       # default points at the bundled exporter service below.
@@ -276,7 +276,7 @@ services:
     #   - ./pve-root-ca.pem:/etc/oneuptime/pve-root-ca.pem:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=proxmox
       # Must match the collector's, so the agent serves the same cluster.
       - PROXMOX_CLUSTER_NAME=${PROXMOX_CLUSTER_NAME:-proxmox-cluster}

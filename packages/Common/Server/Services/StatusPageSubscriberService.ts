@@ -2460,6 +2460,8 @@ export class Service extends ProjectReferencesService<Model> {
         subscriberEmail: true,
         subscriberPhone: true,
         slackWorkspaceName: true,
+        microsoftTeamsWorkspaceName: true,
+        subscriberWebhook: true,
         statusPageResources: true,
         isSubscribedToAllResources: true,
         statusPageEventTypes: true,

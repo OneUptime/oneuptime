@@ -247,6 +247,7 @@ import {
   LAPTOP_WIDTH_IN_PX,
   WIDE_DESKTOP_WIDTH_IN_PX,
 } from "../../ResponsiveVisibility";
+import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Alert from "../../../Models/DatabaseModels/Alert";
@@ -254,21 +255,27 @@ import Dashboard from "../../../Models/DatabaseModels/Dashboard";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import Project from "../../../Models/DatabaseModels/Project";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
+import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
 import Service from "../../../Models/DatabaseModels/Service";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
+import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import Route from "../../../Types/API/Route";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import Color from "../../../Types/Color";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import ProductKey from "../../../Types/Product/ProductKey";
+import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 
 const PROJECT_ID: string = "65f00000000000000000cccc";
 const OTHER_PROJECT_ID: string = "65f00000000000000000dddd";
@@ -348,6 +355,7 @@ interface ProjectData {
   notOperationalMonitors: Array<Monitor>;
   totalMonitors: number;
   ongoing: Array<ScheduledMaintenance>;
+  exceptions?: Array<TelemetryException> | undefined;
   upcoming: Array<ScheduledMaintenance>;
   slosAtRisk: Array<ServiceLevelObjective>;
   totalSlos: number;
@@ -494,6 +502,10 @@ function answer(): void {
       rows = project.notOperationalMonitors;
     } else if (request.modelType === ServiceLevelObjective) {
       rows = project.slosAtRisk;
+    } else if (request.modelType === TelemetryException) {
+      rows = project.exceptions || [];
+    } else if (request.modelType === SecurityCase) {
+      rows = [];
     } else if (request.modelType === ScheduledMaintenance) {
       const ids: Array<string> = (
         request.query["currentScheduledMaintenanceStateId"] as Includes
@@ -624,6 +636,7 @@ function newProjectAnswer(): Record<string, unknown> {
 
 beforeEach(() => {
   window.localStorage.clear();
+  ProjectProducts.reset();
   currentProjectId = new ObjectID(PROJECT_ID);
   grantedPermissions = OWNER;
   projects = new Map<string, ProjectData>([
@@ -1847,5 +1860,85 @@ describe("what may be created", () => {
 
     expect(screen.getByTestId("home-search")).toBeVisible();
     expect(screen.queryByTestId("home-quick-actions")).toBeNull();
+  });
+});
+
+describe("product-aware Home for non-monitor projects (#11668)", () => {
+  afterEach(() => {
+    ProjectProducts.reset();
+  });
+
+  test("a project with Kubernetes and Logs active and zero synthetic monitors shows Operational, All Clear, and dynamic resources", async () => {
+    const k8sOnly: ProjectData = newProject();
+    k8sOnly.counts.set(KubernetesCluster, 2);
+    projects.set(PROJECT_ID, k8sOnly);
+
+    ProjectProducts.setAnswer(PROJECT_ID, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: {
+        [ProductKey.Kubernetes]: ProductUsage.InUse,
+        [ProductKey.Logs]: ProductUsage.InUse,
+        [ProductKey.Monitors]: ProductUsage.NotSetUp,
+      },
+    });
+
+    await renderHome();
+
+    expect(screen.getByTestId("home-project-health")).toHaveAttribute(
+      "data-health",
+      "operational",
+    );
+    expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
+      "All systems operational",
+    );
+    expect(screen.getByTestId("home-health-summary")).toHaveTextContent(
+      "2 active products are running, and there are no open incidents, alerts, or issues.",
+    );
+    expect(screen.getByTestId("home-attention-empty")).toHaveAttribute(
+      "data-state",
+      "all-clear",
+    );
+    expect(screen.getByTestId("home-resource-kubernetes")).toHaveTextContent(
+      "Kubernetes2",
+    );
+    expect(screen.getByTestId("home-resource-logs-active")).toHaveTextContent(
+      "Active",
+    );
+  });
+
+  test("an active Exceptions product with unresolved exceptions surfaces them in Needs Attention and the health verdict", async () => {
+    const excProject: ProjectData = newProject();
+    excProject.exceptions = [
+      Object.assign(new TelemetryException(), {
+        _id: "65f000000000000000090001",
+        exceptionType: "ReferenceError",
+        message: "checkoutSession is not defined",
+        occuranceCount: 15,
+        unhandled: true,
+        lastSeenAt: new Date(),
+      }),
+    ];
+    projects.set(PROJECT_ID, excProject);
+
+    ProjectProducts.setAnswer(PROJECT_ID, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: {
+        [ProductKey.Exceptions]: ProductUsage.InUse,
+        [ProductKey.Monitors]: ProductUsage.NotSetUp,
+      },
+    });
+
+    await renderHome();
+
+    expect(screen.getByTestId("home-project-health")).toHaveAttribute(
+      "data-health",
+      "needs-attention",
+    );
+    expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
+      "1 issue needs attention",
+    );
+    expect(
+      screen.getByTestId("home-attention-group-exceptions"),
+    ).toHaveTextContent("ReferenceError");
   });
 });

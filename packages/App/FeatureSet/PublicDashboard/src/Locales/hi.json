@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}} नहीं बना।",
   "The {{itemName}} was not saved.": "{{itemName}} सहेजा नहीं गया।",
   "The {{itemName}} could not be loaded.": "{{itemName}} लोड नहीं हो सके।",
-  "Page Did Not Load": "पेज लोड नहीं हुआ"
+  "Page Did Not Load": "पेज लोड नहीं हुआ",
+  "Could Not Load Dashboard": "डैशबोर्ड लोड नहीं हो सका",
+  "We could not load this dashboard right now due to a server or network error.": "सर्वर या नेटवर्क त्रुटि के कारण हम अभी यह डैशबोर्ड लोड नहीं कर सके।",
+  "Try again in a moment, or check your internet connection.": "थोड़ी देर में फिर से प्रयास करें, या अपना इंटरनेट कनेक्शन जांचें।",
+  "Refreshing": "रीफ़्रेश हो रहा है",
+  "Reset Zoom": "ज़ूम रीसेट करें",
+  "Reset to the time range before the zoom": "ज़ूम से पहले की समय सीमा पर रीसेट करें",
+  "Auto-refresh settings": "ऑटो-रीफ़्रेश सेटिंग्स",
+  "Full Screen": "फ़ुल स्क्रीन",
+  "Exit Full Screen": "फ़ुल स्क्रीन से बाहर निकलें",
+  "Untitled Dashboard": "शीर्षकहीन डैशबोर्ड",
+  "Switch language": "भाषा बदलें"
 }

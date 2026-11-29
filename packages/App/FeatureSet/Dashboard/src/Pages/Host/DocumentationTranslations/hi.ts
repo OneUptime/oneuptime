@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "होस्ट से आपके OneUptime इंस्टेंस तक नेटवर्क पहुँच",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "इसे उस डायरेक्टरी में `config.yaml` के रूप में सहेजें जहाँ से आप `docker run` चलाएँगे — चरण 3 इसे कंटेनर में माउंट करता है।",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "`<YOUR_API_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "`<YOUR_INGESTION_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`, `--pid host` और `/hostfs` बाइंड माउंट की वजह से `hostmetrics` और `process` स्क्रेपर CPU, मेमोरी, डिस्क और हर प्रक्रिया की जानकारी कंटेनर के बजाय होस्ट कर्नेल से पढ़ते हैं। इनके बिना आपको केवल कलेक्टर कंटेनर के अपने मेट्रिक्स दिखेंगे।",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "आपको यह दिखना चाहिए:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "कलेक्टर और Kubernetes AI एजेंट, साथ ही हर नोड पर एक `-logs` और एक `-ebpf` पॉड। उनके `Running` होते ही क्लस्टर अपने-आप **Kubernetes** सेक्शन में दिखता है, आमतौर पर एक-दो मिनट के भीतर।",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI एजेंट (डिफ़ॉल्ट रूप से चालू, केवल-पढ़ने वाला)।** `kubernetes-agent-ai-agent` पॉड उसी API कुंजी से OneUptime AI को केवल-पढ़ने वाले kubectl (`get`, `describe`, `logs`, `events`, `top`) से इस क्लस्टर की घटनाओं और अलर्ट की जाँच करने देता है, और जब तक आप बाद में उसे लिखने की अनुमति न दें, वह कुछ नहीं बदल सकता। उसे देखने के लिए क्लस्टर खोलें और **एआई → एजेंट** पर जाएँ। इसकी ज़रूरत नहीं? `--set aiAgent.enabled=true` के बजाय `--set aiAgent.enabled=false` के साथ इंस्टॉल करें।",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI एजेंट (डिफ़ॉल्ट रूप से चालू, केवल-पढ़ने वाला)।** `kubernetes-agent-ai-agent` पॉड उसी इंजेशन कुंजी से OneUptime AI को केवल-पढ़ने वाले kubectl (`get`, `describe`, `logs`, `events`, `top`) से इस क्लस्टर की घटनाओं और अलर्ट की जाँच करने देता है, और जब तक आप बाद में उसे लिखने की अनुमति न दें, वह कुछ नहीं बदल सकता। उसे देखने के लिए क्लस्टर खोलें और **एआई → एजेंट** पर जाएँ। इसकी ज़रूरत नहीं? `--set aiAgent.enabled=true` के बजाय `--set aiAgent.enabled=false` के साथ इंस्टॉल करें।",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "नेमस्पेस नियम तय करते हैं कि एजेंट हर नेमस्पेस से क्या इकट्ठा करे। सिर्फ़ `default`, `production` और `staging` से पॉड लॉग और eBPF डेटा इकट्ठा करने के लिए:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

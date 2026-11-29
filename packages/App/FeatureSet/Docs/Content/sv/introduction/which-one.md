@@ -61,7 +61,7 @@ Det mesta i OneUptime kräver inget installerat: installera något bara för att
 | Installation | Vad den gör | Installera den när | Nyckel den tar |
 | --- | --- | --- | --- |
 | [Anpassad sond](/docs/probe/custom-probe) | Kör dina monitorers kontroller inifrån ditt nätverk. | Det du kontrollerar ligger bakom din brandvägg. OneUptimes egna sonder kontrollerar det som är offentligt. | Sitt eget sond-ID och sin egen nyckel |
-| [Infrastrukturagent](/docs/monitor/server-monitor) | Rapporterar en maskins CPU, minne, diskar och processer till en Server / VM-monitor. | Du vill ha en monitor för en server, med kriterier på dess värden. | Monitorns hemliga nyckel |
+| [Infrastrukturagent](/docs/monitor/server-monitor) | Rapporterar en maskins CPU, minne, diskar och processer till en äldre Server / VM-monitor. | Du underhåller en befintlig Server / VM-monitor; använd Värdar för nya servrar. | Monitorns hemliga nyckel |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Skickar en maskins mätvärden, loggar och processer. **Lägg till värd** installerar den med ett kommando. | Du vill ha en maskin under **Värdar**, med dess telemetri. | En intagningsnyckel |
 | [Kubernetes-agent](/docs/telemetry/kubernetes-agent) | Samlar in ett klusters mätvärden, händelser, loggar och spår. Du installerar den med Helm. | Du kör Kubernetes. | En intagningsnyckel |
 | [Runner](/docs/runbooks/agents) | Kör runbook-steg, till exempel Bash, SSH och kubectl, inne i din infrastruktur. | Dina runbooks behöver nå dina egna värdar och kluster. | Sitt eget Runner-ID och sin egen nyckel |
@@ -89,12 +89,12 @@ En statussida talar i incidenter och i namnen som du ger dina monitorer; en inst
 
 ## Server- / VM-monitor eller Värdar?
 
-Båda spårar CPU, minne, diskar och processer på en maskin. Välj utifrån om du vill ha en enkel drifttidsmonitor med kriterier eller full värdtelemetri.
+Använd Värdar för alla nya Linux-, Windows- och macOS-servrar. Server- / VM-monitorer är äldre: befintliga fortsätter att fungera, och Skapa monitor erbjuder dem inte längre.
 
 | Val | Vad det ger dig | Använd när |
 | --- | --- | --- |
-| [Server- / VM-monitor](/docs/monitor/server-monitor) | En monitor matad av infrastrukturagenten, med kriterier som skapar larm eller incidenter för CPU, minne, disk eller processer. | Du vill ha tröskelbaserade larm och drifttidsuppföljning för enskilda servrar eller VM:er. |
-| [Värdar](/docs/telemetry/hosts) | Full värdtelemetri från OpenTelemetry Collector, med mätvärden, loggar, processer och kopplingar till tjänster och spår. | Du vill ha flottomfattande infrastrukturobserverbarhet kopplad till loggar, mätvärden och spår. |
+| [Server- / VM-monitor](/docs/monitor/server-monitor) | Äldre monitor matad av infrastrukturagenten, med kriterier som skapar larm eller incidenter för CPU, minne, disk eller processer. | Du redan har Server- / VM-monitorer igång och vill behålla dem som de är. |
+| [Värdar](/docs/telemetry/hosts) | Rekommenderas för alla nya servrar: OpenTelemetry Collector hanterad via OpAMP, med mätvärden, loggar, processer, värdmonitorer och kopplingar till tjänster och spår. | Du ansluter en ny server eller VM eller vill ha flottomfattande infrastrukturobserverbarhet och fjärrkonfiguration. |
 
 En Server- / VM-monitor använder monitorns hemliga nyckel; Värdar använder en inmatningsnyckel.
 

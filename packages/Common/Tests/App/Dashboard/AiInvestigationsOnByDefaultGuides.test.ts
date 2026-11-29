@@ -533,7 +533,7 @@ describe("the host guide", () => {
     // URL, ingestion key, host name (empty: the hostname).
     expect(installer).toContain('ask ONEUPTIME_URL "OneUptime URL');
     expect(installer).toContain(
-      'ask ONEUPTIME_TELEMETRY_INGESTION_KEY "OneUptime Telemetry Ingestion Key: "',
+      'ask ONEUPTIME_INGESTION_KEY "OneUptime Ingestion Key: "',
     );
     expect(installer).toContain("leave empty to use the hostname");
     // It refuses a rootless engine and needs the Compose plugin.

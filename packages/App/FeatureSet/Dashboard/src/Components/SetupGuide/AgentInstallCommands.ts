@@ -33,7 +33,7 @@ export const INSTALL_SCRIPT_RUN_CONTINUATION_INDENT: string = "  ";
  * a line of its own, every line but the last ending in a backslash:
  *
  *   ONEUPTIME_URL=https://oneuptime.com \
- *     ONEUPTIME_TELEMETRY_INGESTION_KEY=94245962-5a3e-46a1-ac4c-7d9c1e43e7dc \
+ *     ONEUPTIME_INGESTION_KEY=94245962-5a3e-46a1-ac4c-7d9c1e43e7dc \
  *     bash install.sh
  *
  * On one line the command ran past a laptop's code block (about 100

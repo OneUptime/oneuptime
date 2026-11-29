@@ -795,5 +795,7 @@
     "note": "Note",
     "tip": "Tip",
     "warning": "Warning"
-  }
+  },
+  "Show password": "Show password",
+  "Hide password": "Hide password"
 }

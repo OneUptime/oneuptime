@@ -19,6 +19,7 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI, {
   ModelAPIHttpResponse,
 } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Navigation from "Common/UI/Utils/Navigation";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 import EmailVerificationToken from "Common/Models/DatabaseModels/EmailVerificationToken";
 import React, { useEffect, useRef, useState } from "react";
@@ -48,6 +49,14 @@ const VerifyEmail: () => JSX.Element = () => {
 
   // The link moved its account to a new address rather than verifying one.
   const [isEmailChanged, setIsEmailChanged] = useState<boolean>(false);
+
+  /*
+   * The address verified by this link (or passed via ?email=), carried to
+   * /accounts/login?email=... so the person does not have to retype it.
+   */
+  const [verifiedEmail, setVerifiedEmail] = useState<string>(() => {
+    return Navigation.getQueryStringByName("email")?.trim() || "";
+  });
 
   const successHeadingRef: React.RefObject<HTMLHeadingElement> =
     useRef<HTMLHeadingElement>(null);
@@ -92,6 +101,12 @@ const VerifyEmail: () => JSX.Element = () => {
        * account now has it, and the page says so.
        */
       setIsEmailChanged(response.miscData?.["emailChanged"] === true);
+
+      const emailFromResponse: unknown = response.miscData?.["email"];
+
+      if (typeof emailFromResponse === "string" && emailFromResponse.trim()) {
+        setVerifiedEmail(emailFromResponse.trim());
+      }
 
       // Verified; the token is spent and must not outlive the page.
       SensitiveUrlToken.clear();
@@ -149,6 +164,10 @@ const VerifyEmail: () => JSX.Element = () => {
   const canRequestNewLink: boolean =
     hasLinkProblem && ObjectID.isValidUUID(linkToken);
 
+  const loginRoute: Route = verifiedEmail
+    ? new Route(`/accounts/login?email=${encodeURIComponent(verifiedEmail)}`)
+    : new Route("/accounts/login");
+
   return (
     <div className="flex w-full flex-col justify-center py-8 px-4 sm:py-12 sm:px-6 lg:px-8">
       <div className="mx-auto w-full max-w-md">
@@ -193,7 +212,7 @@ const VerifyEmail: () => JSX.Element = () => {
                */}
               <div className="mt-6">
                 <Link
-                  to={new Route("/accounts/login")}
+                  to={loginRoute}
                   className="inline-flex w-full cursor-pointer justify-center rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 sm:w-auto"
                 >
                   {t("verifyEmail.continueToSignIn")}
@@ -301,7 +320,7 @@ const VerifyEmail: () => JSX.Element = () => {
             <p className="text-sm text-gray-500 sm:text-base">
               {t("verifyEmail.alreadyVerifiedPrompt")}{" "}
               <Link
-                to={new Route("/accounts/login")}
+                to={loginRoute}
                 className="cursor-pointer font-medium text-indigo-500 hover:text-indigo-700"
               >
                 {t("verifyEmail.loginLink")}

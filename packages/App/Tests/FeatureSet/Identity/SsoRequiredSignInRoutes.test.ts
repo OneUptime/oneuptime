@@ -965,7 +965,13 @@ describe("an address's verification while the server requires SSO", () => {
     });
 
     expect(answeredError(result)).toBeUndefined();
-    expectNoSession();
+    expect(setUserCookie).not.toHaveBeenCalled();
+    expect(signUserLoginToken).not.toHaveBeenCalled();
+    expect(sendEntityResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse.mock.calls[0]![2]).toBeNull();
+    expect(sendEntityResponse.mock.calls[0]![4]).toEqual({
+      miscData: { email: USER_EMAIL },
+    });
     expect(getRequireSsoForLogin).not.toHaveBeenCalled();
   });
 });

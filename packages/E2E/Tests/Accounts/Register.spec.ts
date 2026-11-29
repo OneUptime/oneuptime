@@ -1,7 +1,6 @@
 import {
   BASE_URL,
   E2E_SIGNUP_PASSWORD,
-  IS_BILLING_ENABLED,
   IS_USER_REGISTERED,
 } from "../../Config";
 import { Page, expect, test, Response } from "@playwright/test";
@@ -64,16 +63,7 @@ test.describe("Account Registration", () => {
     await page.getByTestId("name").fill("sample");
     await page.getByTestId("name").press("Tab");
 
-    if (IS_BILLING_ENABLED) {
-      await page.getByTestId("companyName").fill("sample");
-      await page.getByTestId("companyName").press("Tab");
-      await page.getByTestId("companyPhoneNumber").fill("+1234567890");
-      await page.getByTestId("companyPhoneNumber").press("Tab");
-    }
-
     await page.getByTestId("password").fill(E2E_SIGNUP_PASSWORD);
-    await page.getByTestId("password").press("Tab");
-    await page.getByTestId("confirmPassword").fill(E2E_SIGNUP_PASSWORD);
 
     /*
      * On the hosted stack this also proves the gate: the new account is held
@@ -93,6 +83,6 @@ test.describe("Account Registration", () => {
         .toString(),
     );
 
-    await page.getByTestId("create-new-project-button").click();
+    await expect(page.getByTestId("welcome-create-project-form")).toBeVisible();
   });
 });

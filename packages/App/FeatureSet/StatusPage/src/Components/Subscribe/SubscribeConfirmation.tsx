@@ -30,6 +30,7 @@ export interface ComponentProps {
   icon: IconProp;
   tone: SubscribeConfirmationTone;
   dataTestId?: string | undefined;
+  actions?: ReactElement | undefined;
 }
 
 export const SUBSCRIBE_CONFIRMATION_TEST_ID: string = "subscribe-confirmation";
@@ -70,6 +71,11 @@ const SubscribeConfirmation: FunctionComponent<ComponentProps> = (
       >
         {props.message}
       </p>
+      {props.actions ? (
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          {props.actions}
+        </div>
+      ) : null}
     </div>
   );
 };

@@ -61,7 +61,7 @@ Det meste af OneUptime kræver ingen installation: installer kun noget for at n�
 | Installation | Hvad den gør | Installer den, når | Nøgle, den bruger |
 | --- | --- | --- | --- |
 | [Brugerdefineret sonde](/docs/probe/custom-probe) | Kører dine monitorers tjek inde fra dit netværk. | Det, du tjekker, er bag din firewall. OneUptimes egne sonder tjekker det, der er offentligt. | Sit eget sonde-ID og sin egen nøgle |
-| [Infrastrukturagent](/docs/monitor/server-monitor) | Rapporterer én maskines CPU, hukommelse, diske og processer til en Server / VM-monitor. | Du vil have én monitor for én server med kriterier på dens tal. | Monitorens hemmelige nøgle |
+| [Infrastrukturagent](/docs/monitor/server-monitor) | Rapporterer én maskines CPU, hukommelse, diske og processer til en ældre Server / VM-monitor. | Du vedligeholder en eksisterende Server / VM-monitor; brug Værter til nye servere. | Monitorens hemmelige nøgle |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Sender en maskines metrikker, logs og processer. **Tilføj vært** installerer den med én kommando. | Du vil have en maskine under **Værter** med dens telemetri. | En indtagelsesnøgle |
 | [Kubernetes-agent](/docs/telemetry/kubernetes-agent) | Indsamler en klynges metrikker, begivenheder, logs og traces. Du installerer den med Helm. | Du kører Kubernetes. | En indtagelsesnøgle |
 | [Runner](/docs/runbooks/agents) | Kører runbook-trin, for eksempel Bash, SSH og kubectl, inde i din infrastruktur. | Dine runbooks skal kunne nå dine egne værter og klynger. | Sit eget Runner-ID og sin egen nøgle |
@@ -89,12 +89,12 @@ En statusside taler i hændelser og i de navne, du giver dine monitorer; et dash
 
 ## Server- / VM-monitor eller Værter?
 
-Begge sporer CPU, hukommelse, diske og processer på en maskine. Vælg efter, om du vil have en enkel oppetidsmonitor med kriterier eller fuld værtstelemetri.
+Brug Værter til alle nye Linux-, Windows- og macOS-servere. Server- / VM-monitorer er ældre: eksisterende fortsætter med at virke, og Opret monitor tilbyder dem ikke længere.
 
 | Valg | Hvad det giver dig | Brug det når |
 | --- | --- | --- |
-| [Server- / VM-monitor](/docs/monitor/server-monitor) | En monitor fødet af infrastrukturagenten med kriterier, der opretter advarsler eller hændelser for CPU, hukommelse, disk eller processer. | Du vil have tærskelbaserede advarsler og oppetidssporing for enkelte servere eller VM'er. |
-| [Værter](/docs/telemetry/hosts) | Fuld værtstelemetri fra OpenTelemetry Collector med metrikker, logfiler, processer samt koblinger til tjenester og spor. | Du vil have infrastrukturovervågning på tværs af hele flåden koblet til logfiler, metrikker og spor. |
+| [Server- / VM-monitor](/docs/monitor/server-monitor) | Ældre monitor fødet af infrastrukturagenten med kriterier, der opretter advarsler eller hændelser for CPU, hukommelse, disk eller processer. | Du allerede har Server- / VM-monitorer kørende og vil beholde dem som de er. |
+| [Værter](/docs/telemetry/hosts) | Anbefalet til alle nye servere: OpenTelemetry Collector styret via OpAMP med metrikker, logfiler, processer, værtsmonitorer og koblinger til tjenester og spor. | Du tilføjer en ny server eller VM eller vil have flådeomfattende infrastrukturovervågning og fjernkonfiguration. |
 
 En Server- / VM-monitor bruger monitorens hemmelige nøgle; Værter bruger en indlæsningsnøgle.
 

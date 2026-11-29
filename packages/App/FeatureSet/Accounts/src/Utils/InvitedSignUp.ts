@@ -28,9 +28,9 @@ export const isInvitedSignUp: (query: {
   return Boolean(query.email?.trim() && query.token?.trim());
 };
 
-// Whether the sign-up form asks for the company name and phone number.
+// Sign-up no longer asks anyone for company name or phone number up front.
 export const shouldAskForCompanyDetails: (data: {
   isInvitedSignUp: boolean;
-}) => boolean = (data: { isInvitedSignUp: boolean }): boolean => {
-  return !data.isInvitedSignUp;
+}) => boolean = (_data: { isInvitedSignUp: boolean }): boolean => {
+  return false;
 };
