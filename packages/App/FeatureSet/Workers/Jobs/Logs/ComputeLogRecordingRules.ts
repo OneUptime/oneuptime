@@ -1,4 +1,5 @@
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import RunCron from "../../Utils/Cron";
 import logger from "Common/Server/Utils/Logger";
 import LogRecordingRuleService from "Common/Server/Services/LogRecordingRuleService";
@@ -27,6 +28,29 @@ import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 
+interface EvaluatedLogRuleBatch {
+  rule: LogRecordingRule;
+  definition: LogRecordingRuleDefinition;
+  computedUntil: Date | null;
+  window: LogRecordingRuleWindow;
+  rows: Array<JSONObject>;
+}
+
+const DEFAULT_RECORDING_RULE_CONCURRENCY: number = 8;
+const RECORDING_RULE_WRITE_BATCH_ROWS: number = 5_000;
+
+function getRuleConcurrency(): number {
+  const raw: string | undefined = process.env["RECORDING_RULE_CONCURRENCY"];
+  if (!raw) {
+    return DEFAULT_RECORDING_RULE_CONCURRENCY;
+  }
+  const parsed: number = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return DEFAULT_RECORDING_RULE_CONCURRENCY;
+  }
+  return Math.floor(parsed);
+}
+
 /*
  * Log recording rules - logs in, metrics out. The sibling of
  * Metrics/ComputeRecordingRules and Traces/ComputeTraceRecordingRules: every
@@ -49,45 +73,50 @@ import ObjectID from "Common/Types/ObjectID";
 RunCron(
   "Logs:ComputeRecordingRules",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
-      const rules: Array<LogRecordingRule> =
-        await LogRecordingRuleService.findBy({
-          query: { isEnabled: true },
-          skip: 0,
-          limit: LIMIT_MAX,
-          select: {
-            _id: true,
-            projectId: true,
-            name: true,
-            description: true,
-            outputMetricName: true,
-            definition: true,
-            computedUntil: true,
-          },
-          props: { isRoot: true },
+      const now: Date = OneUptimeDate.getCurrentDate();
+      const concurrency: number = getRuleConcurrency();
+      let skip: number = 0;
+
+      while (!deadline.hasPassed()) {
+        const rules: Array<LogRecordingRule> =
+          await LogRecordingRuleService.findBy({
+            query: { isEnabled: true },
+            skip: skip,
+            limit: LIMIT_MAX,
+            select: {
+              _id: true,
+              projectId: true,
+              name: true,
+              description: true,
+              outputMetricName: true,
+              definition: true,
+              computedUntil: true,
+            },
+            props: { isRoot: true },
+          });
+
+        if (rules.length === 0) {
+          break;
+        }
+
+        logger.debug(
+          `Logs:ComputeRecordingRules: evaluating ${rules.length} enabled rule(s) (skip=${skip})`,
+        );
+
+        await evaluateAndFlushRules({
+          rules,
+          now,
+          concurrency,
+          deadline,
         });
 
-      if (rules.length === 0) {
-        return;
-      }
-
-      logger.debug(
-        `Logs:ComputeRecordingRules: evaluating ${rules.length} enabled rule(s)`,
-      );
-
-      const now: Date = OneUptimeDate.getCurrentDate();
-
-      for (const rule of rules) {
-        try {
-          await computeRule({ rule, now });
-        } catch (err) {
-          logger.error(
-            `Log recording rule ${rule._id} for project ${rule.projectId?.toString() ?? "?"} failed: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
+        if (rules.length < LIMIT_MAX) {
+          break;
         }
+
+        skip += rules.length;
       }
     } catch (err) {
       logger.error(
@@ -97,10 +126,131 @@ RunCron(
   },
 );
 
+async function evaluateAndFlushRules(args: {
+  rules: Array<LogRecordingRule>;
+  now: Date;
+  concurrency: number;
+  deadline: JobDeadline;
+}): Promise<void> {
+  const { rules, now, concurrency, deadline } = args;
+  let pendingBatches: Array<EvaluatedLogRuleBatch> = [];
+  let pendingRowCount: number = 0;
+
+  for (let offset: number = 0; offset < rules.length; offset += concurrency) {
+    if (deadline.hasPassed()) {
+      logger.debug(
+        "Logs:ComputeRecordingRules: stopping early because job deadline passed.",
+      );
+      break;
+    }
+
+    const chunk: Array<LogRecordingRule> = rules.slice(
+      offset,
+      offset + concurrency,
+    );
+
+    const evaluated: Array<EvaluatedLogRuleBatch | null> = await Promise.all(
+      chunk.map(
+        async (
+          rule: LogRecordingRule,
+        ): Promise<EvaluatedLogRuleBatch | null> => {
+          try {
+            return await computeRule({ rule, now });
+          } catch (err) {
+            logger.error(
+              `Log recording rule ${rule._id} for project ${rule.projectId?.toString() ?? "?"} failed: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+            return null;
+          }
+        },
+      ),
+    );
+
+    for (const item of evaluated) {
+      if (!item || item.rows.length === 0) {
+        continue;
+      }
+      pendingBatches.push(item);
+      pendingRowCount += item.rows.length;
+
+      if (pendingRowCount >= RECORDING_RULE_WRITE_BATCH_ROWS) {
+        await flushEvaluatedBatches(pendingBatches);
+        pendingBatches = [];
+        pendingRowCount = 0;
+      }
+    }
+  }
+
+  if (pendingBatches.length > 0) {
+    await flushEvaluatedBatches(pendingBatches);
+  }
+}
+
+async function flushEvaluatedBatches(
+  batches: Array<EvaluatedLogRuleBatch>,
+): Promise<void> {
+  const combinedRows: Array<JSONObject> = [];
+  for (const batch of batches) {
+    for (const row of batch.rows) {
+      combinedRows.push(row);
+    }
+  }
+
+  if (combinedRows.length === 0) {
+    return;
+  }
+
+  try {
+    await MetricService.insertJsonRows(combinedRows);
+  } catch (err) {
+    const message: string = err instanceof Error ? err.message : String(err);
+    for (const batch of batches) {
+      await releaseWindow({
+        ruleId: batch.rule.id!,
+        computedUntil: batch.computedUntil,
+        window: batch.window,
+      });
+      logger.error(
+        `Log recording rule ${batch.rule._id} for project ${batch.rule.projectId?.toString() ?? "?"} failed: ${message}`,
+      );
+    }
+    return;
+  }
+
+  /*
+   * Registering the name is what lists the metric in the metric pickers.
+   * Fire-and-forget, like the other derived-metric writers: the catalogue is
+   * fenced by a cache and reconciles on the next run, so a slow or failed
+   * index write must not fail - and so hand back - a window already written.
+   */
+  for (const batch of batches) {
+    const { rule, definition, window, rows } = batch;
+    TelemetryUtil.indexMetricNameServiceNameMap({
+      projectId: rule.projectId!,
+      metricNameServiceNameMap: {
+        [rule.outputMetricName!]: LogRecordingRuleMetric.buildMetricType({
+          outputMetricName: rule.outputMetricName!,
+          ruleName: rule.name,
+          ruleDescription: rule.description,
+          definition,
+        }),
+      },
+    }).catch((err: Error) => {
+      logger.error(err);
+    });
+
+    logger.debug(
+      `Log recording rule ${rule.id!.toString()} wrote ${rows.length} point(s) for ${window.startTime.toISOString()} - ${window.endTime.toISOString()}`,
+    );
+  }
+}
+
 async function computeRule(args: {
   rule: LogRecordingRule;
   now: Date;
-}): Promise<void> {
+}): Promise<EvaluatedLogRuleBatch | null> {
   const { rule, now } = args;
 
   if (
@@ -109,7 +259,7 @@ async function computeRule(args: {
     !rule.outputMetricName ||
     !rule.definition
   ) {
-    return;
+    return null;
   }
 
   /*
@@ -124,7 +274,7 @@ async function computeRule(args: {
     logger.warn(
       `Log recording rule ${rule.id.toString()} has an invalid definition and was skipped: ${validationError}`,
     );
-    return;
+    return null;
   }
 
   const definition: LogRecordingRuleDefinition =
@@ -138,7 +288,7 @@ async function computeRule(args: {
     LogRecordingRuleWindowUtil.getWindow({ now, computedUntil });
 
   if (!window) {
-    return;
+    return null;
   }
 
   if (window.skippedMinutes > 0) {
@@ -164,11 +314,17 @@ async function computeRule(args: {
     logger.debug(
       `Log recording rule ${rule.id.toString()}: another run claimed the window ending ${window.endTime.toISOString()}.`,
     );
-    return;
+    return null;
   }
 
   try {
-    await computeWindow({ rule, definition, window, now });
+    return await computeWindow({
+      rule,
+      definition,
+      computedUntil,
+      window,
+      now,
+    });
   } catch (err) {
     await releaseWindow({ ruleId: rule.id, computedUntil, window });
     throw err;
@@ -178,10 +334,11 @@ async function computeRule(args: {
 async function computeWindow(args: {
   rule: LogRecordingRule;
   definition: LogRecordingRuleDefinition;
+  computedUntil: Date | null;
   window: LogRecordingRuleWindow;
   now: Date;
-}): Promise<void> {
-  const { rule, definition, window, now } = args;
+}): Promise<EvaluatedLogRuleBatch | null> {
+  const { rule, definition, computedUntil, window, now } = args;
 
   const statement: Statement = LogRecordingRuleQuery.buildStatement({
     projectId: rule.projectId!,
@@ -208,7 +365,7 @@ async function computeWindow(args: {
   }
 
   if (points.length === 0) {
-    return;
+    return null;
   }
 
   const rows: Array<JSONObject> = LogRecordingRuleMetric.buildRows({
@@ -219,31 +376,7 @@ async function computeWindow(args: {
     now,
   });
 
-  await MetricService.insertJsonRows(rows);
-
-  /*
-   * Registering the name is what lists the metric in the metric pickers.
-   * Fire-and-forget, like the other derived-metric writers: the catalogue is
-   * fenced by a cache and reconciles on the next run, so a slow or failed
-   * index write must not fail - and so hand back - a window already written.
-   */
-  TelemetryUtil.indexMetricNameServiceNameMap({
-    projectId: rule.projectId!,
-    metricNameServiceNameMap: {
-      [rule.outputMetricName!]: LogRecordingRuleMetric.buildMetricType({
-        outputMetricName: rule.outputMetricName!,
-        ruleName: rule.name,
-        ruleDescription: rule.description,
-        definition,
-      }),
-    },
-  }).catch((err: Error) => {
-    logger.error(err);
-  });
-
-  logger.debug(
-    `Log recording rule ${rule.id!.toString()} wrote ${rows.length} point(s) for ${window.startTime.toISOString()} - ${window.endTime.toISOString()}`,
-  );
+  return { rule, definition, computedUntil, window, rows };
 }
 
 /*
