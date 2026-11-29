@@ -1237,6 +1237,8 @@ import { AddMonitorTemplateChangePolicyAndRule1809187821500 } from "./1809187821
 import { AddDataStoreFindingIsFoundByContext1809187821502 } from "./1809187821502-AddDataStoreFindingIsFoundByContext";
 import { AddFormFollowUps1809188000000 } from "./1809188000000-AddFormFollowUps";
 import { AddMonitorStatusTimelinePausedBy1809188011433 } from "./1809188011433-AddMonitorStatusTimelinePausedBy";
+import { AddUserClockFormat1809188021304 } from "./1809188021304-AddUserClockFormat";
+import { AddMonitorReleasedFromNetworkAlertPolicy1809188021541 } from "./1809188021541-AddMonitorReleasedFromNetworkAlertPolicy";
 
 export default [
   InitialMigration,
@@ -2478,4 +2480,6 @@ export default [
   AddDataStoreFindingIsFoundByContext1809187821502,
   AddFormFollowUps1809188000000,
   AddMonitorStatusTimelinePausedBy1809188011433,
+  AddUserClockFormat1809188021304,
+  AddMonitorReleasedFromNetworkAlertPolicy1809188021541,
 ];

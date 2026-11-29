@@ -1839,6 +1839,59 @@ export default class Monitor extends BaseModel {
   })
   public createdFromMonitorTemplateId?: ObjectID = undefined;
 
+  /*
+   * THE NETWORK ALERT POLICY THAT LET THIS MONITOR GO (issue #11541).
+   *
+   * A person who moves an alert policy's monitor to another template, or
+   * unlinks it, makes it theirs: the policy lets it go (networkAlertPolicyId
+   * is emptied, MonitorTemplateChangeProvenance) and gives its device no
+   * other monitor (NetworkAlertPolicyEngineService). The template it was
+   * created from told the engine so, until the policy was pointed at another
+   * template: while the policy's own move runs, a monitor it has not reached
+   * yet still names the template it leaves, and one a person moved before the
+   * policy was pointed elsewhere names an older one still. The policy it was
+   * let go from tells it whatever template that is, and whatever order the
+   * person's move and the policy's come in.
+   *
+   * OneUptime's alone to write: the write that lets the monitor go stamps it.
+   * Kept as a record once a policy holds the monitor again. Empty on a
+   * monitor no policy let go, and on one let go before this was recorded.
+   * No foreign key: a deleted policy is asked about by nothing, so its id
+   * here holds nothing back.
+   *
+   * Read on the monitor itself, by the engine as OneUptime, and by no
+   * relation (RelationReadsNoWiderThanTheColumn), as Created From Monitor
+   * Template ID is.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.MonitorViewer,
+      Permission.ReadProjectMonitor,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Released From Network Alert Policy ID",
+    description:
+      "ID of the Network Alert Policy that made this monitor and let it go when a person moved it to another template or unlinked it. The policy never makes another monitor for the device this monitor checks. Empty for a monitor no policy let go.",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public releasedFromNetworkAlertPolicyId?: ObjectID = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [

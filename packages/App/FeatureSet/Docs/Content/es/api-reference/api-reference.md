@@ -483,8 +483,8 @@ La cabecera `ApiKey` está vacía, no es una clave o nombra una clave que ha cad
 En OneUptime Cloud, las claves de API solo funcionan mientras el proyecto está en el plan **Growth** o superior. Las claves se conservan y vuelven a funcionar tal cual en cuanto el proyecto vuelve al plan: consulta [Claves de API y SCIM por debajo de su plan](#claves-de-api-y-scim-por-debajo-de-su-plan).
 :::
 
-:::details Cada solicitud responde 422 You do not have permissions
-La clave de API no tiene ningún permiso para ese tipo de registro. Una clave creada con **Elegir los permisos más tarde** no puede hacer nada hasta que recibe uno: ábrela en **Ajustes del proyecto → Avanzado → Claves de API** y haz clic en **Añadir rol** o **Añadir permiso**. El mensaje nombra los permisos que dejarían pasar la solicitud.
+:::details Cada solicitud responde 422 You do not have permission
+La clave de API no tiene ningún permiso para ese tipo de registro. Una clave creada con **Elegir los permisos más tarde** no puede hacer nada hasta que recibe uno: ábrela en **Ajustes del proyecto → Avanzado → Claves de API** y haz clic en **Añadir rol** o **Añadir permiso**. El mensaje nombra los permisos que dejarían pasar la solicitud y quién puede dar uno.
 :::
 
 :::details Un registro que veo en el panel responde 404

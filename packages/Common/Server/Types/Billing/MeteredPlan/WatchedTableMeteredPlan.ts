@@ -152,3 +152,13 @@ export default class WatchedTableMeteredPlan extends ServerMeteredPlan {
     );
   }
 }
+
+/*
+ * The watched tables plan: AllMeteredPlans' WatchedTableMeteredPlan. Made
+ * here, where its class is, and not where AllMeteredPlans lists it: this
+ * module imported first, for its class, left AllMeteredPlans to load while
+ * it was still loading, through the services it reads, and `new` of a class
+ * still loading threw ("is not a constructor") (#11566).
+ */
+export const WATCHED_TABLE_METERED_PLAN: WatchedTableMeteredPlan =
+  new WatchedTableMeteredPlan();

@@ -21,7 +21,10 @@ import { describe, expect, jest, test } from "@jest/globals";
  * properties of undefined (reading 'Acknowledge')".
  *
  * Each enum is now in a file of its own that imports nothing, which the
- * declaring file imports, and exports again, before anything else.
+ * declaring file imports, and exports again, before anything else. So is
+ * WorkspacePageTargetKind, what a page names (#11566): WorkspacePage
+ * declared it, and imports the on-call services, through which Microsoft
+ * Teams' page form and an incident's More actions read it as they load.
  *
  * Each test loads its first file into a module registry of its own
  * (jest.isolateModules), as a process that loads nothing else first would.
@@ -95,6 +98,10 @@ const FIRST_FILES: ReadonlyArray<FirstFile> = [
     file: "WorkspaceMentions",
     why: "is where the list order tests' imports reached the cycle (BuiltInRowsByPlace)",
   },
+  {
+    file: "WorkspacePage",
+    why: "declared what a page names, and its services load Microsoft Teams' page form",
+  },
 ];
 
 const readWorkspaceFile: (file: string) => string = (file: string): string => {
@@ -140,7 +147,16 @@ describe("the chats' tables of presses load whichever Workspace file loads first
 
           expect(held.getApprovalEventType("IncidentEpisode")).toBe("Incident");
 
+          // Microsoft Teams' page form and an incident's More actions load.
+          expect(() => {
+            load(path.join("MicrosoftTeams", "MicrosoftTeamsPage"));
+            load(path.join("MicrosoftTeams", "Actions", "IncidentMoreActions"));
+          }).not.toThrow();
+
           // The files that declared them export the very same enums.
+          expect(load("WorkspacePage")["WorkspacePageTargetKind"]).toBe(
+            load("WorkspacePageTargetKind")["WorkspacePageTargetKind"],
+          );
           expect(load("WorkspaceMemberActions")["WorkspaceEventType"]).toBe(
             load("WorkspaceEventType")["WorkspaceEventType"],
           );
@@ -156,13 +172,14 @@ describe("the chats' tables of presses load whichever Workspace file loads first
   }
 });
 
-describe("the two enums stay where every load order finds them whole", () => {
+describe("the enums stay where every load order finds them whole", () => {
   const LEAVES: ReadonlyArray<{ leaf: string; declaredIn: string }> = [
     { leaf: "WorkspaceEventType", declaredIn: "WorkspaceMemberActions" },
     {
       leaf: "WorkspacePendingActionKind",
       declaredIn: "WorkspaceConnectRequest",
     },
+    { leaf: "WorkspacePageTargetKind", declaredIn: "WorkspacePage" },
   ];
 
   for (const { leaf, declaredIn } of LEAVES) {

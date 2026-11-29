@@ -483,8 +483,8 @@ L'intestazione `ApiKey` è vuota, non è una chiave, oppure nomina una chiave sc
 Su OneUptime Cloud, le chiavi API funzionano solo finché il progetto è sul piano **Growth** o superiore. Le chiavi vengono conservate e tornano a funzionare così come sono appena il progetto torna sul piano: vedi [Chiavi API e SCIM sotto il loro piano](#chiavi-api-e-scim-sotto-il-loro-piano).
 :::
 
-:::details Ogni richiesta risponde 422 You do not have permissions
-La chiave API non ha alcuna autorizzazione per quel tipo di record. Una chiave creata con **Scegli le autorizzazioni più tardi** non può fare nulla finché non ne riceve una: aprila in **Impostazioni del progetto → Avanzato → Chiavi API**, poi fai clic su **Aggiungi ruolo** o **Aggiungi autorizzazione**. Il messaggio nomina le autorizzazioni che farebbero passare la richiesta.
+:::details Ogni richiesta risponde 422 You do not have permission
+La chiave API non ha alcuna autorizzazione per quel tipo di record. Una chiave creata con **Scegli le autorizzazioni più tardi** non può fare nulla finché non ne riceve una: aprila in **Impostazioni del progetto → Avanzato → Chiavi API**, poi fai clic su **Aggiungi ruolo** o **Aggiungi autorizzazione**. Il messaggio nomina le autorizzazioni che farebbero passare la richiesta e chi può concederne una.
 :::
 
 :::details Un record che vedo nella dashboard risponde 404

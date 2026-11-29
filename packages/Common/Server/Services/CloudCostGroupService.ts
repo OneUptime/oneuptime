@@ -55,7 +55,14 @@ export const CLOUD_COST_GROUP_PERCENTAGES_VIEW_ERROR: string =
   "A shared group's percentages must name other groups of the same view.";
 export const CLOUD_COST_GROUP_LIMIT_ERROR: string = `A cost view holds at most ${CLOUD_COST_MAX_GROUPS_PER_VIEW} groups. Remove some, or sort the rest in another view.`;
 
-// The service each ID field of a rule names a record of.
+/*
+ * The service each ID field of a rule names a record of. Each is a getter,
+ * read when a group is written, never as this module loads: these services
+ * and this one import each other in the services' cycle, and loaded first,
+ * CloudAccountService, TeamService or AIService leave some of them still
+ * loading when this module does. An entry that took its service then held
+ * undefined for the life of the process (#11566).
+ */
 const FIELD_REFERENCES: ReadonlyArray<{
   field: CloudCostRuleField;
   modelName: string;
@@ -64,35 +71,44 @@ const FIELD_REFERENCES: ReadonlyArray<{
   {
     field: CloudCostRuleField.Account,
     modelName: "Cloud Account",
-    service:
-      CloudAccountService as unknown as ProjectScopedReference["service"],
+    get service(): ProjectScopedReference["service"] {
+      return CloudAccountService as unknown as ProjectScopedReference["service"];
+    },
   },
   {
     field: CloudCostRuleField.OwnerTeam,
     modelName: "Team",
-    service: TeamService as unknown as ProjectScopedReference["service"],
+    get service(): ProjectScopedReference["service"] {
+      return TeamService as unknown as ProjectScopedReference["service"];
+    },
   },
   {
     field: CloudCostRuleField.Label,
     modelName: "Label",
-    service: LabelService as unknown as ProjectScopedReference["service"],
+    get service(): ProjectScopedReference["service"] {
+      return LabelService as unknown as ProjectScopedReference["service"];
+    },
   },
   {
     field: CloudCostRuleField.Environment,
     modelName: "App Platforms Environment",
-    service:
-      CloudResourceService as unknown as ProjectScopedReference["service"],
+    get service(): ProjectScopedReference["service"] {
+      return CloudResourceService as unknown as ProjectScopedReference["service"];
+    },
   },
   {
     field: CloudCostRuleField.App,
     modelName: "App",
-    service: CloudAppService as unknown as ProjectScopedReference["service"],
+    get service(): ProjectScopedReference["service"] {
+      return CloudAppService as unknown as ProjectScopedReference["service"];
+    },
   },
   {
     field: CloudCostRuleField.KubernetesCluster,
     modelName: "Kubernetes Cluster",
-    service:
-      KubernetesClusterService as unknown as ProjectScopedReference["service"],
+    get service(): ProjectScopedReference["service"] {
+      return KubernetesClusterService as unknown as ProjectScopedReference["service"];
+    },
   },
 ];
 

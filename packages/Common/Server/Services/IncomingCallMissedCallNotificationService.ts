@@ -186,6 +186,7 @@ export class IncomingCallMissedCallNotificationService extends BaseService {
             call: call,
             isOwner: isOwner,
             timezone: user.timezone,
+            clockFormat: user.clockFormat,
           });
 
         /*

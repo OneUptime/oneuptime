@@ -42,9 +42,15 @@ interface Statement {
 /*
  * Columns that can show images added to the models after this migration,
  * as `Table.column`: a record written with one is recorded as it is
- * written (ShownImages), so it needs no backfill.
+ * written (ShownImages), so it needs no backfill. Nor does a server of the
+ * release before save one while an upgrade rolls out - it has no such
+ * column - so the ShownImages:RecordMissedDuringUpgrade job, which reads
+ * this migration's list again, leaves them out too (#11554).
  */
-const IMAGE_COLUMNS_ADDED_LATER: Array<string> = [];
+const IMAGE_COLUMNS_ADDED_LATER: Array<string> = [
+  // A form submission's conversation: AddFormFollowUps1809188000000, after this one.
+  "FormSubmissionMessage.message",
+];
 
 // The tables a backfill leaves out: OneUptime writes most of them itself, and they are the largest.
 const isFeedOrTimeline: (tableName: string) => boolean = (

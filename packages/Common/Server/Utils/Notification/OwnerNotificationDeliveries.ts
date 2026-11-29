@@ -951,6 +951,7 @@ export default class OwnerNotificationDeliveries {
         name: true,
         email: true,
         timezone: true,
+        clockFormat: true,
       },
       limit: LIMIT_PER_PROJECT,
       skip: 0,

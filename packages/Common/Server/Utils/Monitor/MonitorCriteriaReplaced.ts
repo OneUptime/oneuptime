@@ -51,6 +51,15 @@ import { AsyncLocalStorage } from "async_hooks";
  * - goes on resolving itself. Each resolve says why on its timeline, in a
  * note of OneUptime's own (StatusChangeNotes), and is credited to nobody.
  *
+ * A CRITERIA KEPT WITHOUT ITS INCIDENT OR ALERT (#11540). A write can keep a
+ * criteria, by its id, and take out of it the incident or alert that opened
+ * a record: the record is then just as stranded, since a check resolves
+ * only what the criteria's templates say now
+ * (MonitorAutoResolveTemplates.ofTemplatesRemoved). It is resolved the same
+ * way, with a note that says the criteria no longer has it. One whose
+ * template the write kept stays as that template says now: a template whose
+ * Auto Resolve the write turned off leaves its records to a person.
+ *
  * WHY, AND HOW MANY. A link, an unlink and a template sync run their writes
  * within a change (withinChange): the reason and the template's name the
  * note gives, and a count of what the writes resolved, for the summary the
@@ -111,8 +120,30 @@ export default class MonitorCriteriaReplaced {
     templateName: string;
     // CriteriaChanged: who changed them, when a person did.
     changedBy?: MarkdownText | undefined;
+    /*
+     * The criteria that opened the record is still on the monitor, without
+     * the incident or alert that opened it (#11540): a sync or a change of
+     * the criteria says so. A link replaces the criteria and an unlink
+     * clears them, whichever they kept, and say that.
+     */
+    isCriteriaKept?: boolean | undefined;
   }): string {
     const isIncident: boolean = data.kind === "incident";
+
+    if (data.isCriteriaKept) {
+      const ofKeptCriteria: string | null =
+        MonitorCriteriaReplaced.getRootCauseOfKeptCriteria({
+          isIncident: isIncident,
+          because: data.because,
+          monitorName: data.monitorName,
+          templateName: data.templateName,
+          changedBy: data.changedBy,
+        });
+
+      if (ofKeptCriteria !== null) {
+        return ofKeptCriteria;
+      }
+    }
 
     switch (data.because) {
       case CriteriaReplacedBecause.LinkedToTemplate:
@@ -149,6 +180,48 @@ export default class MonitorCriteriaReplaced {
       isIncident
         ? mdText`The criteria of the monitor **${data.monitorName}** were changed, and the ones that opened this incident were removed. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.`
         : mdText`The criteria of the monitor **${data.monitorName}** were changed, and the ones that opened this alert were removed. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.`
+    ).toString();
+  }
+
+  /*
+   * The same, for a record whose criteria the write kept and took its
+   * incident or alert out of (#11540): null for a link or an unlink, which
+   * say what they say of any criteria.
+   */
+  private static getRootCauseOfKeptCriteria(data: {
+    isIncident: boolean;
+    because: CriteriaReplacedBecause;
+    monitorName: string;
+    templateName: string;
+    changedBy?: MarkdownText | undefined;
+  }): string | null {
+    const isIncident: boolean = data.isIncident;
+
+    switch (data.because) {
+      case CriteriaReplacedBecause.SyncedFromTemplate:
+        return (
+          isIncident
+            ? mdText`The criteria of the template **${data.templateName}** were synced to the monitor **${data.monitorName}**, and the template took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.`
+            : mdText`The criteria of the template **${data.templateName}** were synced to the monitor **${data.monitorName}**, and the template took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.`
+        ).toString();
+      case CriteriaReplacedBecause.CriteriaChanged:
+        break;
+      default:
+        return null;
+    }
+
+    if (data.changedBy && !data.changedBy.isEmpty()) {
+      return (
+        isIncident
+          ? mdText`${data.changedBy} changed the criteria of the monitor **${data.monitorName}** and took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.`
+          : mdText`${data.changedBy} changed the criteria of the monitor **${data.monitorName}** and took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.`
+      ).toString();
+    }
+
+    return (
+      isIncident
+        ? mdText`The criteria of the monitor **${data.monitorName}** were changed, and this incident was taken out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.`
+        : mdText`The criteria of the monitor **${data.monitorName}** were changed, and this alert was taken out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.`
     ).toString();
   }
 
@@ -250,9 +323,10 @@ export default class MonitorCriteriaReplaced {
   /*
    * Once a write of a monitor's steps is written (MonitorService
    * .onUpdateSuccess): resolves what the criteria it took off the monitor
-   * opened and would have resolved on their own, says why, and counts it
-   * for the change it runs in. Nothing is read when the write took no such
-   * criteria off.
+   * opened and would have resolved on their own - and what the incident and
+   * alert templates it took out of a criteria it kept opened (#11540) -
+   * says why, and counts it for the change it runs in. Nothing is read when
+   * the write took nothing of the kind off.
    */
   @CaptureSpan()
   public static async resolveAfterWrite(data: {
@@ -274,7 +348,16 @@ export default class MonitorCriteriaReplaced {
         after: data.stepsAfter,
       });
 
-    if (MonitorAutoResolveTemplates.isEmpty(templateIds)) {
+    const templateIdsOfCriteriaKept: MonitorAutoResolveTemplateIds =
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: data.stepsBefore,
+        after: data.stepsAfter,
+      });
+
+    if (
+      MonitorAutoResolveTemplates.isEmpty(templateIds) &&
+      MonitorAutoResolveTemplates.isEmpty(templateIdsOfCriteriaKept)
+    ) {
       return { resolvedIncidentIds: [], resolvedAlertIds: [] };
     }
 
@@ -293,6 +376,7 @@ export default class MonitorCriteriaReplaced {
         projectId: data.projectId,
         monitorName: data.monitorName,
         templateIds: templateIds,
+        templateIdsOfCriteriaKept: templateIdsOfCriteriaKept,
         because: reason.because,
         getTemplateName: async (): Promise<string> => {
           if (reason.templateName !== undefined) {
@@ -319,10 +403,12 @@ export default class MonitorCriteriaReplaced {
 
   /*
    * Resolves the open incidents and alerts of the monitor that `templateIds`
-   * - the criteria a write took off it - would have resolved on their own.
-   * The root cause is asked for once per kind, and only when there is
-   * something of the kind to resolve: the template's name and the person's
-   * are read then.
+   * - the criteria a write took off it - would have resolved on their own,
+   * and those `templateIdsOfCriteriaKept` - the incident and alert templates
+   * it took out of criteria it kept (#11540) - would have, each with a note
+   * that says which. The root cause is asked for once per kind and part,
+   * and only when there is something of the kind to resolve: the template's
+   * name and the person's are read then, once for both.
    */
   @CaptureSpan()
   public static async resolveWhatRemovedCriteriaLeftOpen(data: {
@@ -330,13 +416,15 @@ export default class MonitorCriteriaReplaced {
     projectId: ObjectID;
     monitorName: string;
     templateIds: MonitorAutoResolveTemplateIds;
+    templateIdsOfCriteriaKept?: MonitorAutoResolveTemplateIds | undefined;
     because: CriteriaReplacedBecause;
     getTemplateName: () => Promise<string>;
     changedByUserId?: ObjectID | null | undefined;
   }): Promise<MonitorTurnedOffResult> {
-    if (MonitorAutoResolveTemplates.isEmpty(data.templateIds)) {
-      return { resolvedIncidentIds: [], resolvedAlertIds: [] };
-    }
+    const result: MonitorTurnedOffResult = {
+      resolvedIncidentIds: [],
+      resolvedAlertIds: [],
+    };
 
     const monitor: Monitor = new Monitor();
     monitor.id = data.monitorId;
@@ -346,38 +434,80 @@ export default class MonitorCriteriaReplaced {
     let templateName: string | null = null;
     let changedBy: MarkdownText | null = null;
 
-    return await MonitorTurnedOff.resolveWhatItWouldResolve({
-      monitor: monitor,
-      templateIds: data.templateIds,
-      why: MonitorCriteriaReplaced.describeForLog(data.because),
-      getRootCause: async (
-        kind: MonitorTurnedOffRecordKind,
-      ): Promise<string> => {
-        if (templateName === null) {
-          templateName = await data.getTemplateName();
-        }
+    const getRootCause: (
+      kind: MonitorTurnedOffRecordKind,
+      isCriteriaKept: boolean,
+    ) => Promise<string> = async (
+      kind: MonitorTurnedOffRecordKind,
+      isCriteriaKept: boolean,
+    ): Promise<string> => {
+      if (templateName === null) {
+        templateName = await data.getTemplateName();
+      }
 
-        if (
-          changedBy === null &&
-          data.because === CriteriaReplacedBecause.CriteriaChanged
-        ) {
-          changedBy = data.changedByUserId
-            ? await UserService.getUserMarkdownString({
-                userId: data.changedByUserId,
-                projectId: data.projectId,
-              })
-            : FeedMarkdown.empty();
-        }
+      if (
+        changedBy === null &&
+        data.because === CriteriaReplacedBecause.CriteriaChanged
+      ) {
+        changedBy = data.changedByUserId
+          ? await UserService.getUserMarkdownString({
+              userId: data.changedByUserId,
+              projectId: data.projectId,
+            })
+          : FeedMarkdown.empty();
+      }
 
-        return MonitorCriteriaReplaced.getRootCause({
-          kind: kind,
-          because: data.because,
-          monitorName: data.monitorName,
-          templateName: templateName,
-          changedBy: changedBy || undefined,
+      return MonitorCriteriaReplaced.getRootCause({
+        kind: kind,
+        because: data.because,
+        monitorName: data.monitorName,
+        templateName: templateName,
+        changedBy: changedBy || undefined,
+        isCriteriaKept: isCriteriaKept,
+      });
+    };
+
+    /*
+     * The criteria it took off, then those it kept: two sets of records,
+     * as no criteria is both.
+     */
+    const parts: Array<{
+      templateIds: MonitorAutoResolveTemplateIds;
+      isCriteriaKept: boolean;
+    }> = [
+      { templateIds: data.templateIds, isCriteriaKept: false },
+      ...(data.templateIdsOfCriteriaKept
+        ? [
+            {
+              templateIds: data.templateIdsOfCriteriaKept,
+              isCriteriaKept: true,
+            },
+          ]
+        : []),
+    ];
+
+    for (const part of parts) {
+      if (MonitorAutoResolveTemplates.isEmpty(part.templateIds)) {
+        continue;
+      }
+
+      const resolved: MonitorTurnedOffResult =
+        await MonitorTurnedOff.resolveWhatItWouldResolve({
+          monitor: monitor,
+          templateIds: part.templateIds,
+          why: MonitorCriteriaReplaced.describeForLog(data.because),
+          getRootCause: async (
+            kind: MonitorTurnedOffRecordKind,
+          ): Promise<string> => {
+            return await getRootCause(kind, part.isCriteriaKept);
+          },
         });
-      },
-    });
+
+      result.resolvedIncidentIds.push(...resolved.resolvedIncidentIds);
+      result.resolvedAlertIds.push(...resolved.resolvedAlertIds);
+    }
+
+    return result;
   }
 
   // How a failure's log line ends ("... failed after its criteria were changed").

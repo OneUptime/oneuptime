@@ -69,6 +69,8 @@ export interface IncidentSlaBreachFacts {
 
 export interface IncidentSlaBreachRecipient {
   timezone?: Timezone | undefined;
+  // Their 12- or 24-hour clock (Types/UserClock): the deadline is on it.
+  clockFormat?: string | null | undefined;
   /*
    * Whether they are told as one of the incident's owners - the email says
    * why it came - or as one of the project's owners, for an incident with
@@ -171,6 +173,7 @@ export default class IncidentSlaBreachNotice {
         ? OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: facts.deadline,
             timezones: recipient.timezone ? [recipient.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(recipient),
           })
         : "",
       slaRuleName: facts.slaRuleName || "",

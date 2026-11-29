@@ -18,10 +18,8 @@ import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 
 /*
- * ReplayBackendSignals imports AnalyticsModelAPI, which transitively loads
- * Common/UI/Config - that reads `window` at import time and throws in this
- * node environment. Mocking it keeps the import graph browser-free and
- * doubles as the seam for the "default fetcher delegates" test.
+ * ReplayBackendSignals reads through AnalyticsModelAPI. Mocking it keeps
+ * the network out and is the seam for the "default fetcher delegates" test.
  */
 jest.mock("Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
   return {

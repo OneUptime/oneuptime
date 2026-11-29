@@ -278,20 +278,20 @@ Sjekk den deretter med **Send test-e-post**.
 
 ### Andre problemer
 
-:::details "Cannot send email. Please check your SMTP config."
-**Send test-e-post** sier dette når en server man logger på med brukernavn og passord, eller ikke logger på i det hele tatt, ikke tar imot e-posten. Kontroller **Vertsnavn**, **Port**, **Brukernavn** og **Passord**. Hvis serveren ikke tilbyr TLS, eller sertifikatet ikke er gyldig for vertsnavnet, slår du av **Krev TLS** under **Flere felt** og prøver igjen. Serverens eget svar lagres sammen med testen: åpne fanen **E-post** under **Prosjektinnstillinger > Varslinger > Varslingslogger**, og velg **Vis statusmelding** i raden.
+:::details "The SMTP server did not take the test email."
+**Send test-e-post** sier dette når en server man logger på med brukernavn og passord, eller ikke logger på i det hele tatt, ikke tar imot e-posten. Kontroller **Vertsnavn**, **Port**, **Brukernavn** og **Passord**. Hvis serveren ikke tilbyr TLS, eller sertifikatet ikke er gyldig for vertsnavnet, slår du av **Krev TLS** under **Flere felt** og prøver igjen. Serverens eget svar står under **Detaljer**, under meldingen.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-Påloggingen med OAuth mislyktes, og meldingen slutter med feilen leverandøren din returnerte. Kontroller **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** og **OAuth-omfang**, at programmet har tillatelsene over, og at administratorsamtykke er gitt. Hvis Microsoft 365-leietakeren din har SMTP AUTH slått av, setter du i stedet **Transport** til `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+Påloggingen med OAuth mislyktes, og feilen leverandøren din returnerte står under **Detaljer**, under meldingen. Kontroller **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** og **OAuth-omfang**, at programmet har tillatelsene over, og at administratorsamtykke er gitt. Hvis Microsoft 365-leietakeren din har SMTP AUTH slått av, setter du i stedet **Transport** til `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-En konfigurasjon der **Transport** er `Microsoft Graph`, sier dette når Graph ikke tar imot e-posten, etterfulgt av Microsofts egen feil. Kontroller at appen har programtillatelsen **Mail.Send** med administratorsamtykke gitt, at **OAuth-omfang** er `https://graph.microsoft.com/.default`, og at **E-post fra** er en lisensiert postboks i leietakeren din.
+:::details "Microsoft Graph did not take the test email."
+En konfigurasjon der **Transport** er `Microsoft Graph`, sier dette når Graph ikke tar imot e-posten, med Microsofts egen feil under **Detaljer**. Kontroller at appen har programtillatelsen **Mail.Send** med administratorsamtykke gitt, at **OAuth-omfang** er `https://graph.microsoft.com/.default`, og at **E-post fra** er en lisensiert postboks i leietakeren din.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime nektet å koble til prosjektets e-postserver. På OneUptime Cloud avvises et vertsnavn som ikke kan slås opp, eller som slås opp til en privat adresse, loopback- eller link-local-adresse, med denne meldingen, som aldri sier hvilket av tilfellene det er: bruk e-postserverens offentlige vertsnavn. I en selvdriftet installasjon, og for en e-postserver som er oppgitt som IP-adresse, sier meldingen i stedet hvorfor. **Send test-e-post** viser den bare for en OAuth-konfigurasjon; for de andre finner du den under **Vis statusmelding** på fanen **E-post** i varslingsloggene.
+OneUptime nektet å koble til prosjektets e-postserver. På OneUptime Cloud avvises et vertsnavn som ikke kan slås opp, eller som slås opp til en privat adresse, loopback- eller link-local-adresse, med denne meldingen, som aldri sier hvilket av tilfellene det er: bruk e-postserverens offentlige vertsnavn. I en selvdriftet installasjon, og for en e-postserver som er oppgitt som IP-adresse, sier meldingen i stedet hvorfor. **Send test-e-post** viser den under **Detaljer**, under meldingen.
 :::
 
 :::details Test-e-posten kommer ikke frem

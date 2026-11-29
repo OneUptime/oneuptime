@@ -483,8 +483,8 @@ Headeren `ApiKey` er tom, er ikke en nøgle eller nævner en nøgle, der er udl�
 I OneUptime Cloud virker API-nøgler kun, mens projektet er på abonnementet **Growth** eller derover. Nøglerne bevares og virker igen, som de er, så snart projektet er tilbage på abonnementet: se [API-nøgler og SCIM under deres abonnement](#api-nøgler-og-scim-under-deres-abonnement).
 :::
 
-:::details Hver forespørgsel svarer 422 You do not have permissions
-API-nøglen har ingen tilladelse til den slags post. En nøgle oprettet med **Vælg tilladelser senere** kan intet, før den får en: åbn den under **Projektindstillinger → Avanceret → API-nøgler**, og klik derefter på **Tilføj rolle** eller **Tilføj tilladelse**. Beskeden nævner de tilladelser, der ville lade forespørgslen komme igennem.
+:::details Hver forespørgsel svarer 422 You do not have permission
+API-nøglen har ingen tilladelse til den slags post. En nøgle oprettet med **Vælg tilladelser senere** kan intet, før den får en: åbn den under **Projektindstillinger → Avanceret → API-nøgler**, og klik derefter på **Tilføj rolle** eller **Tilføj tilladelse**. Beskeden nævner de tilladelser, der ville lade forespørgslen komme igennem, og hvem der kan give en.
 :::
 
 :::details En post, jeg kan se i dashboardet, svarer 404

@@ -483,8 +483,8 @@ The `ApiKey` header is empty, is not a key, or names a key that has expired or b
 On OneUptime Cloud, API keys work only while the project is on the **Growth** plan or above. The keys are kept, and work again as they are once the project is back on the plan: see [API keys and SCIM below their plan](#api-keys-and-scim-below-their-plan).
 :::
 
-:::details Every request answers 422 You do not have permissions
-The API key has no permission for that kind of record. A key made with **Choose permissions later** can do nothing until it gets one: open it under **Project Settings → Advanced → API Keys**, then click **Add Role** or **Add Permission**. The message names the permissions that would let the request in.
+:::details Every request answers 422 You do not have permission
+The API key has no permission for that kind of record. A key made with **Choose permissions later** can do nothing until it gets one: open it under **Project Settings → Advanced → API Keys**, then click **Add Role** or **Add Permission**. The message names the permissions that would let the request in, and who can give one.
 :::
 
 :::details A record I can see in the dashboard answers 404

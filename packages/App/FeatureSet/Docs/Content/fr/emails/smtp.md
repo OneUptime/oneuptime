@@ -278,20 +278,20 @@ Vérifiez-la ensuite avec **Envoyer un e-mail de test**.
 
 ### Autres problèmes
 
-:::details "Cannot send email. Please check your SMTP config."
-**Envoyer un e-mail de test** affiche ce message quand un serveur auquel on se connecte avec un nom d'utilisateur et un mot de passe, ou sans connexion, n'accepte pas l'e-mail. Vérifiez le **Nom d'hôte**, le **Port**, le **Nom d'utilisateur** et le **Mot de passe**. Si votre serveur ne propose pas TLS, ou si son certificat n'est pas valide pour son nom d'hôte, désactivez **Exiger TLS** sous **Plus de champs** et réessayez. La réponse du serveur est conservée avec le test : ouvrez l'onglet **E-mail** de **Paramètres du projet > Notifications > Journaux de notification** et sélectionnez **Voir le message de statut** sur sa ligne.
+:::details "The SMTP server did not take the test email."
+**Envoyer un e-mail de test** affiche ce message quand un serveur auquel on se connecte avec un nom d'utilisateur et un mot de passe, ou sans connexion, n'accepte pas l'e-mail. Vérifiez le **Nom d'hôte**, le **Port**, le **Nom d'utilisateur** et le **Mot de passe**. Si votre serveur ne propose pas TLS, ou si son certificat n'est pas valide pour son nom d'hôte, désactivez **Exiger TLS** sous **Plus de champs** et réessayez. La réponse du serveur se trouve sous **Détails**, sous le message.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-La connexion OAuth a échoué, et le message se termine par l'erreur renvoyée par votre fournisseur. Vérifiez l'**ID client OAuth**, le **Secret client OAuth**, l'**URL du jeton OAuth** et la **Portée OAuth**, que l'application a les autorisations ci-dessus et que le consentement administrateur a été accordé. Si SMTP AUTH est désactivé dans votre locataire Microsoft 365, réglez plutôt **Transport** sur `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+La connexion OAuth a échoué, et l'erreur renvoyée par votre fournisseur se trouve sous **Détails**, sous le message. Vérifiez l'**ID client OAuth**, le **Secret client OAuth**, l'**URL du jeton OAuth** et la **Portée OAuth**, que l'application a les autorisations ci-dessus et que le consentement administrateur a été accordé. Si SMTP AUTH est désactivé dans votre locataire Microsoft 365, réglez plutôt **Transport** sur `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-Une configuration dont le **Transport** est `Microsoft Graph` affiche ce message quand Graph n'accepte pas l'e-mail, suivi de l'erreur de Microsoft. Vérifiez que l'application a l'autorisation d'application **Mail.Send** avec le consentement administrateur accordé, que la **Portée OAuth** est `https://graph.microsoft.com/.default` et que l'**E-mail de l'expéditeur** est une boîte aux lettres sous licence de votre locataire.
+:::details "Microsoft Graph did not take the test email."
+Une configuration dont le **Transport** est `Microsoft Graph` affiche ce message quand Graph n'accepte pas l'e-mail, avec l'erreur de Microsoft sous **Détails**. Vérifiez que l'application a l'autorisation d'application **Mail.Send** avec le consentement administrateur accordé, que la **Portée OAuth** est `https://graph.microsoft.com/.default` et que l'**E-mail de l'expéditeur** est une boîte aux lettres sous licence de votre locataire.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime a refusé de se connecter au serveur de messagerie du projet. Sur OneUptime Cloud, un nom d'hôte qui ne se résout pas, ou qui se résout en une adresse privée, de bouclage ou lien-local, est refusé avec ce message, qui ne dit jamais lequel de ces cas s'applique : utilisez le nom d'hôte public du serveur de messagerie. Sur une installation auto-hébergée, et pour un serveur de messagerie indiqué par son adresse IP, le message donne la raison. **Envoyer un e-mail de test** ne l'affiche que pour une configuration OAuth ; pour les autres, retrouvez-le avec **Voir le message de statut** dans l'onglet **E-mail** des journaux de notification.
+OneUptime a refusé de se connecter au serveur de messagerie du projet. Sur OneUptime Cloud, un nom d'hôte qui ne se résout pas, ou qui se résout en une adresse privée, de bouclage ou lien-local, est refusé avec ce message, qui ne dit jamais lequel de ces cas s'applique : utilisez le nom d'hôte public du serveur de messagerie. Sur une installation auto-hébergée, et pour un serveur de messagerie indiqué par son adresse IP, le message donne la raison. **Envoyer un e-mail de test** l'affiche sous **Détails**, sous son message.
 :::
 
 :::details L'e-mail de test n'arrive pas

@@ -181,11 +181,11 @@ const WIDE_CHARACTER: RegExp =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u{2FF0}-\u{2FFF}\u{3000}-\u{303F}\u{3040}-\u{309F}\u{30A0}-\u{30FF}\u{3190}-\u{319F}\u{31C0}-\u{31EF}\u{3200}-\u{32FF}\u{3300}-\u{33FF}\u{FF00}-\u{FFEF}]/u;
 
 /*
- * Every line of every label a diagram draws, as the diagram breaks them
- * (<br/>): a flowchart's node and link labels; a sequence diagram's
- * participant names, messages and notes.
+ * Every label a diagram draws, whole and in order: a flowchart's quoted
+ * node, link and subgraph labels; a sequence diagram's participant names,
+ * messages and notes.
  */
-export function diagramLabelLines(code: string): Array<string> {
+export function diagramLabels(code: string): Array<string> {
   const labels: Array<string> = [];
 
   if (code.trimStart().startsWith("sequenceDiagram")) {
@@ -204,8 +204,81 @@ export function diagramLabelLines(code: string): Array<string> {
     }
   }
 
-  return labels.flatMap((label: string): Array<string> => {
+  return labels;
+}
+
+/*
+ * Every line of every label a diagram draws, as the diagram breaks them
+ * (<br/>).
+ */
+export function diagramLabelLines(code: string): Array<string> {
+  return diagramLabels(code).flatMap((label: string): Array<string> => {
     return label.split(LABEL_BREAK);
+  });
+}
+
+// A letter of any script: what is left of a label once its names are taken out.
+const ANY_LETTER: RegExp = /\p{L}/u;
+
+/*
+ * The labels of a translated diagram left in English: each label, the
+ * caption among them, that the translation draws word for word as its
+ * English diagram does at the same place, and that says more than the names
+ * every language keeps as written ("PowerStore", "OTLP", "NetApp Harvest").
+ * The skeleton (diagramSkeleton) cannot tell a label left in English from a
+ * translated one, and DocsBlocks' ownWordsOf skips a line that is its
+ * English word for word, as not translated yet: #11577 found three of the
+ * Storage Arrays diagram's lines in English on all 16 translated pages,
+ * beside translated ones.
+ *
+ * A label is read as its lines joined by spaces, so one broken at another
+ * place is still the English. Two diagrams built differently are not
+ * paired (the skeleton check names them), and a name is taken out of a
+ * label wherever it stands, the longest first.
+ */
+export function diagramLabelsLeftInEnglish(
+  english: DocsFence,
+  translated: DocsFence,
+  names: ReadonlyArray<string>,
+): Array<string> {
+  if (comparableFence(english) !== comparableFence(translated)) {
+    return [];
+  }
+
+  const words: (fence: DocsFence) => Array<string> = (
+    fence: DocsFence,
+  ): Array<string> => {
+    const title: RegExpMatchArray | null = fence.info.match(DIAGRAM_TITLE_TEXT);
+    const caption: Array<string> = title
+      ? [(title[1] ?? title[2]) as string]
+      : [];
+
+    return [...caption, ...diagramLabels(fence.code)].map(
+      (label: string): string => {
+        return labelLines(label).join(" ");
+      },
+    );
+  };
+  const longestFirst: Array<string> = [...names].sort(
+    (a: string, b: string): number => {
+      return b.length - a.length;
+    },
+  );
+  const englishWords: Array<string> = words(english);
+
+  return words(translated).filter((label: string, index: number): boolean => {
+    if (label !== englishWords[index]) {
+      return false;
+    }
+
+    const rest: string = longestFirst.reduce(
+      (text: string, name: string): string => {
+        return text.split(name).join(" ");
+      },
+      label,
+    );
+
+    return ANY_LETTER.test(rest);
   });
 }
 
@@ -355,41 +428,142 @@ const NOT_MARKDOWN: RegExp =
 
 /*
  * A name written with underscores outside code, as a metric is in a details
- * title ("pve_network_receive_bytes"): CommonMark never reads an underscore
- * between two letters or digits as emphasis, so it is the name, not a
- * marker left over.
+ * title ("pve_network_receive_bytes"), or a family of them written as a glob
+ * ("openstack_* series", "iot_* metrics"): CommonMark never reads an
+ * underscore between two letters or digits as emphasis, and one that runs
+ * from a name into a glob's "*" is only ever left as it is written, so it is
+ * the name, not a marker left over.
  */
-const UNDERSCORED_NAME: RegExp = /[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+/g;
+const UNDERSCORED_NAME: RegExp = /[A-Za-z0-9]+(?:_(?:[A-Za-z0-9]+|\*))+/g;
+const BOLD_MARKER: string = "**";
 
 /*
- * A page as the docs route draws it, without its title line, and the
- * emphasis markers left in its text: a bold or italic span CommonMark did
- * not close. A bold span that ends in punctuation and runs straight into a
- * letter, as in "**リクエストタイムアウト（秒）**を", is not closed, and its
- * asterisks show. An underscore never closes inside a word, so "_之后_的"
- * shows both underscores.
+ * Where a line of a drawn page shows an emphasis marker: each "**", and each
+ * underscore that is not part of a name. A bold span left open shows two
+ * "**" - the one that opened it and the one that did not close it - and an
+ * italic one two underscores.
+ */
+export function strayMarkerPositions(line: string): Array<number> {
+  const positions: Array<number> = [];
+  let bold: number = line.indexOf(BOLD_MARKER);
+
+  while (bold !== -1) {
+    positions.push(bold);
+    bold = line.indexOf(BOLD_MARKER, bold + BOLD_MARKER.length);
+  }
+
+  const names: Array<[number, number]> = Array.from(
+    line.matchAll(UNDERSCORED_NAME),
+    (match: RegExpMatchArray): [number, number] => {
+      return [match.index || 0, (match.index || 0) + match[0].length];
+    },
+  );
+  let underscore: number = line.indexOf("_");
+
+  while (underscore !== -1) {
+    const at: number = underscore;
+    const inName: boolean = names.some((name: [number, number]): boolean => {
+      return at >= name[0] && at < name[1];
+    });
+
+    if (!inName) {
+      positions.push(at);
+    }
+
+    underscore = line.indexOf("_", at + 1);
+  }
+
+  return positions.sort((a: number, b: number): number => {
+    return a - b;
+  });
+}
+
+// How much of the text on each side of a marker an excerpt shows.
+const EXCERPT_CONTEXT: number = 24;
+// Markers closer than this share an excerpt: the two of one span left open.
+const EXCERPT_JOIN: number = 80;
+
+/*
+ * The text around each marker a line of a drawn page shows, as a reader
+ * would quote it to say where: markers near each other - the two of one
+ * span left open - share one excerpt, and "…" marks where the line goes on.
+ * The renderer draws a page's paragraphs on one line, so a line can run to
+ * thousands of characters; the excerpt is what a writer searches the page
+ * for.
+ */
+export function strayMarkerExcerpts(line: string): Array<string> {
+  const excerpts: Array<string> = [];
+  let start: number = -1;
+  let end: number = -1;
+
+  const close: () => void = (): void => {
+    const from: number = Math.max(0, start - EXCERPT_CONTEXT);
+    const to: number = Math.min(line.length, end + EXCERPT_CONTEXT);
+
+    excerpts.push(
+      `${from > 0 ? "…" : ""}${line.slice(from, to).trim()}${to < line.length ? "…" : ""}`,
+    );
+  };
+
+  for (const position of strayMarkerPositions(line)) {
+    if (start !== -1 && position - end > EXCERPT_JOIN) {
+      close();
+      start = -1;
+    }
+
+    if (start === -1) {
+      start = position;
+    }
+
+    end =
+      position +
+      (line.startsWith(BOLD_MARKER, position) ? BOLD_MARKER.length : 1);
+  }
+
+  if (start !== -1) {
+    close();
+  }
+
+  return excerpts;
+}
+
+/*
+ * The emphasis markers left in a drawn page's text: a bold or italic span
+ * CommonMark did not close. A bold span that ends in punctuation and runs
+ * straight into a letter, as in "**リクエストタイムアウト（秒）**を" or
+ * "**상태 페이지 구독자:**에", is not closed, and its asterisks show. An
+ * underscore never closes inside a word, so "_之后_的" shows both
+ * underscores.
  *
  * What it returns are the lines of the drawn page, as text, that show "**"
  * or an underscore (the renderer draws a run of paragraphs on one line); a
  * page that draws every span it opens returns none. Code and diagram source
  * are left out first, then the tags (stripHtmlTags), so an underscore in an
  * attribute - a link's address, an image's file name - is no marker either.
+ * The content rule "emphasisClosed" holds every page in every language to
+ * it, from the HTML the docs serve.
  */
+export function strayMarkersInHtml(html: string): Array<string> {
+  return stripHtmlTags(html.replace(NOT_MARKDOWN, ""))
+    .split("\n")
+    .filter((line: string): boolean => {
+      return strayMarkerPositions(line).length > 0;
+    });
+}
+
+// A page as the docs route draws it, without its title line, and the markers left in its text.
 export async function strayMarkers(
   markdown: string,
   language: string,
 ): Promise<Array<string>> {
-  const html: string = await DocsRender.render(
-    DocsPlaceholders.render(markdown.split("\n").slice(1).join("\n"), language),
+  return strayMarkersInHtml(
+    await DocsRender.render(
+      DocsPlaceholders.render(
+        markdown.split("\n").slice(1).join("\n"),
+        language,
+      ),
+    ),
   );
-
-  return stripHtmlTags(html.replace(NOT_MARKDOWN, ""))
-    .split("\n")
-    .filter((line: string): boolean => {
-      return (
-        line.includes("**") || line.replace(UNDERSCORED_NAME, "").includes("_")
-      );
-    });
 }
 
 /*

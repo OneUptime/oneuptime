@@ -7,12 +7,10 @@ import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import Probe from "Common/Models/DatabaseModels/Probe";
 
 /*
- * The state utils and ProbeUtil import ModelAPI, and ModelAPI transitively
- * loads Common/UI/Config, which reads `window` at import time and throws in
- * this node test environment. Mocking the module keeps the import graph
- * browser-free and doubles as the request-counting seam these tests need.
- * ProbeUtil additionally imports Common/UI/Config directly (for APP_API_URL)
- * and ProjectUtil, so both get the same treatment.
+ * The state utils and ProbeUtil read their lists through ModelAPI. Mocking
+ * it keeps the network out and is the request-counting seam these tests
+ * need. ProbeUtil also reads the project it asks in (ProjectUtil) and the
+ * API's address (Common/UI/Config's APP_API_URL), which are fixed here too.
  */
 jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
   return {

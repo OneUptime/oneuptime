@@ -67,17 +67,35 @@ export const MAX_FILTER_GROUP_COLUMNS: number = 16;
 // A column of the record, named as its model names it.
 const COLUMN_NAME: RegExp = /^[A-Za-z][A-Za-z0-9]*$/;
 
-// The operators a group may compare a column with.
-const GROUP_OPERATORS: ReadonlyArray<{ new (...args: Array<any>): unknown }> = [
-  EqualTo,
-  EqualToOrNull,
-  NotEqual,
-  NotEqualOrNull,
-  IsNull,
-  NotNull,
-  Includes,
-  IncludesNoneOrNull,
-];
+type GroupOperator = { new (...args: Array<any>): unknown };
+
+let groupOperators: ReadonlyArray<GroupOperator> | null = null;
+
+/*
+ * The operators a group may compare a column with. Listed on first use,
+ * never as this module loads: these operators' modules and this one import
+ * each other through JSONFunctions, so with Includes or IncludesNoneOrNull
+ * loaded first, this module loaded while theirs were still loading, and a
+ * list made then held undefined for them. `instanceof undefined` throws,
+ * so reading a group that compares a column with Includes - or with a value
+ * it should refuse - threw instead (#11566).
+ */
+function getGroupOperators(): ReadonlyArray<GroupOperator> {
+  if (!groupOperators) {
+    groupOperators = [
+      EqualTo,
+      EqualToOrNull,
+      NotEqual,
+      NotEqualOrNull,
+      IsNull,
+      NotNull,
+      Includes,
+      IncludesNoneOrNull,
+    ];
+  }
+
+  return groupOperators;
+}
 
 // What a group compares one column with.
 export type FilterGroupValue =
@@ -264,11 +282,9 @@ export default class FilterGroups extends QueryOperator<string> {
       return true;
     }
 
-    return GROUP_OPERATORS.some(
-      (operator: { new (...args: Array<any>): unknown }): boolean => {
-        return value instanceof operator;
-      },
-    );
+    return getGroupOperators().some((operator: GroupOperator): boolean => {
+      return value instanceof operator;
+    });
   }
 
   private static isPlainObject(value: unknown): boolean {

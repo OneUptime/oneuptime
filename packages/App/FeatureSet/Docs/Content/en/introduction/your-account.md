@@ -44,6 +44,7 @@ Click **Edit User** and change what you need:
 - **Email**: the address you sign in with. If you change it, OneUptime emails a link to the new address, and your address changes once you open it. Until then you sign in with your current one, and **Cancel Change** stops the change. A master admin's own address changes at once. If the link expires, **Send Link Again** sends a new one. Whenever your address changes, OneUptime emails the address you had.
 - **Full Name**: the name your team sees across OneUptime.
 - **Timezone**: the time zone the dashboard shows and reads times in, and the one used for the times in notifications sent to you.
+- **Time Format**: **12-hour** (5:14 PM) or **24-hour** (17:14), for every time the dashboard shows, its charts included, and for the times in notifications sent to you. **Automatic (from your browser)**, the default, follows your browser in the dashboard, and notifications are then 12-hour.
 - **Language**: the language of the dashboard on every browser you sign in on, and of your on-call pages. Not set, your pages are in English and the dashboard follows your browser.
 
 Click **Save Changes**.

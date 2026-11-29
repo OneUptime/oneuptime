@@ -483,8 +483,8 @@ curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
 在 OneUptime Cloud 上，只有当项目处于 **Growth** 或更高套餐时，API 密钥才能工作。密钥会保留，项目回到该套餐后会原样重新工作：请参阅 [低于其套餐时的 API 密钥和 SCIM](#低于其套餐时的-api-密钥和-scim)。
 :::
 
-:::details 每个请求都返回 422 You do not have permissions
-该 API 密钥没有这类记录的权限。用 **稍后选择权限** 创建的密钥在获得权限之前什么也做不了：在 **项目设置 → 高级 → API 密钥** 中打开它，然后点击 **添加角色** 或 **添加权限**。消息会列出能让请求通过的权限。
+:::details 每个请求都返回 422 You do not have permission
+该 API 密钥没有这类记录的权限。用 **稍后选择权限** 创建的密钥在获得权限之前什么也做不了：在 **项目设置 → 高级 → API 密钥** 中打开它，然后点击 **添加角色** 或 **添加权限**。消息会列出能让请求通过的权限，以及谁可以授予其中一项。
 :::
 
 :::details 我在仪表板中能看到的记录返回 404

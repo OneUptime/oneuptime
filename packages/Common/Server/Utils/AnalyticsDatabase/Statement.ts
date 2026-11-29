@@ -14,6 +14,7 @@ import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import Search from "../../../Types/BaseDatabase/Search";
 import OneUptimeDate from "../../../Types/Date";
 import Dictionary from "../../../Types/Dictionary";
+import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import { holdsSecurityScanWord } from "../../../Utils/SecurityEvent/SecurityScanWords";
 import { inspect } from "util";
@@ -33,6 +34,16 @@ export type StatementParameter = {
    * "login" - so nothing of it is left to read back.
    */
   sendAsHex?: boolean | undefined;
+  /*
+   * Keep this text out of the plan ClickHouse makes of the query too, and
+   * so out of every line it prints about that plan, at any log level (see
+   * "Kept out of the plan" below): sent hex encoded whatever it holds, as
+   * sendAsHex is, and decoded only as the query runs. For the words a scan
+   * reads for and the values no log may hold. Never for an IN list, nor a
+   * value a skip index should prune by: ClickHouse reads those while it
+   * plans the query.
+   */
+  keepOutOfPlan?: boolean | undefined;
 };
 
 /*
@@ -69,6 +80,30 @@ export type StatementParameter = {
  *
  *   concat(unhex({p0_0:String}), unhex({p0_1:String}))
  *   CAST(concat(unhex({p1_0:String}), unhex({p1_1:String})), 'Array(String)')
+ *
+ * KEPT OUT OF THE PLAN. Hex keeps a text out of the query ClickHouse
+ * writes down, not out of the plan it makes of that query: unhex and CAST
+ * of a constant are folded into the text they decode to, and the planner
+ * prints a condition with its constants in it - ClickHouse 24.8 at Trace
+ * as it moves one to PREWHERE ("Condition ... moved to PREWHERE", "PREWHERE
+ * condition was split into ... steps"), 25.8 to 26.7 at Debug in the
+ * query condition cache's line (26.7 skips the cache only for a top-K
+ * read), every version in EXPLAIN. So a scan's words reached
+ * system.text_log and the server's log after all (issue #10571). A
+ * parameter marked keepOutOfPlan is decoded from a value ClickHouse never
+ * folds:
+ *
+ *   {p0:String}          is sent as   unhex(identity({p0:String}))
+ *   {p1:Array(String)}   is sent as   CAST(unhex(identity({p1:String})), 'Array(String)')
+ *
+ * identity() is never constant folded, so the plan, and every line about
+ * it, holds the hex; the text is decoded as each block is read, still one
+ * constant to the function that reads it. multiSearchAny, position, LIKE,
+ * match, has and = read it as they read the folded text, with either
+ * analyzer. IN cannot - it builds its set while the query is planned, and
+ * refuses it - and no skip index prunes by it, so neither is ever sent so.
+ * The log scan's read plans about 5 ms longer for it, and reads the same
+ * rows and bytes (measured on ClickHouse 24.8, 25.8, 26.3 and 26.7).
  */
 type RenderedParameter =
   | { kind: "qualified"; column: QualifiedColumn }
@@ -77,10 +112,10 @@ type RenderedParameter =
       dataType: string;
       parameter: StatementParameter | string;
     }
-  // A text: its hex, in one piece or more.
-  | { kind: "hex"; pieces: Array<string> }
+  // A text: its hex, in one piece or more; decoded only as the query runs when out of the plan.
+  | { kind: "hex"; pieces: Array<string>; outOfPlan: boolean }
   // An array of texts: the hex of its text (toArrayText), in one piece or more.
-  | { kind: "hexArray"; pieces: Array<string> };
+  | { kind: "hexArray"; pieces: Array<string>; outOfPlan: boolean };
 
 /*
  * The longest a hex encoded parameter is sent: under the 128 KiB ClickHouse
@@ -262,6 +297,18 @@ export class Statement implements BaseQueryParams {
     }
 
     const dataType: string = Statement.toColumnType(parameter);
+    const outOfPlan: boolean = Boolean(parameter.keepOutOfPlan);
+
+    // IN reads its list while the query is planned, and refuses one decoded only as it runs.
+    if (
+      outOfPlan &&
+      (parameter.value instanceof Includes ||
+        parameter.value instanceof IncludesNone)
+    ) {
+      throw new BadDataException(
+        "An IN list cannot be kept out of the query's plan: ClickHouse builds its set while it plans the query.",
+      );
+    }
 
     // Only text is ever hex encoded: never an identifier, an id, a number or a date.
     if (
@@ -271,20 +318,25 @@ export class Statement implements BaseQueryParams {
     ) {
       const serialized: RecordValue | Array<RecordValue> =
         this.serializseValue(parameter);
+      const alwaysHex: boolean = Boolean(parameter.sendAsHex) || outOfPlan;
 
       if (
         dataType === "String" &&
         isText(serialized) &&
-        (parameter.sendAsHex || holdsSecurityScanWord(serialized))
+        (alwaysHex || holdsSecurityScanWord(serialized))
       ) {
-        return { kind: "hex", pieces: toHexPieces(serialized) };
+        return { kind: "hex", pieces: toHexPieces(serialized), outOfPlan };
       }
 
       const texts: Array<string> | null =
         dataType === "Array(String)" ? toTexts(serialized) : null;
 
-      if (texts && (parameter.sendAsHex || texts.some(holdsSecurityScanWord))) {
-        return { kind: "hexArray", pieces: toHexPieces(toArrayText(texts)) };
+      if (texts && (alwaysHex || texts.some(holdsSecurityScanWord))) {
+        return {
+          kind: "hexArray",
+          pieces: toHexPieces(toArrayText(texts)),
+          outOfPlan,
+        };
       }
     }
 
@@ -299,23 +351,37 @@ export class Statement implements BaseQueryParams {
       case "qualified":
         return `{p${index}_t:Identifier}.{p${index}_c:Identifier}`;
       case "hex":
-        return Statement.toUnhex(rendered.pieces, index);
+        return Statement.toUnhex(rendered.pieces, index, rendered.outOfPlan);
       case "hexArray":
-        return `CAST(${Statement.toUnhex(rendered.pieces, index)}, 'Array(String)')`;
+        return `CAST(${Statement.toUnhex(rendered.pieces, index, rendered.outOfPlan)}, 'Array(String)')`;
       default:
         return `{p${index}:${rendered.dataType}}`;
     }
   }
 
-  // The text hex pieces decode to: one piece's unhex, or the pieces' joined.
-  private static toUnhex(pieces: Array<string>, index: number): string {
+  /*
+   * The text hex pieces decode to: one piece's unhex, or the pieces'
+   * joined. Kept out of the plan, each piece's hex goes through identity(),
+   * which ClickHouse never folds.
+   */
+  private static toUnhex(
+    pieces: Array<string>,
+    index: number,
+    outOfPlan: boolean,
+  ): string {
+    const unhex: (name: string) => string = (name: string): string => {
+      return outOfPlan
+        ? `unhex(identity({${name}:String}))`
+        : `unhex({${name}:String})`;
+    };
+
     if (pieces.length === 1) {
-      return `unhex({p${index}:String})`;
+      return unhex(`p${index}`);
     }
 
     return `concat(${pieces
       .map((_piece: string, position: number): string => {
-        return `unhex({p${index}_${position}:String})`;
+        return unhex(`p${index}_${position}`);
       })
       .join(", ")})`;
   }

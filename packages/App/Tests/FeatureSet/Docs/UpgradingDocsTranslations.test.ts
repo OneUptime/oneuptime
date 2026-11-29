@@ -484,6 +484,8 @@ const PROSE_LEADS: Array<string> = [
   "OpenID Connect sign-in refuses an email address the identity provider says it has not verified.",
   "Workflows that run with the default permissions no longer change runbook variables, monitor secrets, BI tool connections or threat intel feeds.",
   "Only those who may write a runbook's steps that run set a code repository's commands or pick its Runner, and only those who may read a Runner's key choose one.",
+  "A private image pasted into a record opens only for the person who added it and the people who may read a record that shows it.",
+  "From the release after 18.1.0, an image pasted while the upgrade rolls out opens for the people who may read its record a day later.",
   // Other changes in 17.
   "Rows that share a number are read in the order of their IDs, and a gap in the numbers changes nothing.",
   "A recurring maintenance template keeps its events' time of day when the clocks change, and a monthly one keeps its day of the month.",
