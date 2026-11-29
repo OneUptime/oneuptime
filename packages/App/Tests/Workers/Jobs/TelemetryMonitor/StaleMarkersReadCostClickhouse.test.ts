@@ -460,7 +460,7 @@ measured("What leaving stale markers out costs a read (#11647)", () => {
             name: METRIC,
             time: lastHour,
             attributes: { "resource.k8s.pod.name": "checkout-7" },
-          } as Query<Metric>,
+          },
           select: { attributes: true, value: true, time: true },
           sort: { time: SortOrder.Descending },
           limit: 100,

@@ -55,6 +55,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * ------------------------------------------------------------------
@@ -363,7 +364,7 @@ async function as<T>(
     MetricService as unknown as { toReadRequest: ToReadRequest };
   const toReadRequest: ToReadRequest =
     service.toReadRequest.bind(MetricService);
-  const filter: jest.SpiedFunction<ToReadRequest> | null =
+  const filter: SpyInstance<ToReadRequest> | null =
     code === "before"
       ? jest
           .spyOn(service, "toReadRequest")
@@ -383,7 +384,7 @@ async function as<T>(
       : null;
 
   // And compared every value as it came, null as 0, as the criteria did.
-  const comparison: jest.SpiedFunction<(value: unknown) => boolean> | null =
+  const comparison: SpyInstance<(value: unknown) => boolean> | null =
     code === "before"
       ? jest
           .spyOn(
