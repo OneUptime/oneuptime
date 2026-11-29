@@ -72,6 +72,10 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Mattermost",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
+      ["Project", "Settings", "Notification Rules"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_VIDEO_CALLS, [
       "Project",
       "Settings",

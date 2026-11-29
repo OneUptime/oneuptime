@@ -15,6 +15,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngestionKey";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { TelemetryPayAsYouGoCard } from "../../Components/Billing/PayAsYouGo";
+import WhichKeyDoINeedCard from "../../Components/Settings/WhichKeyDoINeedCard";
 import {
   getIngestionKeyFormFields,
   getIngestionKeyFormSteps,
@@ -190,6 +191,7 @@ const TelemetryIngestionKeys: FunctionComponent<
           },
         ]}
       />
+      <WhichKeyDoINeedCard currentCredential="ingestion-key" />
     </Fragment>
   );
 };

@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Forlad admin",
+    "search": "Søg",
     "help": "Hjælp",
     "userProfile": "Brugerprofil"
+  },
+  "commandPalette": {
+    "browseHint": "Hop til enhver side, indstilling, bruger eller projekt i administratorpanelet."
   },
   "help": {
     "supportEmail": "Support-e-mail",
@@ -4723,5 +4727,14 @@
   "Discard unsaved changes?": "Kassér ikke-gemte ændringer?",
   "Keep Editing": "Fortsæt med at redigere",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Skift til lyst tema",
+  "Switch to Dark Theme": "Skift til mørkt tema",
+  "Global Runners": "Globale Runnere",
+  "Command palette": "Kommandopalet",
+  "Search pages, actions…": "Søg i sider, handlinger…",
+  "Commands": "Kommandoer",
+  "to navigate": "for at navigere",
+  "to select": "for at vælge",
+  "to close": "for at lukke"
 }

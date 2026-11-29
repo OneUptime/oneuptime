@@ -662,6 +662,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             keywords: ["connect mattermost", "mattermost integration", "chat"],
           },
           {
+            page: PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
+            title: "Notification Rules",
+            icon: IconProp.Bell,
+            keywords: [
+              "workspace notification rules",
+              "slack rules",
+              "teams rules",
+              "mattermost rules",
+              "chat notification rules",
+              "channel rules",
+            ],
+          },
+          {
             page: PageMap.SETTINGS_VIDEO_CALLS,
             title: "Video Calls",
             icon: IconProp.VideoCamera,
@@ -766,6 +779,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "sms",
               "phone call",
               "whatsapp",
+              "Server Notification Defaults",
               "telegram",
               "custom smtp",
               "email server",
@@ -933,6 +947,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "gpt",
               "model provider",
               "ai provider",
+              "Server AI Default",
             ],
             settings: ["Global LLM Providers"],
           },
@@ -1127,11 +1142,6 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "SCIM User Provisioning",
             ],
           },
-        ],
-      },
-      {
-        title: "Audit Logs",
-        pages: [
           {
             page: PageMap.SETTINGS_AUDIT_LOGS,
             title: "Audit Logs",
@@ -1140,14 +1150,13 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           {
             page: PageMap.SETTINGS_AUDIT_LOGS_SETTINGS,
-            title: "Settings",
+            title: "Audit Logs Settings",
             icon: IconProp.Settings,
             keywords: ["audit log settings", "audit log retention"],
-            settings: ["Audit Logs Settings"],
           },
           {
             page: PageMap.SETTINGS_AUDIT_LOGS_EXPORT,
-            title: "Export",
+            title: "Audit Log Export",
             icon: IconProp.DocumentArrowUp,
             keywords: [
               "export audit logs",
@@ -5242,6 +5251,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "stop asking",
               "12-hour clock",
               "24-hour clock",
+              "My Notifications & On-Call",
             ],
             settings: [
               "Basic Info",

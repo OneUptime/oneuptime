@@ -75,6 +75,7 @@ import useNotificationSettingRows, {
 } from "../../Components/NotificationSettings/useNotificationSettingRows";
 import ChannelsNotSetUp from "../../Components/NotificationSettings/ChannelsNotSetUp";
 import { NOTIFICATION_CHANNEL_WORDS } from "../../Components/NotificationSettings/NotificationChannelWords";
+import NotificationPresetsCard from "../../Components/NotificationSettings/NotificationPresetsCard";
 import NotificationTabSummary from "../../Components/NotificationSettings/NotificationTabSummary";
 import UserSettingsPageIntro, {
   USER_SETTINGS_PAGE_LINK_CLASS_NAME,
@@ -1319,6 +1320,15 @@ const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
       <NotificationSettingsIntro />
       {isReady && !settings.loadError ? (
         <ChannelsNotSetUp channels={channels} />
+      ) : (
+        <></>
+      )}
+      {isReady && !settings.loadError ? (
+        <NotificationPresetsCard
+          eventTypes={ALL_EVENT_TYPES}
+          rowsByEvent={settings.rowsByEvent}
+          applyBatch={settings.applyBatch}
+        />
       ) : (
         <></>
       )}

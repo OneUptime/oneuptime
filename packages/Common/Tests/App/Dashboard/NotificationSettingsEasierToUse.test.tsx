@@ -134,6 +134,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.history.replaceState({}, "", "/");
   nextId = 0;
   ConnectedWorkspaces.reset();
   ConnectedWorkspaces.setFetcher(async (): Promise<Array<WorkspaceType>> => {

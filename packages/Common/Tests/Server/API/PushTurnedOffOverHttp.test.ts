@@ -270,6 +270,7 @@ describe("GET /global-config/vars", () => {
     expect(result.body).toEqual({
       ...row,
       canSendEmail: false,
+      canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
     });
   });
@@ -301,6 +302,7 @@ describe("GET /global-config/vars", () => {
       [
         "canProjectsChooseCallVoice",
         "canSendEmail",
+        "canSendSmsOrCall",
         "disablePushNotifications",
         "disableUserProjectCreation",
       ].sort(),
@@ -343,6 +345,7 @@ describe("GET /global-config/vars", () => {
       disableUserProjectCreation: false,
       disablePushNotifications: false,
       canSendEmail: false,
+      canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
     });
   });

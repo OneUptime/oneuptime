@@ -1,5 +1,6 @@
 import Help from "./Help";
 import Logo from "./Logo";
+import Search from "./Search";
 import UserProfile from "./UserProfile";
 import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -69,6 +70,9 @@ const DashboardHeader: FunctionComponent = (): ReactElement => {
               className="mr-3 max-md:hidden md:inline-flex max-lg:max-w-[26rem]"
               licenseDetails={getAdminDashboardPlugins().LicenseDetails}
             />
+            <div className="max-md:hidden items-center md:flex">
+              <Search />
+            </div>
             <div className="max-lg:hidden items-center lg:flex">
               <Button
                 title={t("header.exitAdmin")}

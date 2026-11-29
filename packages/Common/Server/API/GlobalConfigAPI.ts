@@ -1057,6 +1057,8 @@ export default class GlobalConfigAPI extends BaseAPI<
        * told to master admins only (GET /global-config/sending-status).
        */
       canSendEmail: ServerSendingStatus.canSendEmailPubliclyFrom(globalConfig),
+      canSendSmsOrCall:
+        ServerSendingStatus.canSendSmsOrCallPubliclyFrom(globalConfig),
       /*
        * Whether a project chooses the voice of its calls through the
        * server's Twilio account (#11065, Types/Call/ProjectCallVoice): only

@@ -27,6 +27,8 @@ import {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelDelete from "Common/UI/Components/ModelDelete/ModelDelete";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
+import ModelSwitchCard from "Common/UI/Components/ModelSwitch/ModelSwitchCard";
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
@@ -150,6 +152,24 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
             },
             {
               field: {
+                isEnabled: true,
+              },
+              title: "Status",
+              fieldType: FieldType.Element,
+              getElement: (item: ApiKey): ReactElement => {
+                return <EnabledPill isEnabled={item.isEnabled !== false} />;
+              },
+            },
+            {
+              field: {
+                lastUsedAt: true,
+              },
+              title: "Last Used At",
+              fieldType: FieldType.DateTime,
+              placeholder: "Never",
+            },
+            {
+              field: {
                 projectId: true,
               },
               title: "Project ID",
@@ -182,6 +202,27 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
           ],
           modelId: modelId,
         }}
+      />
+
+      {/* Kill-switch to pause this key immediately without deleting or rotating it (#11686). */}
+      <ModelSwitchCard<ApiKey>
+        modelType={ApiKey}
+        modelId={modelId}
+        column="isEnabled"
+        cardTitle="API Key Status"
+        cardDescription="Pause this key without deleting or rotating it. Requests using a disabled key are rejected right away."
+        title="Enabled"
+        getDescription={(isOn: boolean): string => {
+          return isOn
+            ? "Requests carrying this API key are accepted while it is unexpired."
+            : "Requests carrying this API key are rejected until you turn it back on.";
+        }}
+        onSaved={() => {
+          setRefresher((value: boolean): boolean => {
+            return !value;
+          });
+        }}
+        dataTestId="api-key-enabled-switch"
       />
 
       {/* What the key can do: a role, or single permissions. */}

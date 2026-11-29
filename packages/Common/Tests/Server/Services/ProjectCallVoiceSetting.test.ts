@@ -565,6 +565,7 @@ describe("what the Dashboard is told (GET /global-config/vars)", () => {
       [
         "canProjectsChooseCallVoice",
         "canSendEmail",
+        "canSendSmsOrCall",
         "disablePushNotifications",
         "disableUserProjectCreation",
       ].sort(),

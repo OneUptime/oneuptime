@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Exit Admin",
+    "search": "Search",
     "help": "Help",
     "userProfile": "User Profile"
+  },
+  "commandPalette": {
+    "browseHint": "Jump to any Admin Dashboard page, setting, user, or project."
   },
   "help": {
     "supportEmail": "Support Email",
@@ -4723,5 +4727,14 @@
   "Discard unsaved changes?": "Discard unsaved changes?",
   "Keep Editing": "Keep Editing",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Switch to Light Theme",
+  "Switch to Dark Theme": "Switch to Dark Theme",
+  "Global Runners": "Global Runners",
+  "Command palette": "Command palette",
+  "Search pages, actions…": "Search pages, actions…",
+  "Commands": "Commands",
+  "to navigate": "to navigate",
+  "to select": "to select",
+  "to close": "to close"
 }

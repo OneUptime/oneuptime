@@ -1394,6 +1394,17 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
               onClickUserProfile={() => {
                 Navigation.navigate(RouteMap[PageMap.USER_PROFILE_OVERVIEW]!);
               }}
+              onClickUserSettings={
+                props.selectedProject?.id
+                  ? () => {
+                      Navigation.navigate(
+                        RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.USER_SETTINGS]!,
+                        ),
+                      );
+                    }
+                  : undefined
+              }
             />
           </>
         }

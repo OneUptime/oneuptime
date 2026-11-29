@@ -205,7 +205,9 @@ type PagePluginKey = Exclude<
   | "LicenseDetails"
   | "SettingsPages"
   | "SettingsSideMenuItems"
+  | "SettingsAuthSideMenuItems"
   | "SettingsNotificationSideMenuItems"
+  | "SettingsServerSideMenuItems"
 >;
 
 const installPlugin: (key: PagePluginKey) => string = (

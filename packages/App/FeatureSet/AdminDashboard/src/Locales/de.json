@@ -71,8 +71,12 @@
   },
   "header": {
     "exitAdmin": "Admin verlassen",
+    "search": "Suchen",
     "help": "Hilfe",
     "userProfile": "Benutzerprofil"
+  },
+  "commandPalette": {
+    "browseHint": "Direkt zu jeder Seite, Einstellung, jedem Benutzer oder Projekt im Admin-Dashboard springen."
   },
   "help": {
     "supportEmail": "Support-E-Mail",
@@ -4723,5 +4727,14 @@
   "Discard unsaved changes?": "Nicht gespeicherte Änderungen verwerfen?",
   "Keep Editing": "Weiter bearbeiten",
   "{{label}}: {{identifier}}": "{{label}}: {{identifier}}",
-  "{{label}}:": "{{label}}:"
+  "{{label}}:": "{{label}}:",
+  "Switch to Light Theme": "Zu hellem Design wechseln",
+  "Switch to Dark Theme": "Zu dunklem Design wechseln",
+  "Global Runners": "Globale Runner",
+  "Command palette": "Befehlspalette",
+  "Search pages, actions…": "Seiten, Aktionen durchsuchen…",
+  "Commands": "Befehle",
+  "to navigate": "zum Navigieren",
+  "to select": "zum Auswählen",
+  "to close": "zum Schließen"
 }

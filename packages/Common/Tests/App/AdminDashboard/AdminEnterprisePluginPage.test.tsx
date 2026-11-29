@@ -269,7 +269,9 @@ describe("the Community admin plugin door (what this jest config resolves)", () 
         "LicenseDetails",
         "SettingsPages",
         "SettingsSideMenuItems",
+        "SettingsAuthSideMenuItems",
         "SettingsNotificationSideMenuItems",
+        "SettingsServerSideMenuItems",
       ].sort(),
     );
     expect(new Set(ADMIN_DASHBOARD_ENTERPRISE_PLUGIN_KEYS).size).toBe(
