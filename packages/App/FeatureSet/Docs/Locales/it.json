@@ -2,6 +2,7 @@
   "ui": {
     "docs": "Documentazione",
     "documentation": "Documentazione",
+    "apiReference": "Riferimento API",
     "homePage": "Pagina iniziale",
     "menu": "Menu",
     "openNavigation": "Apri navigazione",
@@ -252,7 +253,7 @@
     "Running a Runbook": "Eseguire un runbook",
     "Runbook Triggers": "Trigger dei runbook",
     "Runbook Variables": "Variabili dei runbook",
-    "Runbook Agents": "Agenti di runbook",
+    "Runners": "Runners",
     "Runbook Configuration & Safety": "Configurazione e sicurezza dei runbook",
     "Forms Overview": "Panoramica dei moduli",
     "Building a Form": "Creare un modulo",

@@ -41,7 +41,7 @@ flowchart TB
 - **定期メンテナンス**: メンテナンスイベントを作成・管理します。
 - **テレメトリ**: ログ、メトリクス、トレース、例外、モニターログ、セキュリティイベントなどを照会します(読み取り専用)。
 
-60 種類のレコードについて作成・取得・一覧・更新・削除・件数のツールがあり、9 種類のテレメトリについて一覧と件数のツールがあり、インシデント対応用のツールもあります。インシデントとアラートの関連付けのように、作成後に変更できるフィールドがない種類のレコードには、更新ツールはありません。読み取り専用のツールには `readOnlyHint` が、何かを変更するすべてのツールには `destructiveHint` が付くため、クライアントは読み取り専用の呼び出しを自分で実行し、何かを変更する前にはあなたに確認できます。`openWorldHint` は、プロジェクトの外に届くツールに付きます。公開ステータスページのツール、ステータスページに表示されてその購読者に送られる変更（たとえば新しいインシデント、その状態の変更、公開メモ）、まだプロジェクトにいなくてもよい人にメールで送られる招待、そしてモニター、データストア、BI ツールを作成または変更するツールです。作成や変更のあと、OneUptime は指定されたアドレスにアクセスします。失敗したツール呼び出しは、MCP プロトコルのエラーではなく、`statusCode`、詳細、提案を含むツールの結果(`isError: true`)として返るため、エージェントは失敗を読んで自分で修正できます。
+66 種類のレコードについて作成・取得・一覧・更新・削除・件数のツールがあり、9 種類のテレメトリについて一覧と件数のツールがあり、インシデント対応用のツールもあります。インシデントとアラートの関連付けのように、作成後に変更できるフィールドがない種類のレコードには、更新ツールはありません。読み取り専用のツールには `readOnlyHint` が、何かを変更するすべてのツールには `destructiveHint` が付くため、クライアントは読み取り専用の呼び出しを自分で実行し、何かを変更する前にはあなたに確認できます。`openWorldHint` は、プロジェクトの外に届くツールに付きます。公開ステータスページのツール、ステータスページに表示されてその購読者に送られる変更（たとえば新しいインシデント、その状態の変更、公開メモ）、まだプロジェクトにいなくてもよい人にメールで送られる招待、そしてモニター、データストア、BI ツールを作成または変更するツールです。作成や変更のあと、OneUptime は指定されたアドレスにアクセスします。失敗したツール呼び出しは、MCP プロトコルのエラーではなく、`statusCode`、詳細、提案を含むツールの結果(`isError: true`)として返るため、エージェントは失敗を読んで自分で修正できます。 既定では `tools/list` は厳選された `core` ツールセット（60 個未満）を返すため、IDE クライアントのツール上限内に収まります。表示するツールグループを選ぶには `?toolsets=core,incidents,monitors,telemetry` または `?toolsets=all` を付けてください。日付と色のフィールドは型付きオブジェクトに加えて、通常の ISO-8601 文字列（`"2026-07-04T00:00:00Z"`）と 16 進カラー（`"#ff0000"`）も受け付けます。
 
 ## 始める前に
 
@@ -88,7 +88,7 @@ Claude で **Customize → Connectors** を開き、**Add custom connector** を
 
 MCP の認可に対応したほかのクライアントも同じように動作します。アドレスを渡せば、残りはすべて自分で見つけます。プロトコルについては [サインイン(OAuth 2.1)](#サインインoauth-21) を参照してください。
 
-ダッシュボードにも、インスタンスのアドレスが入った状態でこの手順があります: **プロジェクト設定 → AI → MCP サーバー**。また、どのリソース(モニター、インシデント、ステータスページなど)からでも、サイドメニューの **開発者** を開いて **AI アシスタント** を選べます。このページでは、リソースとその ID を含むプロンプトも提案されるので、アシスタントがすぐにリソースを見つけられます。ワークフローのように MCP サーバーにまだツールがないリソースについては、コマンドを実行できるアシスタントが代わりに REST API で操作する方法がページに表示されます。
+ダッシュボードにも、インスタンスのアドレスが入った状態でこの手順があります: **プロジェクト設定 → AI → MCP サーバー**。また、どのリソース(モニター、インシデント、ステータスページなど)からでも、サイドメニューの **開発者** を開いて **AI アシスタント** を選べます。このページでは、リソースとその ID を含むプロンプトも提案されるので、アシスタントがすぐにリソースを見つけられます。モニターグループのように MCP サーバーにまだツールがないリソースについては、コマンドを実行できるアシスタントが代わりに REST API で操作する方法がページに表示されます。
 
 ## OneUptime でサインインする
 
@@ -251,6 +251,8 @@ API キーもサインインもなしで、クライアントは公開ツール�
 - **`oneuptime_help`**: OneUptime の MCP ツールについてのヘルプとガイダンス
 - **`oneuptime_list_resources`**: リソースと、それぞれでできること
 - **`oneuptime_describe_resource`**: リソースのフィールドと、それらで絞り込み、並べ替え、選択する方法
+- **`search_docs`**: OneUptime の組み込みドキュメントを検索
+- **`read_docs`**: ドキュメントページを完全な Markdown で取得
 - **`get_public_status_page_overview`**: 公開ステータスページの概要
 - **`get_public_status_page_incidents`**: 公開ステータスページのインシデント
 - **`get_public_status_page_scheduled_maintenance`**: そのメンテナンスイベント
@@ -336,6 +338,8 @@ curl https://oneuptime.com/mcp/tools
 典型的な流れ: `list_incidents` → `acknowledge_incident` → `list_logs` で調査 → `add_incident_note`(公開) → `resolve_incident`。
 
 **`oneuptime_whoami`** ツールは、認証情報が属するプロジェクト(その ID と名前)を返します。サインインしたクライアントの場合は、誰としてサインインしているか、変更を加えられるかどうかも示します。エージェントが状況を把握するための最初の呼び出しに適しており、作成ツールは `projectId` を認証情報から取るため、エージェントがプロジェクト ID を渡す必要はありません。
+
+**`get_setup_health`** ツールはプロジェクト内の設定ミスや不足（オンコールポリシーのないモニター、未検証の通知方法、切断されたプローブ、モニターのないステータスページなど）を確認し、各検出項目の推奨修正方法を返します。変更は行いません。
 
 **`get_data_table_freshness`** ツールは、Data Observability が監視しているテーブルのデータをエージェントが使う前に、そのテーブルが新しいかどうかを伝えます。テーブル自身のリズムに対して新しいか遅れているか、最後に変更された時刻、未解決のアラート、そのテーブルに書き込む各パイプラインの最新の実行結果です。`table` には `schema.table`、テーブル名のみ、または ID を渡します。何も変更しません。
 
@@ -527,8 +531,10 @@ MCP サーバーはステートレスで、セッション ID の発行も追跡
 | アラート | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | ステータスページ | Status Page, Status Page Announcement |
 | 定期メンテナンス | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| チームとオンコール | Team, On-Call Policy |
+| チームとオンコール | Team, On-Call Policy, On-Call Schedule |
 | ラベル | Label |
+| サービス・SLO・ホスト | Service, Service Level Objective, Host |
+| ワークフローとランブック | Workflow, Runbook |
 | セキュリティ | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | データセキュリティ | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | データオブザーバビリティ | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

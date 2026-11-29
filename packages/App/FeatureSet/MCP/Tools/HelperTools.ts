@@ -122,6 +122,17 @@ export const RESOURCE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "Exception Instance": "Application exceptions captured via telemetry.",
   "Monitor Log":
     "Raw probe results for monitors — explains why a monitor check passed or failed.",
+  "Service Level Objective":
+    "Service Level Objectives (SLOs) with reliability targets, compliance windows, and error budgets.",
+  "On-Call Schedule":
+    "On-call rotation schedules defining who is on call at any time across layers and handoffs.",
+  Workflow:
+    "Automated workflows connecting OneUptime events to webhooks, Slack, Jira, and external systems.",
+  Runbook:
+    "Reusable response checklists and scripted procedures that can be attached to incidents, alerts, or maintenance.",
+  Service:
+    "Applications and microservices tracked in your project, linking telemetry, monitors, SLOs, incidents, and owners.",
+  Host: "Servers and virtual machines monitored in your project.",
 };
 
 function getResourceDescription(singularName: string): string {
@@ -484,6 +495,7 @@ function handleHelpTool(
         `4. Use '${DESCRIBE_RESOURCE_TOOL_NAME}' to see a resource's fields before filtering or sorting`,
         "5. Use 'acknowledge_incident', 'resolve_incident', 'add_incident_note' for incident response",
         "6. Use 'list_logs', 'list_metrics', 'list_spans' to investigate telemetry (always filter by time range)",
+        "7. Connect with ?toolsets=core,incidents,monitors,telemetry (or ?toolsets=all) to choose which tool groups appear in tools/list",
       ];
       (response["data"] as Record<string, unknown>)["resourceCount"] =
         resourceList.length;

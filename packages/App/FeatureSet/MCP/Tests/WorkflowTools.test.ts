@@ -144,6 +144,7 @@ const WORKFLOW_TOOL_NAMES: string[] = [
   "add_alert_note",
   "get_data_table_freshness",
   "get_data_table_lineage",
+  "get_setup_health",
   "oneuptime_whoami",
   // Every ordered list's move, as the dashboard's drag (Tests/MoveInList).
   "oneuptime_move_in_list",
@@ -963,6 +964,7 @@ describe("WorkflowTools", () => {
         "draft_data_security_rule",
         "get_data_table_freshness",
         "get_data_table_lineage",
+        "get_setup_health",
         "oneuptime_whoami",
         "query_data_security_proposals",
         "who_is_told",

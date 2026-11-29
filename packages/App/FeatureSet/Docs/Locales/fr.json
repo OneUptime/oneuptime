@@ -2,6 +2,7 @@
   "ui": {
     "docs": "Documentation",
     "documentation": "Documentation",
+    "apiReference": "Référence de l'API",
     "homePage": "Page d'accueil",
     "menu": "Menu",
     "openNavigation": "Ouvrir la navigation",
@@ -252,7 +253,7 @@
     "Running a Runbook": "Exécuter un runbook",
     "Runbook Triggers": "Déclencheurs de runbook",
     "Runbook Variables": "Variables de runbook",
-    "Runbook Agents": "Agents de runbook",
+    "Runners": "Runners",
     "Runbook Configuration & Safety": "Configuration & sécurité des runbooks",
     "Forms Overview": "Vue d'ensemble des formulaires",
     "Building a Form": "Créer un formulaire",

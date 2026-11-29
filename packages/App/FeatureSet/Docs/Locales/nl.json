@@ -2,6 +2,7 @@
   "ui": {
     "docs": "Documentatie",
     "documentation": "Documentatie",
+    "apiReference": "API-referentie",
     "homePage": "Startpagina",
     "menu": "Menu",
     "openNavigation": "Navigatie openen",
@@ -252,7 +253,7 @@
     "Running a Runbook": "Een runbook uitvoeren",
     "Runbook Triggers": "Runbook-triggers",
     "Runbook Variables": "Runbook-variabelen",
-    "Runbook Agents": "Runbook-agenten",
+    "Runners": "Runners",
     "Runbook Configuration & Safety": "Runbook-configuratie & veiligheid",
     "Forms Overview": "Formulieren – overzicht",
     "Building a Form": "Een formulier bouwen",

@@ -2,6 +2,7 @@
   "ui": {
     "docs": "문서",
     "documentation": "문서",
+    "apiReference": "API 레퍼런스",
     "homePage": "홈페이지",
     "menu": "메뉴",
     "openNavigation": "탐색 열기",
@@ -252,7 +253,7 @@
     "Running a Runbook": "Runbook 실행",
     "Runbook Triggers": "Runbook 트리거",
     "Runbook Variables": "Runbook 변수",
-    "Runbook Agents": "Runbook 에이전트",
+    "Runners": "Runners",
     "Runbook Configuration & Safety": "Runbook 설정과 안전성",
     "Forms Overview": "양식 개요",
     "Building a Form": "양식 만들기",
