@@ -222,10 +222,16 @@ function submitButton(dialog: HTMLElement): HTMLElement {
 }
 
 async function writeNoteIn(dialog: HTMLElement): Promise<void> {
-  // The markdown source view is a plain textarea.
-  fireEvent.click(within(dialog).getByTitle("Switch to markdown source"));
+  // The markdown source view is a plain textarea (first editor is the note fold).
+  fireEvent.click(
+    within(dialog).getAllByTitle("Switch to markdown source")[0]!,
+  );
   fireEvent.change(
-    await within(dialog).findByPlaceholderText("Type your markdown here..."),
+    (
+      await within(dialog).findAllByPlaceholderText(
+        "Type your markdown here...",
+      )
+    )[0]!,
     { target: { value: NOTE_TEXT } },
   );
 }
@@ -275,7 +281,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe("Acknowledge on an incident", () => {
+describe("Resolve on an incident", () => {
   function respond(options?: { templateNote?: string | undefined }): void {
     getListMock.mockImplementation((...args: Array<unknown>) => {
       const modelType: unknown = (args[0] as { modelType: unknown }).modelType;
@@ -305,7 +311,7 @@ describe("Acknowledge on an incident", () => {
     });
   }
 
-  async function openAcknowledge(
+  async function openResolve(
     notifyByDefault?: boolean | undefined,
   ): Promise<HTMLElement> {
     render(
@@ -320,9 +326,9 @@ describe("Acknowledge on an incident", () => {
     );
 
     await screen.findByRole("heading", { level: 2, name: TITLE });
-    fireEvent.click(document.getElementById("incident-acknowledge-btn")!);
+    fireEvent.click(document.getElementById("incident-resolve-btn")!);
 
-    const dialog: HTMLElement = await dialogNamed("Acknowledge Incident");
+    const dialog: HTMLElement = await dialogNamed("Resolve Incident");
     await within(dialog).findByRole("checkbox", { name: NOTIFY });
 
     return dialog;
@@ -330,10 +336,10 @@ describe("Acknowledge on an incident", () => {
 
   test("opens a short confirm: one sentence, the notify checkbox and the folded note", async () => {
     respond();
-    const dialog: HTMLElement = await openAcknowledge(true);
+    const dialog: HTMLElement = await openResolve(true);
 
     expect(dialog).toHaveTextContent(
-      "This records an acknowledgement on the incident timeline and stops any on-call escalation for this incident.",
+      "This marks the incident as resolved on the incident timeline.",
     );
     expect(dialog).not.toHaveTextContent("You can add an optional public note");
 
@@ -345,26 +351,26 @@ describe("Acknowledge on an incident", () => {
     expect(note).toHaveAttribute("aria-expanded", "false");
     // The editor is there, folded away.
     expect(
-      await within(dialog).findByTestId("markdown-editor-toolbar"),
+      (await within(dialog).findAllByTestId("markdown-editor-toolbar"))[0],
     ).not.toBeVisible();
 
     // A confirm, not the wide editor dialog.
     expect(dialog).toHaveClass("sm:max-w-lg");
-    expect(submitButton(dialog)).toHaveTextContent("Acknowledge");
+    expect(submitButton(dialog)).toHaveTextContent("Resolve");
     expect(
       within(dialog).getByRole("button", { name: "Cancel" }),
     ).toBeInTheDocument();
   });
 
-  test("Acknowledge straight away records the change and notifies, with no note", async () => {
+  test("Resolve straight away records the change and notifies, with no note", async () => {
     respond();
-    const dialog: HTMLElement = await openAcknowledge(true);
+    const dialog: HTMLElement = await openResolve(true);
 
     fireEvent.click(submitButton(dialog));
 
     const request: { model: JSONObject; misc: JSONObject } = await sent();
 
-    expect(idOf(request.model["incidentStateId"])).toBe(ACKNOWLEDGED_ID);
+    expect(idOf(request.model["incidentStateId"])).toBe(RESOLVED_ID);
     expect(idOf(request.model["incidentId"])).toBe(EVENT_ID);
     expect(request.model["shouldStatusPageSubscribersBeNotified"]).toBe(true);
     expect(request.misc["publicNote"] || "").toBe("");
@@ -372,7 +378,7 @@ describe("Acknowledge on an incident", () => {
 
   test("a quiet incident starts the box off, says why, and sends false", async () => {
     respond();
-    const dialog: HTMLElement = await openAcknowledge(false);
+    const dialog: HTMLElement = await openResolve(false);
 
     expect(
       within(dialog).getByRole("checkbox", { name: NOTIFY }),
@@ -390,7 +396,7 @@ describe("Acknowledge on an incident", () => {
 
   test("opening the note widens the dialog for the editor, and the note is sent", async () => {
     respond();
-    const dialog: HTMLElement = await openAcknowledge(true);
+    const dialog: HTMLElement = await openResolve(true);
 
     fireEvent.click(fold(dialog, "Add a public note"));
 
@@ -400,7 +406,7 @@ describe("Acknowledge on an incident", () => {
     );
     expect(dialog).toHaveClass("sm:max-w-7xl");
     expect(
-      await within(dialog).findByTestId("markdown-editor-toolbar"),
+      (await within(dialog).findAllByTestId("markdown-editor-toolbar"))[0],
     ).toBeVisible();
     // No templates in this project: no picker.
     expect(within(dialog).queryByText("Select Note Template")).toBeNull();
@@ -427,7 +433,7 @@ describe("Acknowledge on an incident", () => {
     } as never);
     respond({ templateNote: "Looking into {{incident.title}}." });
 
-    const dialog: HTMLElement = await openAcknowledge(true);
+    const dialog: HTMLElement = await openResolve(true);
 
     await waitFor(() => {
       expect(fetchNoteTemplateVariablesMock).toHaveBeenCalledTimes(1);
@@ -449,7 +455,7 @@ describe("Acknowledge on an incident", () => {
   });
 });
 
-describe("Acknowledge on an alert", () => {
+describe("Resolve on an alert", () => {
   beforeEach(() => {
     getListMock.mockImplementation((...args: Array<unknown>) => {
       const modelType: unknown = (args[0] as { modelType: unknown }).modelType;
@@ -475,7 +481,7 @@ describe("Acknowledge on an alert", () => {
     });
   });
 
-  async function openAcknowledge(): Promise<HTMLElement> {
+  async function openResolve(): Promise<HTMLElement> {
     render(
       <ChangeAlertState
         alertId={new ObjectID(EVENT_ID)}
@@ -487,19 +493,19 @@ describe("Acknowledge on an alert", () => {
     );
 
     await screen.findByRole("heading", { level: 2, name: TITLE });
-    fireEvent.click(document.getElementById("alert-acknowledge-btn")!);
+    fireEvent.click(document.getElementById("alert-resolve-btn")!);
 
-    const dialog: HTMLElement = await dialogNamed("Acknowledge Alert");
+    const dialog: HTMLElement = await dialogNamed("Resolve Alert");
     await within(dialog).findByRole("button", { name: "Add a private note" });
 
     return dialog;
   }
 
-  test("reads as a plain confirm: one sentence, then Cancel / Acknowledge", async () => {
-    const dialog: HTMLElement = await openAcknowledge();
+  test("reads as a plain confirm: one sentence, then Cancel / Resolve", async () => {
+    const dialog: HTMLElement = await openResolve();
 
     expect(dialog).toHaveTextContent(
-      "This records an acknowledgement on the alert timeline and stops any on-call escalation for this alert.",
+      "This marks the alert as resolved on the alert timeline.",
     );
     // Nothing to decide but the change itself.
     expect(within(dialog).queryByRole("checkbox")).toBeNull();
@@ -510,23 +516,23 @@ describe("Acknowledge on an alert", () => {
     );
     expect(within(dialog).getByText("Select Note Template")).not.toBeVisible();
     expect(dialog).toHaveClass("sm:max-w-lg");
-    expect(submitButton(dialog)).toHaveTextContent("Acknowledge");
+    expect(submitButton(dialog)).toHaveTextContent("Resolve");
   });
 
-  test("Acknowledge straight away sends the change without a note", async () => {
-    const dialog: HTMLElement = await openAcknowledge();
+  test("Resolve straight away sends the change without a note", async () => {
+    const dialog: HTMLElement = await openResolve();
 
     fireEvent.click(submitButton(dialog));
 
     const request: { model: JSONObject; misc: JSONObject } = await sent();
 
-    expect(idOf(request.model["alertStateId"])).toBe(ACKNOWLEDGED_ID);
+    expect(idOf(request.model["alertStateId"])).toBe(RESOLVED_ID);
     expect(idOf(request.model["alertId"])).toBe(EVENT_ID);
     expect(request.misc["privateNote"] || "").toBe("");
   });
 
   test("a private note written in the fold is sent with the change", async () => {
-    const dialog: HTMLElement = await openAcknowledge();
+    const dialog: HTMLElement = await openResolve();
 
     fireEvent.click(fold(dialog, "Add a private note"));
     expect(dialog).toHaveClass("sm:max-w-7xl");

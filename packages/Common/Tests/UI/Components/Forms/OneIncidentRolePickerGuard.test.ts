@@ -701,7 +701,7 @@ describe("2. roles are assigned with one picker", () => {
     const picker: string = dense(ROLE_PICKER);
 
     expect(picker).toContain(
-      'translator.translateText( "No incident roles defined. Go to Incidents → Settings → Incident Roles to create roles first.", )',
+      'translator.translateText( "No incident roles defined. Go to Incidents → Settings → Fields & Workflow to create roles first.", )',
     );
     expect(picker).not.toContain("No incident roles found.");
   });

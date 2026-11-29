@@ -157,9 +157,13 @@ jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
     default: (props: Record<string, unknown>): ReactElement => {
       recordProps(`CardModelDetail:${props["name"] as string}`, props);
 
-      return React.createElement("div", {
-        "data-testid": `stub-card-${props["name"] as string}`,
-      });
+      return React.createElement(
+        "div",
+        {
+          "data-testid": `stub-card-${props["name"] as string}`,
+        },
+        props["children"] as ReactNode,
+      );
     },
   };
 });
@@ -691,20 +695,14 @@ const INCIDENT_CASE: PageCase = {
     "Incident Number",
     "Incident ID",
   ],
-  leftColumnOrder: [
-    "stub-WhatHappened",
-    "stub-InvestigationPanel",
-    "stub-MonitorSummary",
-    "stub-SeriesResource",
-    "stub-Runbooks",
-    "stub-Feed",
-  ],
+  leftColumnOrder: ["stub-WhatHappened", "stub-Feed"],
   rightColumnOrder: [
     "stub-card-Affected Resources",
+    "stub-SeriesResource",
     "stub-VideoCall",
     "stub-card-Incident Details",
-    "stub-Measurements",
     "stub-Roles",
+    "stub-Measurements",
     "stub-CustomFields",
   ],
   measurementsSource: INCIDENT_EVENT_MEASUREMENTS,
@@ -777,16 +775,10 @@ const ALERT_CASE: PageCase = {
     "Alert Number",
     "Alert ID",
   ],
-  leftColumnOrder: [
-    "stub-WhatHappened",
-    "stub-InvestigationPanel",
-    "stub-MonitorSummary",
-    "stub-SeriesResource",
-    "stub-Runbooks",
-    "stub-Feed",
-  ],
+  leftColumnOrder: ["stub-WhatHappened", "stub-Feed"],
   rightColumnOrder: [
     "stub-card-Affected Resources",
+    "stub-SeriesResource",
     "stub-VideoCall",
     "stub-card-Alert Details",
     "stub-Measurements",

@@ -15,19 +15,9 @@ Die Vorfallkonfiguration liegt in **Vorfälle**, nicht in den **Projekteinstellu
 
 | Seite                         | Was Sie dort tun                                                                                   |
 | ----------------------------- | -------------------------------------------------------------------------------------------------- |
-| **Vorfallsstatus**            | Die Status, die ein Vorfall durchläuft, hinzufügen, umbenennen, neu einfärben und neu anordnen, und wählen, ob von Hand gemeldete Vorfälle bestätigt beginnen. Standardmäßig aus. |
-| **Vorfallsschweregrad**       | Schweregrade hinzufügen, umbenennen, neu einfärben und neu anordnen.                               |
-| **Vorfall-Vorlagen**          | Einen ganzen Vorfall vorausfüllen – Titel, Beschreibung, Ressourcen, Bereitschaftsrichtlinien, Eigentümer, Beschriftungen. |
-| **Notiz-Vorlagen**            | Wiederverwendbarer Text für öffentliche und private Notizen.                                       |
-| **Genehmigung öffentlicher Notizen** | Öffentliche Notizen vor der Veröffentlichung genehmigen lassen und festlegen, wer sie genehmigt. |
-| **Abonnentenbenachrichtigungen** | Wählen, ob **Statusseiten-Abonnenten benachrichtigen** angehakt beginnt, wenn jemand einen Vorfall meldet. Standardmäßig an. |
-| **Postmortem-Vorlagen**       | Wiederverwendbare Postmortem-Strukturen.                                                           |
-| **Postmortem-Status** | Die Status, die ein Postmortem durchläuft, von Nicht gestartet bis Abgeschlossen. |
-| **Benutzerdefinierte Felder** | Zusätzliche Felder definieren, die an jedem Vorfall erscheinen.                                    |
-| **Vorfallsrollen**            | Die Rollen definieren, denen Sie Responder zuweisen, etwa Vorfall-Kommandant.                      |
-| **Messungen**                 | Messen, wie lange Dinge dauern, etwa die Zeit bis zur Bestätigung oder bis zur Behebung, an jedem Vorfall. |
-| **Verknüpfte Warnungen**      | Wählen, ob die mit einem Vorfall verknüpften Warnungen mit ihm bestätigt und behoben werden. Beides ist in neuen Projekten an. |
-| **Episodenzugehörigkeit**     | Wählen, ob ein Vorfall nur in einer Episode sein kann. Standardmäßig aus. |
+| **Status & Schweregrade** | Vorfallsstatus und Schweregrade hinzufügen, umbenennen, neu einfärben und neu anordnen sowie festlegen, ob manuell gemeldete Vorfälle bestätigt beginnen. |
+| **Vorlagen & Notizen** | Vorfallsvorlagen, Notizvorlagen, Genehmigung öffentlicher Notizen, Standardeinstellungen für Abonnentenbenachrichtigungen sowie Postmortem-Vorlagen und -Status verwalten. |
+| **Felder & Workflow** | Benutzerdefinierte Felder, Vorfallsrollen, Messungen, das Verhalten verknüpfter Warnungen und Episodenzugehörigkeit konfigurieren. |
 | **Nummerierung**              | Der Text vor Vorfall- und Episodennummern, etwa `INC-` in `INC-42`, und die Nummer, die als Nächstes vergeben wird. |
 | **Datenaufbewahrung**         | Wie lange behobene Vorfälle aufbewahrt werden, bevor sie gelöscht werden. Bis Sie eine Dauer wählen, bleiben alle erhalten. |
 

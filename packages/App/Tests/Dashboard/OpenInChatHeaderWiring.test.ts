@@ -68,7 +68,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Incidents/View/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...getJoinVideoCallActions(videoCalls), ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...getJoinVideoCallActions(videoCalls), ...getOpenInChatActions(channelLinks), ]}",
   },
   {
     name: "Alert",
@@ -76,7 +76,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Alerts/View/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...(joinVideoCallAction ? [joinVideoCallAction] : []), ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...(joinVideoCallAction ? [joinVideoCallAction] : []), ...getOpenInChatActions(channelLinks), ]}",
   },
   {
     name: "Incident episode",
