@@ -240,11 +240,17 @@ describe("the endpoint destinations a project has", () => {
         (await SecurityBlockDestinations.findForProject(PROJECT)).destinations,
       );
 
+    // Each holder names the connection it is enforced through (#11519).
+    const production: string = connectionsOf(
+      SecurityEventConnectorProvider.MicrosoftDefender,
+    )[0]!.id!.toString();
+
     expect(holders).toEqual(
       expect.arrayContaining([
         {
           name: "Microsoft Defender",
           provider: SecurityBlockDestinationProvider.MicrosoftDefender,
+          connectionId: production,
           enforcesOnEveryMachine: true,
           blocks: [
             SecurityBlockIndicatorType.IpAddress,
@@ -259,6 +265,7 @@ describe("the endpoint destinations a project has", () => {
         {
           name: "CrowdStrike Falcon",
           provider: SecurityBlockDestinationProvider.CrowdStrike,
+          connectionId: production,
           enforcesOnEveryMachine: true,
           blocks: [
             SecurityBlockIndicatorType.FileSha256,
