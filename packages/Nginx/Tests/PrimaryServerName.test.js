@@ -50,6 +50,7 @@ const {
   readNginxConf,
   readTemplate,
 } = require("./NginxConfigParser");
+const { reservePorts } = require("./ReservePorts");
 
 const template = readTemplate();
 const nginxConf = readNginxConf();
@@ -973,21 +974,6 @@ function startApp() {
   });
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-
-      probe.close(() => {
-        resolve(port);
-      });
-    });
-  });
-}
-
 function wait(milliseconds) {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
@@ -1065,8 +1051,7 @@ async function expectSignUpPaths(host, cases) {
     fs.mkdirSync(path.join(prefix, "logs"));
     fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
 
-    const httpPort = await freePort();
-    const tlsPort = await freePort();
+    const [httpPort, tlsPort] = await reservePorts(2);
 
     // Rendered by the real script, then moved onto free loopback ports.
     const rendered = runScript(
