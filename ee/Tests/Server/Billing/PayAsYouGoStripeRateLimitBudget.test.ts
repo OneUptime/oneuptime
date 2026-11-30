@@ -121,16 +121,22 @@ function installRecordingStripe(
     });
   };
 
-  // One item per metered product, so every usage write finds its price.
+  /*
+   * One item per priced metered product, matching subscribeToMeteredPlan so
+   * plans whose Stripe price is configured per-install (e.g. Watched Tables)
+   * are skipped when unset instead of failing the test setup (#8976).
+   */
   const meteredItems: Array<{ id: string; price: { id: string } }> =
-    MeteredPlanUtil.getAllMeteredPlans().map(
-      (plan: ServerMeteredPlan): { id: string; price: { id: string } } => {
+    MeteredPlanUtil.getAllMeteredPlans()
+      .filter((plan: ServerMeteredPlan): boolean => {
+        return plan.hasPriceId();
+      })
+      .map((plan: ServerMeteredPlan): { id: string; price: { id: string } } => {
         return {
           id: `si_${plan.getProductType()}`,
           price: { id: plan.getPriceId() },
         };
-      },
-    );
+      });
 
   const retrieveSubscription: jest.Mock = recorded(
     "subscriptions.retrieve",
