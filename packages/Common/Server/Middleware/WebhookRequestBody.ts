@@ -4,15 +4,26 @@ import JsonElementCounter, {
 } from "../../Utils/JsonElementCount";
 import RequestBodyJson from "../Utils/RequestBodyJson";
 import {
+  LARGE_REQUEST_BODY_JSON_VALUES,
+  RequestBodyLimit,
+} from "../Utils/RequestBodyLimit";
+import { withAppRequestBodyLimit } from "../Utils/RequestBodyRefusal";
+import {
+  ExpressJson,
   ExpressRaw,
   ExpressRequest,
   ExpressResponse,
   ExpressText,
+  ExpressUrlEncoded,
   NextFunction,
   OneUptimeRequest,
   RequestHandler,
 } from "../Utils/Express";
-import RequestBodyParser from "./RequestBodyParser";
+import {
+  createJsonBodyParserOptions,
+  createUrlEncodedBodyParserOptions,
+} from "./AppBodyParsers";
+import RequestBodyParser, { parseBodyLimit } from "./RequestBodyParser";
 
 /*
  * THE BODY OF A REQUEST SENT TO AN ENDPOINT THAT TAKES WHATEVER A TEAM POINTS
@@ -69,6 +80,23 @@ export type EmptyBody = Record<string, never>;
 
 export type WebhookBody = JSONObject | JSONArray | string | EmptyBody;
 
+/*
+ * Inflated bytes from a gzip body whose Content-Type matched none of the
+ * parsers in getReader (e.g. application/octet-stream): getReader clears
+ * req.body to {} so routes never receive a raw Buffer, while keeping the
+ * bytes here for getSignedBodyReader to check a signature over if it runs
+ * next (#8947).
+ */
+const UNPARSED_KEPT_BODY_BYTES: WeakMap<ExpressRequest, Buffer> = new WeakMap();
+
+const isUnparsedBuffer: (req: ExpressRequest) => boolean = (
+  req: ExpressRequest,
+): boolean => {
+  return (
+    (req as { _body?: unknown })._body !== true && Buffer.isBuffer(req.body)
+  );
+};
+
 export default class WebhookRequestBody {
   /*
    * The body a text is kept as: the JSON object or array the text holds,
@@ -116,14 +144,31 @@ export default class WebhookRequestBody {
   /*
    * The middleware that reads a text/plain or +json body, up to `limit`,
    * and keeps it as fromText does. express.text reads the text whole and
-   * decodes its charset. A body of any other type passes through untouched:
-   * the JSON and form parsers before this have read it, or left it empty.
+   * decodes its charset.
    *
-   * A body something before this already read is left as it is: the App
-   * inflates a gzip body into a Buffer (GzipRequestBody) without marking it
-   * read, and reading its spent stream again would fail the request.
+   * When StartServer already inflated a Content-Encoding: gzip body into a
+   * Buffer in req.body without running its JSON or form parsers (#8947),
+   * this also parses application/json and application/x-www-form-urlencoded
+   * from those inflated bytes (through RequestBodyParser, which never reads
+   * the spent stream again), then falls through to text/plain and +json, and
+   * clears any other unmatched type to {} just as uncompressed requests do.
    */
   public static getReader(limit: string): RequestHandler {
+    const limitBytes: number = parseBodyLimit(limit);
+    const bodyLimit: RequestBodyLimit = {
+      bytes: limitBytes,
+      values: LARGE_REQUEST_BODY_JSON_VALUES,
+      objectsArraysAndStrings: LARGE_REQUEST_BODY_JSON_VALUES,
+    };
+
+    const readJson: RequestHandler = RequestBodyParser.create(
+      ExpressJson,
+      createJsonBodyParserOptions(bodyLimit),
+    );
+    const readForm: RequestHandler = RequestBodyParser.create(
+      ExpressUrlEncoded,
+      createUrlEncodedBodyParserOptions(bodyLimit),
+    );
     const readText: RequestHandler = RequestBodyParser.create(ExpressText, {
       type: [...WEBHOOK_BODY_CONTENT_TYPES],
       limit: limit,
@@ -136,7 +181,7 @@ export default class WebhookRequestBody {
       },
     });
 
-    return WebhookRequestBody.readWith(
+    const readTextOrJson: RequestHandler = WebhookRequestBody.readWith(
       readText,
       (body: unknown, req: ExpressRequest): unknown => {
         return typeof body === "string"
@@ -144,6 +189,48 @@ export default class WebhookRequestBody {
           : body;
       },
     );
+
+    return (
+      req: ExpressRequest,
+      res: ExpressResponse,
+      next: NextFunction,
+    ): void => {
+      if (!isUnparsedBuffer(req)) {
+        readTextOrJson(req, res, next);
+        return;
+      }
+
+      const markLimit: NextFunction = withAppRequestBodyLimit(
+        next,
+        limitBytes,
+      ) as NextFunction;
+
+      readJson(req, res, (jsonErr?: unknown): void => {
+        if (jsonErr) {
+          markLimit(jsonErr);
+          return;
+        }
+
+        if (!isUnparsedBuffer(req)) {
+          next();
+          return;
+        }
+
+        readForm(req, res, (formErr?: unknown): void => {
+          if (formErr) {
+            markLimit(formErr);
+            return;
+          }
+
+          if (!isUnparsedBuffer(req)) {
+            next();
+            return;
+          }
+
+          readTextOrJson(req, res, next);
+        });
+      });
+    };
   }
 
   /*
@@ -169,9 +256,12 @@ export default class WebhookRequestBody {
       res: ExpressResponse,
       next: NextFunction,
     ): void => {
+      const keptBytes: Buffer | undefined =
+        UNPARSED_KEPT_BODY_BYTES.get(req) ||
+        (isUnparsedBuffer(req) ? (req.body as Buffer) : undefined);
+
       if (
-        req.readableEnded ||
-        Buffer.isBuffer(req.body) ||
+        (!keptBytes && req.readableEnded) ||
         (req as OneUptimeRequest).rawBody !== undefined ||
         (req as OneUptimeRequest).rawBodyBytes !== undefined ||
         !isSigned(req)
@@ -180,7 +270,12 @@ export default class WebhookRequestBody {
         return;
       }
 
-      const bodyBefore: unknown = req.body;
+      const bodyBefore: unknown = isUnparsedBuffer(req) ? {} : req.body;
+
+      if (keptBytes) {
+        UNPARSED_KEPT_BODY_BYTES.delete(req);
+        req.body = keptBytes;
+      }
 
       readBytes(req, res, (err?: unknown): void => {
         if (!err && Buffer.isBuffer(req.body)) {
@@ -219,13 +314,26 @@ export default class WebhookRequestBody {
       res: ExpressResponse,
       next: NextFunction,
     ): void => {
-      if (req.readableEnded || Buffer.isBuffer(req.body)) {
+      if (!isUnparsedBuffer(req) && req.readableEnded) {
         next();
         return;
       }
 
       read(req, res, (err?: unknown): void => {
-        req.body = err ? {} : keep(req.body, req);
+        if (err) {
+          req.body = {};
+          next();
+          return;
+        }
+
+        if (isUnparsedBuffer(req)) {
+          UNPARSED_KEPT_BODY_BYTES.set(req, req.body as Buffer);
+          req.body = {};
+          next();
+          return;
+        }
+
+        req.body = keep(req.body, req);
         next();
       });
     };
