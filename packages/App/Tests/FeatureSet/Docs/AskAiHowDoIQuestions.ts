@@ -286,7 +286,7 @@ export const ASK_AI_HOW_DO_I_QUESTIONS: ReadonlyArray<AskAiHowDoIQuestion> = [
   {
     question: "How do I store a password a monitor uses without showing it?",
     docsPage: "monitor/monitor-secrets",
-    dashboardPage: "Secrets",
+    dashboardPage: "Outbound Monitor Secrets",
   },
 ];
 
@@ -1362,7 +1362,7 @@ export const ASK_AI_PAGE_CONTEXT_QUESTIONS: ReadonlyArray<AskAiPageContextQuesti
         entityTitle: REPORT_A_PROBLEM.name,
         page: "/dashboard/:projectId/forms/:id/share",
       },
-      onPage: "Form > Form > Share",
+      onPage: "Form > Public Link > Share",
       searchWords: "build a form questions",
       docsPage: "forms/building",
       dashboardPage: "Build",

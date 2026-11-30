@@ -312,7 +312,7 @@ describe("the incident pages", () => {
 
   it("list three pages in the AI section", () => {
     expect(flat(read(INCIDENT_OVERVIEW_PAGE))).toContain(
-      "| **AI** | **Insights**, **Logs**, **Settings**: what OneUptime AI learned",
+      "| **AI** | **Insights**, **Activity**, **Settings**: what OneUptime AI learned",
     );
   });
 });

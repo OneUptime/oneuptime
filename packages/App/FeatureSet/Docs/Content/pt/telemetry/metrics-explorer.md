@@ -109,7 +109,7 @@ Arraste sobre um gráfico para dar zoom em um momento, e clique duas vezes para 
 ## Usar o que você colocou no gráfico
 
 - **Ações → Criar monitor a partir desta visualização** abre um novo monitor de métricas com estas consultas e fórmulas já preenchidas. Veja [Monitor de métricas](/docs/monitor/metrics-monitor).
-- **Ações → Add to dashboard** adiciona o gráfico a um painel que você escolher. Você precisa de permissão para editar esse painel.
+- **Ações → Adicionar ao painel** adiciona o gráfico a um painel que você escolher. Você precisa de permissão para editar esse painel.
 - **Copiar link** copia um link exatamente para esta visualização: consultas, fórmulas e intervalo de tempo.
 - **Visualizações salvas** guarda a visualização com um nome, para todos no projeto. O **Visualizador** tem as próprias visualizações salvas, para a pesquisa e os filtros dele. As visualizações salvas funcionam como no [Explorador de registros](/docs/telemetry/logs-explorer#salvar-uma-visualização).
 
