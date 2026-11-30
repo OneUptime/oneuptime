@@ -227,7 +227,7 @@ function instanceFor(reader: Reader): i18n {
     interpolation: { escapeValue: false },
     keySeparator: false,
     nsSeparator: false,
-    initImmediate: false,
+    initAsync: false,
   });
 
   return instance;
