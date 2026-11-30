@@ -115,6 +115,16 @@ async function openWebsite(page: Page, query: string = ""): Promise<Locator> {
     timeout: 60000,
   });
 
+  // Linked Resources lives inside the collapsible Details & Connections card (#11673).
+  const detailsFold: Locator = page
+    .getByTestId("monitor-overview-details-connections-card")
+    .getByTestId("folded-section");
+  await expect(detailsFold).toBeVisible({ timeout: 30000 });
+  if ((await detailsFold.getAttribute("data-collapsed")) === "true") {
+    await detailsFold.getByTestId("folded-section-header").click();
+    await expect(detailsFold).toHaveAttribute("data-collapsed", "false");
+  }
+
   const card: Locator = linkedResourcesCard(page);
   await expect(card).toBeVisible({ timeout: 30000 });
   return card;

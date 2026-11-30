@@ -167,14 +167,10 @@ async function openCriteria(page: Page, query: string = ""): Promise<Locator> {
   const body: Locator = box.getByTestId("monitor-criteria-body");
   await expect(body).toBeVisible();
 
-  // The Actions section (the second) open, and its three switches on.
-  const actions: Locator = body
-    .locator("[role='button'][aria-controls^='collapsible-body-']")
-    .nth(1);
-
-  if ((await actions.getAttribute("aria-expanded")) === "false") {
-    await actions.click();
-  }
+  // Filters and Actions are open sections (#11673); ensure all three action switches are on.
+  await expect(
+    body.locator("section[data-criteria-section-title='Actions']"),
+  ).toBeVisible();
 
   for (const index of [0, 1, 2]) {
     const actionSwitch: Locator = body.getByRole("switch").nth(index);
@@ -260,10 +256,10 @@ async function insideOf(
   };
 }
 
-// Each section's frame: what holds the header of Filters, Actions, Settings.
+// Each section's frame: open Filters & Actions sections plus folded Settings.
 function sectionFrames(box: Locator): Locator {
   return box.locator(
-    "xpath=.//*[@role='button' and starts-with(@aria-controls, 'collapsible-body-')]/..",
+    "xpath=.//section[@data-criteria-section-title] | .//*[@role='button' and starts-with(@aria-controls, 'collapsible-body-')]/..",
   );
 }
 
