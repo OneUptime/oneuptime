@@ -297,7 +297,7 @@ const AlertRulesHub: FunctionComponent<
         }),
         ModelAPI.getList<AlertSeverity>({
           modelType: AlertSeverity,
-          query: { projectId },
+          query: { projectId, isArchived: false },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: { _id: true, name: true },
@@ -318,7 +318,7 @@ const AlertRulesHub: FunctionComponent<
         }),
         ModelAPI.getList<Label>({
           modelType: Label,
-          query: { projectId },
+          query: { projectId, isArchived: false },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: { _id: true, name: true },

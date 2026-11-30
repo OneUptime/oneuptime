@@ -27,7 +27,7 @@ import { PromiseVoidFunction } from "../../../Types/FunctionTypes";
 import { GetReactElementArrayFunction } from "../../Types/FunctionTypes";
 import ProjectUtil from "../../Utils/Project";
 import User from "../../Utils/User";
-import PermissionUtil from "../../Utils/Permission";
+import PermissionGate from "../../Utils/PermissionGate";
 import Permission from "../../../Types/Permission";
 import Toast, { CHANGES_SAVED } from "../../Utils/Toast";
 import Icon from "../Icon/Icon";
@@ -128,21 +128,12 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
 
   const currentUserId: string = User.getUserId()?.toString() || "";
 
-  const canManageSharedViews: boolean = ((): boolean => {
-    if (User.isMasterAdmin()) {
-      return true;
-    }
-
-    const permissions: Array<Permission> =
-      PermissionUtil.getAllPermissions?.() || [];
-
-    return (
-      permissions.includes(Permission.ProjectOwner) ||
-      permissions.includes(Permission.ProjectAdmin) ||
-      permissions.includes(Permission.CreateTableView) ||
-      permissions.includes(Permission.EditTableView)
-    );
-  })();
+  const canManageSharedViews: boolean = PermissionGate.holdsAnyOf([
+    Permission.ProjectOwner,
+    Permission.ProjectAdmin,
+    Permission.CreateTableView,
+    Permission.EditTableView,
+  ]);
 
   const canEditView: (tableView: TableView) => boolean = (
     tableView: TableView,

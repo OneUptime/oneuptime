@@ -30,6 +30,8 @@ import Dropdown, {
 } from "Common/UI/Components/Dropdown/Dropdown";
 import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Radio from "Common/UI/Components/Radio/Radio";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
@@ -505,9 +507,13 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
                   )}
                 </span>
                 {filterSummary && (
-                  <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
-                    {filterSummary}
-                  </span>
+                  <Pill
+                    text={filterSummary}
+                    isUserContent={true}
+                    tone={PillTone.Neutral}
+                    size={PillSize.Small}
+                    isDotHidden={true}
+                  />
                 )}
               </div>
               <p className="mt-0.5 text-xs text-gray-500">
@@ -610,9 +616,13 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
                 <span className="text-sm font-medium text-gray-900">
                   {translator.translateText("Actions")}
                 </span>
-                <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
-                  {getActionsSummary()}
-                </span>
+                <Pill
+                  text={getActionsSummary()}
+                  isUserContent={true}
+                  tone={PillTone.Neutral}
+                  size={PillSize.Small}
+                  isDotHidden={true}
+                />
               </div>
               <p className="mt-0.5 text-xs text-gray-500">
                 {translator.translateText(

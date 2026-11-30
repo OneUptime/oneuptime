@@ -588,6 +588,7 @@ const EffectivePermissionsInspector: FunctionComponent<
           <div className="max-w-sm">
             <Input
               placeholder="Filter products or teams..."
+              isSearchOrFilter={true}
               value={searchQuery}
               onChange={(value: string): void => {
                 setSearchQuery(value);

@@ -2022,6 +2022,22 @@ const IncidentView: FunctionComponent<
                     }}
                   />
 
+                  {/*
+                   * The project's own measurements - time to mitigate, say - worked
+                   * out for this incident, under its other facts. Drawn only when
+                   * the project shows some on incident pages.
+                   */}
+                  <EventMeasurementsCard
+                    source={INCIDENT_EVENT_MEASUREMENTS}
+                    eventId={modelId}
+                    isEventOver={Boolean(durationEndDate)}
+                    refreshKey={getEventMeasurementRefreshKey({
+                      timeline: incidentStateTimeline,
+                      times: [incidentStartedAt],
+                    })}
+                    headerLayout="stacked"
+                  />
+
                   <IncidentMemberRoleAssignment
                     incidentId={modelId}
                     headerLayout="stacked"
@@ -2036,6 +2052,14 @@ const IncidentView: FunctionComponent<
                       // A member change is also a new feed entry.
                       refreshFeed();
                     }}
+                  />
+
+                  <OverviewCustomFields
+                    modelId={modelId}
+                    modelType={Incident}
+                    customFieldType={IncidentCustomField}
+                    resourceName="Incident"
+                    headerLayout="stacked"
                   />
                 </div>
               </div>
@@ -2131,35 +2155,8 @@ const IncidentView: FunctionComponent<
           {
             name: "Resources & Runbooks",
             children: (
-              <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
-                <div className="min-w-0 xl:col-span-2">
-                  <EntityRunbooks incidentId={modelId} hideIfEmpty={false} />
-                </div>
-                <div className="min-w-0 xl:col-span-1">
-                  {/*
-                   * The project's own measurements - time to mitigate, say - worked
-                   * out for this incident, under its other facts. Drawn only when
-                   * the project shows some on incident pages.
-                   */}
-                  <EventMeasurementsCard
-                    source={INCIDENT_EVENT_MEASUREMENTS}
-                    eventId={modelId}
-                    isEventOver={Boolean(durationEndDate)}
-                    refreshKey={getEventMeasurementRefreshKey({
-                      timeline: incidentStateTimeline,
-                      times: [incidentStartedAt],
-                    })}
-                    headerLayout="stacked"
-                  />
-
-                  <OverviewCustomFields
-                    modelId={modelId}
-                    modelType={Incident}
-                    customFieldType={IncidentCustomField}
-                    resourceName="Incident"
-                    headerLayout="stacked"
-                  />
-                </div>
+              <div className="space-y-6">
+                <EntityRunbooks incidentId={modelId} hideIfEmpty={false} />
               </div>
             ),
           },

@@ -420,6 +420,7 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
                         <Input
                           value={metricFilterText}
                           placeholder="Filter metrics..."
+                          isSearchOrFilter={true}
                           onChange={(value: string) => {
                             setMetricSearchByCard(
                               (prev: Record<string, string>) => {

@@ -71,6 +71,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Table from "Common/UI/Components/Table/Table";
+import { getTableHeaderButtons } from "Common/UI/Components/Table/TableHeaderControls";
 import Columns from "Common/UI/Components/Table/Types/Columns";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -1020,7 +1021,7 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       <Card
         title="Overrides"
         description="Temporary cover when someone is away. Shows overrides that affect this schedule across all policies or specific policies that use it."
-        buttons={cardButtons}
+        buttons={getTableHeaderButtons(cardButtons)}
       >
         {/* Scope filter bar */}
         <div

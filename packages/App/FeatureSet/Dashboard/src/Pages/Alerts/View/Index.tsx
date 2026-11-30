@@ -1981,6 +1981,29 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       modelId: modelId,
                     }}
                   />
+
+                  {/*
+                   * The project's own measurements worked out for this alert, under
+                   * its other facts. Drawn only when the project shows some on alert
+                   * pages.
+                   */}
+                  <EventMeasurementsCard
+                    source={ALERT_EVENT_MEASUREMENTS}
+                    eventId={modelId}
+                    isEventOver={Boolean(durationEndDate)}
+                    refreshKey={getEventMeasurementRefreshKey({
+                      timeline: alertStateTimeline,
+                    })}
+                    headerLayout="stacked"
+                  />
+
+                  <OverviewCustomFields
+                    modelId={modelId}
+                    modelType={Alert}
+                    customFieldType={AlertCustomField}
+                    resourceName="Alert"
+                    headerLayout="stacked"
+                  />
                 </div>
               </div>
             ),
@@ -2064,34 +2087,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           {
             name: "Resources & Runbooks",
             children: (
-              <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
-                <div className="min-w-0 xl:col-span-2">
-                  <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
-                </div>
-                <div className="min-w-0 xl:col-span-1">
-                  {/*
-                   * The project's own measurements worked out for this alert, under
-                   * its other facts. Drawn only when the project shows some on alert
-                   * pages.
-                   */}
-                  <EventMeasurementsCard
-                    source={ALERT_EVENT_MEASUREMENTS}
-                    eventId={modelId}
-                    isEventOver={Boolean(durationEndDate)}
-                    refreshKey={getEventMeasurementRefreshKey({
-                      timeline: alertStateTimeline,
-                    })}
-                    headerLayout="stacked"
-                  />
-
-                  <OverviewCustomFields
-                    modelId={modelId}
-                    modelType={Alert}
-                    customFieldType={AlertCustomField}
-                    resourceName="Alert"
-                    headerLayout="stacked"
-                  />
-                </div>
+              <div className="space-y-6">
+                <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
               </div>
             ),
           },
