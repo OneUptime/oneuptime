@@ -1762,4 +1762,532 @@ export default class AppMetrics {
 
     return this.httpClientRequestDuration;
   }
+
+  // -- Cron jobs --------------------------------------------------------
+
+  private static cronRunCounter: TelemetryCounter | null = null;
+  private static cronRunDuration: TelemetryHistogram | null = null;
+  private static cronSkippedCounter: TelemetryCounter | null = null;
+
+  public static getCronRunCounter(): TelemetryCounter {
+    if (!this.cronRunCounter) {
+      this.cronRunCounter = Telemetry.getCounter({
+        name: "oneuptime.cron.run.count",
+        description:
+          "Number of scheduled cron job runs, partitioned by job name, runner (bullmq or node_cron), and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.cronRunCounter;
+  }
+
+  public static getCronRunDuration(): TelemetryHistogram {
+    if (!this.cronRunDuration) {
+      this.cronRunDuration = Telemetry.getHistogram({
+        name: "oneuptime.cron.run.duration",
+        description: "Duration of scheduled cron job executions.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.WORKER_JOB_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.cronRunDuration;
+  }
+
+  public static getCronSkippedCounter(): TelemetryCounter {
+    if (!this.cronSkippedCounter) {
+      this.cronSkippedCounter = Telemetry.getCounter({
+        name: "oneuptime.cron.skipped.count",
+        description:
+          "Number of scheduled cron job ticks skipped (for example because a previous run still held the CronLock).",
+        unit: "1",
+      });
+    }
+
+    return this.cronSkippedCounter;
+  }
+
+  // -- Workflows --------------------------------------------------------
+
+  private static workflowRunCounter: TelemetryCounter | null = null;
+  private static workflowRunDuration: TelemetryHistogram | null = null;
+  private static workflowComponentCounter: TelemetryCounter | null = null;
+  private static workflowComponentDuration: TelemetryHistogram | null = null;
+
+  public static getWorkflowRunCounter(): TelemetryCounter {
+    if (!this.workflowRunCounter) {
+      this.workflowRunCounter = Telemetry.getCounter({
+        name: "oneuptime.workflow.run.count",
+        description:
+          "Number of workflow executions completed, partitioned by outcome and execution mode.",
+        unit: "1",
+      });
+    }
+
+    return this.workflowRunCounter;
+  }
+
+  public static getWorkflowRunDuration(): TelemetryHistogram {
+    if (!this.workflowRunDuration) {
+      this.workflowRunDuration = Telemetry.getHistogram({
+        name: "oneuptime.workflow.run.duration",
+        description: "Duration of workflow executions.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.WORKER_JOB_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.workflowRunDuration;
+  }
+
+  public static getWorkflowComponentCounter(): TelemetryCounter {
+    if (!this.workflowComponentCounter) {
+      this.workflowComponentCounter = Telemetry.getCounter({
+        name: "oneuptime.workflow.component.count",
+        description:
+          "Number of workflow components executed, partitioned by component id and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.workflowComponentCounter;
+  }
+
+  public static getWorkflowComponentDuration(): TelemetryHistogram {
+    if (!this.workflowComponentDuration) {
+      this.workflowComponentDuration = Telemetry.getHistogram({
+        name: "oneuptime.workflow.component.duration",
+        description: "Duration of individual workflow component executions.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.HTTP_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.workflowComponentDuration;
+  }
+
+  // -- MCP server -------------------------------------------------------
+
+  private static mcpToolCallCounter: TelemetryCounter | null = null;
+  private static mcpToolCallDuration: TelemetryHistogram | null = null;
+
+  public static getMcpToolCallCounter(): TelemetryCounter {
+    if (!this.mcpToolCallCounter) {
+      this.mcpToolCallCounter = Telemetry.getCounter({
+        name: "oneuptime.mcp.tool.call.count",
+        description:
+          "Number of MCP tool calls handled, partitioned by tool name and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.mcpToolCallCounter;
+  }
+
+  public static getMcpToolCallDuration(): TelemetryHistogram {
+    if (!this.mcpToolCallDuration) {
+      this.mcpToolCallDuration = Telemetry.getHistogram({
+        name: "oneuptime.mcp.tool.call.duration",
+        description: "Duration of MCP tool call executions.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.HTTP_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.mcpToolCallDuration;
+  }
+
+  // -- AI / GenAI -------------------------------------------------------
+
+  private static genAiOperationCounter: TelemetryCounter | null = null;
+  private static genAiOperationDuration: TelemetryHistogram | null = null;
+  private static genAiTokenUsageCounter: TelemetryCounter | null = null;
+  private static aiToolCallCounter: TelemetryCounter | null = null;
+  private static aiToolCallDuration: TelemetryHistogram | null = null;
+
+  public static readonly GEN_AI_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> =
+    [
+      50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 60000, 120000,
+      300000,
+    ];
+
+  public static getGenAiOperationCounter(): TelemetryCounter {
+    if (!this.genAiOperationCounter) {
+      this.genAiOperationCounter = Telemetry.getCounter({
+        name: "gen_ai.client.operation.count",
+        description:
+          "Number of LLM / GenAI client calls made by OneUptime, partitioned by provider, model, operation, and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.genAiOperationCounter;
+  }
+
+  public static getGenAiOperationDuration(): TelemetryHistogram {
+    if (!this.genAiOperationDuration) {
+      this.genAiOperationDuration = Telemetry.getHistogram({
+        name: "gen_ai.client.operation.duration",
+        description: "Duration of LLM / GenAI client calls made by OneUptime.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.GEN_AI_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.genAiOperationDuration;
+  }
+
+  public static getGenAiTokenUsageCounter(): TelemetryCounter {
+    if (!this.genAiTokenUsageCounter) {
+      this.genAiTokenUsageCounter = Telemetry.getCounter({
+        name: "gen_ai.client.token.usage",
+        description:
+          "Number of tokens consumed by OneUptime LLM calls, partitioned by provider, model, and token type (input, output, cache_read, cache_creation).",
+        unit: "1",
+      });
+    }
+
+    return this.genAiTokenUsageCounter;
+  }
+
+  public static getAiToolCallCounter(): TelemetryCounter {
+    if (!this.aiToolCallCounter) {
+      this.aiToolCallCounter = Telemetry.getCounter({
+        name: "oneuptime.ai.tool.call.count",
+        description:
+          "Number of AI chat agent tool executions, partitioned by tool name and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.aiToolCallCounter;
+  }
+
+  public static getAiToolCallDuration(): TelemetryHistogram {
+    if (!this.aiToolCallDuration) {
+      this.aiToolCallDuration = Telemetry.getHistogram({
+        name: "oneuptime.ai.tool.call.duration",
+        description: "Duration of AI chat agent tool executions.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.HTTP_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.aiToolCallDuration;
+  }
+
+  // -- Runbooks ---------------------------------------------------------
+
+  private static runbookExecutionCounter: TelemetryCounter | null = null;
+  private static runbookExecutionDuration: TelemetryHistogram | null = null;
+  private static runbookStepCounter: TelemetryCounter | null = null;
+  private static runbookStepDuration: TelemetryHistogram | null = null;
+
+  public static getRunbookExecutionCounter(): TelemetryCounter {
+    if (!this.runbookExecutionCounter) {
+      this.runbookExecutionCounter = Telemetry.getCounter({
+        name: "oneuptime.runbook.execution.count",
+        description:
+          "Number of runbook executions processed, partitioned by outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.runbookExecutionCounter;
+  }
+
+  public static getRunbookExecutionDuration(): TelemetryHistogram {
+    if (!this.runbookExecutionDuration) {
+      this.runbookExecutionDuration = Telemetry.getHistogram({
+        name: "oneuptime.runbook.execution.duration",
+        description: "Duration of runbook execution passes.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.WORKER_JOB_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.runbookExecutionDuration;
+  }
+
+  public static getRunbookStepCounter(): TelemetryCounter {
+    if (!this.runbookStepCounter) {
+      this.runbookStepCounter = Telemetry.getCounter({
+        name: "oneuptime.runbook.step.count",
+        description:
+          "Number of runbook steps executed, partitioned by step type and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.runbookStepCounter;
+  }
+
+  public static getRunbookStepDuration(): TelemetryHistogram {
+    if (!this.runbookStepDuration) {
+      this.runbookStepDuration = Telemetry.getHistogram({
+        name: "oneuptime.runbook.step.duration",
+        description: "Duration of individual runbook step executions.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.WORKER_JOB_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.runbookStepDuration;
+  }
+
+  // -- Probe response batching & Runner jobs ----------------------------
+
+  private static probeIngestBatchCounter: TelemetryCounter | null = null;
+  private static probeIngestBatchDuration: TelemetryHistogram | null = null;
+  private static probeIngestBatchSize: TelemetryHistogram | null = null;
+  private static probeIngestBatchBytesCounter: TelemetryCounter | null = null;
+  private static probeIngestDroppedCounter: TelemetryCounter | null = null;
+  private static probeIngestQueueGaugeRegistered: boolean = false;
+
+  private static runnerJobCounter: TelemetryCounter | null = null;
+  private static runnerJobDuration: TelemetryHistogram | null = null;
+  private static runnerJobsActive: TelemetryUpDownCounter | null = null;
+
+  public static readonly PROBE_INGEST_BATCH_SIZE_BUCKETS: ReadonlyArray<number> =
+    [1, 2, 5, 10, 25, 50, 100, 200];
+
+  public static getProbeIngestBatchCounter(): TelemetryCounter {
+    if (!this.probeIngestBatchCounter) {
+      this.probeIngestBatchCounter = Telemetry.getCounter({
+        name: "probe.ingest.batch.count",
+        description:
+          "Number of probe response batches flushed to OneUptime, partitioned by outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.probeIngestBatchCounter;
+  }
+
+  public static getProbeIngestBatchDuration(): TelemetryHistogram {
+    if (!this.probeIngestBatchDuration) {
+      this.probeIngestBatchDuration = Telemetry.getHistogram({
+        name: "probe.ingest.batch.duration",
+        description:
+          "Duration of probe response batch flush requests to OneUptime.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.HTTP_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.probeIngestBatchDuration;
+  }
+
+  public static getProbeIngestBatchSize(): TelemetryHistogram {
+    if (!this.probeIngestBatchSize) {
+      this.probeIngestBatchSize = Telemetry.getHistogram({
+        name: "probe.ingest.batch.size",
+        description: "Number of monitor check results per flushed probe batch.",
+        unit: "1",
+        explicitBucketBoundaries: [...this.PROBE_INGEST_BATCH_SIZE_BUCKETS],
+      });
+    }
+
+    return this.probeIngestBatchSize;
+  }
+
+  public static getProbeIngestBatchBytesCounter(): TelemetryCounter {
+    if (!this.probeIngestBatchBytesCounter) {
+      this.probeIngestBatchBytesCounter = Telemetry.getCounter({
+        name: "probe.ingest.batch.bytes",
+        description:
+          "Estimated payload bytes flushed by ProbeResponseBatcher to OneUptime.",
+        unit: "By",
+      });
+    }
+
+    return this.probeIngestBatchBytesCounter;
+  }
+
+  public static getProbeIngestDroppedCounter(): TelemetryCounter {
+    if (!this.probeIngestDroppedCounter) {
+      this.probeIngestDroppedCounter = Telemetry.getCounter({
+        name: "probe.ingest.dropped.count",
+        description:
+          "Number of probe check results rejected or undeliverable in ProbeResponseBatcher, partitioned by reason.",
+        unit: "1",
+      });
+    }
+
+    return this.probeIngestDroppedCounter;
+  }
+
+  public static registerProbeIngestQueueGauge(
+    read: () => { pending: number; queuedBytes: number },
+  ): void {
+    if (this.probeIngestQueueGaugeRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.probeIngestQueueGaugeRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "probe.ingest.queue.size",
+      description:
+        "Number of probe check results currently buffered in ProbeResponseBatcher.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().pending);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "probe.ingest.queue.bytes",
+      description:
+        "Estimated bytes currently buffered in ProbeResponseBatcher.",
+      unit: "By",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().queuedBytes);
+      },
+    });
+  }
+
+  public static getRunnerJobCounter(): TelemetryCounter {
+    if (!this.runnerJobCounter) {
+      this.runnerJobCounter = Telemetry.getCounter({
+        name: "oneuptime.runner.job.count",
+        description:
+          "Number of jobs executed by the OneUptime Runner, partitioned by kind (runbook or code_fix), subtype, and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.runnerJobCounter;
+  }
+
+  public static getRunnerJobDuration(): TelemetryHistogram {
+    if (!this.runnerJobDuration) {
+      this.runnerJobDuration = Telemetry.getHistogram({
+        name: "oneuptime.runner.job.duration",
+        description: "Duration of jobs executed by the OneUptime Runner.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.WORKER_JOB_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.runnerJobDuration;
+  }
+
+  public static getRunnerJobsActive(): TelemetryUpDownCounter {
+    if (!this.runnerJobsActive) {
+      this.runnerJobsActive = Telemetry.getGauge({
+        name: "oneuptime.runner.job.active",
+        description:
+          "Number of jobs currently executing on this OneUptime Runner, partitioned by kind.",
+        unit: "1",
+      });
+    }
+
+    return this.runnerJobsActive;
+  }
+
+  // -- Rate limiting & authentication -----------------------------------
+
+  private static rateLimitRejectedCounter: TelemetryCounter | null = null;
+  private static rateLimitUnavailableCounter: TelemetryCounter | null = null;
+  private static authAttemptCounter: TelemetryCounter | null = null;
+
+  public static getRateLimitRejectedCounter(): TelemetryCounter {
+    if (!this.rateLimitRejectedCounter) {
+      this.rateLimitRejectedCounter = Telemetry.getCounter({
+        name: "oneuptime.rate_limit.rejected.count",
+        description:
+          "Number of requests refused by Redis-backed rate limiters, partitioned by scope and granularity.",
+        unit: "1",
+      });
+    }
+
+    return this.rateLimitRejectedCounter;
+  }
+
+  public static getRateLimitUnavailableCounter(): TelemetryCounter {
+    if (!this.rateLimitUnavailableCounter) {
+      this.rateLimitUnavailableCounter = Telemetry.getCounter({
+        name: "oneuptime.rate_limit.unavailable.count",
+        description:
+          "Number of rate-limit evaluations that failed due to Redis unavailability or unexpected pipeline responses.",
+        unit: "1",
+      });
+    }
+
+    return this.rateLimitUnavailableCounter;
+  }
+
+  public static getAuthAttemptCounter(): TelemetryCounter {
+    if (!this.authAttemptCounter) {
+      this.authAttemptCounter = Telemetry.getCounter({
+        name: "oneuptime.auth.attempt.count",
+        description:
+          "Number of authentication attempts handled by Identity endpoints, partitioned by method and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.authAttemptCounter;
+  }
+
+  // -- Billing, Cloud Marketplace & Enterprise License ------------------
+
+  private static billingWebhookCounter: TelemetryCounter | null = null;
+  private static billingMeteredReportCounter: TelemetryCounter | null = null;
+  private static marketplaceUsageReportCounter: TelemetryCounter | null = null;
+  private static licenseSyncCounter: TelemetryCounter | null = null;
+
+  public static getBillingWebhookCounter(): TelemetryCounter {
+    if (!this.billingWebhookCounter) {
+      this.billingWebhookCounter = Telemetry.getCounter({
+        name: "oneuptime.billing.webhook.count",
+        description:
+          "Number of billing provider webhook events processed, partitioned by event type and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.billingWebhookCounter;
+  }
+
+  public static getBillingMeteredReportCounter(): TelemetryCounter {
+    if (!this.billingMeteredReportCounter) {
+      this.billingMeteredReportCounter = Telemetry.getCounter({
+        name: "oneuptime.billing.metered_report.count",
+        description:
+          "Number of metered billing usage reports submitted per product, partitioned by product and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.billingMeteredReportCounter;
+  }
+
+  public static getMarketplaceUsageReportCounter(): TelemetryCounter {
+    if (!this.marketplaceUsageReportCounter) {
+      this.marketplaceUsageReportCounter = Telemetry.getCounter({
+        name: "oneuptime.marketplace.usage_report.count",
+        description:
+          "Number of cloud marketplace usage reports dispatched, partitioned by marketplace provider and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.marketplaceUsageReportCounter;
+  }
+
+  public static getLicenseSyncCounter(): TelemetryCounter {
+    if (!this.licenseSyncCounter) {
+      this.licenseSyncCounter = Telemetry.getCounter({
+        name: "oneuptime.license.sync.count",
+        description:
+          "Number of enterprise license sync / user-count report runs, partitioned by outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.licenseSyncCounter;
+  }
 }

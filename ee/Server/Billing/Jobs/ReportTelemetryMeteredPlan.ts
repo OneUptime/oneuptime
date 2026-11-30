@@ -22,6 +22,8 @@ import {
 } from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
 import ServerMeteredPlan from "Common/Server/Types/Billing/MeteredPlan/ServerMeteredPlan";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import Project from "Common/Models/DatabaseModels/Project";
 
 const PROJECT_BATCH_SIZE: number = 500;
@@ -160,9 +162,38 @@ RunCron(
               return;
             }
 
+            const productAttr: string = String(meteredPlan.getProductType());
             try {
               await meteredPlan.reportQuantityToBillingProvider(project.id, {});
+              if (
+                typeof Telemetry.isMetricsEnabled === "function" &&
+                Telemetry.isMetricsEnabled() &&
+                typeof AppMetrics.getBillingMeteredReportCounter === "function"
+              ) {
+                try {
+                  AppMetrics.getBillingMeteredReportCounter().add(1, {
+                    "billing.product": productAttr,
+                    outcome: "success",
+                  });
+                } catch {
+                  // Ignore metrics errors.
+                }
+              }
             } catch (error) {
+              if (
+                typeof Telemetry.isMetricsEnabled === "function" &&
+                Telemetry.isMetricsEnabled() &&
+                typeof AppMetrics.getBillingMeteredReportCounter === "function"
+              ) {
+                try {
+                  AppMetrics.getBillingMeteredReportCounter().add(1, {
+                    "billing.product": productAttr,
+                    outcome: "error",
+                  });
+                } catch {
+                  // Ignore metrics errors.
+                }
+              }
               logger.error(
                 `MeteredPlan:ReportTelemetryMeteredPlan Error while reporting ${meteredPlan.getProductType()} for project ${project.id}: ${error}`,
               );

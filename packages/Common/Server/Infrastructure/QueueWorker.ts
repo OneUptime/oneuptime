@@ -49,9 +49,36 @@ interface WorkerWaitingToStart {
   worker: Worker;
 }
 
+const UUID_JOB_NAME_PATTERN: RegExp =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RESUME_JOB_NAME_PATTERN: RegExp =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-resume$/i;
+
 export default class QueueWorker {
   private static jobsMayBeProcessed: boolean = false;
   private static workersWaitingToStart: Array<WorkerWaitingToStart> = [];
+
+  /*
+   * Keep metric attribute cardinality strictly bounded even when a queue uses
+   * an entity UUID as its BullMQ job name (for example Workflow schedules and
+   * WorkflowLog runs/resumes).
+   */
+  public static getMetricJobName(
+    queueName: QueueName,
+    rawJobName: string | undefined,
+  ): string {
+    const name: string = rawJobName || "unknown";
+
+    if (UUID_RESUME_JOB_NAME_PATTERN.test(name)) {
+      return queueName === QueueName.Workflow ? "ResumeWorkflow" : "dynamic";
+    }
+
+    if (UUID_JOB_NAME_PATTERN.test(name)) {
+      return queueName === QueueName.Workflow ? "ExecuteWorkflow" : "dynamic";
+    }
+
+    return name;
+  }
 
   /*
    * From now on the queue workers take jobs: those built so far start, and
@@ -179,10 +206,14 @@ export default class QueueWorker {
       token?: string,
     ): Promise<void> => {
       const startNs: bigint = process.hrtime.bigint();
+      const metricJobName: string = QueueWorker.getMetricJobName(
+        queueName,
+        job.name,
+      );
       const baseAttributes: Record<string, string> = {
         "messaging.system": "bullmq",
         "messaging.destination.name": queueName,
-        "messaging.operation.name": job.name || "unknown",
+        "messaging.operation.name": metricJobName,
       };
 
       AppMetrics.getWorkerJobsInFlight().add(1, baseAttributes);

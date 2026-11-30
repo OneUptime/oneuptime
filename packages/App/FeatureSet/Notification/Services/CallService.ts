@@ -2,6 +2,7 @@ import {
   getCallAwaitingOutcomeMessage,
   getCallIdStatusMessage,
 } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import {
   CallDefaultCostInCentsPerMinute,
   CallHighRiskCostInCentsPerMinute,
@@ -398,6 +399,7 @@ export interface GenerateTwimlOptions {
 }
 
 export default class CallService {
+  @CaptureSpan()
   public static async makeCall(
     callRequest: CallRequest,
     options: {

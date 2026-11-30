@@ -13,7 +13,7 @@ import OpenTelemetryAPI, {
   type ObservableUpDownCounter,
   type UpDownCounter,
 } from "@opentelemetry/api";
-import { Logger, logs } from "@opentelemetry/api-logs";
+import { Logger, logs, SeverityNumber } from "@opentelemetry/api-logs";
 import {
   Counter,
   Histogram,
@@ -85,6 +85,7 @@ export type SpanStatus = opentelemetry.api.SpanStatus;
 export type SpanException = opentelemetry.api.Exception;
 export type SpanOptions = opentelemetry.api.SpanOptions;
 export type TelemetryLogger = Logger;
+export { SeverityNumber };
 export type TelemetryAttributes = opentelemetry.api.Attributes;
 export type TelemetryCounter = Counter<opentelemetry.api.Attributes>;
 export type TelemetryHistogram = Histogram<opentelemetry.api.Attributes>;

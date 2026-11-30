@@ -21,6 +21,9 @@ import API from "Common/Utils/API";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import AIAgentTaskStatus from "Common/Types/AI/AIAgentTaskStatus";
 import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
 import { CodeTaskOutcomeReport } from "Common/Types/AI/CodeTask";
@@ -155,131 +158,228 @@ export const executeTask: ExecuteTaskFunction = async (
 ): Promise<TaskOutcome> => {
   const taskIdString: string = task.id;
   const projectIdString: string = task.projectId;
-  const taskId: ObjectID = new ObjectID(taskIdString);
-  const projectId: ObjectID = new ObjectID(projectIdString);
-
-  /*
-   * Dispatch on the server's taskType discriminator. Older servers predate
-   * the field and only ever hand out code-fix runs, so an absent taskType
-   * normalizes to FixException — keep this fallback until no pre-taskType
-   * servers remain in the field.
-   */
   const taskType: string = task.taskType || CodeFixTaskType.FixException;
 
-  // Get the task handler from the registry
-  const registry: TaskHandlerRegistry = getTaskHandlerRegistry();
-  const handler: TaskHandler | undefined = registry.getHandler(taskType);
+  return TelemetryContext.runWithIsolatedContext(
+    {
+      projectId: projectIdString,
+    },
+    async (): Promise<TaskOutcome> => {
+      return Telemetry.startActiveSpan({
+        name: `runner.job code_fix/${taskType}`,
+        options: {
+          root: true,
+          attributes: {
+            "job.kind": "code_fix",
+            "job.subtype": taskType,
+          },
+        },
+        fn: async (span: Span): Promise<TaskOutcome> => {
+          const metricsEnabled: boolean =
+            typeof Telemetry.isMetricsEnabled === "function" &&
+            Telemetry.isMetricsEnabled();
+          const startNs: bigint = process.hrtime.bigint();
+          let activeIncremented: boolean = false;
+          let outcome: "success" | "no_fix_found" | "error" = "error";
 
-  if (!handler) {
-    throw new Error(`No handler registered for task type: ${taskType}`);
-  }
-
-  // Create task logger
-  const taskLogger: TaskLogger = new TaskLogger({
-    taskId: taskIdString,
-    context: `${handler.name}`,
-  });
-
-  // Create backend API client
-  const backendAPI: BackendAPI = new BackendAPI();
-
-  // Build task context
-  const context: TaskContext = {
-    taskId,
-    projectId,
-    taskType,
-    exceptionId: task.exceptionId,
-    logger: taskLogger,
-    backendAPI,
-    startedAt: new Date(),
-    unrecordedPullRequests: [],
-  };
-
-  try {
-    // Log handler starting
-    await taskLogger.info(
-      `Starting ${handler.name} for task type: ${taskType}`,
-    );
-
-    // Execute the task handler
-    const result: TaskResult = await handler.execute(context);
-
-    // Log result
-    if (result.success) {
-      await taskLogger.info(`Task completed: ${result.message}`);
-
-      if (result.pullRequestsCreated && result.pullRequestsCreated > 0) {
-        await taskLogger.info(
-          `Created ${result.pullRequestsCreated} pull request(s): ${result.pullRequestUrls?.join(", ") || ""}`,
-        );
-      }
-    } else {
-      await taskLogger.warning(`Task did not succeed: ${result.message}`);
-    }
-
-    /*
-     * A task that could not finish throws — the caller's catch block reports
-     * Error. A task that ran fine but had no fix to propose is NOT an error:
-     * it reports NoFixFound so a negative result never shows up as a failure.
-     */
-    if (!result.success && result.data?.["isError"]) {
-      throw new Error(result.message);
-    }
-
-    if (result.data?.["noFixFound"]) {
-      return {
-        status: AIAgentTaskStatus.NoFixFound,
-        statusMessage: result.message,
-      };
-    }
-
-    const unrecordedPullRequests: Array<RecordPullRequestOptions> =
-      context.unrecordedPullRequests || [];
-
-    return {
-      status: AIAgentTaskStatus.Completed,
-      ...(result.outcome ? { outcome: result.outcome } : {}),
-      ...(result.pullRequestUrls && result.pullRequestUrls.length > 0
-        ? { pullRequestUrls: result.pullRequestUrls }
-        : {}),
-      ...(unrecordedPullRequests.length > 0
-        ? {
-            unrecordedPullRequests: unrecordedPullRequests.map(
-              toUnrecordedPullRequest,
-            ),
+          if (
+            metricsEnabled &&
+            typeof AppMetrics.getRunnerJobsActive === "function"
+          ) {
+            try {
+              AppMetrics.getRunnerJobsActive().add(1, {
+                "job.kind": "code_fix",
+              });
+              activeIncremented = true;
+            } catch {
+              // Ignore metrics errors.
+            }
           }
-        : {}),
-    };
-  } finally {
-    /*
-     * The GitHub tokens this run was handed end with it, however it ended:
-     * revoked rather than left good for the rest of their hour
-     * (RepositoryTokenRevocation). First, so nothing below can keep it
-     * from happening (it never throws), and before the redactor forgets
-     * them, so nothing said about the revocation can carry one.
-     */
-    await RepositoryTokenRevocation.revokeAll();
 
-    /*
-     * dispose(): sends every line still waiting, after those on their way,
-     * and leaves no timer behind. One logger is created per task and this
-     * loop runs for the life of the container; a TaskLogger used to start a
-     * repeating flush timer that only dispose() stopped, so a logger that
-     * was not disposed woke every five seconds, forever, for a task that
-     * finished hours ago. It now keeps a timer only while lines wait to be
-     * sent - a quarter of a second, so each step reaches the task's page as
-     * it happens - and dispose() still sends what waits.
-     */
-    await taskLogger.dispose();
+          let taskLogger: TaskLogger | null = null;
 
-    /*
-     * The repository access token was registered with the redactor while
-     * this run held it. Forget it now: this Runner is long-lived and
-     * processes runs for other repositories, and a stale registration keeps
-     * a dead credential in memory for the life of the process.
-     */
-    SecretRedactor.clearRegistered();
-  }
+          try {
+            const taskId: ObjectID = new ObjectID(taskIdString);
+            const projectId: ObjectID = new ObjectID(projectIdString);
+
+            /*
+             * Dispatch on the server's taskType discriminator. Older servers predate
+             * the field and only ever hand out code-fix runs, so an absent taskType
+             * normalizes to FixException — keep this fallback until no pre-taskType
+             * servers remain in the field.
+             */
+            // Get the task handler from the registry
+            const registry: TaskHandlerRegistry = getTaskHandlerRegistry();
+            const handler: TaskHandler | undefined =
+              registry.getHandler(taskType);
+
+            if (!handler) {
+              throw new Error(
+                `No handler registered for task type: ${taskType}`,
+              );
+            }
+
+            // Create task logger
+            taskLogger = new TaskLogger({
+              taskId: taskIdString,
+              context: `${handler.name}`,
+            });
+
+            // Create backend API client
+            const backendAPI: BackendAPI = new BackendAPI();
+
+            // Build task context
+            const context: TaskContext = {
+              taskId,
+              projectId,
+              taskType,
+              exceptionId: task.exceptionId,
+              logger: taskLogger,
+              backendAPI,
+              startedAt: new Date(),
+              unrecordedPullRequests: [],
+            };
+
+            // Log handler starting
+            await taskLogger.info(
+              `Starting ${handler.name} for task type: ${taskType}`,
+            );
+
+            // Execute the task handler
+            const result: TaskResult = await handler.execute(context);
+
+            // Log result
+            if (result.success) {
+              await taskLogger.info(`Task completed: ${result.message}`);
+
+              if (
+                result.pullRequestsCreated &&
+                result.pullRequestsCreated > 0
+              ) {
+                await taskLogger.info(
+                  `Created ${result.pullRequestsCreated} pull request(s): ${result.pullRequestUrls?.join(", ") || ""}`,
+                );
+              }
+            } else {
+              await taskLogger.warning(
+                `Task did not succeed: ${result.message}`,
+              );
+            }
+
+            /*
+             * A task that could not finish throws — the caller's catch block reports
+             * Error. A task that ran fine but had no fix to propose is NOT an error:
+             * it reports NoFixFound so a negative result never shows up as a failure.
+             */
+            if (!result.success && result.data?.["isError"]) {
+              throw new Error(result.message);
+            }
+
+            if (result.data?.["noFixFound"]) {
+              outcome = "no_fix_found";
+              span.setAttribute("runner.job.outcome", outcome);
+              span.setStatus({ code: SpanStatusCode.OK });
+              return {
+                status: AIAgentTaskStatus.NoFixFound,
+                statusMessage: result.message,
+              };
+            }
+
+            const unrecordedPullRequests: Array<RecordPullRequestOptions> =
+              context.unrecordedPullRequests || [];
+
+            outcome = "success";
+            span.setAttribute("runner.job.outcome", outcome);
+            span.setStatus({ code: SpanStatusCode.OK });
+
+            return {
+              status: AIAgentTaskStatus.Completed,
+              ...(result.outcome ? { outcome: result.outcome } : {}),
+              ...(result.pullRequestUrls && result.pullRequestUrls.length > 0
+                ? { pullRequestUrls: result.pullRequestUrls }
+                : {}),
+              ...(unrecordedPullRequests.length > 0
+                ? {
+                    unrecordedPullRequests: unrecordedPullRequests.map(
+                      toUnrecordedPullRequest,
+                    ),
+                  }
+                : {}),
+            };
+          } catch (err) {
+            outcome = "error";
+            span.setAttribute("runner.job.outcome", outcome);
+            Telemetry.recordExceptionOnSpan({ span, exception: err });
+            throw err;
+          } finally {
+            if (taskLogger) {
+              /*
+               * The GitHub tokens this run was handed end with it, however it ended:
+               * revoked rather than left good for the rest of their hour
+               * (RepositoryTokenRevocation). First, so nothing below can keep it
+               * from happening (it never throws), and before the redactor forgets
+               * them, so nothing said about the revocation can carry one.
+               */
+              await RepositoryTokenRevocation.revokeAll();
+
+              /*
+               * dispose(): sends every line still waiting, after those on their way,
+               * and leaves no timer behind. One logger is created per task and this
+               * loop runs for the life of the container; a TaskLogger used to start a
+               * repeating flush timer that only dispose() stopped, so a logger that
+               * was not disposed woke every five seconds, forever, for a task that
+               * finished hours ago. It now keeps a timer only while lines wait to be
+               * sent - a quarter of a second, so each step reaches the task's page as
+               * it happens - and dispose() still sends what waits.
+               */
+              await taskLogger.dispose();
+
+              /*
+               * The repository access token was registered with the redactor while
+               * this run held it. Forget it now: this Runner is long-lived and
+               * processes runs for other repositories, and a stale registration keeps
+               * a dead credential in memory for the life of the process.
+               */
+              SecretRedactor.clearRegistered();
+            }
+
+            if (activeIncremented) {
+              try {
+                AppMetrics.getRunnerJobsActive().add(-1, {
+                  "job.kind": "code_fix",
+                });
+              } catch {
+                // Ignore metrics errors.
+              }
+            }
+
+            if (metricsEnabled) {
+              const durationMs: number =
+                Number(process.hrtime.bigint() - startNs) / 1e6;
+              const attrs: Record<string, string> = {
+                "job.kind": "code_fix",
+                "job.subtype": taskType,
+                outcome,
+              };
+
+              try {
+                if (typeof AppMetrics.getRunnerJobCounter === "function") {
+                  AppMetrics.getRunnerJobCounter().add(1, attrs);
+                }
+                if (typeof AppMetrics.getRunnerJobDuration === "function") {
+                  AppMetrics.getRunnerJobDuration().record(durationMs, attrs);
+                }
+              } catch {
+                // Ignore metrics errors.
+              }
+            }
+
+            span.end();
+          }
+        },
+      });
+    },
+  );
 };
 
 type BuildTaskOutcomeReportFunction = (data: {

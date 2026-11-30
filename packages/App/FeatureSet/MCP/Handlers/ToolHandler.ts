@@ -58,6 +58,11 @@ import {
 import FieldsLeftOut from "Common/Types/API/FieldsLeftOut";
 import Headers from "Common/Types/API/Headers";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, {
+  Span,
+  SpanStatusCode,
+} from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import {
   DeleteChoice,
   DeleteChoiceError,
@@ -376,6 +381,84 @@ function getSuggestionForStatusCode(
  * Handle tool call request
  */
 async function handleCallTool(
+  request: CallToolRequest,
+  tools: McpToolInfo[],
+  credential: McpCredential,
+): Promise<ToolCallResult> {
+  const { name } = request.params;
+  const startNs: bigint = process.hrtime.bigint();
+  const isKnownTool: boolean =
+    isHelperTool(name) ||
+    isPublicStatusPageTool(name) ||
+    isDocsTool(name) ||
+    isWorkflowTool(name) ||
+    tools.some((t: McpToolInfo): boolean => {
+      return t.name === name;
+    });
+  const metricToolName: string = isKnownTool ? name : "unknown";
+
+  const recordToolMetric: (outcome: "success" | "error" | "refused") => void = (
+    outcome: "success" | "error" | "refused",
+  ): void => {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+      const attrs: Record<string, string> = {
+        "mcp.tool.name": metricToolName,
+        outcome,
+      };
+      if (typeof AppMetrics.getMcpToolCallCounter === "function") {
+        AppMetrics.getMcpToolCallCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getMcpToolCallDuration === "function") {
+        AppMetrics.getMcpToolCallDuration().record(
+          Number(process.hrtime.bigint() - startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never disrupt MCP tool execution.
+    }
+  };
+
+  return Telemetry.startActiveSpan<Promise<ToolCallResult>>({
+    name: `mcp.tool ${metricToolName}`,
+    options: {
+      attributes: {
+        "mcp.tool.name": metricToolName,
+      },
+    },
+    fn: async (span: Span): Promise<ToolCallResult> => {
+      try {
+        const result: ToolCallResult = await executeCallTool(
+          request,
+          tools,
+          credential,
+        );
+        const outcome: "success" | "refused" = result.isError
+          ? "refused"
+          : "success";
+        recordToolMetric(outcome);
+        span.setAttribute("mcp.tool.outcome", outcome);
+        span.setStatus({ code: SpanStatusCode.OK });
+        return result;
+      } catch (err) {
+        recordToolMetric("error");
+        span.setAttribute("mcp.tool.outcome", "error");
+        Telemetry.recordExceptionOnSpan({ span, exception: err });
+        throw err;
+      } finally {
+        Telemetry.endSpan(span);
+      }
+    },
+  });
+}
+
+async function executeCallTool(
   request: CallToolRequest,
   tools: McpToolInfo[],
   credential: McpCredential,

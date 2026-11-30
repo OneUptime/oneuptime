@@ -18,6 +18,8 @@ import logger, {
   getLogAttributesFromRequest,
   type RequestLike,
 } from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import User from "Common/Models/DatabaseModels/User";
 
 const router: ExpressRouter = Express.getRouter();
@@ -28,74 +30,95 @@ async function sendBroadcastEmailsInBackground(data: {
   subject: string;
   htmlMessage: string;
 }): Promise<void> {
-  let skip: number = 0;
-  let sentCount: number = 0;
-  let errorCount: number = 0;
-  let totalUsers: number = 0;
-
-  try {
-    while (true) {
-      const users: Array<User> = await UserService.findBy({
-        query: {},
-        select: {
-          email: true,
-        },
-        skip: skip,
-        limit: BATCH_SIZE,
-        props: {
-          isRoot: true,
-        },
-      });
-
-      if (users.length === 0) {
-        break;
-      }
-
-      totalUsers += users.length;
-
-      for (const user of users) {
-        if (!user.email) {
-          continue;
-        }
+  await TelemetryContext.runWithIsolatedContext({}, async (): Promise<void> => {
+    await Telemetry.startActiveSpan({
+      name: "Notification.broadcastEmail",
+      options: { root: true },
+      fn: async (span: Span): Promise<void> => {
+        let skip: number = 0;
+        let sentCount: number = 0;
+        let errorCount: number = 0;
+        let totalUsers: number = 0;
 
         try {
-          const mail: EmailMessage = {
-            templateType: EmailTemplateType.SimpleMessage,
-            toEmail: user.email,
-            subject: data.subject,
-            isSubjectLiteral: true,
-            vars: {
-              subject: data.subject,
-              message: data.htmlMessage,
-            },
-            body: "",
-          };
+          while (true) {
+            const users: Array<User> = await UserService.findBy({
+              query: {},
+              select: {
+                email: true,
+              },
+              skip: skip,
+              limit: BATCH_SIZE,
+              props: {
+                isRoot: true,
+              },
+            });
 
-          await MailService.send(mail);
-          sentCount++;
-        } catch (err) {
-          errorCount++;
-          logger.error(
-            `Failed to send broadcast email to ${user.email.toString()}: ${err}`,
+            if (users.length === 0) {
+              break;
+            }
+
+            totalUsers += users.length;
+
+            for (const user of users) {
+              if (!user.email) {
+                continue;
+              }
+
+              try {
+                const mail: EmailMessage = {
+                  templateType: EmailTemplateType.SimpleMessage,
+                  toEmail: user.email,
+                  subject: data.subject,
+                  isSubjectLiteral: true,
+                  vars: {
+                    subject: data.subject,
+                    message: data.htmlMessage,
+                  },
+                  body: "",
+                };
+
+                await MailService.send(mail);
+                sentCount++;
+              } catch (err) {
+                errorCount++;
+                logger.error(
+                  `Failed to send broadcast email to ${user.email.toString()}: ${err}`,
+                  {} as any,
+                );
+              }
+            }
+
+            if (users.length < BATCH_SIZE) {
+              break;
+            }
+
+            skip += users.length;
+          }
+
+          span.setAttributes({
+            "broadcast.users.total": totalUsers,
+            "broadcast.emails.sent": sentCount,
+            "broadcast.emails.errors": errorCount,
+          });
+          span.setStatus({ code: SpanStatusCode.OK });
+
+          logger.info(
+            `Broadcast email completed. Total users: ${totalUsers}, Sent: ${sentCount}, Errors: ${errorCount}`,
             {} as any,
           );
+        } catch (err) {
+          Telemetry.recordExceptionOnSpan({ span, exception: err });
+          logger.error(
+            `Broadcast email background job failed: ${err}`,
+            {} as any,
+          );
+        } finally {
+          Telemetry.endSpan(span);
         }
-      }
-
-      if (users.length < BATCH_SIZE) {
-        break;
-      }
-
-      skip += users.length;
-    }
-
-    logger.info(
-      `Broadcast email completed. Total users: ${totalUsers}, Sent: ${sentCount}, Errors: ${errorCount}`,
-      {} as any,
-    );
-  } catch (err) {
-    logger.error(`Broadcast email background job failed: ${err}`, {} as any);
-  }
+      },
+    });
+  });
 }
 
 router.post(

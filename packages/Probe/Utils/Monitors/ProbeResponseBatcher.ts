@@ -18,6 +18,8 @@ import GracefulShutdown, {
   ShutdownPriority,
 } from "Common/Server/Utils/GracefulShutdown";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 /*
  * Keep each batch payload comfortably below the App server's 50 MiB
@@ -291,6 +293,18 @@ export default class ProbeResponseBatcher {
     }
 
     this.shutdownRegistered = true;
+    if (typeof AppMetrics.registerProbeIngestQueueGauge === "function") {
+      try {
+        AppMetrics.registerProbeIngestQueueGauge(() => {
+          return {
+            pending: this.queue.length,
+            queuedBytes: this.queuedBytes,
+          };
+        });
+      } catch {
+        // Ignore metrics registration errors.
+      }
+    }
     GracefulShutdown.registerHandler(
       "ProbeResponseBatcher",
       ShutdownPriority.Buffers,
@@ -300,10 +314,77 @@ export default class ProbeResponseBatcher {
     );
   }
 
+  private static recordDropped(
+    count: number,
+    reason: "queue_full" | "delivery_failed",
+  ): void {
+    if (
+      count <= 0 ||
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled() ||
+      typeof AppMetrics.getProbeIngestDroppedCounter !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      AppMetrics.getProbeIngestDroppedCounter().add(count, {
+        reason,
+      });
+    } catch {
+      // Ignore metrics errors.
+    }
+  }
+
+  private static recordBatchDelivery(data: {
+    outcome: "success" | "fallback" | "error";
+    batchLength: number;
+    totalBytes: number;
+    durationMs: number;
+  }): void {
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    try {
+      const attrs: Record<string, string> = {
+        outcome: data.outcome,
+      };
+
+      if (typeof AppMetrics.getProbeIngestBatchCounter === "function") {
+        AppMetrics.getProbeIngestBatchCounter().add(1, attrs);
+      }
+
+      if (typeof AppMetrics.getProbeIngestBatchDuration === "function") {
+        AppMetrics.getProbeIngestBatchDuration().record(data.durationMs, attrs);
+      }
+
+      if (typeof AppMetrics.getProbeIngestBatchSize === "function") {
+        AppMetrics.getProbeIngestBatchSize().record(data.batchLength, attrs);
+      }
+
+      if (
+        data.totalBytes > 0 &&
+        typeof AppMetrics.getProbeIngestBatchBytesCounter === "function"
+      ) {
+        AppMetrics.getProbeIngestBatchBytesCounter().add(
+          data.totalBytes,
+          attrs,
+        );
+      }
+    } catch {
+      // Ignore metrics errors.
+    }
+  }
+
   public static enqueue(data: EnqueueProbeResponseInput): Promise<void> {
     this.ensureShutdownRegistered();
 
     if (this.queue.length >= this.maxQueueSize) {
+      this.recordDropped(1, "queue_full");
       logger.warn(
         `ProbeResponseBatcher queue is full (${this.queue.length}/${this.maxQueueSize}); rejecting response so probe memory stays bounded.`,
       );
@@ -479,8 +560,25 @@ export default class ProbeResponseBatcher {
   private static async deliverBatch(
     batch: Array<QueuedProbeResponse>,
   ): Promise<void> {
+    const startNs: bigint = process.hrtime.bigint();
+    const totalBytes: number = batch.reduce(
+      (sum: number, item: QueuedProbeResponse): number => {
+        return sum + item.estimatedBytes;
+      },
+      0,
+    );
+    const getDurationMs: () => number = (): number => {
+      return Number(process.hrtime.bigint() - startNs) / 1e6;
+    };
+
     if (this.isBatchFallbackActive()) {
       await this.deliverItemsIndividually(batch);
+      this.recordBatchDelivery({
+        outcome: "fallback",
+        batchLength: batch.length,
+        totalBytes,
+        durationMs: getDurationMs(),
+      });
       return;
     }
 
@@ -511,6 +609,12 @@ export default class ProbeResponseBatcher {
           for (const item of batch) {
             item.resolve();
           }
+          this.recordBatchDelivery({
+            outcome: "success",
+            batchLength: batch.length,
+            totalBytes,
+            durationMs: getDurationMs(),
+          });
           return;
         }
 
@@ -521,6 +625,12 @@ export default class ProbeResponseBatcher {
             `ProbeResponseBatcher: POST /probe/response/ingest-batch returned HTTP ${response.statusCode}; falling back to /probe/response/ingest for ${Math.round(this.batchFallbackTtlMs / 1000)}s for rolling-upgrade compatibility.`,
           );
           await this.deliverItemsIndividually(batch);
+          this.recordBatchDelivery({
+            outcome: "fallback",
+            batchLength: batch.length,
+            totalBytes,
+            durationMs: getDurationMs(),
+          });
           return;
         }
 
@@ -529,6 +639,12 @@ export default class ProbeResponseBatcher {
             `ProbeResponseBatcher: batch of ${batch.length} responses rejected with HTTP 400; retrying items individually to isolate any malformed entry.`,
           );
           await this.deliverItemsIndividually(batch);
+          this.recordBatchDelivery({
+            outcome: "fallback",
+            batchLength: batch.length,
+            totalBytes,
+            durationMs: getDurationMs(),
+          });
           return;
         }
 
@@ -551,6 +667,13 @@ export default class ProbeResponseBatcher {
         for (const item of batch) {
           item.reject(buildReportError(item, reason));
         }
+        this.recordDropped(batch.length, "delivery_failed");
+        this.recordBatchDelivery({
+          outcome: "error",
+          batchLength: batch.length,
+          totalBytes,
+          durationMs: getDurationMs(),
+        });
         return;
       } catch (err) {
         if (attempt < this.maxRetries) {
@@ -566,6 +689,13 @@ export default class ProbeResponseBatcher {
         for (const item of batch) {
           item.reject(buildReportError(item, reason));
         }
+        this.recordDropped(batch.length, "delivery_failed");
+        this.recordBatchDelivery({
+          outcome: "error",
+          batchLength: batch.length,
+          totalBytes,
+          durationMs: getDurationMs(),
+        });
         return;
       }
     }
@@ -642,6 +772,7 @@ export default class ProbeResponseBatcher {
           continue;
         }
 
+        this.recordDropped(1, "delivery_failed");
         item.reject(buildReportError(item, describeHttpFailure(response)));
         return;
       } catch (err) {
@@ -654,6 +785,7 @@ export default class ProbeResponseBatcher {
           continue;
         }
 
+        this.recordDropped(1, "delivery_failed");
         item.reject(
           buildReportError(item, API.getFriendlyErrorMessage(err as Error)),
         );

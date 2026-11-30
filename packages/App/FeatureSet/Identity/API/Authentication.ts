@@ -171,6 +171,8 @@ import logger, {
   getLogAttributesFromRequest,
   type RequestLike,
 } from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import Response from "Common/Server/Utils/Response";
 import TotpAuth from "Common/Server/Utils/TotpAuth";
 import TwoFactorWrongCodes, {
@@ -204,6 +206,53 @@ import PasswordHash from "Common/Server/Utils/PasswordHash";
 import { URL as NodeURL } from "url";
 
 const router: ExpressRouter = Express.getRouter();
+
+type AuthMetricMethod =
+  | "password"
+  | "passkey"
+  | "magic_link"
+  | "signup"
+  | "refresh_token";
+
+function trackAuthAttempt(
+  res: ExpressResponse,
+  method: AuthMetricMethod,
+): void {
+  if (
+    typeof Telemetry.isMetricsEnabled !== "function" ||
+    !Telemetry.isMetricsEnabled() ||
+    typeof AppMetrics.getAuthAttemptCounter !== "function"
+  ) {
+    return;
+  }
+
+  let recorded: boolean = false;
+  const record: () => void = (): void => {
+    if (recorded) {
+      return;
+    }
+
+    recorded = true;
+
+    try {
+      const outcome: "success" | "failure" =
+        res.statusCode >= 200 && res.statusCode < 400 ? "success" : "failure";
+
+      AppMetrics.getAuthAttemptCounter().add(1, {
+        "auth.method": method,
+        outcome,
+      });
+    } catch {
+      // Never fail an authentication response because of metrics emission.
+    }
+  };
+
+  if (typeof res.once === "function") {
+    res.once("finish", record);
+  } else if (typeof res.on === "function") {
+    res.on("finish", record);
+  }
+}
 
 /*
  * The two requests of a security key set up at sign-in (#9764, login()'s
@@ -453,6 +502,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "passkey");
     try {
       assertPasskeyOrigin(req);
       const challengeCookie: unknown = req.cookies?.[PASSKEY_LOGIN_COOKIE];
@@ -841,6 +891,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "signup");
     try {
       /*
        * While the whole server requires single sign-on, an account is made
@@ -3271,6 +3322,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "refresh_token");
     try {
       // Try cookie first, then fallback to request body (for mobile clients)
       const refreshToken: string | undefined =
@@ -3943,6 +3995,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "password");
     return login({
       req: req,
       res: res,
@@ -3989,6 +4042,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "magic_link");
     Response.setNoCacheHeaders(res);
 
     return login({
