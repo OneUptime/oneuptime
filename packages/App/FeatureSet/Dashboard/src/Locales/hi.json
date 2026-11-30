@@ -70250,5 +70250,10 @@
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए सदस्यों के ईमेल चरण नहीं भेजे जाते। Admin Dashboard में ईमेल सेट अप करें।",
   "A scrub rule hid the user from every event of this case.": "सफ़ाई नियम ने इस केस के हर इवेंट से उपयोगकर्ता को छिपा दिया।",
   "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "अगर इन इवेंट के पीछे के खाते में सेंध लगी है, तो उसे अपने पहचान प्रदाता के या अपने ऐप के लॉग में ढूँढें, फिर उसे निलंबित करें और उसके सत्र खत्म करें।",
-  "You need permission to create incidents, alerts or maintenance events to create a form.": "फ़ॉर्म बनाने के लिए आपको घटनाएँ, अलर्ट या रखरखाव इवेंट बनाने की अनुमति चाहिए।"
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "फ़ॉर्म बनाने के लिए आपको घटनाएँ, अलर्ट या रखरखाव इवेंट बनाने की अनुमति चाहिए।",
+  "Instance Ingest Loss Period": "इंस्टेंस इंजेशन हानि अवधि",
+  "Instance Ingest Loss Periods": "इंस्टेंस इंजेशन हानि अवधियाँ",
+  "Internal record of the stretches of time this instance received telemetry it could not store.": "उन समयावधियों का आंतरिक रिकॉर्ड जब इस इंस्टेंस को ऐसा टेलीमेट्री डेटा प्राप्त हुआ जिसे वह संग्रहीत नहीं कर सका।",
+  "Is Password Generated": "क्या पासवर्ड जनरेट किया गया है",
+  "Last Lost At": "अंतिम बार खोया गया समय"
 }

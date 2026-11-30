@@ -110,7 +110,7 @@ describe("the artifact a match is about", () => {
       readGoogleSecOpsIocMatch({
         ipAndPorts: { ipAddress: Buffer.from(bytes).toString("base64") },
       }),
-    ).toMatchObject({ type: "ipv6-addr", value: "2001:db8:0:0:0:0:0:7" });
+    ).toMatchObject({ type: "ipv6-addr", value: "2001:db8::7" });
   });
 
   test("bytes of another length, or no base64 at all, are no address", () => {

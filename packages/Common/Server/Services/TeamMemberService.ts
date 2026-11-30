@@ -1995,11 +1995,10 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
      * just like on create; a blank or null value clears the column to null so
      * callers (and Terraform) can edit or remove the pending label in place.
      */
-    const isUpdatingInviteeName: boolean =
+    if (
       Object.prototype.hasOwnProperty.call(updateBy.data, "inviteeName") &&
-      updateBy.data.inviteeName !== undefined;
-
-    if (isUpdatingInviteeName) {
+      updateBy.data.inviteeName !== undefined
+    ) {
       const normalizedInviteeName: string | undefined =
         TeamMemberService.toInviteeName(updateBy.data.inviteeName);
 

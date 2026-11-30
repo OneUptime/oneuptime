@@ -350,6 +350,8 @@ describe("a config.env made from an older copy keeps working", () => {
         "18.x: empty value falls back to DATABASE_PASSWORD cleanly under WithConfig.sh",
       SESSION_REPLAY_ENABLED_BY_DEFAULT:
         "18.x: default false for self-hosted Compose to protect single-node ClickHouse storage",
+      TELEMETRY_WAIT_FOR_ASYNC_INSERT:
+        "18.x: default true so ClickHouse acknowledges telemetry and analytics creates once flushed to disk",
     };
     const changed = before.filter((assignment) => {
       return (

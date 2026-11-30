@@ -70250,5 +70250,10 @@
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "此伺服器目前無法傳送電子郵件，因此成員的電子郵件步驟不會被傳送。請在 Admin Dashboard 中設定電子郵件。",
   "A scrub rule hid the user from every event of this case.": "清除規則在此案例的每個事件中都隱藏了該使用者。",
   "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "如果這些事件背後的帳戶已遭入侵，請在你的身分提供者或應用程式本身的日誌中找到該帳戶，然後停用它並結束其工作階段。",
-  "You need permission to create incidents, alerts or maintenance events to create a form.": "需要建立事件、警示或維護事件的權限才能建立表單。"
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "需要建立事件、警示或維護事件的權限才能建立表單。",
+  "Instance Ingest Loss Period": "執行個體擷取遺失期間",
+  "Instance Ingest Loss Periods": "執行個體擷取遺失期間清單",
+  "Internal record of the stretches of time this instance received telemetry it could not store.": "記錄此執行個體接收到但無法儲存的遙測資料之時間區段的內部記錄。",
+  "Is Password Generated": "是否為產生的密碼",
+  "Last Lost At": "最後遺失時間"
 }

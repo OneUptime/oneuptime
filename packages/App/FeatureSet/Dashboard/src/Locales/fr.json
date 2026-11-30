@@ -70250,5 +70250,10 @@
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Ce serveur ne peut pas envoyer d'e-mails pour le moment : les étapes e-mail des membres ne sont pas envoyées. Configurez l'e-mail dans l'Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "Une règle de nettoyage a masqué l'utilisateur dans chaque événement de ce dossier.",
   "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Si le compte derrière ces événements est compromis, le trouver dans les journaux de votre fournisseur d'identité ou de votre propre application, puis le suspendre et mettre fin à ses sessions.",
-  "You need permission to create incidents, alerts or maintenance events to create a form.": "Vous devez avoir l'autorisation de créer des incidents, des alertes ou des événements de maintenance pour créer un formulaire."
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "Vous devez avoir l'autorisation de créer des incidents, des alertes ou des événements de maintenance pour créer un formulaire.",
+  "Instance Ingest Loss Period": "Période de perte d'ingestion de l'instance",
+  "Instance Ingest Loss Periods": "Périodes de perte d'ingestion de l'instance",
+  "Internal record of the stretches of time this instance received telemetry it could not store.": "Enregistrement interne des périodes pendant lesquelles cette instance a reçu de la télémétrie qu'elle n'a pas pu stocker.",
+  "Is Password Generated": "Mot de passe généré",
+  "Last Lost At": "Dernière perte le"
 }

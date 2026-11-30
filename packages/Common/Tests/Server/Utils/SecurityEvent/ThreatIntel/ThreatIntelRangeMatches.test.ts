@@ -310,9 +310,7 @@ describe("the events a range's match keeps", () => {
 
     const canonical: string = canonicalObservableSql("keptObservable");
     expect(statement.query).toContain("if(has({p");
-    expect(statement.query).toContain(
-      `${canonical}), ${canonical}, if(has(`,
-    );
+    expect(statement.query).toContain(`${canonical}), ${canonical}, if(has(`);
     expect(statement.query).toContain(
       "arrayFirst((__range_text, __range_network, __range_family, __range_length) ->",
     );

@@ -70250,5 +70250,10 @@
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Den här servern kan inte skicka e-post just nu, så medlemmarnas e-poststeg skickas inte. Ställ in e-post i Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "En rensningsregel dolde användaren i alla händelser i det här ärendet.",
   "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Om kontot bakom de här händelserna är komprometterat, hitta det i loggarna för din identitetsleverantör eller din egen app, och stäng sedan av det och avsluta dess sessioner.",
-  "You need permission to create incidents, alerts or maintenance events to create a form.": "Du behöver behörighet att skapa incidenter, larm eller underhållshändelser för att skapa ett formulär."
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "Du behöver behörighet att skapa incidenter, larm eller underhållshändelser för att skapa ett formulär.",
+  "Instance Ingest Loss Period": "Period med förlust vid instansintag",
+  "Instance Ingest Loss Periods": "Perioder med förlust vid instansintag",
+  "Internal record of the stretches of time this instance received telemetry it could not store.": "Intern registrering av de tidsperioder då denna instans tog emot telemetri som den inte kunde lagra.",
+  "Is Password Generated": "Är lösenordet genererat",
+  "Last Lost At": "Senast förlorad"
 }

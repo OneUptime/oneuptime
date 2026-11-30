@@ -70250,5 +70250,10 @@
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Deze server kan nu geen e-mail versturen, dus e-mailstappen van leden worden niet verstuurd. Stel e-mail in via het Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "Een opschoonregel heeft de gebruiker in elke gebeurtenis van deze zaak verborgen.",
   "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Als het account achter deze gebeurtenissen gecompromitteerd is, zoek het dan op in de logboeken van uw identiteitsprovider of van uw eigen app, schort het op en beëindig de sessies ervan.",
-  "You need permission to create incidents, alerts or maintenance events to create a form.": "Om een formulier te maken hebt u toestemming nodig om incidenten, waarschuwingen of onderhoudsgebeurtenissen te maken."
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "Om een formulier te maken hebt u toestemming nodig om incidenten, waarschuwingen of onderhoudsgebeurtenissen te maken.",
+  "Instance Ingest Loss Period": "Periode met ingestieverlies van instantie",
+  "Instance Ingest Loss Periods": "Perioden met ingestieverlies van instantie",
+  "Internal record of the stretches of time this instance received telemetry it could not store.": "Interne registratie van de tijdvakken waarin deze instantie telemetrie ontving die niet kon worden opgeslagen.",
+  "Is Password Generated": "Is wachtwoord gegenereerd",
+  "Last Lost At": "Laatst verloren op"
 }

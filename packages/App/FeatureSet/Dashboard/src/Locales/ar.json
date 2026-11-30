@@ -70250,5 +70250,10 @@
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني الآن، لذا لا تُرسَل خطوات البريد الإلكتروني للأعضاء. أعِدّ البريد الإلكتروني في Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "أخفت قاعدة تنقية المستخدم في كل حدث من أحداث هذه الحالة.",
   "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "إذا كان الحساب الذي وراء هذه الأحداث مخترقًا، فاعثر عليه في سجلات موفّر الهوية لديك أو في سجلات تطبيقك نفسه، ثم علّقه وأنهِ جلساته.",
-  "You need permission to create incidents, alerts or maintenance events to create a form.": "تحتاج إلى إذن بإنشاء الحوادث أو التنبيهات أو أحداث الصيانة لإنشاء نموذج."
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "تحتاج إلى إذن بإنشاء الحوادث أو التنبيهات أو أحداث الصيانة لإنشاء نموذج.",
+  "Instance Ingest Loss Period": "فترة فقدان استيعاب النسخة",
+  "Instance Ingest Loss Periods": "فترات فقدان استيعاب النسخة",
+  "Internal record of the stretches of time this instance received telemetry it could not store.": "سجل داخلي للفترات الزمنية التي استقبلت فيها هذه النسخة بيانات القياس عن بُعد وتعذّر تخزينها.",
+  "Is Password Generated": "هل كلمة المرور مُنشأة تلقائيًا",
+  "Last Lost At": "وقت آخر فقدان"
 }

@@ -70250,5 +70250,10 @@
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "این سرور الان نمی‌تواند ایمیل بفرستد، پس گام‌های ایمیل اعضا فرستاده نمی‌شوند. ایمیل را در Admin Dashboard راه‌اندازی کنید.",
   "A scrub rule hid the user from every event of this case.": "یک قاعده پاک‌سازی کاربر را در همه رویدادهای این پرونده پنهان کرده است.",
   "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "اگر حساب پشت این رویدادها به خطر افتاده است، آن را در لاگ‌های ارائه‌دهنده هویت خود یا لاگ‌های خود برنامهٔ شما پیدا کنید، سپس آن را تعلیق کنید و نشست‌هایش را پایان دهید.",
-  "You need permission to create incidents, alerts or maintenance events to create a form.": "برای ایجاد فرم به مجوز ایجاد حوادث، هشدارها یا رویدادهای تعمیر و نگهداری نیاز دارید."
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "برای ایجاد فرم به مجوز ایجاد حوادث، هشدارها یا رویدادهای تعمیر و نگهداری نیاز دارید.",
+  "Instance Ingest Loss Period": "بازه از دست رفتن دریافت داده نمونه",
+  "Instance Ingest Loss Periods": "بازه‌های از دست رفتن دریافت داده نمونه",
+  "Internal record of the stretches of time this instance received telemetry it could not store.": "ثبت داخلی بازه‌های زمانی که این نمونه تله‌متری دریافت کرده اما نتوانسته آن را ذخیره کند.",
+  "Is Password Generated": "آیا رمز عبور تولید شده است",
+  "Last Lost At": "آخرین زمان از دست رفتن"
 }

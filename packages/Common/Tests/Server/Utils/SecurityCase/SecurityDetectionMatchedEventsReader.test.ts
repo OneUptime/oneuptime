@@ -14,6 +14,7 @@ import SecurityDetectionMatchedEventsReader, {
   readMatchedEventsRows,
 } from "../../../../Server/Utils/SecurityCase/SecurityDetectionMatchedEventsReader";
 import { buildSigmaFieldExpression } from "../../../../Server/Utils/SecurityEvent/Sigma/SigmaClickhouseCompiler";
+import { canonicalObservableSql } from "../../../../Server/Utils/SecurityEvent/ThreatIntel/IndicatorRangeSql";
 import TableColumnType from "../../../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -157,7 +158,7 @@ describe("the reads", () => {
     expect(statement.query).not.toContain("has(");
   });
 
-  test("a feed's indicators: each event under each observable it carries, lower-cased, without the classes it never reads", () => {
+  test("a feed's indicators: each event under each observable it carries, canonicalised, without the classes it never reads", () => {
     const statement: Statement = buildMatchedEventsStatement({
       read: read({
         condition: SQL`1`,
@@ -169,10 +170,14 @@ describe("the reads", () => {
       limitPerGroup: 5,
     });
 
+    const canonical: string = canonicalObservableSql("keptObservable");
+
     expect(statement.query).toContain(
       "ARRAY JOIN observables AS keptObservable",
     );
-    expect(statement.query).toContain("lowerUTF8(keptObservable) AS keptGroup");
+    expect(statement.query).toContain(`${canonical} AS keptGroup`);
+    expect(statement.query).toContain("lowerUTF8(keptObservable)");
+    expect(statement.query).toContain("isIPv6String(keptObservable)");
     expect(statement.query).toContain("classUid != 2004");
   });
 

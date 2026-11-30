@@ -32,6 +32,7 @@ jest.mock("../../FeatureSet/Telemetry/Utils/TelemetryBodyStore", () => {
 import OtelPayloadDecoder, {
   MAX_DECOMPRESSED_OTLP_BODY_BYTES,
   OtelPayloadFormat,
+  TelemetryBodyMissingError,
   gunzipAsync,
 } from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
@@ -135,15 +136,15 @@ describe("OtelPayloadDecoder - the ceiling", () => {
     expect(decoded).toEqual(payload);
   });
 
-  test("a lost body (expired TTL) is still an empty object, not an error", async () => {
-    const decoded: JSONObject = await OtelPayloadDecoder.decodeFromQueue({
-      productType: ProductType.Logs,
-      format: OtelPayloadFormat.Json,
-      encoding: "gzip",
-      bodyKey: "telemetry:body:gone",
-    });
-
-    expect(decoded).toEqual({});
+  test("a lost body (expired TTL) rejects with TelemetryBodyMissingError", async () => {
+    await expect(
+      OtelPayloadDecoder.decodeFromQueue({
+        productType: ProductType.Logs,
+        format: OtelPayloadFormat.Json,
+        encoding: "gzip",
+        bodyKey: "telemetry:body:gone",
+      }),
+    ).rejects.toBeInstanceOf(TelemetryBodyMissingError);
   });
 });
 
