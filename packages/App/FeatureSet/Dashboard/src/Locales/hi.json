@@ -70231,5 +70231,7 @@
   "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "यह सर्वर अभी SMS नहीं भेज सकता, इसलिए सदस्यों के SMS चरण नहीं भेजे जाते। अपने सर्वर एडमिन से SMS और कॉल सेट करने के लिए कहें।",
   "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "यह सर्वर अभी SMS नहीं भेज सकता, इसलिए सदस्यों के SMS चरण नहीं भेजे जाते। Admin Dashboard में SMS और कॉल सेट करें।",
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए सदस्यों के ईमेल चरण नहीं भेजे जाते। अपने सर्वर एडमिन से ईमेल सेट अप करने के लिए कहें।",
-  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए सदस्यों के ईमेल चरण नहीं भेजे जाते। Admin Dashboard में ईमेल सेट अप करें।"
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए सदस्यों के ईमेल चरण नहीं भेजे जाते। Admin Dashboard में ईमेल सेट अप करें।",
+  "A scrub rule hid the user from every event of this case.": "सफ़ाई नियम ने इस केस के हर इवेंट से उपयोगकर्ता को छिपा दिया।",
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "अगर इन इवेंट के पीछे के खाते में सेंध लगी है, तो उसे अपने पहचान प्रदाता के या अपने ऐप के लॉग में ढूँढें, फिर उसे निलंबित करें और उसके सत्र खत्म करें।"
 }

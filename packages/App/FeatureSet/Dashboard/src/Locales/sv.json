@@ -70231,5 +70231,7 @@
   "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "Den här servern kan inte skicka sms just nu, så medlemmarnas sms-steg skickas inte. Be serveradministratören att konfigurera sms och samtal.",
   "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Den här servern kan inte skicka sms just nu, så medlemmarnas sms-steg skickas inte. Konfigurera sms och samtal i Admin Dashboard.",
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Den här servern kan inte skicka e-post just nu, så medlemmarnas e-poststeg skickas inte. Be serveradministratören att ställa in e-post.",
-  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Den här servern kan inte skicka e-post just nu, så medlemmarnas e-poststeg skickas inte. Ställ in e-post i Admin Dashboard."
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Den här servern kan inte skicka e-post just nu, så medlemmarnas e-poststeg skickas inte. Ställ in e-post i Admin Dashboard.",
+  "A scrub rule hid the user from every event of this case.": "En rensningsregel dolde användaren i alla händelser i det här ärendet.",
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Om kontot bakom de här händelserna är komprometterat, hitta det i loggarna för din identitetsleverantör eller din egen app, och stäng sedan av det och avsluta dess sessioner."
 }
