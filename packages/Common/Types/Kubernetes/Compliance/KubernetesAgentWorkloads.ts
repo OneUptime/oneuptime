@@ -5,7 +5,8 @@ import { isOneUptimeAgentObject } from "./KubernetesRbac";
  *
  * The kubernetes-agent chart runs a few workloads that need what the Pod
  * Security Standards and the CIS benchmark fail on purpose: the node
- * collector mounts the node's /var/log/pods, /proc and /sys; the eBPF
+ * collector mounts the node's /var/log/pods, /proc and /sys (and takes root
+ * where those node files belong to root); the eBPF
  * instrumentation and the profiler run privileged in the node's process
  * namespace; kube-bench (#9873) runs as root there with read-only mounts of
  * the node's Kubernetes files. A person reading the Restricted score saw them
@@ -102,7 +103,7 @@ export const ONEUPTIME_AGENT_COMPONENT_WORDS: Readonly<
 > = {
   [OneUptimeAgentComponent.NodeCollector]: {
     why: translationKey(
-      "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods, and host metrics from its /proc and /sys, through read-only hostPath mounts.",
+      "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods, and host metrics from its /proc and /sys, through read-only hostPath mounts, which takes root where those node files belong to root.",
     ),
     turnOff: translationKey(
       "{{setting}} reads pod logs through the Kubernetes API instead.",
