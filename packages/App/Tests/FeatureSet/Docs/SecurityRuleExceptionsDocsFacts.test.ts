@@ -31,6 +31,7 @@ import DetectionRule from "Common/Models/DatabaseModels/DetectionRule";
 import DetectionRuleException from "Common/Models/DatabaseModels/DetectionRuleException";
 import { INTERACTIVE_READ_TIME_LIMIT } from "Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import { readStatementValues } from "Common/Tests/Helpers/StatementEcho";
 import {
   buildDetectionRuleExceptionMatch,
   getApiKeyPrincipalsNamedBy,
@@ -210,7 +211,7 @@ function sqlOf(shape: DetectionRuleExceptionShape): {
 
   return {
     query: statement!.query,
-    values: Object.values(statement!.query_params),
+    values: readStatementValues(statement!),
   };
 }
 
@@ -458,7 +459,7 @@ describe("the Security Events page on rule exceptions", () => {
       apiKeyPrincipals: byName,
     });
     expect(named?.query).toContain("lowerUTF8(principalUser) IN");
-    expect(Object.values(named?.query_params || {})).toContainEqual(byName);
+    expect(readStatementValues(named!)).toContainEqual(byName);
 
     // One for api-key: and the key's ID skips that key alone, as any value.
     expect(sqlOf(exception({ value: `api-key:${firstKey}` })).values).toContain(

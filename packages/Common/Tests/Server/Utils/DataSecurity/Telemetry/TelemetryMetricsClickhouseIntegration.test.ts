@@ -14,16 +14,13 @@ import {
   ClickhouseUsername,
 } from "../../../../../Server/EnvironmentConfig";
 import { getClickhouseDatabaseName } from "../../../../../Server/Utils/AnalyticsDatabase/ClusterConfig";
-import {
-  SQL,
-  Statement,
-} from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
-import TableColumnType from "../../../../../Types/AnalyticsDatabase/TableColumnType";
+import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
 import {
   ContentScanOptions,
   LocationFindings,
 } from "../../../../../Server/Utils/DataSecurity/DataSecurityScanTypes";
 import {
+  buildMetricNameCondition,
   buildTelemetryLargeMetricSampleStatement,
   buildTelemetryMetricSampleStatement,
   buildTelemetryMetricsStatement,
@@ -237,9 +234,8 @@ function firstPointsStatement(
       statement.append(" OR ");
     }
 
-    statement.append(
-      SQL`(name = ${{ type: TableColumnType.Text, value: metric.metricName }}`,
-    );
+    statement.append("(");
+    statement.append(buildMetricNameCondition(metric.metricName));
     statement.append(
       ` AND primaryEntityId = '${metric.ownerId}' AND time >= toDateTime64(${metric.newestMinute.getTime() / 1000}, 9))`,
     );
