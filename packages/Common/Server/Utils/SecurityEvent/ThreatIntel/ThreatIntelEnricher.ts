@@ -116,8 +116,7 @@ export default class ThreatIntelEnricher {
         for (const observable of event.observables || []) {
           const raw: string = (observable || "").trim();
           const canonical: string = raw
-            ? (NetworkAddressBlockUtil.canonicalAddress(raw) ??
-              raw.toLowerCase())
+            ? NetworkAddressBlockUtil.canonicalAddress(raw) ?? raw.toLowerCase()
             : "";
 
           if (!canonical) {

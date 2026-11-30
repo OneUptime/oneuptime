@@ -1,7 +1,6 @@
 import {
   SecurityEntityType,
   inferSecurityEntityType,
-  isIpAddress,
 } from "../../../Types/SecurityCase/SecurityEntity";
 import { ThreatIntelIndicatorType } from "../../../Types/SecurityEvent/ThreatIntelConstants";
 import NetworkAddressBlockUtil, {
@@ -101,9 +100,7 @@ function firstValueOf(line: string): string {
   return value.trim();
 }
 
-function readCanonicalSingleAddress(
-  raw: string,
-): ParsedIndicatorValue | null {
+function readCanonicalSingleAddress(raw: string): ParsedIndicatorValue | null {
   const block: NetworkAddressBlock | null = NetworkAddressBlockUtil.parse(raw);
 
   if (!block || !NetworkAddressBlockUtil.isSingleAddress(block)) {
@@ -167,7 +164,6 @@ export function classifyIndicatorValue(
 
     if (
       inner.includes(":") &&
-      isIpAddress(inner) &&
       (after === "" || (after.startsWith(":") && isDigits(after.slice(1))))
     ) {
       return readCanonicalSingleAddress(inner);
@@ -185,8 +181,11 @@ export function classifyIndicatorValue(
       ? value.slice(0, colon)
       : value;
 
-  if (isIpAddress(withoutPort)) {
-    return readCanonicalSingleAddress(withoutPort);
+  const canonicalAddress: ParsedIndicatorValue | null =
+    readCanonicalSingleAddress(withoutPort);
+
+  if (canonicalAddress) {
+    return canonicalAddress;
   }
 
   const at: number = value.indexOf("@");
