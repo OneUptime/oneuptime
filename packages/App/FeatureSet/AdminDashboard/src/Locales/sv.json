@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "Raderar personens lösenord, passnycklar, säkerhetsnycklar, autentiseringsappar och reservkoder och stänger av tvåfaktorsautentisering. Det går inte att ångra.",
       "clearSignInMasterAdminConfirmation": "Den här personen är huvudadministratör. Jag förstår att personen behöver SSO eller en länk för återställning av lösenord för att logga in.",
       "clearSignInModalSubmit": "Rensa inloggningsinställningar",
-      "clearSignInSuccess": "Inloggningsinställningar rensade. Sessionerna som personen loggade in i utan SSO har avslutats."
+      "clearSignInSuccess": "Inloggningsinställningar rensade. Sessionerna som personen loggade in i utan SSO har avslutats.",
+      "clearSignInAlreadyCleared": "Deras inloggningsinställningar hade redan rensats."
     },
     "userProjects": {
       "title": "Användarens projekt",
@@ -4180,6 +4181,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "Deras lösenord, passnycklar, säkerhetsnycklar, autentiseringsappar och reservkoder raderas. Det går inte att ångra. Huvudadministratörer behåller sina.",
   "Cleared the sign-in settings of {{count}} people.": "Inloggningsinställningarna för {{count}} personer har rensats.",
   "Cleared the sign-in settings of {{count}} people._one": "Inloggningsinställningarna för {{count}} person har rensats.",
+  "These people's sign-in settings were already cleared.": "Inloggningsinställningarna för de här personerna hade redan rensats.",
   "Made by {{name}} on {{date}}": "Skapad av {{name}} den {{date}}",
   "Made on {{date}}": "Skapad den {{date}}",
   "Ends in {{hint}}": "Slutar på {{hint}}",
@@ -4427,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "Du loggade in med Vercel, som inte kan bekräfta att det är du: Vercel kan inte ombes att låta dig logga in igen, och anger inte när du loggade in.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "Välj i stället Logga in på ett annat sätt och logga in med en länk som skickas till din e-post.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Skapa i stället ett lösenord med Glömt lösenord? på inloggningssidan och bekräfta sedan med det att det är du.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Har du aldrig skapat ett OneUptime-lösenord? Skapa ett med Glömt lösenord? på inloggningssidan och bekräfta sedan med det att det är du.",
   "Enter your password to delete your account.": "Ange ditt lösenord för att ta bort ditt konto.",
   "Enter your password and a code from your authenticator app to delete your account.": "Ange ditt lösenord och en kod från din autentiseringsapp för att ta bort ditt konto.",
   "Enter your password, then use your security key, to delete your account.": "Ange ditt lösenord och använd sedan din säkerhetsnyckel för att ta bort ditt konto.",

@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "يحذف كلمة المرور ومفاتيح المرور ومفاتيح الأمان وتطبيقات المصادقة والرموز الاحتياطية الخاصة به، ويوقف المصادقة الثنائية. لا يمكن التراجع عن ذلك.",
       "clearSignInMasterAdminConfirmation": "هذا الشخص مسؤول رئيسي. أدرك أنه سيحتاج إلى SSO أو رابط إعادة تعيين كلمة المرور لتسجيل الدخول.",
       "clearSignInModalSubmit": "مسح إعدادات تسجيل الدخول",
-      "clearSignInSuccess": "مُسحت إعدادات تسجيل الدخول. انتهت الجلسات التي سجّل الدخول إليها بدون SSO."
+      "clearSignInSuccess": "مُسحت إعدادات تسجيل الدخول. انتهت الجلسات التي سجّل الدخول إليها بدون SSO.",
+      "clearSignInAlreadyCleared": "سبق أن مُسحت إعدادات تسجيل الدخول لدى هذا الشخص."
     },
     "userProjects": {
       "title": "مشاريع المستخدم",
@@ -4180,6 +4181,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "تُحذف كلمات المرور ومفاتيح المرور ومفاتيح الأمان وتطبيقات المصادقة والرموز الاحتياطية الخاصة بهم. لا يمكن التراجع عن ذلك. يحتفظ المسؤولون الرئيسيون بما لديهم.",
   "Cleared the sign-in settings of {{count}} people.": "مُسحت إعدادات تسجيل الدخول لدى عدد من الأشخاص: {{count}}.",
   "Cleared the sign-in settings of {{count}} people._one": "مُسحت إعدادات تسجيل الدخول لدى {{count}} شخص.",
+  "These people's sign-in settings were already cleared.": "سبق أن مُسحت إعدادات تسجيل الدخول لدى هؤلاء الأشخاص.",
   "Made by {{name}} on {{date}}": "أنشأه {{name}} في {{date}}",
   "Made on {{date}}": "أُنشئ في {{date}}",
   "Ends in {{hint}}": "ينتهي بـ {{hint}}",
@@ -4427,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "سجّلت الدخول عبر Vercel، ولا يمكنه تأكيد هويتك: لا يمكن أن يُطلب من Vercel أن يجعلك تسجّل الدخول مرة أخرى، ولا يذكر وقت تسجيل دخولك.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "اختر «تسجيل الدخول بطريقة أخرى» بدلًا من ذلك، وسجّل الدخول برابط يُرسل إلى بريدك الإلكتروني.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "عيّن كلمة مرور من «هل نسيت كلمة المرور؟» في صفحة تسجيل الدخول بدلًا من ذلك، ثم أكّد هويتك بها.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "لم تعيّن كلمة مرور لـ OneUptime من قبل؟ عيّن واحدة من «هل نسيت كلمة المرور؟» في صفحة تسجيل الدخول، ثم أكّد هويتك بها.",
   "Enter your password to delete your account.": "أدخل كلمة المرور لحذف حسابك.",
   "Enter your password and a code from your authenticator app to delete your account.": "أدخل كلمة المرور ورمزًا من تطبيق المصادقة لحذف حسابك.",
   "Enter your password, then use your security key, to delete your account.": "أدخل كلمة المرور، ثم استخدم مفتاح الأمان، لحذف حسابك.",

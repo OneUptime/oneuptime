@@ -45208,6 +45208,7 @@
   "Set a first report date to schedule one.": "첫 보고서 날짜를 설정하면 예약됩니다.",
   "Set a later expiry date in this key's details above, or send with another key.": "위의 이 키 세부 정보에서 더 늦은 만료일을 설정하거나 다른 키로 보내세요.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "대신 로그인 페이지의 비밀번호를 잊으셨나요?에서 비밀번호를 설정한 다음, 그 비밀번호로 본인 확인을 하세요.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "OneUptime 비밀번호를 설정한 적이 없나요? 로그인 페이지의 비밀번호를 잊으셨나요?에서 비밀번호를 설정한 다음, 그 비밀번호로 본인 확인을 하세요.",
   "Set a reliability target, and know before you miss it.": "안정성 목표를 정하고, 목표를 놓치기 전에 미리 확인하세요.",
   "Set a warning or a critical value to color this column.": "이 열에 색상을 표시하려면 경고 또는 심각 임계값을 설정하세요.",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "appArmorProfile.type을 RuntimeDefault 또는 Localhost로 설정하거나 제거하세요.",
@@ -70248,5 +70249,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "이 서버는 지금 이메일을 보낼 수 없어 멤버의 이메일 단계가 전송되지 않습니다. 서버 관리자에게 이메일 설정을 요청하세요.",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "이 서버는 지금 이메일을 보낼 수 없어 멤버의 이메일 단계가 전송되지 않습니다. Admin Dashboard에서 이메일을 설정하세요.",
   "A scrub rule hid the user from every event of this case.": "정리 규칙이 이 케이스의 모든 이벤트에서 사용자를 숨겼습니다.",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "이 이벤트들 뒤에 있는 계정이 침해되었다면 ID 공급자나 앱 자체의 로그에서 계정을 찾아 정지하고 세션을 종료하세요."
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "이 이벤트들 뒤에 있는 계정이 침해되었다면 ID 공급자나 앱 자체의 로그에서 계정을 찾아 정지하고 세션을 종료하세요.",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "양식을 만들려면 인시던트, 경고 또는 유지 관리 이벤트를 만들 권한이 필요합니다."
 }

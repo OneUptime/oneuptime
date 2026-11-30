@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "Sletter personens adgangskode, adgangsnøgler, sikkerhedsnøgler, godkendelsesapps og backupkoder og slår tofaktorgodkendelse fra. Det kan ikke fortrydes.",
       "clearSignInMasterAdminConfirmation": "Denne person er hovedadministrator. Jeg forstår, at personen skal bruge SSO eller et link til nulstilling af adgangskode for at logge ind.",
       "clearSignInModalSubmit": "Ryd loginindstillinger",
-      "clearSignInSuccess": "Loginindstillinger ryddet. De sessioner, personen loggede ind i uden SSO, er afsluttet."
+      "clearSignInSuccess": "Loginindstillinger ryddet. De sessioner, personen loggede ind i uden SSO, er afsluttet.",
+      "clearSignInAlreadyCleared": "Deres loginindstillinger var allerede ryddet."
     },
     "userProjects": {
       "title": "Brugerens projekter",
@@ -4180,6 +4181,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "Deres adgangskoder, adgangsnøgler, sikkerhedsnøgler, godkendelsesapps og backupkoder slettes. Det kan ikke fortrydes. Hovedadministratorer beholder deres.",
   "Cleared the sign-in settings of {{count}} people.": "Loginindstillingerne for {{count}} personer er ryddet.",
   "Cleared the sign-in settings of {{count}} people._one": "Loginindstillingerne for {{count}} person er ryddet.",
+  "These people's sign-in settings were already cleared.": "Loginindstillingerne for disse personer var allerede ryddet.",
   "Made by {{name}} on {{date}}": "Oprettet af {{name}} den {{date}}",
   "Made on {{date}}": "Oprettet den {{date}}",
   "Ends in {{hint}}": "Ender på {{hint}}",
@@ -4427,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "Du loggede ind med Vercel, som ikke kan bekræfte, at det er dig: Vercel kan ikke bedes om at få dig til at logge ind igen, og oplyser ikke, hvornår du loggede ind.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "Vælg i stedet Log ind på en anden måde, og log ind med et link, der sendes til din e-mail.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Opret i stedet en adgangskode med Glemt adgangskode? på login-siden, og bekræft derefter med den, at det er dig.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Har du aldrig oprettet en OneUptime-adgangskode? Opret en med Glemt adgangskode? på login-siden, og bekræft derefter med den, at det er dig.",
   "Enter your password to delete your account.": "Indtast din adgangskode for at slette din konto.",
   "Enter your password and a code from your authenticator app to delete your account.": "Indtast din adgangskode og en kode fra din godkendelsesapp for at slette din konto.",
   "Enter your password, then use your security key, to delete your account.": "Indtast din adgangskode, og brug derefter din sikkerhedsnøgle for at slette din konto.",

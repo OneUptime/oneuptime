@@ -45208,6 +45208,7 @@
   "Set a first report date to schedule one.": "Imposta la data del primo report per pianificarlo.",
   "Set a later expiry date in this key's details above, or send with another key.": "Imposta una data di scadenza successiva nei dettagli di questa chiave, qui sopra, o invia con un'altra chiave.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Imposta invece una password con Password dimenticata? nella pagina di accesso, poi conferma con quella che sei tu.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Non hai mai impostato una password OneUptime? Impostane una con Password dimenticata? nella pagina di accesso, poi conferma con quella che sei tu.",
   "Set a reliability target, and know before you miss it.": "Imposta un obiettivo di affidabilità e ricevi un avviso prima di mancarlo.",
   "Set a warning or a critical value to color this column.": "Imposta una soglia di avviso o critica per colorare questa colonna.",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "Imposta appArmorProfile.type su RuntimeDefault o Localhost, oppure rimuovilo.",
@@ -70248,5 +70249,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Questo server al momento non può inviare email, quindi i passaggi email dei membri non vengono inviati. Chiedi all'amministratore del server di configurare l'email.",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Questo server al momento non può inviare email, quindi i passaggi email dei membri non vengono inviati. Configura l'email nell'Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "Una regola di pulizia ha nascosto l'utente in ogni evento di questo caso.",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Se l'account dietro questi eventi è compromesso, trovalo nei log del tuo provider di identità o della tua app, poi sospendilo e termina le sue sessioni."
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Se l'account dietro questi eventi è compromesso, trovalo nei log del tuo provider di identità o della tua app, poi sospendilo e termina le sue sessioni.",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "Per creare un modulo ti serve il permesso di creare incidenti, avvisi o eventi di manutenzione."
 }

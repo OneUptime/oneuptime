@@ -180,6 +180,7 @@ export default class Reauthentication {
       select: {
         _id: true,
         password: true,
+        isPasswordGenerated: true,
         enableTwoFactorAuth: true,
       },
       props: {
@@ -211,7 +212,16 @@ export default class Reauthentication {
       }),
     ]);
 
-    const hasPassword: boolean = Boolean(user.password);
+    /*
+     * A random password OneUptime generated at provider sign-in or SCIM
+     * provisioning (UserService.createByEmail with generateRandomPassword:
+     * true, #10528) marks the account as claimed, but nobody was ever given
+     * it: count it as no password so Confirm It's You offers Sign In Again
+     * (or a passkey, if set up) rather than asking for a password they never
+     * had.
+     */
+    const hasPassword: boolean =
+      Boolean(user.password) && user.isPasswordGenerated !== true;
     const hasPasskey: boolean = keys.some((key: UserWebAuthn): boolean => {
       return key.isPasskey !== false;
     });
@@ -251,15 +261,53 @@ export default class Reauthentication {
     const confirmedUntil: Date | null =
       await Reauthentication.getConfirmedUntil(session, methods);
 
+    const signInAgain: ReauthenticationSignInAgain | null = methods.signInAgain
+      ? await Reauthentication.getSignInAgain(session)
+      : null;
+
+    const signedInWithProvider: boolean = methods.password
+      ? await Reauthentication.isSignedInWithProvider(session)
+      : false;
+
     return {
       isConfirmed: confirmedUntil !== null,
       confirmedUntil: confirmedUntil,
       windowInMinutes: REAUTHENTICATION_WINDOW_IN_MINUTES,
       methods: methods,
-      signInAgain: methods.signInAgain
-        ? await Reauthentication.getSignInAgain(session)
-        : null,
+      signInAgain: signInAgain,
+      ...(signedInWithProvider ? { signedInWithProvider: true } : {}),
     };
+  }
+
+  /*
+   * Whether this session signed in through an external provider (Google,
+   * Microsoft, SAML, OpenID Connect, Vercel): used when the account confirms
+   * with a password so the prompt can guide existing pre-migration accounts
+   * (#10528) to Forgot password? if they never set a password of their own.
+   */
+  public static isProviderSignInMethod(method: SignInMethod): boolean {
+    return (
+      method === SignInMethod.Google ||
+      method === SignInMethod.Microsoft ||
+      method === SignInMethod.Saml ||
+      method === SignInMethod.OpenIdConnect ||
+      method === SignInMethod.Vercel
+    );
+  }
+
+  private static async isSignedInWithProvider(
+    session: ReauthenticationSession,
+  ): Promise<boolean> {
+    const row: UserSession | null =
+      await Reauthentication.readSessionRow(session);
+
+    const signIn: SessionSignIn | null = row
+      ? readSessionSignIn(row.additionalInfo)
+      : null;
+
+    return (
+      signIn !== null && Reauthentication.isProviderSignInMethod(signIn.method)
+    );
   }
 
   /*
@@ -903,13 +951,14 @@ export default class Reauthentication {
         _id: true,
         password: true,
         passwordSalt: true,
+        isPasswordGenerated: true,
       },
       props: {
         isRoot: true,
       },
     });
 
-    if (!user?.password) {
+    if (!user?.password || user.isPasswordGenerated === true) {
       return false;
     }
 

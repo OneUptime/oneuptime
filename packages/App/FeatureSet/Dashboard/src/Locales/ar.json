@@ -45208,6 +45208,7 @@
   "Set a first report date to schedule one.": "حدد تاريخ أول تقرير لجدولته.",
   "Set a later expiry date in this key's details above, or send with another key.": "ضع تاريخ انتهاء صلاحية لاحقًا في تفاصيل هذا المفتاح في الأعلى، أو أرسل بمفتاح آخر.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "عيّن كلمة مرور من «هل نسيت كلمة المرور؟» في صفحة تسجيل الدخول بدلًا من ذلك، ثم أكّد هويتك بها.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "لم تعيّن كلمة مرور لـ OneUptime من قبل؟ عيّن واحدة من «هل نسيت كلمة المرور؟» في صفحة تسجيل الدخول، ثم أكّد هويتك بها.",
   "Set a reliability target, and know before you miss it.": "حدّد هدفًا للموثوقية، واعرف قبل أن تُخفق في تحقيقه.",
   "Set a warning or a critical value to color this column.": "عيّن قيمة تحذير أو قيمة حرجة لتلوين هذا العمود.",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "اضبط appArmorProfile.type على RuntimeDefault أو Localhost، أو أزله.",
@@ -70248,5 +70249,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني الآن، لذا لا تُرسَل خطوات البريد الإلكتروني للأعضاء. اطلب من مسؤول الخادم إعداد البريد الإلكتروني.",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني الآن، لذا لا تُرسَل خطوات البريد الإلكتروني للأعضاء. أعِدّ البريد الإلكتروني في Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "أخفت قاعدة تنقية المستخدم في كل حدث من أحداث هذه الحالة.",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "إذا كان الحساب الذي وراء هذه الأحداث مخترقًا، فاعثر عليه في سجلات موفّر الهوية لديك أو في سجلات تطبيقك نفسه، ثم علّقه وأنهِ جلساته."
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "إذا كان الحساب الذي وراء هذه الأحداث مخترقًا، فاعثر عليه في سجلات موفّر الهوية لديك أو في سجلات تطبيقك نفسه، ثم علّقه وأنهِ جلساته.",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "تحتاج إلى إذن بإنشاء الحوادث أو التنبيهات أو أحداث الصيانة لإنشاء نموذج."
 }

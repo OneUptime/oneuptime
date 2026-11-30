@@ -1,6 +1,9 @@
 import FormsCopy from "../FormsCopy";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import FormTargetType, {
+  DEFAULT_FORM_TARGET_TYPE,
   FORM_TARGET_TYPES,
 } from "Common/Types/Form/FormTargetType";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -24,20 +27,26 @@ export const FORM_TARGET_ICONS: Record<FormTargetType, IconProp> = {
 
 /*
  * Whether the reader may set a form up to create this target, besides the
- * Form permissions: a form that creates alerts takes permission to create
- * alerts (#10760), as the server asks (FormService.assertMaySetUpTarget).
- * Incidents and maintenance events take the Form permissions alone. Follows
- * PermissionGate's three answers: allowed; refused, with why; not known
- * yet (the permission snapshot has not loaded).
+ * Form permissions: every target takes permission to create that kind of
+ * record (#10760, #10943), as the server asks
+ * (FormService.assertMaySetUpTarget). Follows PermissionGate's three
+ * answers: allowed; refused, with why; not known yet (the permission
+ * snapshot has not loaded).
  */
 export const getFormTargetSetUpGate: (
   target: FormTargetType,
 ) => PermissionGateResult = (target: FormTargetType): PermissionGateResult => {
-  if (target === FormTargetType.Alert) {
-    return PermissionGate.check(new Alert(), ModelAction.Create);
+  switch (target) {
+    case FormTargetType.Incident:
+      return PermissionGate.check(new Incident(), ModelAction.Create);
+    case FormTargetType.Alert:
+      return PermissionGate.check(new Alert(), ModelAction.Create);
+    case FormTargetType.ScheduledMaintenance:
+      return PermissionGate.check(
+        new ScheduledMaintenance(),
+        ModelAction.Create,
+      );
   }
-
-  return { isAllowed: true };
 };
 
 /*
@@ -54,6 +63,38 @@ export const getFormTargetsToOffer: () => Array<FormTargetType> =
       return gate.isAllowed || !gate.disabledReason;
     });
   };
+
+/*
+ * The target Create Form starts on: the default when the reader may set
+ * one up for it, else the first target offered. Undefined when every target
+ * is known to be refused.
+ */
+export const getDefaultFormTargetToOffer: (
+  offered?: Array<FormTargetType>,
+) => FormTargetType | undefined = (
+  offered: Array<FormTargetType> = getFormTargetsToOffer(),
+): FormTargetType | undefined => {
+  if (offered.includes(DEFAULT_FORM_TARGET_TYPE)) {
+    return DEFAULT_FORM_TARGET_TYPE;
+  }
+
+  return offered[0];
+};
+
+/*
+ * Why Create Form is locked when the reader has Create Form but is known
+ * to be refused for every target (none is offered), in English for the
+ * shared table to translate; undefined when at least one target is offered.
+ */
+export const getCreateFormDisabledReason: (
+  offered?: Array<FormTargetType>,
+) => string | undefined = (
+  offered: Array<FormTargetType> = getFormTargetsToOffer(),
+): string | undefined => {
+  return offered.length === 0
+    ? FormsCopy.createFormNoTargetPermission
+    : undefined;
+};
 
 /*
  * What changing what a form creates keeps, said before it is done: the

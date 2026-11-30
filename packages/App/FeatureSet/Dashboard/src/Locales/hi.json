@@ -45208,6 +45208,7 @@
   "Set a first report date to schedule one.": "रिपोर्ट शेड्यूल करने के लिए पहली रिपोर्ट की तारीख सेट करें।",
   "Set a later expiry date in this key's details above, or send with another key.": "ऊपर इस कुंजी के विवरण में बाद की समाप्ति तिथि सेट करें, या किसी दूसरी कुंजी से भेजें।",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "इसके बजाय साइन-इन पेज पर पासवर्ड भूल गए? से एक पासवर्ड सेट करें, फिर उससे पुष्टि करें कि यह आप ही हैं।",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "कभी OneUptime पासवर्ड सेट नहीं किया? साइन-इन पेज पर पासवर्ड भूल गए? से एक पासवर्ड सेट करें, फिर उससे पुष्टि करें कि यह आप ही हैं।",
   "Set a reliability target, and know before you miss it.": "विश्वसनीयता लक्ष्य तय करें, और उससे चूकने से पहले जानें।",
   "Set a warning or a critical value to color this column.": "इस कॉलम को रंगने के लिए चेतावनी या गंभीर सीमा सेट करें।",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "appArmorProfile.type को RuntimeDefault या Localhost पर सेट करें, या इसे हटा दें।",
@@ -70248,5 +70249,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए सदस्यों के ईमेल चरण नहीं भेजे जाते। अपने सर्वर एडमिन से ईमेल सेट अप करने के लिए कहें।",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए सदस्यों के ईमेल चरण नहीं भेजे जाते। Admin Dashboard में ईमेल सेट अप करें।",
   "A scrub rule hid the user from every event of this case.": "सफ़ाई नियम ने इस केस के हर इवेंट से उपयोगकर्ता को छिपा दिया।",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "अगर इन इवेंट के पीछे के खाते में सेंध लगी है, तो उसे अपने पहचान प्रदाता के या अपने ऐप के लॉग में ढूँढें, फिर उसे निलंबित करें और उसके सत्र खत्म करें।"
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "अगर इन इवेंट के पीछे के खाते में सेंध लगी है, तो उसे अपने पहचान प्रदाता के या अपने ऐप के लॉग में ढूँढें, फिर उसे निलंबित करें और उसके सत्र खत्म करें।",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "फ़ॉर्म बनाने के लिए आपको घटनाएँ, अलर्ट या रखरखाव इवेंट बनाने की अनुमति चाहिए।"
 }

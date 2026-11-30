@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "Verwijdert het wachtwoord, de passkeys, beveiligingssleutels, authenticator-apps en back-upcodes van deze persoon en schakelt tweefactorauthenticatie uit. Dit kan niet ongedaan worden gemaakt.",
       "clearSignInMasterAdminConfirmation": "Deze persoon is hoofdbeheerder. Ik begrijp dat die SSO of een wachtwoordherstellink nodig heeft om in te loggen.",
       "clearSignInModalSubmit": "Aanmeldinstellingen wissen",
-      "clearSignInSuccess": "Aanmeldinstellingen gewist. De sessies waarin deze persoon zonder SSO was ingelogd, zijn beëindigd."
+      "clearSignInSuccess": "Aanmeldinstellingen gewist. De sessies waarin deze persoon zonder SSO was ingelogd, zijn beëindigd.",
+      "clearSignInAlreadyCleared": "Hun aanmeldinstellingen waren al gewist."
     },
     "userProjects": {
       "title": "Projecten van gebruiker",
@@ -4180,6 +4181,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "Hun wachtwoorden, passkeys, beveiligingssleutels, authenticator-apps en back-upcodes worden verwijderd. Dit kan niet ongedaan worden gemaakt. Hoofdbeheerders behouden die van hen.",
   "Cleared the sign-in settings of {{count}} people.": "De aanmeldinstellingen van {{count}} mensen zijn gewist.",
   "Cleared the sign-in settings of {{count}} people._one": "De aanmeldinstellingen van {{count}} persoon zijn gewist.",
+  "These people's sign-in settings were already cleared.": "De aanmeldinstellingen van deze mensen waren al gewist.",
   "Made by {{name}} on {{date}}": "Gemaakt door {{name}} op {{date}}",
   "Made on {{date}}": "Gemaakt op {{date}}",
   "Ends in {{hint}}": "Eindigt op {{hint}}",
@@ -4427,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "U hebt zich aangemeld met Vercel, dat niet kan bevestigen dat u het bent: Vercel kan niet worden gevraagd u opnieuw te laten aanmelden, en geeft niet door wanneer u zich hebt aangemeld.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "Kies in plaats daarvan Op een andere manier aanmelden en meld u aan met een link die u per e-mail krijgt.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Stel in plaats daarvan een wachtwoord in met Wachtwoord vergeten? op de aanmeldpagina en bevestig daarmee dat u het bent.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Nog nooit een OneUptime-wachtwoord ingesteld? Stel er een in met Wachtwoord vergeten? op de aanmeldpagina en bevestig daarmee dat u het bent.",
   "Enter your password to delete your account.": "Voer uw wachtwoord in om uw account te verwijderen.",
   "Enter your password and a code from your authenticator app to delete your account.": "Voer uw wachtwoord en een code uit uw authenticator-app in om uw account te verwijderen.",
   "Enter your password, then use your security key, to delete your account.": "Voer uw wachtwoord in en gebruik daarna uw beveiligingssleutel om uw account te verwijderen.",

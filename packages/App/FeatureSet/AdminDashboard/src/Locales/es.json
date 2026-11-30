@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "Elimina su contraseña, llaves de acceso, llaves de seguridad, aplicaciones de autenticación y códigos de respaldo, y desactiva la autenticación de dos factores. Esto no se puede deshacer.",
       "clearSignInMasterAdminConfirmation": "Esta persona es administrador maestro. Entiendo que necesitará SSO o un enlace de restablecimiento de contraseña para iniciar sesión.",
       "clearSignInModalSubmit": "Borrar configuración de inicio de sesión",
-      "clearSignInSuccess": "Configuración de inicio de sesión borrada. Las sesiones que inició sin SSO han terminado."
+      "clearSignInSuccess": "Configuración de inicio de sesión borrada. Las sesiones que inició sin SSO han terminado.",
+      "clearSignInAlreadyCleared": "Su configuración de inicio de sesión ya se había borrado."
     },
     "userProjects": {
       "title": "Proyectos del usuario",
@@ -4180,6 +4181,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "Se eliminan sus contraseñas, llaves de acceso, llaves de seguridad, aplicaciones de autenticación y códigos de respaldo. Esto no se puede deshacer. Los administradores maestros conservan los suyos.",
   "Cleared the sign-in settings of {{count}} people.": "Se borró la configuración de inicio de sesión de {{count}} personas.",
   "Cleared the sign-in settings of {{count}} people._one": "Se borró la configuración de inicio de sesión de {{count}} persona.",
+  "These people's sign-in settings were already cleared.": "La configuración de inicio de sesión de estas personas ya se había borrado.",
   "Made by {{name}} on {{date}}": "Creada por {{name}} el {{date}}",
   "Made on {{date}}": "Creada el {{date}}",
   "Ends in {{hint}}": "Termina en {{hint}}",
@@ -4427,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "Iniciaste sesión con Vercel, que no puede confirmar que eres tú: no se le puede pedir a Vercel que te haga iniciar sesión de nuevo, y no indica cuándo iniciaste sesión.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "En su lugar, elige Iniciar sesión de otra forma e inicia sesión con un enlace que te enviamos por correo electrónico.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "En su lugar, crea una contraseña con ¿Olvidó su contraseña? en la página de inicio de sesión y luego confirma con ella que eres tú.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "¿Nunca creaste una contraseña de OneUptime? Crea una con ¿Olvidó su contraseña? en la página de inicio de sesión y luego confirma con ella que eres tú.",
   "Enter your password to delete your account.": "Introduce tu contraseña para eliminar tu cuenta.",
   "Enter your password and a code from your authenticator app to delete your account.": "Introduce tu contraseña y un código de tu aplicación de autenticación para eliminar tu cuenta.",
   "Enter your password, then use your security key, to delete your account.": "Introduce tu contraseña y luego usa tu llave de seguridad para eliminar tu cuenta.",

@@ -45208,6 +45208,7 @@
   "Set a first report date to schedule one.": "Legen Sie ein Datum für den ersten Bericht fest, um ihn zu planen.",
   "Set a later expiry date in this key's details above, or send with another key.": "Setzen Sie oben in den Details dieses Schlüssels ein späteres Ablaufdatum oder senden Sie mit einem anderen Schlüssel.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Legen Sie stattdessen auf der Anmeldeseite mit Passwort vergessen? ein Passwort fest und bestätigen Sie damit, dass Sie es sind.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Haben Sie noch nie ein OneUptime-Passwort festgelegt? Legen Sie auf der Anmeldeseite mit Passwort vergessen? eines fest und bestätigen Sie damit, dass Sie es sind.",
   "Set a reliability target, and know before you miss it.": "Legen Sie ein Zuverlässigkeitsziel fest und erfahren Sie es, bevor Sie es verfehlen.",
   "Set a warning or a critical value to color this column.": "Legen Sie eine Warnschwelle oder einen kritischen Schwellenwert fest, um diese Spalte einzufärben.",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "Setzen Sie appArmorProfile.type auf RuntimeDefault oder Localhost, oder entfernen Sie es.",
@@ -70248,5 +70249,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Dieser Server kann gerade keine E-Mails senden, daher werden E-Mail-Schritte von Mitgliedern nicht gesendet. Bitten Sie Ihren Server-Administrator, E-Mail einzurichten.",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Dieser Server kann gerade keine E-Mails senden, daher werden E-Mail-Schritte von Mitgliedern nicht gesendet. Richten Sie E-Mail im Admin Dashboard ein.",
   "A scrub rule hid the user from every event of this case.": "Eine Bereinigungsregel hat den Benutzer in jedem Ereignis dieses Falls verborgen.",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Ist das Konto hinter diesen Ereignissen kompromittiert, es in den Protokollen Ihres Identitätsanbieters oder Ihrer eigenen App finden, dann sperren und seine Sitzungen beenden."
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Ist das Konto hinter diesen Ereignissen kompromittiert, es in den Protokollen Ihres Identitätsanbieters oder Ihrer eigenen App finden, dann sperren und seine Sitzungen beenden.",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "Sie benötigen die Berechtigung, Vorfälle, Warnungen oder Wartungsereignisse zu erstellen, um ein Formular zu erstellen."
 }

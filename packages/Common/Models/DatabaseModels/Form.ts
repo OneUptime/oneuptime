@@ -45,11 +45,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  *
  * Because a form lets people outside the team page on-call and schedule
  * maintenance, building one takes the project's owners and admins, or the
- * Form permissions given on purpose - not a domain's member tier. A form
- * that creates alerts takes permission to create alerts too (FormService,
- * #10760). Everyone who can read incidents, alerts or scheduled
- * maintenance can read forms, and so their links: a link is meant to be
- * passed around.
+ * Form permissions given on purpose - not a domain's member tier. Setting
+ * a form up also takes permission to create the kind of record it creates
+ * (FormService, #10760, #10943). Everyone who can read incidents, alerts or
+ * scheduled maintenance can read forms, and so their links: a link is meant
+ * to be passed around.
  *
  * The link is /accounts/form/<shareKey>. shareKey is minted by FormService
  * on create - never taken from the request - and form editors can replace it
@@ -276,7 +276,7 @@ export default class Form extends BaseModel {
     allowedValues: Object.values(FormTargetType),
     title: "Creates",
     description:
-      "What each submission creates: Incident, Alert, or ScheduledMaintenance (a maintenance event). A form that creates alerts takes permission to create alerts to set up.",
+      "What each submission creates: Incident, Alert, or ScheduledMaintenance (a maintenance event). Setting up a form also takes permission to create the kind of record it creates.",
     defaultValue: DEFAULT_FORM_TARGET_TYPE,
     example: FormTargetType.Incident,
   })

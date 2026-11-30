@@ -150,10 +150,13 @@ jest.mock("../../../UI/Utils/Project", () => {
 
 import FormBuilder from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/Builder/FormBuilder";
 import { FORM_BRANDING_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/Branding/FormBrandingValues";
+import Alert from "../../../Models/DatabaseModels/Alert";
 import File from "../../../Models/DatabaseModels/File";
 import MimeType from "../../../Types/File/MimeType";
 import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
 import Form from "../../../Models/DatabaseModels/Form";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import CustomFieldType from "../../../Types/CustomField/CustomFieldType";
 import {
   FormField,
@@ -1055,4 +1058,67 @@ describe("someone who may not edit the form", () => {
     expect(model).toBeInstanceOf(Form);
     expect(action).toBe(ModelAction.Update);
   });
+
+  test.each([
+    [
+      FormTargetType.Incident,
+      Incident,
+      "You need the Create Incident permission.",
+    ],
+    [FormTargetType.Alert, Alert, "You need the Create Alert permission."],
+    [
+      FormTargetType.ScheduledMaintenance,
+      ScheduledMaintenance,
+      "You need the Create Scheduled Maintenance permission.",
+    ],
+  ])(
+    "someone who may edit forms but may not create %s sees questions read-only while name and branding stay editable",
+    async (
+      targetType: FormTargetType,
+      targetModel: new () => unknown,
+      reason: string,
+    ) => {
+      stored = {
+        name: "Report a Problem",
+        description: "Tell us what is wrong.",
+        targetType,
+        fields: startingFields(targetType),
+      };
+
+      getJestSpyOn(PermissionGate, "check").mockImplementation(((
+        model: unknown,
+      ): PermissionGateResult => {
+        return model instanceof targetModel
+          ? { isAllowed: false, disabledReason: reason }
+          : { isAllowed: true };
+      }) as never);
+
+      await renderBuilder();
+
+      expect(screen.getByTestId("form-builder-read-only")).toHaveTextContent(
+        reason,
+      );
+      expect(
+        screen.queryByTestId("form-builder-palette"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen
+          .queryAllByTestId("card-button")
+          .some((button: HTMLElement): boolean => {
+            return (button.textContent || "").includes(FormsCopy.saveChanges);
+          }),
+      ).toBe(false);
+
+      // Form-only edits (name, description, branding) still take Edit Form alone.
+      expect(
+        screen.getByTestId("form-builder-edit-details"),
+      ).toBeInTheDocument();
+      await click(
+        within(screen.getByTestId("form-branding")).getByTestId(
+          "folded-section-header",
+        ),
+      );
+      expect(screen.getByTestId("form-branding-edit")).toBeInTheDocument();
+    },
+  );
 });

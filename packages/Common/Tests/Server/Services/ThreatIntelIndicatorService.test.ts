@@ -1,3 +1,4 @@
+import { canonicalObservableSql } from "../../../Server/Utils/SecurityEvent/ThreatIntel/IndicatorRangeSql";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
   IndicatorMatchGroup,
@@ -521,7 +522,7 @@ describe("ThreatIntelIndicatorService.findIndicatorMatches", () => {
      * indicator values are stored lowercased.
      */
     expect(query).toContain(
-      "ON lowerUTF8(matchedObservable) = i.indicatorValue",
+      `ON ${canonicalObservableSql("matchedObservable")} = i.indicatorValue`,
     );
 
     /*

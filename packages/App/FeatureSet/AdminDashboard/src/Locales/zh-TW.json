@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "刪除該使用者的密碼、通行密鑰、安全金鑰、驗證器應用程式和備用代碼，並關閉雙重驗證。此操作無法復原。",
       "clearSignInMasterAdminConfirmation": "此人是主要管理員。我了解此人需要使用 SSO 或密碼重設連結才能登入。",
       "clearSignInModalSubmit": "清除登入設定",
-      "clearSignInSuccess": "已清除登入設定。未使用 SSO 登入的工作階段已結束。"
+      "clearSignInSuccess": "已清除登入設定。未使用 SSO 登入的工作階段已結束。",
+      "clearSignInAlreadyCleared": "此人的登入設定已經被清除。"
     },
     "userProjects": {
       "title": "使用者專案",
@@ -4180,6 +4181,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "他們的密碼、通行密鑰、安全金鑰、驗證器應用程式和備用代碼都將被刪除。此操作無法復原。主要管理員會保留自己的設定。",
   "Cleared the sign-in settings of {{count}} people.": "已清除 {{count}} 人的登入設定。",
   "Cleared the sign-in settings of {{count}} people._one": "已清除 {{count}} 人的登入設定。",
+  "These people's sign-in settings were already cleared.": "這些人的登入設定已經被清除。",
   "Made by {{name}} on {{date}}": "由 {{name}} 於 {{date}} 建立",
   "Made on {{date}}": "建立於 {{date}}",
   "Ends in {{hint}}": "結尾為 {{hint}}",
@@ -4427,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "您是用 Vercel 登入的，而 Vercel 無法確認是您本人：無法要求 Vercel 讓您重新登入，它也不會告知您的登入時間。",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "請改為選擇「用其他方式登入」，然後用寄到您信箱的連結登入。",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "請改為在登入頁面透過「忘記密碼？」設定密碼，然後用它確認是您本人。",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "從未設定過 OneUptime 密碼？請在登入頁面透過「忘記密碼？」設定一個密碼，然後用它確認是您本人。",
   "Enter your password to delete your account.": "請輸入密碼以刪除您的帳戶。",
   "Enter your password and a code from your authenticator app to delete your account.": "請輸入密碼和驗證器應用程式中的代碼，以刪除您的帳戶。",
   "Enter your password, then use your security key, to delete your account.": "請輸入密碼，然後使用您的安全金鑰，以刪除您的帳戶。",

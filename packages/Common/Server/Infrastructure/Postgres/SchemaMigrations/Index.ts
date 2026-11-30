@@ -1250,6 +1250,7 @@ import { AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 } from "./1809
 import { AddScheduledMaintenanceTemplateAffectedResources1809188140002 } from "./1809188140002-AddScheduledMaintenanceTemplateAffectedResources";
 import { AddApiKeyIsEnabledAndLastUsedAt1809188150000 } from "./1809188150000-AddApiKeyIsEnabledAndLastUsedAt";
 import { AddInstanceIngestLossPeriod1809188160000 } from "./1809188160000-AddInstanceIngestLossPeriod";
+import { AddUserIsPasswordGenerated1809188170000 } from "./1809188170000-AddUserIsPasswordGenerated";
 
 export default [
   InitialMigration,
@@ -2504,4 +2505,5 @@ export default [
   AddScheduledMaintenanceTemplateAffectedResources1809188140002,
   AddApiKeyIsEnabledAndLastUsedAt1809188150000,
   AddInstanceIngestLossPeriod1809188160000,
+  AddUserIsPasswordGenerated1809188170000,
 ];

@@ -138,6 +138,9 @@ import FormFollowUp from "../Utils/Form/FormFollowUp";
 import FormWorkflowTrigger from "../Utils/Form/FormWorkflowTrigger";
 import SafeWebhookRequest from "../Utils/SafeWebhookRequest";
 import Alert from "../../Models/DatabaseModels/Alert";
+import { DatabaseBaseModelType } from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Incident from "../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../Models/DatabaseModels/ScheduledMaintenance";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import TablePermission from "../Types/Database/Permissions/TablePermission";
@@ -167,8 +170,8 @@ import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException
  *   - every record its settings and questions name - a severity, monitors
  *     offered to choose from, a custom field, an owner - belongs to its own
  *     project, because every submission is created in that project with them;
- *   - a form that creates alerts is set up only by someone who may create
- *     alerts (assertMaySetUpTarget, #10760).
+ *   - a form is set up only by someone who may create the kind of record it
+ *     creates (assertMaySetUpTarget, #10760, #10943).
  *
  * The public routes themselves live in FormAPI, and are thin: what a visitor
  * is told about a form and what a submission turns into are decided here,
@@ -184,24 +187,30 @@ export const FORM_TARGET_TYPE_MESSAGE: string =
 
 /*
  * Said before the permission refusal itself, which names the permissions
- * that would allow it (TablePermission): a form that creates alerts lets
- * anyone with its link create them - and so notify their owners and page
- * their on-call - so setting one up takes what creating an alert takes.
+ * that would allow it (TablePermission): a form lets anyone with its link
+ * create records in the project - and so notify their owners and page their
+ * on-call - so setting one up takes what creating that kind of record takes.
  */
+export const FORM_INCIDENT_PERMISSION_MESSAGE: string =
+  "Only people who may create incidents can set up a form that creates them.";
+
 export const FORM_ALERT_PERMISSION_MESSAGE: string =
   "Only people who may create alerts can set up a form that creates them.";
 
+export const FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE: string =
+  "Only people who may create maintenance events can set up a form that creates them.";
+
 /*
  * The record each target creates whose create permission setting a form
- * up for it takes, when it takes one (assertMaySetUpTarget). Incident and
- * maintenance forms are set up with the Form permissions alone, as they
- * always were: Create Form is given on purpose, and says that its forms
- * create incidents and maintenance events.
+ * up for it takes (assertMaySetUpTarget, #10760, #10943).
  */
-const TARGET_CREATE_PERMISSION_MODELS: Partial<
-  Record<FormTargetType, typeof Alert>
+const TARGET_CREATE_PERMISSION_MODELS: Record<
+  FormTargetType,
+  DatabaseBaseModelType
 > = {
+  [FormTargetType.Incident]: Incident,
   [FormTargetType.Alert]: Alert,
+  [FormTargetType.ScheduledMaintenance]: ScheduledMaintenance,
 };
 
 /*
@@ -357,7 +366,7 @@ export class Service extends DatabaseService<Model> {
     );
     createBy.data.targetType = targetType;
 
-    // Creating a form is setting it up: for alerts, only by who may create them.
+    // Creating a form is setting it up: only by who may create its target.
     this.assertMaySetUpTarget({ targetType, props: createBy.props });
 
     /*
@@ -439,8 +448,8 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * Making a form create alerts is setting it up for them: refused before
-     * anything is read for someone who may not create alerts.
+     * Changing what a form creates is setting it up for that target: refused
+     * before anything is read for someone who may not create it.
      */
     if (has("targetType")) {
       this.assertMaySetUpTarget({
@@ -555,10 +564,9 @@ export class Service extends DatabaseService<Model> {
       /*
        * Its questions, settings and templates are how it sets its records
        * up - which severity, monitor, owners, what the submitter may pick -
-       * so changing them on a form that creates alerts takes what creating
-       * an alert takes, as setting the form up did. Its name, its link, its
-       * switch and its look are the form's own, and take the Form
-       * permissions alone.
+       * so changing them takes what creating that kind of record takes, as
+       * setting the form up did. Its name, its link, its switch and its look
+       * are the form's own, and take the Form permissions alone.
        */
       this.assertMaySetUpTarget({ targetType, props: updateBy.props });
 
@@ -621,21 +629,21 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * Only people who may create what a form creates can set the form up for
-   * it, where the target asks for that (TARGET_CREATE_PERMISSION_MODELS): a
-   * form that creates alerts lets anyone with its link create them, so
+   * it (TARGET_CREATE_PERMISSION_MODELS, #10760, #10943): every form lets
+   * anyone with its link create that kind of record in the project, so
    * creating one, turning a form into one, or changing how one makes its
-   * alerts takes the permission creating an alert takes (#10760) - the
-   * table's own check, blocks included, as the API would ask it of the
-   * caller's own create. OneUptime itself and a master admin may.
+   * records takes the permission creating that record takes - the table's
+   * own check, blocks included, as the API would ask it of the caller's own
+   * create. OneUptime itself and a master admin may.
    */
   private assertMaySetUpTarget(data: {
     targetType: FormTargetType;
     props: DatabaseCommonInteractionProps;
   }): void {
-    const modelType: typeof Alert | undefined =
+    const modelType: DatabaseBaseModelType =
       TARGET_CREATE_PERMISSION_MODELS[data.targetType];
 
-    if (!modelType || data.props.isRoot || data.props.isMasterAdmin) {
+    if (data.props.isRoot || data.props.isMasterAdmin) {
       return;
     }
 
@@ -653,13 +661,25 @@ export class Service extends DatabaseService<Model> {
     } catch (err) {
       if (err instanceof NotAuthorizedException) {
         /*
-         * FORM_ALERT_PERMISSION_MESSAGE, written out so the refusal reads as
-         * the two sentences it is (ErrorMessagesGuard); FormService.test
-         * holds the two to the same words.
+         * Each target's refusal, written out so it reads as the two sentences
+         * it is (ErrorMessagesGuard); FormService.test holds each to its
+         * exported constant.
          */
-        throw new NotAuthorizedException(
-          `Only people who may create alerts can set up a form that creates them. ${err.message}`,
-        );
+        switch (data.targetType) {
+          case FormTargetType.Incident:
+            throw new NotAuthorizedException(
+              `Only people who may create incidents can set up a form that creates them. ${err.message}`,
+            );
+          case FormTargetType.ScheduledMaintenance:
+            throw new NotAuthorizedException(
+              `Only people who may create maintenance events can set up a form that creates them. ${err.message}`,
+            );
+          case FormTargetType.Alert:
+          default:
+            throw new NotAuthorizedException(
+              `Only people who may create alerts can set up a form that creates them. ${err.message}`,
+            );
+        }
       }
 
       throw err;

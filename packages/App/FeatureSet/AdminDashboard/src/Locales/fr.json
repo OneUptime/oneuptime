@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "Supprime son mot de passe, ses clés d'accès, clés de sécurité, applications d'authentification et codes de secours, et désactive l'authentification à deux facteurs. Cette action est irréversible.",
       "clearSignInMasterAdminConfirmation": "Cette personne est administrateur principal. Je comprends qu'elle aura besoin du SSO ou d'un lien de réinitialisation du mot de passe pour se connecter.",
       "clearSignInModalSubmit": "Effacer les paramètres de connexion",
-      "clearSignInSuccess": "Paramètres de connexion effacés. Les sessions ouvertes sans SSO ont pris fin."
+      "clearSignInSuccess": "Paramètres de connexion effacés. Les sessions ouvertes sans SSO ont pris fin.",
+      "clearSignInAlreadyCleared": "Ses paramètres de connexion ont déjà été effacés."
     },
     "userProjects": {
       "title": "Projets de l'utilisateur",
@@ -4180,6 +4181,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "Leurs mots de passe, clés d'accès, clés de sécurité, applications d'authentification et codes de secours sont supprimés. Cette action est irréversible. Les administrateurs principaux conservent les leurs.",
   "Cleared the sign-in settings of {{count}} people.": "Les paramètres de connexion de {{count}} personnes ont été effacés.",
   "Cleared the sign-in settings of {{count}} people._one": "Les paramètres de connexion de {{count}} personne ont été effacés.",
+  "These people's sign-in settings were already cleared.": "Les paramètres de connexion de ces personnes ont déjà été effacés.",
   "Made by {{name}} on {{date}}": "Créée par {{name}} le {{date}}",
   "Made on {{date}}": "Créée le {{date}}",
   "Ends in {{hint}}": "Se termine par {{hint}}",
@@ -4427,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "Vous vous êtes connecté avec Vercel, qui ne peut pas confirmer que c'est bien vous : on ne peut pas demander à Vercel de vous faire vous reconnecter, et il n'indique pas quand vous vous êtes connecté.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "Choisissez plutôt Se connecter autrement, et connectez-vous avec un lien envoyé par e-mail.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Définissez plutôt un mot de passe avec Mot de passe oublié ? sur la page de connexion, puis confirmez avec lui que c'est bien vous.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Vous n'avez jamais défini de mot de passe OneUptime ? Définissez-en un avec Mot de passe oublié ? sur la page de connexion, puis confirmez avec lui que c'est bien vous.",
   "Enter your password to delete your account.": "Saisissez votre mot de passe pour supprimer votre compte.",
   "Enter your password and a code from your authenticator app to delete your account.": "Saisissez votre mot de passe et un code de votre application d'authentification pour supprimer votre compte.",
   "Enter your password, then use your security key, to delete your account.": "Saisissez votre mot de passe, puis utilisez votre clé de sécurité, pour supprimer votre compte.",

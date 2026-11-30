@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "उनका पासवर्ड, पासकी, सुरक्षा कुंजियाँ, ऑथेंटिकेटर ऐप और बैकअप कोड हटाता है, और दो-कारक प्रमाणीकरण बंद करता है। इसे पहले जैसा नहीं किया जा सकता।",
       "clearSignInMasterAdminConfirmation": "यह व्यक्ति मास्टर एडमिन है। मुझे पता है कि साइन इन करने के लिए उन्हें SSO या पासवर्ड रीसेट लिंक की ज़रूरत होगी।",
       "clearSignInModalSubmit": "साइन-इन सेटिंग्स हटाएँ",
-      "clearSignInSuccess": "साइन-इन सेटिंग्स हटा दी गईं। बिना SSO के साइन इन किए गए उनके सेशन खत्म हो गए हैं।"
+      "clearSignInSuccess": "साइन-इन सेटिंग्स हटा दी गईं। बिना SSO के साइन इन किए गए उनके सेशन खत्म हो गए हैं।",
+      "clearSignInAlreadyCleared": "उनकी साइन-इन सेटिंग्स पहले ही हटाई जा चुकी थीं।"
     },
     "userProjects": {
       "title": "उपयोगकर्ता की परियोजनाएँ",
@@ -4180,6 +4181,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "उनके पासवर्ड, पासकी, सुरक्षा कुंजियाँ, ऑथेंटिकेटर ऐप और बैकअप कोड हटा दिए जाते हैं। इसे पहले जैसा नहीं किया जा सकता। मास्टर एडमिन अपने रखते हैं।",
   "Cleared the sign-in settings of {{count}} people.": "{{count}} लोगों की साइन-इन सेटिंग्स हटा दी गईं।",
   "Cleared the sign-in settings of {{count}} people._one": "{{count}} व्यक्ति की साइन-इन सेटिंग्स हटा दी गईं।",
+  "These people's sign-in settings were already cleared.": "इन लोगों की साइन-इन सेटिंग्स पहले ही हटाई जा चुकी थीं।",
   "Made by {{name}} on {{date}}": "{{name}} ने {{date}} को बनाई",
   "Made on {{date}}": "{{date}} को बनाई गई",
   "Ends in {{hint}}": "अंत में {{hint}}",
@@ -4427,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "आपने Vercel से साइन इन किया है, जो यह पुष्टि नहीं कर सकता कि यह आप ही हैं: Vercel से आपको फिर से साइन इन कराने के लिए नहीं कहा जा सकता, और वह नहीं बताता कि आपने कब साइन इन किया।",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "इसके बजाय किसी और तरीके से साइन इन करें चुनें, और ईमेल से मिले लिंक से साइन इन करें।",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "इसके बजाय साइन-इन पेज पर पासवर्ड भूल गए? से एक पासवर्ड सेट करें, फिर उससे पुष्टि करें कि यह आप ही हैं।",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "कभी OneUptime पासवर्ड सेट नहीं किया? साइन-इन पेज पर पासवर्ड भूल गए? से एक पासवर्ड सेट करें, फिर उससे पुष्टि करें कि यह आप ही हैं।",
   "Enter your password to delete your account.": "अपना खाता हटाने के लिए अपना पासवर्ड दर्ज करें।",
   "Enter your password and a code from your authenticator app to delete your account.": "अपना खाता हटाने के लिए अपना पासवर्ड और अपने ऑथेंटिकेटर ऐप का एक कोड दर्ज करें।",
   "Enter your password, then use your security key, to delete your account.": "अपना खाता हटाने के लिए अपना पासवर्ड दर्ज करें, फिर अपनी सुरक्षा कुंजी का उपयोग करें।",
