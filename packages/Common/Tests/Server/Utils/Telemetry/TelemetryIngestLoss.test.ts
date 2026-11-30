@@ -1,0 +1,186 @@
+import TelemetryIngestLoss, {
+  FLUSH_INTERVAL_MS,
+  TelemetryIngestLossReason,
+} from "../../../../Server/Utils/Telemetry/TelemetryIngestLoss";
+import ReceivingCoverage from "../../../../Server/Utils/Telemetry/ReceivingCoverage";
+import AppMetrics from "../../../../Server/Utils/Telemetry/AppMetrics";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
+
+/*
+ * Telemetry OneUptime answered 2xx and then could not store (2026-11-27) is
+ * recorded, so silence-based checks do not hold it against the resources it
+ * came from. Losses come in floods; the recorder writes them as one stretch
+ * at most every FLUSH_INTERVAL_MS.
+ */
+
+jest.mock("../../../../Server/Utils/Logger", () => {
+  return {
+    __esModule: true,
+    default: {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
+  };
+});
+
+let written: Array<Date>;
+let writeLoss: Mock<(earliestReceivedAt: Date) => Promise<unknown>>;
+let clearCache: SpyInstance<typeof ReceivingCoverage.clearCache>;
+let rejected: { add: Mock<(value: number, attributes: unknown) => void> };
+const originalWriteLoss: typeof TelemetryIngestLoss.writeLoss =
+  TelemetryIngestLoss.writeLoss;
+
+beforeEach(() => {
+  TelemetryIngestLoss.reset();
+  written = [];
+  writeLoss = jest.fn(async (earliestReceivedAt: Date) => {
+    written.push(earliestReceivedAt);
+  });
+  TelemetryIngestLoss.writeLoss = writeLoss;
+  clearCache = jest
+    .spyOn(ReceivingCoverage, "clearCache")
+    .mockImplementation(() => {});
+  rejected = { add: jest.fn() };
+  jest
+    .spyOn(AppMetrics, "getIngestRejectedCounter")
+    .mockReturnValue(
+      rejected as unknown as ReturnType<
+        typeof AppMetrics.getIngestRejectedCounter
+      >,
+    );
+});
+
+afterEach(() => {
+  TelemetryIngestLoss.reset();
+  TelemetryIngestLoss.writeLoss = originalWriteLoss;
+  jest.restoreAllMocks();
+});
+
+describe("TelemetryIngestLoss", () => {
+  test("a flood of losses is gathered into one stretch from the earliest arrival", async () => {
+    const now: number = Date.now();
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 5 * 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 20 * 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 10 * 60_000),
+      reason: TelemetryIngestLossReason.BodyExpired,
+    });
+
+    expect(TelemetryIngestLoss.getPending()).toEqual({
+      earliestReceivedAt: new Date(now - 20 * 60_000),
+      lostBatches: 3,
+    });
+    expect(writeLoss).not.toHaveBeenCalled();
+
+    await TelemetryIngestLoss.flush();
+
+    expect(written).toEqual([new Date(now - 20 * 60_000)]);
+    expect(TelemetryIngestLoss.getPending()).toBeNull();
+  });
+
+  test("once written, this process's own checks see the loss at once", async () => {
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(Date.now() - 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+
+    await TelemetryIngestLoss.flush();
+
+    expect(clearCache).toHaveBeenCalledTimes(1);
+  });
+
+  test("a write that fails keeps its losses for the next one, with what came meanwhile", async () => {
+    const now: number = Date.now();
+    writeLoss.mockRejectedValueOnce(new Error("Postgres unreachable"));
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 30 * 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    await TelemetryIngestLoss.flush();
+
+    expect(written).toEqual([]);
+    expect(TelemetryIngestLoss.getPending()).toEqual({
+      earliestReceivedAt: new Date(now - 30 * 60_000),
+      lostBatches: 1,
+    });
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 2 * 60_000),
+      reason: TelemetryIngestLossReason.BodyExpired,
+    });
+    await TelemetryIngestLoss.flush();
+
+    expect(written).toEqual([new Date(now - 30 * 60_000)]);
+    expect(TelemetryIngestLoss.getPending()).toBeNull();
+  });
+
+  test("nothing gathered writes nothing", async () => {
+    await TelemetryIngestLoss.flush();
+
+    expect(writeLoss).not.toHaveBeenCalled();
+  });
+
+  test("a storage refusal is counted as a rejected batch; an expired body is counted where it is read", () => {
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(),
+      reason: TelemetryIngestLossReason.BodyExpired,
+    });
+
+    expect(rejected.add).toHaveBeenCalledTimes(1);
+    expect(rejected.add).toHaveBeenCalledWith(1, {
+      "telemetry.signal": "unknown",
+      "telemetry.surface": "fan-in",
+      reason: "storage_refused",
+    });
+  });
+
+  test("an arrival time that is no time, or one in the future, counts from now", () => {
+    const before: number = Date.now();
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date("not a date"),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(before + 60 * 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+
+    const pending: { earliestReceivedAt: Date } | null =
+      TelemetryIngestLoss.getPending();
+
+    expect(pending).not.toBeNull();
+    expect(pending!.earliestReceivedAt.getTime()).toBeGreaterThanOrEqual(
+      before,
+    );
+    expect(pending!.earliestReceivedAt.getTime()).toBeLessThanOrEqual(
+      Date.now(),
+    );
+  });
+
+  test("losses are written within a few seconds, not one write a batch", () => {
+    expect(FLUSH_INTERVAL_MS).toBe(5_000);
+  });
+});

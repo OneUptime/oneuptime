@@ -1,4 +1,5 @@
 import InstanceReceivingPeriodService from "../../Services/InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService from "../../Services/InstanceIngestLossPeriodService";
 import { ClickhouseAppInstance } from "../../Infrastructure/ClickhouseDatabase";
 import Redis from "../../Infrastructure/Redis";
 import { ReceivesIngressTraffic } from "../../EnvironmentConfig";
@@ -161,6 +162,13 @@ export default class InstanceReceivingHeartbeat {
       await InstanceReceivingPeriodService.pruneOldPeriods();
     } catch (err) {
       logger.error("Could not prune old receiving periods");
+      logger.error(err);
+    }
+
+    try {
+      await InstanceIngestLossPeriodService.pruneOldPeriods();
+    } catch (err) {
+      logger.error("Could not prune old ingest loss periods");
       logger.error(err);
     }
   }

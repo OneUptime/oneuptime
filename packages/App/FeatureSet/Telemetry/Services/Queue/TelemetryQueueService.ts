@@ -567,6 +567,14 @@ export interface TelemetryIngestJobData {
    */
   ingestBytes?: number;
   ingestionTimestamp: Date;
+  /*
+   * Set when a worker handed the job back to the queue after it had begun
+   * it - its rows held while ClickHouse refused them, when that worker shut
+   * down (ProcessTelemetry). That run counted the batch against its budget
+   * and its resources, so the next run must not count it again. A hand-back
+   * uses none of the job's attempts, so attemptsMade cannot say so.
+   */
+  wasHandedBack?: boolean;
   // ProbeIngest-specific
   probeIngest?: ProbeIngestJobData;
   // ServerMonitorIngest-specific
@@ -1243,21 +1251,34 @@ export default class TelemetryQueueService {
 
       const jobId: string = `${type}-${req.projectId?.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
-      await Queue.addJob(
-        getQueueNameForTelemetryType(jobData.type),
-        jobId,
-        "ProcessTelemetry",
-        jobData as unknown as JSONObject,
-        {
-          /*
-           * Job ids carry a random UUID suffix and are therefore unique
-           * (the unix-nano prefix alone is millisecond-precision and
-           * collides under concurrency) — skip the duplicate-id
-           * existence check (2 Redis round trips).
-           */
-          skipExistenceCheck: true,
-        },
-      );
+      try {
+        await Queue.addJob(
+          getQueueNameForTelemetryType(jobData.type),
+          jobId,
+          "ProcessTelemetry",
+          jobData as unknown as JSONObject,
+          {
+            /*
+             * Job ids carry a random UUID suffix and are therefore unique
+             * (the unix-nano prefix alone is millisecond-precision and
+             * collides under concurrency) — skip the duplicate-id
+             * existence check (2 Redis round trips).
+             */
+            skipExistenceCheck: true,
+          },
+        );
+      } catch (addJobError) {
+        /*
+         * The batch is refused (the exporter is answered 5xx and sends it
+         * again), so no job will ever read the body stored for it: reclaim
+         * it now rather than leave it in Valkey for the body's TTL.
+         */
+        if (jobData.bodyKey) {
+          await TelemetryBodyStore.deleteBody(jobData.bodyKey);
+        }
+
+        throw addJobError;
+      }
 
       logger.debug(`Added ${type} ingestion job: ${jobId}`);
     } catch (error) {

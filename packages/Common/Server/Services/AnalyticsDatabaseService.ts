@@ -263,22 +263,34 @@ export function getInsertJsonRowsSettings(data: {
 /*
  * Ack mode for telemetry ClickHouse inserts.
  *
- * Default (false): wait_for_async_insert=0 — fire-and-forget. ClickHouse
- * acks as soon as the batch is accepted into its async-insert buffer and
- * owns flushing from there; inserts release their query slot almost
- * immediately. The trade: flush-time errors surface only in server logs
- * (system.asynchronous_inserts / part log), and a ClickHouse crash between
- * buffer-accept and flush loses that buffer even though callers were acked.
+ * Default (true): wait_for_async_insert=1 — an insert is acked once
+ * ClickHouse has flushed its async-insert buffer into a part, so an ack
+ * means the rows are stored, and a flush that fails (TOO_MANY_PARTS,
+ * MEMORY_LIMIT_EXCEEDED) fails the insert that carried them: the fan-in
+ * writer retries it, and holds it while ClickHouse keeps refusing (HOLD,
+ * DON'T DROP), instead of the rows vanishing after the job completed.
  *
- * Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true to make every tokened insert
- * wait for the durable flush before acking (ack-after-flush end to end
- * through the fan-in writer and writer tier) — at the cost of each waiting
- * insert holding a ClickHouse query slot until its buffer flushes.
+ * Until 2026-11-30 the default was false, fire-and-forget: ClickHouse acked
+ * once a batch was in its buffer, and a flush that failed - or a ClickHouse
+ * that restarted before flushing - lost rows whose jobs had completed, with
+ * nothing but a line in system.asynchronous_insert_log to say so. On
+ * 2026-11-27 ClickHouse refused metric inserts for an hour; whatever it
+ * refused at flush time is gone without a record.
+ *
+ * The cost of waiting is time, not throughput: the fan-in writer sends few,
+ * large inserts (TelemetryFanInWriter), each insert waits at most the
+ * buffer's busy timeout (about a second) for its flush, and a pod never has
+ * more than TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS inserts open, so
+ * ClickHouse sees at most (pods × that) inserts waiting at once - the
+ * telemetry-writer tier makes it (writer pods × that).
+ *
+ * TELEMETRY_WAIT_FOR_ASYNC_INSERT=false keeps the fire-and-forget acks.
  */
 export function shouldWaitForAsyncInsert(): boolean {
-  const raw: string | undefined =
-    process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
-  return raw === "true" || raw === "1";
+  const raw: string = (process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] || "")
+    .trim()
+    .toLowerCase();
+  return raw !== "false" && raw !== "0";
 }
 
 /*

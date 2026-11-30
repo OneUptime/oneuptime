@@ -1839,6 +1839,9 @@ jobs:
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          INSTANCE_INGEST_LOSS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          INSTANCE_INGEST_LOSS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          INSTANCE_INGEST_LOSS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           INSTANCE_RECEIVING_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           INSTANCE_RECEIVING_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           INSTANCE_RECEIVING_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1875,6 +1878,7 @@ jobs:
           RUN_POSTGRES_CODE_REPOSITORY_RUNNER_TESTS: "true"
           RUN_POSTGRES_DASHBOARD_LABEL_TESTS: "true"
           RUN_POSTGRES_EXPO_PUSH_RECEIPTS_TESTS: "true"
+          RUN_POSTGRES_INSTANCE_INGEST_LOSS_TESTS: "true"
           RUN_POSTGRES_INSTANCE_RECEIVING_TESTS: "true"
           RUN_POSTGRES_LLM_LOG_USAGE_INDEX_TESTS: "true"
           RUN_POSTGRES_MCP_OAUTH_TESTS: "true"
@@ -1926,6 +1930,7 @@ jobs:
           Tests/Server/Services/TeamMemberMultiTenantReadPostgres.test.ts
           Tests/Server/Services/ExpoPushReceiptsPostgres.test.ts
           Tests/Server/Services/InstanceReceivingPeriodPostgres.test.ts
+          Tests/Server/Services/InstanceIngestLossPeriodPostgres.test.ts
           Tests/Server/Services/NetworkSitePurgePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/AddCodeRepositoryRunnerPostgres.test.ts
           --forceExit
