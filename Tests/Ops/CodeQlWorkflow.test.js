@@ -389,6 +389,12 @@ describe(WORKFLOW, () => {
     expect(analyze.if).toBe("vars.CODEQL_ADVANCED_SETUP == 'true'");
   });
 
+  test("gives the JavaScript/TypeScript analysis enough time to finish without cancelling at 2 hours", () => {
+    // Full-repo JS/TS analysis exceeded 120 minutes on pull requests (#9279).
+    expect(analyze["timeout-minutes"]).toBeGreaterThanOrEqual(240);
+    expect(analyze["timeout-minutes"]).toBeLessThanOrEqual(360);
+  });
+
   test("may write security events, and nothing else beyond reading", () => {
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(analyze.permissions).toEqual({
