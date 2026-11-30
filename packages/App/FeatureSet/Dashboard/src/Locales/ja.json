@@ -70222,5 +70222,14 @@
   "Enter a valid URL.": "有効な URL を入力してください。",
   "Optional display text": "表示テキスト（任意）",
   "Remove image": "画像を削除",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。"
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。",
+  "A deleted data type": "削除されたデータタイプ",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "このサーバーは現在電話を発信できないため、メンバーの電話ステップは送信されません。サーバー管理者に SMS と電話の設定を依頼してください。",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "このサーバーは現在電話を発信できないため、メンバーの電話ステップは送信されません。Admin Dashboard で SMS と電話を設定してください。",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "このサーバーは現在 SMS の送信も電話の発信もできないため、メンバーの SMS と電話のステップは送信されません。サーバー管理者に SMS と電話の設定を依頼してください。",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "このサーバーは現在 SMS の送信も電話の発信もできないため、メンバーの SMS と電話のステップは送信されません。Admin Dashboard で SMS と電話を設定してください。",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "このサーバーは現在 SMS を送信できないため、メンバーの SMS ステップは送信されません。サーバー管理者に SMS と電話の設定を依頼してください。",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "このサーバーは現在 SMS を送信できないため、メンバーの SMS ステップは送信されません。Admin Dashboard で SMS と電話を設定してください。",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "このサーバーは現在メールを送信できないため、メンバーのメールステップは送信されません。サーバー管理者にメールの設定を依頼してください。",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "このサーバーは現在メールを送信できないため、メンバーのメールステップは送信されません。Admin Dashboard でメールを設定してください。"
 }

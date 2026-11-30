@@ -73,6 +73,7 @@ jest.mock("../../../UI/Utils/User", () => {
 });
 
 const getListMock: MockFunction = getJestMockFunction();
+const getItemMock: MockFunction = getJestMockFunction();
 const createOrUpdateMock: MockFunction = getJestMockFunction();
 const cardModelDetailRenderMock: MockFunction = getJestMockFunction();
 
@@ -83,8 +84,8 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
       },
-      getItem: async (): Promise<null> => {
-        return null;
+      getItem: (...args: Array<unknown>) => {
+        return getItemMock(...args);
       },
       count: async (): Promise<number> => {
         return 0;
@@ -359,6 +360,8 @@ async function fillInterval(count: string, unit: string): Promise<void> {
 
 beforeEach(() => {
   getListMock.mockReset();
+  getItemMock.mockReset();
+  getItemMock.mockResolvedValue(null);
   createOrUpdateMock.mockReset();
   cardModelDetailRenderMock.mockReset();
   PermissionGate.clearPermissionPropsCache();
@@ -758,16 +761,17 @@ describe("Create Scheduled Maintenance Template", () => {
       form().querySelectorAll("input[type='datetime-local']"),
     ).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
-
+    /*
+     * How often should this event recur? starts on every 1 week (#10082), so
+     * Next advances straight to First Event without asking for a pick.
+     */
     expect(
-      await screen.findByText(
-        "How often should this event recur? is required.",
-      ),
-    ).toBeInTheDocument();
-    expect(currentStepTitle()).toBe("Recurring");
+      (form().querySelector("input[type='number']") as HTMLInputElement).value,
+    ).toBe("1");
+    expect(
+      intervalUnitPicker().closest(".ou-select__control"),
+    ).toHaveTextContent("Week");
 
-    await fillInterval("2", "Week");
     await goToNextStep("First Event");
 
     for (const title of [
@@ -784,6 +788,195 @@ describe("Create Scheduled Maintenance Template", () => {
       await screen.findByText("First Event Scheduled At is required."),
     ).toBeInTheDocument();
     expect(createOrUpdateMock).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Turning Recurring Event on starts How often should this event recur? on
+   * every 1 week (#10082) - both on Create and when turning an existing
+   * non-recurring template recurring in Edit - while leaving non-recurring
+   * templates without an interval and preserving an existing recurring
+   * template's interval.
+   */
+  describe("its default recurring interval", () => {
+    test("saves every 1 week without touching the interval picker on Create", async () => {
+      await renderToRecurringStep();
+      fireEvent.click(screen.getByRole("switch", { name: "Recurring Event" }));
+      await act(async () => {});
+
+      await goToNextStep("First Event");
+
+      for (const [title, value] of [
+        ["First Event Scheduled At", "2030-06-03T09:00"],
+        ["First Event Starts At", "2030-06-08T02:00"],
+        ["First Event Ends At", "2030-06-08T04:00"],
+      ] as Array<[string, string]>) {
+        fireEvent.change(labelledControl(title), {
+          target: { value: value },
+        });
+        await act(async () => {});
+      }
+
+      fireEvent.click(screen.getByRole("button", { name: "Create Template" }));
+
+      await waitFor(() => {
+        expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+      });
+
+      const template: ScheduledMaintenanceTemplate = createdTemplate();
+
+      expect(template.isRecurringEvent).toBe(true);
+      expect(template.recurringInterval?.toString()).toBe("1 Week");
+    });
+
+    test("leaves recurringInterval unset when Recurring Event stays off", async () => {
+      await renderToRecurringStep();
+
+      fireEvent.click(screen.getByRole("button", { name: "Create Template" }));
+
+      await waitFor(() => {
+        expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+      });
+
+      const template: ScheduledMaintenanceTemplate = createdTemplate();
+
+      expect(template.isRecurringEvent).toBe(false);
+      expect(template.recurringInterval).toBeUndefined();
+    });
+
+    test("starts on every 1 week when turning Recurring Event on in Edit", async () => {
+      const templateId: ObjectID = new ObjectID(
+        "11111111-1111-4111-8111-111111111111",
+      );
+      const existing: ScheduledMaintenanceTemplate =
+        new ScheduledMaintenanceTemplate();
+      existing._id = templateId.toString();
+      existing.templateName = "Monthly database patching";
+      existing.title = "Database maintenance";
+      existing.isRecurringEvent = false;
+
+      getItemMock.mockResolvedValue(existing);
+
+      render(
+        <MemoryRouter>
+          <ModelForm<ScheduledMaintenanceTemplate>
+            modelType={ScheduledMaintenanceTemplate}
+            id={FORM_ID}
+            name="Edit Scheduled Maintenance Template"
+            formType={FormType.Update}
+            modelIdToEdit={templateId}
+            steps={getFormSteps({
+              isViewPage: true,
+              excludeAffectedResources: true,
+            })}
+            fields={getTemplateFormFields({
+              isViewPage: true,
+              excludeAffectedResources: true,
+              templateId: templateId,
+            })}
+            submitButtonText="Save Changes"
+            onSuccess={(): void => {}}
+          />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => {
+        expect(labelledControl("Template Name").value).toBe(
+          "Monthly database patching",
+        );
+      });
+
+      await goToNextStep("Maintenance Details");
+      await goToNextStep("Status Pages");
+      await goToNextStep("Recurring");
+
+      fireEvent.click(screen.getByRole("switch", { name: "Recurring Event" }));
+      await act(async () => {});
+
+      expect(
+        (form().querySelector("input[type='number']") as HTMLInputElement)
+          .value,
+      ).toBe("1");
+      expect(
+        intervalUnitPicker().closest(".ou-select__control"),
+      ).toHaveTextContent("Week");
+
+      await goToNextStep("First Event");
+      expect(currentStepTitle()).toBe("First Event");
+    });
+
+    test("keeps an existing template's recurring interval when toggled off and back on in Edit", async () => {
+      const templateId: ObjectID = new ObjectID(
+        "11111111-1111-4111-8111-111111111112",
+      );
+      const everyThreeDays: Recurring = new Recurring();
+      everyThreeDays.intervalType = EventInterval.Day;
+      everyThreeDays.intervalCount = new PositiveNumber(3);
+
+      const existing: ScheduledMaintenanceTemplate =
+        new ScheduledMaintenanceTemplate();
+      existing._id = templateId.toString();
+      existing.templateName = "Every three days patching";
+      existing.title = "Database maintenance";
+      existing.isRecurringEvent = true;
+      existing.recurringInterval = everyThreeDays;
+
+      getItemMock.mockResolvedValue(existing);
+
+      render(
+        <MemoryRouter>
+          <ModelForm<ScheduledMaintenanceTemplate>
+            modelType={ScheduledMaintenanceTemplate}
+            id={FORM_ID}
+            name="Edit Scheduled Maintenance Template"
+            formType={FormType.Update}
+            modelIdToEdit={templateId}
+            steps={getFormSteps({
+              isViewPage: true,
+              excludeAffectedResources: true,
+            })}
+            fields={getTemplateFormFields({
+              isViewPage: true,
+              excludeAffectedResources: true,
+              templateId: templateId,
+            })}
+            submitButtonText="Save Changes"
+            onSuccess={(): void => {}}
+          />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => {
+        expect(labelledControl("Template Name").value).toBe(
+          "Every three days patching",
+        );
+      });
+
+      await goToNextStep("Maintenance Details");
+      await goToNextStep("Status Pages");
+      await goToNextStep("Recurring");
+
+      expect(
+        (form().querySelector("input[type='number']") as HTMLInputElement)
+          .value,
+      ).toBe("3");
+      expect(
+        intervalUnitPicker().closest(".ou-select__control"),
+      ).toHaveTextContent("Day");
+
+      // Toggle off and back on: the existing interval stays 3 Day.
+      fireEvent.click(screen.getByRole("switch", { name: "Recurring Event" }));
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("switch", { name: "Recurring Event" }));
+      await act(async () => {});
+
+      expect(
+        (form().querySelector("input[type='number']") as HTMLInputElement)
+          .value,
+      ).toBe("3");
+      expect(
+        intervalUnitPicker().closest(".ou-select__control"),
+      ).toHaveTextContent("Day");
+    });
   });
 
   /*

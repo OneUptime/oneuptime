@@ -162,6 +162,11 @@ export interface ComponentProps {
    * says once why and who can fix it.
    */
   channelsNotSentNow?: ReadonlyArray<OnCallPageChannel> | undefined;
+  /*
+   * True when editing the project's Default Ladder for New Members (#9473),
+   * whose steps are channels rather than a member's own addresses/numbers.
+   */
+  isDefaultLadder?: boolean | undefined;
 }
 
 const getStepsSignature: (steps: ReadonlyArray<PagingLadderStep>) => string = (
@@ -916,6 +921,7 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
               ],
               channelsNotSentNow,
             )}
+            isDefaultLadder={props.isDefaultLadder}
           />
 
           {draft.length === 0 ? empty : steps}

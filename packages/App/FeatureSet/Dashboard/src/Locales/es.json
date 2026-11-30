@@ -70222,5 +70222,14 @@
   "Enter a valid URL.": "Introduce una URL válida.",
   "Optional display text": "Texto visible opcional",
   "Remove image": "Eliminar imagen",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Empieza una línea con #, -, 1., [] o > seguido de Espacio para dar formato mientras escribes."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Empieza una línea con #, -, 1., [] o > seguido de Espacio para dar formato mientras escribes.",
+  "A deleted data type": "Un tipo de datos eliminado",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "Este servidor no puede hacer llamadas ahora mismo, así que los pasos de llamada de los miembros no se envían. Pide al administrador del servidor que configure los SMS y las llamadas.",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Este servidor no puede hacer llamadas ahora mismo, así que los pasos de llamada de los miembros no se envían. Configura los SMS y las llamadas en el Admin Dashboard.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "Este servidor no puede enviar SMS ni hacer llamadas ahora mismo, así que los pasos de SMS y llamada de los miembros no se envían. Pide al administrador del servidor que configure los SMS y las llamadas.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Este servidor no puede enviar SMS ni hacer llamadas ahora mismo, así que los pasos de SMS y llamada de los miembros no se envían. Configura los SMS y las llamadas en el Admin Dashboard.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "Este servidor no puede enviar SMS ahora mismo, así que los pasos de SMS de los miembros no se envían. Pide al administrador del servidor que configure los SMS y las llamadas.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Este servidor no puede enviar SMS ahora mismo, así que los pasos de SMS de los miembros no se envían. Configura los SMS y las llamadas en el Admin Dashboard.",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Este servidor no puede enviar correos electrónicos ahora mismo, así que los pasos de correo de los miembros no se envían. Pide al administrador del servidor que configure el correo.",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Este servidor no puede enviar correos electrónicos ahora mismo, así que los pasos de correo de los miembros no se envían. Configura el correo en el Admin Dashboard."
 }
