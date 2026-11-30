@@ -70208,5 +70208,9 @@
   "Creates new channel": "ينشئ قناة جديدة",
   "Posts to {{count}} chats": "ينشر في {{count}} من المحادثات",
   "Posts to {{count}} chats_one": "ينشر في محادثة واحدة ({{count}})",
-  "Open in Product": "فتح في المنتج"
+  "Open in Product": "فتح في المنتج",
+  "Next year": "السنة التالية",
+  "Open date and time picker": "فتح منتقي التاريخ والوقت",
+  "Open date picker": "فتح منتقي التاريخ",
+  "Previous year": "السنة السابقة"
 }

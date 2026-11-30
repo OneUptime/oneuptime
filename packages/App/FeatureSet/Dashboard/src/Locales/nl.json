@@ -70208,5 +70208,9 @@
   "Creates new channel": "Maakt nieuw kanaal aan",
   "Posts to {{count}} chats": "Plaatst in {{count}} chats",
   "Posts to {{count}} chats_one": "Plaatst in {{count}} chat",
-  "Open in Product": "Openen in product"
+  "Open in Product": "Openen in product",
+  "Next year": "Volgend jaar",
+  "Open date and time picker": "Datum- en tijdkiezer openen",
+  "Open date picker": "Datumkiezer openen",
+  "Previous year": "Vorig jaar"
 }

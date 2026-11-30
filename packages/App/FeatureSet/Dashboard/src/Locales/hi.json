@@ -70208,5 +70208,9 @@
   "Creates new channel": "नया चैनल बनाता है",
   "Posts to {{count}} chats": "{{count}} चैट में पोस्ट करता है",
   "Posts to {{count}} chats_one": "{{count}} चैट में पोस्ट करता है",
-  "Open in Product": "उत्पाद में खोलें"
+  "Open in Product": "उत्पाद में खोलें",
+  "Next year": "अगला वर्ष",
+  "Open date and time picker": "तारीख और समय चयनकर्ता खोलें",
+  "Open date picker": "तारीख चयनकर्ता खोलें",
+  "Previous year": "पिछला वर्ष"
 }

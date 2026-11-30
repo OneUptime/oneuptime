@@ -70208,5 +70208,9 @@
   "Creates new channel": "Cria novo canal",
   "Posts to {{count}} chats": "Publica em {{count}} chats",
   "Posts to {{count}} chats_one": "Publica em {{count}} chat",
-  "Open in Product": "Abrir no produto"
+  "Open in Product": "Abrir no produto",
+  "Next year": "Próximo ano",
+  "Open date and time picker": "Abrir seletor de data e hora",
+  "Open date picker": "Abrir seletor de data",
+  "Previous year": "Ano anterior"
 }

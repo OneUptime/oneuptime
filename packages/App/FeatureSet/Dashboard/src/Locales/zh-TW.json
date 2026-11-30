@@ -70208,5 +70208,9 @@
   "Creates new channel": "建立新頻道",
   "Posts to {{count}} chats": "發佈至 {{count}} 個聊天",
   "Posts to {{count}} chats_one": "發佈至 {{count}} 個聊天",
-  "Open in Product": "在產品中開啟"
+  "Open in Product": "在產品中開啟",
+  "Next year": "下一年",
+  "Open date and time picker": "開啟日期與時間選擇器",
+  "Open date picker": "開啟日期選擇器",
+  "Previous year": "上一年"
 }

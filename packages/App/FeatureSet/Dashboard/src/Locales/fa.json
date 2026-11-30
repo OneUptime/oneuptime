@@ -70208,5 +70208,9 @@
   "Creates new channel": "کانال جدید ایجاد می‌کند",
   "Posts to {{count}} chats": "ارسال به {{count}} گفتگو",
   "Posts to {{count}} chats_one": "ارسال به {{count}} گفتگو",
-  "Open in Product": "باز کردن در محصول"
+  "Open in Product": "باز کردن در محصول",
+  "Next year": "سال بعد",
+  "Open date and time picker": "باز کردن انتخابگر تاریخ و زمان",
+  "Open date picker": "باز کردن انتخابگر تاریخ",
+  "Previous year": "سال قبل"
 }

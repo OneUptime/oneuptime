@@ -70208,5 +70208,9 @@
   "Creates new channel": "Oppretter ny kanal",
   "Posts to {{count}} chats": "Publiserer i {{count}} chatter",
   "Posts to {{count}} chats_one": "Publiserer i {{count}} chat",
-  "Open in Product": "Åpne i produkt"
+  "Open in Product": "Åpne i produkt",
+  "Next year": "Neste år",
+  "Open date and time picker": "Åpne dato- og tidspunktsvelger",
+  "Open date picker": "Åpne datovelger",
+  "Previous year": "Forrige år"
 }

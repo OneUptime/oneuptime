@@ -70208,5 +70208,9 @@
   "Creates new channel": "Создаёт новый канал",
   "Posts to {{count}} chats": "Публикует в чаты: {{count}}",
   "Posts to {{count}} chats_one": "Публикует в {{count}} чат",
-  "Open in Product": "Открыть в продукте"
+  "Open in Product": "Открыть в продукте",
+  "Next year": "Следующий год",
+  "Open date and time picker": "Открыть выбор даты и времени",
+  "Open date picker": "Открыть выбор даты",
+  "Previous year": "Предыдущий год"
 }

@@ -70208,5 +70208,9 @@
   "Creates new channel": "新しいチャンネルを作成",
   "Posts to {{count}} chats": "{{count}} 件のチャットに投稿",
   "Posts to {{count}} chats_one": "{{count}} 件のチャットに投稿",
-  "Open in Product": "製品で開く"
+  "Open in Product": "製品で開く",
+  "Next year": "来年",
+  "Open date and time picker": "日時ピッカーを開く",
+  "Open date picker": "日付ピッカーを開く",
+  "Previous year": "前年"
 }

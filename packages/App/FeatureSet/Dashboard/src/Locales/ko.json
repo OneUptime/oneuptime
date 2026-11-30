@@ -70208,5 +70208,9 @@
   "Creates new channel": "새 채널 생성",
   "Posts to {{count}} chats": "채팅 {{count}}개에 게시",
   "Posts to {{count}} chats_one": "채팅 {{count}}개에 게시",
-  "Open in Product": "제품에서 열기"
+  "Open in Product": "제품에서 열기",
+  "Next year": "다음 연도",
+  "Open date and time picker": "날짜 및 시간 선택기 열기",
+  "Open date picker": "날짜 선택기 열기",
+  "Previous year": "이전 연도"
 }
