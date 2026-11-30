@@ -89,7 +89,12 @@ let valkey: StandInValkey;
 let account: StandInAccount;
 let spies: StandInAccountSpies;
 let sendMail: SpyInstance<typeof MailService.sendMail>;
-let owner: { language?: string; timezone?: Timezone; hasPassword: boolean };
+let owner: {
+  language?: string;
+  timezone?: Timezone;
+  hasPassword: boolean;
+  isPasswordGenerated?: boolean;
+};
 
 const ORIGIN: RequestOrigin = {
   ipAddress: "203.0.113.7",
@@ -160,6 +165,10 @@ beforeEach(() => {
 
       if (owner.hasPassword) {
         user.password = new HashedString("stored-hash", true);
+      }
+
+      if (owner.isPasswordGenerated !== undefined) {
+        user.isPasswordGenerated = owner.isPasswordGenerated;
       }
 
       return user;
@@ -527,6 +536,14 @@ describe("a session signed out for getting Confirm It's You wrong too often (#10
 
   test("an account that signs in with single sign-on is told to tell its admin, not to reset a password", async () => {
     owner = { hasPassword: false };
+
+    await ReauthenticationSignedOutEmail.notify({ userId: REAUTH_USER_ID });
+
+    expect(sent()[0]!.vars["hasPassword"]).toBe("");
+  });
+
+  test("an account with a generated password is also told to tell its admin, not to reset a password (#10528)", async () => {
+    owner = { hasPassword: true, isPasswordGenerated: true };
 
     await ReauthenticationSignedOutEmail.notify({ userId: REAUTH_USER_ID });
 

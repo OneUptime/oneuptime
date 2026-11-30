@@ -147,11 +147,10 @@ if (
  *   - a confirmation past the window, another session's, a token that names
  *     no session and Valkey out of reach confirm nothing;
  *   - the count and the list, which only read, never ask;
- *   - an owner who signs in only through SSO, with no password or passkey,
- *     clears once their provider confirmed a Sign In Again - and is told to
- *     sign in again otherwise. An account SSO made carries a password
- *     nobody was told, and is asked for it, as Confirm It's You asks today:
- *     #10528 decides what such an account should be asked.
+ *   - an owner who signs in only through SSO, with no password or passkey
+ *     (including an account SSO, SCIM, Google, Microsoft or Vercel made with a
+ *     generated password nobody was told, #10528), clears once their provider
+ *     confirmed a Sign In Again - and is told to sign in again otherwise.
  */
 
 // The owner is the stand-in account: the session the check reads is theirs.
@@ -909,17 +908,56 @@ describe("an owner who signs in only through SSO", () => {
   });
 
   /*
-   * As it behaves today (#10528): an account single sign-on, SCIM, Google,
-   * Microsoft or Vercel made carries a password OneUptime generated and
-   * told nobody, so Confirm It's You asks for that password, and offers no
-   * Sign In Again. While every project of the owner's manages sign-in with
-   * SSO, Forgot password? mails them no link to set one either. #10528
-   * decides what such an account is asked instead; this pins what it is
-   * asked until then.
+   * Fixed in #10528: an account single sign-on, SCIM, Google, Microsoft or
+   * Vercel made carries a random password OneUptime generated (`isPasswordGenerated: true`)
+   * to mark the account as claimed, which nobody was ever told. Confirm It's
+   * You treats a generated password as none, so the owner is offered Sign In
+   * Again through their SSO provider - and once their provider confirms a
+   * Sign In Again, both clears go through.
    */
-  test("an account SSO made, with the password it generated and told nobody, is asked for a password and offered no Sign In Again (#10528)", async () => {
+  test("an account SSO made, with the password it generated and told nobody, is offered Sign In Again and clears once confirmed (#10528)", async () => {
     account = {
       ...PASSWORD_ACCOUNT,
+      isPasswordGenerated: true,
+      signedInWith: "SingleSignOn",
+      signedInMinutesAgo: 0,
+    };
+
+    expectAskedToConfirm(await clearAlice());
+    expectNothingCleared();
+
+    const status: ReauthenticationStatus = await readStatus();
+
+    expect(status.isConfirmed).toBe(false);
+    expect(status.methods.password).toBe(false);
+    expect(status.methods.signInAgain).toBe(true);
+    expect(status.signInAgain?.provider).toBe(SignInAgainProvider.SingleSignOn);
+    expect(status.signInAgain?.route).toBe(
+      `/sso/${REAUTH_PROJECT_ID.toString()}/${REAUTH_SSO_PROVIDER_ID.toString()}`,
+    );
+
+    // Once the provider confirms Sign In Again, both clears succeed.
+    account = {
+      ...PASSWORD_ACCOUNT,
+      isPasswordGenerated: true,
+      signedInWith: "SignInAgain",
+      signedInMinutesAgo: 1,
+    };
+
+    expectAliceCleared(await clearAlice());
+
+    clearPeople.mockClear();
+    recordCleared.mockClear();
+
+    const everyone: HttpResult = await clearEveryone();
+    expect(everyone.status).toBe(200);
+    expect(everyone.body).toEqual({ peopleCleared: 1 });
+  });
+
+  test("an older pre-migration account with a password whose session signed in with SSO still asks for its password, with signedInWithProvider (#10528)", async () => {
+    account = {
+      ...PASSWORD_ACCOUNT,
+      isPasswordGenerated: false,
       signedInWith: "SingleSignOn",
       signedInMinutesAgo: 0,
     };
@@ -932,5 +970,6 @@ describe("an owner who signs in only through SSO", () => {
     expect(status.methods.password).toBe(true);
     expect(status.methods.signInAgain).toBe(false);
     expect(status.signInAgain).toBeNull();
+    expect(status.signedInWithProvider).toBe(true);
   });
 });
