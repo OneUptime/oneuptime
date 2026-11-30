@@ -7271,6 +7271,10 @@ export default class StatusPageAPI extends BaseAPI<
               },
             ),
             monitorsOnStatusPage: monitorsOnStatusPage,
+            preloadedMembers:
+              incidentsForEpisodes.length < LIMIT_PER_PROJECT
+                ? episodeMembers
+                : undefined,
           });
 
           if (StatusPageIncidentGrouping.isGroupedByEpisode(incidentListMode)) {

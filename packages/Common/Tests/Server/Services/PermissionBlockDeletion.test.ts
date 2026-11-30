@@ -840,9 +840,7 @@ describe.each(serviceCases)(
 
         expect(refreshGlobal).not.toHaveBeenCalled();
         expect(refreshTenant).not.toHaveBeenCalled();
-        expect(invalidateTenant).toHaveBeenCalledWith([
-          { userId, projectId },
-        ]);
+        expect(invalidateTenant).toHaveBeenCalledWith([{ userId, projectId }]);
         expect(findMembers).toHaveBeenCalledWith(
           expect.objectContaining({
             query: { teamId: targetId, projectId },

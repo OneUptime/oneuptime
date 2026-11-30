@@ -902,7 +902,9 @@ describePostgres("every refusal of a taken name, on Postgres", () => {
           ...(IsBillingEnabled
             ? {
                 paymentProviderPlanId:
-                  SubscriptionPlan.getSubscriptionPlans(getAllEnvVars())[0]?.getMonthlyPlanId(),
+                  SubscriptionPlan.getSubscriptionPlans(
+                    getAllEnvVars(),
+                  )[0]?.getMonthlyPlanId(),
               }
             : {}),
         },

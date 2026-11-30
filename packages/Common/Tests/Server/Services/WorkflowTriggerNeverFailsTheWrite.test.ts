@@ -277,7 +277,11 @@ describe.each(KINDS)(
       );
       expect(world.realtime).toEqual(
         new kind.modelType().enableRealtimeEventsOn?.delete
-          ? [`Create ${RECORD_ID}`, `Update ${RECORD_ID}`, `Delete ${RECORD_ID}`]
+          ? [
+              `Create ${RECORD_ID}`,
+              `Update ${RECORD_ID}`,
+              `Delete ${RECORD_ID}`,
+            ]
           : [`Create ${RECORD_ID}`, `Update ${RECORD_ID}`],
       );
       expect(audited).toEqual([
@@ -322,7 +326,11 @@ describe.each(KINDS)(
       expect(loggedCauses()).toEqual([]);
       expect(world.realtime).toEqual(
         new kind.modelType().enableRealtimeEventsOn?.delete
-          ? [`Create ${RECORD_ID}`, `Update ${RECORD_ID}`, `Delete ${RECORD_ID}`]
+          ? [
+              `Create ${RECORD_ID}`,
+              `Update ${RECORD_ID}`,
+              `Delete ${RECORD_ID}`,
+            ]
           : [`Create ${RECORD_ID}`, `Update ${RECORD_ID}`],
       );
       expect(audited).toEqual([

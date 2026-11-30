@@ -999,13 +999,13 @@ describePostgres("custom roles against a migrated Postgres", () => {
       await addToRole(role, Permission.IncidentAdmin);
       await giveRole(roleTeam, role);
 
+      expect(wasRefreshed(invitedToRoleTeam)).toBe(false);
       expect(
         await AccessTokenService.refreshUserTenantAccessPermission(
           invitedToRoleTeam,
           projectId,
         ),
       ).toBeNull();
-      expect(wasRefreshed(invitedToRoleTeam)).toBe(false);
     });
   });
 
