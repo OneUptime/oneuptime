@@ -244,8 +244,9 @@ describe("StatementGenerator.toCreateStatement acknowledgement", () => {
     );
   });
 
-  test("a value that is not of its column's type is still refused before anything is sent, whichever the mode", () => {
-    for (const waitsForAsyncInsert of [true, false]) {
+  test.each([true, false])(
+    "a value that is not of its column's type is still refused before anything is sent (waits: %s)",
+    (waitsForAsyncInsert: boolean) => {
       const item: AckModel = row("alpha");
       item.setColumnValue("name", { not: "text" } as unknown as string);
 
@@ -255,6 +256,6 @@ describe("StatementGenerator.toCreateStatement acknowledgement", () => {
           waitsForAsyncInsert,
         });
       }).toThrow();
-    }
-  });
+    },
+  );
 });

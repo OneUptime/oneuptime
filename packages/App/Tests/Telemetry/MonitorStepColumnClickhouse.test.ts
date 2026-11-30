@@ -1017,9 +1017,8 @@ integration("a step's windows read its column, in a real ClickHouse", () => {
       created.setColumnValue(MONITOR_STEP_ID_COLUMN, "");
 
       // A create waits for its rows to be stored (#11819).
-      const createStatement: string = service.statementGenerator.toCreateStatement(
-        { item: [created] },
-      );
+      const createStatement: string =
+        service.statementGenerator.toCreateStatement({ item: [created] });
       expect(createStatement).toContain("wait_for_async_insert=1");
 
       await client.command({ query: createStatement });
