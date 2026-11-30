@@ -1,10 +1,12 @@
 import InstanceReceivingPeriodService from "../../Services/InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService from "../../Services/InstanceIngestLossPeriodService";
 import { ClickhouseAppInstance } from "../../Infrastructure/ClickhouseDatabase";
 import Redis from "../../Infrastructure/Redis";
 import { ReceivesIngressTraffic } from "../../EnvironmentConfig";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger from "../Logger";
 import ReceivingCoverage from "./ReceivingCoverage";
+import TelemetryQueueLossWatch from "./TelemetryQueueLossWatch";
 import { RECEIVING_HEARTBEAT_INTERVAL_MS } from "../../../Utils/Telemetry/ReceivingGaps";
 
 /*
@@ -22,6 +24,11 @@ import { RECEIVING_HEARTBEAT_INTERVAL_MS } from "../../../Utils/Telemetry/Receiv
  * upgrade, a full rollout), the app tier down while workers kept running
  * (RECEIVES_INGRESS_TRAFFIC=false on the workers), or a datastore down. A
  * rolling update, where some replica is always up, leaves no gap.
+ *
+ * Each heartbeat also looks at whether the ingest queue lost what it held
+ * since the last one (TelemetryQueueLossWatch): a Valkey that came back
+ * empty while OneUptime kept receiving leaves no gap here, but the batches
+ * it held were never stored.
  */
 export default class InstanceReceivingHeartbeat {
   private static timer: ReturnType<typeof setInterval> | null = null;
@@ -125,11 +132,27 @@ export default class InstanceReceivingHeartbeat {
 
       await this.pruneOccasionally();
 
+      await this.watchQueue();
+
       return true;
     } catch (err) {
       logger.error("Could not record that this instance is receiving data");
       logger.error(err);
       return false;
+    }
+  }
+
+  /*
+   * Whether the ingest queue lost what it held since the last heartbeat
+   * (#11820). It runs after the heartbeat is recorded, so a slow queue never
+   * delays it, and a watch that fails never fails it.
+   */
+  private static async watchQueue(): Promise<void> {
+    try {
+      await TelemetryQueueLossWatch.check();
+    } catch (err) {
+      logger.error("Could not look whether the ingest queue lost what it held");
+      logger.error(err);
     }
   }
 
@@ -161,6 +184,13 @@ export default class InstanceReceivingHeartbeat {
       await InstanceReceivingPeriodService.pruneOldPeriods();
     } catch (err) {
       logger.error("Could not prune old receiving periods");
+      logger.error(err);
+    }
+
+    try {
+      await InstanceIngestLossPeriodService.pruneOldPeriods();
+    } catch (err) {
+      logger.error("Could not prune old ingest loss periods");
       logger.error(err);
     }
   }

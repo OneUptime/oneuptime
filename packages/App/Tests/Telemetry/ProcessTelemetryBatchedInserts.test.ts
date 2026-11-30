@@ -319,6 +319,9 @@ function otelJob(data: {
   return {
     id: `${data.type}-${PROJECT_ID.toString()}-${jobCounter}-x`,
     name: "ProcessTelemetry",
+    // As BullMQ hands a telemetry job over: three attempts (Queue.addJob).
+    attemptsMade: 0,
+    opts: { attempts: 3 },
     data: {
       type: data.type,
       projectId: PROJECT_ID.toString(),

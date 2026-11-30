@@ -83,7 +83,7 @@ export interface ResponseProviderLink {
 
 export interface ResponseScrubRulesLink {
   kind: ResponseLinkKind.OpenScrubRules;
-  // The kind of record the rule hid the address in.
+  // The kind of record the rule hid the address, or the user, in.
   signal: ScrubbedAddressSignal;
 }
 
