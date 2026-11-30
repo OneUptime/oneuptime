@@ -116,6 +116,7 @@ function answer(isFound: boolean = true): void {
       isFailure: (): boolean => {
         return !isFound;
       },
+      statusCode: isFound ? 200 : 404,
       data: isFound
         ? {
             dashboardViewConfig: JSONFunctions.serialize(
@@ -207,7 +208,7 @@ describe("a public dashboard's link to one of its widgets", () => {
 
     render(<DashboardViewPage dashboardId={DASHBOARD_ID} />);
 
-    expect(await screen.findByText("Dashboard not found")).toBeInTheDocument();
+    expect(await screen.findByText("Dashboard Not Found")).toBeInTheDocument();
     expect(screen.queryByTestId("canvas-stub")).toBeNull();
     expect(infoSpy).not.toHaveBeenCalled();
   });

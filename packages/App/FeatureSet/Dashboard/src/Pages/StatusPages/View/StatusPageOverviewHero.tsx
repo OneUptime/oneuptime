@@ -52,6 +52,7 @@ import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
 import { STATUS_PAGE_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -187,6 +188,15 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
         const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
         try {
+          const canReadSubscribers: boolean =
+            !PermissionGate.hasPermissionSnapshot() ||
+            PermissionGate.check(new StatusPageSubscriber(), ModelAction.Read)
+              .isAllowed;
+          const canReadDomains: boolean =
+            !PermissionGate.hasPermissionSnapshot() ||
+            PermissionGate.check(new StatusPageDomain(), ModelAction.Read)
+              .isAllowed;
+
           const [statusPage, resourcesResult, subscriberCount, domainsResult]: [
             StatusPage | null,
             ListResult<StatusPageResource>,
@@ -220,38 +230,42 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
             }).catch((): ListResult<StatusPageResource> => {
               return { data: [], count: 0, skip: 0, limit: 0 };
             }),
-            ModelAPI.count<StatusPageSubscriber>({
-              modelType: StatusPageSubscriber,
-              query: {
-                statusPageId: props.statusPageId,
-                ...(projectId ? { projectId } : {}),
-                isUnsubscribed: false,
-              } as Query<StatusPageSubscriber>,
-            }).catch(() => {
-              return 0;
-            }),
-            ModelAPI.getList<StatusPageDomain>({
-              modelType: StatusPageDomain,
-              query: {
-                statusPageId: props.statusPageId,
-                ...(projectId ? { projectId } : {}),
-              } as Query<StatusPageDomain>,
-              select: {
-                _id: true,
-                fullDomain: true,
-                isCnameVerified: true,
-                isSslOrdered: true,
-                isSslProvisioned: true,
-                isCustomCertificate: true,
-              },
-              sort: {
-                fullDomain: SortOrder.Ascending,
-              },
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-            }).catch((): ListResult<StatusPageDomain> => {
-              return { data: [], count: 0, skip: 0, limit: 0 };
-            }),
+            canReadSubscribers
+              ? ModelAPI.count<StatusPageSubscriber>({
+                  modelType: StatusPageSubscriber,
+                  query: {
+                    statusPageId: props.statusPageId,
+                    ...(projectId ? { projectId } : {}),
+                    isUnsubscribed: false,
+                  } as Query<StatusPageSubscriber>,
+                }).catch(() => {
+                  return 0;
+                })
+              : Promise.resolve(0),
+            canReadDomains
+              ? ModelAPI.getList<StatusPageDomain>({
+                  modelType: StatusPageDomain,
+                  query: {
+                    statusPageId: props.statusPageId,
+                    ...(projectId ? { projectId } : {}),
+                  } as Query<StatusPageDomain>,
+                  select: {
+                    _id: true,
+                    fullDomain: true,
+                    isCnameVerified: true,
+                    isSslOrdered: true,
+                    isSslProvisioned: true,
+                    isCustomCertificate: true,
+                  },
+                  sort: {
+                    fullDomain: SortOrder.Ascending,
+                  },
+                  limit: LIMIT_PER_PROJECT,
+                  skip: 0,
+                }).catch((): ListResult<StatusPageDomain> => {
+                  return { data: [], count: 0, skip: 0, limit: 0 };
+                })
+              : Promise.resolve({ data: [], count: 0, skip: 0, limit: 0 }),
           ]);
 
           const uniqueMonitorIds: Array<ObjectID> = [];
