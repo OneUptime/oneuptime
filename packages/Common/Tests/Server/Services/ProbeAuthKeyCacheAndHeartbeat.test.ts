@@ -11,7 +11,7 @@
  *   - boundedCacheOperation: a 2s cap on every cache op — ioredis has no
  *     command timeout, so a stalled-but-open Redis socket must not hang
  *     probe auth.
- *   - updateLastAlive: clears the 30s "probe-last-alive" throttle stamp when
+ *   - updateLastAlive: clears the 30s "probe-heartbeat-claim" throttle stamp when
  *     the DB write FAILS, so the next request retries instead of silently
  *     letting lastAlive cross the 3-minute Disconnected cutoff.
  *   - onUpdateSuccess/onDeleteSuccess: key rotation and probe deletion
@@ -100,7 +100,9 @@ const ROTATED_PROBE_KEY: string = "probe-key-rotated-456";
 const AUTH_CACHE_NAMESPACE: string = "probe-auth-key-hash";
 const AUTH_CACHE_TTL_IN_SECONDS: number = 120;
 const AUTH_CACHE_REVOKED_SENTINEL: string = "revoked";
-const LAST_ALIVE_CACHE_NAMESPACE: string = "probe-last-alive";
+const LAST_ALIVE_CACHE_NAMESPACE: string = "probe-heartbeat-claim";
+// Where releases before the atomic claim kept each probe's last heartbeat.
+const LEGACY_LAST_ALIVE_CACHE_NAMESPACE: string = "probe-last-alive";
 const CACHE_OPERATION_TIMEOUT_IN_MS: number = 2000;
 
 type Sha256Function = (value: string) => string;
@@ -600,6 +602,41 @@ describe("ProbeService probe-auth cache and heartbeat throttle", () => {
       await ProbeService.updateLastAlive(PROBE_ID);
 
       expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * The upgrade pin. Releases before the atomic claim kept each probe's
+     * last heartbeat time under "probe-last-alive", with the cache's 30-day
+     * default expiry. While the claim reused that name, an upgrade's
+     * leftover key held it for up to 30 days: no heartbeat was saved, and
+     * every probe showed Disconnected three minutes later. The cache here
+     * keeps real SET NX semantics and holds such a leftover key.
+     */
+    test("a heartbeat key left by an earlier release does not hold the claim", async () => {
+      const cacheKeys: Set<string> = new Set<string>([
+        `${LEGACY_LAST_ALIVE_CACHE_NAMESPACE}-${PROBE_ID.toString()}`,
+      ]);
+      mockSetStringIfNotExists.mockImplementation(
+        async (namespace: unknown, key: unknown): Promise<boolean> => {
+          const cacheKey: string = `${String(namespace)}-${String(key)}`;
+          if (cacheKeys.has(cacheKey)) {
+            return false;
+          }
+          cacheKeys.add(cacheKey);
+          return true;
+        },
+      );
+      const updateSpy: jest.SpyInstance = jest
+        .spyOn(ProbeService, "updateColumnsByIdWithoutHooks")
+        .mockResolvedValue(undefined);
+
+      await ProbeService.updateLastAlive(PROBE_ID);
+
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalledWith({
+        id: PROBE_ID,
+        data: { lastAlive: expect.any(Date) },
+      });
     });
 
     /*
