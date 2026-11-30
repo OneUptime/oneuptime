@@ -260,7 +260,7 @@ Wenn ein Fall einen Vorfall auslöst, liest auch die KI-Untersuchung des Vorfall
 
 ## Kosten und Limits
 
-Eine Triage ist Arbeit von OneUptime AI, wie die Untersuchung eines Vorfalls. Auf OneUptime Cloud wird sie aus dem KI-Guthaben des Projekts bezahlt und zählt zu den eigenen täglichen KI-Limits des Projekts (**Tägliche Limits**, unter **Projekteinstellungen → KI → KI-Funktionen**). Die täglichen Limits für Vorfälle und Warnungen gelten nicht. Ein Fall hat jeweils eine Triage, und die KI-Protokolle (**Projekteinstellungen → KI → KI-Protokolle**) listen ihre Aufrufe.
+Eine Triage ist Arbeit von OneUptime AI, wie die Untersuchung eines Vorfalls. Auf OneUptime Cloud wird sie aus dem KI-Guthaben des Projekts bezahlt und zählt zu den eigenen täglichen KI-Limits des Projekts (**Tägliche Limits**, unter **Projekteinstellungen → KI → KI-Funktionen**). Die täglichen Limits für Vorfälle und Warnungen gelten nicht. Ein Fall hat jeweils eine Triage, und die KI-Protokolle (**Projekteinstellungen → KI → KI-Aktivität**) listen ihre Aufrufe.
 
 Ist das KI-Guthaben des Projekts aufgebraucht oder ein tägliches KI-Limit erreicht, werden neue Fälle nicht triagiert: Die Karte sagt warum, und **Mit KI triagieren** funktioniert wieder, sobald Guthaben hinzugefügt ist oder das Limit zurückgesetzt wird. Wenn OneUptime AI einen Fall bearbeitet, liest es den eigenen Plan und die Prüfungen des Falls, statt das LLM zu fragen, und es hält an denselben Limits an: Es übergibt den Fall an Menschen und sagt, warum.
 

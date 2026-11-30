@@ -903,7 +903,7 @@ Welke modus ook, een schrijfactie in kube-system, kube-public of kube-node-lease
 
 | Waarde | Standaard | Wat hij doet |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Draai de Kubernetes-AI-agent met alleen-lezen RBAC (voor het hele cluster). `false` verwijdert hem. |
+| `aiAgent.enabled` | `false` | Draai de Kubernetes-AI-agent met alleen-lezen RBAC (voor het hele cluster). `false` verwijdert hem. |
 | `aiAgent.investigation` | niet ingesteld (`true`) | Of OneUptime AI alleen-lezen `kubectl` uitvoert tijdens het onderzoek. De AI-agentpagina van het cluster toont het alleen-lezen. |
 | `aiAgent.fixes` | niet ingesteld (`off`) | `off`, `ask-for-approval`, `automatic` of `bypass-approval`. Elk niveau behalve `off` verleent de schrijfwerkwoorden hieronder. De AI-agentpagina van het cluster toont het alleen-lezen. |
 | `aiAgent.remediation.enabled` | `false` | Vervangen door `aiAgent.fixes`, en alleen gelezen zolang die niet is ingesteld. Verleent ook de schrijfwerkwoorden die de correcties van OneUptime AI gebruiken: patch/update op Deployments, StatefulSets, DaemonSets, ReplicaSets (en hun scale-subresource), Jobs, CronJobs, Pods en HPA's; create op Jobs en HPA's; delete alleen op Pods en Jobs. Hij verleent nooit Secrets, `exec`, `attach`, `port-forward`, CRD's of RBAC-schrijfrechten, dus een wijziging aan elke andere soort — een Deployment verwijderen, een Service of ConfigMap labelen — mislukt met `Forbidden`, zelfs als die is goedgekeurd. |
@@ -1123,7 +1123,7 @@ Deze staan standaard uit omdat ze belasting toevoegen. Zet er een alleen aan als
 | `ebpf.features.networkInterZoneMetrics` | Verdubbelt de netwerkflowseries |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Meer Prometheus-scrapejobs |
 
-Kostenobservability (`cost.enabled`) staat daarentegen standaard aan: drie kleine pods, een kostenrij per uur per container en een scrape van één prijsreeks per node, volume en load balancer. Zet het uit met `--set cost.enabled=false` als je het niet gebruikt.
+Kostenobservability (`cost.enabled`) staat ook standaard uit: aanzetten voegt drie kleine pods, een kostenrij per uur per container en een scrape van één prijsreeks per node, volume en load balancer toe. Zet het aan met `--set cost.enabled=auto` (of `--set profile=full`) wanneer je het wilt.
 
 ### Traces samplen in plaats van ze te laten vallen
 

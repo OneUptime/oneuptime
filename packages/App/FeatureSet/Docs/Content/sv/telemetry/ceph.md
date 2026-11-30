@@ -77,7 +77,7 @@ Skapa en `.env`-fil bredvid dem:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Installationsskriptet skriver dessa till `/opt/oneuptime-ceph-agent/.env`; en Do
 | Variabel | Obligatorisk | Beskrivning |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, till exempel `https://oneuptime.com` eller din självhostade instans. Använd `http://` och dess port om instansen bara använder HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
 | `CEPH_CLUSTER_NAME` | Nej | Klustrets namn i OneUptime, stämplat på varje mätvärde som resursattributet `ceph.cluster.name`. Håll det stabilt: att ändra det senare registrerar ett andra kluster. Standard är `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Ja | Varje mgr-daemon som en kommaseparerad `host:port`-lista inom hakparenteser, till exempel `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. Installationsskriptet lägger till hakparenteserna åt dig. |
 | `CEPH_AGENT_CONTAINER_NAME` | Nej | Collectorns containernamn. Standard är `oneuptime-ceph-agent`. Ett andra klusters agent på samma maskin behöver egna namn: se [Övervaka flera kluster](#övervaka-flera-kluster). Installationsskriptet namnger en ny agents containrar efter dess mapp om du inte anger dem, och behåller dem när du kör skriptet igen. |

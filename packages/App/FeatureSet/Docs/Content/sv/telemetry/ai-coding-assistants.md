@@ -143,7 +143,7 @@ Två saker att känna till innan du läser siffrorna:
 
 ## Fliken Användning
 
-Öppna **Produkter → AI / LLM** och gå till **Användning**. Den rangordnar **Anställd**, **Team**, **Modell**, **Leverantör** och **Applikation / Tjänst** efter kostnad, över de senaste 7 dagarna om du inte väljer en annan period. Anrop som inte nämner någon räknas under **Ej tilldelat**: en stor rad **Ej tilldelat** visar vilket verktyg som fortfarande saknar sin identitet.
+Öppna **Produkter → LLM-observerbarhet** och gå till **Användning**. Den rangordnar **Anställd**, **Team**, **Modell**, **Leverantör** och **Applikation / Tjänst** efter kostnad, över de senaste 7 dagarna om du inte väljer en annan period. Anrop som inte nämner någon räknas under **Ej tilldelat**: en stor rad **Ej tilldelat** visar vilket verktyg som fortfarande saknar sin identitet.
 
 ### Kodassistentmätvärden räknas bredvid dina appars anrop
 

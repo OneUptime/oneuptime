@@ -87,7 +87,7 @@ Pour la façon dont les rôles et les autorisations granulaires se combinent, vo
 
 ## File & worker
 
-Les exécutions de runbook tournent dans la file BullMQ `Runbook`. Chaque processus Worker exécute jusqu'à 25 exécutions à la fois ; ce nombre est fixé dans le code, pas par une variable d'environnement.
+Les exécutions de runbook passent par la file BullMQ `Runbook`. Chaque processus Worker exécute par défaut jusqu'à 25 exécutions simultanément ; définissez `RUNBOOK_CONCURRENCY` pour augmenter ou réduire ce nombre.
 
 Quand une étape manuelle est cochée via l'API, l'exécution est remise en file pour continuer à l'étape suivante. Elle attend en `Scheduled` qu'un Worker la reprenne, et une exécution en file n'échoue jamais pour cause d'attente.
 

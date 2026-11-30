@@ -339,7 +339,7 @@ En typisk slinga: `list_incidents` → `acknowledge_incident` → undersök med 
 
 Verktyget **`oneuptime_whoami`** returnerar projektet som dina inloggningsuppgifter hör till (dess ID och namn). För en klient som loggade in säger det också vem den är inloggad som och om den får göra ändringar. Det är ett bra första anrop för att en agent ska orientera sig, och eftersom skapandeverktyg tar `projectId` från inloggningsuppgifterna behöver agenten aldrig skicka ett projekt-ID.
 
-Verktyget **`get_setup_health`** kontrollerar vad som är felkonfigurerat eller saknas i projektet (övervakare utan jourpolicy, overifierade aviseringsmetoder, frånkopplade prober, statussidor utan övervakare) och returnerar den rekommenderade åtgärden för varje fynd. Det ändrar ingenting.
+Verktyget **`get_setup_health`** kontrollerar vad som är felkonfigurerat eller saknas i projektet (övervakare utan jourpolicy, overifierade aviseringsmetoder, frånkopplade sonder, statussidor utan övervakare) och returnerar den rekommenderade åtgärden för varje fynd. Det ändrar ingenting.
 
 Verktyget **`get_data_table_freshness`** talar om för en agent om en tabell som Data Observability bevakar är färsk innan den använder datan: färsk eller sen mätt mot tabellens egen rytm, när den senast ändrades, dess öppna larm och hur den senaste körningen av varje pipeline som skriver den gick. Ange `table` som `schema.table`, bara tabellens namn eller dess ID. Det ändrar ingenting.
 

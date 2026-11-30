@@ -87,7 +87,7 @@ Para saber cómo se combinan los roles y los permisos granulares, consulta [Usua
 
 ## Cola y worker
 
-Las ejecuciones de runbook se ejecutan en la cola de BullMQ `Runbook`. Cada proceso Worker ejecuta hasta 25 ejecuciones a la vez; el número está fijado en el código, no lo define una variable de entorno.
+Las ejecuciones de runbooks se procesan en la cola BullMQ `Runbook`. Cada proceso Worker ejecuta hasta 25 ejecuciones a la vez por defecto; configura `RUNBOOK_CONCURRENCY` para subirlo o bajarlo.
 
 Cuando se marca un paso manual a través de la API, la ejecución se vuelve a poner en cola para continuar desde el siguiente paso. Espera como `Scheduled` hasta que un Worker la retoma, y una ejecución en cola nunca falla por esperar.
 

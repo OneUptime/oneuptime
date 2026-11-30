@@ -73,7 +73,7 @@ chmod +x inventory-snapshot.sh
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ docker compose logs --tail 50 oneuptime-docker-swarm-agent oneuptime-docker-swar
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
-| `ONEUPTIME_SERVICE_TOKEN` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `DOCKER_SWARM_CLUSTER_NAME` | いいえ | OneUptime でのクラスターの名前で、すべてのノードのデータをまとめるキーです。すべてに `docker.swarm.cluster.name` リソース属性として付与されます。変えないでください。あとで変更すると別のクラスターとして登録されます。既定は `docker-swarm` です。 |
 | `DOCKER_SWARM_NODE_NAME` | いいえ | ノードの名前。`docker.swarm.node.name` リソース属性として、そのノードのコンテナーのメトリクスとログに付与され、[Docker Swarm モニター](/docs/monitor/docker-swarm-monitor#モニター設定) はこれで絞り込みます。インストールスクリプトは、`docker node ls` に表示されるとおりのノードのホスト名を設定します。空の場合、ノード名は付与されません。 |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | いいえ | インベントリポーラーがスナップショットを取る間隔 (秒)。既定は `300` です。 |
@@ -221,7 +221,7 @@ docker compose down
 
 ## AI エージェント
 
-Swarm の `docker-compose.yml` (と `install.sh`) は **Docker Swarm AI エージェント** も実行します。3 つ目のコンテナー `oneuptime-docker-swarm-ai-agent` (イメージ `oneuptime/resource-ai-agent:release`) で、OneUptime AI がこのクラスターのインシデントやアラートを調査する間、求められた読み取り専用の `docker` コマンド (`docker node ls`、`docker service ps web --no-trunc`、`docker service logs --tail 200 web`) を実行し、許可した場合に限り、名前を指定したサービスのローリング再起動などの修正を適用します。Collector と同じ `ONEUPTIME_URL`、`ONEUPTIME_SERVICE_TOKEN`、`DOCKER_SWARM_CLUSTER_NAME` を読むため、まさにこのクラスターを受け持ち、OneUptime ではクラスターの **AI → AI エージェント** ページに表示されます。
+Swarm の `docker-compose.yml` (と `install.sh`) は **Docker Swarm AI エージェント** も実行します。3 つ目のコンテナー `oneuptime-docker-swarm-ai-agent` (イメージ `oneuptime/resource-ai-agent:release`) で、OneUptime AI がこのクラスターのインシデントやアラートを調査する間、求められた読み取り専用の `docker` コマンド (`docker node ls`、`docker service ps web --no-trunc`、`docker service logs --tail 200 web`) を実行し、許可した場合に限り、名前を指定したサービスのローリング再起動などの修正を適用します。Collector と同じ `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`DOCKER_SWARM_CLUSTER_NAME` を読むため、まさにこのクラスターを受け持ち、OneUptime ではクラスターの **AI → AI エージェント** ページに表示されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのクラスターのインシデントやアラートを調査し、クラスターの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - インベントリポーラーと同様、**マネージャーノードで実行する必要があります**。ノード、サービス、タスクのコマンドはマネージャー専用だからです。ワーカー上では何も実行せず、ノードがマネージャーになるまでクラスターに登録されません (その理由は `/status` に表示されます)。クラスターごとに 1 つ実行します。
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details クラスターが表示されない
-まず診断スクリプトを実行します。それ以外の場合は、Collector のログ (`docker compose logs oneuptime-docker-swarm-agent`) を読み、`.env` の `ONEUPTIME_SERVICE_TOKEN` と `ONEUPTIME_URL` が正しいこと、ノードが OneUptime の URL に到達できることを確認してください。
+まず診断スクリプトを実行します。それ以外の場合は、Collector のログ (`docker compose logs oneuptime-docker-swarm-agent`) を読み、`.env` の `ONEUPTIME_INGESTION_KEY` と `ONEUPTIME_URL` が正しいこと、ノードが OneUptime の URL に到達できることを確認してください。
 :::
 
 :::details インベントリが表示されない

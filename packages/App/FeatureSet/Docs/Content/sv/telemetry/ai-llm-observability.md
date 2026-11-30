@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Öppna **Produkter → AI / LLM** under **Observerbarhet**. Produkten har sju flikar:
+Öppna **Produkter → LLM-observerbarhet** under **Observerbarhet**. Produkten har sju flikar:
 
 | Flik | Vad den visar |
 | --- | --- |
@@ -39,7 +39,7 @@ I trace-visaren har spannet för varje AI-anrop också en **LLM**-flik: leverant
 
 ## Tre vägar in
 
-Alla tre finns under **Produkter → AI / LLM → Anslut**. Använd en, två eller alla tre: allt hamnar i samma **Konversationer**, **Användning**, **Larm** och **Budgetar**.
+Alla tre finns under **Produkter → LLM-observerbarhet → Anslut**. Använd en, två eller alla tre: allt hamnar i samma **Konversationer**, **Användning**, **Larm** och **Budgetar**.
 
 | Väg in | Vad du får | Hur |
 | --- | --- | --- |

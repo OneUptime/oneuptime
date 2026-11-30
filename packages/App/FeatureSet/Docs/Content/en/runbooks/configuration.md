@@ -87,7 +87,7 @@ For how roles and granular permissions combine, see [Users, Teams & Permissions]
 
 ## Queue & worker
 
-Runbook executions run on the `Runbook` BullMQ queue. Each Worker process runs up to 25 executions at once; the number is fixed in the code, not set by an environment variable.
+Runbook executions run on the `Runbook` BullMQ queue. Each Worker process runs up to 25 executions at once by default; set `RUNBOOK_CONCURRENCY` to raise or lower it.
 
 When a manual step is ticked off via the API, the execution is re-enqueued to continue from the next step. It waits as `Scheduled` until a Worker picks it up again, and a queued execution is never failed for waiting.
 

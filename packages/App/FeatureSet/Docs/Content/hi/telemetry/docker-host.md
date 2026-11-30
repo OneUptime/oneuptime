@@ -48,7 +48,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,7 +63,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,7 +137,7 @@ Everything is ready. Begin running and processing data.
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_SERVICE_TOKEN` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `DOCKER_HOST_NAME` | नहीं | OneUptime में होस्ट का नाम। डिफ़ॉल्ट `docker-host` है, इसलिए हर होस्ट को उसका अपना नाम दें। |
 | `DOCKER_API_VERSION` | नहीं | Docker Engine API का वह संस्करण जिसमें एजेंट बात करता है। डिफ़ॉल्ट रूप से खाली: एजेंट इसे डेमन के साथ तय करता है, इसलिए 20.10 और उसके बाद का हर Docker Engine काम करता है। इसे केवल कोई संस्करण पिन करने के लिए सेट करें ([समस्या निवारण](#समस्या-निवारण) देखें)। |
 | `ONEUPTIME_LOG_OPERATOR_1` से `ONEUPTIME_LOG_OPERATOR_5` तक | नहीं | आपके अपने कलेक्टर operators, हर एक अपने वेरिएबल में JSON के रूप में, ऐसे लॉग फ़ॉर्मेट के लिए जिसे एजेंट नहीं पढ़ता। [अपना खुद का लॉग फ़ॉर्मेट पढ़ना](#अपना-खुद-का-लॉग-फ़ॉर्मेट-पढ़ना) देखें। |
@@ -222,7 +222,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 ```bash
 docker run --rm \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   -e ONEUPTIME_LOG_OPERATOR_1 \
   oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
@@ -271,7 +271,7 @@ docker compose down
 
 ## AI एजेंट
 
-ऊपर के कमांड और Compose फ़ाइल, Docker एजेंट का [`install.sh`](https://oneuptime.com/install/docker-agent) और उसकी [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml), सभी **Docker AI एजेंट** चलाते हैं: एक दूसरा कंटेनर, `oneuptime-docker-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), जो वे केवल-पढ़ने वाले `docker` कमांड चलाता है जो OneUptime AI इस होस्ट पर किसी घटना या अलर्ट की जाँच करते समय माँगता है — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — और सिर्फ़ आपकी अनुमति होने पर किसी नामित कंटेनर को फिर से शुरू करने जैसे सुधार लागू करता है। यह कलेक्टर वाले ही `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` और `DOCKER_HOST_NAME` पढ़ता है, इसलिए ठीक इसी होस्ट की सेवा करता है, और OneUptime में होस्ट के **AI एजेंट** पेज पर दिखता है।
+ऊपर के कमांड और Compose फ़ाइल, Docker एजेंट का [`install.sh`](https://oneuptime.com/install/docker-agent) और उसकी [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml), सभी **Docker AI एजेंट** चलाते हैं: एक दूसरा कंटेनर, `oneuptime-docker-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), जो वे केवल-पढ़ने वाले `docker` कमांड चलाता है जो OneUptime AI इस होस्ट पर किसी घटना या अलर्ट की जाँच करते समय माँगता है — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — और सिर्फ़ आपकी अनुमति होने पर किसी नामित कंटेनर को फिर से शुरू करने जैसे सुधार लागू करता है। यह कलेक्टर वाले ही `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` और `DOCKER_HOST_NAME` पढ़ता है, इसलिए ठीक इसी होस्ट की सेवा करता है, और OneUptime में होस्ट के **AI एजेंट** पेज पर दिखता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू है।** एजेंट के कनेक्ट होते ही OneUptime AI इस होस्ट की घटनाओं और अलर्ट की जाँच इसके साथ करता है, और होस्ट का **अवलोकन** एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें (AI एजेंट पेज पर **AI क्या कर सकता है** के अंतर्गत **बदलें** तरीका दिखाता है), या एजेंट को छोड़ दें।
 - यह केवल-पढ़ने वाला है, जब तक आप इसे `ONEUPTIME_AI_ALLOW_WRITES=true` के साथ शुरू न करें; `ONEUPTIME_AI_WRITE_TARGETS` (उदाहरण के लिए `web-*,api-*`) सीमित करता है कि कोई सुधार किन कंटेनरों को छू सकता है। सुधार कैसे चलें यह बताने के लिए इसे `ONEUPTIME_AI_FIXES` के साथ भी शुरू करें — `ask-for-approval` (हर एक को एक व्यक्ति मंज़ूरी देता है), `automatic` या `bypass-approval` — और AI एजेंट पेज इसे केवल-पढ़ने के रूप में दिखाता है ([AI क्या कर सकता है, एजेंट द्वारा सेट](/docs/ai/infrastructure-ai-agents#ai-क्या-कर-सकता-है-एजेंट-द्वारा-सेट))।
@@ -309,7 +309,7 @@ docker version --format '{{ .Server.APIVersion }}'
 :::details होस्ट डिस्कनेक्टेड दिखता है
 1. जाँचें कि एजेंट चल रहा है: `docker ps --filter name=oneuptime-docker-agent`
 2. उसके लॉग में त्रुटियाँ देखें: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. `ONEUPTIME_URL` और `ONEUPTIME_SERVICE_TOKEN` जाँचें: कुंजी एक मान्य इंजेशन कुंजी होनी चाहिए जो अक्षम न की गई हो।
+3. `ONEUPTIME_URL` और `ONEUPTIME_INGESTION_KEY` जाँचें: कुंजी एक मान्य इंजेशन कुंजी होनी चाहिए जो अक्षम न की गई हो।
 4. जाँचें कि होस्ट नेटवर्क पर आपके OneUptime URL तक पहुँच सकता है।
 :::
 

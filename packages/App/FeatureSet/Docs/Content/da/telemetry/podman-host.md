@@ -48,7 +48,7 @@ podman run -d \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -v /var/lib/containers/storage:/var/lib/containers/storage:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/podman-agent:release
 ```
@@ -63,7 +63,7 @@ podman run -d \
   --read-only --tmpfs /tmp \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
 ```
@@ -137,7 +137,7 @@ Everything is ready. Begin running and processing data.
 | Variabel | Påkrævet | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, såsom `https://oneuptime.com` eller din selvhostede instans. Brug `http://` og dens port, hvis instansen kun bruger HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
 | `PODMAN_HOST_NAME` | Nej | Værtens navn i OneUptime. Standard er `podman-host`, så giv hver vært sit eget. |
 | `DOCKER_API_VERSION` | Nej | Den Docker API-version, agenten taler med Podman-socketen. Tom som standard: agenten forhandler den med socketen. Sæt den kun for at fastlåse en version (se [Fejlfinding](#fejlfinding)). |
 | `ONEUPTIME_LOG_OPERATOR_1` til `ONEUPTIME_LOG_OPERATOR_5` | Nej | Dine egne collector-operatorer, én pr. variabel som JSON, til et logformat, agenten ikke læser. Se [Læsning af dit eget logformat](#læsning-af-dit-eget-logformat). |
@@ -221,7 +221,7 @@ Collectoren starter ikke med en operator, den ikke kan bygge, så kontrollér op
 ```bash
 podman run --rm \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   -e ONEUPTIME_LOG_OPERATOR_1 \
   oneuptime/podman-agent:release validate --config=/etc/otelcol-contrib/config.yaml
@@ -270,7 +270,7 @@ Værten bliver i OneUptime med de data, den har sendt. Hvis du ikke længere har
 
 ## AI-agent
 
-Kommandoerne og Compose-filen ovenfor, Podman-agentens [`install.sh`](https://oneuptime.com/install/podman-agent) og [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml) kører alle **Podman-AI-agenten**: en anden container, `oneuptime-podman-ai-agent` (image `oneuptime/resource-ai-agent:release`), der kører de skrivebeskyttede kommandoer, som OneUptime AI beder om, mens den undersøger en hændelse eller advarsel på denne vært — gennem Podmans Docker-kompatible API, med `docker`-CLI'en: `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web` — og, kun hvis du tillader det, anvender rettelser såsom at genstarte en navngiven container. Den læser de samme `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` og `PODMAN_HOST_NAME` som collectoren, så den betjener netop denne vært, og den vises på værtens side **AI-agent** i OneUptime.
+Kommandoerne og Compose-filen ovenfor, Podman-agentens [`install.sh`](https://oneuptime.com/install/podman-agent) og [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml) kører alle **Podman-AI-agenten**: en anden container, `oneuptime-podman-ai-agent` (image `oneuptime/resource-ai-agent:release`), der kører de skrivebeskyttede kommandoer, som OneUptime AI beder om, mens den undersøger en hændelse eller advarsel på denne vært — gennem Podmans Docker-kompatible API, med `docker`-CLI'en: `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web` — og, kun hvis du tillader det, anvender rettelser såsom at genstarte en navngiven container. Den læser de samme `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` og `PODMAN_HOST_NAME` som collectoren, så den betjener netop denne vært, og den vises på værtens side **AI-agent** i OneUptime.
 
 - **AI-undersøgelser er slået til som standard.** Så snart agenten forbinder, undersøger OneUptime AI hændelser og advarsler på denne vært med den, og værtens **Oversigt** viser agentens status. For at stoppe skal du sætte `ONEUPTIME_AI_INVESTIGATION=false`, hvor agenten kører (**Skift** under **Hvad AI må gøre** på AI-agentens side viser hvordan), eller udelade agenten.
 - Den er skrivebeskyttet, medmindre du starter den med `ONEUPTIME_AI_ALLOW_WRITES=true`; `ONEUPTIME_AI_WRITE_TARGETS` (for eksempel `web-*,api-*`) begrænser, hvilke containere en rettelse må røre. Start den også med `ONEUPTIME_AI_FIXES` for at angive, hvordan rettelser kører — `ask-for-approval` (en person godkender hver enkelt), `automatic` eller `bypass-approval` — og AI-agentens side viser det skrivebeskyttet ([Hvad AI må gøre, sat af agenten](/docs/ai/infrastructure-ai-agents#hvad-ai-må-gøre-sat-af-agenten)).
@@ -308,7 +308,7 @@ Agenten skal køre som root for at læse `/run/podman/podman.sock`. Kontrollér,
 :::details Værten vises som afbrudt
 1. Kontrollér, at agenten kører: `podman ps --filter name=oneuptime-podman-agent`
 2. Kig efter fejl i dens logs: `podman logs oneuptime-podman-agent 2>&1 | grep -i error`
-3. Kontrollér `ONEUPTIME_URL` og `ONEUPTIME_SERVICE_TOKEN`: nøglen skal være en gyldig indtagelsesnøgle, som ikke er deaktiveret.
+3. Kontrollér `ONEUPTIME_URL` og `ONEUPTIME_INGESTION_KEY`: nøglen skal være en gyldig indtagelsesnøgle, som ikke er deaktiveret.
 4. Kontrollér, at værten kan nå din OneUptime-URL over netværket.
 :::
 

@@ -200,13 +200,13 @@ Quando un avviso inviato da CrowdSec contiene una decisione su uno di questi ind
 
 - l'evento di sicurezza dell'avviso si apre con questo, come in `CrowdSec banned your own address 203.0.113.10.`, e dice che cos'è l'indirizzo; i suoi attributi `oneuptime.crowdsec.own_address` lo nominano;
 - si apre un caso a parte, High, qualunque sia l'**Apri casi da** della connessione, e un ban successivo dell'indirizzo vi si aggiunge finché è aperto. Una connessione non abilitata non ne apre nessuno;
-- i tuoi amministratori della sicurezza, o i tuoi proprietari del progetto se non ce ne sono, ricevono via email un link al caso.
+- i tuoi Amministratori della sicurezza, o i tuoi Proprietari del progetto se non ce ne sono, ricevono via email un link al caso.
 
 Un indirizzo privato conta solo dove uno dei tuoi record lo nomina, come un intervallo di proxy attendibili: il `crowdsecurity/whitelists` di CrowdSec stesso esclude gli intervalli privati per impostazione predefinita. Ciò che protegge un indirizzo viene nominato solo dove chiunque legga il caso può vederlo, quindi il nome di un host o di una risorsa cloud viene omesso.
 
 Il **Piano di risposta** del caso contiene la correzione:
 
-1. **Revoca il ban di CrowdSec** pone fine, tramite la connessione, a ogni decisione in vigore sull'indirizzo, chiunque l'abbia presa: un clic finché **Blocca indirizzi con CrowdSec** è attivo, per i proprietari del progetto, gli amministratori del progetto e gli amministratori della sicurezza. Altrimenti il passaggio fornisce il comando da eseguire sull'host di CrowdSec:
+1. **Revoca il ban di CrowdSec** pone fine, tramite la connessione, a ogni decisione in vigore sull'indirizzo, chiunque l'abbia presa: un clic finché **Blocca indirizzi con CrowdSec** è attivo, per i Proprietari del progetto, gli Amministratori del progetto e gli Amministratori della sicurezza. Altrimenti il passaggio fornisce il comando da eseguire sull'host di CrowdSec:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

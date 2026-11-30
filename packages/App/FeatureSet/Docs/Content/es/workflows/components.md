@@ -63,6 +63,8 @@ Haz una solicitud HTTP a cualquier URL. Hay un bloque por método: **Llamada a A
 | **Encabezados de la solicitud** | Las cabeceras que enviar, como una clave de API. En **Más campos**. Sus valores se ocultan en el registro de la ejecución.            |
 | **Permitir certificados autofirmados** | En **Más campos**, desactivado por defecto. Activado, el bloque acepta cualquier certificado que muestre el servidor, así que uno autofirmado funciona, pero no comprueba ni el nombre de host ni las fechas de validez, y cualquiera en la ruta de red podría leer la solicitud, encabezados incluidos, y cambiar la respuesta. |
 | **Certificado de la CA** | En **Más campos**, mientras **Permitir certificados autofirmados** está desactivado. El certificado, en PEM, de la CA que firmó el certificado del servidor, o el propio del servidor si es autofirmado. El bloque confía entonces solo en ese certificado, y sigue comprobando el nombre de host y las fechas de validez. |
+| **Intentos de reintento** | En **Más campos**, opcional. Número de reintentos si la solicitud falla por un error transitorio (0 a 5). Por defecto es 0. |
+| **Retraso de reintento (ms)** | En **Más campos**, opcional. Retraso inicial en milisegundos antes del primer reintento (se duplica en cada intento). Por defecto es 1000. |
 
 | Salida      | Cuándo                                                                                         |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -108,8 +110,11 @@ Publica un mensaje en un canal de Slack a través de un webhook entrante.
 
 | Ajuste                         | Qué hace                                                                                                                                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Canal de Slack conectado** | Opcional. Un canal de tu espacio de trabajo de Slack conectado, o un nombre o ID de canal. Déjalo vacío para usar una URL de webhook entrante de Slack. |
 | **URL del webhook entrante de Slack** | El webhook del canal en el que publicar. Debe empezar por `https://hooks.slack.com/services/`. La guía de Slack para [crear uno](https://api.slack.com/messaging/webhooks) lleva un par de minutos.            |
 | **Texto del mensaje**               | El texto que enviar. Se envía exactamente como lo escribes, así que usa el formato propio de Slack: `*bold*`, `_italic_`, `~strikethrough~` y `<https://example.com|a link>`. Un texto más largo que una sección de Slack (3.000 caracteres) se envía en varias; a partir de diez secciones se corta y termina con "… (truncated — see OneUptime for the full text)". |
+| **Intentos de reintento** | En **Más campos**, opcional. Número de reintentos si la solicitud falla por un error transitorio (0 a 5). Por defecto es 0. |
+| **Retraso de reintento (ms)** | En **Más campos**, opcional. Retraso inicial en milisegundos antes del primer reintento (se duplica en cada intento). Por defecto es 1000. |
 
 **Éxito** salta cuando Slack aceptó el mensaje y **Error** cuando lo rechazó, con el motivo de Slack en **Error**. Estos bloques publican a través del webhook de sus ajustes, no de la conexión de Slack de tu proyecto.
 
@@ -119,8 +124,12 @@ Publica un mensaje en un canal de Microsoft Teams. El bloque se llama **Enviar m
 
 | Ajuste                         | Qué hace                                                                                                                                                                                                                                       |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Equipo de Teams conectado** | Opcional. Un equipo de tu espacio de trabajo conectado de Microsoft Teams, o un ID de equipo, usado con un canal de Teams conectado. |
+| **Canal de Teams conectado** | Opcional. Un canal de tu espacio de trabajo conectado de Microsoft Teams, o un nombre o ID de canal. Déjalo vacío para usar una URL de webhook entrante de Teams. |
 | **URL del webhook entrante de Teams** | El webhook del canal en el que publicar, una URL `https` en `office.com`, `office365.com`, `logic.azure.com` o `environment.api.powerplatform.com`. La guía de Microsoft muestra cómo [crear uno con Workflows de Teams](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Texto del mensaje**               | El texto que enviar. Un mensaje más grande de lo que admite un webhook entrante (unos 12.000 caracteres, medidos tal como se envían) se corta y termina con "… (truncated — see OneUptime for the full text)".                                    |
+| **Intentos de reintento** | En **Más campos**, opcional. Número de reintentos si la solicitud falla por un error transitorio (0 a 5). Por defecto es 0. |
+| **Retraso de reintento (ms)** | En **Más campos**, opcional. Retraso inicial en milisegundos antes del primer reintento (se duplica en cada intento). Por defecto es 1000. |
 
 ## Discord
 
@@ -130,6 +139,8 @@ Publica un mensaje en un canal de Discord a través de un webhook entrante.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **URL del webhook entrante de Discord** | El webhook del canal, una URL `https` en `discord.com` o `discordapp.com`.                                                                         |
 | **Texto del mensaje**                 | El texto que enviar. Un mensaje de más de 2.000 caracteres, el límite de Discord, se corta y termina con "… (truncated — see OneUptime for the full text)". |
+| **Intentos de reintento** | En **Más campos**, opcional. Número de reintentos si la solicitud falla por un error transitorio (0 a 5). Por defecto es 0. |
+| **Retraso de reintento (ms)** | En **Más campos**, opcional. Retraso inicial en milisegundos antes del primer reintento (se duplica en cada intento). Por defecto es 1000. |
 
 ## Telegram
 

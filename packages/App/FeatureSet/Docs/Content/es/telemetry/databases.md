@@ -330,7 +330,7 @@ Crea un archivo `.env` junto a ellos (`chmod 600 .env`; contiene una contraseña
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ Tras la primera recopilación, la base de datos aparece en **Bases de datos** o,
 | Variable | Obligatoria | Descripción |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sí | La URL de tu instancia de OneUptime (por ejemplo `https://oneuptime.com` o tu host autoalojado) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta** |
+| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta** |
 | `DATABASE_SYSTEM` | Sí | El motor, que se pone como `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` o `memcached`. `install.sh` acepta las grafías habituales y descarga la configuración correspondiente |
 | `DATABASE_ENDPOINT` | Sí | `host:port` al que se conecta el agente. Usa `host.docker.internal:<port>` cuando el agente se ejecuta en la máquina de la base de datos (consulta [Solución de problemas](#solución-de-problemas) si se rechaza). Para Elasticsearch / OpenSearch, una URL: `http://host:9200`, o `https://` para TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | El host de `DATABASE_ENDPOINT` por separado; el receptor de SQL Server toma el host y el puerto por separado. `install.sh` lo escribe |
@@ -483,7 +483,7 @@ Pon la configuración de tu motor en un ConfigMap y los secretos en un Secret (e
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -511,11 +511,11 @@ spec:
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT

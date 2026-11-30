@@ -61,7 +61,7 @@ En tjänsts sidomeny har sex avsnitt:
 
 | Avsnitt | Sidor |
 | --- | --- |
-| **Grundläggande** | **Översikt**: förfrågningar, felfrekvens och p95-latens från dess spans, diagram och dess detaljer. **Rekommendationer**: färdiga monitorer för tjänsten, valda efter dess språk. **SLOs**: de SLO:er som mäter dess begäranden, där du kan skapa ett som redan mäter tjänsten. **Ägare**: de personer och team som ansvarar för den. **Feed**: allt som har hänt den, från hur den skapades till varje ändring sedan dess. |
+| **Grundläggande** | **Översikt**: förfrågningar, felfrekvens och p95-latens från dess spans, diagram, körtidsdriftsättningar, katalogmetadata och detaljer. **Rekommendationer**: färdiga monitorer för tjänsten, valda efter dess språk. **Monitorer**: monitorerna som övervakar den här tjänsten, där du kan länka befintliga monitorer eller skapa en ny som redan är länkad hit. **Beroenden**: uppströms anropare och nedströms tjänster, databaser och köer som upptäckts från telemetri. **SLOs**: de SLO:er som mäter dess förfrågningar, där du kan skapa en som redan mäter tjänsten. **Ägare**: de personer och team som ansvarar för den. **Anpassade fält**: projektets egna anpassade metadatafält på tjänsten. **Feed**: allt som har hänt med den, från hur den skapades till varje ändring sedan dess. |
 | **Telemetri** | Dess **Loggar**, **Säkerhetshändelser**, **Spår**, **Mätvärden**, **Profiler**, **Undantag** och **Source maps**, redan filtrerade på den här tjänsten. |
 | **Aktivitet** | De **Incidenter**, **Larm** och händelser under **Schemalagt underhåll** som berör den. |
 | **Säkerhet** | **Datasäkerhet**: de känsliga data som tjänstens loggar, spår och undantag innehåller, och vad som ska åtgärdas ([Känsliga data i telemetri](/docs/data-security/telemetry)). **Efterlevnad**: hur de data står sig mot varje ramverk, med ett reglage som stänger av ett ramverk eller ett krav för den här tjänsten ([Efterlevnad i Datasäkerhet](/docs/data-security/compliance#på-en-resurs-sida)). Avsnittet visas när Datasäkerhet har skannat tjänstens telemetri, och är hopfällt från början. |
@@ -83,11 +83,15 @@ En tjänsts **Översikt** har kortet **Används av**: monitorerna som bevakar tj
 
 ### Byt namn eller beskriv den
 
-Under **Tjänsteinformation** klickar du på **Redigera detaljer** för att ändra dess **Namn**, **Beskrivning** eller **Etiketter**. Namnet måste fortfarande stämma med det `service.name` som dess telemetri rapporterar: ändra det även i din OpenTelemetry-konfiguration, annars skapar nästa telemetri en ny tjänst.
+Klicka på **Redigera detaljer** under **Tjänsteinformation** för att ändra **Visningsnamn**, **Beskrivning**, **Tjänstnamn (service.name)** eller **Etiketter**. Telemetri matchas mot **Tjänstnamn (service.name)**, så att byta visningsnamn är säkert och håller befintlig telemetri kopplad till samma tjänst.
 
 ### Välj dess färg och teknikstack
 
 Under **Tjänsteinställningar** klickar du på **Redigera inställningar**. **Tjänstefärg** markerar tjänsten i diagram och listor; en ny tjänst får en egen. **Teknikstack** är valfri: lämna den tom för att visa språket som upptäckts i dess telemetri.
+
+### Ange metadata för tjänstekatalogen
+
+Klicka på **Redigera katalogdetaljer** under **Tjänstekatalog** för att ange tjänstens **Tjänstnivå**, **Livscykel**, **Standardjourpolicy**, **Repository URL** och **Primär runbook-URL**.
 :::
 
 Samma sida innehåller tjänstens lagring, hopfälld under **Fler inställningar**. Korten **Datalagring för telemetri** och **Lagring efter telemetrityp** sparar dess telemetri längre eller kortare tid än projektets standardlagring. De ingår i [Enterprise Edition](/docs/self-hosted/enterprise) och i Scale-planen på OneUptime Cloud; utan dem visar sidan vad de tillför, och tjänsten behåller projektets lagring.

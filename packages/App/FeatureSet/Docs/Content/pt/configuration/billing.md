@@ -82,8 +82,7 @@ No cartão **Métodos de pagamento**, clique em **Adicionar método de pagamento
 Informe os dados de pagamento e clique em **Save payment method**. O método que você adiciona passa a ser o padrão, e adicionar um ativa a cobrança pelo uso. Isso não muda o seu plano.
 :::
 
-- **Definir como padrão** faz de outro método da lista aquele em que as faturas são cobradas.
-- **Re-sync Autopay**, no método padrão, corrige uma renovação que ainda cobra um cartão antigo.
+- **Definir como padrão** torna outro método da lista aquele em que faturas e renovações de assinatura são cobradas.
 - O projeto mantém pelo menos um método de pagamento: adicione outro antes de excluir o último.
 
 ## Endereço de cobrança e e-mail das faturas

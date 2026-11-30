@@ -94,7 +94,7 @@ Créez un fichier `.env` à côté. Il contient un mot de passe : gardez-le priv
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -143,7 +143,7 @@ Mettez-y ceci :
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -197,7 +197,7 @@ Docker Compose les lit dans le `.env` situé à côté de `docker-compose.yml` ;
 | Variable | Obligatoire | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Oui | Votre URL OneUptime, comme `https://oneuptime.com` ou votre instance auto-hébergée. Utilisez `http://` et son port si l'instance ne parle que HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
+| `ONEUPTIME_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
 | `VMWARE_VCENTER_NAME` | Non | Le nom du vCenter dans OneUptime, apposé sur chaque métrique comme attribut de ressource `vmware.vcenter.name`. Gardez-le stable : le modifier plus tard enregistre un second vCenter. Par défaut `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Oui | Le schéma et l'hôte du vCenter Server ou d'un hôte ESXi autonome, **sans** `/sdk`, comme `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Oui | L'utilisateur vSphere doté du rôle Read-Only, comme `oneuptime@vsphere.local` (ou `DOMAIN\user` pour une source d'identité Active Directory). |

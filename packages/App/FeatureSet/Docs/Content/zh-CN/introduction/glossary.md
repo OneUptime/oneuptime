@@ -418,7 +418,7 @@ OneUptime 的 AI 站点可靠性工程师：它在你的遥测中调查每个新
 
 你在自己的基础设施中运行的一个小进程，用于运行运行手册中的 JavaScript、Bash、SSH 和 kubectl 步骤。它使用自己的 Runner ID 和密钥向外连接到 OneUptime。
 
-也称为：**Runbook 代理**。参见 [Runbook 代理](/docs/runbooks/agents)。
+参见 [Runners](/docs/runbooks/agents)。
 
 ### 摄取密钥
 

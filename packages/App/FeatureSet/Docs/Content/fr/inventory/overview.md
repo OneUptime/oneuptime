@@ -62,6 +62,7 @@ Ouvrez **Produits → Ressources → Inventaire**. Son menu latéral contient ce
 | --- | --- |
 | **Vue d'ensemble** | Combien d'éléments vous avez, ce qu'ils sont, combien sont devenus silencieux, et ce qui a été ajouté le plus récemment. |
 | **Tous les éléments** | Chaque élément. Cherchez par nom, description ou clé d'identité, filtrez la liste par type, source, statut, emplacement ou champ personnalisé, et ajoutez un élément à la main. |
+| **Flotte** | Chaque agent, collecteur, sonde personnalisée, Runner et connexion cloud, sécurité ou données dans une même vue, avec l'état de santé, la version et une aide rapide de mise à niveau ou de dépannage. |
 | **Appareils gérés** | Vos connexions à des gestionnaires d'appareils (Esper, Microsoft Intune, Workspace ONE UEM et SOTI MobiControl), et chaque appareil qu'elles importent, avec son statut, son groupe, son modèle et son système d'exploitation. |
 | **Topologie** | Comment les éléments sont reliés : les services, ce qu'ils appellent, et les hôtes, pods et équipements sur lesquels ils tournent. |
 | **Devenu silencieux** | Les éléments dont on n'a pas eu de nouvelles depuis plus d'une journée : les éléments découverts qui n'ont pas envoyé de télémétrie, et les appareils qui ont cessé de contacter leur gestionnaire d'appareils. |

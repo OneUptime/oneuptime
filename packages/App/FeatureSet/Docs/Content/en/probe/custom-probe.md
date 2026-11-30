@@ -50,6 +50,8 @@ Project Owners and Project Admins can also click the probe: the **Set up your Cu
 
 Run it on the machine you picked, with the probe's ID and key. If you host OneUptime yourself, set `ONEUPTIME_URL` to your installation's URL instead of `https://oneuptime.com`.
 
+Every OneUptime serves the install script for its own release: the command below downloads it from `https://oneuptime.com`, so on a self-hosted OneUptime replace it with your URL. The install script is saved as `install.sh` first, so you can read it before you run it.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Then apply it with `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Host networking (`--network host`, `network_mode: host`) lets the probe use the host's own network, IPv6 included. See [Monitoring IPv6 destinations](#monitoring-ipv6-destinations) before you run it without host networking.

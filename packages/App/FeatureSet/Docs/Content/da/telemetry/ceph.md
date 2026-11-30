@@ -77,7 +77,7 @@ Opret en `.env`-fil ved siden af dem:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Installationsscriptet skriver disse til `/opt/oneuptime-ceph-agent/.env`; en Doc
 | Variabel | Påkrævet | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, såsom `https://oneuptime.com` eller din selvhostede instans. Brug `http://` og dens port, hvis instansen kun bruger HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
 | `CEPH_CLUSTER_NAME` | Nej | Klyngens navn i OneUptime, stemplet på hver metrik som ressourceattributten `ceph.cluster.name`. Hold det stabilt: at ændre det senere registrerer en anden klynge. Standard er `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Ja | Hver mgr-daemon som en kommasepareret `host:port`-liste i firkantede parenteser, fx `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. Installationsscriptet tilføjer parenteserne for dig. |
 | `CEPH_AGENT_CONTAINER_NAME` | Nej | Collectorens containernavn. Standard er `oneuptime-ceph-agent`. En anden klynges agent på samme maskine skal have sine egne navne: se [Overvågning af flere klynger](#overvågning-af-flere-klynger). Installationsscriptet navngiver en ny agents containere efter dens mappe, medmindre du angiver dem, og beholder dem, når du kører scriptet igen. |

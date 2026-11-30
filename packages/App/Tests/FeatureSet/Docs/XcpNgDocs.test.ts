@@ -384,13 +384,20 @@ const AI_AGENT_VARIABLES: ReadonlyArray<string> = [
   "LOG_LEVEL",
 ];
 
-/* The variables docker-compose.yml reads from the .env next to it. */
+/*
+ * The variables docker-compose.yml reads from the .env next to it, excluding
+ * silent backwards-compatible legacy fallbacks (such as
+ * ${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}).
+ */
 function composeVariables(): Array<string> {
+  const compose: string = readAgentFile("docker-compose.yml").replace(
+    /\$\{ONEUPTIME_INGESTION_KEY:-\$\{ONEUPTIME_TELEMETRY_INGESTION_KEY:-\}\}/g,
+    "${ONEUPTIME_INGESTION_KEY}",
+  );
+
   return Array.from(
     new Set(
-      Array.from(
-        readAgentFile("docker-compose.yml").matchAll(COMPOSE_REFERENCE),
-      )
+      Array.from(compose.matchAll(COMPOSE_REFERENCE))
         .map((match: RegExpMatchArray): string => {
           return match[1] as string;
         })

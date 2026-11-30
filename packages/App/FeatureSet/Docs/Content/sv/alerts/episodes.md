@@ -180,7 +180,7 @@ En episod som du skapar har ingen grupperingsregel, så listan visar dess **Grup
 | Avsnitt i sidomenyn    | Sidor                                                                       |
 | ---------------------- | --------------------------------------------------------------------------- |
 | **Översikt** | **Översikt**, **Tillståndstidslinje**, **Medlemslarm**, **Ägare** |
-| **Utredning** | **Beskrivning**, **Rotorsak**, **Åtgärdsanteckningar**, **Privata anteckningar** |
+| **Utredning** | **Beskrivning**, **Rotorsak**, **Åtgärd**, **Privata anteckningar** |
 | **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter** |
 | **Avancerad** | **Granskningsloggar**, **Ta bort episod** |
 

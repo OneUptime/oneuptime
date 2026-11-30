@@ -37,7 +37,7 @@ flowchart TB
 
 ## Перед началом работы
 
-- **Установите Storage Array Agent** там, откуда он может достучаться до массива по HTTPS, с API-токеном пользователя, у которого есть роль массива **readonly**. [Руководство по Storage Array Agent](/docs/telemetry/storage-arrays) описывает пользователя, токен и установку через `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `STORAGE_ARRAY_NAME` и адрес и токен массива (`PURE_FA_ENDPOINT` и `PURE_FA_API_TOKEN` или `PURE_FB_ENDPOINT` и `PURE_FB_API_TOKEN`), а для ONTAP — адрес кластера и REST-пользователя только для чтения (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` и `NETAPP_ONTAP_PASSWORD`).
+- **Установите Storage Array Agent** там, откуда он может достучаться до массива по HTTPS, с API-токеном пользователя, у которого есть роль массива **readonly**. [Руководство по Storage Array Agent](/docs/telemetry/storage-arrays) описывает пользователя, токен и установку через `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME` и адрес и токен массива (`PURE_FA_ENDPOINT` и `PURE_FA_API_TOKEN` или `PURE_FB_ENDPOINT` и `PURE_FB_API_TOKEN`), а для ONTAP — адрес кластера и REST-пользователя только для чтения (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` и `NETAPP_ONTAP_PASSWORD`).
 - **Убедитесь, что массив зарегистрирован.** Он появляется в разделе **Продукты → Инфраструктура → Системы хранения → Все системы хранения** под именем из `STORAGE_ARRAY_NAME` агента примерно через минуту после первого считывания.
 - **Для Dell PowerMax** вместо этого подключите Unisphere for PowerMax, который им управляет, в разделе **Продукты → Инфраструктура → Системы хранения → Подключения**, как объясняется в [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax).
 

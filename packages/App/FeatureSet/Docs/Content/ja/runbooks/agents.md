@@ -128,6 +128,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+各 OneUptime は、自分のリリースのインストールスクリプトを配布します。以下のコマンドは `https://oneuptime.com` からダウンロードするので、セルフホストの OneUptime ではこのアドレスを自分の URL に置き換えてください。インストールスクリプトはまず `install.sh` として保存されるので、実行する前に内容を読めます。
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. エージェントが接続されたことを確認する
 
 **Runbook → Runner** に戻ります。コンテナの起動から 1 分以内に、Runner の **ステータス** が **接続済み** になり、 **最終確認** が新しくなるはずです。Runner 自身のページでは、 **Runner のステータス** カードに **Runner のバージョン** と **ホスト** が表示されます。 **未接続** や **切断済み** のままの場合は、[トラブルシューティング](#トラブルシューティング) を参照してください。

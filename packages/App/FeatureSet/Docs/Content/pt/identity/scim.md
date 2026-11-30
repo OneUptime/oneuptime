@@ -100,7 +100,7 @@ O SCIM de página de status permite que provedores de identidade provisionem e d
 1. **Abrir as configurações da página de status**
 
    - Abra **Páginas de status** e selecione sua página de status
-   - Vá para **Segurança** > **SCIM**
+   - Acesse **Avançado** > **Acesso e segurança** e abra a aba **SCIM**
 
 2. **Definir as configurações do SCIM**
 

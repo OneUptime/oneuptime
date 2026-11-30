@@ -192,8 +192,8 @@ describe("Incident docs list the Settings menu's pages", () => {
    * The auto remediation rules had a page of their own here; they are under
    * the Settings page's More settings now, with the investigation rules.
    */
-  it("reads the menu's AI pages: Insights, Logs and Settings", () => {
-    expect(aiMenuTitles()).toEqual(["Insights", "Logs", "Settings"]);
+  it("reads the menu's AI pages: Insights, Activity and Settings", () => {
+    expect(aiMenuTitles()).toEqual(["Insights", "Activity", "Settings"]);
   });
 
   it("reads the menu's Rules pages, and finds no Integrations section", () => {

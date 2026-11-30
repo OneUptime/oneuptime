@@ -100,16 +100,16 @@ En Server- / VM-monitor bruker monitorens hemmelige nøkkel; Verter bruker en in
 
 ## Nettside, API, Syntetisk eller Real User Monitoring?
 
-De tre første kjører planlagte kontroller fra prober. Den fjerde måler hva ekte nettlesere og mobilapper faktisk opplever.
+De tre første kjører planlagte kontroller fra sonder. Den fjerde måler hva ekte nettlesere og mobilapper faktisk opplever.
 
 | Valg | Hvordan den sjekker | Bruk det når |
 | --- | --- | --- |
-| [Nettsidemonitor](/docs/monitor/website-monitor) | Laster en URL fra en probe og sjekker HTTP-status, responstid, headere og sidetekst. | Du vil ha raske oppetidssjekker for en nettside eller nettbutikk. |
+| [Nettsidemonitor](/docs/monitor/website-monitor) | Laster en URL fra en sonde og sjekker HTTP-status, responstid, headere og sidetekst. | Du vil ha raske oppetidssjekker for en nettside eller nettbutikk. |
 | [API-monitor](/docs/monitor/api-monitor) | Sender en HTTP-forespørsel med egen metode, headere og kropp, og vurderer JSON-felt, status og forsinkelse. | Du vil verifisere REST-, GraphQL- eller webhook-endepunkter. |
 | [Syntetisk monitor](/docs/monitor/synthetic-monitor) | Kjører et Playwright-skript i en ekte hodeløs nettleser gjennom flertrinnsflyter som innlogging og betaling. | Du må teste interaktive brukerreiser, JavaScript-rendring eller skjermbilder. |
 | [Real User Monitoring](/docs/rum/index) | Samler sideinnlastinger, Core Web Vitals, nettverkskall og frontendfeil fra ekte brukerøkter. | Du vil se hvordan ekte brukere opplever appen din på tvers av enheter og regioner. |
 
-Bruk prober for å fange nedetid selv uten trafikk, og Real User Monitoring for å se opplevelsen til ekte brukere.
+Bruk sonder for å fange nedetid selv uten trafikk, og Real User Monitoring for å se opplevelsen til ekte brukere.
 
 ## Droppfilter, skrubberegel, loggpipeline eller Scrub It?
 
@@ -158,12 +158,12 @@ Databaser vises fem steder i OneUptime fordi telemetri, oppetidssjekker, spørri
 | Produkt | Hva det sjekker | Bruk det når |
 | --- | --- | --- |
 | [Databases](/docs/telemetry/databases) | Databasetelemetri: spørringsforsinkelse, trege spørringer, tilkoblinger, låser og gjennomstrømning via OpenTelemetry. | Du vil ha dyp ytelsesobserverbarhet for PostgreSQL, MySQL, MongoDB eller Redis. |
-| [Database Health-monitor](/docs/monitor/database-health-monitor) | Sjekker tilgjengelighet, replikeringsforsinkelse, pool-metning og motorhelse etter tidsplan. | Du vil ha varsler når en database blir utilgjengelig eller usunn. |
+| [Databasehelsemonitor](/docs/monitor/database-health-monitor) | Sjekker tilgjengelighet, replikeringsforsinkelse, pool-metning og motorhelse etter tidsplan. | Du vil ha varsler når en database blir utilgjengelig eller usunn. |
 | [SQL-monitor](/docs/monitor/sql-monitor) | Kjører en egen SQL-spørring etter tidsplan og sjekker rader eller verdier mot kriterier. | Du vil verifisere forretnings- eller driftsregler direkte fra spørringsresultater. |
 | [Data Observability](/docs/data-observability/index) | Sporer tabellferskhet, volum, skjemaendringer og avvik i datavarehus og pipelines. | Datateam må vite når analytiske tabeller blir utdaterte eller feiler stille. |
 | [Data Security](/docs/data-security/index) | Oppdager sensitive data, overvåker risikable tilgangsmønstre og håndhever etterlevelsesregler på datalagre. | Sikkerhetsteam må finne eksponert PII og revidere databasetilgang. |
 
-Begynn med Databases for ytelse, Database Health-monitor for oppetid og Data Observability for ferskhet i datavarehus.
+Begynn med Databases for ytelse, Databasehelsemonitor for oppetid og Data Observability for ferskhet i datavarehus.
 
 ## Neste steg
 

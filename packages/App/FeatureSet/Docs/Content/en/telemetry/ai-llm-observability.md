@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Open **Products → AI / LLM**, under **Observability**. The product has seven tabs:
+Open **Products → LLM Observability**, under **Observability**. The product has seven tabs:
 
 | Tab | What it shows |
 | --- | --- |
@@ -39,7 +39,7 @@ In the trace viewer, the span of each AI call also has an **LLM** tab: provider,
 
 ## Three ways in
 
-All three are under **Products → AI / LLM → Connect**. Use one, two or all of them: everything lands in the same **Conversations**, **Usage**, **Alerts** and **Budgets**.
+All three are under **Products → LLM Observability → Connect**. Use one, two or all of them: everything lands in the same **Conversations**, **Usage**, **Alerts** and **Budgets**.
 
 | Way in | What you get | How |
 | --- | --- | --- |

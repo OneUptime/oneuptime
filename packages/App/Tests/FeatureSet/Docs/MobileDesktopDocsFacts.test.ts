@@ -89,7 +89,8 @@ const PODSPEC_IOS: RegExp = /:ios\s*=>\s*'([\d.]+)'/;
 const GRADLE_MIN_SDK: RegExp = /safeExtGet\("minSdkVersion",\s*(\d+)\)/;
 const MULTIPLIED_MS: RegExp = /^([\d\s*]+)$/;
 const ALARM_SOUND_TITLE: RegExp = /title: "([^"]+)"/g;
-const TAB_LABEL: RegExp = /tabBarAccessibilityLabel: "([^"]+)"/g;
+const TAB_LABEL: RegExp =
+  /tabBarAccessibilityLabel:\s*(?:[^:{}]+\?\s*`[^`]+`\s*:\s*)?"([^"]+)"/g;
 const LIST_ITEM_LEAD: RegExp = /^- \*\*([^*]+)\*\*:/gm;
 const STATED_IOS_MINIMUM: RegExp = /\b(?:iOS|iPadOS) (\d+(?:\.\d+)?) or later/g;
 const STATED_ANDROID_MINIMUM: RegExp = /\bAndroid (\d+(?:\.\d+)?) or later/g;
@@ -405,7 +406,9 @@ describe("signing in to the mobile app", () => {
 
     expect(serverUrlScreen).toContain('title="Connect your workspace"');
     expect(serverUrlScreen).toContain('label="Connect"');
-    expect(serverUrlScreen).toContain('useState("https://oneuptime.com")');
+    expect(serverUrlScreen).toContain(
+      'useState(prefillServerUrl || "https://oneuptime.com")',
+    );
     expect(mobile("src/storage/serverUrl.ts")).toContain(
       'const DEFAULT_SERVER_URL: string = "https://oneuptime.com";',
     );
@@ -1085,7 +1088,10 @@ describe("what the mobile app keeps and shows", () => {
     }
 
     expect(mobile("src/components/NotesSection.tsx")).toContain(
-      'label="Add Note"',
+      'actionLabel = "Add Note"',
+    );
+    expect(mobile("src/components/NotesSection.tsx")).toContain(
+      "label={actionLabel}",
     );
     expect(mobile("src/screens/OnCallOverviewScreen.tsx")).toContain(
       'label="Cover for me"',

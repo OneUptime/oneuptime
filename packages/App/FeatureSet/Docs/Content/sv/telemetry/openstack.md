@@ -288,7 +288,7 @@ Sedan en `.env`-fil:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Installationsskriptet skriver dessa till `/opt/oneuptime-openstack-agent/.env`; 
 | Variabel | Obligatorisk | Beskrivning |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, till exempel `https://oneuptime.com` eller din egenvärdade instans. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
 | `OPENSTACK_CLOUD_NAME` | Ja | Molnets namn i OneUptime, satt på varje mätvärde som resursattributet `openstack.cloud.name`. Håll det stabilt: om du ändrar det registreras ett nytt moln. Standardvärdet är `openstack`. |
 | `OPENSTACK_AUTH_URL` | Medföljande exporter | Ett svar till installationsskriptet: Keystones autentiserings-URL. `/v3` läggs till om det saknas. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Ja | Regionerna, inom hakparenteser, till exempel `[RegionOne,RegionTwo]`, var och en namnet på en post i `clouds.yaml`. Standardvärdet är `[RegionOne]`. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Utan argument tittar skriptet på maskinen och frågar om det inte kan avgöra det. Det frågar efter din OneUptime-URL, intagningsnyckeln, molnets namn, som måste vara det namn molnet har i OneUptime, och den region den här maskinen betjänar. Varje svar fungerar också som en miljövariabel, så en körning över en hel flotta frågar ingenting: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` och `OPENSTACK_LOGS_PROFILE`. Att köra det igen är uppgraderingen, och behåller varje svar.
+Utan argument tittar skriptet på maskinen och frågar om det inte kan avgöra det. Det frågar efter din OneUptime-URL, intagningsnyckeln, molnets namn, som måste vara det namn molnet har i OneUptime, och den region den här maskinen betjänar. Varje svar fungerar också som en miljövariabel, så en körning över en hel flotta frågar ingenting: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` och `OPENSTACK_LOGS_PROFILE`. Att köra det igen är uppgraderingen, och behåller varje svar.
 
 | Variabel | Vad den är till för |
 | --- | --- |

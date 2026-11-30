@@ -1403,21 +1403,33 @@ describe("the SSO guide", () => {
     );
   });
 
-  it("finds Single Sign-On and SCIM under Security on a status page, and SSO and SCIM in a project's settings", () => {
+  it("finds Single Sign-On and SCIM under Advanced → Access & Security on a status page, and SSO and SCIM in a project's settings", () => {
     const status: string = readSource("statusPageSideMenu");
-    const statusSecurity: string = status.slice(
-      status.indexOf('<SideMenuSection title="Security">'),
+    const statusAdvanced: string = status.slice(
+      status.indexOf('<SideMenuSection title="Advanced">'),
+    );
+    const statusViewTabs: string = fs.readFileSync(
+      path.join(
+        REPO_DIR,
+        `${DASHBOARD}/Components/StatusPage/StatusPageViewTabs.ts`,
+      ),
+      "utf8",
     );
     /*
-     * A status page's SAML and OIDC providers are one Single Sign-On page,
-     * a tab each (#9130), where they were two entries, SSO and OIDC.
+     * A status page's Access, Private Users, Single Sign-On (SAML & OIDC) and
+     * SCIM live as tabs under Advanced -> Access & Security.
      */
-    const sso: number = statusSecurity.indexOf('title: "Single Sign-On"');
-    const scim: number = statusSecurity.indexOf('title: "SCIM"');
+    const sso: number = statusViewTabs.indexOf(
+      'translationKey("Single Sign-On")',
+    );
+    const scim: number = statusViewTabs.indexOf('translationKey("SCIM")');
 
-    expect(status).toContain('<SideMenuSection title="Security">');
+    expect(status).toContain('<SideMenuSection title="Advanced">');
+    expect(statusAdvanced).toContain('title: "Access & Security"');
     expect(sso >= 0 && sso < scim).toBe(true);
-    expect(statusSecurity.slice(0, scim)).not.toContain('title: "OIDC"');
+    expect(statusViewTabs.slice(0, scim)).not.toContain(
+      'translationKey("OIDC")',
+    );
 
     /*
      * A project's OpenID Connect providers are on its SSO page, under the
@@ -1449,7 +1461,9 @@ describe("the SSO guide", () => {
     expect(english(SSO)).toContain(
       "2. In OneUptime, go to **Project Settings** > **Security** > **SSO**. Under the SAML providers, click **Add OIDC Provider**.",
     );
-    expect(english(SCIM)).toContain("Navigate to **Security** > **SCIM**");
+    expect(english(SCIM)).toContain(
+      "Navigate to **Advanced** > **Access & Security** and open the **SCIM** tab",
+    );
   });
 
   /*

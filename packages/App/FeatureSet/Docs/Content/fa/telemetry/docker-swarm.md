@@ -73,7 +73,7 @@ chmod +x inventory-snapshot.sh
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ docker compose logs --tail 50 oneuptime-docker-swarm-agent oneuptime-docker-swar
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` یا نمونه خودمیزبان شما. اگر نمونه فقط HTTP دارد، از `http://` و پورتش استفاده کنید. |
-| `ONEUPTIME_SERVICE_TOKEN` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | خیر | نام خوشه در OneUptime، و کلیدی که داده‌های هر گره با آن به هم می‌پیوندند: به‌صورت ویژگی منبع `docker.swarm.cluster.name` روی همه‌چیز مُهر زده می‌شود. ثابتش نگه دارید: تغییرش در آینده خوشه دومی ثبت می‌کند. پیش‌فرض آن `docker-swarm` است. |
 | `DOCKER_SWARM_NODE_NAME` | خیر | نام گره، که به‌صورت ویژگی منبع `docker.swarm.node.name` روی متریک‌ها و لاگ‌های کانتینرهایش مُهر زده می‌شود و یک [مانیتور Docker Swarm](/docs/monitor/docker-swarm-monitor#تنظیمات-مانیتور) بر پایه آن فیلتر می‌کند. اسکریپت نصب آن را روی نام میزبان گره تنظیم می‌کند، همان‌طور که `docker node ls` نشانش می‌دهد. خالی: هیچ نام گره‌ای مُهر زده نمی‌شود. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | خیر | اینکه پیمایشگر موجودی هر چند وقت یک عکس فوری می‌گیرد، بر حسب ثانیه. پیش‌فرض آن `300` است. |
@@ -221,7 +221,7 @@ docker compose down
 
 ## عامل هوش مصنوعی
 
-فایل `docker-compose.yml` مربوط به swarm (و `install.sh`) **عامل هوش مصنوعی Docker Swarm** را هم اجرا می‌کند: کانتینر سوم، `oneuptime-docker-swarm-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`)، که فرمان‌های فقط‌خواندنی `docker` درخواستی OneUptime AI را هنگام بررسی یک حادثه یا هشدار روی این خوشه اجرا می‌کند — `docker node ls`، `docker service ps web --no-trunc`، `docker service logs --tail 200 web` — و فقط اگر اجازه دهید، اصلاح‌هایی مانند راه‌اندازی دوباره تدریجی یک سرویس نام‌برده را اعمال می‌کند. همان `ONEUPTIME_URL`، `ONEUPTIME_SERVICE_TOKEN` و `DOCKER_SWARM_CLUSTER_NAME` کالکتور را می‌خواند، پس دقیقاً به همین خوشه خدمت می‌کند، و در OneUptime در صفحه **هوش مصنوعی** > **عامل هوش مصنوعی** خوشه نمایان می‌شود.
+فایل `docker-compose.yml` مربوط به swarm (و `install.sh`) **عامل هوش مصنوعی Docker Swarm** را هم اجرا می‌کند: کانتینر سوم، `oneuptime-docker-swarm-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`)، که فرمان‌های فقط‌خواندنی `docker` درخواستی OneUptime AI را هنگام بررسی یک حادثه یا هشدار روی این خوشه اجرا می‌کند — `docker node ls`، `docker service ps web --no-trunc`، `docker service logs --tail 200 web` — و فقط اگر اجازه دهید، اصلاح‌هایی مانند راه‌اندازی دوباره تدریجی یک سرویس نام‌برده را اعمال می‌کند. همان `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY` و `DOCKER_SWARM_CLUSTER_NAME` کالکتور را می‌خواند، پس دقیقاً به همین خوشه خدمت می‌کند، و در OneUptime در صفحه **هوش مصنوعی** > **عامل هوش مصنوعی** خوشه نمایان می‌شود.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** همین که عامل وصل شود، OneUptime AI حادثه‌ها و هشدارهای این خوشه را با آن بررسی می‌کند و **نمای کلی** خوشه وضعیت عامل را نشان می‌دهد. برای توقف، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید (**تغییر** زیر **کارهای مجاز هوش مصنوعی** در صفحه عامل هوش مصنوعی روشش را نشان می‌دهد)، یا عامل را کنار بگذارید.
 - مانند پیمایشگر موجودی، **باید روی یک گره مدیر اجرا شود**: فرمان‌های گره، سرویس و وظیفه فقط روی گره‌های مدیر کار می‌کنند. روی یک گره کارگر هیچ چیزی اجرا نمی‌کند و تا گره مدیر نشود برای خوشه ثبت نمی‌شود (`/status` آن دلیلش را می‌گوید). برای هر خوشه یکی اجرا کنید.
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details خوشه هرگز نمایان نمی‌شود
-نخست اسکریپت تشخیصی را اجرا کنید. وگرنه لاگ‌های کالکتور را بخوانید (`docker compose logs oneuptime-docker-swarm-agent`)، بررسی کنید که `ONEUPTIME_SERVICE_TOKEN` و `ONEUPTIME_URL` در `.env` درست باشند، و اینکه گره به نشانی OneUptime شما می‌رسد.
+نخست اسکریپت تشخیصی را اجرا کنید. وگرنه لاگ‌های کالکتور را بخوانید (`docker compose logs oneuptime-docker-swarm-agent`)، بررسی کنید که `ONEUPTIME_INGESTION_KEY` و `ONEUPTIME_URL` در `.env` درست باشند، و اینکه گره به نشانی OneUptime شما می‌رسد.
 :::
 
 :::details هیچ موجودی‌ای نمایان نمی‌شود

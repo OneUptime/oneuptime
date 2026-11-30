@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### De exportpagina openen
 
-Ga voor een project naar **Projectinstellingen → Auditlogboeken → Export**. Ga voor de hele instantie in het Admin Dashboard naar **Instellingen → Export van auditlogboek**.
+Ga voor een project naar **Projectinstellingen → Beveiliging → Auditlogboeken** en open het tabblad **Export**. Ga voor de hele instantie in het Admin Dashboard naar **Instellingen → Export van auditlogboek**.
 
 ### Een bestemming kiezen
 

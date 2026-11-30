@@ -99,11 +99,11 @@ Under **Del** kopierer du lenken og sender den til dem som skal bruke skjemaet. 
 | **Bygg** | Skjemaets navn og beskrivelse, **Merkevare** (logo og favikon, slått sammen) og byggeverktøyet: spørsmålene, spørsmålspaletten og **Forhåndsvisning**. |
 | **Maler** | Navngitte sett med svar man kan starte skjemaet fra, hvordan hver mal stiller spørsmålene, malen skjemaet åpner med, og hver mals egen lenke. |
 | **Ved innsending** | Hva hver innsending oppretter, og hvordan hvert felt fylles ut. **Rediger innstillinger** endrer standardverdiene og det som alltid gjelder. |
+| **Innsendinger** | Hver innsending gjennom skjemaet, nyeste først, med svarene og det den opprettet. |
 | **Del** | **Tar imot innsendinger**, **Delingslenke**, **Hvem som kan åpne dette skjemaet**, meldingen som vises etter innsending, og, under **Flere innstillinger**, **IP-tillatelsesliste**. |
 | **Egendefinerte domener** | Skjemaets egne domener, som `report.acme.com`, med DNS-postene og sertifikatene deres. Se [Egendefinerte domener](/docs/forms/sharing-and-security#egendefinerte-domener). |
 | **Private brukere** | Personene som kan logge på for å åpne skjemaet, når bare personer som logger inn, kan åpne det. Se [Bare personer som logger inn](/docs/forms/sharing-and-security#bare-personer-som-logger-inn). |
 | **Enkel pålogging** | SAML- og OpenID Connect-identitetsleverandørene som logger personer på skjemaet, og **Krev SSO for å logge på**. |
-| **Innsendinger** | Hver innsending gjennom skjemaet, nyeste først, med svarene og det den opprettet. |
 | **Dupliser skjema** | Under **Avansert**: en kopi av skjemaet, navngitt for deg, med spørsmålene, malene, innstillingene under Ved innsending, merkevaren, takkemeldingen og IP-tillatelseslisten, og en egen lenke. Kopien starter avslått og åpner i byggeverktøyet. |
 | **Revisjonslogger** | Under **Avansert**: hver endring av skjemaet, de egendefinerte domenene og innsendingene, hvem som gjorde den, og når. |
 | **Slett skjema** | Sletting av skjemaet, under **Avansert**. Innsendingene slettes sammen med det; hendelsene det opprettet, gjør ikke det. |

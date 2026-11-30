@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | 변수 | 필수 | 설명 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 예 | OneUptime URL(예: `https://oneuptime.com` 또는 자체 호스팅 인스턴스). 인스턴스가 HTTP 전용이면 `http://`와 해당 포트를 사용하세요. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
+| `ONEUPTIME_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
 | `PROXMOX_CLUSTER_NAME` | 예 | OneUptime에서의 클러스터 이름으로, 모든 메트릭에 `proxmox.cluster.name` 리소스 속성으로 붙습니다. 바꾸지 마세요. 나중에 바꾸면 별도의 클러스터가 등록됩니다. 기본값은 `proxmox-cluster`입니다. |
 | `PVE_HOST` | 예 | 익스포터가 클러스터를 읽고 AI 에이전트가 쿼리하는 Proxmox VE API를 가진 노드입니다. 예: `192.168.1.10`. 그 API가 응답하지 않는 동안에는 둘 다 `PVE_NODES`에서 응답하는 다음 노드를 사용합니다. |
 | `PVE_NODES` | 클러스터인 경우 | 각 노드 자체의 API 주소를 쉼표로 구분해 대괄호 안에 넣습니다. 예: `[192.168.1.10,192.168.1.11,192.168.1.12]`. 익스포터는 부팅 시 시작, 복제, 구독을 자신이 묻는 노드에 대해서만 읽으므로 각 노드에 차례로 묻고, `PVE_HOST`가 다운되면 에이전트는 이 중 다음 노드에서 클러스터를 읽습니다. 기본값은 `PVE_HOST` 하나뿐이며, 단일 노드라면 이것으로 충분합니다. |

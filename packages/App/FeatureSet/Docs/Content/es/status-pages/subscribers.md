@@ -371,7 +371,7 @@ Las notificaciones de los incidentes y de los episodios de incidentes (creado, c
 - **Se llega a todos los suscriptores.** Los suscriptores de una página de estado se leen de 10.000 en 10.000 hasta el último, con 20 mensajes en curso a la vez. Una notificación deja de iniciar mensajes nuevos 20 minutos después de empezar: las páginas de estado y los suscriptores a los que no llegó para entonces se listan como no enviados, y se marca como **Fallido**.
 - **Los recuentos se registran por página de estado.** El mensaje de estado lista, para cada página de estado, cuántos mensajes se enviaron y fallaron en cada canal, por ejemplo `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` La entrada **Notificación a suscriptores enviada** de la actividad del incidente lista los mismos recuentos con el asunto con el que salió el correo de cada página. **Registros de notificación** en cada página de estado muestra cada mensaje.
 
-Las notificaciones de mantenimiento programado y de anuncios todavía no se cuentan así. Sus mensajes se entregan a los remitentes sin esperar respuesta, así que **Notificaciones enviadas** significa que se entregaron, y un envío llega como mucho a 10.000 suscriptores de cada página de estado.
+Las notificaciones de mantenimiento programado y de anuncios todavía no se cuentan así. Sus mensajes se entregan a los remitentes en lotes paginados sin esperar respuesta, así que **Notificaciones enviadas** significa que se entregaron.
 
 ### Envíos interrumpidos
 

@@ -143,7 +143,7 @@ Zwei Dinge, bevor Sie die Zahlen lesen:
 
 ## Der Tab Nutzung
 
-Öffnen Sie **Produkte → KI / LLM** und gehen Sie zu **Nutzung**. Er reiht **Mitarbeiter**, **Team**, **Modell**, **Anbieter** und **Anwendung / Dienst** nach Ausgaben, über die letzten 7 Tage, wenn Sie keinen anderen Zeitraum wählen. Aufrufe, die niemanden nennen, werden unter **Nicht zugeordnet** gezählt: Eine große Zeile **Nicht zugeordnet** zeigt Ihnen, welches Tool noch eine Identität braucht.
+Öffnen Sie **Produkte → LLM-Observability** und gehen Sie zu **Nutzung**. Er reiht **Mitarbeiter**, **Team**, **Modell**, **Anbieter** und **Anwendung / Dienst** nach Ausgaben, über die letzten 7 Tage, wenn Sie keinen anderen Zeitraum wählen. Aufrufe, die niemanden nennen, werden unter **Nicht zugeordnet** gezählt: Eine große Zeile **Nicht zugeordnet** zeigt Ihnen, welches Tool noch eine Identität braucht.
 
 ### Metriken der Coding-Assistenten werden neben den Aufrufen Ihrer Apps gezählt
 

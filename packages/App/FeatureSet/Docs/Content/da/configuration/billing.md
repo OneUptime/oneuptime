@@ -82,8 +82,7 @@ Klik på **Tilføj betalingsmetode** på kortet **Betalingsmetoder**.
 Indtast betalingsoplysningerne, og klik på **Save payment method**. Den metode, du tilføjer, bliver standard, og når du tilføjer en, slås betaling efter forbrug til. Det ændrer ikke din plan.
 :::
 
-- **Indstil som standard** gør en anden metode på listen til den, fakturaer trækkes på.
-- **Re-sync Autopay**, på standardmetoden, retter en fornyelse, der stadig trækker på et ældre kort.
+- **Indstil som standard** gør en anden metode på listen til den, fakturaer og abonnementsfornyelser trækkes fra.
 - Projektet beholder mindst én betalingsmetode: tilføj en anden, før du sletter den sidste.
 
 ## Faktureringsadresse og faktura-e-mail

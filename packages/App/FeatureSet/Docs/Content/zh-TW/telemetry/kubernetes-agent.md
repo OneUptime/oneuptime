@@ -903,7 +903,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | 值 | 預設 | 作用 |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | 以唯讀 RBAC（整個叢集範圍）執行 Kubernetes AI 代理程式。`false` 會移除它。 |
+| `aiAgent.enabled` | `false` | 以唯讀 RBAC（整個叢集範圍）執行 Kubernetes AI 代理程式。`false` 會移除它。 |
 | `aiAgent.investigation` | 未設定（`true`） | OneUptime AI 在調查時是否執行唯讀的 `kubectl`。叢集的 AI 代理程式頁面會以唯讀方式顯示它。 |
 | `aiAgent.fixes` | 未設定（`off`） | `off`、`ask-for-approval`、`automatic` 或 `bypass-approval`。除 `off` 外的每個等級都會授予下面的寫入動詞。叢集的 AI 代理程式頁面會以唯讀方式顯示它。 |
 | `aiAgent.remediation.enabled` | `false` | 已被 `aiAgent.fixes` 取代，只在後者未設定時讀取。也會授予 OneUptime AI 的修正所用的寫入動詞：對 Deployments、StatefulSets、DaemonSets、ReplicaSets（及其 scale 子資源）、Jobs、CronJobs、Pods 和 HPA 的 patch/update；對 Jobs 和 HPA 的 create；只對 Pods 和 Jobs 的 delete。它從不授予 Secrets、`exec`、`attach`、`port-forward`、CRD 或 RBAC 寫入權限，因此對任何其他類型的變更——刪除 Deployment、為 Service 或 ConfigMap 加上標籤——即使獲得核准也會以 `Forbidden` 失敗。 |
@@ -1123,7 +1123,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | 網路流量序列加倍 |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | 更多 Prometheus 抓取工作 |
 
-而成本可觀測性（`cost.enabled`）則是預設開啟的：三個小型 Pod、每個容器每小時一列成本，以及對每個節點、磁碟區和負載平衡器各一個價格序列的抓取。如果你不使用它，請用 `--set cost.enabled=false` 關閉它。
+成本可觀測性（`cost.enabled`）同樣預設關閉：開啟它會增加三個小型 Pod、每個容器每小時一列成本，以及對每個節點、磁碟區和負載平衡器各一個價格序列的抓取。需要時可用 `--set cost.enabled=auto`（或 `--set profile=full`）開啟它。
 
 ### 對追蹤取樣而不是捨棄
 

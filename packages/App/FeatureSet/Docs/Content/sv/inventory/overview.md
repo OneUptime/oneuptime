@@ -62,6 +62,7 @@ En relation som OneUptime har upptäckt tas bort när den inte har setts igen p�
 | --- | --- |
 | **Översikt** | Hur många objekt du har, vad de är, hur många som har tystnat och vad som lades till senast. |
 | **Alla objekt** | Alla objekt. Sök på namn, beskrivning eller identitetsnyckel, avgränsa listan efter typ, källa, status, var ett objekt finns eller anpassat fält, och lägg till ett objekt manuellt. |
+| **Flotta** | Varje ansluten agent, insamlare, anpassad sond, Runner samt moln-, säkerhets- eller dataanslutning i en vy, med hälsa, versionsstatus och snabb vägledning för uppgradering eller felsökning. |
 | **Hanterade enheter** | Dina MDM-anslutningar – Esper, Microsoft Intune, Workspace ONE UEM och SOTI MobiControl – och varje enhet som de importerar, med dess status, grupp, modell och operativsystem. |
 | **Topologi** | Hur objekten hänger ihop: tjänster, vad de anropar, och de värdar, poddar och enheter de körs på. |
 | **Tystnat** | De objekt som inget har hörts från på mer än ett dygn: upptäckta objekt som inte har skickat någon telemetri och enheter som har slutat checka in hos sin MDM. |

@@ -128,6 +128,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+هر نمونهٔ OneUptime اسکریپت نصب نسخهٔ خودش را ارائه می‌دهد: فرمان زیر آن را از `https://oneuptime.com` دانلود می‌کند، بنابراین در OneUptime خودمیزبان آن را با نشانی خودتان جایگزین کنید. اسکریپت نصب اول با نام `install.sh` ذخیره می‌شود تا بتوانید پیش از اجرا آن را بخوانید.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. بررسی کنید که عامل متصل است
 
 به **رانبوک‌ها ← Runnerها** برگردید. ظرف یک دقیقه پس از شروع کانتینر، **وضعیت** Runner باید **متصل** را با یک **آخرین مشاهده** تازه نشان دهد. در صفحه خود Runner، کارت **وضعیت Runner** مقدار **نسخه Runner** و **میزبان** آن را نشان می‌دهد. اگر همچنان **هرگز متصل نشده** یا **قطع‌شده** را نشان دهد، [عیب‌یابی](#عیبیابی) را ببینید.

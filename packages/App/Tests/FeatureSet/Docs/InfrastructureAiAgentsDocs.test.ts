@@ -2104,9 +2104,9 @@ describe("Infrastructure AI Agents docs", (): void => {
             return match[1] as string;
           },
         ),
-      ).toEqual(["Logs", "AI agent"]);
+      ).toEqual(["Activity", "AI agent"]);
       expect(words).toContain(
-        "A cloud account's **AI** section has two pages, **Logs** and **AI agent**,",
+        "A cloud account's **AI** section has two pages, **Activity** and **AI agent**,",
       );
 
       /*

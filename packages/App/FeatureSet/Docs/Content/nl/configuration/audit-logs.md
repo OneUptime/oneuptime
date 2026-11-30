@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### De instellingen van het auditlogboek openen
 
-Ga naar **Projectinstellingen → Auditlogboeken → Instellingen**. **Auditlogboeken** is bij het begin ingeklapt in het zijmenu: klik erop om het te openen.
+Ga naar **Projectinstellingen → Beveiliging → Auditlogboeken** en open het tabblad **Instellingen**. **Beveiliging** is standaard ingeklapt in het zijmenu: klik erop om het te openen.
 
 ### De instellingen bewerken
 
@@ -60,7 +60,7 @@ Een wijziging van deze instellingen geldt binnen een minuut.
 
 ## Het auditlogboek lezen
 
-**Projectinstellingen → Auditlogboeken → Auditlogboeken** toont elke vermelding van het project, de nieuwste eerst:
+**Projectinstellingen → Beveiliging → Auditlogboeken** toont elke vermelding in het project, nieuwste eerst:
 
 | Kolom | Wat die toont |
 | --- | --- |

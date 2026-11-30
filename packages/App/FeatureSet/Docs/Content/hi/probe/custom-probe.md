@@ -50,6 +50,8 @@ sequenceDiagram
 
 इसे चुनी हुई मशीन पर प्रोब की ID और कुंजी के साथ चलाएँ। अगर आप OneUptime खुद होस्ट करते हैं, तो `ONEUPTIME_URL` को `https://oneuptime.com` की जगह अपने इंस्टॉलेशन के URL पर सेट करें।
 
+हर OneUptime अपनी रिलीज़ की इंस्टॉल स्क्रिप्ट ख़ुद देता है: नीचे दिया कमांड उसे `https://oneuptime.com` से डाउनलोड करता है, इसलिए सेल्फ़-होस्टेड OneUptime पर इस पते को अपने URL से बदलें। इंस्टॉल स्क्रिप्ट पहले `install.sh` के रूप में सहेजी जाती है, ताकि आप उसे चलाने से पहले पढ़ सकें।
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 फिर इसे `kubectl apply -f oneuptime-probe.yaml` से लागू करें।
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 होस्ट नेटवर्किंग (`--network host`, `network_mode: host`) से प्रोब होस्ट का अपना नेटवर्क इस्तेमाल करता है, IPv6 समेत। होस्ट नेटवर्किंग के बिना चलाने से पहले [IPv6 गंतव्यों की निगरानी](#ipv6-गंतव्यों-की-निगरानी) पढ़ें।

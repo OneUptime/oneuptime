@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Docker के बिना, `systemctl status oneuptime-openstack-agent oneuptim
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `OPENSTACK_CLOUD_NAME` | हाँ | OneUptime में क्लाउड का नाम, हर मेट्रिक पर `openstack.cloud.name` रिसोर्स एट्रिब्यूट के रूप में लगा। इसे स्थिर रखें: इसे बदलने से नया क्लाउड पंजीकृत होता है। डिफ़ॉल्ट `openstack` है। |
 | `OPENSTACK_AUTH_URL` | साथ वाला एक्सपोर्टर | इंस्टॉल स्क्रिप्ट का एक जवाब: Keystone auth URL। अगर `/v3` नहीं है तो जोड़ दिया जाता है। |
 | `OPENSTACK_EXPORTER_CLOUDS` | हाँ | क्षेत्र, वर्गाकार कोष्ठकों में, जैसे `[RegionOne,RegionTwo]`, हर एक `clouds.yaml` प्रविष्टि का नाम। डिफ़ॉल्ट `[RegionOne]` है। |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-बिना आर्गुमेंट के स्क्रिप्ट मशीन को देखती है, और बता न पाने पर पूछती है। यह आपका OneUptime URL, इंजेशन कुंजी, क्लाउड का नाम, जो वही होना चाहिए जो क्लाउड का OneUptime में है, और यह मशीन किस क्षेत्र की सेवा करती है, पूछती है। हर जवाब एनवायरनमेंट वेरिएबल के रूप में भी काम करता है, इसलिए पूरे बेड़े पर रन कुछ नहीं पूछता: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` और `OPENSTACK_LOGS_PROFILE`। इसे फिर से चलाना अपग्रेड है, और हर जवाब रखता है।
+बिना आर्गुमेंट के स्क्रिप्ट मशीन को देखती है, और बता न पाने पर पूछती है। यह आपका OneUptime URL, इंजेशन कुंजी, क्लाउड का नाम, जो वही होना चाहिए जो क्लाउड का OneUptime में है, और यह मशीन किस क्षेत्र की सेवा करती है, पूछती है। हर जवाब एनवायरनमेंट वेरिएबल के रूप में भी काम करता है, इसलिए पूरे बेड़े पर रन कुछ नहीं पूछता: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` और `OPENSTACK_LOGS_PROFILE`। इसे फिर से चलाना अपग्रेड है, और हर जवाब रखता है।
 
 | वेरिएबल | यह किसलिए है |
 | --- | --- |

@@ -100,16 +100,16 @@ Ein Server- / VM-Monitor nutzt den geheimen Schlüssel des Monitors; Hosts nutzt
 
 ## Website-, API-, Synthetic- oder Real User Monitoring?
 
-Die ersten drei führen Prüfungen nach Zeitplan von Probes aus. Das vierte misst, was echte Browser und mobile Apps tatsächlich erleben.
+Die ersten drei führen Prüfungen nach Zeitplan von Sonden aus. Das vierte misst, was echte Browser und mobile Apps tatsächlich erleben.
 
 | Wahl | Wie es prüft | Verwenden, wenn |
 | --- | --- | --- |
-| [Website-Monitor](/docs/monitor/website-monitor) | Ruft eine URL über eine Probe auf und prüft HTTP-Status, Antwortzeit, Header und Seitentext. | Sie schnelle Verfügbarkeitsprüfungen für eine Webseite oder einen Shop möchten. |
+| [Website-Monitor](/docs/monitor/website-monitor) | Ruft eine URL über eine Sonde auf und prüft HTTP-Status, Antwortzeit, Header und Seitentext. | Sie schnelle Verfügbarkeitsprüfungen für eine Webseite oder einen Shop möchten. |
 | [API-Monitor](/docs/monitor/api-monitor) | Sendet eine HTTP-Anfrage mit eigener Methode, Headern und Body und wertet JSON-Felder, Status und Latenz aus. | Sie REST-, GraphQL- oder Webhook-Endpunkte überprüfen wollen. |
 | [Synthetic-Monitor](/docs/monitor/synthetic-monitor) | Führt ein Playwright-Skript in einem echten Headless-Browser über mehrstufige Abläufe wie Anmeldung und Checkout aus. | Sie interaktive Nutzerabläufe, JavaScript-Rendering oder Screenshots testen müssen. |
 | [Real User Monitoring](/docs/rum/index) | Erfasst Seitenladezeiten, Core Web Vitals, Netzwerkaufrufe und Frontend-Fehler echter Besuchersitzungen. | Sie sehen möchten, wie echte Nutzer Ihre App über Geräte und Regionen hinweg erleben. |
 
-Nutzen Sie Probes, um Ausfälle auch ohne Datenverkehr zu erkennen, und Real User Monitoring für das echte Nutzererlebnis.
+Nutzen Sie Sonden, um Ausfälle auch ohne Datenverkehr zu erkennen, und Real User Monitoring für das echte Nutzererlebnis.
 
 ## Drop-Filter, Scrub-Regel, Log-Pipeline oder Scrub It?
 

@@ -1576,7 +1576,7 @@ describe("the registry page", () => {
     );
 
     expect(job).toContain(
-      "needs: [generate-build-number, read-version, terraform-provider-e2e]",
+      "needs: [generate-build-number, read-version, generate-terraform-provider, terraform-provider-e2e, terraform-provider-build]",
     );
     expect(job).toContain(
       'VERSION="${{needs.read-version.outputs.major_minor}}"',

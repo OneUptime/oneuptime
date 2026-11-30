@@ -1341,17 +1341,22 @@ test("the custom-domain server blocks also carry immutable caching for chunks an
 const AI_GENERATION_LOCATION_SPEC =
   '~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)"';
 
+const CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC =
+  '~ "^/api/(status-page-domain|dashboard-domain|form-domain)/(verify-cname|check-dns|order-ssl|reissue-ssl)(/|$)"';
+
 /*
  * Every location in the primary ingress that overrides nginx's 60s default
  * proxy_read_timeout/proxy_send_timeout, and why it needs to. Pinned exactly,
  * in both directions.
  *
- * Synchronous AI endpoints get 300s via their dedicated regex location, while
- * regular /api requests fail fast at nginx's 60s default. /mcp is bounded at
- * 120s instead of 86400s so stale SSE connections do not pin workers for 24h.
+ * Synchronous AI endpoints and custom-domain verification/SSL endpoints get
+ * 300s via their dedicated regex locations, while regular /api requests fail
+ * fast at nginx's 60s default. /mcp is bounded at 120s instead of 86400s so
+ * stale SSE connections do not pin workers for 24h.
  */
 const PROXY_TIMEOUT_LOCATIONS = {
   [AI_GENERATION_LOCATION_SPEC]: "300s", // synchronous LLM generation/chat endpoints — GH#3434
+  [CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC]: "300s", // custom-domain DNS verification and ACME SSL orders — GH#1692
   "/mqtt": "300s", // device-controlled keepalive intervals
   "/mcp": "120s", // bounded MCP SSE connections
 };
@@ -1410,6 +1415,32 @@ test("the AI /api ingress waits out a synchronous AI generation while regular /a
     "/api",
     "regular /api traffic must stay on location /api (60s default timeout)",
   );
+
+  for (const domainResource of [
+    "status-page-domain",
+    "dashboard-domain",
+    "form-domain",
+  ]) {
+    for (const action of [
+      "verify-cname",
+      "check-dns",
+      "order-ssl",
+      "reissue-ssl",
+    ]) {
+      const domainPath = `/api/${domainResource}/${action}/00000000-0000-4000-8000-000000000000`;
+      assert.equal(
+        resolveLocation(locations, domainPath).spec,
+        CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC,
+        `${domainPath} must land in the 300s custom-domain verification location`,
+      );
+    }
+
+    assert.equal(
+      resolveLocation(locations, `/api/${domainResource}/get-list`).spec,
+      "/api",
+      `/api/${domainResource}/get-list must stay on location /api (60s default timeout)`,
+    );
+  }
 
   const aiLocation = locations.find((location) => {
     return location.spec === AI_GENERATION_LOCATION_SPEC;

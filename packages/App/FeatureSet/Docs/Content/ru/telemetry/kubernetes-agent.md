@@ -903,7 +903,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | Значение | По умолчанию | Что делает |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Запускает ИИ-агент Kubernetes с RBAC только для чтения (на весь кластер). `false` удаляет его. |
+| `aiAgent.enabled` | `false` | Запускает ИИ-агент Kubernetes с RBAC только для чтения (на весь кластер). `false` удаляет его. |
 | `aiAgent.investigation` | не задано (`true`) | Выполняет ли OneUptime AI `kubectl` только для чтения во время расследования. Страница ИИ-агента кластера показывает это только для чтения. |
 | `aiAgent.fixes` | не задано (`off`) | `off`, `ask-for-approval`, `automatic` или `bypass-approval`. Каждый уровень, кроме `off`, даёт перечисленные ниже глаголы записи. Страница ИИ-агента кластера показывает это только для чтения. |
 | `aiAgent.remediation.enabled` | `false` | Устарело в пользу `aiAgent.fixes` и читается, только пока оно не задано. Дополнительно даёт глаголы записи, которые используют исправления OneUptime AI: patch/update для Deployments, StatefulSets, DaemonSets, ReplicaSets (и их подресурса scale), Jobs, CronJobs, Pods и HPA; create для Jobs и HPA; delete только для Pods и Jobs. Оно никогда не даёт Secrets, `exec`, `attach`, `port-forward`, CRD и запись RBAC, поэтому изменение любого другого вида — удаление Deployment, установка метки на Service или ConfigMap — завершается ошибкой `Forbidden` даже после одобрения. |
@@ -1123,7 +1123,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | Удваивает ряды сетевых потоков |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Дополнительные задания опроса Prometheus |
 
-Наблюдаемость затрат (`cost.enabled`), напротив, включена по умолчанию: три небольших пода, почасовая строка затрат на каждый контейнер и опрос одного ценового ряда на каждый узел, том и балансировщик нагрузки. Если вы ею не пользуетесь, выключите её с помощью `--set cost.enabled=false`.
+Наблюдаемость затрат (`cost.enabled`) также выключена по умолчанию: её включение добавляет три небольших пода, почасовую строку затрат на каждый контейнер и опрос одного ценового ряда на каждый узел, том и балансировщик нагрузки. Включите её с помощью `--set cost.enabled=auto` (или `--set profile=full`), когда она понадобится.
 
 ### Сэмплируйте трассировки вместо отбрасывания
 

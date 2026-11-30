@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Abrir la página de exportación
 
-Para un proyecto, vaya a **Ajustes del proyecto → Registros de auditoría → Exportar**. Para toda la instancia, vaya a **Ajustes → Exportación del registro de auditoría** en el Admin Dashboard.
+Para un proyecto, vaya a **Ajustes del proyecto → Seguridad → Registros de auditoría** y abre la pestaña **Exportar**. Para toda la instancia, vaya a **Ajustes → Exportación del registro de auditoría** en el Admin Dashboard.
 
 ### Elegir un destino
 

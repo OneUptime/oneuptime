@@ -2329,6 +2329,32 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         client_max_body_size 50M;
     }
 
+    # Custom-domain verification and SSL endpoints (status pages, dashboards,
+    # forms). Check now runs HTTP/HTTPS reachability checks, multi-hop DNS
+    # lookups, and waits up to 25s for an ACME certificate order — up to 99s
+    # worst case (see CustomDomainReports.test.ts, GH#1692), which exceeds
+    # nginx's 60s default. Keeping 300s on these endpoints prevents gateway
+    # timeouts while regular /api traffic still fails fast at 60s.
+    location ~ "^/api/(status-page-domain|dashboard-domain|form-domain)/(verify-cname|check-dns|order-ssl|reissue-ssl)(/|$)" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        # enable WebSockets
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_pass ${BACKEND_APP_TARGET};
+
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+
+        client_max_body_size 50M;
+    }
+
     location /api {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};

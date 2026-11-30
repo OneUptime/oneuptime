@@ -798,7 +798,7 @@ describe("the Incoming Call Policy page", () => {
       'title: "Phone Numbers for Incoming Call Routing"',
     );
     expect(numbers).toContain(
-      "Only one verified phone number is allowed per project.",
+      "Manage phone numbers that receive routed incoming calls for this project. Verified Call notification phone numbers are also reused automatically, or you can save a dedicated number below.",
     );
 
     expect(page).toContain(

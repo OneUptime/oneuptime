@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Ouvrez **Produits → IA / LLM**, sous **Observabilité**. Le produit compte sept onglets :
+Ouvrez **Produits → Observabilité LLM**, sous **Observabilité**. Le produit compte sept onglets :
 
 | Onglet | Ce qu'il montre |
 | --- | --- |
@@ -39,7 +39,7 @@ Dans la visionneuse de traces, le span de chaque appel d'IA a aussi un onglet **
 
 ## Trois façons d'entrer
 
-Toutes trois se trouvent sous **Produits → IA / LLM → Connecter**. Utilisez-en une, deux ou les trois : tout arrive dans les mêmes **Conversations**, **Utilisation**, **Alertes** et **Budgets**.
+Toutes trois se trouvent sous **Produits → Observabilité LLM → Connecter**. Utilisez-en une, deux ou les trois : tout arrive dans les mêmes **Conversations**, **Utilisation**, **Alertes** et **Budgets**.
 
 | Façon d'entrer | Ce que vous obtenez | Comment |
 | --- | --- | --- |

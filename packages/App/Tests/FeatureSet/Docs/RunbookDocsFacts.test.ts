@@ -2492,9 +2492,15 @@ describe("runbook variables", () => {
 
 describe("the runbook pages' configuration reference", () => {
   it("say how many executions a Worker runs at once", () => {
-    expect(RUNBOOK_FEATURE_INDEX).toContain("concurrency: 25,");
+    expect(RUNBOOK_FEATURE_INDEX).toContain(
+      'parseInt(process.env["RUNBOOK_CONCURRENCY"] || "", 10)',
+    );
+    expect(RUNBOOK_FEATURE_INDEX).toContain("? parsed : 25;");
+    expect(RUNBOOK_FEATURE_INDEX).toContain(
+      "concurrency: RUNBOOK_CONCURRENCY,",
+    );
     expect(CONFIGURATION).toContain(
-      "Each Worker process runs up to 25 executions at once; the number is fixed in the code",
+      "Each Worker process runs up to 25 executions at once by default; set `RUNBOOK_CONCURRENCY` to raise or lower it.",
     );
   });
 

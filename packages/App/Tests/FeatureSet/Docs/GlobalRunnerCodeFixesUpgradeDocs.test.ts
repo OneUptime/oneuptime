@@ -678,7 +678,10 @@ describe("the shared Runner is gone from the Helm chart", () => {
       ] as JSONObject
     )["keda"] as JSONObject;
 
-    expect(Object.keys(keda["properties"] as JSONObject)).toEqual(KEDA_FIELDS);
+    expect(Object.keys(keda["properties"] as JSONObject)).toEqual([
+      ...KEDA_FIELDS,
+      "behavior",
+    ]);
 
     const scaledObjects: string = source(
       `${CHART_DIR}/templates/keda-scaledobjects.yaml`,

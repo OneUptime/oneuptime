@@ -61,7 +61,7 @@ Das Seitenmenü eines Dienstes hat sechs Abschnitte:
 
 | Abschnitt | Seiten |
 | --- | --- |
-| **Grundlegend** | **Übersicht**: Anfragen, Fehlerrate und p95-Latenz aus seinen Spans, Diagramme und seine Details. **Empfehlungen**: fertige Monitore für den Dienst, passend zu seiner Sprache. **SLOs**: die SLOs, die seine Anfragen messen, und wo Sie eines erstellen können, das den Dienst bereits misst. **Eigentümer**: die Personen und Teams, die für ihn verantwortlich sind. **Feed**: alles, was ihm passiert ist, von seiner Entstehung bis zu jeder Änderung seitdem. |
+| **Grundlegend** | **Übersicht**: Anfragen, Fehlerrate und p95-Latenz aus seinen Spans, Diagramme, Laufzeit-Deployments, Katalog-Metadaten und Details. **Empfehlungen**: fertige Monitore für den Dienst, passend zu seiner Sprache. **Monitore**: die Monitore, die diesen Dienst überwachen, wo Sie bestehende Monitore verknüpfen oder einen neuen bereits verknüpften anlegen können. **Abhängigkeiten**: vorgelagerte Aufrufer sowie nachgelagerte Dienste, Datenbanken und Warteschlangen aus der Telemetrie. **SLOs**: die SLOs, die seine Anfragen messen, und wo Sie eines erstellen können, das den Dienst bereits misst. **Eigentümer**: die Personen und Teams, die für ihn verantwortlich sind. **Benutzerdefinierte Felder**: die eigenen benutzerdefinierten Metadatenfelder Ihres Projekts für den Dienst. **Feed**: alles, was ihm passiert ist, von seiner Entstehung bis zu jeder Änderung seitdem. |
 | **Telemetrie** | Seine **Protokolle**, **Sicherheitsereignisse**, **Traces**, **Metriken**, **Profile**, **Ausnahmen** und **Source Maps**, bereits auf diesen Dienst gefiltert. |
 | **Aktivität** | Die **Vorfälle**, **Warnungen** und Ereignisse der **Geplante Wartung**, die ihn betreffen. |
 | **Sicherheit** | **Datensicherheit**: die sensiblen Daten in den Logs, Traces und Ausnahmen des Dienstes und was zu beheben ist ([Sensible Daten in der Telemetrie](/docs/data-security/telemetry)). **Compliance**: wie diese Daten vor jedem Rahmenwerk dastehen, mit einem Schalter, der ein Rahmenwerk oder eine Anforderung für diesen Dienst ausschaltet ([Compliance der Datensicherheit](/docs/data-security/compliance#auf-der-seite-einer-ressource)). Der Abschnitt erscheint, sobald Datensicherheit die Telemetrie des Dienstes gescannt hat, und ist zunächst eingeklappt. |
@@ -83,11 +83,15 @@ Die **Übersicht** eines Dienstes hat eine Karte **Verwendet von**: die Monitore
 
 ### Umbenennen oder beschreiben
 
-Klicken Sie bei **Dienstdetails** auf **Details bearbeiten**, um **Name**, **Beschreibung** oder **Beschriftungen** zu ändern. Der Name muss weiterhin zum `service.name` passen, den seine Telemetrie meldet: Ändern Sie ihn auch in Ihrer OpenTelemetry-Einrichtung, sonst legt die nächste Telemetrie einen neuen Dienst an.
+Klicken Sie bei **Dienstdetails** auf **Details bearbeiten**, um **Anzeigename**, **Beschreibung**, **Dienstname (service.name)** oder **Beschriftungen** zu ändern. Telemetrie wird anhand von **Dienstname (service.name)** zugeordnet, sodass das Umbenennen des Anzeigenamens sicher ist und vorhandene Telemetrie mit demselben Dienst verknüpft bleibt.
 
 ### Farbe und Technologie-Stack wählen
 
 Klicken Sie bei **Diensteinstellungen** auf **Einstellungen bearbeiten**. Die **Dienstfarbe** kennzeichnet den Dienst in Diagrammen und Listen; ein neuer Dienst bekommt eine eigene. **Technologie-Stack** ist optional: Lassen Sie ihn leer, um die aus seiner Telemetrie erkannte Sprache zu zeigen.
+
+### Dienstkatalog-Metadaten festlegen
+
+Klicken Sie bei **Dienstkatalog** auf **Katalogdetails bearbeiten**, um **Dienststufe**, **Lebenszyklus**, **Standard-Bereitschaftsrichtlinie**, **Repository-URL** und **Primäre Runbook-URL** des Dienstes festzulegen.
 :::
 
 Dieselbe Seite enthält die Aufbewahrung des Dienstes, eingeklappt unter **Weitere Einstellungen**. Die Karten **Aufbewahrung von Telemetriedaten** und **Aufbewahrung nach Telemetrietyp** bewahren seine Telemetrie länger oder kürzer auf als die Standardaufbewahrung des Projekts. Sie gehören zur [Enterprise Edition](/docs/self-hosted/enterprise) und auf OneUptime Cloud zum Scale-Tarif; ohne sie zeigt die Seite, was sie hinzufügen, und der Dienst behält die Aufbewahrung des Projekts.

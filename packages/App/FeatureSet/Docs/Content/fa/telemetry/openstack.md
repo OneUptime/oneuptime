@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Everything is ready. Begin running and processing data.
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مثل `https://oneuptime.com` یا نمونه خودمیزبان شما. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
 | `OPENSTACK_CLOUD_NAME` | بله | نام ابر در OneUptime، که روی هر متریک به‌صورت ویژگی منبع `openstack.cloud.name` درج می‌شود. آن را ثابت نگه دارید: تغییرش یک ابر جدید ثبت می‌کند. پیش‌فرض `openstack` است. |
 | `OPENSTACK_AUTH_URL` | exporter همراه | پاسخی به اسکریپت نصب: نشانی auth Keystone. اگر `/v3` نباشد اضافه می‌شود. |
 | `OPENSTACK_EXPORTER_CLOUDS` | بله | مناطق، در کروشه، مثل `[RegionOne,RegionTwo]`، هر کدام نام یک ورودی `clouds.yaml`. پیش‌فرض `[RegionOne]` است. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-بدون آرگومان، اسکریپت به ماشین نگاه می‌کند، و اگر نتواند تشخیص دهد می‌پرسد. نشانی OneUptime شما، کلید دریافت داده، نام ابر که باید همان نامی باشد که ابر در OneUptime دارد، و منطقه‌ای که این ماشین به آن سرویس می‌دهد را می‌پرسد. هر پاسخ به‌صورت متغیر محیطی هم کار می‌کند، پس اجرا روی یک ناوگان چیزی نمی‌پرسد: `ONEUPTIME_URL`، `ONEUPTIME_TELEMETRY_INGESTION_KEY`، `OPENSTACK_CLOUD_NAME`، `OPENSTACK_REGION_NAME`، `OPENSTACK_NODE_NAME` و `OPENSTACK_LOGS_PROFILE`. اجرای دوباره همان ارتقاست، و هر پاسخ را نگه می‌دارد.
+بدون آرگومان، اسکریپت به ماشین نگاه می‌کند، و اگر نتواند تشخیص دهد می‌پرسد. نشانی OneUptime شما، کلید دریافت داده، نام ابر که باید همان نامی باشد که ابر در OneUptime دارد، و منطقه‌ای که این ماشین به آن سرویس می‌دهد را می‌پرسد. هر پاسخ به‌صورت متغیر محیطی هم کار می‌کند، پس اجرا روی یک ناوگان چیزی نمی‌پرسد: `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY`، `OPENSTACK_CLOUD_NAME`، `OPENSTACK_REGION_NAME`، `OPENSTACK_NODE_NAME` و `OPENSTACK_LOGS_PROFILE`. اجرای دوباره همان ارتقاست، و هر پاسخ را نگه می‌دارد.
 
 | متغیر | برای چیست |
 | --- | --- |

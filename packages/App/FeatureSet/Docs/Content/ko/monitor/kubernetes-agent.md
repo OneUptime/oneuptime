@@ -3,7 +3,7 @@
 OneUptime Kubernetes 에이전트는 클러스터의 메트릭, 이벤트, 파드 로그, eBPF로 수집한 애플리케이션 트레이스, 노드별 OS 메트릭을 수집해 OneUptime으로 보내는 Helm 차트입니다. `helm install` 한 번으로 배포되며 앱 코드를 바꿀 필요가 없습니다. [Kubernetes 모니터](/docs/monitor/kubernetes-monitor)는 에이전트가 보내는 데이터로 경고를 보냅니다.
 
 > [!NOTE]
-> 이 페이지와 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)는 동일한 OneUptime Kubernetes Agent Helm 차트를 설치합니다. 플랫폼 프리셋을 사용한 빠른 단계별 Helm 설치는 이 페이지를 이용하고, 모든 옵션·Amazon EKS 추가 기능·OpenShift·Kubernetes AI 에이전트가 담긴 공식 전체 참조 문서는 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)를 열어 보세요.
+> 이 페이지와 Kubernetes 에이전트는 동일한 OneUptime Kubernetes Agent Helm 차트를 설치합니다. 플랫폼 프리셋을 사용한 빠른 단계별 Helm 설치는 이 페이지를 이용하고, 모든 옵션·Amazon EKS 추가 기능·OpenShift·Kubernetes AI 에이전트가 담긴 공식 전체 참조 문서는 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)를 열어 보세요.
 
 :::cards
 - [에이전트 설치](#에이전트-설치): Helm을 사용한 네 단계.

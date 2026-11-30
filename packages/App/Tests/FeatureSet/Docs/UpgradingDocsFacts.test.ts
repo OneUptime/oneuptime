@@ -401,7 +401,7 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
     const compose: string = source("docker-compose.base.yml");
 
     expect(compose).toContain("image: valkey/valkey:9.1-alpine");
-    expect(compose).toContain('--save "" --appendonly no');
+    expect(compose.replace(/\s+/g, " ")).toContain('--save "" --appendonly no');
 
     const valkey: Record<string, unknown> = objectAt(
       yamlOf(`${CHART}/values.yaml`),

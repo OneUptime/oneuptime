@@ -103,7 +103,7 @@ Créez un fichier `.env` à côté d'eux. Il contient le secret du plugin ; gard
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 XO_SCHEME=https
 XO_ADDRESS=xo.example.com
 XO_OPENMETRICS_SECRET='your-plugin-secret'
@@ -189,7 +189,7 @@ Le script d'installation les écrit dans `/opt/oneuptime-xcp-ng-agent/.env` ; un
 | Variable | Obligatoire | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Oui | Votre URL OneUptime, comme `https://oneuptime.com` ou votre instance auto-hébergée. Utilisez `http://` et son port si l'instance ne parle que HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
+| `ONEUPTIME_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
 | `XO_URL` | Script d'installation | L'adresse de Xen Orchestra telle que vous l'ouvrez dans un navigateur, comme `https://xo.example.com` ou `https://10.0.0.5:8443`. Le script d'installation en déduit `XO_SCHEME` et `XO_ADDRESS`. |
 | `XO_SCHEME` | Non | `https`, la valeur par défaut. `http` seulement dans un labo : le secret traverse alors le réseau en clair. |
 | `XO_ADDRESS` | Oui | Le `host` ou le `host:port` de Xen Orchestra, sans schéma. |

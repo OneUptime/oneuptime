@@ -152,7 +152,7 @@ describe("the English measurements docs", () => {
     expect(section).not.toMatch(/Ending point\s*\|\s*Resolves to/);
   });
 
-  it("keep the settings table's Measurements row in plain words", () => {
+  it("keep the settings table's Fields & Workflow row naming measurements in plain words", () => {
     const page: string = fs.readFileSync(
       path.join(
         REPO_ROOT,
@@ -164,9 +164,12 @@ describe("the English measurements docs", () => {
     const row: string | undefined = page
       .split("\n")
       .find((line: string): boolean => {
-        return line.startsWith("| **Measurements**");
+        return line.startsWith("| **Fields & Workflow**");
       });
 
-    expect(row).toContain("time to acknowledge or time to resolve");
+    expect(row).toContain("measurements");
+    expect(page).toContain(
+      "[Measurements](#measurements): Time to acknowledge, resolve or mitigate, worked out for every incident.",
+    );
   });
 });

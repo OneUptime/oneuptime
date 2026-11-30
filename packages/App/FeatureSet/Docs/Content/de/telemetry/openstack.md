@@ -288,7 +288,7 @@ Dann eine `.env`-Datei:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Das Installationsskript schreibt diese nach `/opt/oneuptime-openstack-agent/.env
 | Variable | Erforderlich | Beschreibung |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Ihre OneUptime-URL, etwa `https://oneuptime.com` oder Ihre selbst gehostete Instanz. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
 | `OPENSTACK_CLOUD_NAME` | Ja | Der Name der Cloud in OneUptime, als Resource-Attribut `openstack.cloud.name` auf jede Metrik geschrieben. Halten Sie ihn stabil: Eine Änderung registriert eine neue Cloud. Standard ist `openstack`. |
 | `OPENSTACK_AUTH_URL` | Mitgelieferter Exporter | Eine Antwort auf das Installationsskript: die Keystone-Auth-URL. `/v3` wird ergänzt, falls es fehlt. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Ja | Die Regionen in eckigen Klammern, etwa `[RegionOne,RegionTwo]`, jede der Name eines `clouds.yaml`-Eintrags. Standard ist `[RegionOne]`. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Ohne Argument sieht sich das Skript die Maschine an und fragt, wenn es das nicht erkennen kann. Es fragt nach Ihrer OneUptime-URL, dem Ingestion-Schlüssel, dem Namen der Cloud, der der Name sein muss, den die Cloud in OneUptime hat, und der Region, die diese Maschine bedient. Jede Antwort funktioniert auch als Umgebungsvariable, ein Lauf über eine ganze Flotte fragt also nichts: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` und `OPENSTACK_LOGS_PROFILE`. Ein erneuter Lauf ist das Upgrade und behält jede Antwort.
+Ohne Argument sieht sich das Skript die Maschine an und fragt, wenn es das nicht erkennen kann. Es fragt nach Ihrer OneUptime-URL, dem Ingestion-Schlüssel, dem Namen der Cloud, der der Name sein muss, den die Cloud in OneUptime hat, und der Region, die diese Maschine bedient. Jede Antwort funktioniert auch als Umgebungsvariable, ein Lauf über eine ganze Flotte fragt also nichts: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` und `OPENSTACK_LOGS_PROFILE`. Ein erneuter Lauf ist das Upgrade und behält jede Antwort.
 
 | Variable | Wofür sie ist |
 | --- | --- |

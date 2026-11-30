@@ -61,7 +61,7 @@ Het zijmenu van een service heeft zes secties:
 
 | Sectie | Pagina's |
 | --- | --- |
-| **Basis** | **Overzicht**: verzoeken, foutpercentage en p95-latentie uit de spans, grafieken en de details. **Aanbevelingen**: kant-en-klare monitors voor de service, gekozen op basis van de taal. **SLOs**: de SLO's die zijn aanvragen meten, waar u er een kunt aanmaken die de service al meet. **Eigenaren**: de mensen en teams die verantwoordelijk zijn. **Feed**: alles wat er met de service gebeurd is, van hoe hij is aangemaakt tot elke wijziging sindsdien. |
+| **Basis** | **Overzicht**: verzoeken, foutpercentage en p95-latentie uit de spans, grafieken, runtime-deployments, catalogusmetadata en details. **Aanbevelingen**: kant-en-klare monitoren voor de service, gekozen voor de taal ervan. **Monitoren**: de monitoren die deze service bewaken, waar je bestaande monitoren kunt koppelen of een nieuwe vooraf gekoppelde monitor kunt aanmaken. **Afhankelijkheden**: upstream aanroepers en downstream services, databases en wachtrijen die uit telemetrie zijn ontdekt. **SLOs**: de SLO's die de verzoeken ervan meten, waar je er een kunt aanmaken die de service al meet. **Eigenaren**: de mensen en teams die ervoor verantwoordelijk zijn. **Aangepaste velden**: de eigen aangepaste metadatavelden van je project op de service. **Feed**: alles wat ermee is gebeurd, van hoe hij is aangemaakt tot elke wijziging sindsdien. |
 | **Telemetrie** | De **Logboeken**, **Beveiligingsgebeurtenissen**, **Traces**, **Metrieken**, **Profielen**, **Uitzonderingen** en **Source maps**, al gefilterd op deze service. |
 | **Activiteit** | De **Incidenten**, **Waarschuwingen** en gebeurtenissen van **Gepland onderhoud** die de service raken. |
 | **Beveiliging** | **Gegevensbeveiliging**: de gevoelige gegevens in de logs, traces en uitzonderingen van de service, en wat er te verhelpen is ([Gevoelige gegevens in telemetrie](/docs/data-security/telemetry)). **Compliance**: hoe die gegevens ervoor staan tegenover elk kader, met een schakelaar die een kader of een eis voor deze service uitschakelt ([Compliance van Gegevensbeveiliging](/docs/data-security/compliance#op-de-pagina-van-een-resource)). Deze sectie verschijnt zodra Gegevensbeveiliging de telemetrie van de service heeft gescand, en is eerst ingeklapt. |
@@ -83,11 +83,15 @@ Open de service, klap **Geavanceerd** uit in het zijmenu en klik op **Instelling
 
 ### Hernoemen of beschrijven
 
-Klik bij **Servicegegevens** op **Details bewerken** om de **Naam**, de **Beschrijving** of de **Labels** te wijzigen. De naam moet blijven overeenkomen met de `service.name` die de telemetrie meldt: wijzig hem ook in uw OpenTelemetry-configuratie, anders maakt de volgende telemetrie een nieuwe service aan.
+Klik bij **Servicegegevens** op **Details bewerken** om **Weergavenaam**, **Beschrijving**, **Servicenaam (service.name)** of **Labels** te wijzigen. Telemetrie wordt gekoppeld via **Servicenaam (service.name)**, dus het hernoemen van de weergavenaam is veilig en houdt bestaande telemetrie gekoppeld aan dezelfde service.
 
 ### Kleur en technologiestack kiezen
 
 Klik bij **Service-instellingen** op **Instellingen bewerken**. De **Servicekleur** markeert de service in grafieken en lijsten; een nieuwe service krijgt een eigen kleur. **Technologiestack** is optioneel: laat het leeg om de taal te tonen die uit de telemetrie is herkend.
+
+### Metadata van de servicecatalogus instellen
+
+Klik bij **Servicecatalogus** op **Catalogusgegevens bewerken** om **Serviceniveau**, **Levenscyclus**, **Standaard bereikbaarheidsbeleid**, **Repository URL** en **Primaire runbook-URL** van de service in te stellen.
 :::
 
 Op dezelfde pagina staat de bewaartermijn van de service, ingeklapt onder **Meer instellingen**. De kaarten **Bewaartermijn telemetriegegevens** en **Bewaring per telemetrietype** bewaren de telemetrie korter of langer dan de standaardbewaartermijn van het project. Ze horen bij de [Enterprise Edition](/docs/self-hosted/enterprise), en bij het Scale-abonnement op OneUptime Cloud; zonder die kaarten toont de pagina wat ze toevoegen, en houdt de service de bewaartermijn van het project.

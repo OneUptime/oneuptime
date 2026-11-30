@@ -103,7 +103,7 @@ curl -fsSLO https://oneuptime.com/install/xcp-ng-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 XO_SCHEME=https
 XO_ADDRESS=xo.example.com
 XO_OPENMETRICS_SECRET='your-plugin-secret'
@@ -189,7 +189,7 @@ key = '/etc/ssl/xo/key.pem'
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `XO_URL` | इंस्टॉल स्क्रिप्ट | Xen Orchestra का पता जैसे आप उसे ब्राउज़र में खोलते हैं, जैसे `https://xo.example.com` या `https://10.0.0.5:8443`। इंस्टॉल स्क्रिप्ट इससे `XO_SCHEME` और `XO_ADDRESS` निकालती है। |
 | `XO_SCHEME` | नहीं | `https`, डिफ़ॉल्ट। `http` केवल लैब में: तब सीक्रेट नेटवर्क पर बिना एन्क्रिप्शन के जाता है। |
 | `XO_ADDRESS` | हाँ | Xen Orchestra का `host` या `host:port`, बिना स्कीम के। |

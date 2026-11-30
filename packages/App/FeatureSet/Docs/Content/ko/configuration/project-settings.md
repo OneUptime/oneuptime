@@ -32,15 +32,14 @@ flowchart LR
 
 | 섹션 | 페이지 | 자세히 읽기 |
 | --- | --- | --- |
-| **기본** | **프로젝트**, **제품**, **레이블** | [프로젝트 세부 정보](#프로젝트-세부-정보), [고유한 이름](#고유한-이름), [제품](#제품), [레이블](#레이블) |
-| **워크스페이스** | **Slack**, **Microsoft Teams**, **Mattermost**, **화상 통화** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [화상 통화](/docs/workspace-connections/video-calls) |
-| **텔레메트리 및 APM** | **수집 키**, **데이터 보존**, **사용량** | [수집 키](/docs/telemetry/ingestion-keys), [데이터 보존](/docs/telemetry/data-retention), [텔레메트리 사용량](/docs/telemetry/usage) |
+| **기본** | **프로젝트**, **제품**, **레이블**, **데이터 소스 연결** | [프로젝트 세부 정보](#프로젝트-세부-정보), [고유한 이름](#고유한-이름), [제품](#제품), [레이블](#레이블) |
+| **워크스페이스** | **Slack**, **Microsoft Teams**, **Mattermost**, **알림 규칙**, **화상 통화** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [화상 통화](/docs/workspace-connections/video-calls) |
+| **텔레메트리 및 APM** | **수집 키**, **데이터 보존**, **개인정보 보호 및 스크럽**, **사용량** | [수집 키](/docs/telemetry/ingestion-keys), [데이터 보존](/docs/telemetry/data-retention), [드롭 필터 및 스크럽 규칙](/docs/telemetry/drop-filters-and-scrub-rules), [텔레메트리 사용량](/docs/telemetry/usage) |
 | **알림** | **알림 채널**, **알림 로그**, **모바일 앱** | [알림](#알림) |
-| **AI** | **AI 기능**, **LLM 공급자**, **외부 MCP 서버**, **AI 크레딧**, **AI 성과**, **AI 로그**, **MCP 서버** | [LLM 공급자](/docs/ai/llm-provider), [외부 MCP 서버](/docs/ai/external-mcp-servers), [MCP 서버](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#비용-관리) |
+| **AI** | **AI 기능**, **LLM 공급자**, **AI 크레딧**, **MCP 서버**, **외부 MCP 서버**, **AI 성과**, **AI 활동** | [LLM 공급자](/docs/ai/llm-provider), [외부 MCP 서버](/docs/ai/external-mcp-servers), [MCP 서버](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#비용-관리) |
 | **고급** | **도메인**, **API 키**, **다른 도구에서 가져오기** | [사용자 지정 도메인](/docs/status-pages/branding-and-domains#사용자-정의-도메인), [API 키](/docs/permissions/index#api-키), [Opsgenie에서 이전](/docs/moving-to-oneuptime/opsgenie) 및 기타 이전 가이드 |
-| **보안** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **결제 및 청구서** | **결제**, **청구서** | [결제 및 사용량](/docs/configuration/billing) |
-| **감사 로그** | **감사 로그**, **설정**, **내보내기** | [감사 로그](/docs/configuration/audit-logs), [감사 로그 내보내기](/docs/configuration/audit-log-export) |
+| **보안** | **SSO**, **SCIM**, **감사 로그** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [감사 로그](/docs/configuration/audit-logs), [감사 로그 내보내기](/docs/configuration/audit-log-export) |
 | **위험 영역** | **프로젝트 삭제** | [프로젝트 삭제](#프로젝트-삭제) |
 
 **결제 및 청구서**와 **AI 크레딧**은 OneUptime Cloud에만 있습니다. 자체 호스팅 설치에는 결제가 없습니다.

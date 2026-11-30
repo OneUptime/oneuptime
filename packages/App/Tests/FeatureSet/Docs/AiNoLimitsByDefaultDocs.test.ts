@@ -55,7 +55,7 @@ const QUEUE_EXPIRY_IN_MINUTES: number = 30;
 interface MenuLabels {
   ai: string;
   insights: string;
-  logs: string;
+  activity: string;
   settings: string;
   rules: string;
   runbookRules: string;
@@ -78,7 +78,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   en: {
     ai: "AI",
     insights: "Insights",
-    logs: "Logs",
+    activity: "Activity",
     settings: "Settings",
     rules: "Rules",
     runbookRules: "Runbook Rules",
@@ -88,7 +88,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   da: {
     ai: "AI",
     insights: "Indsigter",
-    logs: "Protokoller",
+    activity: "Aktivitet",
     settings: "Indstillinger",
     rules: "Regler",
     runbookRules: "Runbook-regler",
@@ -98,7 +98,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   de: {
     ai: "KI",
     insights: "Einblicke",
-    logs: "Protokolle",
+    activity: "Aktivität",
     settings: "Einstellungen",
     rules: "Regeln",
     runbookRules: "Runbook-Regeln",
@@ -108,7 +108,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   es: {
     ai: "IA",
     insights: "Hallazgos",
-    logs: "Registros",
+    activity: "Actividad",
     settings: "Ajustes",
     rules: "Reglas",
     runbookRules: "Reglas de runbook",
@@ -118,7 +118,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   fa: {
     ai: "هوش مصنوعی",
     insights: "بینش‌ها",
-    logs: "لاگ‌ها",
+    activity: "فعالیت",
     settings: "تنظیمات",
     rules: "قواعد",
     runbookRules: "قواعد رانبوک",
@@ -129,7 +129,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   fr: {
     ai: "IA",
     insights: "Analyses",
-    logs: "Journaux",
+    activity: "Activité",
     settings: "Paramètres",
     rules: "Règles",
     runbookRules: "Règles de runbook",
@@ -139,7 +139,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   hi: {
     ai: "एआई",
     insights: "इनसाइट्स",
-    logs: "लॉग",
+    activity: "गतिविधि",
     settings: "सेटिंग्स",
     rules: "नियम",
     runbookRules: "Runbook नियम",
@@ -149,7 +149,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   it: {
     ai: "IA",
     insights: "Insight",
-    logs: "Log",
+    activity: "Attività",
     settings: "Impostazioni",
     rules: "Regole",
     runbookRules: "Regole di runbook",
@@ -159,7 +159,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   ja: {
     ai: "AI",
     insights: "インサイト",
-    logs: "ログ",
+    activity: "アクティビティ",
     settings: "設定",
     rules: "ルール",
     runbookRules: "Runbook ルール",
@@ -169,7 +169,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   ko: {
     ai: "AI",
     insights: "인사이트",
-    logs: "로그",
+    activity: "활동",
     settings: "설정",
     rules: "규칙",
     runbookRules: "Runbook 규칙",
@@ -179,7 +179,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   nl: {
     ai: "AI",
     insights: "Inzichten",
-    logs: "Logboeken",
+    activity: "Activiteit",
     settings: "Instellingen",
     rules: "Regels",
     runbookRules: "Runbook-regels",
@@ -189,7 +189,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   no: {
     ai: "KI",
     insights: "Innsikt",
-    logs: "Logger",
+    activity: "Aktivitet",
     settings: "Innstillinger",
     rules: "Regler",
     runbookRules: "Runbook-regler",
@@ -199,7 +199,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   pt: {
     ai: "IA",
     insights: "Insights",
-    logs: "Registros",
+    activity: "Atividade",
     settings: "Configurações",
     rules: "Regras",
     runbookRules: "Regras de runbook",
@@ -209,7 +209,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   ru: {
     ai: "ИИ",
     insights: "Аналитика",
-    logs: "Журналы",
+    activity: "Активность",
     settings: "Настройки",
     rules: "Правила",
     runbookRules: "Правила runbook-ов",
@@ -219,7 +219,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   sv: {
     ai: "AI",
     insights: "Insikter",
-    logs: "Loggar",
+    activity: "Aktivitet",
     settings: "Inställningar",
     rules: "Regler",
     runbookRules: "Runbook-regler",
@@ -229,7 +229,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   "zh-CN": {
     ai: "人工智能",
     insights: "洞察",
-    logs: "日志",
+    activity: "活动",
     settings: "设置",
     rules: "规则",
     runbookRules: "Runbook 规则",
@@ -239,7 +239,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   "zh-TW": {
     ai: "人工智慧",
     insights: "洞察",
-    logs: "日誌",
+    activity: "活動",
     settings: "設定",
     rules: "規則",
     runbookRules: "Runbook 規則",
@@ -506,7 +506,7 @@ const SIDE_MENUS: ReadonlyArray<string> = [
 // The AI section's pages, in the order both side menus list them.
 const AI_SECTION_PAGES: ReadonlyArray<keyof MenuLabels> = [
   "insights",
-  "logs",
+  "activity",
   "settings",
 ];
 
@@ -729,7 +729,7 @@ describe("AI has no limits by default", () => {
         language: language,
         ai: locale[english.ai],
         insights: locale[english.insights],
-        logs: locale[english.logs],
+        activity: locale[english.activity],
         settings: locale[english.settings],
         rules: locale[english.rules],
         runbookRules: locale[english.runbookRules],
@@ -740,7 +740,7 @@ describe("AI has no limits by default", () => {
         language: language,
         ai: labels.ai,
         insights: labels.insights,
-        logs: labels.logs,
+        activity: labels.activity,
         settings: labels.settings,
         rules: labels.rules,
         runbookRules: labels.runbookRules,
@@ -891,7 +891,7 @@ describe("AI has no limits by default", () => {
       }
     });
 
-    it("says what the AI section's Insights and Logs show, and that the old addresses still work", () => {
+    it("says what the AI section's Insights and Activity show, and that the old addresses still work", () => {
       for (const language of Object.keys(AI_SRE_PAGES)) {
         const page: AiSrePage = AI_SRE_PAGES[language] as AiSrePage;
         const markdown: string = flat(read(page.file));
@@ -901,8 +901,8 @@ describe("AI has no limits by default", () => {
           named: [
             drawnPath(language, ["Incidents", "AI", "Insights"]),
             drawnPath(language, ["Alerts", "AI", "Insights"]),
-            drawnPath(language, ["Incidents", "AI", "Logs"]),
-            drawnPath(language, ["Alerts", "AI", "Logs"]),
+            drawnPath(language, ["Incidents", "AI", "Activity"]),
+            drawnPath(language, ["Alerts", "AI", "Activity"]),
             `**${drawnDashboardLabel(language, "Load older entries")}**`,
             "`…/settings/ai`",
             "`…/settings/auto-remediation-rules`",

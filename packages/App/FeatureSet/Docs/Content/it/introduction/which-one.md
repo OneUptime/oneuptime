@@ -100,16 +100,16 @@ Un Monitor Server / VM usa la chiave segreta del monitor; Host usa una chiave di
 
 ## Monitor Sito Web, API, Sintetico o Real User Monitoring?
 
-I primi tre eseguono controlli programmati da probe. Il quarto misura ciò che sperimentano realmente browser e app mobili.
+I primi tre eseguono controlli programmati da sonde. Il quarto misura ciò che sperimentano realmente browser e app mobili.
 
 | Scelta | Come controlla | Usalo quando |
 | --- | --- | --- |
-| [Monitor Sito Web](/docs/monitor/website-monitor) | Carica un URL da una probe e controlla stato HTTP, tempo di risposta, intestazioni e testo della pagina. | Vuoi controlli rapidi di disponibilità per una pagina web o un negozio online. |
+| [Monitor Sito Web](/docs/monitor/website-monitor) | Carica un URL da una sonda e controlla stato HTTP, tempo di risposta, intestazioni e testo della pagina. | Vuoi controlli rapidi di disponibilità per una pagina web o un negozio online. |
 | [Monitor API](/docs/monitor/api-monitor) | Invia una richiesta HTTP con metodo, intestazioni e corpo personalizzati, poi valuta campi JSON, stato e latenza. | Vuoi verificare endpoint REST, GraphQL o webhook. |
 | [Monitor Sintetico](/docs/monitor/synthetic-monitor) | Esegue uno script Playwright in un vero browser headless su flussi multi-step come accesso e checkout. | Devi testare percorsi interattivi, rendering JavaScript o acquisire schermate. |
 | [Real User Monitoring](/docs/rum/index) | Raccoglie caricamenti di pagina, Core Web Vitals, chiamate di rete ed errori frontend da sessioni reali. | Vuoi vedere come gli utenti reali vivono la tua app su dispositivi e regioni diverse. |
 
-Usa le probe per rilevare interruzioni anche senza traffico e il Real User Monitoring per misurare l'esperienza reale.
+Usa le sonde per rilevare interruzioni anche senza traffico e il Real User Monitoring per misurare l'esperienza reale.
 
 ## Filtro di scarto, regola di oscuramento, pipeline di log o Scrub It?
 

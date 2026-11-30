@@ -903,7 +903,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | مقدار | پیش‌فرض | چه می‌کند |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | عامل هوش مصنوعی Kubernetes را با RBAC فقط‌خواندنی (برای کل خوشه) اجرا می‌کند. `false` آن را برمی‌دارد. |
+| `aiAgent.enabled` | `false` | عامل هوش مصنوعی Kubernetes را با RBAC فقط‌خواندنی (برای کل خوشه) اجرا می‌کند. `false` آن را برمی‌دارد. |
 | `aiAgent.investigation` | تنظیم‌نشده (`true`) | اینکه OneUptime AI هنگام بررسی `kubectl` فقط‌خواندنی اجرا کند. صفحه عامل هوش مصنوعی خوشه آن را فقط‌خواندنی نشان می‌دهد. |
 | `aiAgent.fixes` | تنظیم‌نشده (`off`) | `off`، `ask-for-approval`، `automatic` یا `bypass-approval`. هر سطحی جز `off` فعل‌های نوشتن پایین را می‌دهد. صفحه عامل هوش مصنوعی خوشه آن را فقط‌خواندنی نشان می‌دهد. |
 | `aiAgent.remediation.enabled` | `false` | با آمدن `aiAgent.fixes` منسوخ شده و فقط تا وقتی آن تنظیم‌نشده است خوانده می‌شود. فعل‌های نوشتنی را هم می‌دهد که اصلاح‌های OneUptime AI به کار می‌برند: patch/update روی Deployments، StatefulSets، DaemonSets، ReplicaSets (و زیرمنبع scale آن‌ها)، Jobs، CronJobs، Pods و HPAها؛ create روی Jobs و HPAها؛ delete فقط روی Pods و Jobs. هرگز Secrets، `exec`، `attach`، `port-forward`، CRDها یا نوشتن RBAC را نمی‌دهد، پس تغییر هر نوع دیگری — حذف یک Deployment، برچسب زدن به یک Service یا ConfigMap — حتی پس از تأیید با `Forbidden` شکست می‌خورد. |
@@ -1123,7 +1123,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | سری‌های جریان شبکه را دو برابر می‌کند |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | کارهای برداشت Prometheus بیشتر |
 
-در عوض، مشاهده‌پذیری هزینه (`cost.enabled`) به‌طور پیش‌فرض روشن است: سه پاد کوچک، یک سطر هزینه ساعتی برای هر کانتینر، و برداشت یک سری قیمت برای هر گره، حجم و متعادل‌کننده بار. اگر از آن استفاده نمی‌کنید، با `--set cost.enabled=false` خاموشش کنید.
+مشاهده‌پذیری هزینه (`cost.enabled`) نیز به‌طور پیش‌فرض خاموش است: روشن کردن آن سه پاد کوچک، یک سطر هزینه ساعتی برای هر کانتینر و برداشت یک سری قیمت برای هر گره، حجم و متعادل‌کننده بار اضافه می‌کند. هر زمان نیاز داشتید با `--set cost.enabled=auto` (یا `--set profile=full`) روشنش کنید.
 
 ### به‌جای کنار گذاشتن، ترِیس‌ها را نمونه‌برداری کنید
 

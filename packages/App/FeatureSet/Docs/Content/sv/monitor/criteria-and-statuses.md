@@ -189,7 +189,7 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | **Incidentregel** | För ett larm: incidentregeln för larm som skapar en incident av det, genast eller när larmet har varit öppet en tid, och den incidenten, beskriven som vilken incident som helst. |
 | **Arbetsflöden** | Aktiverade arbetsflöden som utlöses när den här monitorn ändrar status eller öppnar en offentlig incident eller ett larm. |
 | **Beroenden** | Överordnade monitorer som den här monitorn beror på, med uppgift om när en för närvarande undertrycker larm. |
-| **Underhåll** | Pågående eller kommande planerade underhållsfönster som omfattar den här monitorn. |
+| **Underhåll** | Pågående eller kommande schemalagda underhållsfönster som omfattar den här monitorn. |
 
 ### Vad som hindrar att någon får besked
 
