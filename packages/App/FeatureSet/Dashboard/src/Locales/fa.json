@@ -70231,5 +70231,7 @@
   "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "این سرور الان نمی‌تواند پیامک بفرستد، پس گام‌های پیامک اعضا فرستاده نمی‌شوند. از مدیر سرور بخواهید پیامک و تماس را راه‌اندازی کند.",
   "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "این سرور الان نمی‌تواند پیامک بفرستد، پس گام‌های پیامک اعضا فرستاده نمی‌شوند. پیامک و تماس را در Admin Dashboard راه‌اندازی کنید.",
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "این سرور الان نمی‌تواند ایمیل بفرستد، پس گام‌های ایمیل اعضا فرستاده نمی‌شوند. از مدیر سرور بخواهید ایمیل را راه‌اندازی کند.",
-  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "این سرور الان نمی‌تواند ایمیل بفرستد، پس گام‌های ایمیل اعضا فرستاده نمی‌شوند. ایمیل را در Admin Dashboard راه‌اندازی کنید."
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "این سرور الان نمی‌تواند ایمیل بفرستد، پس گام‌های ایمیل اعضا فرستاده نمی‌شوند. ایمیل را در Admin Dashboard راه‌اندازی کنید.",
+  "A scrub rule hid the user from every event of this case.": "یک قاعده پاک‌سازی کاربر را در همه رویدادهای این پرونده پنهان کرده است.",
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "اگر حساب پشت این رویدادها به خطر افتاده است، آن را در لاگ‌های ارائه‌دهنده هویت خود یا لاگ‌های خود برنامهٔ شما پیدا کنید، سپس آن را تعلیق کنید و نشست‌هایش را پایان دهید."
 }

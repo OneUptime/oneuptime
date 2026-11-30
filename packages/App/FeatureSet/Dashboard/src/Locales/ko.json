@@ -70231,5 +70231,7 @@
   "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "이 서버는 지금 SMS를 보낼 수 없어 멤버의 SMS 단계가 전송되지 않습니다. 서버 관리자에게 SMS와 전화 설정을 요청하세요.",
   "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "이 서버는 지금 SMS를 보낼 수 없어 멤버의 SMS 단계가 전송되지 않습니다. Admin Dashboard에서 SMS와 전화를 설정하세요.",
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "이 서버는 지금 이메일을 보낼 수 없어 멤버의 이메일 단계가 전송되지 않습니다. 서버 관리자에게 이메일 설정을 요청하세요.",
-  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "이 서버는 지금 이메일을 보낼 수 없어 멤버의 이메일 단계가 전송되지 않습니다. Admin Dashboard에서 이메일을 설정하세요."
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "이 서버는 지금 이메일을 보낼 수 없어 멤버의 이메일 단계가 전송되지 않습니다. Admin Dashboard에서 이메일을 설정하세요.",
+  "A scrub rule hid the user from every event of this case.": "정리 규칙이 이 케이스의 모든 이벤트에서 사용자를 숨겼습니다.",
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "이 이벤트들 뒤에 있는 계정이 침해되었다면 ID 공급자나 앱 자체의 로그에서 계정을 찾아 정지하고 세션을 종료하세요."
 }
