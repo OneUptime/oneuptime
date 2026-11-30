@@ -93,10 +93,10 @@ OneUptime 的大部分功能都无需安装任何东西：只有在需要访问 
 
 | 选择 | 它提供什么 | 适用场景 |
 | --- | --- | --- |
-| [服务器 / 虚拟机监控](/docs/monitor/server-monitor) | 由基础设施代理上报的旧版监视器，通过条件在 CPU、内存、磁盘或进程异常时触发告警或事件。 | 你已有运行中的服务器 / 虚拟机监视器并希望维持现状。 |
+| [服务器 / 虚拟机监控](/docs/monitor/server-monitor) | 由基础设施代理上报的旧版监视器，通过条件在 CPU、内存、磁盘或进程异常时触发警报或事件。 | 你已有运行中的服务器 / 虚拟机监视器并希望维持现状。 |
 | [主机](/docs/telemetry/hosts) | 推荐用于所有新服务器：通过 OpAMP 管理的 OpenTelemetry Collector，提供指标、日志、进程、主机监视器以及与服务和链路追踪的关联。 | 你正在接入新的服务器或虚拟机，或需要带远程配置的全机群基础设施可观测性。 |
 
-服务器 / 虚拟机监控使用监控器的密钥；主机使用摄取密钥。
+服务器 / 虚拟机监控使用监视器的密钥；主机使用摄取密钥。
 
 ## 网站、API、合成监控还是真实用户监控？
 
@@ -130,8 +130,8 @@ OneUptime 提供六项面向不同任务的 AI 能力：提问查询、事件调
 
 | 功能 | 作用 | 适用场景 |
 | --- | --- | --- |
-| [Ask AI](/docs/ai/ask-ai) | 基于项目的日志、指标、链路追踪、事件和监控器进行交互式问答，并附带引用来源。 | 你想快速提问并查询当前实时的运维数据。 |
-| [OneUptime AI](/docs/ai/ai-sre) | 自动跨遥测数据调查新事件和告警，并将分析结果发布到时间线。 | 你希望每次触发告警时都自动完成根因分析。 |
+| [Ask AI](/docs/ai/ask-ai) | 基于项目的日志、指标、链路追踪、事件和监视器进行交互式问答，并附带引用来源。 | 你想快速提问并查询当前实时的运维数据。 |
+| [OneUptime AI](/docs/ai/ai-sre) | 自动跨遥测数据调查新事件和警报，并将分析结果发布到时间线。 | 你希望每次触发警报时都自动完成根因分析。 |
 | [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | 使用你的运行手册和 Runner 自动诊断并修复基础设施问题的自主智能体。 | 你希望在主机和集群上执行受引导或自动化的运维修复。 |
 | [Code](/docs/ai/ai-agent) | 连接代码仓库，根据异常或事件定位缺陷并创建 Pull Request。 | 你希望 AI 将错误追溯到源码行并起草修复代码。 |
 | [MCP Server](/docs/ai/mcp-server) | 通过 Model Context Protocol 向 Claude、Cursor、VS Code 等外部 AI 客户端开放 OneUptime 工具。 | 你想让你自己的编码或运维助手读取并操作 OneUptime。 |
@@ -158,7 +158,7 @@ OneUptime 提供六项面向不同任务的 AI 能力：提问查询、事件调
 | 产品 | 检查内容 | 适用场景 |
 | --- | --- | --- |
 | [Databases](/docs/telemetry/databases) | 通过 OpenTelemetry 采集数据库遥测：查询延迟、慢查询、连接数、锁和吞吐量。 | 你需要对 PostgreSQL、MySQL、MongoDB 或 Redis 进行深度性能观测。 |
-| [数据库健康监控](/docs/monitor/database-health-monitor) | 按计划探测连通性、复制延迟、连接池饱和度和引擎健康状态。 | 你希望在数据库不可达或不健康时收到告警。 |
+| [数据库健康监控](/docs/monitor/database-health-monitor) | 按计划探测连通性、复制延迟、连接池饱和度和引擎健康状态。 | 你希望在数据库不可达或不健康时收到警报。 |
 | [SQL 监控](/docs/monitor/sql-monitor) | 按计划执行自定义 SQL 查询，并根据条件校验返回的行或数值。 | 你需要直接基于查询结果断言业务或运维规则。 |
 | [Data Observability](/docs/data-observability/index) | 跟踪数据仓库和数据管道中的表新鲜度、数据量、模式变更和异常。 | 数据团队需要及时发现分析表过期或静默中断。 |
 | [Data Security](/docs/data-security/index) | 发现敏感数据、监控高风险访问行为并在数据存储上执行合规策略。 | 安全团队需要找出暴露的 PII 并审计数据库访问。 |

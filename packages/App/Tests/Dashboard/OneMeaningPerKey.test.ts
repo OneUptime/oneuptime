@@ -92,6 +92,10 @@ const OPEN_IS_THE_VERB: Record<string, string> = {
     "the create verb of Open Security Case",
   "Components/SecurityEvents/Hunts/HuntsCopy.ts":
     "a starter hunt's button that opens its page",
+  "Components/Service/ServiceRuntimeCard.tsx":
+    "the link button that opens a linked deployment's resource page",
+  "Components/Settings/WhichKeyDoINeedCard.tsx":
+    "the link button that opens the matching credential settings page",
   "Components/ToolImport/ToolImportHistory.tsx":
     "the button that opens an imported record",
   "Components/Topology/EdgeDetailPanel.tsx":

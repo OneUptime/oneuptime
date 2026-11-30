@@ -89,9 +89,9 @@ Klicka på **Redigera detaljer** under **Tjänsteinformation** för att ändra *
 
 Under **Tjänsteinställningar** klickar du på **Redigera inställningar**. **Tjänstefärg** markerar tjänsten i diagram och listor; en ny tjänst får en egen. **Teknikstack** är valfri: lämna den tom för att visa språket som upptäckts i dess telemetri.
 
-### Ange metadata för tjänstekatalogen
+### Ange driftmetadata
 
-Klicka på **Redigera katalogdetaljer** under **Tjänstekatalog** för att ange tjänstens **Tjänstnivå**, **Livscykel**, **Standardjourpolicy**, **Repository URL** och **Primär runbook-URL**.
+Klicka på **Redigera driftmetadata** under **Driftmetadata** för att ange tjänstens **Tjänstnivå**, **Livscykel**, **Standardjourpolicy**, **Arkiv-URL** och **Primär runbook-URL**.
 :::
 
 Samma sida innehåller tjänstens lagring, hopfälld under **Fler inställningar**. Korten **Datalagring för telemetri** och **Lagring efter telemetrityp** sparar dess telemetri längre eller kortare tid än projektets standardlagring. De ingår i [Enterprise Edition](/docs/self-hosted/enterprise) och i Scale-planen på OneUptime Cloud; utan dem visar sidan vad de tillför, och tjänsten behåller projektets lagring.

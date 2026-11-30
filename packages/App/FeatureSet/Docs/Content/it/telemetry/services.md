@@ -89,9 +89,9 @@ In **Dettagli del servizio**, fai clic su **Modifica dettagli** per modificare *
 
 In **Impostazioni del servizio**, fate clic su **Modifica impostazioni**. Il **Colore del servizio** contrassegna il servizio nei grafici e negli elenchi; un nuovo servizio ne riceve uno suo. **Stack tecnologico** è facoltativo: lasciatelo vuoto per mostrare il linguaggio rilevato dalla sua telemetria.
 
-### Imposta i metadati del catalogo dei servizi
+### Imposta i metadati operativi
 
-In **Catalogo dei servizi**, fai clic su **Modifica dettagli del catalogo** per impostare **Livello del servizio**, **Ciclo di vita**, **Policy di reperibilità predefinita**, **Repository URL** e **URL del runbook principale** del servizio.
+In **Metadati operativi**, fai clic su **Modifica metadati operativi** per impostare **Livello del servizio**, **Ciclo di vita**, **Policy di reperibilità predefinita**, **URL del repository** e **URL del runbook principale** del servizio.
 :::
 
 La stessa pagina contiene la conservazione del servizio, chiusa in **Altre impostazioni**. Le schede **Conservazione dei dati di telemetria** e **Conservazione per tipo di telemetria** conservano la sua telemetria più o meno a lungo della conservazione predefinita del progetto. Fanno parte dell'[Enterprise Edition](/docs/self-hosted/enterprise), e del piano Scale su OneUptime Cloud; senza di esse la pagina mostra ciò che aggiungono, e il servizio mantiene la conservazione del progetto.

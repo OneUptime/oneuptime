@@ -96,7 +96,7 @@ Använd Värdar för alla nya Linux-, Windows- och macOS-servrar. Server- / VM-m
 | [Server- / VM-monitor](/docs/monitor/server-monitor) | Äldre monitor matad av infrastrukturagenten, med kriterier som skapar larm eller incidenter för CPU, minne, disk eller processer. | Du redan har Server- / VM-monitorer igång och vill behålla dem som de är. |
 | [Värdar](/docs/telemetry/hosts) | Rekommenderas för alla nya servrar: OpenTelemetry Collector hanterad via OpAMP, med mätvärden, loggar, processer, värdmonitorer och kopplingar till tjänster och spår. | Du ansluter en ny server eller VM eller vill ha flottomfattande infrastrukturobserverbarhet och fjärrkonfiguration. |
 
-En Server- / VM-monitor använder monitorns hemliga nyckel; Värdar använder en inmatningsnyckel.
+En Server- / VM-monitor använder monitorns hemliga nyckel; Värdar använder en intagningsnyckel.
 
 ## Webbplats, API, Syntetisk eller Real User Monitoring?
 

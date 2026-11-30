@@ -534,7 +534,7 @@ MCP 伺服器是無狀態的：它既不核發也不追蹤工作階段 ID，因�
 | 團隊和待命 | Team, On-Call Policy, On-Call Schedule |
 | 標籤 | Label |
 | 服務、SLO 與主機 | Service, Service Level Objective, Host |
-| 工作流程與執行手冊 | Workflow, Runbook |
+| 工作流程與運行手冊 | Workflow, Runbook |
 | 安全性 | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | 資料安全 | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | 資料可觀測性 | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

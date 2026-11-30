@@ -228,7 +228,7 @@ describe("the dashboard renders the shared strings", () => {
       "title: IncidentStatusPageScopeCopy.overviewFieldTitle,",
     );
     expect(source).toContain("<IncidentStatusPageScopeView");
-    expect(source).toContain("RouteMap[PageMap.INCIDENT_VIEW_SETTINGS]");
+    expect(source).toMatch(/RouteMap\[\s*PageMap\.INCIDENT_VIEW_SETTINGS\s*\]/);
   });
 
   test("incident templates offer the field when created and viewed", () => {

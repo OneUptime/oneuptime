@@ -64,6 +64,7 @@ const SAME_AS_ENGLISH: Array<string> = [
   "subscribe.email.managePlaceholder",
   "subscribe.email.placeholder",
   "subscribe.menu.microsoftTeams",
+  "subscribe.menu.rss",
   "subscribe.menu.slack",
   "subscribe.microsoftTeams.webhookUrlPlaceholder",
   "subscribe.microsoftTeams.workspaceNamePlaceholder",

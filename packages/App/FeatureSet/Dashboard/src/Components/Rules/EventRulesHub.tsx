@@ -463,7 +463,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
             </label>
             <Dropdown
               id="rule-sim-monitor"
-              placeholder="Select monitor"
+              placeholder="Select Monitor"
               options={monitorOptions}
               value={monitorOptions.find((opt: DropdownOption): boolean => {
                 return opt.value === sampleMonitorId;

@@ -89,9 +89,9 @@ On **Service Details**, click **Edit Details** to change its **Display Name**, *
 
 On **Service Settings**, click **Edit Settings**. The **Service Color** marks the service in charts and lists; a new service gets one of its own. **Tech Stack** is optional: leave it empty to show the language detected from its telemetry.
 
-### Set service catalog metadata
+### Set operational metadata
 
-On **Service Catalog**, click **Edit Catalog Details** to set the service's **Service Tier**, **Lifecycle**, **Default On-Call Policy**, **Repository URL** and **Primary Runbook URL**.
+On **Operational Metadata**, click **Edit Operational Metadata** to set the service's **Service Tier**, **Lifecycle**, **Default On-Call Policy**, **Repository URL** and **Primary Runbook URL**.
 :::
 
 The same page holds the service's retention, folded under **More settings**. The **Telemetry Data Retention** and **Retention by Telemetry Type** cards keep its telemetry for longer or shorter than the project's default retention. They are part of the [Enterprise Edition](/docs/self-hosted/enterprise), and of the Scale plan on OneUptime Cloud; without them the page shows what they add, and the service keeps the project's retention.

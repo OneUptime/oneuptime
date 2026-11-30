@@ -94,9 +94,9 @@ Brug Værter til alle nye Linux-, Windows- og macOS-servere. Server- / VM-monito
 | Valg | Hvad det giver dig | Brug det når |
 | --- | --- | --- |
 | [Server- / VM-monitor](/docs/monitor/server-monitor) | Ældre monitor fødet af infrastrukturagenten med kriterier, der opretter advarsler eller hændelser for CPU, hukommelse, disk eller processer. | Du allerede har Server- / VM-monitorer kørende og vil beholde dem som de er. |
-| [Værter](/docs/telemetry/hosts) | Anbefalet til alle nye servere: OpenTelemetry Collector styret via OpAMP med metrikker, logfiler, processer, værtsmonitorer og koblinger til tjenester og spor. | Du tilføjer en ny server eller VM eller vil have flådeomfattende infrastrukturovervågning og fjernkonfiguration. |
+| [Værter](/docs/telemetry/hosts) | Anbefalet til alle nye servere: OpenTelemetry Collector styret via OpAMP med metrikker, logfiler, processer, værtsmonitorer og koblinger til tjenester og spor. | Du tilføjer en ny server eller VM eller vil have flådeomfattende infrastrukturobservabilitet og fjernkonfiguration. |
 
-En Server- / VM-monitor bruger monitorens hemmelige nøgle; Værter bruger en indlæsningsnøgle.
+En Server- / VM-monitor bruger monitorens hemmelige nøgle; Værter bruger en indtagelsesnøgle.
 
 ## Webside, API, Syntetisk eller Real User Monitoring?
 
