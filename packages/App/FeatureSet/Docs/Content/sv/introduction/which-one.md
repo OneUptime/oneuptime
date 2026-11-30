@@ -100,16 +100,16 @@ En Server- / VM-monitor använder monitorns hemliga nyckel; Värdar använder en
 
 ## Webbplats, API, Syntetisk eller Real User Monitoring?
 
-De tre första kör schemalagda kontroller från prober. Den fjärde mäter vad riktiga webbläsare och mobilappar faktiskt upplever.
+De tre första kör schemalagda kontroller från sonder. Den fjärde mäter vad riktiga webbläsare och mobilappar faktiskt upplever.
 
 | Val | Hur den kontrollerar | Använd när |
 | --- | --- | --- |
-| [Webbplatsmonitor](/docs/monitor/website-monitor) | Laddar en URL från en prob och kontrollerar HTTP-status, svarstid, rubriker och sidtext. | Du vill ha snabba drifttidskontroller för en webbsida eller butik. |
+| [Webbplatsmonitor](/docs/monitor/website-monitor) | Laddar en URL från en sond och kontrollerar HTTP-status, svarstid, rubriker och sidtext. | Du vill ha snabba drifttidskontroller för en webbsida eller butik. |
 | [API-monitor](/docs/monitor/api-monitor) | Skickar en HTTP-begäran med egen metod, rubriker och kropp samt kontrollerar JSON-fält, status och latens. | Du vill verifiera REST-, GraphQL- eller webhook-slutpunkter. |
 | [Syntetisk monitor](/docs/monitor/synthetic-monitor) | Kör ett Playwright-skript i en riktig huvudlös webbläsare genom flerstegsflöden som inloggning och kassa. | Du behöver testa interaktiva användarresor, JavaScript-rendering eller skärmbilder. |
 | [Real User Monitoring](/docs/rum/index) | Samlar in sidladdningar, Core Web Vitals, nätverksanrop och frontendfel från riktiga besökssessioner. | Du vill se hur riktiga användare upplever din app på olika enheter och i olika regioner. |
 
-Använd prober för att upptäcka avbrott även utan trafik och Real User Monitoring för den verkliga användarupplevelsen.
+Använd sonder för att upptäcka avbrott även utan trafik och Real User Monitoring för den verkliga användarupplevelsen.
 
 ## Bortfallsfilter, maskeringsregel, loggpipeline eller Scrub It?
 
@@ -158,12 +158,12 @@ Databaser dyker upp på fem platser i OneUptime eftersom telemetri, drifttidskon
 | Produkt | Vad den kontrollerar | Använd när |
 | --- | --- | --- |
 | [Databases](/docs/telemetry/databases) | Databastelemetri: frågelatens, långsamma frågor, anslutningar, lås och genomströmning via OpenTelemetry. | Du vill ha djup prestandaobserverbarhet för PostgreSQL, MySQL, MongoDB eller Redis. |
-| [Database Health-monitor](/docs/monitor/database-health-monitor) | Kontrollerar anslutning, replikeringsfördröjning, poolmättnad och motorhälsa enligt schema. | Du vill få larm när en databas blir onåbar eller ohälsosam. |
+| [Databashälsomonitor](/docs/monitor/database-health-monitor) | Kontrollerar anslutning, replikeringsfördröjning, poolmättnad och motorhälsa enligt schema. | Du vill få larm när en databas blir onåbar eller ohälsosam. |
 | [SQL-monitor](/docs/monitor/sql-monitor) | Kör en anpassad SQL-fråga enligt schema och kontrollerar returnerade rader eller värden mot kriterier. | Du vill verifiera affärs- eller driftregler direkt mot frågeresultat. |
 | [Data Observability](/docs/data-observability/index) | Spårar tabellaktualitet, volym, schemaändringar och avvikelser i datalager och pipelines. | Datateam måste veta när analytiska tabeller blir föråldrade eller går sönder i tysthet. |
 | [Data Security](/docs/data-security/index) | Upptäcker känsliga data, övervakar riskfyllda åtkomstmönster och tillämpar efterlevnadspolicyer på datalager. | Säkerhetsteam behöver hitta exponerad PII och granska databasåtkomst. |
 
-Börja med Databases för prestanda, Database Health-monitor för drifttid och Data Observability för aktualitet i datalager.
+Börja med Databases för prestanda, Databashälsomonitor för drifttid och Data Observability för aktualitet i datalager.
 
 ## Nästa steg
 

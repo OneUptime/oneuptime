@@ -46,7 +46,7 @@ export const PERSIAN_PATH_SEPARATOR: string = " > ";
  * menu draws each one's title from.
  */
 export const PRODUCTS_MENU_ITEM_KEYS: Readonly<Record<string, string>> = {
-  "AI / LLM": "navbar.items.llmObservabilityTitle",
+  "LLM Observability": "navbar.items.llmObservabilityTitle",
   Traces: "navbar.items.tracesTitle",
   Logs: "navbar.items.logsTitle",
   Metrics: "navbar.items.metricsTitle",

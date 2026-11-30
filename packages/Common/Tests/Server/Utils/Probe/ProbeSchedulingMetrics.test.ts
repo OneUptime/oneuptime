@@ -63,7 +63,11 @@ describe("ProbeSchedulingMetrics", () => {
     expect(snapshot.replica).toBe("app-1");
     expect(snapshot.at).toBe(1_000_000);
     expect(Object.keys(snapshot.lanes).sort()).toEqual(
-      [ProbeSchedulingLane.MonitorTests, ProbeSchedulingLane.Work].sort(),
+      [
+        ProbeSchedulingLane.MonitorList,
+        ProbeSchedulingLane.MonitorTests,
+        ProbeSchedulingLane.Work,
+      ].sort(),
     );
     expect(snapshot.lanes[ProbeSchedulingLane.Work]).toMatchObject({
       running: 0,

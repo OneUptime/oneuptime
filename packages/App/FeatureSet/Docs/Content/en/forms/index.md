@@ -99,11 +99,11 @@ On **Share**, copy the link and send it to the people who should use the form. S
 | **Build** | The form's name and description, its **Branding** — logo and favicon, folded — and the builder: its questions, the question palette and **Preview**. |
 | **Templates** | Named sets of answers people can start the form from, how each asks the questions, the one it opens with, and each one's own link. |
 | **On Submit** | What each submission creates, and how every field of it is filled in. **Edit Settings** changes the defaults and what always applies. |
+| **Submissions** | Every submission made through the form, newest first, with its answers and what it created. |
 | **Share** | **Accepting Submissions**, the **Share Link**, **Who Can Open This Form**, the message shown after submitting, and, under **More settings**, the **IP Allowlist**. |
 | **Custom Domains** | The form's own domains, such as `report.acme.com`, with their DNS records and certificates. See [Custom domains](/docs/forms/sharing-and-security#custom-domains). |
 | **Private Users** | The people who may sign in to open the form, when only people who sign in can open it. See [Only people who sign in](/docs/forms/sharing-and-security#only-people-who-sign-in). |
 | **Single Sign-On** | The SAML and OpenID Connect identity providers that sign people in to the form, and **Require SSO to Sign In**. |
-| **Submissions** | Every submission made through the form, newest first, with its answers and what it created. |
 | **Duplicate Form** | Under **Advanced**: a copy of the form, named for you, with its questions, templates, On Submit settings, branding, thank-you message and IP allowlist, and a link of its own. The copy starts turned off, and opens on its builder. |
 | **Audit Logs** | Under **Advanced**: every change made to the form, its custom domains and its submissions, who made it and when. |
 | **Delete Form** | Deleting the form, under **Advanced**. Its submissions are deleted with it; the incidents and events it created are not. |

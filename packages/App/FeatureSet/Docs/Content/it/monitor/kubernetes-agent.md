@@ -3,7 +3,7 @@
 L'agente Kubernetes di OneUptime è un chart Helm che raccoglie le metriche, gli eventi e i log dei pod del tuo cluster, le tracce applicative catturate con eBPF e le metriche del sistema operativo di ogni nodo, e li invia a OneUptime. Un solo `helm install` lo mette in funzione, senza modifiche al codice delle tue applicazioni. I [monitor Kubernetes](/docs/monitor/kubernetes-monitor) generano avvisi su ciò che invia.
 
 > [!NOTE]
-> Questa pagina e [Agente Kubernetes](/docs/telemetry/kubernetes-agent) installano lo stesso Helm chart dell'agente Kubernetes di OneUptime. Usa questa pagina per un'installazione Helm rapida passo dopo passo con un preset per la tua piattaforma, oppure apri [Agente Kubernetes](/docs/telemetry/kubernetes-agent) per il riferimento completo principale (tutte le opzioni, il componente aggiuntivo Amazon EKS, OpenShift e l'agente AI Kubernetes).
+> Questa pagina e Agente Kubernetes installano lo stesso Helm chart dell'agente Kubernetes di OneUptime. Usa questa pagina per un'installazione Helm rapida passo dopo passo con un preset per la tua piattaforma, oppure apri [Agente Kubernetes](/docs/telemetry/kubernetes-agent) per il riferimento completo principale (tutte le opzioni, il componente aggiuntivo Amazon EKS, OpenShift e l'agente AI Kubernetes).
 
 :::cards
 - [Installare l'agente](#installare-lagente): Quattro passaggi con Helm.
@@ -33,8 +33,8 @@ flowchart LR
 | --- | --- | --- | --- |
 | Collector del cluster | Deployment | Metriche del cluster, eventi Kubernetes e le specifiche complete di pod, nodi e workload, dall'API di Kubernetes. | Sì |
 | Collector di nodo | DaemonSet | Log dei pod da `/var/log/pods`, metriche di kubelet e cAdvisor, e le metriche del sistema operativo del nodo. | Sì |
-| Instrumentazione eBPF (OBI) | DaemonSet | Tracce HTTP, gRPC, SQL e Redis e metriche delle richieste di ogni pod, e la mappa dei servizi. | Sì |
-| Agente IA di Kubernetes | Deployment | Consente a OneUptime AI di eseguire `kubectl` in sola lettura mentre indaga su un incidente o un avviso di questo cluster. | Sì |
+| Instrumentazione eBPF (OBI) | DaemonSet | Tracce HTTP, gRPC, SQL e Redis e metriche delle richieste di ogni pod, e la mappa dei servizi. | No |
+| Agente IA di Kubernetes | Deployment | Consente a OneUptime AI di eseguire `kubectl` in sola lettura mentre indaga su un incidente o un avviso di questo cluster. | No |
 | Motore dei costi e poller | Deployments | Quanto costa ogni namespace e ogni workload: OpenCost, il piccolo Prometheus che gli serve e l'agente dei costi che invia ciò che calcolano. | Sì, tranne con i preset `gke-autopilot` ed `eks-fargate` |
 | Lettore di log | Deployment | Log dei pod tramite l'API di Kubernetes, dove il collector di nodo non può leggerli. | Con i preset `gke-autopilot`, `eks-fargate` e `openshift-restricted` |
 | Profiler eBPF | DaemonSet | Flame graph continui della CPU di ogni processo. | No |
@@ -318,7 +318,7 @@ ebpf:
 
 | Opzione | Predefinito | Cosa fa |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | Esegue il DaemonSet eBPF. `false` lo esclude. |
+| `ebpf.enabled` | `false` | Esegue il DaemonSet eBPF. `false` lo esclude. |
 | `ebpf.image.tag` | `v0.14.0` | L'immagine di OBI. OBI è precedente alla 1.0: fissa una versione che hai testato, e testa di nuovo prima di cambiarla. |
 | `ebpf.autoTargetExe` | `*` | Glob degli eseguibili da instrumentare, separati da virgole. Restringilo, come in `*/python,*/java`, per instrumentare meno runtime. |
 | `ebpf.excludeExePaths` | Shell, infrastruttura del cluster, sidecar di service mesh, agenti CNI, browser, ClickHouse, collector e OBI stesso | Glob degli eseguibili da saltare, separati da virgole. Un glob ampio salta anche i tuoi binari. |
@@ -365,14 +365,14 @@ La profilazione richiede **Linux 5.10** o successivo, e un pod privilegiato con 
 | `csi.enabled` | disattivo | Le metriche dei driver di storage CSI, dai pod etichettati `app=csi-driver` o `app.kubernetes.io/component=csi-driver`: tempi di collegamento e scollegamento dei volumi, errori di provisioning, IOPS. |
 | `coreDns.enabled` | disattivo | Le metriche di CoreDNS su `:9153/metrics`: frequenza delle query, latenza, hit della cache ed errori. |
 | `controlPlane.enabled` | disattivo | Il server API, al suo indirizzo all'interno del cluster, ed etcd, lo scheduler e il controller manager agli endpoint indicati ([Attivare il monitoraggio del piano di controllo](/docs/telemetry/kubernetes-agent#attivare-il-monitoraggio-del-piano-di-controllo)). Solo cluster autogestiti: quelli gestiti non li espongono. |
-| `cost.enabled` | `auto` | Quanto costa ogni namespace e ogni workload, con capacità inutilizzata ed efficienza, anche come metriche su cui generare avvisi: attivo, tranne con i preset `gke-autopilot` ed `eks-fargate`; `false` lo disattiva. Vedi [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost). |
+| `cost.enabled` | `false` | Quanto costa ogni namespace e ogni workload, con capacità inutilizzata ed efficienza, anche come metriche su cui generare avvisi: attivo, tranne con i preset `gke-autopilot` ed `eks-fargate`; `false` lo disattiva. Vedi [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost). |
 
 ## Opzioni comuni
 
 | Opzione | Predefinito | Cosa fa |
 | --- | --- | --- |
 | `oneuptime.url` | (obbligatorio) | Il tuo URL di OneUptime. |
-| `oneuptime.apiKey` | (obbligatorio) | La chiave di acquisizione, da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. Inviata come intestazione `x-oneuptime-token`; una chiave API di progetto non funziona. |
+| `oneuptime.ingestionKey` | (obbligatorio) | La chiave di acquisizione, da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. Inviata come intestazione `x-oneuptime-token`; una chiave API di progetto non funziona. Alias precedente: `oneuptime.apiKey`. |
 | `clusterName` | (obbligatorio) | Il nome del cluster, univoco nel progetto. Ogni record lo porta come `k8s.cluster.name`. |
 | `preset` | (vuoto: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` o `openshift-restricted`. Vedi [Scegliere un preset](#scegliere-un-preset). |
 | `oneuptime.labels` | `{}` | Etichette per ogni record di questo agente. Vedi [Assegnare etichette al cluster](#assegnare-etichette-al-cluster). |
@@ -385,10 +385,10 @@ La profilazione richiede **Linux 5.10** o successivo, e un pod privilegiato con 
 | `logs.windowsPods.enabled` | `false` | Segue anche i pod sui nodi Windows. Vedi [Cluster con più sistemi operativi](#cluster-con-più-sistemi-operativi-pool-di-nodi-windows). |
 | `logs.api.replicas` | `1` | Repliche del lettore di log, in modalità `api`. |
 | `logs.extraOperators` | `[]` | I tuoi operators del collector, per un formato di log che l'agent non legge, in modalità `daemonset`. Vedi [Leggere un formato di log proprio](/docs/telemetry/kubernetes-agent#leggere-un-formato-di-log-proprio). |
-| `ebpf.enabled` | `true` | Tracce eBPF e metriche delle richieste. Vedi [Tracce applicative con eBPF](#tracce-applicative-con-ebpf). |
+| `ebpf.enabled` | `false` | Tracce eBPF e metriche delle richieste. Vedi [Tracce applicative con eBPF](#tracce-applicative-con-ebpf). |
 | `profiling.enabled` | `false` | Flame graph della CPU. Vedi [Profilazione continua della CPU](#profilazione-continua-della-cpu). |
 | `kubeStateMetrics.enabled` | `false` | Lo stato del cluster da kube-state-metrics. |
-| `aiAgent.enabled` | `true` | L'agente IA di Kubernetes. Vedi [Agente IA di Kubernetes](/docs/telemetry/kubernetes-agent#agente-ia-kubernetes) per cosa può fare. |
+| `aiAgent.enabled` | `false` | L'agente IA di Kubernetes. Vedi [Agente IA di Kubernetes](/docs/telemetry/kubernetes-agent#agente-ia-kubernetes) per cosa può fare. |
 
 Il [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) del chart elenca e spiega ogni opzione, e [Agent Kubernetes](/docs/telemetry/kubernetes-agent) tratta filtraggio, campionamento e come contenere il volume dei dati.
 

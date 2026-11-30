@@ -802,6 +802,8 @@ describe("the AI Agent Circuit Breakers page", () => {
       "Request Headers",
       "Allow self-signed certificates",
       "CA certificate",
+      "Retry Attempts",
+      "Retry Delay (ms)",
     ]);
     /*
      * A step's own certificate settings (#10440): folded under More fields

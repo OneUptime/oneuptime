@@ -243,21 +243,21 @@ describe("the Traces Explorer page's section on finding and fixing slow and fail
     expect(tabs).toContain('label: "AI"');
     expect(sideMenu).toContain('title: "AI"');
 
-    for (const item of ["Insights", "Logs", "Settings"]) {
+    for (const item of ["Insights", "Activity", "Settings"]) {
       expect(sideMenu).toContain(`title: "${item}"`);
       expect(section).toContain(`**Traces → AI → ${item}**`);
     }
   });
 
   /*
-   * Traces' AI → Logs says, under each finished investigation, what it
+   * Traces' AI → Activity says, under each finished investigation, what it
    * found - in each kind's words (TelemetryAiLogsPage, the lane's
    * investigationVerdicts): a failing operation's fault or expected error,
    * a slow operation's avoidable work, missing tracing's tracing to add.
    */
-  it("says AI → Logs tells what each investigation found, as the page does for every kind", () => {
+  it("says AI → Activity tells what each investigation found, as the page does for every kind", () => {
     expect(section).toContain(
-      "- **Traces → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
+      "- **Traces → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
     );
 
     for (const insightType of TELEMETRY_AI_LANES[TelemetryAiLane.Trace]

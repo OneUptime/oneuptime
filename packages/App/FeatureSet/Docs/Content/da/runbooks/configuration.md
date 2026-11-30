@@ -87,7 +87,7 @@ Hvordan roller og detaljerede tilladelser spiller sammen, kan du læse under [Br
 
 ## Kø og worker
 
-Runbook-udførelser kører i BullMQ-køen `Runbook`. Hver Worker-proces kører op til 25 udførelser ad gangen; tallet er fastlagt i koden og angives ikke med en miljøvariabel.
+Runbook-kørsler kører på BullMQ-køen `Runbook`. Hver Worker-proces kører som standard op til 25 kørsler ad gangen; sæt `RUNBOOK_CONCURRENCY` for at hæve eller sænke grænsen.
 
 Når et manuelt trin afkrydses via API'et, sættes udførelsen i kø igen for at fortsætte fra næste trin. Den venter som `Scheduled`, indtil en Worker tager den igen, og en udførelse i kø fejles aldrig, fordi den venter.
 

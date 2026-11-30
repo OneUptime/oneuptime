@@ -17,7 +17,10 @@ import MonitorSummaryCapture from "../../../../Server/Utils/Monitor/MonitorSumma
 import MonitorMaintenanceSuppression from "../../../../Server/Utils/Monitor/MonitorMaintenanceSuppression";
 import MonitorDependencySuppression from "../../../../Server/Utils/Monitor/MonitorDependencySuppression";
 import GlobalConfigService from "../../../../Server/Services/GlobalConfigService";
-import MetricService from "../../../../Server/Services/MetricService";
+import MetricService, {
+  MonitorWindowAggregate,
+} from "../../../../Server/Services/MetricService";
+import { aggregateSamplesInMemory } from "./Criteria/MonitorWindowAggregateTestHelper";
 import MonitorProbeRowsInMemory from "../../TestingUtils/MonitorProbeRowsInMemory";
 import MonitorService from "../../../../Server/Services/MonitorService";
 import MonitorStatusService from "../../../../Server/Services/MonitorStatusService";
@@ -301,38 +304,61 @@ describe("MonitorResourceUtil.monitorResource: a Response Body check that waits 
           });
         }
       });
+    const readRowsInMemory: (
+      read: Omit<
+        Parameters<typeof MetricService.readMonitorWindowRows>[0],
+        "limit"
+      >,
+    ) => Array<Metric> = (
+      read: Omit<
+        Parameters<typeof MetricService.readMonitorWindowRows>[0],
+        "limit"
+      >,
+    ): Array<Metric> => {
+      if (read.metricName !== CRITERIA_FILTER_MATCH_METRIC_NAME) {
+        return [];
+      }
+
+      const filterKey: string = read.attributes![
+        CRITERIA_FILTER_KEY_ATTRIBUTE
+      ] as string;
+
+      return store
+        .filter((row: StoredRow) => {
+          return (
+            row.filterKey === filterKey &&
+            row.time.getTime() >= read.windowStart.getTime() &&
+            row.time.getTime() <= read.windowEnd.getTime()
+          );
+        })
+        .map((row: StoredRow) => {
+          const metric: Metric = new Metric();
+          metric.value = row.value;
+          metric.time = row.time;
+          metric.attributes = {
+            [CRITERIA_FILTER_KEY_ATTRIBUTE]: row.filterKey,
+            ...(row.probeId ? { probeId: row.probeId } : {}),
+          };
+          return metric;
+        });
+    };
+
     jest
       .spyOn(MetricService, "readMonitorWindowRows")
       .mockImplementation(
         async (
           read: Parameters<typeof MetricService.readMonitorWindowRows>[0],
         ): Promise<Array<Metric>> => {
-          if (read.metricName !== CRITERIA_FILTER_MATCH_METRIC_NAME) {
-            return [];
-          }
-
-          const filterKey: string = read.attributes![
-            CRITERIA_FILTER_KEY_ATTRIBUTE
-          ] as string;
-
-          return store
-            .filter((row: StoredRow) => {
-              return (
-                row.filterKey === filterKey &&
-                row.time.getTime() >= read.windowStart.getTime() &&
-                row.time.getTime() <= read.windowEnd.getTime()
-              );
-            })
-            .map((row: StoredRow) => {
-              const metric: Metric = new Metric();
-              metric.value = row.value;
-              metric.time = row.time;
-              metric.attributes = {
-                [CRITERIA_FILTER_KEY_ATTRIBUTE]: row.filterKey,
-                ...(row.probeId ? { probeId: row.probeId } : {}),
-              };
-              return metric;
-            });
+          return readRowsInMemory(read);
+        },
+      );
+    jest
+      .spyOn(MetricService, "aggregateMonitorWindow")
+      .mockImplementation(
+        async (
+          read: Parameters<typeof MetricService.aggregateMonitorWindow>[0],
+        ): Promise<MonitorWindowAggregate> => {
+          return aggregateSamplesInMemory(readRowsInMemory(read), read);
         },
       );
 
@@ -623,7 +649,7 @@ describe("MonitorResourceUtil.monitorResource: a Response Body check that waits 
     atMinute(1);
 
     const reads: jest.SpyInstance =
-      MetricService.readMonitorWindowRows as unknown as jest.SpyInstance;
+      MetricService.aggregateMonitorWindow as unknown as jest.SpyInstance;
     reads.mockClear();
 
     const response: ProbeApiIngestResponse = await ingest({
@@ -637,15 +663,15 @@ describe("MonitorResourceUtil.monitorResource: a Response Body check that waits 
     expect(response.criteriaMetId).toBe("online");
 
     const responseTimeReads: Array<
-      Parameters<typeof MetricService.readMonitorWindowRows>[0]
+      Parameters<typeof MetricService.aggregateMonitorWindow>[0]
     > = reads.mock.calls
       .map((call: Array<unknown>) => {
         return call[0] as Parameters<
-          typeof MetricService.readMonitorWindowRows
+          typeof MetricService.aggregateMonitorWindow
         >[0];
       })
       .filter(
-        (read: Parameters<typeof MetricService.readMonitorWindowRows>[0]) => {
+        (read: Parameters<typeof MetricService.aggregateMonitorWindow>[0]) => {
           return read.metricName === MonitorMetricType.ResponseTime;
         },
       );
@@ -653,7 +679,7 @@ describe("MonitorResourceUtil.monitorResource: a Response Body check that waits 
     // The five-minute window and the fifteen-minute one, each once.
     expect(
       responseTimeReads.map(
-        (read: Parameters<typeof MetricService.readMonitorWindowRows>[0]) => {
+        (read: Parameters<typeof MetricService.aggregateMonitorWindow>[0]) => {
           return (
             (read.windowEnd.getTime() - read.windowStart.getTime()) /
             MINUTE_IN_MS

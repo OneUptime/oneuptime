@@ -102,7 +102,7 @@ curl -fsSL https://oneuptime.com/install.sh | bash
 如果你已經安裝了含 Compose v2 外掛的 Docker，並想在不複製儲存庫或不在主機安裝 Node.js 的情況下啟動 OneUptime，可以直接下載獨立的 `compose.quickstart.yml` 檔案並啟動：
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml
 docker compose -f compose.quickstart.yml up -d
 ```
 
@@ -321,8 +321,8 @@ server {
     location /mcp {
         proxy_pass http://127.0.0.1:8080;
         proxy_buffering off;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
     }
 }
 ```

@@ -73,7 +73,7 @@ Maak er een `.env`-bestand naast. Het bevat de ingestiesleutel, dus houd het pri
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ Het installatiescript schrijft de eerste vier naar `/opt/oneuptime-docker-swarm-
 | Variabele | Vereist | Beschrijving |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Je OneUptime-URL, zoals `https://oneuptime.com` of je zelf-gehoste instantie. Gebruik `http://` en de poort als de instantie alleen HTTP spreekt. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | Nee | De naam van het cluster in OneUptime, en de sleutel waarop de gegevens van elke node samenkomen: op alles gestempeld als het resource-attribuut `docker.swarm.cluster.name`. Houd hem stabiel: een latere wijziging registreert een tweede cluster. Standaard `docker-swarm`. |
 | `DOCKER_SWARM_NODE_NAME` | Nee | De naam van de node, op de metrics en logs van zijn containers gestempeld als het resource-attribuut `docker.swarm.node.name`, waarop een [Docker Swarm-monitor](/docs/monitor/docker-swarm-monitor#monitorinstellingen) filtert. Het installatiescript stelt hem in op de hostnaam van de node, zoals `docker node ls` die toont. Leeg: er wordt geen nodenaam gestempeld. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | Nee | Hoe vaak de inventarispoller een snapshot maakt, in seconden. Standaard `300`. |
@@ -221,7 +221,7 @@ docker compose down
 
 ## AI-agent
 
-De `docker-compose.yml` van de swarm (en `install.sh`) draait ook de **Docker Swarm-AI-agent**: een derde container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent:release`), die de alleen-lezen `docker`-commando's uitvoert waar OneUptime AI om vraagt terwijl het een incident of waarschuwing op dit cluster onderzoekt — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — en, alleen als je dat toestaat, fixes toepast zoals een rolling restart van een benoemde service. Hij leest dezelfde `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` en `DOCKER_SWARM_CLUSTER_NAME` als de collector, bedient dus precies dit cluster, en verschijnt in OneUptime op de pagina **AI → AI-agent** van het cluster.
+De `docker-compose.yml` van de swarm (en `install.sh`) draait ook de **Docker Swarm-AI-agent**: een derde container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent:release`), die de alleen-lezen `docker`-commando's uitvoert waar OneUptime AI om vraagt terwijl het een incident of waarschuwing op dit cluster onderzoekt — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — en, alleen als je dat toestaat, fixes toepast zoals een rolling restart van een benoemde service. Hij leest dezelfde `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` en `DOCKER_SWARM_CLUSTER_NAME` als de collector, bedient dus precies dit cluster, en verschijnt in OneUptime op de pagina **AI → AI-agent** van het cluster.
 
 - **AI-onderzoeken staan standaard aan.** Zodra de agent verbinding maakt, onderzoekt OneUptime AI er incidenten en waarschuwingen op dit cluster mee, en het **Overzicht** van het cluster toont de status van de agent. Om te stoppen, stel je `ONEUPTIME_AI_INVESTIGATION=false` in waar de agent draait (**Wijzigen** onder **Wat AI mag doen** op de pagina van de AI-agent laat zien hoe), of laat je de agent weg.
 - Net als de inventarispoller **moet hij op een managernode draaien**: commando's voor nodes, services en taken bestaan alleen op managers. Op een worker voert hij niets uit en registreert hij zich niet voor het cluster tot de node een manager is (zijn `/status` zegt waarom). Draai er één per cluster.
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details Het cluster verschijnt nooit
-Voer eerst het diagnosescript uit. Lees anders de logs van de collector (`docker compose logs oneuptime-docker-swarm-agent`), controleer of `ONEUPTIME_SERVICE_TOKEN` en `ONEUPTIME_URL` in `.env` kloppen en of de node je OneUptime-URL kan bereiken.
+Voer eerst het diagnosescript uit. Lees anders de logs van de collector (`docker compose logs oneuptime-docker-swarm-agent`), controleer of `ONEUPTIME_INGESTION_KEY` en `ONEUPTIME_URL` in `.env` kloppen en of de node je OneUptime-URL kan bereiken.
 :::
 
 :::details Er verschijnt geen inventaris

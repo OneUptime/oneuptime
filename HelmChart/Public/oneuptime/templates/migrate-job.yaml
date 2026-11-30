@@ -111,10 +111,10 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- end }}
-      {{- $migrateEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "migrate" "Configured" .Values.migrate.resources) | fromYaml }}
-      {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" .Values.extraVolumes "Service" .Values.migrate.extraVolumes) }}
-      {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" .Values.extraVolumeMounts "Service" .Values.migrate.extraVolumeMounts) }}
-      {{- $migrateExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" .Values.extraEnv "Service" .Values.migrate.extraEnv) }}
+      {{- $migrateEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "migrate" "Configured" $.Values.migrate.resources) | fromYaml }}
+      {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.migrate.extraVolumes) }}
+      {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.migrate.extraVolumeMounts) }}
+      {{- $migrateExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.migrate.extraEnv) }}
       {{- $migrateSecurityContext := .Values.migrate.containerSecurityContext | default .Values.containerSecurityContext }}
       {{- if $migrateExtraVolumes }}
       volumes:

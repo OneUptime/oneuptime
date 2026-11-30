@@ -400,7 +400,7 @@ Varje alternativ nedan är ett Helm-värde. Sätt det vid installationen, eller 
 
 ### Förvara intagningsnyckeln i en Secret
 
-`--set oneuptime.apiKey` håller nyckeln i releasens värden, som Helm lagrar med varje revision. För att hålla den utanför dem lägger du nyckeln i en Secret i agentens namespace, under `api-key`, och anger i stället den Secret som innehåller nyckeln:
+`--set oneuptime.ingestionKey` (eller äldre `--set oneuptime.apiKey`) håller nyckeln i releasens värden, som Helm lagrar med varje revision. För att hålla den utanför dem lägger du nyckeln i en Secret i agentens namespace, under `api-key`, och anger i stället den Secret som innehåller nyckeln:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -413,7 +413,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-Alla agentens arbetsbelastningar läser då nyckeln från den Secret du angav, och chartet skapar ingen egen Secret. Sätt `oneuptime.apiKey` eller `oneuptime.existingSecretName`, inte båda: chartet nekar de två tillsammans. Din Secret kan komma från vad som helst som skriver Secrets, till exempel External Secrets Operator.
+Alla agentens arbetsbelastningar läser då nyckeln från den Secret du angav, och chartet skapar ingen egen Secret. Sätt `oneuptime.ingestionKey` (eller äldre `oneuptime.apiKey`) eller `oneuptime.existingSecretName`, inte båda: chartet nekar de två tillsammans. Din Secret kan komma från vad som helst som skriver Secrets, till exempel External Secrets Operator.
 
 ### Filtrering efter namespace
 
@@ -836,7 +836,7 @@ Att injicera huvudet innebär att skriva om trafik som redan är på väg: HTTP-
 
 När en incident eller ett larm uppstår på det här klustret undersöker OneUptime AI det. **Kubernetes-AI-agenten** i chartet ger den en terminal: den kör skrivskyddad `kubectl` som en jourhavande ingenjör skulle göra (beskriver den felande podden, läser dess händelser, följer loggarna från containern som kraschar, kontrollerar nodkapaciteten) och citerar varje kommando på incidentsidan.
 
-Agenten är **på som standard** och **skrivskyddad**: en liten Deployment (`kubernetes-agent-ai-agent`, poddetiketten `component=ai-agent`, imagen `oneuptime/kubernetes-ai-agent`) vars ServiceAccount bara får läsa. Den registrerar sig med samma `oneuptime.apiKey` och `clusterName` som collectorn använder, så det finns inget att ställa in i instrumentpanelen: klustrets sida **AI-agent** (Kubernetes → kluster → AI → Agent) visar den som ansluten inom en minut, och **Testa anslutningen**, i menyn **⋯** bredvid den statusen, kör `kubectl version` och `kubectl auth can-i --list` genom den. Allt AI har gjort med den finns på klustrets sida **AI-loggar** (AI → Loggar), och det som är värt att veta om klustret — de problem som hela tiden återkommer och varför, noden eller arbetsbelastningen bakom de flesta av dem, vad AI har åtgärdat — på sidan **AI-insikter** (AI → Insights). Agenten levereras med en låst kubectl (v1.36.7). Den är ingen Runner och visas aldrig under Runbooks → Runners: OneUptime ger den aldrig inloggningsuppgifter, kör aldrig runbooks på den, och den godtas aldrig som kommando-Runner för en AI-regel.
+Agenten är **på som standard** och **skrivskyddad**: en liten Deployment (`kubernetes-agent-ai-agent`, poddetiketten `component=ai-agent`, imagen `oneuptime/kubernetes-ai-agent`) vars ServiceAccount bara får läsa. Den registrerar sig med samma `oneuptime.ingestionKey` (eller äldre `oneuptime.apiKey`) och `clusterName` som collectorn använder, så det finns inget att ställa in i instrumentpanelen: klustrets sida **AI-agent** (Kubernetes → kluster → AI → Agent) visar den som ansluten inom en minut, och **Testa anslutningen**, i menyn **⋯** bredvid den statusen, kör `kubectl version` och `kubectl auth can-i --list` genom den. Allt AI har gjort med den finns på klustrets sida **AI-loggar** (AI → Loggar), och det som är värt att veta om klustret — de problem som hela tiden återkommer och varför, noden eller arbetsbelastningen bakom de flesta av dem, vad AI har åtgärdat — på sidan **AI-insikter** (AI → Insights). Agenten levereras med en låst kubectl (v1.36.7). Den är ingen Runner och visas aldrig under Runbooks → Runners: OneUptime ger den aldrig inloggningsuppgifter, kör aldrig runbooks på den, och den godtas aldrig som kommando-Runner för en AI-regel.
 
 På en agent som installerades innan AI-agenten fanns uppdaterar du först ditt chart-index och uppgraderar sedan (på en självhostad OneUptime uppgraderar du OneUptime först — se [Uppgradera agenten](#uppgradera-agenten)):
 
@@ -903,7 +903,7 @@ Oavsett läge kräver en skrivning i kube-system, kube-public eller kube-node-le
 
 | Värde | Standard | Vad det gör |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Kör Kubernetes-AI-agenten med skrivskyddad RBAC (för hela klustret). `false` tar bort den. |
+| `aiAgent.enabled` | `false` | Kör Kubernetes-AI-agenten med skrivskyddad RBAC (för hela klustret). `false` tar bort den. |
 | `aiAgent.investigation` | osatt (`true`) | Om OneUptime AI kör skrivskyddad `kubectl` medan den undersöker. Klustrets AI-agentsida visar det skrivskyddat. |
 | `aiAgent.fixes` | osatt (`off`) | `off`, `ask-for-approval`, `automatic` eller `bypass-approval`. Varje nivå utom `off` ger skrivverben nedan. Klustrets AI-agentsida visar det skrivskyddat. |
 | `aiAgent.remediation.enabled` | `false` | Ersatt av `aiAgent.fixes`, och läses bara medan den är osatt. Ger också de skrivverb som OneUptime AI:s åtgärder använder: patch/update på Deployments, StatefulSets, DaemonSets, ReplicaSets (och deras scale-underresurs), Jobs, CronJobs, Pods och HPA:er; create på Jobs och HPA:er; delete bara på Pods och Jobs. Det ger aldrig Secrets, `exec`, `attach`, `port-forward`, CRD:er eller RBAC-skrivningar, så en ändring av någon annan typ — att ta bort en Deployment, märka en Service eller ConfigMap — misslyckas med `Forbidden` även när den är godkänd. |
@@ -1123,7 +1123,7 @@ Dessa är avstängda som standard eftersom de ökar belastningen. Slå bara på 
 | `ebpf.features.networkInterZoneMetrics` | Fördubblar nätverksflödesserierna |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Fler Prometheus-skrapjobb |
 
-Kostnadsobserverbarhet (`cost.enabled`) är i stället på som standard: tre små poddar, en kostnadsrad per container och timme, och en skrapning av en prisserie per nod, volym och lastbalanserare. Stäng av den med `--set cost.enabled=false` om du inte använder den.
+Kostnadsobserverbarhet (`cost.enabled`) är också av som standard: att slå på den lägger till tre små poddar, en kostnadsrad per container och timme och en skrapning av en prisserie per nod, volym och lastbalanserare. Slå på den med `--set cost.enabled=auto` (eller `--set profile=full`) när du vill använda den.
 
 ### Sampla spår i stället för att släppa dem
 

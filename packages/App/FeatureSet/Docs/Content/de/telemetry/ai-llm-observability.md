@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Öffnen Sie **Produkte → KI / LLM** unter **Observability**. Das Produkt hat sieben Tabs:
+Öffnen Sie **Produkte → LLM-Observability** unter **Observability**. Das Produkt hat sieben Tabs:
 
 | Tab | Was er zeigt |
 | --- | --- |
@@ -39,7 +39,7 @@ Im Trace-Viewer hat der Span jedes KI-Aufrufs außerdem einen Tab **LLM**: Anbie
 
 ## Drei Wege hinein
 
-Alle drei liegen unter **Produkte → KI / LLM → Verbinden**. Nutzen Sie einen, zwei oder alle: Alles landet in denselben **Unterhaltungen**, **Nutzung**, **Warnungen** und **Budgets**.
+Alle drei liegen unter **Produkte → LLM-Observability → Verbinden**. Nutzen Sie einen, zwei oder alle: Alles landet in denselben **Unterhaltungen**, **Nutzung**, **Warnungen** und **Budgets**.
 
 | Weg hinein | Was Sie bekommen | Wie |
 | --- | --- | --- |

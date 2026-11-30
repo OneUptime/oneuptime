@@ -61,7 +61,7 @@ O menu lateral de um serviço tem seis seções:
 
 | Seção | Páginas |
 | --- | --- |
-| **Básico** | **Visão geral**: requisições, taxa de erros e latência p95 dos spans dele, gráficos e detalhes. **Recomendações**: monitores prontos para o serviço, escolhidos de acordo com a linguagem dele. **SLOs**: os SLOs que medem as requisições dele, onde você pode criar um que já mede o serviço. **Proprietários**: as pessoas e as equipes responsáveis por ele. **Feed**: tudo o que aconteceu com ele, desde como foi criado até cada mudança desde então. |
+| **Básico** | **Visão geral**: requisições, taxa de erro e latência p95 a partir dos seus spans, gráficos, implantações em tempo de execução, metadados do catálogo e detalhes. **Recomendações**: monitores prontos para o serviço, escolhidos conforme a linguagem dele. **Monitores**: os monitores que acompanham este serviço, onde você pode vincular monitores existentes ou criar um novo já vinculado aqui. **Dependências**: chamadores a montante e serviços, bancos de dados e filas a jusante descobertos pela telemetria. **SLOs**: os SLOs que medem as requisições dele, onde você pode criar um que já mede o serviço. **Proprietários**: as pessoas e equipes responsáveis por ele. **Campos personalizados**: os campos de metadados personalizados do seu projeto no serviço. **Feed**: tudo o que aconteceu com ele, desde como foi criado até cada alteração desde então. |
 | **Telemetria** | Os **Registros**, **Eventos de segurança**, **Traços**, **Métricas**, **Perfis**, **Exceções** e **Source maps** dele, já filtrados para este serviço. |
 | **Atividade** | Os **Incidentes**, os **Alertas** e os eventos de **Manutenção programada** que o afetam. |
 | **Segurança** | **Segurança de dados**: os dados sensíveis que os logs, traces e exceções do serviço carregam, e o que corrigir ([Dados sensíveis na telemetria](/docs/data-security/telemetry)). **Conformidade**: como esses dados estão diante de cada estrutura, com um interruptor que desativa uma estrutura ou um requisito para este serviço ([Conformidade da Segurança de dados](/docs/data-security/compliance#na-página-de-um-recurso)). Aparece quando a Segurança de dados tiver varrido a telemetria do serviço, e começa recolhida. |
@@ -83,11 +83,15 @@ Abra o serviço, expanda **Avançado** no menu lateral e clique em **Configuraç
 
 ### Renomeá-lo ou descrevê-lo
 
-Em **Detalhes do serviço**, clique em **Editar detalhes** para mudar o **Nome**, a **Descrição** ou os **Rótulos**. O nome precisa continuar igual ao `service.name` que a telemetria dele informa: altere-o também na sua configuração do OpenTelemetry, senão a próxima telemetria cria um novo serviço.
+Em **Detalhes do serviço**, clique em **Editar detalhes** para alterar **Nome de exibição**, **Descrição**, **Nome do serviço (service.name)** ou **Rótulos**. A telemetria é associada por **Nome do serviço (service.name)**, portanto renomear o nome de exibição é seguro e mantém a telemetria existente vinculada ao mesmo serviço.
 
 ### Escolher a cor e o stack de tecnologia
 
 Em **Configurações do serviço**, clique em **Editar definições**. A **Cor do serviço** marca o serviço em gráficos e listas; um serviço novo recebe uma cor própria. **Stack de Tecnologia** é opcional: deixe em branco para mostrar a linguagem detectada na telemetria dele.
+
+### Definir os metadados do catálogo de serviços
+
+Em **Catálogo de serviços**, clique em **Editar detalhes do catálogo** para definir **Nível do serviço**, **Ciclo de vida**, **Política de plantão padrão**, **Repository URL** e **URL do runbook principal** do serviço.
 :::
 
 A mesma página traz a retenção do serviço, recolhida em **Mais configurações**. Os cartões **Retenção de Dados de Telemetria** e **Retenção por tipo de telemetria** guardam a telemetria dele por mais ou menos tempo que a retenção padrão do projeto. Eles fazem parte da [Enterprise Edition](/docs/self-hosted/enterprise), e do plano Scale no OneUptime Cloud; sem eles, a página mostra o que eles acrescentam, e o serviço mantém a retenção do projeto.

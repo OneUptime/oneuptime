@@ -141,7 +141,7 @@ Ce qui est journalisé :
 
 - Le journal de l'exécution masque les **Instructions système**, le **Prompt**, le **Contexte** et la **Réponse** du bloc. Les blocs suivants peuvent quand même les utiliser pendant l'exécution, et un bloc dans lequel vous en insérez un le journalise selon ses propres règles : en insérer un revient à choisir de l'afficher.
 - Le fournisseur, le modèle, le nombre de jetons, le **ID du journal LLM** et un message d'erreur sans risque restent visibles, pour l'exploitation et la facturation. L'erreur brute d'un fournisseur est tenue à l'écart de tous les journaux, car un fournisseur peut y répéter la requête.
-- Chaque appel est listé sous **Paramètres du projet → IA → Journaux IA** avec son fournisseur, son modèle, son statut, ses jetons, son coût et sa facturation, sans le prompt, la réponse ni l'erreur brute.
+- Chaque appel est listé sous **Paramètres du projet → IA → Activité IA** avec son fournisseur, son modèle, son statut, ses jetons, son coût et sa facturation, sans le prompt, la réponse ni l'erreur brute.
 
 Ce dont le bloc a besoin, et ce qu'il coûte :
 

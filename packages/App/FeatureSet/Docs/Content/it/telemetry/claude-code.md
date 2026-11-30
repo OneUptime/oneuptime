@@ -64,7 +64,7 @@ Le variabili vengono lette all'avvio di Claude Code. Le metriche vengono inviate
 
 ### Controlla che i dati arrivino
 
-Apri **Metriche** e cerca `claude_code.token.usage`, poi apri **Prodotti → IA / LLM** e vai su **Utilizzo**: il tuo costo compare sotto la tua email, con la dicitura **Dalle metriche di utilizzo**.
+Apri **Metriche** e cerca `claude_code.token.usage`, poi apri **Prodotti → Osservabilità LLM** e vai su **Utilizzo**: il tuo costo compare sotto la tua email, con la dicitura **Dalle metriche di utilizzo**.
 :::
 
 Per inviare metriche ed eventi in posti diversi, imposta invece `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` e `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, con il percorso completo (`https://oneuptime.com/otlp/v1/metrics`, `https://oneuptime.com/otlp/v1/logs`).
@@ -137,7 +137,7 @@ export OTEL_RESOURCE_ATTRIBUTES="user.email=jdoe@example.com,team.id=platform"
 
 ## Cosa mostra OneUptime
 
-In **Prodotti → IA / LLM → Utilizzo**, `claude_code.cost.usage` alimenta le tabelle **Dipendente**, **Team** e **Modello**, e `claude_code.token.usage` i totali dei token. Due regole decidono cosa vedi:
+In **Prodotti → Osservabilità LLM → Utilizzo**, `claude_code.cost.usage` alimenta le tabelle **Dipendente**, **Team** e **Modello**, e `claude_code.token.usage` i totali dei token. Due regole decidono cosa vedi:
 
 - **Claude Code viene conteggiato accanto alle tue app.** Le sue metriche arrivano sotto il suo servizio, quindi la sua spesa si somma alle chiamate IA che le tue app inviano allo stesso progetto. Se attivi le sue tracce (beta), attivale per tutti: da quel momento Claude Code viene conteggiato solo dalle sue tracce, una volta. Vedi [Ogni servizio è conteggiato da ciò che invia](/docs/telemetry/ai-llm-observability#ogni-servizio-è-conteggiato-da-ciò-che-invia).
 - **Una riga dalle metriche non nomina alcuna chiamata.** Dice **Dalle metriche di utilizzo** sotto il suo nome, la sua cella delle chiamate mostra `—`, e la tabella **Provider** la mette in **Non attribuito**: le metriche non nominano alcun provider.

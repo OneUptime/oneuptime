@@ -73,7 +73,7 @@ Crea un archivo `.env` junto a ellos. Contiene la clave de ingesta, así que man
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ El script de instalación escribe las cuatro primeras en `/opt/oneuptime-docker-
 | Variable | Obligatoria | Descripción |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sí | Tu URL de OneUptime, como `https://oneuptime.com` o tu instancia autoalojada. Usa `http://` y su puerto si la instancia solo admite HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
+| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | No | El nombre del clúster en OneUptime, y la clave con la que se unen los datos de cada nodo: marcado en todo como el atributo de recurso `docker.swarm.cluster.name`. Mantenlo estable: cambiarlo más tarde registra un segundo clúster. Su valor predeterminado es `docker-swarm`. |
 | `DOCKER_SWARM_NODE_NAME` | No | El nombre del nodo, marcado en las métricas y los logs de sus contenedores como el atributo de recurso `docker.swarm.node.name`, por el que filtra un [monitor de Docker Swarm](/docs/monitor/docker-swarm-monitor#ajustes-del-monitor). El script de instalación lo establece en el nombre de host del nodo, tal como lo muestra `docker node ls`. Vacío: no se marca ningún nombre de nodo. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | No | Cada cuánto toma el sondeador de inventario una instantánea, en segundos. Su valor predeterminado es `300`. |
@@ -221,7 +221,7 @@ docker compose down
 
 ## Agente de IA
 
-El `docker-compose.yml` del swarm (e `install.sh`) también ejecuta el **Agente de IA de Docker Swarm**: un tercer contenedor, `oneuptime-docker-swarm-ai-agent` (imagen `oneuptime/resource-ai-agent:release`), que ejecuta los comandos `docker` de solo lectura que pide OneUptime AI mientras investiga un incidente o una alerta en este clúster — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — y, solo si lo permites, aplica correcciones como un reinicio gradual de un servicio concreto. Lee las mismas `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` y `DOCKER_SWARM_CLUSTER_NAME` que el colector, así que sirve exactamente a este clúster, y aparece en la página **IA → Agente de IA** del clúster en OneUptime.
+El `docker-compose.yml` del swarm (e `install.sh`) también ejecuta el **Agente de IA de Docker Swarm**: un tercer contenedor, `oneuptime-docker-swarm-ai-agent` (imagen `oneuptime/resource-ai-agent:release`), que ejecuta los comandos `docker` de solo lectura que pide OneUptime AI mientras investiga un incidente o una alerta en este clúster — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — y, solo si lo permites, aplica correcciones como un reinicio gradual de un servicio concreto. Lee las mismas `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` y `DOCKER_SWARM_CLUSTER_NAME` que el colector, así que sirve exactamente a este clúster, y aparece en la página **IA → Agente de IA** del clúster en OneUptime.
 
 - **Las investigaciones con IA están activadas por defecto.** En cuanto el agente se conecta, OneUptime AI investiga con él los incidentes y alertas de este clúster, y la **Vista general** del clúster muestra el estado del agente. Para detenerlo, establece `ONEUPTIME_AI_INVESTIGATION=false` donde se ejecuta el agente (**Cambiar** en **Lo que puede hacer la IA**, en la página del agente de IA, muestra cómo), u omite el agente.
 - Como el sondeador de inventario, **debe ejecutarse en un nodo manager**: los comandos de nodos, servicios y tareas solo existen en los managers. En un worker no ejecuta nada y no se registra para el clúster hasta que el nodo sea manager (su `/status` dice por qué). Ejecuta uno por clúster.
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details El clúster nunca aparece
-Ejecuta primero el script de diagnóstico. Si no, lee los logs del colector (`docker compose logs oneuptime-docker-swarm-agent`), comprueba que `ONEUPTIME_SERVICE_TOKEN` y `ONEUPTIME_URL` en `.env` son correctos y que el nodo llega a tu URL de OneUptime.
+Ejecuta primero el script de diagnóstico. Si no, lee los logs del colector (`docker compose logs oneuptime-docker-swarm-agent`), comprueba que `ONEUPTIME_INGESTION_KEY` y `ONEUPTIME_URL` en `.env` son correctos y que el nodo llega a tu URL de OneUptime.
 :::
 
 :::details No aparece ningún inventario

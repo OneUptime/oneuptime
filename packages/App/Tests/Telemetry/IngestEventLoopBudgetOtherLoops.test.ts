@@ -181,7 +181,15 @@ function profilesRequest(samples: number): JSONObject {
   const sampleList: Array<JSONObject> = [];
 
   for (let index: number = 0; index < samples; index++) {
-    sampleList.push({ value: [1] });
+    /*
+     * Give each sample its own location range so stack-frame resolution caching
+     * (per unique stack range) does not collapse every sample into one lookup.
+     */
+    sampleList.push({
+      value: [1],
+      locationsStartIndex: index,
+      locationsLength: 1,
+    });
   }
 
   return {

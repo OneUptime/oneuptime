@@ -60,6 +60,7 @@ import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import DetectionRule from "Common/Models/DatabaseModels/DetectionRule";
 import ThreatIntelFeed from "Common/Models/DatabaseModels/ThreatIntelFeed";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import { readStatementValues } from "Common/Tests/Helpers/StatementEcho";
 import OutboundUserAgent from "Common/Server/Utils/OutboundUserAgent";
 import SigmaClickhouseCompiler, {
   buildSigmaDistinctCountExpression,
@@ -587,7 +588,7 @@ function compiledSqlAsSaved(ruleYaml: string): Statement {
 }
 
 function boundValues(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 describe("the Security Events page", () => {

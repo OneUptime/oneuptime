@@ -339,7 +339,7 @@ Et typisk forløb: `list_incidents` → `acknowledge_incident` → undersøg med
 
 Værktøjet **`oneuptime_whoami`** returnerer det projekt, dine legitimationsoplysninger hører til (dets id og navn). For en klient, der loggede ind, siger det også, hvem den er logget ind som, og om den må lave ændringer. Det er et godt første kald, så en agent kan orientere sig, og da oprettelsesværktøjer tager `projectId` fra legitimationsoplysningerne, behøver agenten aldrig at angive et projekt-id.
 
-Værktøjet **`get_setup_health`** kontrollerer, hvad der er fejlkonfigureret eller mangler i projektet (overvågninger uden vagtplan, ubekræftede notifikationsmetoder, afbrudte prober, statussider uden overvågninger) og returnerer den anbefalede løsning for hvert fund. Det ændrer intet.
+Værktøjet **`get_setup_health`** kontrollerer, hvad der er fejlkonfigureret eller mangler i projektet (overvågninger uden vagtplan, ubekræftede notifikationsmetoder, afbrudte sonder, statussider uden overvågninger) og returnerer den anbefalede løsning for hvert fund. Det ændrer intet.
 
 Værktøjet **`get_data_table_freshness`** fortæller en agent, om en tabel, som Data Observability overvåger, er frisk, før den bruger dataene: frisk eller forsinket målt på tabellens egen rytme, hvornår den sidst blev ændret, dens åbne alarmer, og hvordan den seneste kørsel af hver pipeline, der skriver den, gik. Angiv `table` som `schema.table`, tabellens navn alene eller dens ID. Det ændrer intet.
 

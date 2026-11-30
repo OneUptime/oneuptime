@@ -87,7 +87,7 @@ Hoe rollen en gedetailleerde machtigingen samengaan, leest u in [Gebruikers, tea
 
 ## Wachtrij & worker
 
-Runbook-uitvoeringen lopen op de BullMQ-wachtrij `Runbook`. Elk Worker-proces voert maximaal 25 uitvoeringen tegelijk uit; het aantal ligt vast in de code, niet in een omgevingsvariabele.
+Runbook-uitvoeringen lopen op de BullMQ-wachtrij `Runbook`. Elk Worker-proces draait standaard maximaal 25 uitvoeringen tegelijk; stel `RUNBOOK_CONCURRENCY` in om dat aantal te verhogen of te verlagen.
 
 Wanneer een handmatige stap via de API wordt afgevinkt, wordt de uitvoering opnieuw in de wachtrij gezet om bij de volgende stap verder te gaan. Ze wacht als `Scheduled` tot een Worker haar weer oppakt, en een uitvoering in de wachtrij mislukt nooit door het wachten.
 

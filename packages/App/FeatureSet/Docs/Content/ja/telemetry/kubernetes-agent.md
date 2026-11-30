@@ -400,7 +400,7 @@ Helm の `--set` を受け付けない Amazon EKS アドオンでは、ページ
 
 ### 取り込みキーを Secret に保管する
 
-`--set oneuptime.apiKey` では、キーがリリースの値に保持され、Helm はその値をリビジョンごとに保存します。キーを値に含めないようにするには、エージェントの namespace にある Secret に `api-key` としてキーを格納し、代わりにその Secret の名前を指定します:
+`--set oneuptime.ingestionKey` (または旧 `--set oneuptime.apiKey`) では、キーがリリースの値に保持され、Helm はその値をリビジョンごとに保存します。キーを値に含めないようにするには、エージェントの namespace にある Secret に `api-key` としてキーを格納し、代わりにその Secret の名前を指定します:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -413,7 +413,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-すると、エージェントのすべてのワークロードがその Secret からキーを読み取るようになり、チャートは独自の Secret を作成しなくなります。`oneuptime.apiKey` と `oneuptime.existingSecretName` は、どちらか一方だけを設定してください。チャートは両方の同時指定を拒否します。Secret の作成元は、External Secrets Operator など、Secret を書き込めるものであれば何でもかまいません。
+すると、エージェントのすべてのワークロードがその Secret からキーを読み取るようになり、チャートは独自の Secret を作成しなくなります。`oneuptime.ingestionKey` (または旧 `oneuptime.apiKey`) と `oneuptime.existingSecretName` は、どちらか一方だけを設定してください。チャートは両方の同時指定を拒否します。Secret の作成元は、External Secrets Operator など、Secret を書き込めるものであれば何でもかまいません。
 
 ### namespace によるフィルタリング
 
@@ -836,7 +836,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 このクラスターでインシデントやアラートが発生すると、OneUptime AI がそれを調査します。チャートの **Kubernetes AI エージェント** は AI に端末を与えます。オンコールのエンジニアと同じように読み取り専用の `kubectl` を実行し (失敗している Pod を describe し、そのイベントを読み、クラッシュしているコンテナのログを追い、ノードの容量を確認します)、実行したすべてのコマンドをインシデントのページに示します。
 
-エージェントは **デフォルトで有効** で、**読み取り専用** です。小さな Deployment が 1 つ (`kubernetes-agent-ai-agent`、Pod のラベルは `component=ai-agent`、イメージは `oneuptime/kubernetes-ai-agent`) で、その ServiceAccount は読み取りしかできません。Collector と同じ `oneuptime.apiKey` と `clusterName` で自身を登録するため、ダッシュボードで設定することはありません。クラスターの **AI エージェント** ページ (Kubernetes → クラスター → AI → エージェント) に 1 分以内に接続済みと表示され、その状態の横にある **⋯** メニューの **接続をテスト** で、エージェント経由で `kubectl version` と `kubectl auth can-i --list` を実行できます。AI がエージェントで行ったことはすべてクラスターの **AI ログ** ページ (AI → ログ) にあり、クラスターについて知っておくべきこと (繰り返し発生する問題とその理由、その大半の背後にあるノードやワークロード、AI が修正したもの) は **AI インサイト** ページ (AI → インサイト) にあります。エージェントには固定版の kubectl (v1.36.7) が同梱されています。これは Runner ではなく、Runbooks → Runners の下に表示されることもありません。OneUptime がエージェントに認証情報を渡すことも、Runbook を実行させることもなく、AI ルールのコマンド用 Runner として受け付けられることもありません。
+エージェントは **デフォルトで有効** で、**読み取り専用** です。小さな Deployment が 1 つ (`kubernetes-agent-ai-agent`、Pod のラベルは `component=ai-agent`、イメージは `oneuptime/kubernetes-ai-agent`) で、その ServiceAccount は読み取りしかできません。Collector と同じ `oneuptime.ingestionKey` (または旧 `oneuptime.apiKey`) と `clusterName` で自身を登録するため、ダッシュボードで設定することはありません。クラスターの **AI エージェント** ページ (Kubernetes → クラスター → AI → エージェント) に 1 分以内に接続済みと表示され、その状態の横にある **⋯** メニューの **接続をテスト** で、エージェント経由で `kubectl version` と `kubectl auth can-i --list` を実行できます。AI がエージェントで行ったことはすべてクラスターの **AI ログ** ページ (AI → ログ) にあり、クラスターについて知っておくべきこと (繰り返し発生する問題とその理由、その大半の背後にあるノードやワークロード、AI が修正したもの) は **AI インサイト** ページ (AI → インサイト) にあります。エージェントには固定版の kubectl (v1.36.7) が同梱されています。これは Runner ではなく、Runbooks → Runners の下に表示されることもありません。OneUptime がエージェントに認証情報を渡すことも、Runbook を実行させることもなく、AI ルールのコマンド用 Runner として受け付けられることもありません。
 
 AI エージェントが登場する前にインストールしたエージェントでは、まずチャートのインデックスを更新してからアップグレードしてください (セルフホストの OneUptime では、先に OneUptime をアップグレードします。[エージェントのアップグレード](#エージェントのアップグレード) を参照):
 
@@ -903,7 +903,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | 値 | 既定 | 役割 |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | 読み取り専用の RBAC (クラスター全体) で Kubernetes AI エージェントを実行します。`false` で削除されます。 |
+| `aiAgent.enabled` | `false` | 読み取り専用の RBAC (クラスター全体) で Kubernetes AI エージェントを実行します。`false` で削除されます。 |
 | `aiAgent.investigation` | 未設定 (`true`) | OneUptime AI が調査中に読み取り専用の `kubectl` を実行するかどうか。クラスターの AI エージェントのページには読み取り専用で表示されます。 |
 | `aiAgent.fixes` | 未設定 (`off`) | `off`、`ask-for-approval`、`automatic`、`bypass-approval`。`off` 以外のすべてのレベルで以下の書き込み動詞が付与されます。クラスターの AI エージェントのページには読み取り専用で表示されます。 |
 | `aiAgent.remediation.enabled` | `false` | `aiAgent.fixes` により非推奨となり、それが未設定の間だけ読み取られます。OneUptime AI の修正が使う書き込み動詞も付与します。Deployments、StatefulSets、DaemonSets、ReplicaSets (とその scale サブリソース)、Jobs、CronJobs、Pods、HPA に対する patch/update、Jobs と HPA に対する create、Pods と Jobs に限った delete です。Secrets、`exec`、`attach`、`port-forward`、CRD、RBAC への書き込みは決して付与しないため、ほかの種類の変更 (Deployment の削除、Service や ConfigMap へのラベル付け) は承認されても `Forbidden` で失敗します。 |
@@ -1123,7 +1123,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | ネットワークフローの系列が倍増する |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Prometheus のスクレイプジョブが増える |
 
-一方、コストオブザーバビリティ (`cost.enabled`) は既定でオンです。小さな Pod が 3 つ、コンテナごとに 1 時間あたり 1 つのコスト行、そしてノード、ボリューム、ロードバランサーごとに 1 つの価格系列のスクレイプが加わります。使わない場合は `--set cost.enabled=false` でオフにしてください。
+コストオブザーバビリティ (`cost.enabled`) も既定でオフです。オンにすると小さな Pod が 3 つ、コンテナごとに 1 時間あたり 1 つのコスト行、そしてノード、ボリューム、ロードバランサーごとに 1 つの価格系列のスクレイプが加わります。必要なときは `--set cost.enabled=auto` (または `--set profile=full`) で有効にしてください。
 
 ### トレースは破棄せずにサンプリングする
 

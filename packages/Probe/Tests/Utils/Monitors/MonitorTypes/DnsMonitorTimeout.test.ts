@@ -117,6 +117,7 @@ describe("DnsMonitorUtil timeout precedence", () => {
     await DnsMonitorUtil.query(buildConfig({ timeout: 5000 }), {
       timeout: 1234,
       isOnlineCheckRequest: true,
+      checkDnssec: true,
     });
 
     /*

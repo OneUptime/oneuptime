@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` یا نمونه خودمیزبان شما. اگر نمونه فقط HTTP دارد، از `http://` و پورتش استفاده کنید. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
 | `CEPH_CLUSTER_NAME` | خیر | نام خوشه در OneUptime، که به‌صورت ویژگی منبع `ceph.cluster.name` روی هر متریک مُهر زده می‌شود. ثابتش نگه دارید: تغییرش در آینده خوشه دومی ثبت می‌کند. پیش‌فرض آن `ceph` است. |
 | `CEPH_MGR_ENDPOINTS` | بله | همه دیمن‌های mgr به‌صورت فهرست `host:port` جداشده با ویرگول درون کروشه، برای نمونه `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. اسکریپت نصب کروشه‌ها را برایتان می‌افزاید. |
 | `CEPH_AGENT_CONTAINER_NAME` | خیر | نام کانتینر کالکتور. پیش‌فرض آن `oneuptime-ceph-agent` است. عامل خوشه دوم روی همان ماشین به نام‌های خودش نیاز دارد: [پایش چند خوشه](#پایش-چند-خوشه) را ببینید. اسکریپت نصب، اگر آن‌ها را تنظیم نکنید، کانتینرهای عامل تازه را به نام پوشه‌اش می‌نامد و وقتی اسکریپت را دوباره اجرا می‌کنید آن‌ها را نگه می‌دارد. |

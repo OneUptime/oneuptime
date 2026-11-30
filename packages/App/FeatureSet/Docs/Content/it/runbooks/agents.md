@@ -128,6 +128,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+Ogni istanza di OneUptime serve lo script di installazione della propria release: il comando qui sotto lo scarica da `https://oneuptime.com`, quindi su un'istanza self-hosted sostituisci questo indirizzo con il tuo URL. Lo script di installazione viene prima salvato come `install.sh`, così puoi leggerlo prima di eseguirlo.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. Verifica che l'agente sia connesso
 
 Torna in **Runbook → Agenti di runbook**. Entro un minuto dall'avvio del container, lo **Stato** del Runner dovrebbe indicare **Connesso**, con un **Visto l'ultima volta** recente. Nella pagina del Runner, la scheda **Stato dell'agente Runbook** mostra la sua **Versione dell'agente Runbook** e il suo **Host**. Se resta **Mai connesso** o **Disconnesso**, vedi [Risoluzione dei problemi](#risoluzione-dei-problemi).

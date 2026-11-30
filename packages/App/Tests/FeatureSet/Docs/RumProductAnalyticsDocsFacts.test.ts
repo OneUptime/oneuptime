@@ -280,7 +280,7 @@ describe("Product Analytics: where it lives and what it counts", () => {
   it("names the side menu section and its pages as SideMenu.tsx draws them, in its order", () => {
     const menu: string = between(
       source("sideMenu"),
-      '<SideMenuSection title="Product Analytics">',
+      '<SideMenuSection title="Product Analytics" defaultCollapsed={true}>',
       "</SideMenuSection>",
     );
     const pages: Array<string> = allMatches(menu, TITLE);

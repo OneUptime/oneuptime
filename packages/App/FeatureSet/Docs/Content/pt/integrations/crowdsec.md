@@ -200,13 +200,13 @@ Quando um alerta que o CrowdSec envia contém uma decisão sobre um desses ender
 
 - o evento de segurança do alerta começa por isso, como em `CrowdSec banned your own address 203.0.113.10.`, e diz o que é o endereço; os atributos `oneuptime.crowdsec.own_address` dele o nomeiam;
 - um caso próprio é aberto, High, seja qual for o **Abrir casos a partir de** da conexão, e um banimento posterior do endereço entra nele enquanto estiver aberto. Uma conexão que não está habilitada não abre nenhum;
-- os seus administradores de segurança, ou os seus proprietários do projeto quando não há nenhum, recebem por e-mail um link para o caso.
+- os seus Administradores de segurança, ou os seus Proprietários do projeto quando não há nenhum, recebem por e-mail um link para o caso.
 
 Um endereço privado só conta onde um dos seus registros o nomeia, como um intervalo de proxies confiáveis: o próprio `crowdsecurity/whitelists` do CrowdSec deixa os intervalos privados de fora por padrão. O que protege um endereço só é nomeado onde todos que leem o caso podem vê-lo, então o nome de um host ou de um recurso de nuvem fica de fora.
 
 O **Plano de resposta** do caso tem a correção:
 
-1. **Revogar o banimento do CrowdSec** encerra, pela conexão, cada decisão em vigor sobre o endereço, seja quem for que a criou: um clique enquanto **Bloquear endereços com o CrowdSec** está ativada, para proprietários do projeto, administradores do projeto e administradores de segurança. Caso contrário, a etapa dá o comando a executar no host do CrowdSec:
+1. **Revogar o banimento do CrowdSec** encerra, pela conexão, cada decisão em vigor sobre o endereço, seja quem for que a criou: um clique enquanto **Bloquear endereços com o CrowdSec** está ativada, para Proprietários do projeto, Administradores do projeto e Administradores de segurança. Caso contrário, a etapa dá o comando a executar no host do CrowdSec:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

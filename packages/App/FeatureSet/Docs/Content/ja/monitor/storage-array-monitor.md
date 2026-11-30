@@ -37,7 +37,7 @@ flowchart TB
 
 ## 始める前に
 
-- **Storage Array Agent をインストールします**。HTTPS でアレイに到達できる場所に、アレイの **readonly** ロールを持つユーザーの API トークンを使ってインストールします。[Storage Array Agent のガイド](/docs/telemetry/storage-arrays) では、ユーザー、トークン、インストールを、`ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`STORAGE_ARRAY_NAME`、アレイのアドレスとトークン (`PURE_FA_ENDPOINT` と `PURE_FA_API_TOKEN`、または `PURE_FB_ENDPOINT` と `PURE_FB_API_TOKEN`)、ONTAP ではクラスターのアドレスと読み取り専用の REST ユーザー (`NETAPP_ONTAP_ENDPOINT`、`NETAPP_ONTAP_USERNAME`、`NETAPP_ONTAP_PASSWORD`) とともに説明しています。
+- **Storage Array Agent をインストールします**。HTTPS でアレイに到達できる場所に、アレイの **readonly** ロールを持つユーザーの API トークンを使ってインストールします。[Storage Array Agent のガイド](/docs/telemetry/storage-arrays) では、ユーザー、トークン、インストールを、`ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`STORAGE_ARRAY_NAME`、アレイのアドレスとトークン (`PURE_FA_ENDPOINT` と `PURE_FA_API_TOKEN`、または `PURE_FB_ENDPOINT` と `PURE_FB_API_TOKEN`)、ONTAP ではクラスターのアドレスと読み取り専用の REST ユーザー (`NETAPP_ONTAP_ENDPOINT`、`NETAPP_ONTAP_USERNAME`、`NETAPP_ONTAP_PASSWORD`) とともに説明しています。
 - **アレイが登録されていることを確認します。** 最初の読み取りから約 1 分後に、エージェントの `STORAGE_ARRAY_NAME` の名前で **製品 → インフラストラクチャ → ストレージアレイ → すべてのストレージアレイ** に表示されます。
 - **Dell PowerMax の場合**、代わりにそのアレイを管理する Unisphere for PowerMax を **製品 → インフラストラクチャ → ストレージアレイ → 接続** で接続します。詳しくは [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) を参照してください。
 

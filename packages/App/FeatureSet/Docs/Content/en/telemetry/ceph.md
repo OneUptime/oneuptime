@@ -77,7 +77,7 @@ Create a `.env` file next to them:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ The install script writes these to `/opt/oneuptime-ceph-agent/.env`; a Docker Co
 | Variable | Required | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Yes | Your OneUptime URL, such as `https://oneuptime.com` or your self-hosted instance. Use `http://` and its port if the instance is HTTP-only. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The ingestion key from **Project Settings → Telemetry & APM → Ingestion Keys**. |
+| `ONEUPTIME_INGESTION_KEY` | Yes | The ingestion key from **Project Settings → Telemetry & APM → Ingestion Keys**. |
 | `CEPH_CLUSTER_NAME` | No | The cluster's name in OneUptime, stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable: changing it later registers a second cluster. Defaults to `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Yes | Every mgr daemon as a comma-separated `host:port` list in square brackets, such as `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. The install script adds the brackets for you. |
 | `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name. Defaults to `oneuptime-ceph-agent`. A second cluster's agent on the same machine needs names of its own: see [Monitoring several clusters](#monitoring-several-clusters). The install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again. |

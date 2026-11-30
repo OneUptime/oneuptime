@@ -1278,10 +1278,12 @@ describe("Forms Overview, against the form's menus and routes", () => {
       readSource("formViewSideMenu"),
     );
     const form: MenuSection = sectionOf(sections, "Form");
+    const publicLink: MenuSection = sectionOf(sections, "Public Link");
     const advanced: MenuSection = sectionOf(sections, "Advanced");
 
     expect(tableFirstCells(page, "## A form's pages")).toEqual([
       ...form.items,
+      ...publicLink.items,
       ...advanced.items,
     ]);
     expect(advanced.items).toEqual([

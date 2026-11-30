@@ -400,7 +400,7 @@ Amazon EKS ऐड-ऑन पर, जो Helm का `--set` नहीं ले�
 
 ### इंजेशन कुंजी को Secret में रखें
 
-`--set oneuptime.apiKey` कुंजी को रिलीज़ के मानों में रखता है, जिन्हें Helm हर रिविज़न के साथ सहेजता है। कुंजी को उनसे बाहर रखने के लिए उसे एजेंट के नेमस्पेस में किसी Secret में, `api-key` के अंतर्गत, रखें, और इसके बजाय उस Secret का नाम दें:
+`--set oneuptime.ingestionKey` (या पुराना `--set oneuptime.apiKey`) कुंजी को रिलीज़ के मानों में रखता है, जिन्हें Helm हर रिविज़न के साथ सहेजता है। कुंजी को उनसे बाहर रखने के लिए उसे एजेंट के नेमस्पेस में किसी Secret में, `api-key` के अंतर्गत, रखें, और इसके बजाय उस Secret का नाम दें:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -413,7 +413,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-इसके बाद एजेंट का हर वर्कलोड कुंजी उसी Secret से पढ़ता है, और चार्ट अपना कोई Secret नहीं बनाता। `oneuptime.apiKey` या `oneuptime.existingSecretName` सेट करें, दोनों नहीं: चार्ट दोनों को एक साथ अस्वीकार करता है। Secret किसी भी ऐसी चीज़ से आ सकता है जो Secret लिखती हो, जैसे External Secrets Operator।
+इसके बाद एजेंट का हर वर्कलोड कुंजी उसी Secret से पढ़ता है, और चार्ट अपना कोई Secret नहीं बनाता। `oneuptime.ingestionKey` (या पुराना `oneuptime.apiKey`) या `oneuptime.existingSecretName` सेट करें, दोनों नहीं: चार्ट दोनों को एक साथ अस्वीकार करता है। Secret किसी भी ऐसी चीज़ से आ सकता है जो Secret लिखती हो, जैसे External Secrets Operator।
 
 ### नेमस्पेस फ़िल्टरिंग
 
@@ -836,7 +836,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 जब इस क्लस्टर पर कोई घटना या अलर्ट उठता है, तो OneUptime AI उसकी जाँच करता है। चार्ट का **Kubernetes AI एजेंट** उसे एक टर्मिनल देता है: यह केवल-पढ़ने वाला `kubectl` वैसे ही चलाता है जैसे कोई ऑन-कॉल इंजीनियर चलाता (विफल पॉड का वर्णन करता है, उसके इवेंट पढ़ता है, क्रैश हो रहे कंटेनर के लॉग देखता है, नोड की क्षमता जाँचता है) और घटना पेज पर हर कमांड का हवाला देता है।
 
-एजेंट **डिफ़ॉल्ट रूप से चालू** और **केवल-पढ़ने वाला** है: एक छोटा Deployment (`kubernetes-agent-ai-agent`, पॉड लेबल `component=ai-agent`, इमेज `oneuptime/kubernetes-ai-agent`) जिसका ServiceAccount सिर्फ़ पढ़ सकता है। यह खुद को उसी `oneuptime.apiKey` और `clusterName` से रजिस्टर करता है जिनका कलेक्टर उपयोग करता है, इसलिए डैशबोर्ड में कुछ सेट नहीं करना पड़ता: क्लस्टर का **AI एजेंट** पेज (Kubernetes → क्लस्टर → एआई → एजेंट) एक मिनट में उसे कनेक्टेड दिखाता है, और उस स्थिति के बगल के **⋯** मेनू में **कनेक्शन का परीक्षण करें** उसके ज़रिए `kubectl version` और `kubectl auth can-i --list` चलाता है। AI ने इसके साथ जो कुछ किया वह क्लस्टर के **AI लॉग** पेज (एआई → लॉग) पर है, और क्लस्टर के बारे में जानने लायक बातें — बार-बार लौटने वाली समस्याएँ और उनका कारण, उनमें से ज़्यादातर के पीछे का नोड या वर्कलोड, AI ने क्या ठीक किया — **एआई इनसाइट्स** पेज (एआई → Insights) पर हैं। एजेंट एक पिन किया गया kubectl (v1.36.7) साथ लाता है। यह Runner नहीं है और कभी Runbooks → Runners के अंतर्गत नहीं दिखता: OneUptime इसे कभी क्रेडेंशियल नहीं देता, इस पर कभी रनबुक नहीं चलाता, और यह किसी AI नियम के कमांड Runner के रूप में कभी स्वीकार नहीं होता।
+एजेंट **डिफ़ॉल्ट रूप से चालू** और **केवल-पढ़ने वाला** है: एक छोटा Deployment (`kubernetes-agent-ai-agent`, पॉड लेबल `component=ai-agent`, इमेज `oneuptime/kubernetes-ai-agent`) जिसका ServiceAccount सिर्फ़ पढ़ सकता है। यह खुद को उसी `oneuptime.ingestionKey` (या पुराना `oneuptime.apiKey`) और `clusterName` से रजिस्टर करता है जिनका कलेक्टर उपयोग करता है, इसलिए डैशबोर्ड में कुछ सेट नहीं करना पड़ता: क्लस्टर का **AI एजेंट** पेज (Kubernetes → क्लस्टर → एआई → एजेंट) एक मिनट में उसे कनेक्टेड दिखाता है, और उस स्थिति के बगल के **⋯** मेनू में **कनेक्शन का परीक्षण करें** उसके ज़रिए `kubectl version` और `kubectl auth can-i --list` चलाता है। AI ने इसके साथ जो कुछ किया वह क्लस्टर के **AI लॉग** पेज (एआई → लॉग) पर है, और क्लस्टर के बारे में जानने लायक बातें — बार-बार लौटने वाली समस्याएँ और उनका कारण, उनमें से ज़्यादातर के पीछे का नोड या वर्कलोड, AI ने क्या ठीक किया — **एआई इनसाइट्स** पेज (एआई → Insights) पर हैं। एजेंट एक पिन किया गया kubectl (v1.36.7) साथ लाता है। यह Runner नहीं है और कभी Runbooks → Runners के अंतर्गत नहीं दिखता: OneUptime इसे कभी क्रेडेंशियल नहीं देता, इस पर कभी रनबुक नहीं चलाता, और यह किसी AI नियम के कमांड Runner के रूप में कभी स्वीकार नहीं होता।
 
 AI एजेंट आने से पहले इंस्टॉल किए गए एजेंट पर, पहले अपना चार्ट इंडेक्स रीफ़्रेश करें, फिर अपग्रेड करें (सेल्फ़-होस्टेड OneUptime पर पहले OneUptime अपग्रेड करें — [एजेंट अपग्रेड करना](#एजेंट-अपग्रेड-करना) देखें):
 
@@ -903,7 +903,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | मान | डिफ़ॉल्ट | यह क्या करता है |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | केवल-पढ़ने वाले RBAC (पूरे क्लस्टर पर) के साथ Kubernetes AI एजेंट चलाता है। `false` इसे हटा देता है। |
+| `aiAgent.enabled` | `false` | केवल-पढ़ने वाले RBAC (पूरे क्लस्टर पर) के साथ Kubernetes AI एजेंट चलाता है। `false` इसे हटा देता है। |
 | `aiAgent.investigation` | सेट नहीं (`true`) | जाँच के दौरान OneUptime AI केवल-पढ़ने वाला `kubectl` चलाए या नहीं। क्लस्टर का AI एजेंट पेज इसे केवल-पढ़ने के रूप में दिखाता है। |
 | `aiAgent.fixes` | सेट नहीं (`off`) | `off`, `ask-for-approval`, `automatic` या `bypass-approval`। `off` को छोड़कर हर स्तर नीचे के लिखने वाले वर्ब देता है। क्लस्टर का AI एजेंट पेज इसे केवल-पढ़ने के रूप में दिखाता है। |
 | `aiAgent.remediation.enabled` | `false` | `aiAgent.fixes` से अप्रचलित, और सिर्फ़ तब पढ़ा जाता है जब वह सेट न हो। OneUptime AI के सुधार जिन लिखने वाले वर्ब का उपयोग करते हैं वे भी देता है: Deployments, StatefulSets, DaemonSets, ReplicaSets (और उनके scale सबरिसोर्स), Jobs, CronJobs, Pods और HPA पर patch/update; Jobs और HPA पर create; सिर्फ़ Pods और Jobs पर delete। यह कभी Secrets, `exec`, `attach`, `port-forward`, CRD या RBAC लिखने की पहुँच नहीं देता, इसलिए किसी दूसरे प्रकार का बदलाव — किसी Deployment को हटाना, किसी Service या ConfigMap को लेबल करना — मंज़ूरी के बाद भी `Forbidden` के साथ विफल होता है। |
@@ -1123,7 +1123,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | नेटवर्क फ़्लो सीरीज़ दोगुनी करता है |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | ज़्यादा Prometheus स्क्रैप जॉब |
 
-इसके उलट, लागत ऑब्ज़र्वेबिलिटी (`cost.enabled`) डिफ़ॉल्ट रूप से चालू है: तीन छोटे पॉड, हर कंटेनर की प्रति घंटा एक लागत पंक्ति, और हर नोड, वॉल्यूम और लोड बैलेंसर की एक मूल्य सीरीज़ का स्क्रैप। अगर आप इसका उपयोग नहीं करते, तो इसे `--set cost.enabled=false` से बंद करें।
+लागत ऑब्ज़र्वेबिलिटी (`cost.enabled`) भी डिफ़ॉल्ट रूप से बंद है: इसे चालू करने पर तीन छोटे पॉड, हर कंटेनर की प्रति घंटा एक लागत पंक्ति, और हर नोड, वॉल्यूम और लोड बैलेंसर की एक मूल्य सीरीज़ का स्क्रैप जुड़ जाता है। जब आपको यह चाहिए, तो `--set cost.enabled=auto` (या `--set profile=full`) से चालू करें।
 
 ### ट्रेस हटाने के बजाय उन्हें सैंपल करें
 

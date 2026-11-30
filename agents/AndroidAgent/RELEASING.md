@@ -18,12 +18,13 @@ the release's version and ships it two ways, from
 Nobody builds or uploads anything by hand once the one-time setup below is
 done.
 
-**Until a maintainer has done the one-time setup, releases go out without
-either**: the `android-agent-build` job fails with "The
-ANDROID_AGENT_KEYSTORE_BASE64 secret is not set", and the release is published
-without the APK, as it is when a mobile app build fails; and the
-`publish-android-agent-to-google-play` job is skipped, with a notice naming
-the secrets that are not set.
+**The APK's one-time setup is done**: its signing key was made on 29
+November 2026 and its four secrets are set, so every release built since
+carries the APK. Before that, the `android-agent-build` job failed with "The
+ANDROID_AGENT_KEYSTORE_BASE64 secret is not set", and the release was
+published without the APK, as it is when a mobile app build fails. **Until a
+maintainer has done Google Play's**, the `publish-android-agent-to-google-play`
+job is skipped, with a notice naming the secrets that are not set.
 
 ## Release sequence
 
@@ -74,8 +75,8 @@ settings.
 | --- | --- |
 | Package name (application ID) | `com.oneuptime.androidagent`. It can never change |
 | Release asset | `oneuptime-android-agent.apk`, and `oneuptime-android-agent.apk.sha256` |
-| Signing key | RSA 4096, alias `oneuptime-android-agent`, valid 30 years. Not created yet: see the one-time setup |
-| Signing certificate SHA-256 | Record it here once the key exists |
+| Signing key | RSA 4096, alias `oneuptime-android-agent`, valid 30 years. Made on 29 November 2026 |
+| Signing certificate SHA-256 | `E1:0B:D8:D3:53:F5:E1:48:13:7C:82:95:B0:98:ED:E1:18:4D:A6:1E:FD:21:80:F9:D1:5D:60:23:D8:80:75:69` |
 | Secrets for the APK (repository) | `ANDROID_AGENT_KEYSTORE_BASE64`, `ANDROID_AGENT_KEYSTORE_PASSWORD`, `ANDROID_AGENT_KEY_ALIAS`, `ANDROID_AGENT_KEY_PASSWORD` |
 | Google Play developer account | HackerBay Inc, developer ID `5923739376714705080`: the one that publishes the On-Call app. [packages/MobileApp/RELEASING.md](../../packages/MobileApp/RELEASING.md) says how to reach it |
 | Google Play app | Not created yet: see [Google Play](#google-play). Record its console app ID here |

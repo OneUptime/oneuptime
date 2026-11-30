@@ -52,8 +52,9 @@ const modelWithSwitchOfType: (
 };
 
 describe("the switch of a plan-gated table", () => {
-  test("is its isEnabled column: SSO providers, OIDC providers and workspace summaries have one", () => {
+  test("is its isEnabled column: API keys, SSO providers, OIDC providers and workspace summaries have one", () => {
     for (const model of [
+      new ApiKey(),
       new ProjectSso(),
       new ProjectOidc(),
       new StatusPageSso(),
@@ -66,9 +67,8 @@ describe("the switch of a plan-gated table", () => {
     }
   });
 
-  test("is missing on tables with no off state - API keys, SCIM, notification rules, schedules - which are stopped by deleting", () => {
+  test("is missing on tables with no off state - SCIM, notification rules, schedules - which are stopped by deleting", () => {
     for (const model of [
-      new ApiKey(),
       new ProjectSCIM(),
       new WorkspaceNotificationRule(),
       new OnCallDutyPolicySchedule(),
@@ -227,7 +227,6 @@ describe("an update that switches records off", () => {
 
   test("a table with no switch has no switch-off, even for an isEnabled it does not have", () => {
     for (const model of [
-      new ApiKey(),
       new ProjectSCIM(),
       new WorkspaceNotificationRule(),
       new OnCallDutyPolicySchedule(),

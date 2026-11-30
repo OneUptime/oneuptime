@@ -99,11 +99,11 @@ Kopieer onder **Delen** de link en stuur hem naar de mensen die het formulier mo
 | **Bouwen** | Naam en beschrijving van het formulier, de **Huisstijl** (logo en favicon, ingeklapt) en de editor: de vragen, het vragenpalet en **Voorbeeld**. |
 | **Sjablonen** | Benoemde sets antwoorden waarmee men het formulier kan beginnen, hoe elk sjabloon de vragen stelt, het sjabloon waarmee het formulier opent en de eigen link van elk sjabloon. |
 | **Bij verzenden** | Wat elke inzending aanmaakt en hoe elk veld ervan wordt ingevuld. **Instellingen bewerken** wijzigt de standaardwaarden en wat altijd geldt. |
+| **Inzendingen** | Elke inzending via het formulier, de nieuwste eerst, met de antwoorden en wat ze heeft aangemaakt. |
 | **Delen** | **Accepteert inzendingen**, de **Deellink**, **Wie dit formulier kan openen**, het bericht na het verzenden en, onder **Meer instellingen**, de **IP-toelatingslijst**. |
 | **Aangepaste domeinen** | De eigen domeinen van het formulier, zoals `report.acme.com`, met hun DNS-records en certificaten. Zie [Aangepaste domeinen](/docs/forms/sharing-and-security#aangepaste-domeinen). |
 | **Privégebruikers** | De mensen die mogen inloggen om het formulier te openen, als alleen mensen die inloggen het kunnen openen. Zie [Alleen mensen die inloggen](/docs/forms/sharing-and-security#alleen-mensen-die-inloggen). |
 | **Single Sign-On** | De SAML- en OpenID Connect-identiteitsproviders die mensen bij het formulier aanmelden, en **SSO vereisen om aan te melden**. |
-| **Inzendingen** | Elke inzending via het formulier, de nieuwste eerst, met de antwoorden en wat ze heeft aangemaakt. |
 | **Formulier dupliceren** | Onder **Geavanceerd**: een kopie van het formulier, voor u benoemd, met de vragen, sjablonen, instellingen onder Bij verzenden, huisstijl, bedankbericht en IP-toelatingslijst, en een eigen link. De kopie staat eerst uit en opent in haar editor. |
 | **Auditlogboeken** | Onder **Geavanceerd**: elke wijziging aan het formulier, de aangepaste domeinen en de inzendingen, wie die maakte en wanneer. |
 | **Formulier verwijderen** | Het verwijderen van het formulier, onder **Geavanceerd**. De inzendingen worden mee verwijderd; de incidenten en gebeurtenissen die het heeft aangemaakt niet. |

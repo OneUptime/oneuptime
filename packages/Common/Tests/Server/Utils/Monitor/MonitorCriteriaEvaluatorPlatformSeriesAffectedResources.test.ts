@@ -1116,17 +1116,23 @@ describe("Grouped VMware templates name the object the series is about", () => {
           "resource.vcenter.resource_pool.name": name,
           "resource.vcenter.resource_pool.inventory_path": `/DC1/host/prod-cluster/Resources/${name}`,
         }),
-        valuesByAlias: { resource_pool_memory_swapped: values },
+        valuesByAlias: { resource_pool_memory_swap_out_rate: values },
       };
     };
 
     const rootCause: string = await rootCauseOf({
       monitorStep: monitorStep,
       fixture: VMWARE,
-      declaredUnits: { "vcenter.resource_pool.memory.swapped": "MiBy" },
+      declaredUnits: {
+        "oneuptime.vmware.resource_pool.memory.swap_out.rate": "By/s",
+      },
       series: [
-        // 512 MiB = 536870912 bytes → "537 MB" on the decimal ladder.
-        pool("batch", "esx-01.lab", [256, 300, 400, 512, 512]),
+        // 536870912 B/s → "537 MB/s" on the decimal ladder.
+        pool(
+          "batch",
+          "esx-01.lab",
+          [268435456, 300000000, 400000000, 536870912, 536870912],
+        ),
         pool("web", "esx-02.lab", [0, 0, 0, 0, 0]),
       ],
     });
@@ -1140,7 +1146,7 @@ describe("Grouped VMware templates name the object the series is about", () => {
      * name may or may not precede it.
      */
     const poolHead: RegExp =
-      /^1\. \*\*Resource Pool\*\* .*`\/DC1\/host\/prod-cluster\/Resources\/batch`.* — \*\*537\u00A0MB\*\*$/;
+      /^1\. \*\*Resource Pool\*\* .*`\/DC1\/host\/prod-cluster\/Resources\/batch`.* — \*\*537\u00A0MB\/s\*\*$/;
 
     const head: number = lines.findIndex((line: string) => {
       return poolHead.test(line);

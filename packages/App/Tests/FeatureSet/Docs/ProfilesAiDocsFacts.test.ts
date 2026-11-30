@@ -128,20 +128,20 @@ describe("the Profiles page's section on finding and fixing slow code", () => {
     );
     const aiSection: string = sideMenu.slice(sideMenu.indexOf('title: "AI"'));
 
-    for (const page of ["Insights", "Logs", "Settings"]) {
+    for (const page of ["Insights", "Activity", "Settings"]) {
       expect(aiSection).toContain(`title: "${page}"`);
       expect(section).toContain(`**Products → Profiles → AI → ${page}**`);
     }
   });
 
   /*
-   * The Profiler's AI → Logs says, under each finished investigation, what
+   * The Profiler's AI → Activity says, under each finished investigation, what
    * it found (TelemetryAiLogsPage, the lane's investigationVerdicts): slow
    * code's avoidable work, a cost from outside the code, or no cause told.
    */
-  it("says AI → Logs tells what each investigation found, as the page does", () => {
+  it("says AI → Activity tells what each investigation found, as the page does", () => {
     expect(section).toContain(
-      "- **Products → Profiles → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
+      "- **Products → Profiles → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
     );
     expect(
       TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Profile].investigationVerdicts[

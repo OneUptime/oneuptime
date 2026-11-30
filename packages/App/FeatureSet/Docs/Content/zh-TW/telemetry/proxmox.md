@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | 變數 | 必要 | 說明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自行託管執行個體。如果執行個體只支援 HTTP，請使用 `http://` 及其連接埠。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
 | `PROXMOX_CLUSTER_NAME` | 是 | 叢集在 OneUptime 中的名稱，會作為 `proxmox.cluster.name` 資源屬性加到每個指標上。請保持不變：之後變更它會註冊另一個叢集。預設為 `proxmox-cluster`。 |
 | `PVE_HOST` | 是 | 匯出器從其 Proxmox VE API 讀取叢集、AI 代理程式所查詢的節點，例如 `192.168.1.10`。當它的 API 沒有回應時，兩者都會使用 `PVE_NODES` 中下一個有回應的節點。 |
 | `PVE_NODES` | 叢集中需要 | 每個節點自己的 API 位址，以逗號分隔並放在方括號中，例如 `[192.168.1.10,192.168.1.11,192.168.1.12]`。匯出器只讀取它所詢問的那個節點的開機自動啟動、複寫和訂閱資訊，因此會依序詢問每個節點；當 `PVE_HOST` 停止運作時，代理程式會從其中的下一個節點讀取叢集。預設只有 `PVE_HOST`，對單一節點來說已經足夠。 |

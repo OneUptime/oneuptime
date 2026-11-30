@@ -172,7 +172,7 @@ AWS 账户、Azure 订阅或 Google Cloud 项目旁边没有可供代理依附�
 
 **AWS Organization 的所有账户。** 对于读取 AWS Organization 的连接所找到的 AWS 账户，**让 AI 修复问题** 还会询问 **哪些账户？** 选择 **组织的所有账户** 会生成一条在组织管理账户的 AWS CloudShell 中运行的命令。CloudFormation StackSet `oneuptime-ai-agent` 会在每个成员账户中设置同样的代理，角色相同，因此最小权限也相同；由于成员账户可能没有默认 VPC，代理运行在一个不允许任何流量进入的专属小型网络中。StackSets 从不部署到管理账户，因此管理账户会获得自己的堆栈 `oneuptime-ai-agent`。每个代理仍使用自己账户的密钥连接：对话框会为你可以编辑的每个账户创建密钥，并列出被排除的账户；每个成员账户的堆栈都将自己的密钥作为参数保存，在密钥所属账户以外的账户中运行的代理会被拒绝。所有代理都运行在 US East (N. Virginia)，即 `us-east-1`（在 AWS GovCloud 和中国则为 CloudShell 自身所在区域），因此从任何区域再次运行该命令都会更新同一个 StackSet。对话框会列出每个账户及其代理的状态：**已连接**、**离线** 或 **正在等待**，`aws cloudformation list-stack-instances` 可显示每个成员账户的堆栈。之后加入组织的账户还没有密钥：在 OneUptime 读取到它之后再次运行该命令即可。要移除这些代理，请先用 `aws cloudformation delete-stack-instances --no-retain-stacks` 删除 StackSet 的堆栈，再删除 StackSet 和管理账户的堆栈。
 
-要更改任何内容，请再次运行该命令：再次打开 **让 AI 修复问题**，或在账户的 **AI 代理** 页面上选择 **更改**，然后运行它写出的命令。角色始终只持有已开启的更改。云账户的 **人工智能** 部分有两个页面：**日志** 和 **AI 代理**；代理的费用见 [连接云账户](/docs/telemetry/cloud-accounts#让-ai-修复问题)。在 **活动** 下，账户的 **动态** 会记录代理的连接或重置，以及对 OneUptime AI 在其中可以做什么的每一次更改，并记下更改者。
+要更改任何内容，请再次运行该命令：再次打开 **让 AI 修复问题**，或在账户的 **AI 代理** 页面上选择 **更改**，然后运行它写出的命令。角色始终只持有已开启的更改。云账户的 **人工智能** 部分有两个页面：**活动** 和 **AI 代理**；代理的费用见 [连接云账户](/docs/telemetry/cloud-accounts#让-ai-修复问题)。在 **活动** 下，账户的 **动态** 会记录代理的连接或重置，以及对 OneUptime AI 在其中可以做什么的每一次更改，并记下更改者。
 
 ### 连接到 OneUptime
 

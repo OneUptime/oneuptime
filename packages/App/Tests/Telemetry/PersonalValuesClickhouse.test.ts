@@ -1016,7 +1016,9 @@ integration(
           const spy: ReturnType<typeof jest.spyOn> = jest
             .spyOn(ThreatIntelIndicatorService, "executeQuery")
             .mockImplementation((async (statement: Statement) => {
-              captured = statement;
+              if (!captured) {
+                captured = statement;
+              }
               return {
                 json: (): Promise<unknown> => {
                   return Promise.resolve({ data: [] });

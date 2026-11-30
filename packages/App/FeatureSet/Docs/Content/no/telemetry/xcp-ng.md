@@ -103,7 +103,7 @@ Opprett en `.env`-fil ved siden av dem. Den inneholder pluginens hemmelighet, s�
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 XO_SCHEME=https
 XO_ADDRESS=xo.example.com
 XO_OPENMETRICS_SECRET='your-plugin-secret'
@@ -189,7 +189,7 @@ Installasjonsskriptet skriver disse til `/opt/oneuptime-xcp-ng-agent/.env`; en D
 | Variabel | Påkrevd | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | OneUptime-URL-en din, for eksempel `https://oneuptime.com` eller den selvhostede instansen din. Bruk `http://` og porten hvis instansen bare bruker HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
 | `XO_URL` | Installasjonsskript | Adressen til Xen Orchestra slik du åpner den i en nettleser, for eksempel `https://xo.example.com` eller `https://10.0.0.5:8443`. Installasjonsskriptet utleder `XO_SCHEME` og `XO_ADDRESS` fra den. |
 | `XO_SCHEME` | Nei | `https`, standarden. `http` bare i et laboratorium: hemmeligheten går da ukryptert over nettverket. |
 | `XO_ADDRESS` | Ja | Xen Orchestras `host` eller `host:port`, uten skjema. |

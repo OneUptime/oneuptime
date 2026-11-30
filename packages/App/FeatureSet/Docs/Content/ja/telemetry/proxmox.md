@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `PROXMOX_CLUSTER_NAME` | はい | OneUptime でのクラスターの名前で、すべてのメトリクスに `proxmox.cluster.name` リソース属性として付与されます。変えないでください。あとで変更すると別のクラスターとして登録されます。既定は `proxmox-cluster` です。 |
 | `PVE_HOST` | はい | エクスポーターがクラスターを読み取り、AI エージェントがクエリする Proxmox VE API を持つノード。`192.168.1.10` など。その API が応答しない間は、どちらも `PVE_NODES` 内で応答する次のノードを使います。 |
 | `PVE_NODES` | クラスターの場合 | 各ノード自身の API アドレスを、角かっこ内にカンマ区切りで指定します。`[192.168.1.10,192.168.1.11,192.168.1.12]` など。エクスポーターはブート時起動、レプリケーション、サブスクリプションを問い合わせたノードについてしか読み取らないため、各ノードに順番に問い合わせます。また、`PVE_HOST` が停止したときは、エージェントはこの中の次のノードからクラスターを読み取ります。既定は `PVE_HOST` のみで、単一ノードならこれで十分です。 |

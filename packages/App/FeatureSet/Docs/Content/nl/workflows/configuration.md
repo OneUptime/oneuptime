@@ -141,7 +141,7 @@ Wat er wordt gelogd:
 
 - Het logboek van de uitvoering schermt de **Systeeminstructies**, de **Prompt**, de **Context** en de **Antwoord** van het blok af. Latere blokken kunnen ze tijdens de uitvoering wel gebruiken, en een blok waarin je er een invoegt, logt het volgens zijn eigen regels, dus wie er een invoegt, kiest ervoor het daar te tonen.
 - De provider, het model, het aantal tokens, de **LLM-logboek-ID** en een veilige foutmelding blijven zichtbaar, voor beheer en facturering. De ruwe fout van een provider blijft uit elk logboek, omdat een provider daarin het verzoek kan herhalen.
-- Elke aanroep staat onder **Projectinstellingen → AI → AI-logboeken** met provider, model, status, tokens, kosten en facturering, zonder de prompt, het antwoord of de ruwe fout.
+- Elke aanroep staat onder **Projectinstellingen → AI → AI-activiteit** met provider, model, status, tokens, kosten en facturering, zonder de prompt, het antwoord of de ruwe fout.
 
 Wat het blok nodig heeft, en wat het kost:
 

@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | Ваш URL OneUptime, например `https://oneuptime.com`, или ваш собственный экземпляр. Если экземпляр работает только по HTTP, используйте `http://` и его порт. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `CEPH_CLUSTER_NAME` | Нет | Имя кластера в OneUptime, проставляемое на каждую метрику как атрибут ресурса `ceph.cluster.name`. Не меняйте его: изменение позже регистрирует второй кластер. По умолчанию `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Да | Все демоны mgr списком `host:port` через запятую в квадратных скобках, например `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. Скрипт установки добавляет скобки сам. |
 | `CEPH_AGENT_CONTAINER_NAME` | Нет | Имя контейнера коллектора. По умолчанию `oneuptime-ceph-agent`. Агенту второго кластера на той же машине нужны собственные имена: см. [Мониторинг нескольких кластеров](#мониторинг-нескольких-кластеров). Если переменные не заданы, скрипт установки называет контейнеры нового агента по его папке и сохраняет эти имена при повторном запуске скрипта. |

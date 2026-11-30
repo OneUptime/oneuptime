@@ -94,7 +94,7 @@ Maak er een `.env`-bestand naast. Het bevat een wachtwoord, dus houd het privé 
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -143,7 +143,7 @@ Zet dit erin:
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -197,7 +197,7 @@ Docker Compose leest deze uit de `.env` naast `docker-compose.yml`; de systemd-i
 | Variabele | Vereist | Beschrijving |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Je OneUptime-URL, zoals `https://oneuptime.com` of je zelf-gehoste instantie. Gebruik `http://` en de poort als de instantie alleen HTTP spreekt. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
 | `VMWARE_VCENTER_NAME` | Nee | De naam van het vCenter in OneUptime, op elke metric gestempeld als het resource-attribuut `vmware.vcenter.name`. Houd hem stabiel: een latere wijziging registreert een tweede vCenter. Standaard `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Ja | Het schema en de host van de vCenter Server of van een zelfstandige ESXi-host, **zonder** `/sdk`, zoals `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Ja | De vSphere-gebruiker met de rol Read-Only, zoals `oneuptime@vsphere.local` (of `DOMAIN\user` voor een Active Directory-identiteitsbron). |

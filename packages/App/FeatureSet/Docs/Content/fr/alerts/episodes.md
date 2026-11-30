@@ -180,7 +180,7 @@ Un épisode que vous créez n'a pas de règle de regroupement : la liste affiche
 | Section du menu latéral | Pages                                                                       |
 | ----------------------- | --------------------------------------------------------------------------- |
 | **Vue d'ensemble** | **Vue d'ensemble**, **Chronologie d'état**, **Alertes des membres**, **Propriétaires** |
-| **Investigation** | **Description**, **Cause racine**, **Notes de remédiation**, **Notes privées** |
+| **Investigation** | **Description**, **Cause racine**, **Remédiation**, **Notes privées** |
 | **Développeurs** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistants IA** |
 | **Avancé** | **Journaux d'audit**, **Supprimer l'épisode** |
 

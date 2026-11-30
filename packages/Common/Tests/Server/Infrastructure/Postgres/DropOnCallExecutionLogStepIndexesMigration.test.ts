@@ -143,15 +143,21 @@ describe("DropOnCallExecutionLogStepIndexes1809182000000", () => {
        * writes, so a step's update stays HOT.
        */
       ["testPageFireDrillMonitorId", "createdAt"],
+      /*
+       * BRIN("createdAt") for cross-project retention purges (#11747,
+       * AddShortRetentionLogBrinIndexes1809188131748): on createdAt alone,
+       * never written by a step update, so step updates stay HOT.
+       */
+      ["createdAt"],
     ]) {
       expect(indexes).toContain(JSON.stringify(columns));
     }
 
     /*
-     * Ten indexes besides the primary key: thirteen, less the four a step
-     * wrote, and a monitor's fire drills' since.
+     * Eleven indexes besides the primary key: thirteen, less the four a step
+     * wrote, plus the fire drills index and the BRIN createdAt retention index.
      */
-    expect(indexes).toHaveLength(10);
+    expect(indexes).toHaveLength(11);
   });
 
   test("drops the four indexes online, outside a transaction, and nothing else", async () => {

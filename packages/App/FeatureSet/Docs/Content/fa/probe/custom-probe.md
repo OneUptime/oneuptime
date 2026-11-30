@@ -50,6 +50,8 @@ sequenceDiagram
 
 آن را روی ماشینی که برگزیده‌اید، با شناسه و کلید پراب اجرا کنید. اگر OneUptime را خودتان میزبانی می‌کنید، `ONEUPTIME_URL` را به‌جای `https://oneuptime.com` روی نشانی نصب خود بگذارید.
 
+هر نمونهٔ OneUptime اسکریپت نصب نسخهٔ خودش را ارائه می‌دهد: فرمان زیر آن را از `https://oneuptime.com` دانلود می‌کند، بنابراین در OneUptime خودمیزبان آن را با نشانی خودتان جایگزین کنید. اسکریپت نصب اول با نام `install.sh` ذخیره می‌شود تا بتوانید پیش از اجرا آن را بخوانید.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 سپس آن را با `kubectl apply -f oneuptime-probe.yaml` اعمال کنید.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 شبکهٔ میزبان (`--network host`، `network_mode: host`) به پراب امکان می‌دهد از شبکهٔ خود میزبان، از جمله IPv6، استفاده کند. پیش از اجرای آن بدون شبکهٔ میزبان، [پایش مقصدهای IPv6](#پایش-مقصدهای-ipv6) را بخوانید.
@@ -354,9 +364,9 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | مهلت هر درخواستی که پراب به OneUptime می‌فرستد. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | برای درخواست‌هایی به OneUptime که از این کندترند هشدار ثبت کن. |
 | `PROBE_HOST_IP_ADDRESSES` | ندارد | نشانی‌های IP میزبان، جدا شده با ویرگول، برای پرابی بدون شبکهٔ میزبان: هر بار که اعلام حضور می‌کند کنار نشانی‌های خود پراب فهرست می‌شوند. [اجرای پراب](#اجرای-پراب) را ببینید. |
-| `PROBE_INGEST_BATCH_SIZE` | `50` | حداکثر تعداد نتایج بررسی که پروب در یک درخواست دسته‌ای به OneUptime می‌فرستد، از 1 تا 200. |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | حداکثر تعداد نتایج بررسی که پراب در یک درخواست دسته‌ای به OneUptime می‌فرستد، از 1 تا 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | حداکثر زمان انتظار به میلی‌ثانیه پیش از ارسال یک دسته ناقص از نتایج بررسی، از 0 تا 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | حداکثر نتایج بررسی ارسال‌نشده در حافظه پروب هنگام شلوغی OneUptime، از 1 تا 50000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | حداکثر نتایج بررسی ارسال‌نشده در حافظه پراب هنگام شلوغی OneUptime، از 1 تا 50000. |
 
 ### کشف شبکه
 

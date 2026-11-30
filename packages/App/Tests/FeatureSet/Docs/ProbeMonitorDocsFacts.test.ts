@@ -938,7 +938,7 @@ describe("website and API checks", () => {
     const isHeadRequest: string = sourceBetween(
       readRepoFile(PROBE_MONITOR_FILE),
       "public static isHeadRequest(",
-      "public static async probeMonitorStep(",
+      "public static needsDnssecCheck(",
     );
     const bodyFilters: Array<string> = Array.from(
       isHeadRequest.matchAll(new RegExp("CheckOn\\.(\\w+)", "g")),

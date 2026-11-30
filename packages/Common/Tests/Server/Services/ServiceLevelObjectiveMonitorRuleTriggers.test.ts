@@ -115,6 +115,40 @@ describe("MonitorService.onUpdateSuccess - keeping SLO monitor rules honest", ()
     jest
       .spyOn(MonitorService, "findOneById")
       .mockResolvedValue(fakeMonitorRow());
+    jest.spyOn(MonitorService, "findBy").mockImplementation((async (findBy: {
+      query?: {
+        _id?: {
+          objectLiteralParameters?: Record<string, Array<string>>;
+          values?: Array<ObjectID>;
+        };
+      };
+    }) => {
+      const idFilter:
+        | {
+            objectLiteralParameters?: Record<string, Array<string>>;
+            values?: Array<ObjectID>;
+          }
+        | undefined = findBy.query?._id;
+      const paramValues: Array<unknown> = Object.values(
+        idFilter?.objectLiteralParameters || {},
+      );
+      const rawIds: Array<string | ObjectID> = Array.isArray(paramValues[0])
+        ? (paramValues[0] as Array<string>)
+        : Array.isArray(idFilter?.values)
+          ? idFilter.values
+          : [MONITOR_ID];
+
+      return rawIds.map((rawId: string | ObjectID) => {
+        const id: ObjectID =
+          rawId instanceof ObjectID ? rawId : new ObjectID(rawId);
+
+        return {
+          ...fakeMonitorRow(),
+          id: id,
+          _id: id.toString(),
+        } as unknown as Monitor;
+      });
+    }) as never);
     jest
       .spyOn(DatabaseConfig, "getDashboardUrl")
       .mockResolvedValue(URL.fromString("https://oneuptime.test/dashboard"));

@@ -180,14 +180,13 @@ describe("what an answer says", () => {
   });
 
   test("with no provider or reason, the sentence still reads whole", () => {
-    const refused: ServerTestSendSentence =
-      getServerTestSendSentence(
-        answer({
-          result: ServerTestSendResult.Refused,
-          sentThrough: null,
-          message: null,
-        }),
-      );
+    const refused: ServerTestSendSentence = getServerTestSendSentence(
+      answer({
+        result: ServerTestSendResult.Refused,
+        sentThrough: null,
+        message: null,
+      }),
+    );
 
     expect(fillTemplate(refused.template, refused.values)).toBe(
       "The provider did not take the test email to ada@example.com. Check the server's email settings, then send the test again.",

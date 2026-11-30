@@ -61,7 +61,7 @@ Sidemenyen til en tjeneste har seks seksjoner:
 
 | Seksjon | Sider |
 | --- | --- |
-| **Grunnleggende** | **Oversikt**: forespørsler, feilrate og p95-latens fra spannene, diagrammer og detaljene. **Anbefalinger**: ferdige monitorer for tjenesten, valgt etter språket. **SLOs**: SLO-ene som måler forespørslene dens, der du kan opprette et som allerede måler tjenesten. **Eiere**: personene og teamene som har ansvaret for den. **Feed**: alt som har skjedd med den, fra hvordan den ble opprettet til hver endring siden. |
+| **Grunnleggende** | **Oversikt**: forespørsler, feilrate og p95-forsinkelse fra spans, diagrammer, kjøretidsutrullinger, katalogmetadata og detaljer. **Anbefalinger**: ferdige monitorer for tjenesten, valgt for språket dens. **Monitorer**: monitorene som overvåker denne tjenesten, der du kan koble til eksisterende monitorer eller opprette en ny forhåndskoblet her. **Avhengigheter**: oppstrøms kallere og nedstrøms tjenester, databaser og køer oppdaget fra telemetri. **SLOs**: SLO-ene som måler forespørslene dens, der du kan opprette en som allerede måler tjenesten. **Eiere**: personene og teamene som er ansvarlige for den. **Egendefinerte felt**: prosjektets egne egendefinerte metadatafelt på tjenesten. **Feed**: alt som har skjedd med den, fra hvordan den ble opprettet til hver endring siden. |
 | **Telemetri** | **Logger**, **Sikkerhetshendelser**, **Spor**, **Målinger**, **Profiler**, **Unntak** og **Source maps**, allerede filtrert til denne tjenesten. |
 | **Aktivitet** | **Hendelser**, **Varsler** og hendelser under **Planlagt vedlikehold** som berører den. |
 | **Sikkerhet** | **Datasikkerhet**: de sensitive dataene i tjenestens logger, spor og unntak, og hva som må rettes ([Sensitive data i telemetri](/docs/data-security/telemetry)). **Samsvar**: hvordan de dataene står mot hvert rammeverk, med en bryter som slår av et rammeverk eller et krav for denne tjenesten ([Samsvar i Datasikkerhet](/docs/data-security/compliance#på-siden-til-en-ressurs)). Seksjonen vises når Datasikkerhet har skannet tjenestens telemetri, og er slått sammen fra start. |
@@ -83,11 +83,15 @@ Eiere betyr noe også utenfor siden: en rolle med omfanget Owned leser telemetri
 
 ### Gi den nytt navn eller beskriv den
 
-Under **Tjenestedetaljer** klikker du på **Rediger detaljer** for å endre **Navn**, **Beskrivelse** eller **Etiketter**. Navnet må fortsatt samsvare med `service.name` som telemetrien rapporterer: endre det også i OpenTelemetry-oppsettet ditt, ellers oppretter neste telemetri en ny tjeneste.
+Klikk på **Rediger detaljer** under **Tjenestedetaljer** for å endre **Visningsnavn**, **Beskrivelse**, **Tjenestenavn (service.name)** eller **Etiketter**. Telemetri matches etter **Tjenestenavn (service.name)**, så det er trygt å endre visningsnavnet og beholde eksisterende telemetri koblet til den samme tjenesten.
 
 ### Velg farge og teknologistabel
 
 Under **Tjenesteinnstillinger** klikker du på **Rediger innstillinger**. **Tjenestefarge** markerer tjenesten i diagrammer og lister; en ny tjeneste får sin egen. **Teknologistabel** er valgfri: la den stå tom for å vise språket som er oppdaget fra telemetrien.
+
+### Angi metadata for tjenestekatalogen
+
+Klikk på **Rediger katalogdetaljer** under **Tjenestekatalog** for å angi tjenestens **Tjenestenivå**, **Livssyklus**, **Standard vaktpolicy**, **Repository URL** og **Primær runbook-URL**.
 :::
 
 Den samme siden har tjenestens oppbevaring, sammenfoldet under **Flere innstillinger**. Kortene **Oppbevaring av telemetridata** og **Oppbevaring etter telemetritype** oppbevarer telemetrien lenger eller kortere enn prosjektets standard oppbevaring. De er en del av [Enterprise Edition](/docs/self-hosted/enterprise) og av Scale-planen på OneUptime Cloud; uten dem viser siden hva de tilfører, og tjenesten beholder prosjektets oppbevaring.

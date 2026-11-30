@@ -814,6 +814,7 @@ describe("enqueueDueConnections", () => {
         select: {
           _id: true,
           projectId: true,
+          provider: true,
           pollIntervalInMinutes: true,
           lastPolledAt: true,
         },

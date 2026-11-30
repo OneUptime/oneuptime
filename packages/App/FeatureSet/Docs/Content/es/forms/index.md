@@ -99,11 +99,11 @@ En **Compartir**, copia el enlace y envíalo a las personas que deben usar el fo
 | **Construir** | El nombre y la descripción del formulario, su **Marca** (logotipo y favicon, plegados) y el editor: sus preguntas, la paleta de preguntas y **Vista previa**. |
 | **Plantillas** | Conjuntos de respuestas con nombre desde los que se puede empezar el formulario, cómo hace las preguntas cada uno, el que se abre por defecto y el enlace propio de cada uno. |
 | **Al enviar** | Qué crea cada envío y cómo se rellena cada uno de sus campos. **Editar configuración** cambia los valores predeterminados y lo que se aplica siempre. |
+| **Envíos** | Cada envío hecho con el formulario, el más reciente primero, con sus respuestas y lo que creó. |
 | **Compartir** | **Acepta envíos**, el **Enlace para compartir**, **Quién puede abrir este formulario**, el mensaje que se muestra tras enviar y, en **Más ajustes**, la **Lista de IP permitidas**. |
 | **Dominios personalizados** | Los dominios propios del formulario, como `report.acme.com`, con sus registros DNS y sus certificados. Consulta [Dominios personalizados](/docs/forms/sharing-and-security#dominios-personalizados). |
 | **Usuarios privados** | Las personas que pueden iniciar sesión para abrir el formulario, cuando solo quienes inician sesión pueden abrirlo. Consulta [Solo quienes inician sesión](/docs/forms/sharing-and-security#solo-quienes-inician-sesión). |
 | **Inicio de sesión único** | Los proveedores de identidad SAML y OpenID Connect que inician la sesión de las personas en el formulario, y **Requerir SSO para iniciar sesión**. |
-| **Envíos** | Cada envío hecho con el formulario, el más reciente primero, con sus respuestas y lo que creó. |
 | **Duplicar formulario** | En **Avanzado**: una copia del formulario, con nombre puesto por ti, con sus preguntas, plantillas, ajustes de Al enviar, marca, mensaje de agradecimiento y lista de IP permitidas, y un enlace propio. La copia empieza desactivada y se abre en su editor. |
 | **Registros de auditoría** | En **Avanzado**: cada cambio hecho en el formulario, sus dominios personalizados y sus envíos, quién lo hizo y cuándo. |
 | **Eliminar formulario** | La eliminación del formulario, en **Avanzado**. Sus envíos se eliminan con él; los incidentes y eventos que creó, no. |

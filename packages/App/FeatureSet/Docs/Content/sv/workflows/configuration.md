@@ -141,7 +141,7 @@ Vad som loggas:
 
 - Körningens logg döljer blockets **Systeminstruktioner**, **Prompt**, **Kontext** och **Svar**. Senare block kan fortfarande använda dem under körningen, och ett block som du infogar något av dem i loggar det enligt sina egna regler, så att infoga ett är ett val att visa det.
 - Leverantören, modellen, antalet token, **LLM-logg-ID** och ett säkert felmeddelande förblir synliga, för drift och fakturering. En leverantörs råa fel hålls utanför alla loggar, eftersom en leverantör kan upprepa förfrågan i det.
-- Varje anrop listas under **Projektinställningar → AI → AI-loggar** med leverantör, modell, status, token, kostnad och fakturering, utan prompten, svaret eller det råa felet.
+- Varje anrop listas under **Projektinställningar → AI → AI-aktivitet** med leverantör, modell, status, token, kostnad och fakturering, utan prompten, svaret eller det råa felet.
 
 Vad blocket kräver, och vad det kostar:
 

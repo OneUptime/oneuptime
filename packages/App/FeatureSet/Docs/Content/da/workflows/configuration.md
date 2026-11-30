@@ -141,7 +141,7 @@ Hvad der logges:
 
 - Kørslens log skjuler blokkens **Systeminstruktioner**, **Prompt**, **Kontekst** og **Svar**. Senere blokke kan stadig bruge dem under kørslen, og en blok, du indsætter en af dem i, logger den efter sine egne regler, så at indsætte en er et valg om at vise den.
 - Udbyderen, modellen, antallet af tokens, **LLM-log-ID** og en sikker fejlbesked forbliver synlige, til drift og fakturering. En udbyders rå fejl holdes ude af alle logge, fordi en udbyder kan gentage forespørgslen i den.
-- Hvert kald står under **Projektindstillinger → AI → AI-logs** med udbyder, model, status, tokens, omkostning og fakturering, uden prompten, svaret eller den rå fejl.
+- Hvert kald står under **Projektindstillinger → AI → AI-aktivitet** med udbyder, model, status, tokens, omkostning og fakturering, uden prompten, svaret eller den rå fejl.
 
 Hvad blokken kræver, og hvad den koster:
 

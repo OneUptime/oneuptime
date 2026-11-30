@@ -553,21 +553,21 @@ function render(environment) {
 
   if (env.NGINX_UPSTREAM_KEEPALIVE !== "true") {
     source = source.replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/g,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
       "",
     );
   }
 
   if (env.NGINX_STATUS_PAGE_PROXY_CACHE !== "true") {
     source = source.replace(
-      /# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/g,
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
       "",
     );
   }
 
   if (env.NGINX_EDGE_RATE_LIMIT !== "true") {
     source = source.replace(
-      /# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/g,
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
       "",
     );
   }
@@ -664,6 +664,7 @@ function baseEnvironment(overrides = {}) {
     BILLING_ENABLED: "false",
     NGINX_LISTEN_ADDRESS: "",
     NGINX_LISTEN_OPTIONS: "",
+    NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",

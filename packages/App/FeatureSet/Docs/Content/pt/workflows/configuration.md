@@ -141,7 +141,7 @@ O que é registrado:
 
 - O log da execução oculta as **Instruções do sistema**, o **Prompt**, o **Contexto** e a **Resposta** do bloco. Os blocos seguintes ainda podem usá-los durante a execução, e um bloco em que você insere um deles o registra pelas regras dele, então inseri-lo é uma escolha de mostrá-lo.
 - O provedor, o modelo, as contagens de tokens, o **ID do log de LLM** e uma mensagem de erro segura continuam visíveis, para operação e cobrança. O erro bruto de um provedor fica fora de todos os logs, porque um provedor pode repetir a requisição nele.
-- Cada chamada aparece em **Configurações do projeto → IA → Registros de IA** com o provedor, o modelo, o status, os tokens, o custo e a cobrança, sem o prompt, a resposta nem o erro bruto.
+- Cada chamada aparece em **Configurações do projeto → IA → Atividade de IA** com o provedor, o modelo, o status, os tokens, o custo e a cobrança, sem o prompt, a resposta nem o erro bruto.
 
 Do que o bloco precisa, e quanto ele custa:
 

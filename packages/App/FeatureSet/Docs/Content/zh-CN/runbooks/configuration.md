@@ -87,7 +87,7 @@ Runbook 变量不在 `RunbookAdmin` 的范围内，该角色只读取变量，�
 
 ## 队列与 Worker
 
-Runbook 执行在 `Runbook` BullMQ 队列上运行。每个 Worker 进程最多同时运行 25 个执行；这个数字固定在代码中，不通过环境变量设置。
+运行手册执行在 `Runbook` BullMQ 队列上运行。每个 Worker 进程默认同时运行最多 25 个执行；设置 `RUNBOOK_CONCURRENCY` 可调高或调低该数量。
 
 通过 API 勾选手动步骤后，执行会重新入队，从下一个步骤继续。它以 `Scheduled` 状态等待，直到 Worker 再次领取，队列中的执行永远不会因为等待而失败。
 

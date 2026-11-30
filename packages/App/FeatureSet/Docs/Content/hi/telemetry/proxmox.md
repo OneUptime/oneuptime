@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `PROXMOX_CLUSTER_NAME` | हाँ | OneUptime में क्लस्टर का नाम, हर मेट्रिक पर `proxmox.cluster.name` रिसोर्स एट्रिब्यूट के रूप में लगाया गया। इसे स्थिर रखें: बाद में बदलने से एक दूसरा क्लस्टर रजिस्टर होता है। डिफ़ॉल्ट `proxmox-cluster` है। |
 | `PVE_HOST` | हाँ | वह नोड जिसके Proxmox VE API से एक्सपोर्टर क्लस्टर पढ़ता है और जिससे AI एजेंट क्वेरी करता है, जैसे `192.168.1.10`। जब तक उसका API जवाब नहीं देता, दोनों `PVE_NODES` के अगले ऐसे नोड का उपयोग करते हैं जो जवाब देता है। |
 | `PVE_NODES` | क्लस्टर पर | हर नोड का अपना API पता, अल्पविराम से अलग और वर्गाकार कोष्ठकों में, जैसे `[192.168.1.10,192.168.1.11,192.168.1.12]`। एक्सपोर्टर बूट पर शुरू होना, रेप्लिकेशन और सब्सक्रिप्शन सिर्फ़ उसी नोड के लिए पढ़ता है जिससे वह पूछता है, इसलिए हर नोड से बारी-बारी से पूछा जाता है, और जब `PVE_HOST` बंद हो जाए, तो एजेंट क्लस्टर को इनमें से अगले नोड से पढ़ता है। डिफ़ॉल्ट रूप से सिर्फ़ `PVE_HOST`, जो एक अकेले नोड के लिए काफ़ी है। |

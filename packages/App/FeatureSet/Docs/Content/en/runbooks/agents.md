@@ -128,6 +128,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+Every OneUptime serves the install script for its own release: the command below downloads it from `https://oneuptime.com`, so on a self-hosted OneUptime replace it with your URL. The install script is saved as `install.sh` first, so you can read it before you run it.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. Verify the agent is connected
 
 Go back to **Runbooks → Runners**. Within a minute of the container starting, the Runner's **Status** should read **Connected**, with a fresh **Last Seen**. On the Runner's own page, the **Runner Status** card shows its **Runner Version** and **Host**. If it stays **Never connected** or **Disconnected**, see [Troubleshooting](#troubleshooting).

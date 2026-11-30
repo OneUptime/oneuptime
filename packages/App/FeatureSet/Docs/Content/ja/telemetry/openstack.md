@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Docker なしの場合は、`systemctl status oneuptime-openstack-agent oneuptim
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー。 |
 | `OPENSTACK_CLOUD_NAME` | はい | OneUptime でのクラウドの名前。すべてのメトリクスに `openstack.cloud.name` リソース属性として付与されます。固定してください。変更すると新しいクラウドとして登録されます。既定値は `openstack`。 |
 | `OPENSTACK_AUTH_URL` | 同梱のエクスポーター | インストールスクリプトの質問への回答で、Keystone の認証 URL。`/v3` がなければ追加されます。 |
 | `OPENSTACK_EXPORTER_CLOUDS` | はい | 角括弧の中のリージョン（`[RegionOne,RegionTwo]` など）。それぞれ `clouds.yaml` のエントリ名です。既定値は `[RegionOne]`。 |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-引数がない場合、スクリプトはマシンを調べ、判断できなければ尋ねます。OneUptime の URL、取り込みキー、クラウドの名前（OneUptime でそのクラウドが持つ名前と同じでなければなりません）、そしてこのマシンが担当するリージョンを尋ねます。すべての回答は環境変数でも指定できるため、多数のマシンに対する実行では何も尋ねられません。`ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME`、`OPENSTACK_LOGS_PROFILE` です。もう一度実行するとアップグレードになり、すべての回答が保持されます。
+引数がない場合、スクリプトはマシンを調べ、判断できなければ尋ねます。OneUptime の URL、取り込みキー、クラウドの名前（OneUptime でそのクラウドが持つ名前と同じでなければなりません）、そしてこのマシンが担当するリージョンを尋ねます。すべての回答は環境変数でも指定できるため、多数のマシンに対する実行では何も尋ねられません。`ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME`、`OPENSTACK_LOGS_PROFILE` です。もう一度実行するとアップグレードになり、すべての回答が保持されます。
 
 | 変数 | 用途 |
 | --- | --- |

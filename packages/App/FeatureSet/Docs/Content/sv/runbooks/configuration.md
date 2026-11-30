@@ -87,7 +87,7 @@ Hur roller och detaljerade behörigheter samverkar beskrivs under [Användare, t
 
 ## Kö och worker
 
-Runbook-körningar körs i BullMQ-kön `Runbook`. Varje Worker-process kör upp till 25 körningar samtidigt; antalet är fast i koden och anges inte med en miljövariabel.
+Runbook-körningar körs i BullMQ-kön `Runbook`. Varje Worker-process kör som standard upp till 25 körningar samtidigt; sätt `RUNBOOK_CONCURRENCY` för att höja eller sänka antalet.
 
 När ett manuellt steg bockas av via API:et köas körningen igen för att fortsätta från nästa steg. Den väntar som `Scheduled` tills en Worker tar den igen, och en köad körning misslyckas aldrig för att den väntar.
 

@@ -70,8 +70,14 @@ const APP_REPLICAS: number = 2;
 const LATER_APP_REPLICAS: number = 2;
 const LATER_AT_SECONDS: number = 30;
 const RUN_SECONDS: number = 90;
-// Every statement this much slower: the first two replicas cannot keep up.
-const LATER_STATEMENT_LATENCY_MS: number = 250;
+/*
+ * Every statement this much slower: claimMonitorsForProbe runs two sequential
+ * statements per /monitor/list fetch (the row-locked claim plus the lock-free
+ * monitorSteps read, #11746), so 125 ms per statement adds 250 ms of synthetic
+ * DB latency per fetch — enough that the first two replicas cannot keep up,
+ * while four replicas drain the queue.
+ */
+const LATER_STATEMENT_LATENCY_MS: number = 125;
 
 // From when after the new replicas are Ready the bounds hold.
 const SETTLED_AFTER_SECONDS: number = 30;

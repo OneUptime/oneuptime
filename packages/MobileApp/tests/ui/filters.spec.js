@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures } = require("./fixtures");
+const { installFixtures, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * The lists' filters in the exported app, against the fixtures' server:
@@ -28,7 +28,7 @@ async function applyFilters(page) {
 }
 
 async function openIncidents(page) {
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   await page.getByTestId("inbox-category-incidents").click();
   await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
 }

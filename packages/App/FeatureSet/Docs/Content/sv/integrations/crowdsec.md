@@ -200,13 +200,13 @@ När ett larm som CrowdSec skickar innehåller ett beslut om en av de adresserna
 
 - larmets säkerhetshändelse börjar med det, som i `CrowdSec banned your own address 203.0.113.10.`, och säger vad adressen är; dess attribut `oneuptime.crowdsec.own_address` anger den;
 - ett eget ärende öppnas, High, oavsett anslutningens **Öppna ärenden från**, och en senare bannlysning av adressen läggs till i det medan det är öppet. En anslutning som inte är aktiverad öppnar inget;
-- dina säkerhetsadministratörer, eller dina projektägare där det inte finns någon, får ett e-postmeddelande med en länk till ärendet.
+- dina Säkerhetsadministratörer, eller dina Projektägare där det inte finns någon, får ett e-postmeddelande med en länk till ärendet.
 
 En privat adress räknas bara där en av dina poster anger den, till exempel ett intervall av betrodda proxyservrar: CrowdSecs eget `crowdsecurity/whitelists` håller som standard privata intervall utanför. Det som skyddar en adress anges bara där alla som läser ärendet får se det, så namnet på en värd eller en molnresurs utelämnas.
 
 Ärendets **Responsplan** har åtgärden:
 
-1. **Häv CrowdSecs bannlysning** avslutar via anslutningen varje beslut som gäller för adressen, oavsett vem som fattade det: ett klick medan **Blockera adresser med CrowdSec** är påslaget, för projektägare, projektadministratörer och säkerhetsadministratörer. Annars ger steget kommandot som ska köras på CrowdSec-värden:
+1. **Häv CrowdSecs bannlysning** avslutar via anslutningen varje beslut som gäller för adressen, oavsett vem som fattade det: ett klick medan **Blockera adresser med CrowdSec** är påslaget, för Projektägare, Projektadministratörer och Säkerhetsadministratörer. Annars ger steget kommandot som ska köras på CrowdSec-värden:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

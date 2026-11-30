@@ -961,7 +961,8 @@ describe("MetricBaselineService", () => {
 
         expect(pointSql()).not.toContain("1=1");
         expect(pointSql()).not.toContain("it's");
-        expect(Object.values(pointParams())).toContain("a' OR 1=1 --");
+        // Scan text is kept out of the plan as a single-element set (#11622).
+        expect(Object.values(pointParams())).toContainEqual(["a' OR 1=1 --"]);
       });
 
       test("several filters all hold", async () => {

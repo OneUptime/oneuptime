@@ -15,7 +15,7 @@ Cursor exporta la telemetría de su equipo desde los propios servidores de Curso
 | | Clave de API de administrador | OpenTelemetry Export |
 | --- | --- | --- |
 | Plan de Cursor | Teams o Enterprise | Enterprise |
-| Configuración | En OneUptime, en **Productos → IA / LLM → Conectar** | En el panel de Cursor, en **Team Settings → OpenTelemetry Export** |
+| Configuración | En OneUptime, en **Productos → Observabilidad de LLM → Conectar** | En el panel de Cursor, en **Team Settings → OpenTelemetry Export** |
 | Qué llega | Tokens, solicitudes y lo que Cursor cobró, por hora, persona y modelo, y cuántos miembros usan Cursor | Tokens, coste estimado y llamadas a herramientas, y un evento de registro por solicitud |
 | Desde cuándo | Los últimos 30 días, y luego cada hora | A medida que ocurre, desde el día en que la activas |
 | Aparece en **Uso**, en | **Cuentas de proveedor** | **Tus llamadas de IA** |
@@ -78,7 +78,7 @@ Cursor habla OTLP sobre HTTP solo con protobuf binario (ni gRPC ni JSON), que On
 | Trazas | No |
 | Nada de antes de activar el destino | No |
 
-Así que en OneUptime, Cursor aparece en la pestaña **Uso** de **Productos → IA / LLM**, a partir de `cursor.token.usage` y `cursor.cost.usage`, pero nunca en **Llamadas** ni en **Conversaciones**, que se construyen a partir de trazas. El detalle por solicitud es el evento `cursor.api.request` en el explorador de **Registros**.
+Así que en OneUptime, Cursor aparece en la pestaña **Uso** de **Productos → Observabilidad de LLM**, a partir de `cursor.token.usage` y `cursor.cost.usage`, pero nunca en **Llamadas** ni en **Conversaciones**, que se construyen a partir de trazas. El detalle por solicitud es el evento `cursor.api.request` en el explorador de **Registros**.
 
 ### Familias
 

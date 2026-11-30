@@ -200,13 +200,13 @@ Når et varsel CrowdSec sender, inneholder en beslutning om en av disse adressen
 
 - sikkerhetshendelsen for varselet begynner med det, som i `CrowdSec banned your own address 203.0.113.10.`, og sier hva adressen er; attributtene `oneuptime.crowdsec.own_address` nevner den;
 - en egen sak åpnes, High, uansett **Åpne saker fra** for tilkoblingen, og en senere utestengning av adressen legges til i den mens den er åpen. En tilkobling som ikke er aktivert, åpner ingen;
-- sikkerhetsadministratorene dine, eller prosjekteierne dine der det ikke finnes noen, får en e-post med en lenke til saken.
+- Sikkerhetsadministratorene dine, eller Prosjekteierne dine der det ikke finnes noen, får en e-post med en lenke til saken.
 
 En privat adresse teller bare der en av oppføringene dine nevner den, for eksempel et område av klarerte proxyer: CrowdSecs egen `crowdsecurity/whitelists` holder private områder ute som standard. Det som beskytter en adresse, nevnes bare der alle som leser saken, kan se det, så navnet på en vert eller en skyressurs utelates.
 
 **Responsplan** for saken har løsningen:
 
-1. **Opphev CrowdSecs utestengning** avslutter gjennom tilkoblingen hver beslutning som er i kraft for adressen, uansett hvem som tok den: ett klikk mens **Blokker adresser med CrowdSec** er slått på, for prosjekteiere, prosjektadministratorer og sikkerhetsadministratorer. Ellers gir trinnet kommandoen som skal kjøres på CrowdSec-verten:
+1. **Opphev CrowdSecs utestengning** avslutter gjennom tilkoblingen hver beslutning som er i kraft for adressen, uansett hvem som tok den: ett klikk mens **Blokker adresser med CrowdSec** er slått på, for Prosjekteiere, Prosjektadministratorer og Sikkerhetsadministratorer. Ellers gir trinnet kommandoen som skal kjøres på CrowdSec-verten:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

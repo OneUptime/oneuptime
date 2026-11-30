@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures, projects } = require("./fixtures");
+const { installFixtures, projects, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * A tablet on its side - 1280 x 800 points, an Android tablet in landscape -
@@ -84,7 +84,7 @@ test("Home in two columns beside the rail, and the Inbox beside the incident it 
   expect(health.x).toBeGreaterThan(response.x + response.width);
   await capture(page, "home", testInfo);
 
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   const listPane = page.getByTestId("list-pane");
   await expect(
     listPane.getByText(INCIDENT_TITLE, { exact: true }),
@@ -237,7 +237,7 @@ test.describe("in dark mode", () => {
     expect(canvas).not.toBe("rgb(243, 244, 247)");
     await capture(page, "home-dark", testInfo);
 
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     await page
       .getByTestId("list-pane")
       .getByText(INCIDENT_TITLE, { exact: true })
@@ -254,7 +254,7 @@ test.describe("in dark mode", () => {
     );
     await capture(page, "on-call-dark", testInfo);
 
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     await page
       .getByTestId("inbox-category-security")
       .filter({ visible: true })

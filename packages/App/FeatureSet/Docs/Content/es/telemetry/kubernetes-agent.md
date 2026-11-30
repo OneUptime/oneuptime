@@ -400,7 +400,7 @@ Cada opción de abajo es un valor de Helm. Establécelo al instalar, o en un age
 
 ### Guardar la clave de ingesta en un Secret
 
-`--set oneuptime.apiKey` guarda la clave en los valores de la release, que Helm almacena con cada revisión. Para mantenerla fuera de ellos, pon la clave en un Secret en el namespace del agente, bajo `api-key`, e indica ese Secret en su lugar:
+`--set oneuptime.ingestionKey` (o el heredado `--set oneuptime.apiKey`) guarda la clave en los valores de la release, que Helm almacena con cada revisión. Para mantenerla fuera de ellos, pon la clave en un Secret en el namespace del agente, bajo `api-key`, e indica ese Secret en su lugar:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -413,7 +413,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-Cada carga de trabajo del agente lee entonces la clave de ese Secret, y el chart no crea ningún Secret propio. Establece `oneuptime.apiKey` o `oneuptime.existingSecretName`, no ambos: el chart rechaza los dos juntos. El Secret puede venir de cualquier cosa que escriba uno, como el External Secrets Operator.
+Cada carga de trabajo del agente lee entonces la clave de ese Secret, y el chart no crea ningún Secret propio. Establece `oneuptime.ingestionKey` (o el heredado `oneuptime.apiKey`) o `oneuptime.existingSecretName`, no ambos: el chart rechaza los dos juntos. El Secret puede venir de cualquier cosa que escriba uno, como el External Secrets Operator.
 
 ### Filtrado por namespace
 
@@ -836,7 +836,7 @@ Inyectar el encabezado significa reescribir tráfico que ya está en curso: las 
 
 Cuando se produce un incidente o una alerta en este clúster, OneUptime AI lo investiga. El **Agente de IA de Kubernetes** del chart le da una terminal: ejecuta `kubectl` de solo lectura como lo haría un ingeniero de guardia (describe el pod que falla, lee sus eventos, sigue los logs del contenedor que se cae, comprueba la capacidad de los nodos) y cita cada comando en la página del incidente.
 
-El agente está **activado por defecto** y es **de solo lectura**: un Deployment pequeño (`kubernetes-agent-ai-agent`, etiqueta de pod `component=ai-agent`, imagen `oneuptime/kubernetes-ai-agent`) cuya ServiceAccount solo puede leer. Se registra con los mismos `oneuptime.apiKey` y `clusterName` que usa el colector, así que no hay nada que configurar en el dashboard: la página **Agente de IA** del clúster (Kubernetes → clúster → IA → Agente) lo muestra como conectado en un minuto, y **Probar conexión**, en el menú **⋯** junto a ese estado, ejecuta `kubectl version` y `kubectl auth can-i --list` a través de él. Todo lo que la IA hizo con él está en la página **Registros de IA** del clúster (IA → Registros), y lo que vale la pena saber sobre el clúster — los problemas que siguen volviendo y por qué, el nodo o la carga de trabajo detrás de la mayoría, lo que corrigió la IA — en la página **Hallazgos de IA** (IA → Hallazgos). El agente incluye un kubectl fijado (v1.36.7). No es un Runner y nunca aparece en Runbooks → Runners: OneUptime nunca le entrega una credencial, nunca ejecuta runbooks en él, y nunca se acepta como Runner de comandos de una regla de IA.
+El agente está **activado por defecto** y es **de solo lectura**: un Deployment pequeño (`kubernetes-agent-ai-agent`, etiqueta de pod `component=ai-agent`, imagen `oneuptime/kubernetes-ai-agent`) cuya ServiceAccount solo puede leer. Se registra con los mismos `oneuptime.ingestionKey` (o el heredado `oneuptime.apiKey`) y `clusterName` que usa el colector, así que no hay nada que configurar en el dashboard: la página **Agente de IA** del clúster (Kubernetes → clúster → IA → Agente) lo muestra como conectado en un minuto, y **Probar conexión**, en el menú **⋯** junto a ese estado, ejecuta `kubectl version` y `kubectl auth can-i --list` a través de él. Todo lo que la IA hizo con él está en la página **Registros de IA** del clúster (IA → Registros), y lo que vale la pena saber sobre el clúster — los problemas que siguen volviendo y por qué, el nodo o la carga de trabajo detrás de la mayoría, lo que corrigió la IA — en la página **Hallazgos de IA** (IA → Hallazgos). El agente incluye un kubectl fijado (v1.36.7). No es un Runner y nunca aparece en Runbooks → Runners: OneUptime nunca le entrega una credencial, nunca ejecuta runbooks en él, y nunca se acepta como Runner de comandos de una regla de IA.
 
 En un agente instalado antes de que existiera el agente de IA, actualiza primero tu índice de charts y luego actualiza (en un OneUptime autoalojado, actualiza primero OneUptime — consulta [Actualizar el agente](#actualizar-el-agente)):
 
@@ -903,7 +903,7 @@ Sea cual sea el modo, una escritura en kube-system, kube-public o kube-node-leas
 
 | Valor | Predeterminado | Qué hace |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Ejecuta el agente de IA de Kubernetes con RBAC de solo lectura (en todo el clúster). `false` lo elimina. |
+| `aiAgent.enabled` | `false` | Ejecuta el agente de IA de Kubernetes con RBAC de solo lectura (en todo el clúster). `false` lo elimina. |
 | `aiAgent.investigation` | sin establecer (`true`) | Si OneUptime AI ejecuta `kubectl` de solo lectura mientras investiga. La página del agente de IA del clúster lo muestra en solo lectura. |
 | `aiAgent.fixes` | sin establecer (`off`) | `off`, `ask-for-approval`, `automatic` o `bypass-approval`. Todos los niveles excepto `off` conceden los verbos de escritura de abajo. La página del agente de IA del clúster lo muestra en solo lectura. |
 | `aiAgent.remediation.enabled` | `false` | Sustituido por `aiAgent.fixes`, y solo se lee mientras este no está establecido. Concede además los verbos de escritura que usan las correcciones de OneUptime AI: patch/update en Deployments, StatefulSets, DaemonSets, ReplicaSets (y su subrecurso scale), Jobs, CronJobs, Pods y HPA; create en Jobs y HPA; delete solo en Pods y Jobs. Nunca concede Secrets, `exec`, `attach`, `port-forward`, CRD ni escrituras de RBAC, así que un cambio en cualquier otro tipo — eliminar un Deployment, etiquetar un Service o un ConfigMap — falla con `Forbidden` incluso cuando se aprueba. |
@@ -1123,7 +1123,7 @@ Estas están desactivadas por defecto porque añaden carga. Activa una solo cuan
 | `ebpf.features.networkInterZoneMetrics` | Duplica las series de flujos de red |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Más jobs de recopilación de Prometheus |
 
-La observabilidad de costos (`cost.enabled`), en cambio, está activada por defecto: tres pods pequeños, una fila de costos por hora por contenedor y una recopilación de una serie de precios por nodo, volumen y balanceador de carga. Desactívala con `--set cost.enabled=false` si no la usas.
+La observabilidad de costos (`cost.enabled`) también está desactivada por defecto: activarla añade tres pods pequeños, una fila de costos por hora por contenedor y una recopilación de una serie de precios por nodo, volumen y balanceador de carga. Actívala con `--set cost.enabled=auto` (o `--set profile=full`) cuando la necesites.
 
 ### Muestrea las trazas en lugar de descartarlas
 

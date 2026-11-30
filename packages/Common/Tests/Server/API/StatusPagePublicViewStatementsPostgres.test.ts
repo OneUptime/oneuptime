@@ -102,6 +102,7 @@ jest.mock("../../../Server/Utils/Express", () => {
 jest.mock("../../../Server/Utils/Logger");
 
 const TABLES: Array<string> = [
+  "DataMigrations",
   "Project",
   "Label",
   "File",
@@ -1045,8 +1046,8 @@ describePostgres(
       domain: 0,
       // Its custom domain, single sign-on, the page with its images, two link lists.
       masterPage: 5,
-      // The page's rules of who may read it, and the overview's build.
-      overview: 36,
+      // The page's rules of who may read it, the once-per-process DataMigration latch (#11746), and the overview's build.
+      overview: 37,
       // The favicon (the rules were read by the overview).
       favicon: 1,
     };

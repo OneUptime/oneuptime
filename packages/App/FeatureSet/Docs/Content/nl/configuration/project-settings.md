@@ -32,15 +32,14 @@ flowchart LR
 
 | Sectie | Pagina's | Waar u meer leest |
 | --- | --- | --- |
-| **Basis** | **Project**, **Producten**, **Labels** | [De details van het project](#de-details-van-het-project), [Unieke namen](#unieke-namen), [Producten](#producten), [Labels](#labels) |
-| **Werkruimte** | **Slack**, **Microsoft Teams**, **Mattermost**, **Videogesprekken** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videogesprekken](/docs/workspace-connections/video-calls) |
-| **Telemetrie & APM** | **Ingestiesleutels**, **Gegevensbewaring**, **Gebruik** | [Ingestiesleutels](/docs/telemetry/ingestion-keys), [Gegevensbewaring](/docs/telemetry/data-retention), [Telemetriegebruik](/docs/telemetry/usage) |
+| **Basis** | **Project**, **Producten**, **Labels**, **Gegevensbronnen verbinden** | [De details van het project](#de-details-van-het-project), [Unieke namen](#unieke-namen), [Producten](#producten), [Labels](#labels) |
+| **Werkruimte** | **Slack**, **Microsoft Teams**, **Mattermost**, **Meldingsregels**, **Videogesprekken** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videogesprekken](/docs/workspace-connections/video-calls) |
+| **Telemetrie & APM** | **Ingestiesleutels**, **Gegevensbewaring**, **Privacy & opschoning**, **Gebruik** | [Ingestiesleutels](/docs/telemetry/ingestion-keys), [Gegevensbewaring](/docs/telemetry/data-retention), [Drop-filters en scrub-regels](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetriegebruik](/docs/telemetry/usage) |
 | **Meldingen** | **Meldingskanalen**, **Meldingslogboeken**, **Mobiele apps** | [Meldingen](#meldingen) |
-| **AI** | **AI-functies**, **LLM-providers**, **Externe MCP-servers**, **AI-tegoeden**, **AI-resultaten**, **AI-logboeken**, **MCP-server** | [LLM-providers](/docs/ai/llm-provider), [Externe MCP-servers](/docs/ai/external-mcp-servers), [MCP-server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#kostenbeheersing) |
+| **AI** | **AI-functies**, **LLM-providers**, **AI-tegoeden**, **MCP-server**, **Externe MCP-servers**, **AI-resultaten**, **AI-activiteit** | [LLM-providers](/docs/ai/llm-provider), [Externe MCP-servers](/docs/ai/external-mcp-servers), [MCP-server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#kostenbeheersing) |
 | **Geavanceerd** | **Domeinen**, **API-sleutels**, **Importeren uit een andere tool** | [Eigen domeinen](/docs/status-pages/branding-and-domains#aangepaste-domeinen), [API-sleutels](/docs/permissions/index#api-sleutels), [Overstappen van Opsgenie](/docs/moving-to-oneuptime/opsgenie) en de andere overstapgidsen |
-| **Beveiliging** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **Facturering en facturen** | **Facturering**, **Facturen** | [Facturering en gebruik](/docs/configuration/billing) |
-| **Auditlogboeken** | **Auditlogboeken**, **Instellingen**, **Export** | [Auditlogboeken](/docs/configuration/audit-logs), [Export van auditlogboek](/docs/configuration/audit-log-export) |
+| **Beveiliging** | **SSO**, **SCIM**, **Auditlogboeken** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [Auditlogboeken](/docs/configuration/audit-logs), [Export van auditlogboek](/docs/configuration/audit-log-export) |
 | **Gevarenzone** | **Project verwijderen** | [Het project verwijderen](#het-project-verwijderen) |
 
 **Facturering en facturen** en **AI-tegoeden** bestaan alleen in OneUptime Cloud: een zelf gehoste installatie heeft geen facturering.

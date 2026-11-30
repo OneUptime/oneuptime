@@ -93,6 +93,7 @@ EXPOSE 1444
 # sources of its own (they are mounted), so the script is copied in for it.
 COPY ./packages/Home/Scripts/CloneBlog.sh /usr/src/CloneBlog.sh
 RUN bash /usr/src/CloneBlog.sh /usr/src/blog && rm /usr/src/CloneBlog.sh
+COPY ./compose.quickstart.yml /usr/src/compose.quickstart.yml
 #Run the app
 CMD [ "npm", "run", "dev" ]
 {{ else }}
@@ -162,6 +163,7 @@ WORKDIR /usr/src/app
 # world-readable. Without its tests, like Common above: they import Common's, so
 # the compile below type-checks neither, and the Compile workflow does.
 COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app
+COPY --chown=1000:1000 ./compose.quickstart.yml /usr/src/compose.quickstart.yml
 # Type-check app source
 RUN npm run compile
 # Compile Home's TypeScript and Common's to JavaScript, each file beside its

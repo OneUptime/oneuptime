@@ -82,8 +82,7 @@ Klicken Sie auf der Karte **Zahlungsmethoden** auf **Zahlungsmethode hinzufügen
 Geben Sie die Zahlungsdaten ein und klicken Sie auf **Zahlungsmethode speichern**. Die hinzugefügte Methode wird zum Standard, und mit ihr wird die nutzungsbasierte Abrechnung eingeschaltet. Ihren Tarif ändert sie nicht.
 :::
 
-- **Als Standard festlegen** macht eine andere Methode der Liste zu der, die Rechnungen belastet.
-- **Autopay neu synchronisieren**, an der Standardmethode, behebt eine Verlängerung, die noch eine ältere Karte belastet.
+- **Als Standard festlegen** macht eine andere Methode der Liste zu der, die Rechnungen und Abonnementverlängerungen belastet.
 - Das Projekt behält mindestens eine Zahlungsmethode: Fügen Sie eine weitere hinzu, bevor Sie die letzte löschen.
 
 ## Rechnungsadresse und Rechnungs-E-Mail

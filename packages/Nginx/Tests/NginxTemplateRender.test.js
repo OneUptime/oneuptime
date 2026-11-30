@@ -134,21 +134,21 @@ function render(environment) {
 
   if (env.NGINX_UPSTREAM_KEEPALIVE !== "true") {
     source = source.replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/g,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
       "",
     );
   }
 
   if (env.NGINX_STATUS_PAGE_PROXY_CACHE !== "true") {
     source = source.replace(
-      /# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/g,
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
       "",
     );
   }
 
   if (env.NGINX_EDGE_RATE_LIMIT !== "true") {
     source = source.replace(
-      /# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/g,
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
       "",
     );
   }
@@ -545,14 +545,14 @@ test(
   () => {
     const rendered = render(baseEnvironment());
 
-    // AI /api regex (300s), /mqtt (300s), and /mcp (120s).
+    // AI /api regex (300s), custom-domain /api regex (300s), /mqtt (300s), and /mcp (120s).
     assert.equal(
       (rendered.match(/proxy_read_timeout\s+\S+;/g) || []).length,
-      3,
+      4,
     );
     assert.equal(
       (rendered.match(/proxy_send_timeout\s+\S+;/g) || []).length,
-      3,
+      4,
     );
 
     const aiMarker =
@@ -576,6 +576,29 @@ test(
     assert.ok(
       aiBlock.includes("proxy_send_timeout 300s;"),
       "AI /api location lost its proxy_send_timeout in rendering",
+    );
+
+    const customDomainMarker =
+      'location ~ "^/api/(status-page-domain|dashboard-domain|form-domain)/(verify-cname|check-dns|order-ssl|reissue-ssl)(/|$)" {';
+    const customDomainBlockStart = rendered.indexOf(customDomainMarker);
+
+    assert.ok(
+      customDomainBlockStart >= 0,
+      "the custom-domain verification /api regex location did not survive rendering intact",
+    );
+
+    const customDomainBlock = rendered.slice(
+      customDomainBlockStart,
+      rendered.indexOf("\n    }", customDomainBlockStart),
+    );
+
+    assert.ok(
+      customDomainBlock.includes("proxy_read_timeout 300s;"),
+      "custom-domain /api location lost its proxy_read_timeout in rendering",
+    );
+    assert.ok(
+      customDomainBlock.includes("proxy_send_timeout 300s;"),
+      "custom-domain /api location lost its proxy_send_timeout in rendering",
     );
 
     const apiBlockStart = rendered.indexOf("location /api {");

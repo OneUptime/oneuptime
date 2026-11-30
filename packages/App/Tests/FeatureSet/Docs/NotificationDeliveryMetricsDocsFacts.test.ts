@@ -1771,7 +1771,9 @@ describe("turning them on", () => {
         `HelmChart/Public/oneuptime/templates/${service}.yaml`,
       );
 
-      expect(template).toContain('{{- include "oneuptime.env.common" . ');
+      expect(template).toMatch(
+        /\{\{- include "oneuptime\.env\.common" (?:\.|\(dict "Values" \$\.Values )/,
+      );
       expect(template).toContain(
         `- name: DISABLE_TELEMETRY\n              value: {{ $.Values.${service}.disableTelemetryCollection | quote }}`,
       );
@@ -1875,7 +1877,9 @@ describe("turning them on", () => {
     for (const service of ["app", "worker"]) {
       expect(
         readRepoFile(`HelmChart/Public/oneuptime/templates/${service}.yaml`),
-      ).toContain('{{- include "oneuptime.env.common" . ');
+      ).toMatch(
+        /\{\{- include "oneuptime\.env\.common" (?:\.|\(dict "Values" \$\.Values )/,
+      );
     }
 
     // ...and the probes and the global Runner, which write their own.

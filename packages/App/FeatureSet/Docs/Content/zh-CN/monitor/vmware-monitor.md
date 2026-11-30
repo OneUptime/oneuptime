@@ -32,7 +32,7 @@ flowchart TB
 
 ## 开始之前
 
-- **采集 vCenter 的指标**，使用 [VMware Agent](/docs/telemetry/vmware) 或 [无需代理](/docs/telemetry/vmware-agentless)。两者都使用一个在顶层 vCenter 对象上拥有 **Read-Only** 角色、并勾选了 **Propagate to children** 的 vSphere 用户。代理读取 `ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`VMWARE_VCENTER_NAME`、`VCENTER_ENDPOINT`、`VCENTER_USERNAME` 和 `VCENTER_PASSWORD`。
+- **采集 vCenter 的指标**，使用 [VMware Agent](/docs/telemetry/vmware) 或 [无需代理](/docs/telemetry/vmware-agentless)。两者都使用一个在顶层 vCenter 对象上拥有 **Read-Only** 角色、并勾选了 **Propagate to children** 的 vSphere 用户。代理读取 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`VMWARE_VCENTER_NAME`、`VCENTER_ENDPOINT`、`VCENTER_USERNAME` 和 `VCENTER_PASSWORD`。
 - **确认 vCenter 已注册。** 它会出现在 **产品 → 基础设施 → VMware → 所有 vCenter** 下：通过代理时，在第一次完整采集后以代理的 `VMWARE_VCENTER_NAME` 命名；无代理时，从你连接它的那一刻起出现。
 
 ## 创建 VMware 监视器

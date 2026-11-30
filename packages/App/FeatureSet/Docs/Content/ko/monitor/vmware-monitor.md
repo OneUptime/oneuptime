@@ -32,7 +32,7 @@ flowchart TB
 
 ## 시작하기 전에
 
-- **vCenter의 메트릭을 수집하세요**. [VMware Agent](/docs/telemetry/vmware)를 쓰거나 [에이전트 없이](/docs/telemetry/vmware-agentless) 수집합니다. 둘 다 최상위 vCenter 개체에서 **Read-Only** 역할을 가지고 **Propagate to children** 이 선택된 vSphere 사용자를 씁니다. 에이전트는 `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME`, `VCENTER_PASSWORD` 를 읽습니다.
+- **vCenter의 메트릭을 수집하세요**. [VMware Agent](/docs/telemetry/vmware)를 쓰거나 [에이전트 없이](/docs/telemetry/vmware-agentless) 수집합니다. 둘 다 최상위 vCenter 개체에서 **Read-Only** 역할을 가지고 **Propagate to children** 이 선택된 vSphere 사용자를 씁니다. 에이전트는 `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME`, `VCENTER_PASSWORD` 를 읽습니다.
 - **vCenter가 등록되었는지 확인하세요.** **제품 → 인프라 → VMware → 모든 vCenter** 에 나타납니다. 에이전트를 통하면 첫 전체 수집 뒤 `VMWARE_VCENTER_NAME` 이름으로, 에이전트 없이 쓰면 연결하는 순간부터 나타납니다.
 
 ## VMware 모니터 만들기

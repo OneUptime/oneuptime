@@ -23,6 +23,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import ColorField from "../../Types/Database/ColorField";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -1317,6 +1318,7 @@ export default class Service extends BaseModel {
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Service Name (service.name)",
     description:
       "The OpenTelemetry service.name attribute matched to this service. Decoupled from Display Name so renaming a service never creates a duplicate on ingest. Optional for non-OTel services.",
@@ -1362,6 +1364,7 @@ export default class Service extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(ServiceTier),
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Service Tier",
     description: "Business criticality tier of this service.",
     example: ServiceTier.Tier1,
@@ -1406,6 +1409,7 @@ export default class Service extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(ServiceLifecycle),
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Lifecycle",
     description:
       "Current lifecycle stage of this service (Experimental, Production, Deprecated, or End of Life).",
@@ -1450,6 +1454,7 @@ export default class Service extends BaseModel {
     required: false,
     type: TableColumnType.LongURL,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Repository URL",
     description: "Link to the source code repository for this service.",
     example: "https://github.com/acme/checkout-api",
@@ -1493,6 +1498,7 @@ export default class Service extends BaseModel {
     required: false,
     type: TableColumnType.LongURL,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Primary Runbook URL",
     description: "Link to the primary operational runbook for this service.",
     example: "https://wiki.acme.internal/runbooks/checkout-api",
@@ -1586,6 +1592,7 @@ export default class Service extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Default On-Call Policy ID",
     description:
       "ID of the default on-call policy responsible for this service.",
