@@ -70222,5 +70222,6 @@
   "Enter a valid URL.": "أدخل عنوان رابط صالحًا.",
   "Optional display text": "نص العرض الاختياري",
   "Remove image": "إزالة الصورة",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "ابدأ السطر بـ # أو - أو 1. أو [] أو > متبوعًا بمسافة للتنسيق أثناء الكتابة."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "ابدأ السطر بـ # أو - أو 1. أو [] أو > متبوعًا بمسافة للتنسيق أثناء الكتابة.",
+  "A deleted data type": "نوع بيانات محذوف"
 }

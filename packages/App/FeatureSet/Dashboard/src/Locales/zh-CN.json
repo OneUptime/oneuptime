@@ -70222,5 +70222,6 @@
   "Enter a valid URL.": "请输入有效的 URL。",
   "Optional display text": "可选显示文本",
   "Remove image": "移除图片",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。"
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。",
+  "A deleted data type": "已删除的数据类型"
 }

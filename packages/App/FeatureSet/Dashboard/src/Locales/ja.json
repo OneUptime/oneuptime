@@ -70222,5 +70222,6 @@
   "Enter a valid URL.": "有効な URL を入力してください。",
   "Optional display text": "表示テキスト（任意）",
   "Remove image": "画像を削除",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。"
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。",
+  "A deleted data type": "削除されたデータタイプ"
 }

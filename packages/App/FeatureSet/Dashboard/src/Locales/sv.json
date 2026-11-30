@@ -70222,5 +70222,6 @@
   "Enter a valid URL.": "Ange en giltig URL.",
   "Optional display text": "Valfri visningstext",
   "Remove image": "Ta bort bild",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Börja en rad med #, -, 1., [] eller > följt av mellanslag för att formatera medan du skriver."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Börja en rad med #, -, 1., [] eller > följt av mellanslag för att formatera medan du skriver.",
+  "A deleted data type": "En borttagen datatyp"
 }

@@ -70222,5 +70222,6 @@
   "Enter a valid URL.": "कृपया एक मान्य URL दर्ज करें।",
   "Optional display text": "वैकल्पिक प्रदर्शन टेक्स्ट",
   "Remove image": "चित्र हटाएं",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "टाइप करते समय फ़ॉर्मेट करने के लिए पंक्ति की शुरुआत #, -, 1., [] या > के बाद स्पेस से करें।"
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "टाइप करते समय फ़ॉर्मेट करने के लिए पंक्ति की शुरुआत #, -, 1., [] या > के बाद स्पेस से करें।",
+  "A deleted data type": "हटाया गया डेटा प्रकार"
 }

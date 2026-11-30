@@ -70222,5 +70222,6 @@
   "Enter a valid URL.": "Saisissez une URL valide.",
   "Optional display text": "Texte d’affichage facultatif",
   "Remove image": "Supprimer l’image",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Commencez une ligne par #, -, 1., [] ou > suivi d’une espace pour mettre en forme pendant la saisie."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Commencez une ligne par #, -, 1., [] ou > suivi d’une espace pour mettre en forme pendant la saisie.",
+  "A deleted data type": "Un type de données supprimé"
 }

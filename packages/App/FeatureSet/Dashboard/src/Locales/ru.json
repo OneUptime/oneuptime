@@ -70222,5 +70222,6 @@
   "Enter a valid URL.": "Введите корректный URL.",
   "Optional display text": "Необязательный текст ссылки",
   "Remove image": "Удалить изображение",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Начните строку с #, -, 1., [] или > и нажмите пробел для форматирования при вводе."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Начните строку с #, -, 1., [] или > и нажмите пробел для форматирования при вводе.",
+  "A deleted data type": "Удалённый тип данных"
 }

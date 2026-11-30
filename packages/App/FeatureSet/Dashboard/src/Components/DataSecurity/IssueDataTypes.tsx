@@ -34,9 +34,14 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export const CUSTOM_DATA_TYPE_ID_PREFIX: string = "custom:";
 
-// A custom type nobody can name any more: deleted, or not readable.
+// A custom type whose name could not be read: not permitted, or still loading.
 export const CUSTOM_DATA_TYPE_FALLBACK_NAME: string =
   translationKey("Custom data type");
+
+// A project's own data type that was deleted since it was found (#10458).
+export const DELETED_DATA_TYPE_FALLBACK_NAME: string = translationKey(
+  "A deleted data type",
+);
 
 export type DataTypeNamer = (
   dataTypeId: string,
@@ -68,7 +73,7 @@ export function readDataTypeIds(value: unknown): Array<string> {
 interface CustomNamesRead {
   projectId: string;
   readAt: number;
-  names: Promise<Map<string, string>>;
+  names: Promise<Map<string, string> | null>;
 }
 
 // One read of the project's custom types for every list on a page.
@@ -76,9 +81,15 @@ let lastRead: CustomNamesRead | null = null;
 
 const CUSTOM_NAMES_FRESH_FOR_MS: number = 60 * 1000;
 
-const readCustomDataTypeNames: () => Promise<Map<string, string>> = (): Promise<
-  Map<string, string>
-> => {
+// Clears the per-page cache of custom data type names (used by tests).
+export function resetCustomDataTypeNamesCache(): void {
+  lastRead = null;
+}
+
+const readCustomDataTypeNames: () => Promise<Map<
+  string,
+  string
+> | null> = (): Promise<Map<string, string> | null> => {
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
   if (
@@ -86,7 +97,7 @@ const readCustomDataTypeNames: () => Promise<Map<string, string>> = (): Promise<
     !PermissionGate.check(new DataSecurityCustomDataType(), ModelAction.Read)
       .isAllowed
   ) {
-    return Promise.resolve(new Map<string, string>());
+    return Promise.resolve(null);
   }
 
   const now: number = Date.now();
@@ -99,7 +110,7 @@ const readCustomDataTypeNames: () => Promise<Map<string, string>> = (): Promise<
     return lastRead.names;
   }
 
-  const names: Promise<Map<string, string>> =
+  const names: Promise<Map<string, string> | null> =
     ModelAPI.getList<DataSecurityCustomDataType>({
       modelType: DataSecurityCustomDataType,
       query: { projectId: projectId },
@@ -114,17 +125,17 @@ const readCustomDataTypeNames: () => Promise<Map<string, string>> = (): Promise<
         for (const type of result.data) {
           const id: string = type._id?.toString() || type.id?.toString() || "";
 
-          if (id && type.name) {
-            map.set(id, type.name);
+          if (id) {
+            map.set(id, (type.name || "").trim());
           }
         }
 
         return map;
       },
-      (): Map<string, string> => {
-        // Not readable now: named by what the finding remembers.
+      (): null => {
+        // Not readable now: named by what the finding remembers or fallback.
         lastRead = null;
-        return new Map<string, string>();
+        return null;
       },
     );
 
@@ -134,20 +145,40 @@ const readCustomDataTypeNames: () => Promise<Map<string, string>> = (): Promise<
 };
 
 /*
+ * The name a finding kept, when it is one: never an id - a finding of a type
+ * that was gone when it was written keeps its id as its name (matching
+ * Common/Types/DataSecurity/DataTypeNamer.readKeptName).
+ */
+function readKeptDataTypeName(
+  dataTypeId: string,
+  knownName?: string | undefined,
+): string {
+  const trimmed: string = (knownName || "").trim();
+
+  if (!trimmed || trimmed === dataTypeId || isCustomDataTypeId(trimmed)) {
+    return "";
+  }
+
+  return trimmed;
+}
+
+/*
  * Names data types for this page: the catalog's name for a built-in type,
- * its own for a custom one, the name a finding remembers, else the id.
+ * its own for a custom one, the name a finding remembers, "A deleted data
+ * type" once the project's custom types were read and it is gone (#10458),
+ * "Custom data type" when custom types could not be read, else the id.
  */
 export function useDataTypeNamer(): DataTypeNamer {
   const translator: Translator = useTranslator();
-  const [customNames, setCustomNames] = useState<Map<string, string>>(
-    new Map<string, string>(),
+  const [customNames, setCustomNames] = useState<Map<string, string> | null>(
+    null,
   );
 
   useEffect(() => {
     let isCurrent: boolean = true;
 
     readCustomDataTypeNames()
-      .then((names: Map<string, string>) => {
+      .then((names: Map<string, string> | null) => {
         if (isCurrent) {
           setCustomNames(names);
         }
@@ -168,20 +199,37 @@ export function useDataTypeNamer(): DataTypeNamer {
       return translator.translateText(info.name) || info.name;
     }
 
+    const kept: string = readKeptDataTypeName(dataTypeId, knownName);
+
     if (isCustomDataTypeId(dataTypeId)) {
-      const name: string | undefined = customNames.get(
-        dataTypeId.slice(CUSTOM_DATA_TYPE_ID_PREFIX.length),
+      const rowId: string = dataTypeId.slice(CUSTOM_DATA_TYPE_ID_PREFIX.length);
+      const isKnownRow: boolean = Boolean(
+        customNames && customNames.has(rowId),
       );
+      const name: string | undefined = customNames?.get(rowId);
+
+      if (name) {
+        return name;
+      }
+
+      if (kept) {
+        return kept;
+      }
+
+      if (customNames !== null && !isKnownRow) {
+        return (
+          translator.translateText(DELETED_DATA_TYPE_FALLBACK_NAME) ||
+          DELETED_DATA_TYPE_FALLBACK_NAME
+        );
+      }
 
       return (
-        name ||
-        knownName ||
         translator.translateText(CUSTOM_DATA_TYPE_FALLBACK_NAME) ||
         CUSTOM_DATA_TYPE_FALLBACK_NAME
       );
     }
 
-    return knownName || dataTypeId;
+    return kept || dataTypeId;
   };
 }
 
