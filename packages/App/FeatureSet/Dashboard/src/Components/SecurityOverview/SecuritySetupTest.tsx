@@ -85,7 +85,7 @@ export const SecuritySetupTestButton: FunctionComponent<{
     <Button
       title="Send a test attack"
       icon={IconProp.Beaker}
-      buttonStyle={props.buttonStyle || ButtonStyleType.NORMAL}
+      buttonStyle={props.buttonStyle ?? ButtonStyleType.NORMAL}
       className={props.className}
       isLoading={props.test.isTesting}
       disabled={!props.test.gate.isAllowed || props.test.isTesting}
