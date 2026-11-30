@@ -212,7 +212,15 @@ export default class MonitorSummarySnapshotUtil {
       return;
     }
 
-    if (monitorType === MonitorType.IncomingRequest) {
+    /*
+     * A Cron Job's ping arrives at the same heartbeat URL, as the same
+     * IncomingMonitorRequest, with its run state on it.
+     */
+    if (
+      MonitorTypeHelper.getIncomingRequestKeyMonitorTypes().includes(
+        monitorType,
+      )
+    ) {
       if (this.isIncomingMonitorRequest(dataToProcess)) {
         snapshot.incomingMonitorRequest =
           dataToProcess as IncomingMonitorRequest;

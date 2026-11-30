@@ -116,6 +116,8 @@ const EXPECTED_SLOT: Record<MonitorType, Slot> = {
 
   [MonitorType.Server]: Slot.Server,
   [MonitorType.IncomingRequest]: Slot.IncomingRequest,
+  // A Cron Job ping is an incoming request, with its run state on it.
+  [MonitorType.CronJob]: Slot.IncomingRequest,
   [MonitorType.IncomingEmail]: Slot.IncomingEmail,
 
   [MonitorType.Logs]: Slot.Telemetry,
