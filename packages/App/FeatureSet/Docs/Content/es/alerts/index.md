@@ -58,7 +58,7 @@ Abre **Alertas** desde el menú **Productos** de la barra superior. La lista de 
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Alertas**            | **Todas las alertas** y **Alertas activas**, cuya insignia roja cuenta las alertas que aún no se han resuelto.              |
 | **Episodios** | **Todos los episodios** y **Episodios activos**: alertas relacionadas, agrupadas en un solo problema en el que trabajar. |
-| **IA**                 | **Hallazgos**, **Registros** y **Ajustes**: lo que OneUptime AI ha aprendido de tus alertas, todo lo que ha hecho y lo que puede hacer. |
+| **IA**                 | **Hallazgos**, **Actividad** y **Ajustes**: lo que OneUptime AI ha aprendido de tus alertas, todo lo que ha hecho y lo que puede hacer. |
 | **Espacio de trabajo** | **Slack**, **Microsoft Teams** y **Mattermost**, según lo que haya conectado el proyecto, o **Conectar un espacio de trabajo** si no tiene ninguno. |
 | **Reglas**             | **Reglas de agrupación**, **Reglas de guardia**, **Reglas de incidentes**, **Reglas del propietario**, **Reglas de runbook**, **Reglas de privacidad**, **Reglas de etiquetas**, **Reglas de recordatorio**, **Registros de auditoría**. |
 | **Ajustes**            | **Estado de la alerta**, **Gravedad de la alerta**, **Plantillas de notas**, **Campos personalizados**, **Mediciones**, **Pertenencia a episodios**, **Numeración**, **Retención de datos**. |
@@ -137,7 +137,7 @@ Mientras trabajas en ella, anota lo que vayas aprendiendo como **Notas privadas*
 | **Vista general** | **Vista general** y **Cronología de estados** |
 | **Investigación** | **Descripción**, **Causa raíz**, **Remediación**, **Runbooks**, **Incidentes vinculados**, **Notas privadas** |
 | **Equipo** | **Ejecuciones de guardia** y **Propietarios**: a quién se avisó por la alerta y quién es su propietario |
-| **Notificaciones**            | **Registros de notificación** y **Registros de IA**: cada mensaje enviado sobre la alerta y todo lo que la IA hizo por ella |
+| **Notificaciones**            | **Registros de notificación** y **Actividad de IA**: cada mensaje enviado sobre la alerta y todo lo que la IA hizo por ella |
 | **Desarrolladores**      | **Terraform**, **Crossplane**, **API**, **CLI** y **Asistentes de IA**: la alerta gestionada desde código                  |
 | **Avanzado** | **Campos personalizados**, **Ajustes**, **Registros de auditoría**, **Eliminar alerta** |
 

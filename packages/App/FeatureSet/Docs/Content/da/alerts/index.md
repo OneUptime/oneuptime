@@ -58,7 +58,7 @@ Udløs en advarsel, når dit team bør kigge, før nogen udenfor opdager noget, 
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Advarsler**     | **Alle advarsler** og **Aktive advarsler**, hvis røde mærke tæller de advarsler, der endnu ikke er løst.                    |
 | **Episoder** | **Alle episoder** og **Aktive episoder**: relaterede advarsler samlet i ét problem at arbejde på. |
-| **AI**            | **Indsigter**, **Protokoller** og **Indstillinger**: hvad OneUptime AI har lært af dine advarsler, alt, hvad den har gjort, og hvad den må gøre. |
+| **AI**            | **Indsigter**, **Aktivitet** og **Indstillinger**: hvad OneUptime AI har lært af dine advarsler, alt, hvad den har gjort, og hvad den må gøre. |
 | **Arbejdsområde** | **Slack**, **Microsoft Teams** og **Mattermost**, alt efter hvad projektet har forbundet, eller **Forbind et arbejdsområde**, når det har ingen af dem. |
 | **Regler**        | **Grupperingsregler**, **Vagtregler**, **Hændelsesregler**, **Ejerregler**, **Runbook-regler**, **Privatlivsregler**, **Etiketregler**, **Påmindelsesregler**, **Auditlogs**. |
 | **Indstillinger** | **Advarselsstatus**, **Advarselsalvor**, **Noteskabeloner**, **Brugerdefinerede felter**, **Målinger**, **Medlemskab af episoder**, **Nummerering**, **Dataopbevaring**. |
@@ -137,7 +137,7 @@ Mens du arbejder med den, skriver du det, du lærer, ned som **Private noter**, 
 | **Oversigt** | **Oversigt** og **Tilstandstidslinje** |
 | **Undersøgelse** | **Beskrivelse**, **Grundårsag**, **Afhjælpning**, **Runbooks**, **Tilknyttede hændelser**, **Private noter** |
 | **Team** | **Vagtudførelser** og **Ejere**: hvem der blev tilkaldt for advarslen, og hvem der ejer den |
-| **Notifikationer**      | **Notifikationslogs** og **AI-logs**: hver besked, der er sendt om advarslen, og alt, hvad AI gjorde for den |
+| **Notifikationer**      | **Notifikationslogs** og **AI-aktivitet**: hver besked, der er sendt om advarslen, og alt, hvad AI gjorde for den |
 | **Udvikler**         | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: advarslen styret fra kode                            |
 | **Avanceret** | **Brugerdefinerede felter**, **Indstillinger**, **Auditlogs**, **Slet advarsel** |
 

@@ -62,6 +62,7 @@ En relation, som OneUptime har fundet, fjernes, når den ikke er set igen i 30 d
 | --- | --- |
 | **Oversigt** | Hvor mange elementer du har, hvad de er, hvor mange der er blevet stille, og hvad der senest er tilføjet. |
 | **Alle elementer** | Alle elementer. Søg efter navn, beskrivelse eller identitetsnøgle, afgræns listen efter type, kilde, status, hvor et element befinder sig, eller brugerdefineret felt, og tilføj et element manuelt. |
+| **Flåde** | Hver forbundet agent, collector, brugerdefineret sonde, Runner samt cloud-, sikkerheds- eller dataforbindelse i én visning med helbred, versionsstatus og hurtig opgraderings- eller fejlfindingshjælp. |
 | **Administrerede enheder** | Dine MDM-forbindelser – Esper, Microsoft Intune, Workspace ONE UEM og SOTI MobiControl – og alle de enheder, de importerer, med deres status, gruppe, model og operativsystem. |
 | **Topologi** | Hvordan elementerne hænger sammen: tjenester, hvad de kalder, og de værter, pods og enheder, de kører på. |
 | **Blevet stille** | De elementer, der ikke er hørt fra i mere end et døgn: fundne elementer, der ikke har sendt telemetri, og enheder, der er holdt op med at tjekke ind hos deres MDM. |

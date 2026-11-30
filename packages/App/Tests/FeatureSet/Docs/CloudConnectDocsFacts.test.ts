@@ -2309,10 +2309,10 @@ describe("Let AI fix problems", () => {
     const words: string = source("aiChangeWords").replace(/\s+/g, " ");
 
     expect(what).toContain(
-      "On **Changes**, a change OneUptime AI made reads **OneUptime AI**, with the incident or alert it fixed, who approved it or that it ran on its own, and a link to its entry in the account's **AI Logs**.",
+      "On **Changes**, a change OneUptime AI made reads **OneUptime AI**, with the incident or alert it fixed, who approved it or that it ran on its own, and a link to its entry in the account's **AI Activity**.",
     );
     expect(words).toContain('translationKey("OneUptime AI")');
-    expect(words).toContain('translationKey("AI Logs")');
+    expect(words).toContain('translationKey("AI Activity")');
     expect(words).toContain('translationKey( "Approved by {{name}}", )');
     expect(words).toContain('translationKey( "Applied automatically", )');
   });

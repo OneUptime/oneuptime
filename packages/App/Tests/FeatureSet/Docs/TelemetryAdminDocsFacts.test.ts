@@ -616,6 +616,7 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
     expect(telemetry.items).toEqual([
       "Ingestion Keys",
       "Data Retention",
+      "Privacy & Scrubbing",
       "Usage",
     ]);
     expect(startsCollapsed(SETTINGS_MENU, "Telemetry & APM")).toBe(true);

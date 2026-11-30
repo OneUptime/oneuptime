@@ -100,7 +100,7 @@ El SCIM de página de estado permite a los proveedores de identidad aprovisionar
 1. **Ir a los ajustes de la página de estado**
 
    - Abre **Páginas de estado** y selecciona tu página de estado
-   - Ve a **Seguridad** > **SCIM**
+   - Ve a **Avanzado** > **Acceso y seguridad** y abre la pestaña **SCIM**
 
 2. **Configurar los ajustes de SCIM**
 

@@ -326,7 +326,7 @@ describe("the Metrics Explorer page's section on improving metrics and adding mi
       ].sort(),
     );
     expect(section).toContain(
-      "- **Metrics → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
+      "- **Metrics → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
     );
   });
 
@@ -376,7 +376,7 @@ describe("the Metrics Explorer page's section on improving metrics and adding mi
     expect(tabs).toContain('label: "AI"');
     expect(sideMenu).toContain('title: "AI"');
 
-    for (const item of ["Insights", "Logs", "Settings"]) {
+    for (const item of ["Insights", "Activity", "Settings"]) {
       expect(sideMenu).toContain(`title: "${item}"`);
       expect(section).toContain(`**Metrics → AI → ${item}**`);
     }

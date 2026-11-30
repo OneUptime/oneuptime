@@ -276,16 +276,23 @@ describe("GitHub and GitLab: an issue for every incident", () => {
         "Request Headers",
         "Allow self-signed certificates",
         "CA certificate",
+        "Retry Attempts",
+        "Retry Delay (ms)",
       ]);
       // Request Headers are folded under More fields, and hidden in run logs.
       expect(argumentNamed(post, "Request Headers").isAdvanced).toBe(true);
       expect(argumentNamed(post, "Request Headers").isSensitive).toBe(true);
       /*
-       * A step's own certificate settings (#10440): folded under More
+       * A step's own certificate and retry settings (#10440): folded under More
        * fields and off unless set, so GitHub's and GitLab's certificates
        * are checked as ever and the page's steps leave them alone.
        */
-      for (const name of ["Allow self-signed certificates", "CA certificate"]) {
+      for (const name of [
+        "Allow self-signed certificates",
+        "CA certificate",
+        "Retry Attempts",
+        "Retry Delay (ms)",
+      ]) {
         expect(argumentNamed(post, name).isAdvanced).toBe(true);
         expect(argumentNamed(post, name).required).toBe(false);
       }
@@ -749,7 +756,23 @@ describe("Discord and Telegram: a message from a template, or from scratch", () 
       ).results;
 
       expect(metadata.title).toBe(entry.stepTitle);
-      expect(argumentNames(metadata)).toEqual(entry.stepSettings);
+      const nonAdvancedArguments: Array<string> = metadata.arguments
+        .filter((argument: { isAdvanced?: boolean | undefined }): boolean => {
+          return !argument.isAdvanced;
+        })
+        .map((argument: { name: string }): string => {
+          return argument.name;
+        });
+
+      expect(nonAdvancedArguments).toEqual(entry.stepSettings);
+      for (const argument of metadata.arguments) {
+        if (argument.isAdvanced) {
+          expect(["Retry Attempts", "Retry Delay (ms)"]).toContain(
+            argument.name,
+          );
+          expect(argument.required).toBe(false);
+        }
+      }
       expect(
         metadata.outPorts.map((port: Port): string => {
           return port.title;

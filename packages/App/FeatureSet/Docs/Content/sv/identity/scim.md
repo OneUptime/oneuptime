@@ -100,7 +100,7 @@ Med SCIM för statussidor etablerar och avetablerar identitetsleverantörer stat
 1. **Gå till statussidans inställningar**
 
    - Öppna **Statussidor** och välj din statussida
-   - Gå till **Säkerhet** > **SCIM**
+   - Gå till **Avancerad** > **Åtkomst och säkerhet** och öppna fliken **SCIM**
 
 2. **Konfigurera SCIM-inställningarna**
 

@@ -87,7 +87,7 @@ Wie Rollen und granulare Berechtigungen zusammenwirken, lesen Sie unter [Benutze
 
 ## Warteschlange & Worker
 
-Runbook-Ausführungen laufen in der BullMQ-Warteschlange `Runbook`. Jeder Worker-Prozess führt bis zu 25 Ausführungen gleichzeitig aus; die Zahl ist im Code festgelegt, nicht über eine Umgebungsvariable.
+Runbook-Ausführungen laufen in der BullMQ-Warteschlange `Runbook`. Jeder Worker-Prozess führt standardmäßig bis zu 25 Ausführungen gleichzeitig aus; setzen Sie `RUNBOOK_CONCURRENCY`, um diesen Wert zu erhöhen oder zu senken.
 
 Wenn ein manueller Schritt über die API abgehakt wird, wird die Ausführung erneut eingereiht, um mit dem nächsten Schritt fortzufahren. Sie wartet als `Scheduled`, bis ein Worker sie wieder übernimmt, und eine eingereihte Ausführung schlägt nie wegen Wartens fehl.
 

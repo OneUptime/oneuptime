@@ -58,7 +58,7 @@ Open **Waarschuwingen** via het menu **Producten** in de bovenste balk. De lijst
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Waarschuwingen** | **Alle waarschuwingen** en **Actieve waarschuwingen**, waarvan de rode badge de waarschuwingen telt die nog niet zijn opgelost. |
 | **Episoden** | **Alle episodes** en **Actieve episodes**: gerelateerde waarschuwingen, gebundeld tot één probleem om aan te werken. |
-| **AI**            | **Inzichten**, **Logboeken** en **Instellingen**: wat OneUptime AI van je waarschuwingen heeft geleerd, alles wat het heeft gedaan en wat het mag doen. |
+| **AI**            | **Inzichten**, **Activiteit** en **Instellingen**: wat OneUptime AI van je waarschuwingen heeft geleerd, alles wat het heeft gedaan en wat het mag doen. |
 | **Werkruimte**    | **Slack**, **Microsoft Teams** en **Mattermost**, afhankelijk van wat het project heeft gekoppeld, of **Werkruimte koppelen** als het er geen heeft. |
 | **Regels**        | **Groeperingsregels**, **Bereikbaarheidsregels**, **Incidentregels**, **Eigenaarsregels**, **Runbook-regels**, **Privacyregels**, **Labelregels**, **Herinneringsregels**, **Auditlogboeken**. |
 | **Instellingen**  | **Status waarschuwing**, **Ernst van waarschuwing**, **Notitie-sjablonen**, **Aangepaste velden**, **Metingen**, **Lidmaatschap van episodes**, **Nummering**, **Gegevensbewaring**. |
@@ -137,7 +137,7 @@ Terwijl je eraan werkt, leg je wat je leert vast als **Privénotities**, vul je 
 | **Overzicht** | **Overzicht** en **Statustijdlijn** |
 | **Onderzoek** | **Beschrijving**, **Hoofdoorzaak**, **Herstel**, **Runbooks**, **Gekoppelde incidenten**, **Privénotities** |
 | **Team** | **Bereikbaarheidsuitvoeringen** en **Eigenaren**: wie er voor de waarschuwing werd opgeroepen, en wie haar eigenaar is |
-| **Meldingen**         | **Meldingslogboeken** en **AI-logboeken**: elk bericht dat over de waarschuwing is verstuurd, en alles wat AI ervoor deed |
+| **Meldingen**         | **Meldingslogboeken** en **AI-activiteit**: elk bericht dat over de waarschuwing is verstuurd, en alles wat AI ervoor deed |
 | **Ontwikkelaars**     | **Terraform**, **Crossplane**, **API**, **CLI** en **AI-assistenten**: de waarschuwing vanuit code beheerd                 |
 | **Geavanceerd** | **Aangepaste velden**, **Instellingen**, **Auditlogboeken**, **Waarschuwing verwijderen** |
 

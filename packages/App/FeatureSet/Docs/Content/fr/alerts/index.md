@@ -58,7 +58,7 @@ Ouvrez **Alertes** depuis le menu **Produits** de la barre supérieure. La liste
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Alertes**           | **Toutes les alertes** et **Alertes actives**, dont le badge rouge compte les alertes pas encore résolues.                  |
 | **Épisodes** | **Tous les épisodes** et **Épisodes actifs** : les alertes liées, regroupées en un seul problème à traiter. |
-| **IA**                | **Analyses**, **Journaux** et **Paramètres** : ce que OneUptime AI a appris de vos alertes, tout ce qu'il a fait et ce qu'il a le droit de faire. |
+| **IA**                | **Analyses**, **Activité** et **Paramètres** : ce que OneUptime AI a appris de vos alertes, tout ce qu'il a fait et ce qu'il a le droit de faire. |
 | **Espace de travail** | **Slack**, **Microsoft Teams** et **Mattermost**, selon ce que le projet a connecté, ou **Connecter un espace de travail** s'il n'en a aucun. |
 | **Règles**            | **Règles de regroupement**, **Règles d'astreinte**, **Règles d'incident**, **Règles de propriétaire**, **Règles de runbook**, **Règles de confidentialité**, **Règles d'étiquettes**, **Règles de rappel**, **Journaux d'audit**. |
 | **Paramètres**        | **État de l'alerte**, **Gravité de l'alerte**, **Modèles de notes**, **Champs personnalisés**, **Mesures**, **Appartenance aux épisodes**, **Numérotation**, **Rétention des données**. |
@@ -137,7 +137,7 @@ Pendant que vous la traitez, consignez ce que vous apprenez dans les **Notes pri
 | **Vue d'ensemble** | **Vue d'ensemble** et **Chronologie d'état** |
 | **Investigation** | **Description**, **Cause racine**, **Remédiation**, **Runbooks**, **Incidents liés**, **Notes privées** |
 | **Équipe** | **Exécutions d'astreinte** et **Propriétaires** : qui a été alerté pour l'alerte, et qui en est propriétaire |
-| **Notifications**            | **Journaux de notification** et **Journaux IA** : chaque message envoyé au sujet de l'alerte, et tout ce que l'IA a fait pour elle |
+| **Notifications**            | **Journaux de notification** et **Activité IA** : chaque message envoyé au sujet de l'alerte, et tout ce que l'IA a fait pour elle |
 | **Développeurs**        | **Terraform**, **Crossplane**, **API**, **CLI** et **Assistants IA** : l'alerte gérée depuis du code                         |
 | **Avancé** | **Champs personnalisés**, **Paramètres**, **Journaux d'audit**, **Supprimer l'alerte** |
 

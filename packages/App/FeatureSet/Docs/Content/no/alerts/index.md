@@ -58,7 +58,7 @@ Utløs et varsel når teamet ditt bør se på noe før noen utenfor merker det, 
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Varsler**       | **Alle varsler** og **Aktive varsler**, der det røde merket teller varslene som ikke er løst ennå.                          |
 | **Episoder** | **Alle episoder** og **Aktive episoder**: relaterte varsler samlet i ett problem å jobbe med. |
-| **KI**            | **Innsikt**, **Logger** og **Innstillinger**: hva OneUptime AI har lært av varslene dine, alt den har gjort, og hva den har lov til. |
+| **KI**            | **Innsikt**, **Aktivitet** og **Innstillinger**: hva OneUptime AI har lært av varslene dine, alt den har gjort, og hva den har lov til. |
 | **Arbeidsområde** | **Slack**, **Microsoft Teams** og **Mattermost**, avhengig av hva prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen av dem. |
 | **Regler**        | **Grupperingsregler**, **Vaktregler**, **Hendelsesregler**, **Eierregler**, **Runbook-regler**, **Personvernregler**, **Etikettregler**, **Påminnelsesregler**, **Revisjonslogger**. |
 | **Innstillinger** | **Varselsstatus**, **Varselsalvor**, **Notatmaler**, **Egendefinerte felt**, **Målinger**, **Medlemskap i episoder**, **Nummerering**, **Dataoppbevaring**.               |
@@ -137,7 +137,7 @@ Mens du jobber med det, skriver du ned det du lærer som **Private notater**, fy
 | **Oversikt** | **Oversikt** og **Tilstandstidslinje** |
 | **Undersøkelse** | **Beskrivelse**, **Rotårsak**, **Utbedring**, **Runbooks**, **Tilknyttede hendelser**, **Private notater** |
 | **Team** | **Vaktutførelser** og **Eiere**: hvem som ble tilkalt for varselet, og hvem som eier det |
-| **Varslinger**           | **Varslingslogger** og **AI-logger**: hver melding som er sendt om varselet, og alt AI har gjort for det      |
+| **Varslinger**           | **Varslingslogger** og **KI-aktivitet**: hver melding som er sendt om varselet, og alt AI har gjort for det      |
 | **Utvikler**         | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: varselet styrt fra kode                              |
 | **Avansert** | **Egendefinerte felt**, **Innstillinger**, **Revisjonslogger**, **Slett varsel** |
 

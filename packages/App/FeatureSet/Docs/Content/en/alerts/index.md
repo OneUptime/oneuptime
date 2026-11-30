@@ -58,7 +58,7 @@ Open **Alerts** from the **Products** menu in the top bar. The alerts list is at
 | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Alerts**    | **All Alerts** and **Active Alerts**, whose red badge counts the alerts that are not resolved yet.                          |
 | **Episodes** | **All Episodes** and **Active Episodes**: related alerts grouped into one problem to work on. |
-| **AI**        | **Insights**, **Logs** and **Settings**: what OneUptime AI learned from your alerts, everything it did, and what it may do. |
+| **AI**        | **Insights**, **Activity** and **Settings**: what OneUptime AI learned from your alerts, everything it did, and what it may do. |
 | **Workspace** | **Slack**, **Microsoft Teams** and **Mattermost**, whichever the project has connected, or **Connect a workspace** when it has none. |
 | **Rules**     | **All Rules**, **Grouping Rules**, **On-Call Rules**, **Incident Rules**, **Owner Rules**, **Runbook Rules**, **Privacy Rules**, **Label Rules**, **Reminder Rules**, **Audit Logs**. |
 | **Settings**  | **States & Severities**, **Templates & Fields**, **Numbering**, **Data Retention**. |
@@ -137,7 +137,7 @@ While you work it, write down what you learn as **Private Notes**, fill in its *
 | **Overview** | **Overview** and **State Timeline** |
 | **Investigation** | **Description**, **Root Cause**, **Remediation**, **Runbooks**, **Linked Incidents**, **Private Notes** |
 | **Team** | **On-Call Executions** and **Owners**: who was paged for the alert, and who owns it |
-| **Notifications**          | **Notification Logs** and **AI Logs**: every message sent about the alert, and everything AI did for it          |
+| **Notifications**          | **Notification Logs** and **AI Activity**: every message sent about the alert, and everything AI did for it          |
 | **Developer**     | **Terraform**, **Crossplane**, **API**, **CLI** and **AI Assistants**: the alert managed from code                              |
 | **Advanced** | **Custom Fields**, **Settings**, **Audit Logs**, **Delete Alert** |
 

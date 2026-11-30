@@ -87,7 +87,7 @@ Runbook 變數不在 `RunbookAdmin` 的範圍內，該角色只讀取變數，�
 
 ## 佇列與 Worker
 
-Runbook 執行在 `Runbook` BullMQ 佇列上進行。每個 Worker 處理程序最多同時執行 25 個執行；這個數字固定在程式碼中，不透過環境變數設定。
+執行手冊執行在 `Runbook` BullMQ 佇列上執行。每個 Worker 處理程序預設同時執行最多 25 個執行；設定 `RUNBOOK_CONCURRENCY` 可調高或調低該數量。
 
 透過 API 勾選手動步驟後，執行會重新加入佇列，從下一個步驟繼續。它會以 `Scheduled` 狀態等待，直到 Worker 再次認領，而佇列中的執行永遠不會因為等待而失敗。
 
