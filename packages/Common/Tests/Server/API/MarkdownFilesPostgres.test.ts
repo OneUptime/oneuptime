@@ -70,6 +70,7 @@ import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import MarkdownFiles from "../../../Server/Utils/File/MarkdownFiles";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import { expressErrorHandler } from "../../../Server/Utils/StartServer";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import Entities from "../../../Models/DatabaseModels/Index";
 import CustomFieldType from "../../../Types/CustomField/CustomFieldType";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
@@ -603,6 +604,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     const pathOf: (record: string, id: ObjectID | string) => string = (
@@ -1319,7 +1322,7 @@ describePostgres(
           incidentId,
         );
 
-        expectRefused(answer, "You do not have permissions to read Incident");
+        expectRefused(answer, "You do not have permission to read incidents.");
         expectNothingOf(answer, ["screenshot", "rackPhoto", "graph", "shared"]);
       });
 
@@ -1432,7 +1435,7 @@ describePostgres(
 
         expectRefused(
           note,
-          "You do not have permissions to read Incident Public Note",
+          "You do not have permission to read incident public notes.",
         );
         expect(JSON.stringify(note.json)).not.toContain(
           images["shared"]!.bytes.toString("base64"),
@@ -1468,7 +1471,7 @@ describePostgres(
 
         expectRefused(
           incidentsOnly,
-          "You do not have permissions to read Incident Internal Note",
+          "You do not have permission to read incident internal notes.",
         );
         expectNothingOf(incidentsOnly, ["internal"]);
       });
@@ -1626,7 +1629,7 @@ describePostgres(
 
         expectRefused(
           await asMember("incident", incidentId),
-          "You do not have permissions to read Incident",
+          "You do not have permission to read incidents.",
         );
       });
 

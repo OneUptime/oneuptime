@@ -538,9 +538,13 @@ describe("ExternalMcpServerService.hasServersThatMayFix (#11356)", () => {
     const readMarks: jest.Mock<
       Promise<Array<ExternalMcpToolReadOnlyMarkRecord>>,
       [ObjectID]
-    > = jest.fn(async (): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
-      return [{ toolName: "get_logs", toolFingerprint: FINGERPRINT_B }];
-    });
+    > = jest.fn(
+      async (
+        _serverId: ObjectID,
+      ): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
+        return [{ toolName: "get_logs", toolFingerprint: FINGERPRINT_B }];
+      },
+    );
 
     expect(
       await ExternalMcpServerService.hasServersThatMayFix({
@@ -602,12 +606,16 @@ describe("ExternalMcpServerService.hasServersThatMayFix (#11356)", () => {
     const readMarks: jest.Mock<
       Promise<Array<ExternalMcpToolReadOnlyMarkRecord>>,
       [ObjectID]
-    > = jest.fn(async (): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
-      return [
-        { toolName: "t1", toolFingerprint: FINGERPRINT_A },
-        { toolName: "delete_pod", toolFingerprint: FINGERPRINT_A },
-      ];
-    });
+    > = jest.fn(
+      async (
+        _serverId: ObjectID,
+      ): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
+        return [
+          { toolName: "t1", toolFingerprint: FINGERPRINT_A },
+          { toolName: "delete_pod", toolFingerprint: FINGERPRINT_A },
+        ];
+      },
+    );
 
     for (const tools of [
       [

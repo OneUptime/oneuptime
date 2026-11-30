@@ -700,7 +700,17 @@ export default class AIRunOutputReadFilter {
   private static getTableRefFromColumn(column: string): string {
     const dot: number = column.lastIndexOf(".");
 
-    return dot > 0 ? column.slice(0, dot) : '"AIRun"';
+    if (dot <= 0) {
+      return '"AIRun"';
+    }
+
+    const tableRef: string = column.slice(0, dot);
+
+    if (tableRef.startsWith('"') && tableRef.endsWith('"')) {
+      return tableRef;
+    }
+
+    return `"${tableRef}"`;
   }
 
   /*

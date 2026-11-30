@@ -10,6 +10,8 @@ import APIKeyAccessPermission from "../../../Server/Utils/APIKey/AccessPermissio
 import HashedApiKey from "../../../Server/Utils/APIKey/HashedApiKey";
 import SsoSignInMethods from "../../../Server/Utils/SsoSignInMethods";
 import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
+import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
+import IsNull from "../../../Types/BaseDatabase/IsNull";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "../../../Models/DatabaseModels/Project";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
@@ -633,11 +635,18 @@ describePostgres(
             projects: [openProjectId.toString()],
           });
 
+          const filterValue: unknown =
+            column === "version"
+              ? 1
+              : column === "deletedAt"
+                ? new IsNull()
+                : new GreaterThan(new Date("2020-01-01"));
+
           const filtered: ListedPage<BaseModel> =
             await harness.listAcrossProjects({
               path: "/project",
               query: {
-                [column]: column === "version" ? 1 : new Date("2020-01-01"),
+                [column]: filterValue,
               },
               select: { _id: true, name: true },
               limit: 10,

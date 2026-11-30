@@ -270,6 +270,7 @@ describePostgres("merging exceptions against Postgres", () => {
     jest.spyOn(TelemetryExceptionMerge, "readOwnSeen").mockResolvedValue(null);
 
     await database.query(`DELETE FROM "${schema}"."TelemetryException"`);
+    clearExistingV1FingerprintCache();
   });
 
   afterEach(() => {
@@ -1000,6 +1001,7 @@ describePostgres("merging exceptions against Postgres", () => {
 
     for (let round: number = 0; round < 20; round++) {
       await database.query(`DELETE FROM "${schema}"."TelemetryException"`);
+      clearExistingV1FingerprintCache();
 
       const seen: Array<Seen> = [];
       const now: number = Date.now();

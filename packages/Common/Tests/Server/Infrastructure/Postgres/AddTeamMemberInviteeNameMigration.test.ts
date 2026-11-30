@@ -68,14 +68,18 @@ describe("AddTeamMemberInviteeName1809186500000", () => {
     expect(ColumnLength.ShortText).toBe(100);
   });
 
-  test("only OneUptime changes it after the invitation, and the project reads it as it reads its people", () => {
+  test("inviters may update it in place after the invitation, and the project reads it as it reads its people", () => {
     const access: {
       create: Array<Permission>;
       read: Array<Permission>;
       update: Array<Permission>;
     } = new TeamMember().getColumnAccessControlFor("inviteeName")!;
 
-    expect(access.update).toEqual([]);
+    expect(access.update).toEqual([
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.InviteProjectTeamMembers,
+    ]);
     expect(access.create).toEqual(
       new TeamMember().getColumnAccessControlFor("user")!.create,
     );

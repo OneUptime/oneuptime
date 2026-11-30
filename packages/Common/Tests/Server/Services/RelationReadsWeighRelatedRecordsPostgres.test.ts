@@ -19,6 +19,7 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DataAsset from "../../../Models/DatabaseModels/DataAsset";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
@@ -333,6 +334,7 @@ describePostgres(
         }
       }
 
+      UserPermissionUtil.clearL1Cache();
       capturedProps = null;
 
       const answer: SentRequest = await server.request(

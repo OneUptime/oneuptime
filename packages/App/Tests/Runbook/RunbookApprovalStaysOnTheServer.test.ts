@@ -93,9 +93,7 @@ describe("a step's approval is decided on the server, never on a Runner", () => 
     const starts: number = source.indexOf(
       "stepExec.status = RunbookStepExecutionStatus.Running;",
     );
-    const dispatches: number = source.indexOf(
-      "result = await this.runAutomatedStep(stepExec.step, {",
-    );
+    const dispatches: number = source.indexOf("await this.runAutomatedStep(");
 
     expect(asks).toBeGreaterThan(0);
     expect(starts).toBeGreaterThan(asks);

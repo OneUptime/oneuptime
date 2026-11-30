@@ -35,6 +35,7 @@ import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Response from "../../../Server/Utils/Response";
 import OwnerRuleAssignment from "../../../Server/Utils/Rules/OwnerRuleAssignment";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import WorkflowPrincipal from "../../../Server/Utils/Workflow/WorkflowPrincipal";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Entities from "../../../Models/DatabaseModels/Index";
@@ -779,6 +780,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     /*
@@ -832,6 +835,8 @@ describePostgres(
         projectId: projectId,
         customRoleIds: [roleId],
       });
+
+      UserPermissionUtil.clearL1Cache();
 
       // The team holds the role's permissions as its copies, and only them.
       const copies: Array<Dictionary<string>> = await database.query(

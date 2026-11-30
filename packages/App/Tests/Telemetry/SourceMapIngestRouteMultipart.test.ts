@@ -75,6 +75,17 @@ jest.mock("Common/Server/Middleware/TelemetryIngestionDisabled", () => {
   };
 });
 
+const ingestMetricsMiddlewareSentinel: unknown = jest.fn();
+
+jest.mock("../../FeatureSet/Telemetry/Middleware/IngestRequestMetrics", () => {
+  return {
+    __esModule: true,
+    ingestMetricsMiddleware: () => {
+      return ingestMetricsMiddlewareSentinel;
+    },
+  };
+});
+
 /*
  * The upload reader the route builds, recorded: what it was handed (the
  * multipart middleware above all), and the handler it gave back, which is
@@ -328,11 +339,12 @@ describe("POST /source-maps/v1/upload multipart mount", () => {
      */
     const handlers: Array<unknown> = loadRoute(10);
 
-    expect(handlers).toHaveLength(5);
+    expect(handlers).toHaveLength(6);
     expect(handlers[0]).toBe(ingestionDisabledMiddleware);
-    // handlers[1] is the route's Bearer mapping, which reads only a header.
-    expect(handlers[2]).toBe(authMiddleware);
-    expect(handlers[3]).toBe(uploadReaderBuilds[0]!.handler);
+    expect(handlers[1]).toBe(ingestMetricsMiddlewareSentinel);
+    // handlers[2] is the route's Bearer mapping, which reads only a header.
+    expect(handlers[3]).toBe(authMiddleware);
+    expect(handlers[4]).toBe(uploadReaderBuilds[0]!.handler);
     expect(handlers).not.toContain(multipartMiddlewareBuilds[0]!.middleware);
   });
 

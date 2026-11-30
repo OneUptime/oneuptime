@@ -454,11 +454,15 @@ describe("ClientRefusalLog", () => {
         request({ method: "GET", route: { path: "/api/monitor/:id" } }),
       ),
     ).toBe("GET /api/monitor/:id");
-    // A route Express matched by a pattern that is no text is none of these.
+    // RegExp routes format to their pattern, matching HttpMetricsMiddleware.
     expect(
       ClientRefusalLog.routeOf(
         request({ method: "GET", route: { path: /\/x/ } }),
       ),
+    ).toBe("GET /\\/x/");
+    // A route whose path is neither string, RegExp nor string[] falls back to no route.
+    expect(
+      ClientRefusalLog.routeOf(request({ method: "GET", route: { path: 42 } })),
     ).toBe("GET (no route)");
     expect(ClientRefusalLog.routeOf(request({ method: "DELETE" }))).toBe(
       "DELETE (no route)",

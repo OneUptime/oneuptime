@@ -948,6 +948,29 @@ describe("a run's own row", () => {
       }
     },
   );
+
+  test("double-quotes an unquoted table alias passed by TypeORM Raw so Postgres keeps mixed-case table refs", () => {
+    const member: DatabaseCommonInteractionProps = person(
+      Permission.ProjectMember,
+    );
+    const query: Record<string, unknown> = AIRunOutputReadFilter.applyToRunRow(
+      {},
+      member,
+    );
+
+    const raw: FindOperator<unknown> = query[
+      "triggeredByDataSecurityIssueId"
+    ] as FindOperator<unknown>;
+    expect(raw.type).toBe("raw");
+
+    const sql: string = (
+      raw as unknown as { getSql: (col: string) => string }
+    ).getSql("AIRun.triggeredByDataSecurityIssueId");
+
+    expect(sql).toContain('"AIRun"."codeFixTaskType"');
+    expect(sql).toContain('"AIRun"."_id"');
+    expect(sql).not.toContain('AIRun."');
+  });
 });
 
 /*

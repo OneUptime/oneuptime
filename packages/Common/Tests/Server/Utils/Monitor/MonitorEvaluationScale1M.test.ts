@@ -10,6 +10,7 @@ import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
 import Redis from "../../../../Server/Infrastructure/Redis";
 import CacheGenerations from "../../../../Server/Infrastructure/CacheGenerations";
 import DataMigrationService from "../../../../Server/Services/DataMigrationService";
+import DatabaseService from "../../../../Server/Services/DatabaseService";
 import MetricService, {
   MetricService as MetricServiceClass,
   MonitorWindowAggregate,
@@ -225,6 +226,61 @@ describe("Monitor Evaluation 1M+ Scale Optimizations (#11746)", () => {
           telemetryMonitorNextMonitorAt: new Date(),
         }),
       ).toBe(false);
+    });
+
+    test("MonitorService direct column updates invalidate cached config when a cached column changes", async () => {
+      const invalidateSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(MonitorEvaluationConfigCache, "invalidateMonitor")
+        .mockResolvedValue(undefined);
+      const updateUnlockedSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(
+          DatabaseService.prototype,
+          "updateColumnsByIdIfUnlockedWithoutHooks",
+        )
+        .mockResolvedValue(true);
+      const compareAndSetSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(
+          DatabaseService.prototype,
+          "compareAndSetColumnsByIdWithoutHooks",
+        )
+        .mockResolvedValue(true);
+
+      await MonitorService.updateColumnsByIdIfUnlockedWithoutHooks({
+        id: MONITOR_ID,
+        data: { firstMeasuredAt: new Date() },
+      });
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+      expect(invalidateSpy).toHaveBeenCalledWith(MONITOR_ID);
+
+      // Non-cached heartbeat column writes do not invalidate.
+      await MonitorService.updateColumnsByIdIfUnlockedWithoutHooks({
+        id: MONITOR_ID,
+        data: { incomingRequestMonitorHeartbeatCheckedAt: new Date() },
+      });
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+
+      // Failed conditional write (updated === false) does not invalidate.
+      updateUnlockedSpy.mockResolvedValueOnce(false);
+      await MonitorService.updateColumnsByIdIfUnlockedWithoutHooks({
+        id: MONITOR_ID,
+        data: { firstMeasuredAt: new Date() },
+      });
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+
+      await MonitorService.compareAndSetColumnsByIdWithoutHooks({
+        id: MONITOR_ID,
+        expected: { currentMonitorStatusId: ObjectID.generate() },
+        data: { currentMonitorStatusId: ObjectID.generate() },
+      });
+      expect(invalidateSpy).toHaveBeenCalledTimes(2);
+
+      compareAndSetSpy.mockResolvedValueOnce(false);
+      await MonitorService.compareAndSetColumnsByIdWithoutHooks({
+        id: MONITOR_ID,
+        expected: { currentMonitorStatusId: ObjectID.generate() },
+        data: { currentMonitorStatusId: ObjectID.generate() },
+      });
+      expect(invalidateSpy).toHaveBeenCalledTimes(2);
     });
   });
 
