@@ -373,6 +373,7 @@ var monitorStepsSubConfigs = []monitorStepsSubConfig{
 	{"storage_array_monitor", "storageArrayMonitor"},
 	{"iot_monitor", "iotMonitor"},
 	{"probe_status_monitor", "probeStatusMonitor"},
+	{"cron_job_monitor", "cronJobMonitor"},
 }
 
 // ---------------------------------------------------------------------------
@@ -1195,6 +1196,7 @@ func monitorStepsStepSchema() schema.NestedAttributeObject {
 		"storage_array_monitor":        "Raw JSON escape hatch for the Storage Array monitor config (arrayIdentifier, storageSystem, resourceFilters, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
 		"iot_monitor":                  "Raw JSON escape hatch for the IoT monitor config (fleetIdentifier, ...). rollingTime takes the values listed for `metric_monitor`, read the same way.",
 		"probe_status_monitor":         "Raw JSON escape hatch for the Probe Status monitor config (probeIds: the ids of the probes the monitor watches - this project's own probes and the global probes).",
+		"cron_job_monitor":             "Raw JSON escape hatch for the Cron Job monitor config (schedule: a five-field cron expression; timezone; gracePeriodInMinutes; maxDurationInMinutes, optional).",
 	}
 
 	for _, sub := range monitorStepsSubConfigs {
