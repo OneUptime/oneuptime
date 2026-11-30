@@ -27,6 +27,7 @@ const path = require("path");
 const yaml = require("js-yaml");
 const { spawnSync } = require("child_process");
 const { agentFilesCurlStub } = require("./Utils/AgentFilesCurlStub");
+const { agentKindVersion } = require("./Utils/AgentKindVersion");
 const { loadInstallScriptsCatalog } = require("./Utils/InstallScriptsCatalog");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -308,13 +309,14 @@ describe("the script's pins", () => {
   test("the release is the one the compose file pins, and the config stamps", () => {
     const version = pin(script, "COLLECTOR_VERSION");
 
+    expect(version).toBe(agentKindVersion("OPENSTACK_AGENT_COLLECTOR_VERSION"));
     expect(COLLECTOR.image.split(":")[1]).toBe(version);
 
     const stamped = CONFIG.processors.resource.attributes.find((attribute) => {
       return attribute.key === "oneuptime.agent.version";
     });
 
-    expect(stamped.value).toBe(version);
+    expect(stamped.value).toBe(agentKindVersion("OPENSTACK_AGENT_VERSION"));
   });
 
   test("it never edits OpenStack's config, and only says what to set", () => {

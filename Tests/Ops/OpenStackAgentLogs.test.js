@@ -24,6 +24,7 @@ const path = require("path");
 const yaml = require("js-yaml");
 const { spawnSync } = require("child_process");
 const { agentFilesCurlStub } = require("./Utils/AgentFilesCurlStub");
+const { agentKindVersion } = require("./Utils/AgentKindVersion");
 const { loadInstallScriptsCatalog } = require("./Utils/InstallScriptsCatalog");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -651,7 +652,9 @@ describe("the collector the journal's service downloads", () => {
 
   test("is the version the compose file runs and the configs report", () => {
     const { version } = sums(read("install-logs.sh"));
+    const agentVersion = agentKindVersion("OPENSTACK_AGENT_VERSION");
 
+    expect(version).toBe(agentKindVersion("OPENSTACK_AGENT_COLLECTOR_VERSION"));
     expect(compose.services["oneuptime-openstack-logs"].image).toBe(
       `otel/opentelemetry-collector-contrib:${version}`,
     );
@@ -660,7 +663,7 @@ describe("the collector the journal's service downloads", () => {
         config.processors.resource.attributes.find((attribute) => {
           return attribute.key === "oneuptime.agent.version";
         }).value,
-      ).toBe(version);
+      ).toBe(agentVersion);
     }
   });
 });
