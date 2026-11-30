@@ -134,10 +134,15 @@ describePostgres("the master API key through its upgrade (Postgres)", () => {
   }
 
   async function setEnabled(isEnabled: boolean): Promise<void> {
-    await database.query(
-      `UPDATE "${schema}"."GlobalConfig" SET "isMasterApiKeyEnabled" = $1 WHERE "_id" = $2`,
-      [isEnabled, ZERO_ID],
-    );
+    await GlobalConfigService.updateOneById({
+      id: ObjectID.getZeroObjectID(),
+      data: {
+        isMasterApiKeyEnabled: isEnabled,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
   }
 
   // A request with the key through the one door every API-key request walks.
@@ -256,6 +261,8 @@ describePostgres("the master API key through its upgrade (Postgres)", () => {
   });
 
   beforeEach(() => {
+    ProjectMiddleware.clearMasterApiKeyCache();
+
     for (const level of ["debug", "info", "warn"] as const) {
       jest.spyOn(logger, level).mockImplementation(() => {
         return undefined as never;

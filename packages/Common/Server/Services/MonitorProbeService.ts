@@ -51,13 +51,13 @@ import ClaimedMonitor, {
 export const MAX_MONITOR_PROBES_PER_CLAIM: number = 5000;
 
 // Lightweight non-TOAST monitor columns selected under FOR NO KEY UPDATE OF mp (#11746).
-const CLAIMABLE_MONITOR_COLUMNS: ReadonlyArray<string> = [
+export const CLAIMABLE_MONITOR_COLUMNS: ReadonlyArray<string> = [
   `m."_id" AS "monitorId"`,
   `m."projectId" AS "monitorProjectId"`,
   `m."monitorType"`,
 ];
 
-const CLAIMED_MONITOR_COLUMNS: ReadonlyArray<string> = [
+export const CLAIMED_MONITOR_COLUMNS: ReadonlyArray<string> = [
   `c."monitorId"`,
   `c."monitorProjectId"`,
   `c."monitorType"`,

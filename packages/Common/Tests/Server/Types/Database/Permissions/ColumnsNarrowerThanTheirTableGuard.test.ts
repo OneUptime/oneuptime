@@ -147,6 +147,12 @@ const HELD_TO_THEIR_OWN_READ_THROUGH_RELATIONS: ReadonlyArray<string> = [
   // An on-call policy's incident role, read through what names the policy.
   "OnCallDutyPolicy.incidentRoleId",
   "Probe.snmpTrapReceiver",
+  "Service.defaultOnCallDutyPolicyId",
+  "Service.lifecycle",
+  "Service.repositoryUrl",
+  "Service.runbookUrl",
+  "Service.serviceTier",
+  "Service.telemetryServiceName",
 ];
 
 // The labelled models' columns some readers of their table may not read.

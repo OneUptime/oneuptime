@@ -16,6 +16,8 @@ import RelationIdUtil from "../../../../../Server/Utils/Database/RelationIdUtil"
 import UserPermissionUtil from "../../../../../Server/Utils/UserPermission/UserPermission";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import DatabaseCommonInteractionPropsUtil from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
+import { TableColumnMetadata } from "../../../../../Types/Database/TableColumn";
+import TableColumnType from "../../../../../Types/Database/TableColumnType";
 import Dictionary from "../../../../../Types/Dictionary";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
@@ -190,6 +192,7 @@ function nameOf(modelType: ModelConstructor): string {
  */
 const KNOWN_MODELS: Array<string> = [
   "ProjectUserProfile",
+  "TableView",
   "UserCall",
   "UserEmail",
   "UserIncomingCallNumber",
@@ -206,6 +209,36 @@ const KNOWN_MODELS: Array<string> = [
   "UserWebhook",
   "UserWhatsApp",
 ];
+
+function ownerColumnsOf(model: BaseModel): Array<string> {
+  const userColumn: string | null = model.getUserColumn();
+
+  if (!userColumn) {
+    return [];
+  }
+
+  const columns: Set<string> = new Set<string>([userColumn]);
+  const relationName: string = userColumn.replace(/Id$/, "");
+
+  if (relationName !== userColumn && model.hasColumn(relationName)) {
+    columns.add(relationName);
+  }
+
+  for (const columnName of model.getTableColumns().columns) {
+    const metadata: TableColumnMetadata | undefined =
+      model.getTableColumnMetadata(columnName);
+
+    if (
+      metadata &&
+      metadata.type === TableColumnType.Entity &&
+      metadata.manyToOneRelationColumn === userColumn
+    ) {
+      columns.add(columnName);
+    }
+  }
+
+  return Array.from(columns);
+}
 
 const SCANNED: Array<[string, ModelConstructor]> =
   modelsCreatedForOneself().map(
@@ -237,8 +270,14 @@ describe("which models the rule holds", () => {
   test("no row of them is moved to another project, or another person, by an update", () => {
     for (const [name, modelType] of SCANNED) {
       const model: BaseModel = new modelType();
+      const ownerColumns: Array<string> = ownerColumnsOf(model);
 
-      for (const column of ["projectId", "project", "userId", "user"]) {
+      expect({ model: name, ownerColumnsCount: ownerColumns.length }).toEqual({
+        model: name,
+        ownerColumnsCount: 2,
+      });
+
+      for (const column of ["projectId", "project", ...ownerColumns]) {
         expect({
           model: name,
           column: column,
@@ -252,12 +291,21 @@ describe("which models the rule holds", () => {
 describe.each(SCANNED)(
   "%s: added only in a project its creator belongs to",
   (_name: string, modelType: ModelConstructor) => {
+    const sampleModel: BaseModel = new modelType();
+    const userColumn: string | null = sampleModel.getUserColumn();
+    const ownRowValues: Dictionary<unknown> =
+      userColumn &&
+      (sampleModel.getColumnAccessControlFor(userColumn)?.create || []).length >
+        0
+        ? { projectId: PROJECT_ID, [userColumn]: CALLER_ID }
+        : { projectId: PROJECT_ID };
+
     test("a member adding their own row is let through", () => {
       expect(
         refusalOf(() => {
           CreatePermission.checkCreatePermissions(
             modelType,
-            rowOf(modelType, { projectId: PROJECT_ID, userId: CALLER_ID }),
+            rowOf(modelType, ownRowValues),
             memberProps(),
           );
         }),
@@ -280,7 +328,7 @@ describe.each(SCANNED)(
       const refusal: Error | null = refusalOf(() => {
         CreatePermission.checkCreatePermissions(
           modelType,
-          rowOf(modelType, { projectId: PROJECT_ID, userId: CALLER_ID }),
+          rowOf(modelType, ownRowValues),
           strangerProps(),
         );
       });
@@ -295,7 +343,7 @@ describe.each(SCANNED)(
       const refusal: Error | null = refusalOf(() => {
         CreatePermission.checkCreatePermissions(
           modelType,
-          rowOf(modelType, { projectId: PROJECT_ID, userId: CALLER_ID }),
+          rowOf(modelType, ownRowValues),
           memberOfAnotherProjectProps(),
         );
       });
@@ -323,7 +371,7 @@ describe.each(SCANNED)(
         refusalOf(() => {
           CreatePermission.checkCreateInMemberProject(
             modelType,
-            rowOf(modelType, { projectId: PROJECT_ID, userId: CALLER_ID }),
+            rowOf(modelType, ownRowValues),
             { isRoot: true },
           );
         }),

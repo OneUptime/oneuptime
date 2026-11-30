@@ -60,7 +60,7 @@ interface OwnerGatedColumnCandidate {
 
 interface ModelOwnershipShape {
   isOperationalResource: boolean;
-  ownedThrough: OwnedThroughMetadata | null;
+  declaredOwnedThrough: OwnedThroughMetadata | null;
   constructorName: string;
 }
 
@@ -1198,7 +1198,7 @@ export default class OwnedScopePermission {
       const model: BaseModel = new modelType();
       shape = {
         isOperationalResource: Boolean(model.isOperationalResource),
-        ownedThrough: model.ownedThrough,
+        declaredOwnedThrough: model.ownedThrough,
         constructorName: model.constructor.name,
       };
       ownershipShapeByModel.set(modelType, shape);
@@ -1219,7 +1219,7 @@ export default class OwnedScopePermission {
 
     return Boolean(
       shape.isOperationalResource ||
-        shape.ownedThrough ||
+        shape.declaredOwnedThrough ||
         this.getOwnerTableRegistry().has(shape.constructorName),
     );
   }
@@ -1523,7 +1523,9 @@ export default class OwnedScopePermission {
     new (): BaseModel;
   }): OwnedThroughMetadata | null {
     const declared: OwnedThroughMetadata | null =
-      OwnedScopePermission.getModelOwnershipShape(modelType).ownedThrough;
+      OwnedScopePermission.getModelOwnershipShape(
+        modelType,
+      ).declaredOwnedThrough;
 
     if (declared) {
       return declared;

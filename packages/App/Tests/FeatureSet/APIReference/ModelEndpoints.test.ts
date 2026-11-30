@@ -62,6 +62,17 @@ jest.mock("../../../FeatureSet/APIReference/Utils/Config", () => {
   };
 });
 
+jest.mock("Common/Server/EnvironmentConfig", () => {
+  return {
+    ...(jest.requireActual("Common/Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >),
+    Host: "",
+    HttpProtocol: "https://",
+  };
+});
+
 const SCHEDULE_PATH: string =
   new OnCallDutyPolicySchedule().crudApiPath!.toString();
 const OVERRIDE_PATH: string =
