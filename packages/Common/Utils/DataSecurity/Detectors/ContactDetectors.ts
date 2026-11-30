@@ -1394,14 +1394,17 @@ function isDocumentationIpv6Value(address: string): boolean {
 
 /*
  * An IPv6 address as telemetry writes it, never inside a longer run of hex
- * digits and colons: groups and colons, the last group written out or after
- * a "::" that may end the address (2001:db8::) or lead to more groups
+ * digits and colons: eight groups written out (seven colons), or groups
+ * with a "::" that may end the address (2001:db8::) or lead to more groups
  * (2001:db8::8a2e:370:7334); one that starts with "::" (::ffff:808:808);
  * or one whose last 32 bits are an IPv4 address (::ffff:8.8.8.8,
  * 64:ff9b::192.0.2.1, 2001:db8::1.2.3.4) - what a dual-stack server logs
- * for an IPv4 client - found whole, so it is hidden whole. In brackets with
- * a port ([2001:db8::1]:443) the brackets and the port are left out, and a
- * zone (fe80::1%eth0) too. A candidate followed by ".digit" is part of
+ * for an IPv4 client - found whole, so it is hidden whole. Requiring seven
+ * colons (six before an IPv4 tail) when there is no "::" keeps clocks and
+ * offsets (10:15, 12:30:45, +00:00) out of both the pattern and the
+ * database prefilter derived from it (#11709). In brackets with a port
+ * ([2001:db8::1]:443) the brackets and the port are left out, and a zone
+ * (fe80::1%eth0) too. A candidate followed by ".digit" is part of
  * something else.
  *
  * One group each side of "::" (2001::1) is read apart: only a global
@@ -1430,7 +1433,7 @@ function isDocumentationIpv6Value(address: string): boolean {
  * with its length.
  */
 const IPV6_PATTERN: RegExp =
-  /(?<![0-9A-Za-z_]|(?<![G-Zg-z_][0-9A-Za-z_.-]{0,62}):)(?:(?![0-9A-Fa-f]{1,4}::[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f:]))(?:[0-9A-Fa-f]{1,4}:){1,7}(?:[0-9A-Fa-f]{1,4}|:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?)(?![0-9A-Fa-f:])|::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?(?![0-9A-Fa-f:])|(?:(?:[0-9A-Fa-f]{1,4}:){1,6}|(?:[0-9A-Fa-f]{1,4}:){1,5}:(?:[0-9A-Fa-f]{1,4}:){0,4}|::(?:[0-9A-Fa-f]{1,4}:){0,5})(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?<![A-Za-z_.])[23][0-9A-Fa-f]{3}::[0-9A-Fa-f]{1,4}(?![A-Za-z_:]))(?![0-9]|\.[0-9])/g;
+  /(?<![0-9A-Za-z_]|(?<![G-Zg-z_][0-9A-Za-z_.-]{0,62}):)(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f:])|(?![0-9A-Fa-f]{1,4}::[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f:]))(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![0-9A-Fa-f:])|::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?(?![0-9A-Fa-f:])|(?:(?:[0-9A-Fa-f]{1,4}:){6}|(?:[0-9A-Fa-f]{1,4}:){1,5}:(?:[0-9A-Fa-f]{1,4}:){0,4}|::(?:[0-9A-Fa-f]{1,4}:){0,5})(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?<![A-Za-z_.])[23][0-9A-Fa-f]{3}::[0-9A-Fa-f]{1,4}(?![A-Za-z_:]))(?![0-9]|\.[0-9])/g;
 
 const ipv6Detector: DataTypeDetector = {
   dataTypeId: "ip-address",
