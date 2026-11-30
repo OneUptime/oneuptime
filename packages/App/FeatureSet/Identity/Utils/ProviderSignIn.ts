@@ -437,8 +437,8 @@ const createProviderSignInRouter: (
             signInAgainRequestedAt: isSignInAgain
               ? OneUptimeDate.getCurrentDate().getTime()
               : null,
-            ...(isMobile ? { isMobile: true } : {}),
-            ...(mobileFlowId ? { mobileFlowId: mobileFlowId } : {}),
+            isMobile: isMobile,
+            mobileFlowId: mobileFlowId,
           },
           STATE_TTL_IN_SECONDS,
         ),

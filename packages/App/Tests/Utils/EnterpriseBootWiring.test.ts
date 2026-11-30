@@ -619,7 +619,7 @@ describe("the Workers feature set registers ee's jobs before its consumers start
     expect(findWorkerJobOrderProblems(WORKERS_SOURCE)).toEqual([]);
   });
 
-  test("the checker sees both queue consumers", () => {
+  test("the checker sees all four queue consumers", () => {
     expect(
       callsTo(
         parse(stripComments(WORKERS_SOURCE)),
@@ -627,7 +627,7 @@ describe("the Workers feature set registers ee's jobs before its consumers start
           return callee === "QueueWorker.getWorker";
         },
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(4);
   });
 
   describe("negative controls: the checker fails a wrong order", () => {
@@ -639,6 +639,8 @@ describe("the Workers feature set registers ee's jobs before its consumers start
       );
 
       expect(findWorkerJobOrderProblems(moved)).toEqual([
+        "QueueWorker.getWorker() runs before EnterpriseLoader.registerWorkerJobs()",
+        "QueueWorker.getWorker() runs before EnterpriseLoader.registerWorkerJobs()",
         "QueueWorker.getWorker() runs before EnterpriseLoader.registerWorkerJobs()",
         "QueueWorker.getWorker() runs before EnterpriseLoader.registerWorkerJobs()",
       ]);

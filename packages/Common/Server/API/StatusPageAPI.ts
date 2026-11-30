@@ -8983,7 +8983,7 @@ export default class StatusPageAPI extends BaseAPI<
     if (!includeImageFiles) {
       if (item.logoFileId) {
         imageUrls["logoUrl"] =
-          `${StatusPageApiRoute.toString()}/logo/${statusPageIdStr}`;
+          StatusPageEmailLogo.getLogoRoutePath(statusPageIdStr);
       }
       if (item.darkThemeLogoFileId) {
         imageUrls["darkThemeLogoUrl"] =

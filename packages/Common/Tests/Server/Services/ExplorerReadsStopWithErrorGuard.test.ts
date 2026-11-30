@@ -56,6 +56,18 @@ const KEEPS_BREAK: Array<{ file: string; line: string; reason: string }> = [
       "The projection-served default (non-exact) span count, for the same callers as the default count above.",
   },
   {
+    file: "LogService.ts",
+    line: 'timeoutOverflowMode: "break",',
+    reason:
+      "The projection-served default (non-exact) log count, for the same callers as the default count above.",
+  },
+  {
+    file: "MetricService.ts",
+    line: 'timeoutOverflowMode: "break",',
+    reason:
+      "The bounded 5-second exemplar-availability hint (checkMetricsHaveExemplars), cached per metric to skip full-table exemplar scans when a metric has no trace links.",
+  },
+  {
     file: "TraceAggregationService.ts",
     line: 'timeoutOverflowMode: "break",',
     reason:
