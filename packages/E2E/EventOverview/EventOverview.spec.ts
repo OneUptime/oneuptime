@@ -241,6 +241,8 @@ const INCIDENT_PAGE: EventPage = {
     "Communications Lead",
     "By eu-west-1 probe",
     "4 resources",
+    // The Measurements card, which reads its own rows.
+    "Time to postmortem",
   ],
   state: "Resolved",
   severity: "SEV-2",
@@ -285,6 +287,7 @@ const INCIDENT_PAGE: EventPage = {
     "Affected Resources",
     "Who Was Told",
     "Incident Details",
+    "Measurements",
     "Incident Roles",
   ],
   detailsCard: "Incident Details",
@@ -318,6 +321,8 @@ const ALERT_PAGE: EventPage = {
     "Payments on-call",
     // Its monitor and its one service.
     "2 resources",
+    // The Measurements card, which reads its own rows.
+    "Time to resolve",
   ],
   state: "Resolved",
   severity: "High",
@@ -346,7 +351,12 @@ const ALERT_PAGE: EventPage = {
       description: "Sep 14, 2026, 6:15 PM UTC",
     },
   ],
-  rightColumn: ["Affected Resources", "Who Was Told", "Alert Details"],
+  rightColumn: [
+    "Affected Resources",
+    "Who Was Told",
+    "Alert Details",
+    "Measurements",
+  ],
   detailsCard: "Alert Details",
   detailLabels: [
     "Monitor",
@@ -722,16 +732,6 @@ async function openAiReady(
   readyTexts: ReadonlyArray<string> = [REPORT_CAVEAT],
 ): Promise<void> {
   await open(page, eventPage.path, withTabQuery(query, "telemetry-ai"));
-  await expectPageReady(page, eventPage, readyTexts);
-}
-
-async function openResourcesReady(
-  page: Page,
-  eventPage: EventPage,
-  query: string = "",
-  readyTexts: ReadonlyArray<string> = [],
-): Promise<void> {
-  await open(page, eventPage.path, withTabQuery(query, "resources-runbooks"));
   await expectPageReady(page, eventPage, readyTexts);
 }
 
@@ -13296,12 +13296,12 @@ const INCIDENT_MEASUREMENTS: Array<MeasurementRow> = [
 ];
 
 test.describe("measurements", () => {
-  test("incident-overview lists the incident's measurements on Resources & Runbooks, in their order", async ({
+  test("incident-overview lists the incident's measurements under its details, in their order", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await openResourcesReady(page, INCIDENT_PAGE, "", ["Time to postmortem"]);
+    await openReady(page, INCIDENT_PAGE);
 
     await expect(measurementsCard(page)).toBeVisible();
     await expect(measurementsCard(page)).toContainText(
@@ -13310,10 +13310,18 @@ test.describe("measurements", () => {
     // Kept off incident pages, and switched off: neither is shown.
     expect(await measurementRows(page)).toEqual(INCIDENT_MEASUREMENTS);
 
-    // In the right-hand column of Resources & Runbooks, beside Runbooks.
-    const runbooks: Box = await documentBox(card(page, "Runbooks"));
+    // In the right-hand column, straight under the details card.
+    const details: Box = await documentBox(
+      card(page, INCIDENT_PAGE.detailsCard),
+    );
     const measurements: Box = await documentBox(measurementsCard(page));
-    expect(measurements.x).toBeGreaterThan(runbooks.x + runbooks.width - 1);
+    expect(Math.abs(measurements.x - details.x)).toBeLessThanOrEqual(1);
+    expect(measurements.y).toBeGreaterThan(details.y + details.height - 1);
+    await expectAbove(
+      measurementsCard(page),
+      card(page, "Incident Roles"),
+      "measurements before roles",
+    );
     // Out of the hero and the stat bar.
     await expectAbove(
       page.getByRole("group", { name: INCIDENT_PAGE.statBar }),
@@ -13328,7 +13336,7 @@ test.describe("measurements", () => {
   }: {
     page: Page;
   }) => {
-    await openResourcesReady(page, INCIDENT_PAGE, "", ["Time to postmortem"]);
+    await openReady(page, INCIDENT_PAGE);
     await expect(measurementsCard(page)).toBeVisible();
 
     const requests: Array<RecordedModelRequest> =
@@ -13371,7 +13379,7 @@ test.describe("measurements", () => {
   }: {
     page: Page;
   }) => {
-    await openResourcesReady(page, ALERT_PAGE, "", ["Time to resolve"]);
+    await openReady(page, ALERT_PAGE);
 
     await expect(measurementsCard(page)).toContainText(
       "Your team's measurements, worked out for this alert.",
@@ -13391,10 +13399,17 @@ test.describe("measurements", () => {
         reason: null,
       },
     ]);
-    // In the right-hand column of Resources & Runbooks, beside Runbooks.
-    const runbooks: Box = await documentBox(card(page, "Runbooks"));
-    const measurements: Box = await documentBox(measurementsCard(page));
-    expect(measurements.x).toBeGreaterThan(runbooks.x + runbooks.width - 1);
+    // Under the details card; what the alert touched leads the column.
+    await expectAbove(
+      card(page, "Affected Resources"),
+      card(page, ALERT_PAGE.detailsCard),
+      "resources lead the right column",
+    );
+    await expectAbove(
+      card(page, ALERT_PAGE.detailsCard),
+      measurementsCard(page),
+      "measurements under the details",
+    );
   });
 
   const MAINTENANCE_CASES: Array<{
@@ -13469,9 +13484,7 @@ test.describe("measurements", () => {
   }: {
     page: Page;
   }) => {
-    await openResourcesReady(page, INCIDENT_PAGE, "state=ongoing", [
-      "Time to postmortem",
-    ]);
+    await openReady(page, INCIDENT_PAGE, "state=ongoing");
 
     expect(await measurementRows(page)).toEqual([
       INCIDENT_MEASUREMENTS[0],
@@ -13551,9 +13564,7 @@ test.describe("measurements", () => {
   }: {
     page: Page;
   }) => {
-    await openResourcesReady(page, INCIDENT_PAGE, "state=created", [
-      "Time to postmortem",
-    ]);
+    await openReady(page, INCIDENT_PAGE, "state=created");
 
     expect(
       (await measurementRows(page)).map((row: MeasurementRow): string => {
@@ -13572,7 +13583,7 @@ test.describe("measurements", () => {
   }: {
     page: Page;
   }) => {
-    await openResourcesReady(page, INCIDENT_PAGE, "measurements=states", [
+    await openReady(page, INCIDENT_PAGE, "measurements=states", [
       "Time to close",
     ]);
 
@@ -13637,12 +13648,9 @@ test.describe("measurements", () => {
   }: {
     page: Page;
   }) => {
-    await openResourcesReady(
-      page,
-      INCIDENT_PAGE,
-      "theme=dark&measurements=states",
-      ["Time to close"],
-    );
+    await openReady(page, INCIDENT_PAGE, "theme=dark&measurements=states", [
+      "Time to close",
+    ]);
 
     const values: Locator = measurementsCard(page).getByTestId(
       "event-measurement-value",
@@ -13678,7 +13686,7 @@ test.describe("measurements", () => {
     page: Page;
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openResourcesReady(page, INCIDENT_PAGE, "", ["Time to postmortem"]);
+    await openReady(page, INCIDENT_PAGE);
 
     expect(await measurementRows(page)).toEqual(INCIDENT_MEASUREMENTS);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
@@ -13693,7 +13701,7 @@ test.describe("measurements", () => {
   }: {
     page: Page;
   }) => {
-    await openResourcesReady(page, INCIDENT_PAGE, "measurements=states", [
+    await openReady(page, INCIDENT_PAGE, "measurements=states", [
       "Time to close",
     ]);
     await page.mouse.move(0, 0);
@@ -18543,8 +18551,7 @@ test.describe("time to acknowledge after paging", () => {
       INCIDENT_PAGE.stats[2],
     ]);
 
-    // The measurement sits next to Time to acknowledge on Resources & Runbooks.
-    await selectOverviewTab(page, "Resources & Runbooks");
+    // The measurement sits next to Time to acknowledge.
     await expect(measurementsCard(page)).toBeVisible();
     expect(await measurementRows(page)).toEqual(
       AFTER_PAGING_INCIDENT_MEASUREMENTS,
@@ -18570,7 +18577,6 @@ test.describe("time to acknowledge after paging", () => {
       `${withUnit(1, "minute")} after paging`,
       "Sep 14, 2026, 6:08 PM UTC",
     ]);
-    await selectOverviewTab(page, "Resources & Runbooks");
     await expect(measurementsCard(page)).toBeVisible();
     expect(await measurementRows(page)).toEqual([
       {
@@ -18604,7 +18610,6 @@ test.describe("time to acknowledge after paging", () => {
     expect(await statCells(page, INCIDENT_PAGE.statBar)).toEqual(
       INCIDENT_PAGE.stats,
     );
-    await selectOverviewTab(page, "Resources & Runbooks");
     await expect(measurementsCard(page)).toBeVisible();
     expect((await measurementRows(page))[1]).toEqual({
       name: "Time to acknowledge after paging",
@@ -18628,7 +18633,6 @@ test.describe("time to acknowledge after paging", () => {
         },
       ),
     ).toEqual(["Acknowledged in", "Not yet acknowledged"]);
-    await selectOverviewTab(page, "Resources & Runbooks");
     await expect(measurementsCard(page)).toBeVisible();
     expect((await measurementRows(page))[1]).toEqual({
       name: "Time to acknowledge after paging",
