@@ -145,24 +145,19 @@ export interface ComponentProps {
   closeButtonText?: string | undefined;
   leftFooterElement?: ReactElement | undefined;
   disableCloseOnBackdropClick?: boolean | undefined;
-  /*
-   * A plain Back button drawn between Cancel and secondaryButton (Next) on
-   * steps 2+ of a stepped form.
-   */
-  backButton?: ModalSecondaryButton | undefined;
   secondaryButton?: ModalSecondaryButton | undefined;
   /*
    * Whether the dialog holds unsaved user edits. When true (and
-   * confirmCloseWhenDirty is not false), clicking the backdrop, pressing
-   * Escape, or clicking X / Cancel asks for confirmation via a lightweight
-   * inline bar ("Discard unsaved changes?" -> Keep Editing / Discard) instead
-   * of silently destroying user input. Untouched (clean) dialogs close
-   * immediately.
+   * confirmCloseWhenDirty is not false), an accidental backdrop click asks
+   * for confirmation via a lightweight inline bar ("Discard unsaved changes?"
+   * -> Keep Editing / Discard) instead of silently destroying user input.
+   * Explicit Cancel, header X, and Escape close immediately, and untouched
+   * (clean) dialogs close immediately on backdrop click too.
    */
   isDirty?: boolean | undefined;
   /*
-   * Whether dirty dialogs show the inline discard confirmation before closing.
-   * Defaults to true whenever isDirty is true.
+   * Whether dirty dialogs show the inline discard confirmation before closing
+   * on an accidental backdrop click. Defaults to true whenever isDirty is true.
    */
   confirmCloseWhenDirty?: boolean | undefined;
   /*
@@ -436,7 +431,7 @@ const Modal: FunctionComponent<ComponentProps> = (
     }
   }, [shouldConfirmClose, showDiscardConfirm]);
 
-  const handleDismissRequest: () => void = useCallback((): void => {
+  const handleBackdropDismissRequest: () => void = useCallback((): void => {
     if (!onCloseRef.current || isCloseDisabledRef.current) {
       return;
     }
@@ -446,6 +441,15 @@ const Modal: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    onCloseRef.current();
+  }, []);
+
+  const handleExplicitClose: () => void = useCallback((): void => {
+    if (!onCloseRef.current || isCloseDisabledRef.current) {
+      return;
+    }
+
+    setShowDiscardConfirm(false);
     onCloseRef.current();
   }, []);
 
@@ -805,11 +809,6 @@ const Modal: FunctionComponent<ComponentProps> = (
           return;
         }
 
-        if (shouldConfirmCloseRef.current) {
-          setShowDiscardConfirm(true);
-          return;
-        }
-
         onCloseRef.current();
 
         return;
@@ -957,7 +956,7 @@ const Modal: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    handleDismissRequest();
+    handleBackdropDismissRequest();
   };
 
   let modalWidthClassName: string = "sm:max-w-lg md:max-w-lg";
@@ -1057,7 +1056,7 @@ const Modal: FunctionComponent<ComponentProps> = (
                   title={translatedCloseLabel}
                   aria-label={translatedCloseLabel}
                   data-testid="close-button"
-                  onClick={handleDismissRequest}
+                  onClick={handleExplicitClose}
                   // Locked while what the dialog started runs (isCloseDisabled).
                   disabled={Boolean(props.isCloseDisabled)}
                   className={`-mr-1.5 -mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${getHandDrawnButtonStateClassName(
@@ -1150,7 +1149,7 @@ const Modal: FunctionComponent<ComponentProps> = (
                   : translateString("Cancel") || "Cancel"
               }
               onSubmit={props.onSubmit}
-              onClose={props.onClose ? handleDismissRequest : undefined}
+              onClose={props.onClose ? handleExplicitClose : undefined}
               isCloseDisabled={props.isCloseDisabled}
               isLoading={props.isLoading || false}
               disableSubmitButton={
@@ -1169,20 +1168,6 @@ const Modal: FunctionComponent<ComponentProps> = (
                 translateString("Keep Editing") || "Keep Editing"
               }
               discardButtonText={translateString("Discard") || "Discard"}
-              backButton={
-                props.backButton
-                  ? {
-                      ...props.backButton,
-                      title:
-                        translateString(props.backButton.title) ||
-                        props.backButton.title,
-                      disabled:
-                        props.isLoading ||
-                        props.isBodyLoading ||
-                        props.backButton.disabled,
-                    }
-                  : undefined
-              }
               secondaryButton={
                 props.secondaryButton
                   ? {

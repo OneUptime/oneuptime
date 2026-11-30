@@ -76,23 +76,21 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
   );
 
   /*
-   * A stepped create form walks with a plain Next (and a plain Back on steps
-   * 2+) and offers its action - Create, Declare Incident - on the last step
-   * only, as its one primary button (Forms/Utils/SteppedFormFooter.ts).
+   * A stepped form, create or edit, walks with a plain Next and offers its
+   * action - Create, Save Changes - on the last step only, as its one
+   * primary button (Forms/Utils/SteppedFormFooter.ts). The action checks
+   * every step first and opens the first one with a problem.
    *
-   * An edit form (FormType.Update) has every step prefilled already, so once
-   * the record has loaded it exposes Save Changes on every step while keeping
-   * plain Next and Back available to walk through remaining steps. The action
-   * checks every step first and opens the first one with a problem.
+   * An edit form's step list opens any step, not only the ones already
+   * passed: every step of an edit form is filled in already, so a change on
+   * the first step is saved by clicking the last step in the list and Save
+   * Changes there - not by walking every step in between.
    */
   const isEditFormWithSteps: boolean =
     hasSteps && props.formProps.formType === FormType.Update;
 
   // Starts on Next: the form reports where it is once its first step opens.
   const [isOnLastFormStep, setIsOnLastFormStep] = useState<boolean>(!hasSteps);
-  const [isOnFirstFormStep, setIsOnFirstFormStep] = useState<boolean>(true);
-  const [hasReportedFormStep, setHasReportedFormStep] =
-    useState<boolean>(!hasSteps);
 
   /*
    * Made on every render and used when the caller passes no ref of its own.
@@ -121,19 +119,11 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
   const footer: SteppedModalFooter = getSteppedModalFooter({
     hasSteps: hasSteps,
     isOnLastStep: isOnLastFormStep,
-    isOnFirstStep: isOnFirstFormStep,
-    isEditingExistingRecord:
-      isEditFormWithSteps && hasReportedFormStep && !error,
     onAction: () => {
       (formRef.current as unknown as BasicFormHandle | null)?.submitAllSteps();
     },
     onNext: () => {
       (formRef.current as unknown as BasicFormHandle | null)?.goToNextStep();
-    },
-    onBack: () => {
-      (
-        formRef.current as unknown as BasicFormHandle | null
-      )?.goToPreviousStep();
     },
   });
 
@@ -169,7 +159,6 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
       description={props.description}
       disableSubmitButton={isFormLoading}
       onSubmit={footer.onSubmit}
-      backButton={footer.backButton}
       secondaryButton={footer.secondaryButton}
       error={error}
       errorWhatFailed={getLoadWhatFailed(translator, singularName)}
@@ -195,13 +184,8 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
             modelAPI={props.modelAPI}
             modelType={props.modelType}
             onIsLastFormStep={(isLastFormStep: boolean) => {
-              setHasReportedFormStep(true);
               setIsOnLastFormStep(isLastFormStep);
               props.formProps.onIsLastFormStep?.(isLastFormStep);
-            }}
-            onIsFirstFormStep={(isFirstFormStep: boolean) => {
-              setIsOnFirstFormStep(isFirstFormStep);
-              props.formProps.onIsFirstFormStep?.(isFirstFormStep);
             }}
             onDirtyChange={(isDirty: boolean) => {
               setIsFormDirty(isDirty);

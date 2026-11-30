@@ -22,7 +22,6 @@ export interface ComponentProps {
   closeButtonText?: undefined | string;
   leftFooterElement?: ReactElement | undefined;
   hasContentHiddenBelow?: boolean | undefined;
-  backButton?: ModalSecondaryButton | undefined;
   secondaryButton?: ModalSecondaryButton | undefined;
   // The close button is locked while what the dialog started runs (Modal's isCloseDisabled).
   isCloseDisabled?: boolean | undefined;
@@ -120,7 +119,6 @@ const ModalFooter: FunctionComponent<ComponentProps> = (
     !props.onClose &&
     !props.onSubmit &&
     !props.leftFooterElement &&
-    !props.backButton &&
     !props.secondaryButton
   ) {
     return <></>;
@@ -159,26 +157,6 @@ const ModalFooter: FunctionComponent<ComponentProps> = (
             }}
             disabled={Boolean(props.isCloseDisabled)}
             dataTestId="modal-footer-close-button"
-            className={MODAL_FOOTER_BUTTON_CLASS_NAME}
-          />
-        ) : (
-          <></>
-        )}
-
-        {props.backButton ? (
-          <Button
-            // Plain, like Cancel and Next: Back moves to the previous step.
-            buttonStyle={ButtonStyleType.NORMAL}
-            title={props.backButton.title}
-            isTitleTranslated={true}
-            onClick={() => {
-              props.backButton?.onClick();
-            }}
-            disabled={props.backButton.disabled || false}
-            type={ButtonType.Button}
-            dataTestId={
-              props.backButton.dataTestId || "modal-footer-back-button"
-            }
             className={MODAL_FOOTER_BUTTON_CLASS_NAME}
           />
         ) : (
