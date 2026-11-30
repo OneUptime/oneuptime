@@ -33,8 +33,8 @@ flowchart LR
 | --- | --- | --- | --- |
 | 集群采集器 | Deployment | 从 Kubernetes API 采集集群指标、Kubernetes 事件，以及 Pod、节点和工作负载的完整规格。 | 是 |
 | 节点采集器 | DaemonSet | 来自 `/var/log/pods` 的 Pod 日志、kubelet 和 cAdvisor 指标，以及节点的操作系统指标。 | 是 |
-| eBPF 插桩(OBI) | DaemonSet | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis 追踪与请求指标，以及服务地图。 | 是 |
-| Kubernetes AI 代理 | Deployment | 让 OneUptime AI 在调查此集群上的事件或警报时运行只读的 `kubectl`。 | 是 |
+| eBPF 插桩(OBI) | DaemonSet | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis 追踪与请求指标，以及服务地图。 | 否 |
+| Kubernetes AI 代理 | Deployment | 让 OneUptime AI 在调查此集群上的事件或警报时运行只读的 `kubectl`。 | 否 |
 | 成本引擎和轮询器 | Deployments | 每个命名空间和工作负载的成本：OpenCost、它所需的小型 Prometheus，以及发送它们计算结果的成本代理。 | 是，但 `gke-autopilot` 和 `eks-fargate` 预设除外 |
 | 日志跟随器 | Deployment | 在节点采集器无法读取的地方，通过 Kubernetes API 获取 Pod 日志。 | 在 `gke-autopilot`、`eks-fargate` 和 `openshift-restricted` 预设中 |
 | eBPF 性能分析器 | DaemonSet | 每个进程的持续 CPU 火焰图。 | 否 |
@@ -318,7 +318,7 @@ ebpf:
 
 | 选项 | 默认值 | 作用 |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | 运行 eBPF DaemonSet。`false` 则不部署它。 |
+| `ebpf.enabled` | `false` | 运行 eBPF DaemonSet。`false` 则不部署它。 |
 | `ebpf.image.tag` | `v0.14.0` | OBI 镜像。OBI 还处于 1.0 之前：请固定你测试过的版本，更换前再测试一次。 |
 | `ebpf.autoTargetExe` | `*` | 要插桩的可执行文件的通配模式，以逗号分隔。缩小范围(例如 `*/python,*/java`)可以插桩更少的运行时。 |
 | `ebpf.excludeExePaths` | Shell、集群基础组件、服务网格 sidecar、CNI 代理、浏览器、ClickHouse、采集器和 OBI 自身 | 要跳过的可执行文件的通配模式，以逗号分隔。范围过宽的模式也会跳过你自己的二进制文件。 |
@@ -365,14 +365,14 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `csi.enabled` | 关闭 | 来自带有 `app=csi-driver` 或 `app.kubernetes.io/component=csi-driver` 标签的 Pod 的 CSI 存储驱动指标：卷挂接和分离时间、预配失败、IOPS。 |
 | `coreDns.enabled` | 关闭 | `:9153/metrics` 上的 CoreDNS 指标：查询速率、延迟、缓存命中和错误。 |
 | `controlPlane.enabled` | 关闭 | API 服务器（在其集群内地址上），以及 etcd、调度器和控制器管理器（在你列出的端点上）（[启用控制平面监控](/docs/telemetry/kubernetes-agent#启用控制平面监控)）。仅限自管理集群：托管集群不暴露这些组件。 |
-| `cost.enabled` | `auto` | 每个命名空间和工作负载的成本，含空闲容量和效率，也以可设置警报的指标形式提供：除 `gke-autopilot` 和 `eks-fargate` 预设外均开启；设为 `false` 即可关闭。请参阅 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost)。 |
+| `cost.enabled` | `false` | 每个命名空间和工作负载的成本，含空闲容量和效率，也以可设置警报的指标形式提供：除 `gke-autopilot` 和 `eks-fargate` 预设外均开启；设为 `false` 即可关闭。请参阅 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost)。 |
 
 ## 常用选项
 
 | 选项 | 默认值 | 作用 |
 | --- | --- | --- |
 | `oneuptime.url` | (必填) | 你的 OneUptime URL。 |
-| `oneuptime.apiKey` | (必填) | 摄取密钥，来自 **项目设置 → 遥测与 APM → 摄取密钥**。作为 `x-oneuptime-token` 标头发送；项目 API 密钥不起作用。 |
+| `oneuptime.ingestionKey` | (必填) | 摄取密钥，来自 **项目设置 → 遥测与 APM → 摄取密钥**。作为 `x-oneuptime-token` 标头发送；项目 API 密钥不起作用。 旧别名：`oneuptime.apiKey`。 |
 | `clusterName` | (必填) | 集群的名称，在项目中唯一。每条记录都把它作为 `k8s.cluster.name` 携带。 |
 | `preset` | (空：`standard`) | `standard`、`gke-autopilot`、`eks-fargate`、`openshift` 或 `openshift-restricted`。请参阅 [选择预设](#选择预设)。 |
 | `oneuptime.labels` | `{}` | 此代理发送的每条记录的标签。请参阅 [为集群添加标签](#为集群添加标签)。 |
@@ -385,10 +385,10 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `logs.windowsPods.enabled` | `false` | 同时跟随 Windows 节点上的 Pod。请参阅 [混合操作系统集群](#混合操作系统集群windows-节点池)。 |
 | `logs.api.replicas` | `1` | 在 `api` 模式下日志跟随器的副本数。 |
 | `logs.extraOperators` | `[]` | 你自己的 Collector operators，用于代理读取不了的日志格式，在 `daemonset` 模式下生效。请参阅 [读取自定义日志格式](/docs/telemetry/kubernetes-agent#读取自定义日志格式)。 |
-| `ebpf.enabled` | `true` | eBPF 追踪和请求指标。请参阅 [使用 eBPF 的应用追踪](#使用-ebpf-的应用追踪)。 |
+| `ebpf.enabled` | `false` | eBPF 追踪和请求指标。请参阅 [使用 eBPF 的应用追踪](#使用-ebpf-的应用追踪)。 |
 | `profiling.enabled` | `false` | CPU 火焰图。请参阅 [持续 CPU 性能分析](#持续-cpu-性能分析)。 |
 | `kubeStateMetrics.enabled` | `false` | 来自 kube-state-metrics 的集群状态。 |
-| `aiAgent.enabled` | `true` | Kubernetes AI 代理。它可以做什么，请参阅 [Kubernetes AI 代理](/docs/telemetry/kubernetes-agent#kubernetes-ai-代理)。 |
+| `aiAgent.enabled` | `false` | Kubernetes AI 代理。它可以做什么，请参阅 [Kubernetes AI 代理](/docs/telemetry/kubernetes-agent#kubernetes-ai-代理)。 |
 
 Chart 的 [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) 列出并解释了每个选项，[Kubernetes 代理](/docs/telemetry/kubernetes-agent) 介绍了过滤、采样以及如何控制数据量。
 

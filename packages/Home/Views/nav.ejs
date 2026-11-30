@@ -40,7 +40,7 @@
         </div>
 
         <!-- Enterprise Dropdown -->
-        <div id="solutions-dropdown" class="relative" onmouseenter="showSolutionsMenu()" onmouseover="showSolutionsMenu()" onmouseleave="hideSolutionsMenu()">
+        <div id="solutions-dropdown" class="relative" onmouseenter="showSolutionsMenu(true)" onmouseover="showSolutionsMenu(true)" onmouseleave="hideSolutionsMenu()">
           <button id="solutions-menu-button" onclick="toggleSolutionsMenu()" type="button"
             class="text-gray-500 group inline-flex items-center rounded-md bg-white text-base font-medium hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2"
             aria-controls="solutions-menu" aria-haspopup="true" aria-expanded="false">
@@ -53,7 +53,7 @@
             </svg>
           </button>
 
-          <div onmouseenter="showSolutionsMenu()" onmouseover="showSolutionsMenu()" onmouseleave="hideSolutionsMenu()"
+          <div onmouseenter="showSolutionsMenu(true)" onmouseover="showSolutionsMenu(true)" onmouseleave="hideSolutionsMenu()"
             class="absolute z-20 -ml-4 pt-3 w-screen max-w-4xl transform px-2 sm:px-0 lg:left-1/2 lg:ml-0 lg:-translate-x-1/2"
             id="solutions-menu" hidden style="visibility: collapse; opacity: 0;">
             <div class="overflow-hidden rounded-2xl shadow-2xl ring-1 ring-gray-900/5 bg-white">
@@ -293,7 +293,7 @@
         <a href="/pricing" class="text-base font-medium text-gray-500 hover:text-gray-900">Pricing</a>
 
         <!-- Resources Dropdown -->
-        <div id="resources-dropdown" class="relative" onmouseenter="showResourcesMenu()" onmouseover="showResourcesMenu()" onmouseleave="hideResourcesMenu()">
+        <div id="resources-dropdown" class="relative" onmouseenter="showResourcesMenu(true)" onmouseover="showResourcesMenu(true)" onmouseleave="hideResourcesMenu()">
           <button id="resources-menu-button" onclick="toggleResourcesMenu()" type="button"
             class="text-gray-500 group inline-flex items-center rounded-md bg-white text-base font-medium hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2"
             aria-controls="resources-menu" aria-haspopup="true" aria-expanded="false">
@@ -306,7 +306,7 @@
             </svg>
           </button>
 
-          <div onmouseenter="showResourcesMenu()" onmouseover="showResourcesMenu()" onmouseleave="hideResourcesMenu()" id="resources-menu" hidden
+          <div onmouseenter="showResourcesMenu(true)" onmouseover="showResourcesMenu(true)" onmouseleave="hideResourcesMenu()" id="resources-menu" hidden
             class="absolute right-0 z-20 pt-3 w-screen max-w-3xl transform px-2 sm:px-0"
             style="visibility: collapse; opacity: 0;">
             <div class="overflow-hidden rounded-2xl shadow-2xl ring-1 ring-gray-900/5 bg-white">
@@ -1667,6 +1667,9 @@
     });
   })();
 
+  var solutionsOpenedByHover = false;
+  var resourcesOpenedByHover = false;
+
   function setDropdownState(menuId, buttonId, isOpen) {
     var menu = document.getElementById(menuId);
     var button = document.getElementById(buttonId);
@@ -1685,6 +1688,7 @@
       clearTimeout(solutionsMenuTimer);
       solutionsMenuTimer = null;
     }
+    solutionsOpenedByHover = false;
     setDropdownState("solutions-menu", "solutions-menu-button", false);
   }
 
@@ -1693,16 +1697,24 @@
       clearTimeout(resourcesMenuTimer);
       resourcesMenuTimer = null;
     }
+    resourcesOpenedByHover = false;
     setDropdownState("resources-menu", "resources-menu-button", false);
   }
 
-  function showSolutionsMenu() {
+  function showSolutionsMenu(fromHover) {
     if (solutionsMenuTimer) {
       clearTimeout(solutionsMenuTimer);
       solutionsMenuTimer = null;
     }
+    var menu = document.getElementById("solutions-menu");
+    var wasHidden = !menu || menu.hidden;
     hideResourcesMenuImmediate();
     setDropdownState("solutions-menu", "solutions-menu-button", true);
+    if (wasHidden) {
+      solutionsOpenedByHover = Boolean(fromHover);
+    } else if (!fromHover) {
+      solutionsOpenedByHover = false;
+    }
   }
 
   function hideSolutionsMenu() {
@@ -1717,19 +1729,32 @@
   function toggleSolutionsMenu() {
     var menu = document.getElementById("solutions-menu");
     if (menu && !menu.hidden) {
+      if (solutionsOpenedByHover) {
+        // Moving the pointer onto the button opens the menu on hover; keep it
+        // open on the first click and let a second click toggle it closed.
+        solutionsOpenedByHover = false;
+        return;
+      }
       hideSolutionsMenuImmediate();
     } else {
-      showSolutionsMenu();
+      showSolutionsMenu(false);
     }
   }
 
-  function showResourcesMenu() {
+  function showResourcesMenu(fromHover) {
     if (resourcesMenuTimer) {
       clearTimeout(resourcesMenuTimer);
       resourcesMenuTimer = null;
     }
+    var menu = document.getElementById("resources-menu");
+    var wasHidden = !menu || menu.hidden;
     hideSolutionsMenuImmediate();
     setDropdownState("resources-menu", "resources-menu-button", true);
+    if (wasHidden) {
+      resourcesOpenedByHover = Boolean(fromHover);
+    } else if (!fromHover) {
+      resourcesOpenedByHover = false;
+    }
   }
 
   function hideResourcesMenu() {
@@ -1744,9 +1769,15 @@
   function toggleResourcesMenu() {
     var menu = document.getElementById("resources-menu");
     if (menu && !menu.hidden) {
+      if (resourcesOpenedByHover) {
+        // Moving the pointer onto the button opens the menu on hover; keep it
+        // open on the first click and let a second click toggle it closed.
+        resourcesOpenedByHover = false;
+        return;
+      }
       hideResourcesMenuImmediate();
     } else {
-      showResourcesMenu();
+      showResourcesMenu(false);
     }
   }
 
@@ -1790,7 +1821,7 @@
 
       if (container) {
         container.addEventListener("focusout", function (event) {
-          if (!event.relatedTarget || !container.contains(event.relatedTarget)) {
+          if (event.relatedTarget && !container.contains(event.relatedTarget)) {
             item.hide();
           }
         });

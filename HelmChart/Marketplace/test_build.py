@@ -1060,6 +1060,27 @@ class EksAddonBuildTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.refuse_api_version_reads(chart)
 
+    def test_calls_no_lookup_against_the_cluster(self) -> None:
+        _, chart = self.built()
+
+        for template in sorted((chart / "templates").rglob("*")):
+            if template.is_file():
+                self.assertIsNone(
+                    build.LOOKUP_WORD.search(template.read_text(encoding="utf-8")),
+                    template.name,
+                )
+
+    def test_refuses_a_template_that_calls_lookup(self) -> None:
+        chart: Path = self.out / "chart"
+        (chart / "templates").mkdir(parents=True)
+        (chart / "templates" / "role.yaml").write_text(
+            '{{- if lookup "v1" "Namespace" "" "default" }}kind: Role{{- end }}\n',
+            encoding="utf-8",
+        )
+
+        with self.assertRaises(ValueError):
+            build.refuse_lookup_calls(chart)
+
     def test_ships_every_image_from_the_add_on_products_repositories(self) -> None:
         plan, _ = self.built()
         targets = {entry["key"]: entry["target"] for entry in plan}
@@ -1165,6 +1186,9 @@ class EksAddonBuildTest(unittest.TestCase):
         self.assertEqual(values.get_value(["clusterName"]), "set-by-amazon-eks")
         # The agent's role says it is the add-on, for the Compliance page (#9928).
         self.assertEqual(values.get_value(["installedAs"]), "aws-eks-addon")
+        self.assertEqual(values.get_value(["ebpf", "enabled"]), "true")
+        self.assertEqual(values.get_value(["aiAgent", "enabled"]), "true")
+        self.assertEqual(values.get_value(["cost", "enabled"]), "auto")
         self.assertEqual(values.get_value(["chartDefaultsVersion"]), "14.0.65")
 
     def test_its_configuration_schema_says_what_values_yaml_does(self) -> None:

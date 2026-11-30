@@ -851,6 +851,7 @@ describe("security-events.ejs", () => {
       `${numberWords[RECOMMENDED_THREAT_INTEL_LISTS.length]} free blocklists added in one click`,
     );
     expect(html).toContain("the indicators Google SecOps found");
+    expect(html).toContain("CrowdSec Local API decisions");
     expect(html).toContain("OneUptime curates no feed of its own");
     expect(html).not.toContain("You bring the TAXII collections");
     expect(html).not.toContain("Threat intelligence enrichment, UEBA");
@@ -864,6 +865,7 @@ describe("security-events.ejs", () => {
       ThreatIntelFeedType.List,
       ThreatIntelFeedType.Taxii,
       ThreatIntelFeedType.GoogleSecOps,
+      ThreatIntelFeedType.CrowdSec,
     ]);
   });
 
@@ -1252,7 +1254,7 @@ describe("vmware.ejs", () => {
       "Every object in your vSphere inventory, monitored",
       "From signup to a monitored vCenter in 10 minutes",
       "The monitoring vSphere deserves, without the suite",
-      "Twenty-five monitors, ready on day one",
+      "Twenty-six monitors, ready on day one",
       "Everything you need for vSphere operations",
       "A VMware dashboard in one click, or build your own",
       "vSphere alerts where your team already works",
@@ -1296,10 +1298,10 @@ describe("vmware.ejs", () => {
      */
     const templates: Array<VMwareAlertTemplate> = getAllVMwareAlertTemplates();
 
-    expect(templates.length).toBe(25);
+    expect(templates.length).toBe(26);
     // The heading and the section that leads to it say the same count.
-    expect(html).toContain("Twenty-five monitors, ready on day one");
-    expect(html).toContain("Twenty-five ready-made monitor templates");
+    expect(html).toContain("Twenty-six monitors, ready on day one");
+    expect(html).toContain("Twenty-six ready-made monitor templates");
     for (const template of templates) {
       expect(html).toContain(`<span>${escapeForHtml(template.name)}</span>`);
     }

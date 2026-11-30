@@ -339,15 +339,25 @@ agent_images() {
 }
 
 render_agent "${WORK_DIR}/agent-stock.yaml"
-assert_eq "a stock agent chart renders six images, none from the registry" "0" \
+assert_eq "a stock lightweight agent chart renders its image from outside the registry" "0" \
     "$(agent_images "${WORK_DIR}/agent-stock.yaml" | grep -c "^${REGISTRY}/" || true)"
-assert_eq "a stock agent chart runs the six images the values name" "6" \
+assert_eq "a stock lightweight agent chart runs the collector image" "1" \
     "$(agent_images "${WORK_DIR}/agent-stock.yaml" | wc -l | tr -d ' ')"
 
+render_agent "${WORK_DIR}/agent-stock-full.yaml" --set profile=full
+assert_eq "a full-profile agent chart renders six images, none from the registry" "0" \
+    "$(agent_images "${WORK_DIR}/agent-stock-full.yaml" | grep -c "^${REGISTRY}/" || true)"
+assert_eq "a full-profile agent chart runs the six images the values name" "6" \
+    "$(agent_images "${WORK_DIR}/agent-stock-full.yaml" | wc -l | tr -d ' ')"
+
 render_agent "${WORK_DIR}/agent-air-gapped.yaml" -f "$AGENT_VALUES"
-assert_eq "every image of the agent comes from ${REGISTRY}" "" \
+assert_eq "every image of the lightweight agent comes from ${REGISTRY}" "" \
     "$(agent_images "${WORK_DIR}/agent-air-gapped.yaml" | grep -v "^${REGISTRY}/" || true)"
+
+render_agent "${WORK_DIR}/agent-air-gapped-full.yaml" --set profile=full -f "$AGENT_VALUES"
+assert_eq "every image of the agent comes from ${REGISTRY}" "" \
+    "$(agent_images "${WORK_DIR}/agent-air-gapped-full.yaml" | grep -v "^${REGISTRY}/" || true)"
 assert_eq "the values move all six images" "6" \
-    "$(agent_images "${WORK_DIR}/agent-air-gapped.yaml" | wc -l | tr -d ' ')"
+    "$(agent_images "${WORK_DIR}/agent-air-gapped-full.yaml" | wc -l | tr -d ' ')"
 
 harness_report
