@@ -37,7 +37,7 @@ export default abstract class GlobalCache {
   ): Array<[Error | null, unknown]> {
     if (!results) {
       throw new DatabaseNotConnectedException(
-        "Cache pipeline did not return results",
+        "Cache pipeline did not return results.",
       );
     }
 
@@ -303,7 +303,7 @@ export default abstract class GlobalCache {
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
-      throw new DatabaseNotConnectedException("Cache is not connected");
+      throw new DatabaseNotConnectedException("Cache is not connected.");
     }
 
     const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
@@ -441,7 +441,7 @@ export default abstract class GlobalCache {
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
-      throw new DatabaseNotConnectedException("Cache is not connected");
+      throw new DatabaseNotConnectedException("Cache is not connected.");
     }
 
     const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
@@ -856,7 +856,7 @@ export default abstract class GlobalCache {
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
-      throw new DatabaseNotConnectedException("Cache is not connected");
+      throw new DatabaseNotConnectedException("Cache is not connected.");
     }
 
     const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
@@ -884,7 +884,7 @@ export default abstract class GlobalCache {
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
-      throw new DatabaseNotConnectedException("Cache is not connected");
+      throw new DatabaseNotConnectedException("Cache is not connected.");
     }
 
     if (keys.length === 1) {

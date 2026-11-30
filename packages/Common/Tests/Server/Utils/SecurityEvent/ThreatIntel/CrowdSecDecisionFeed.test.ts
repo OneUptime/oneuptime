@@ -358,7 +358,7 @@ describe("the decision stream, as a bouncer reads it", () => {
         },
         now: START,
       }),
-    ).rejects.toThrow("more than 20 MiB of decisions");
+    ).rejects.toThrow("more than 20\u00a0MiB of decisions");
   });
 
   test("an empty list written as null, as LAPI 1.6 and before write one, is none", () => {

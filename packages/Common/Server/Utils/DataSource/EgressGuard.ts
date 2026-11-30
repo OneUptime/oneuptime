@@ -439,7 +439,7 @@ export default class DataSourceEgressGuard {
           } catch {
             // Best-effort cancellation on timeout.
           }
-          reject(new BadDataException(`DNS lookup timed out for ${hostname}`));
+          reject(new BadDataException(`DNS lookup timed out for ${hostname}.`));
         }, timeoutInMs);
       },
     );
@@ -868,7 +868,7 @@ export default class DataSourceEgressGuard {
     const timeoutPromise: Promise<never> = new Promise(
       (_resolve: (value: never) => void, reject: (error: Error) => void) => {
         timeoutHandle = setTimeout(() => {
-          reject(new BadDataException(`DNS lookup timed out for ${hostname}`));
+          reject(new BadDataException(`DNS lookup timed out for ${hostname}.`));
         }, timeoutInMs);
       },
     );

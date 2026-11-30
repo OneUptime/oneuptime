@@ -49,11 +49,11 @@ export default class RunRunbook extends ComponentCode {
     );
 
     if (!outPort) {
-      throw options.onError(new BadDataException("Out port not found"));
+      throw options.onError(new BadDataException("Out port not found."));
     }
 
     if (!errorPort) {
-      throw options.onError(new BadDataException("Error port not found"));
+      throw options.onError(new BadDataException("Error port not found."));
     }
 
     try {
@@ -67,7 +67,7 @@ export default class RunRunbook extends ComponentCode {
 
       if (!ObjectID.isValidUUID(runbookIdRaw)) {
         throw new BadDataException(
-          `Runbook ID is not a valid ID: ${runbookIdRaw}`,
+          `Runbook ID is not a valid ID: ${runbookIdRaw}.`,
         );
       }
 
@@ -103,7 +103,7 @@ export default class RunRunbook extends ComponentCode {
       if (incidentIdRaw) {
         if (!ObjectID.isValidUUID(incidentIdRaw)) {
           throw new BadDataException(
-            `Incident ID is not a valid ID: ${incidentIdRaw}`,
+            `Incident ID is not a valid ID: ${incidentIdRaw}.`,
           );
         }
 
@@ -117,7 +117,7 @@ export default class RunRunbook extends ComponentCode {
       if (alertIdRaw) {
         if (!ObjectID.isValidUUID(alertIdRaw)) {
           throw new BadDataException(
-            `Alert ID is not a valid ID: ${alertIdRaw}`,
+            `Alert ID is not a valid ID: ${alertIdRaw}.`,
           );
         }
 

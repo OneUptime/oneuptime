@@ -155,7 +155,7 @@ export default class RunStepAPI {
 
     if (typeof value !== "object" || Array.isArray(value)) {
       throw new BadDataException(
-        "pinnedStepOutputs must be a JSON object mapping step IDs to their return values.",
+        "Pinned step outputs must be a JSON object mapping step IDs to their return values.",
       );
     }
 
@@ -168,7 +168,7 @@ export default class RunStepAPI {
 
     if (keys.length > 50) {
       throw new BadDataException(
-        "pinnedStepOutputs can include at most 50 upstream steps.",
+        "Pinned step outputs can include at most 50 upstream steps.",
       );
     }
 
@@ -177,12 +177,12 @@ export default class RunStepAPI {
     try {
       serialized = JSON.stringify(raw);
     } catch {
-      throw new BadDataException("pinnedStepOutputs must be valid JSON.");
+      throw new BadDataException("Pinned step outputs must be valid JSON.");
     }
 
     if (serialized.length > 100 * 1024) {
       throw new BadDataException(
-        "pinnedStepOutputs must be smaller than 100 KB.",
+        "Pinned step outputs must be smaller than 100\u00a0KB.",
       );
     }
 

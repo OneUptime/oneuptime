@@ -7803,7 +7803,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   ): Promise<Array<TBaseModel>> {
     if (!createManyBy.props.isRoot) {
       throw new NotAuthorizedException(
-        "createMany is only permitted for root internal service writes.",
+        "Bulk createMany is only permitted for root internal service writes.",
       );
     }
 
@@ -7833,7 +7833,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
         if (Array.isArray(value) && value.length > 0) {
           throw new BadDataException(
-            `createMany does not support EntityArray relation column "${column}" on ${this.model.singularName}. Use create() instead.`,
+            `Bulk createMany does not support EntityArray relation column "${column}" on ${this.model.singularName}. Use create() instead.`,
           );
         }
       }

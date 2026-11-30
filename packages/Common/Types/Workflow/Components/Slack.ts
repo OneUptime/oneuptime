@@ -32,7 +32,7 @@ const components: Array<ComponentMetadata> = [
         id: "webhook-url",
         name: translationKey("Slack Incoming Webhook URL"),
         description: translationKey(
-          "Required when no connected Slack channel is selected. Need help creating a webhook? Check docs here: https://api.slack.com/messaging/webhooks",
+          "Used when no connected Slack channel is selected. Need help creating a webhook? Check docs here: https://api.slack.com/messaging/webhooks",
         ),
         type: ComponentInputType.URL,
         required: true,

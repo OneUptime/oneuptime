@@ -183,11 +183,11 @@ export default class TransformData extends ComponentCode {
     );
 
     if (!successPort) {
-      throw options.onError(new BadDataException("Success port not found"));
+      throw options.onError(new BadDataException("Success port not found."));
     }
 
     if (!errorPort) {
-      throw options.onError(new BadDataException("Error port not found"));
+      throw options.onError(new BadDataException("Error port not found."));
     }
 
     const operation: string = (

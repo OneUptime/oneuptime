@@ -404,7 +404,7 @@ const STATUS_PAGE_SVG_BADGE_FORM: SharedForm<{ svg: string; etag: string }> = {
     };
 
     if (typeof parsed.svg !== "string" || typeof parsed.etag !== "string") {
-      throw new BadDataException("Not a status page badge");
+      throw new BadDataException("Not a status page badge.");
     }
 
     return { svg: parsed.svg, etag: parsed.etag };
@@ -422,7 +422,7 @@ const STATUS_PAGE_RSS_XML_FORM: SharedForm<{ xml: string; etag: string }> = {
     };
 
     if (typeof parsed.xml !== "string" || typeof parsed.etag !== "string") {
-      throw new BadDataException("Not a status page RSS feed");
+      throw new BadDataException("Not a status page RSS feed.");
     }
 
     return { xml: parsed.xml, etag: parsed.etag };
