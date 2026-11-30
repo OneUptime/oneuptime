@@ -2482,6 +2482,53 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   @CaptureSpan()
+  public override async compareAndSetColumnsByIdWithoutHooks(input: {
+    id: ObjectID;
+    data: PartialEntity<Model>;
+    expectedData: PartialEntity<Model>;
+    skipUpdateDateColumn?: boolean;
+  }): Promise<boolean> {
+    const updated: boolean = await super.compareAndSetColumnsByIdWithoutHooks(
+      input,
+    );
+
+    if (
+      updated &&
+      input.data &&
+      MonitorEvaluationConfigCache.touchesCachedColumn(
+        input.data as unknown as Record<string, unknown>,
+      )
+    ) {
+      await MonitorEvaluationConfigCache.invalidateMonitor(input.id);
+    }
+
+    return updated;
+  }
+
+  @CaptureSpan()
+  public override async updateColumnsByIdIfUnlockedWithoutHooks(input: {
+    id: ObjectID;
+    data: PartialEntity<Model>;
+    expectedData?: PartialEntity<Model>;
+    skipUpdateDateColumn?: boolean;
+  }): Promise<boolean> {
+    const updated: boolean =
+      await super.updateColumnsByIdIfUnlockedWithoutHooks(input);
+
+    if (
+      updated &&
+      input.data &&
+      MonitorEvaluationConfigCache.touchesCachedColumn(
+        input.data as unknown as Record<string, unknown>,
+      )
+    ) {
+      await MonitorEvaluationConfigCache.invalidateMonitor(input.id);
+    }
+
+    return updated;
+  }
+
+  @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],

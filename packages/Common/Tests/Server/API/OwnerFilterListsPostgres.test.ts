@@ -26,6 +26,7 @@ import {
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Response from "../../../Server/Utils/Response";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Entities from "../../../Models/DatabaseModels/Index";
 import Label from "../../../Models/DatabaseModels/Label";
@@ -484,6 +485,8 @@ describePostgres(
           version: 1,
         });
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     const requestOf: (body: JSONObject) => ExpressRequest = (
