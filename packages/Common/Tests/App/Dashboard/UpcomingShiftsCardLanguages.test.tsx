@@ -185,7 +185,7 @@ function instanceFor(language: string, locale: Locale): i18n {
     interpolation: { escapeValue: false },
     keySeparator: false,
     nsSeparator: false,
-    initImmediate: false,
+    initAsync: false,
   });
 
   return instance;

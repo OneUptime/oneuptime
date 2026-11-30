@@ -386,7 +386,7 @@ describe("in Persian", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
     const words: Record<string, string> = persianLocale as unknown as Record<
       string,

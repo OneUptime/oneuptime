@@ -51,7 +51,7 @@ function statusPageSpanish(): i18n {
     fallbackLng: "es",
     resources: { es: { translation: STATUS_PAGE_SPANISH } },
     interpolation: { escapeValue: false },
-    initImmediate: false,
+    initAsync: false,
   });
 
   return instance;

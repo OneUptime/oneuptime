@@ -710,7 +710,7 @@ describe("a monitor's root cause, by the reader's language", () => {
         interpolation: { escapeValue: false },
         keySeparator: false,
         nsSeparator: false,
-        initImmediate: false,
+        initAsync: false,
       });
       instances[language] = instance;
     }
