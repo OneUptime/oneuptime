@@ -300,11 +300,8 @@ work out, starts from a default for everything else, and folds what most people 
   [SmallWizardsOnePageGuard](../../packages/Common/Tests/UI/Components/Forms/SmallWizardsOnePageGuard.test.ts).
 - **A step shows at most five fields.** Enforced by
   [OverloadedFormStepsGuard](../../packages/Common/Tests/UI/Components/Forms/OverloadedFormStepsGuard.test.ts).
-- **On a create form, the primary button is only on the last step; editing an existing record saves from
-  any step, and steps 2+ offer a plain Back button.** Next and Back are never primary, and Declare
-  Incident is not on step one. Editing an existing record (`FormType.Update`) offers Save Changes on
-  every step while keeping Next available so a change on step one saves right away without walking
-  every remaining step. Enforced by
+- **The primary button is only on the last step.** Next is never primary, and Declare Incident is not
+  on step one. Enforced by
   [PrimaryActionLastStepGuard](../../packages/Common/Tests/UI/Components/Forms/PrimaryActionLastStepGuard.test.ts).
 - **No step is called "Advanced" or "More".** What is rarely needed folds inside the step it belongs
   to. Enforced by

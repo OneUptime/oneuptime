@@ -431,44 +431,21 @@ describe("A stepped form on a page", () => {
     expect(actionButton()).not.toBeInTheDocument();
   });
 
-  test("shows a plain Back button on steps 2+ and hides it on step 1", async () => {
+  test("adds no Back button, on any step (b61a6b656d)", async () => {
     const { user }: Rendered = await renderForm();
 
-    // Step 1: no Back button.
+    await typeInto("Title", "Checkout is down");
+
+    for (const step of [RESOURCES_STEP, MORE_STEP]) {
+      expect(
+        screen.queryByRole("button", { name: "Back" }),
+      ).not.toBeInTheDocument();
+      await walkTo(user, step);
+    }
+
     expect(
       screen.queryByRole("button", { name: "Back" }),
     ).not.toBeInTheDocument();
-
-    await typeInto("Title", "Checkout is down");
-    await walkTo(user, RESOURCES_STEP);
-
-    // Step 2: plain Back button returns to Step 1 without losing input.
-    const backOnStep2: HTMLElement = screen.getByRole("button", {
-      name: "Back",
-    });
-    expect(backOnStep2).toBeVisible();
-    expect(backOnStep2.className).not.toContain(PRIMARY_CLASS);
-
-    await walkTo(user, MORE_STEP);
-
-    const backOnLastStep: HTMLElement = screen.getByRole("button", {
-      name: "Back",
-    });
-    expect(backOnLastStep).toBeVisible();
-    expect(backOnLastStep.className).not.toContain(PRIMARY_CLASS);
-
-    await user.click(backOnLastStep);
-    await waitFor(() => {
-      expect(activeStep()).toBe(RESOURCES_STEP.title);
-    });
-
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    await waitFor(() => {
-      expect(activeStep()).toBe(DETAILS_STEP.title);
-    });
-    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(
-      "Checkout is down",
-    );
   });
 
   test("an answer that brings a later step into view takes the action away from the step that was last", async () => {

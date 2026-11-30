@@ -43,11 +43,11 @@ type TraceInfraModule =
 type ScrubItModule =
   typeof import("../../FeatureSet/Dashboard/src/Components/DataSecurity/TelemetryScrubIt");
 type PrivacyHubModule =
-  typeof import("../../FeatureSet/Dashboard/src/Components/Telemetry/TelemetryPrivacyRulesHub");
+  typeof import("../../FeatureSet/Dashboard/src/Components/Telemetry/TelemetryPrivacyRulesTab");
 type AddModalModule =
-  typeof import("../../FeatureSet/Dashboard/src/Components/Telemetry/AddTelemetryToDashboardModal");
+  typeof import("../../FeatureSet/Dashboard/src/Components/Telemetry/TelemetryDashboardWidgets");
 type ProfileScopeBarModule =
-  typeof import("../../FeatureSet/Dashboard/src/Components/Profiles/ProfileScopeBar");
+  typeof import("../../FeatureSet/Dashboard/src/Components/Profiles/ProfileTimeRange");
 
 let IncidentPrefill: IncidentPrefillModule;
 let TraceMarker: TraceMarkerModule;
@@ -118,13 +118,13 @@ beforeAll(async () => {
     "../../FeatureSet/Dashboard/src/Components/DataSecurity/TelemetryScrubIt"
   );
   PrivacyHub = await import(
-    "../../FeatureSet/Dashboard/src/Components/Telemetry/TelemetryPrivacyRulesHub"
+    "../../FeatureSet/Dashboard/src/Components/Telemetry/TelemetryPrivacyRulesTab"
   );
   AddModal = await import(
-    "../../FeatureSet/Dashboard/src/Components/Telemetry/AddTelemetryToDashboardModal"
+    "../../FeatureSet/Dashboard/src/Components/Telemetry/TelemetryDashboardWidgets"
   );
   ProfileScope = await import(
-    "../../FeatureSet/Dashboard/src/Components/Profiles/ProfileScopeBar"
+    "../../FeatureSet/Dashboard/src/Components/Profiles/ProfileTimeRange"
   );
 });
 
