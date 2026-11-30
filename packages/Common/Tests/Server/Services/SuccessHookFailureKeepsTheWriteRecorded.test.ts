@@ -420,10 +420,11 @@ describe.each(KINDS)(
         `delete ${RECORD_ID}`,
         `delete ${OTHER_RECORD_ID}`,
       ]);
-      expect(world.realtime).toEqual([
-        `Delete ${RECORD_ID}`,
-        `Delete ${OTHER_RECORD_ID}`,
-      ]);
+      expect(world.realtime).toEqual(
+        new kind.modelType().enableRealtimeEventsOn?.delete
+          ? [`Delete ${RECORD_ID}`, `Delete ${OTHER_RECORD_ID}`]
+          : [],
+      );
       expect(posted).toEqual([
         `${routeOf(kind)} on-delete ${RECORD_ID}`,
         `${routeOf(kind)} on-delete ${OTHER_RECORD_ID}`,
@@ -446,7 +447,11 @@ describe.each(KINDS)(
         failedAroundTheWrite("delete", HOOK_FAILURE),
       );
       expect(audited).toEqual([`delete ${RECORD_ID}`]);
-      expect(world.realtime).toEqual([`Delete ${RECORD_ID}`]);
+      expect(world.realtime).toEqual(
+        new kind.modelType().enableRealtimeEventsOn?.delete
+          ? [`Delete ${RECORD_ID}`]
+          : [],
+      );
     });
   },
 );
@@ -526,10 +531,11 @@ describe("a delete that succeeds", () => {
         `delete ${RECORD_ID}`,
         `delete ${OTHER_RECORD_ID}`,
       ]);
-      expect(world.realtime).toEqual([
-        `Delete ${RECORD_ID}`,
-        `Delete ${OTHER_RECORD_ID}`,
-      ]);
+      expect(world.realtime).toEqual(
+        new kind.modelType().enableRealtimeEventsOn?.delete
+          ? [`Delete ${RECORD_ID}`, `Delete ${OTHER_RECORD_ID}`]
+          : [],
+      );
       expect(posted).toEqual([
         `${routeOf(kind)} on-delete ${RECORD_ID}`,
         `${routeOf(kind)} on-delete ${OTHER_RECORD_ID}`,

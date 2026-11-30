@@ -7,6 +7,7 @@ jest.mock("isolated-vm", () => {
 });
 
 import { describe, expect, test } from "@jest/globals";
+import { readStatementValues } from "../../Helpers/StatementEcho";
 import { DETECTION_REAL_TIME_RULES_MAX } from "../../../Types/SecurityEvent/RealTimeDetection";
 import { Lexer, Token, Tokens } from "marked";
 import { markdownTableCell } from "../../../Utils/Markdown/MarkdownTableCell";
@@ -311,7 +312,7 @@ function compileLine(line: string): Statement {
 }
 
 function paramValues(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 function yamlBlocks(markdown: string): Array<string> {
@@ -941,8 +942,10 @@ describe("Detection Rules guide: the modifier table", () => {
      */
     expand: (statement: Statement) => {
       expect(statement.query).toContain("lowerUTF8(");
-      expect(statement.query).toContain(" IN {");
-      expect(statement.query).toContain(" LIKE {");
+      expect(statement.query).toContain(
+        " IN (SELECT arrayJoin(CAST(unhex(identity(",
+      );
+      expect(statement.query).toContain(" LIKE unhex(identity(");
       expect(paramValues(statement)).toEqual(
         expect.arrayContaining([["alice@example.com"], "svc-%"]),
       );

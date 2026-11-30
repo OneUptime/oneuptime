@@ -262,7 +262,8 @@ describe("LogService.toUnresolvedAttributeGroupStatement", () => {
 
     expect(statement.query).not.toContain(hostile);
     expect(statement.query).not.toContain("OR '1'='1");
-    expect(paramValues(statement)).toContain(hostile);
+    // Hostile scan text is kept out of the plan as a single-element set (#11622).
+    expect(paramValues(statement)).toContainEqual([hostile]);
     expect(paramValues(statement)).toContain("x'] = '' OR '1'='1");
   });
 

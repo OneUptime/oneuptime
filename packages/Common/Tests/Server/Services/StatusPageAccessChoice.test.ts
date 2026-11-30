@@ -410,8 +410,14 @@ describe("the server lets in whoever the choice says", () => {
         await readAccess(page, unlockedRequest());
 
       if (to === StatusPageAccess.Anyone) {
-        expect(anonymous).toEqual({ hasReadAccess: true });
-        expect(unlocked).toEqual({ hasReadAccess: true });
+        expect(anonymous).toEqual({
+          hasReadAccess: true,
+          isOpenToEveryone: true,
+        });
+        expect(unlocked).toEqual({
+          hasReadAccess: true,
+          isOpenToEveryone: true,
+        });
         return;
       }
 

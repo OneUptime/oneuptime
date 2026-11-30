@@ -29,6 +29,7 @@ import { SecurityEntityType } from "../../../../Types/SecurityCase/SecurityEntit
 import { SigmaWatchlist } from "../../../../Types/SecurityEvent/SecurityWatchlist";
 import { SigmaCorrelationStep } from "../../../../Types/SecurityEvent/SigmaCorrelation";
 import { getJestSpyOn } from "../../../Spy";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 import {
   afterEach,
   beforeEach,
@@ -202,9 +203,9 @@ describe("a run of a rule that reads a watchlist", () => {
       .calls[0]![0] as FindDetectionMatchesData;
 
     expect(data.whereFragment.query).toContain(
-      "lowerUTF8(principalUser) IN {p1:Array(String)}",
+      "lowerUTF8(principalUser) IN (SELECT arrayJoin(CAST(unhex(identity({p1:String})), 'Array(String)')))",
     );
-    expect(Object.values(data.whereFragment.query_params)).toContainEqual([
+    expect(readStatementValues(data.whereFragment)).toContainEqual([
       "alice",
       "bob",
     ]);

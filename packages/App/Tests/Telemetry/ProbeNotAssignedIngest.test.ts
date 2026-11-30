@@ -38,10 +38,12 @@ jest.mock("Common/Server/Infrastructure/QueueWorker", () => {
     __esModule: true,
     default: {
       getWorker: (
-        _name: unknown,
+        name: unknown,
         handler: (job: unknown) => Promise<void>,
       ): void => {
-        capturedHandler = handler;
+        if (name === "MonitorIngest" || !capturedHandler) {
+          capturedHandler = handler;
+        }
       },
     },
   };
@@ -491,7 +493,9 @@ describe("a failure that is not this refusal", () => {
       "Connection terminated unexpectedly",
     );
 
-    expect(error).toHaveBeenCalledWith("Error processing telemetry job:");
+    expect(error).toHaveBeenCalledWith(
+      "Error processing telemetry job on MonitorIngest:",
+    );
     expect(release).toHaveBeenCalledWith(MUTEX);
     expect(warningsNaming("The result was refused.")).toHaveLength(0);
   });
@@ -1011,7 +1015,9 @@ describe("a monitor test's result for a test the probe was not handed (issue #85
       capturedHandler!(probeJob({ jobType: "monitor-test" })),
     ).rejects.toThrow("Connection terminated unexpectedly");
 
-    expect(error).toHaveBeenCalledWith("Error processing telemetry job:");
+    expect(error).toHaveBeenCalledWith(
+      "Error processing telemetry job on MonitorIngest:",
+    );
     expect(warningsNaming(NOT_HANDED)).toHaveLength(0);
   });
 });

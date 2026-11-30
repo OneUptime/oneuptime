@@ -260,9 +260,19 @@ describe.each(SERVICES)(
       test("an edit of something else reads no row", async () => {
         const held: ReturnType<typeof jest.spyOn> = holdRows([]);
 
-        await expect(update({ subdomain: "status" })).resolves.toBeDefined();
+        await expect(update({ isCnameVerified: true })).resolves.toBeDefined();
 
         expect(held).not.toHaveBeenCalled();
+      });
+
+      test("an edit of subdomain does not read the uploaded certificate columns", async () => {
+        const held: ReturnType<typeof jest.spyOn> = holdRows([]);
+
+        await expect(update({ subdomain: "status" })).resolves.toBeDefined();
+
+        for (const call of held.mock.calls) {
+          expect(call[1]).not.toEqual(UPLOADED_CERTIFICATE_SELECT);
+        }
       });
     });
   },

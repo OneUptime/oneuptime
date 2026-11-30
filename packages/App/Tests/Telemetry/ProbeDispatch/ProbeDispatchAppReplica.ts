@@ -9,6 +9,7 @@ import Express, {
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import ProbeSchedulingLane from "Common/Server/Utils/Probe/ProbeSchedulingLane";
 import ProbeSchedulingLimiterInstance from "Common/Server/Utils/Probe/ProbeSchedulingLimiter";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -579,8 +580,14 @@ async function main(): Promise<void> {
         server.getConnections((_error: Error | null, open: number): void => {
           const sample: AppReplicaSample = {
             replica: REPLICA,
-            running: ProbeSchedulingLimiterInstance.runningCount(),
-            waiting: ProbeSchedulingLimiterInstance.waitingCount(),
+            running: ProbeSchedulingLimiterInstance.runningCount(
+              undefined,
+              ProbeSchedulingLane.MonitorList,
+            ),
+            waiting: ProbeSchedulingLimiterInstance.waitingCount(
+              undefined,
+              ProbeSchedulingLane.MonitorList,
+            ),
             monitorListAnswered: monitorListAnswered,
             connectionsAccepted: connectionsAccepted,
             connectionsOpen: open || 0,

@@ -4,6 +4,7 @@ import { AddFormBranding1797700000000 } from "../../../../Server/Infrastructure/
 import { AddFormTemplates1799500000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1799500000000-AddFormTemplates";
 import { AddFormPrivateUsersAndSingleSignOn1809187140120 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187140120-AddFormPrivateUsersAndSingleSignOn";
 import { AddFormSubmissionAlert1809187540760 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187540760-AddFormSubmissionAlert";
+import { AddFormFollowUps1809188000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188000000-AddFormFollowUps";
 import {
   LEGACY_PERMISSION_RENAMES,
   MigrateIncidentFormsToForms1797400000000,
@@ -248,6 +249,17 @@ const ADDED_LATER: Array<{
     migration: new AddFormSubmissionAlert1809187540760(),
     table: "FormSubmission",
     columns: ["alertId"],
+  },
+  {
+    // Form follow-ups switch on Form and created record title on FormSubmission.
+    migration: new AddFormFollowUps1809188000000(),
+    table: "Form",
+    columns: ["enableFollowUps"],
+  },
+  {
+    migration: new AddFormFollowUps1809188000000(),
+    table: "FormSubmission",
+    columns: ["title"],
   },
 ];
 

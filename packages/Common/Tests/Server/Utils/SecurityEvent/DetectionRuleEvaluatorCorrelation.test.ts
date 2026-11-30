@@ -33,6 +33,7 @@ import DetectionRuleService from "../../../../Server/Services/DetectionRuleServi
 import DetectionRuleExceptionService from "../../../../Server/Services/DetectionRuleExceptionService";
 import DetectionRuleException from "../../../../Models/DatabaseModels/DetectionRuleException";
 import { DetectionRuleExceptionKind } from "../../../../Types/SecurityEvent/DetectionRuleException";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 import SecurityEventService, {
   DetectionMatchGroup,
   FindDetectionArrivalWindowsData,
@@ -548,9 +549,7 @@ detection:
     expect(input.restrictTo!.query).toContain("NOT ((");
     // An address range: matched as one, on text that is an address.
     expect(input.restrictTo!.query).toContain("isIPAddressInRange(");
-    expect(Object.values(input.restrictTo!.query_params)).toContain(
-      "203.0.113.0/24",
-    );
+    expect(readStatementValues(input.restrictTo!)).toContain("203.0.113.0/24");
     expect(result.exceptionsApplied).toBe(1);
   });
 });

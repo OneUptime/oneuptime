@@ -148,14 +148,16 @@ export default class Queue {
     typeof setInterval
   > | null = null;
 
-  private static readonly SCHEDULE_CLAIMED_QUEUES: ReadonlyArray<QueueName> = [
-    QueueName.Worker,
-    QueueName.WorkerCritical,
-    QueueName.WorkerNotifications,
-  ];
+  private static getScheduleClaimedQueues(): ReadonlyArray<QueueName> {
+    return [
+      QueueName.Worker,
+      QueueName.WorkerCritical,
+      QueueName.WorkerNotifications,
+    ];
+  }
 
   public static isScheduleClaimedQueue(queueName: QueueName): boolean {
-    return this.SCHEDULE_CLAIMED_QUEUES.includes(queueName);
+    return this.getScheduleClaimedQueues().includes(queueName);
   }
 
   private static getScheduleClaimKey(
@@ -244,7 +246,7 @@ export default class Queue {
 
   // Claims again every schedule this process holds. Never throws.
   public static async refreshScheduleClaims(): Promise<void> {
-    for (const queueName of this.SCHEDULE_CLAIMED_QUEUES) {
+    for (const queueName of this.getScheduleClaimedQueues()) {
       const held: Array<{
         jobName: string;
         data: JSONObject;

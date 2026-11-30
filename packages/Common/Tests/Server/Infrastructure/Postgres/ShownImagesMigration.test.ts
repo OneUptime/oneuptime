@@ -58,6 +58,11 @@ const IMAGE_COLUMNS_ADDED_LATER: Array<{ column: string; migration: string }> =
       column: "FormSubmissionMessage.message",
       migration: "1809188000000-AddFormFollowUps.ts",
     },
+    // Service catalog custom fields (#11677), added after the backfill.
+    {
+      column: "Service.customFields",
+      migration: "1809188140000-AddServiceCatalogMetadataAndCustomFields.ts",
+    },
   ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

@@ -186,6 +186,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  SafeWebhookRequest.destroyPooledAgents();
   jest.restoreAllMocks();
 
   for (const [name, value] of Object.entries(savedEnv)) {
