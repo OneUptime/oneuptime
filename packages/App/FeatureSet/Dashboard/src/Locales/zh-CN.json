@@ -70233,5 +70233,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "此服务器目前无法发送电子邮件，因此成员的电子邮件步骤不会被发送。请联系服务器管理员设置电子邮件。",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "此服务器目前无法发送电子邮件，因此成员的电子邮件步骤不会被发送。请在 Admin Dashboard 中设置电子邮件。",
   "A scrub rule hid the user from every event of this case.": "清除规则在此案例的每个事件中都隐藏了该用户。",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "如果这些事件背后的账户已失陷，请在你的身份提供商或应用自身的日志中找到该账户，然后暂停它并结束其会话。"
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "如果这些事件背后的账户已失陷，请在你的身份提供商或应用自身的日志中找到该账户，然后暂停它并结束其会话。",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "需要创建事件、警报或维护事件的权限才能创建表单。"
 }

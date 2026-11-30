@@ -70233,5 +70233,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "このサーバーは現在メールを送信できないため、メンバーのメールステップは送信されません。サーバー管理者にメールの設定を依頼してください。",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "このサーバーは現在メールを送信できないため、メンバーのメールステップは送信されません。Admin Dashboard でメールを設定してください。",
   "A scrub rule hid the user from every event of this case.": "スクラブルールにより、このケースのすべてのイベントでユーザーが非表示になっています。",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "これらのイベントの背後にあるアカウントが侵害されている場合は、ID プロバイダーまたはアプリ自体のログでアカウントを特定し、停止してセッションを終了します。"
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "これらのイベントの背後にあるアカウントが侵害されている場合は、ID プロバイダーまたはアプリ自体のログでアカウントを特定し、停止してセッションを終了します。",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "フォームを作成するには、インシデント、アラート、またはメンテナンスイベントを作成する権限が必要です。"
 }

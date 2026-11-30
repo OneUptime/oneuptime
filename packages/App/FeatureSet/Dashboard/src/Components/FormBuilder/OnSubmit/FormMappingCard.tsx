@@ -158,8 +158,8 @@ const FormMappingCard: FunctionComponent<ComponentProps> = (
 
   /*
    * Edit Form, then what setting a form up for its target takes: changing
-   * how an alert form makes its alerts takes permission to create alerts,
-   * as the server asks (FormService.assertMaySetUpTarget).
+   * how a form makes its records takes permission to create that kind of
+   * record, as the server asks (FormService.assertMaySetUpTarget).
    */
   const formUpdateGate: PermissionGateResult = PermissionGate.check(
     new Form(),

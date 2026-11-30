@@ -70233,5 +70233,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Этот сервер сейчас не может отправлять почту, поэтому шаги почты участников не отправляются. Попросите администратора сервера настроить почту.",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Этот сервер сейчас не может отправлять почту, поэтому шаги почты участников не отправляются. Настройте почту в Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "Правило очистки скрыло пользователя во всех событиях этого кейса.",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Если учётная запись, стоящая за этими событиями, скомпрометирована, найдите её в журналах своего поставщика удостоверений или своего приложения, затем заблокируйте её и завершите её сеансы."
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Если учётная запись, стоящая за этими событиями, скомпрометирована, найдите её в журналах своего поставщика удостоверений или своего приложения, затем заблокируйте её и завершите её сеансы.",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "Чтобы создать форму, нужно разрешение на создание инцидентов, оповещений или событий обслуживания."
 }
