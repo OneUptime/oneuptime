@@ -84,6 +84,7 @@ export const CODE_TASK_FIX_TURN_SELECT: Select<AIRun> = {
   triggeredByAlertId: true,
   triggeredByAiInsightId: true,
   triggeredBySecurityCaseId: true,
+  triggeredByDataSecurityIssueId: true,
   taskContext: true,
   llmProviderId: true,
   carriedIncidentIds: true,
@@ -258,6 +259,12 @@ export default class CodeTaskFixRetry {
     // A fix asked from a security case stays the case's: its pull request is too (#10347).
     if (data.turn.triggeredBySecurityCaseId) {
       run.triggeredBySecurityCaseId = data.turn.triggeredBySecurityCaseId;
+    }
+
+    // A fix asked for a Data Security issue keeps its issue link on retries (#10456).
+    if (data.turn.triggeredByDataSecurityIssueId) {
+      run.triggeredByDataSecurityIssueId =
+        data.turn.triggeredByDataSecurityIssueId;
     }
 
     if (data.turn.llmProviderId) {
