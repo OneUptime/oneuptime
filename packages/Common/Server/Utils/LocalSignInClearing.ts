@@ -773,6 +773,7 @@ export default class LocalSignInClearing {
       data: {
         password: null!,
         passwordSalt: null!,
+        isPasswordGenerated: false,
         resetPasswordToken: null!,
         resetPasswordExpires: null!,
         magicLinkToken: null!,

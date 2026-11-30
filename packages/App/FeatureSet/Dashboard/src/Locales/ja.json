@@ -45216,6 +45216,7 @@
   "Set a first report date to schedule one.": "スケジュールするには、最初のレポートの日付を設定してください。",
   "Set a later expiry date in this key's details above, or send with another key.": "上にあるこのキーの詳細でもっと後の有効期限を設定するか、別のキーで送信してください。",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "代わりに、サインインページの「パスワードをお忘れですか？」でパスワードを設定し、そのパスワードで本人確認してください。",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "OneUptime のパスワードを設定したことがない場合は、サインインページの「パスワードをお忘れですか？」で設定し、そのパスワードで本人確認してください。",
   "Set a reliability target, and know before you miss it.": "信頼性の目標を設定し、達成できなくなる前に知ることができます。",
   "Set a warning or a critical value to color this column.": "この列を色分けするには、警告または重大のしきい値を設定してください。",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "appArmorProfile.type を RuntimeDefault または Localhost に設定するか、削除してください。",

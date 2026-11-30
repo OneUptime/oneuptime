@@ -6342,7 +6342,37 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       this.stampCreatedByActor(data, props);
     }
 
+    /*
+     * Any update that writes or clears `password` on a model that tracks
+     * generated passwords (User.isPasswordGenerated, #10528) clears the flag
+     * in the same statement — even when `ignoreHooks: true` skipped
+     * `onUpdatePermitted`.
+     */
+    if (isUpdate) {
+      this.clearGeneratedPasswordFlagOnPasswordWrite(
+        data as Record<string, unknown>,
+      );
+    }
+
     return data;
+  }
+
+  /*
+   * Clears `isPasswordGenerated` on any update that writes or clears
+   * `password` (User.isPasswordGenerated, #10528), so root, profile, reset
+   * link, Set Password, clearing settings and hook-free password writes all
+   * leave the account with `isPasswordGenerated: false` in the same UPDATE.
+   */
+  private clearGeneratedPasswordFlagOnPasswordWrite(
+    values: Record<string, unknown>,
+  ): void {
+    if (
+      this.model.hasColumn("isPasswordGenerated") &&
+      Object.prototype.hasOwnProperty.call(values, "password") &&
+      values["password"] !== undefined
+    ) {
+      values["isPasswordGenerated"] = false;
+    }
   }
 
   /*
@@ -15991,6 +16021,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     const values: ObjectLiteral = this.truncateStringColumnsToMaxLength({
       ...((data || {}) as ObjectLiteral),
     });
+
+    this.clearGeneratedPasswordFlagOnPasswordWrite(values);
 
     return (await this.encrypt(
       values as PartialEntity<TBaseModel>,

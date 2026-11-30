@@ -84,4 +84,49 @@ describe("a Vercel session's status, sent and read back", () => {
     expect(read?.signInAgain?.route).toBeNull();
     expect(read?.signInAgain?.provider).toBe(SignInAgainProvider.Vercel);
   });
+
+  test("signedInWithProvider round-trips when true and is omitted otherwise (#10528)", () => {
+    const providerSessionStatus: ReauthenticationStatus = {
+      isConfirmed: false,
+      confirmedUntil: null,
+      windowInMinutes: 10,
+      methods: {
+        password: true,
+        secondStep: null,
+        passkey: false,
+        signInAgain: false,
+      },
+      signInAgain: null,
+      signedInWithProvider: true,
+    };
+
+    const serialized: unknown = JSON.parse(
+      JSON.stringify(reauthenticationStatusToJSON(providerSessionStatus)),
+    );
+    expect(serialized).toHaveProperty("signedInWithProvider", true);
+    expect(readReauthenticationStatus(serialized)).toEqual(
+      providerSessionStatus,
+    );
+
+    const passwordSessionStatus: ReauthenticationStatus = {
+      isConfirmed: false,
+      confirmedUntil: null,
+      windowInMinutes: 10,
+      methods: {
+        password: true,
+        secondStep: null,
+        passkey: false,
+        signInAgain: false,
+      },
+      signInAgain: null,
+    };
+
+    const passwordSerialized: unknown = JSON.parse(
+      JSON.stringify(reauthenticationStatusToJSON(passwordSessionStatus)),
+    );
+    expect(passwordSerialized).not.toHaveProperty("signedInWithProvider");
+    expect(readReauthenticationStatus(passwordSerialized)).toEqual(
+      passwordSessionStatus,
+    );
+  });
 });

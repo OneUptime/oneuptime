@@ -4429,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "Vous vous êtes connecté avec Vercel, qui ne peut pas confirmer que c'est bien vous : on ne peut pas demander à Vercel de vous faire vous reconnecter, et il n'indique pas quand vous vous êtes connecté.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "Choisissez plutôt Se connecter autrement, et connectez-vous avec un lien envoyé par e-mail.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Définissez plutôt un mot de passe avec Mot de passe oublié ? sur la page de connexion, puis confirmez avec lui que c'est bien vous.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Vous n'avez jamais défini de mot de passe OneUptime ? Définissez-en un avec Mot de passe oublié ? sur la page de connexion, puis confirmez avec lui que c'est bien vous.",
   "Enter your password to delete your account.": "Saisissez votre mot de passe pour supprimer votre compte.",
   "Enter your password and a code from your authenticator app to delete your account.": "Saisissez votre mot de passe et un code de votre application d'authentification pour supprimer votre compte.",
   "Enter your password, then use your security key, to delete your account.": "Saisissez votre mot de passe, puis utilisez votre clé de sécurité, pour supprimer votre compte.",
