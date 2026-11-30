@@ -26,14 +26,17 @@ interface FakeRequest extends EventEmitter {
   body?: unknown;
   headers: Record<string, string>;
   destroy: () => void;
+  pause: () => void;
   resume: () => void;
   destroyed: boolean;
+  paused: boolean;
   resumed: boolean;
 }
 
 interface FakeResponse {
   statusCode: number;
   headersSent: boolean;
+  shouldKeepAlive: boolean;
   jsonBody: unknown;
   status: (code: number) => FakeResponse;
   json: (body: unknown) => FakeResponse;
@@ -44,9 +47,13 @@ function buildRequest(headers?: Record<string, string>): FakeRequest {
 
   req.headers = headers || {};
   req.destroyed = false;
+  req.paused = false;
   req.resumed = false;
   req.destroy = (): void => {
     req.destroyed = true;
+  };
+  req.pause = (): void => {
+    req.paused = true;
   };
   req.resume = (): void => {
     req.resumed = true;
@@ -59,6 +66,7 @@ function buildResponse(): FakeResponse {
   const res: FakeResponse = {
     statusCode: 0,
     headersSent: false,
+    shouldKeepAlive: true,
     jsonBody: undefined,
     status: (code: number): FakeResponse => {
       res.statusCode = code;
@@ -261,7 +269,7 @@ describe("OtelRequestMiddleware.parseBody - the cap", () => {
     expect(harness.nextCalls).toEqual([undefined]);
   });
 
-  test("the 413 is answered, the socket is not destroyed, and the rest is drained", async () => {
+  test("REGRESSION (#10826): the 413 is answered, the socket is not torn down, and reading stops instead of draining", async () => {
     const harness: Harness = start();
 
     harness.req.emit("data", Buffer.alloc(MAX_OTLP_REQUEST_BYTES + 1));
@@ -271,11 +279,14 @@ describe("OtelRequestMiddleware.parseBody - the cap", () => {
     expect(harness.res.statusCode).toBe(413);
     /*
      * A destroyed socket reads as a network error, and OTel exporters
-     * retry those. 413 is a 4xx, which the spec tells them not to retry -
-     * so a misconfigured batch size stops instead of looping.
+     * retry those. stopReadingRequestBody pauses the request and sets
+     * Connection: close (shouldKeepAlive = false) so the exporter reads the
+     * non-retryable 413 and the server does not drain the rest of the body.
      */
     expect(harness.req.destroyed).toBe(false);
-    expect(harness.req.resumed).toBe(true);
+    expect(harness.req.paused).toBe(true);
+    expect(harness.req.resumed).toBe(false);
+    expect(harness.res.shouldKeepAlive).toBe(false);
   });
 
   test("data arriving after the 413 does not produce a second response", async () => {

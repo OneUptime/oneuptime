@@ -65,6 +65,7 @@ const PARTS_OF_LINT_PROJECT: Record<string, Array<string>> = {
     "tsconfig.tests.server-utils-p-z.json",
     "tsconfig.tests.server-utils-ai.json",
   ],
+  "Tests/Types/tsconfig.json": ["tsconfig.tests.types.json"],
   "Tests/tsconfig.json": ["tsconfig.tests.rest.json"],
 };
 

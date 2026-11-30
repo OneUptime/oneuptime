@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "自 {{date}} 起有 {{count}} 個請求被拒絕，最近一次在{{time}}。",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "自 {{date}} 起有 {{count}} 個請求被拒絕，最近一次在{{time}}。",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}：OneUptime 仍在儲存此專案已傳送的資料，因此暫時拒絕接收新資料。傳送方會重試被拒絕的內容，因此資料會延遲到達，除非傳送方先放棄重試。",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}：OneUptime 的遙測佇列幾乎已滿，因此暫時拒絕接收所有專案的新資料。傳送方會重試被拒絕的內容，因此資料會延遲到達，除非傳送方先放棄重試。"
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}：OneUptime 的遙測佇列幾乎已滿，因此暫時拒絕接收所有專案的新資料。傳送方會重試被拒絕的內容，因此資料會延遲到達，除非傳送方先放棄重試。",
+  "Click any image in the visual editor to resize it.": "在視覺化編輯器中點擊任意圖片以調整其大小。",
+  "Drag to resize. Double-click to reset.": "拖曳以調整大小。按兩下以重設。",
+  "Image size": "圖片尺寸",
+  "Original size": "原始尺寸",
+  "Reset to original size": "重設為原始尺寸",
+  "Resize image": "調整圖片大小",
+  "Insert link": "插入連結",
+  "Edit link": "編輯連結",
+  "Remove link": "移除連結",
+  "Open link": "開啟連結",
+  "Enter a valid URL.": "請輸入有效的 URL。",
+  "Optional display text": "選填顯示文字",
+  "Remove image": "移除圖片",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首輸入 #、-、1.、[] 或 > 後按空白鍵，即可邊輸入邊格式化。"
 }

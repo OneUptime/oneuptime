@@ -33,6 +33,8 @@ import { processTelemetryMonitorEvaluationFromQueue } from "../../../Workers/Job
 import { processMonitorSweepEvaluationFromQueue } from "../../../Workers/Utils/ProcessMonitorSweepEvaluation";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import logger from "Common/Server/Utils/Logger";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import UnknownQueueJob from "Common/Server/Infrastructure/UnknownQueueJob";
@@ -255,13 +257,31 @@ async function resolveOtelBody(
   /*
    * Only a body counted against an ingestion budget, or attributed to its
    * resources, needs its inflated size measured; every other job decodes
-   * exactly as it did before budgets existed.
+   * exactly as it did before budgets existed. Record decoded byte volume as
+   * an OTel metric either way so OneUptime's own observability sees the true
+   * decompressed ingest throughput.
    */
+  const signalLabel: string = String(jobData.type || "unknown").toLowerCase();
+
   if (!jobData.ingestionBudgetCharge && !options.isMeasured) {
     const body: JSONObject =
       await OtelPayloadDecoder.decodeFromQueue(decodeInput);
 
-    options.onDecodedBytes?.(estimateDecodedPayloadBytes(body));
+    const estimatedBytes: number = estimateDecodedPayloadBytes(body);
+    options.onDecodedBytes?.(estimatedBytes);
+
+    try {
+      const attrs: Record<string, string> = {
+        "telemetry.signal": signalLabel,
+      };
+      AppMetrics.getIngestDecodedBytesCounter().add(estimatedBytes, attrs);
+      AppMetrics.getIngestDecodedSizeHistogram().record(estimatedBytes, attrs);
+      SpanUtil.addAttributesToCurrentSpan({
+        "telemetry.decoded_bytes": estimatedBytes,
+      });
+    } catch {
+      // Self-observability must never break OTLP decode.
+    }
 
     applyPinnedServiceName(body, jobData);
 
@@ -271,11 +291,29 @@ async function resolveOtelBody(
   const decoded: OtelDecodedPayload =
     await OtelPayloadDecoder.decodeFromQueueMeasured(decodeInput);
 
-  options.onDecodedBytes?.(
+  const measuredOrEstimatedBytes: number =
     decoded.decodedBytes !== null
       ? decoded.decodedBytes
-      : estimateDecodedPayloadBytes(decoded.body),
-  );
+      : estimateDecodedPayloadBytes(decoded.body);
+
+  options.onDecodedBytes?.(measuredOrEstimatedBytes);
+
+  try {
+    const attrs: Record<string, string> = { "telemetry.signal": signalLabel };
+    AppMetrics.getIngestDecodedBytesCounter().add(
+      measuredOrEstimatedBytes,
+      attrs,
+    );
+    AppMetrics.getIngestDecodedSizeHistogram().record(
+      measuredOrEstimatedBytes,
+      attrs,
+    );
+    SpanUtil.addAttributesToCurrentSpan({
+      "telemetry.decoded_bytes": measuredOrEstimatedBytes,
+    });
+  } catch {
+    // Self-observability must never break OTLP decode.
+  }
 
   /*
    * Only a body counted at an estimate has a charge to settle (one counted
@@ -588,6 +626,16 @@ export function createTelemetryJobHandler(
     );
 
     const jobData: TelemetryIngestJobData = job.data as TelemetryIngestJobData;
+
+    SpanUtil.addAttributesToCurrentSpan({
+      "telemetry.type": String(jobData?.type || "unknown"),
+      ...(jobData?.bodyFormat
+        ? { "telemetry.body_format": jobData.bodyFormat }
+        : {}),
+      ...(jobData?.bodyEncoding
+        ? { "telemetry.body_encoding": jobData.bodyEncoding }
+        : {}),
+    });
 
     const unknownToThisRelease: string | null =
       describeUnknownTelemetryJob(jobData);

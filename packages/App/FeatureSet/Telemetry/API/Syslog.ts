@@ -12,6 +12,7 @@ import Express, {
   RequestHandler,
 } from "Common/Server/Utils/Express";
 import SyslogIngestService from "../Services/SyslogIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 
@@ -43,6 +44,7 @@ const readSyslogBody: RequestHandler = RequestBodyAfterAuthentication.readBody(
 router.post(
   "/syslog/v1/logs",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("logs", TelemetryIngestSurface.Syslog),
   setSyslogProductType,
   TelemetryIngest.forSurface(TelemetryIngestSurface.Syslog, readSyslogBody),
   async (

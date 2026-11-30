@@ -1,4 +1,5 @@
 import { getMessageIdStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import {
   SMSDefaultCostInCents,
   SMSHighRiskCostInCents,
@@ -77,6 +78,7 @@ import { MessageInstance } from "twilio/lib/rest/api/v2010/account/message";
 import { countSmsSegments } from "Common/Utils/Sms/SmsSegments";
 
 export default class SmsService {
+  @CaptureSpan()
   public static async sendSms(
     to: Phone,
     message: string,

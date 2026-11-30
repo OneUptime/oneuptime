@@ -1865,6 +1865,10 @@ export default class MonitorResourceUtil {
                     `${monitor.id?.toString()} - failed to flush verdict-changed lastMonitoringLog for probe ${currentProbeIdForVerdict.toString()}`,
                   );
                   logger.error(err);
+                } else {
+                  logger.debug(
+                    `${monitor.id?.toString()} - skipped verdict-changed lastMonitoringLog flush due to Postgres lock contention for probe ${currentProbeIdForVerdict.toString()}`,
+                  );
                 }
               }
             }

@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{count}} anmodninger afvist siden {{date}}, den seneste {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} anmodning afvist siden {{date}}, den seneste {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime er stadig ved at gemme de data, dette projekt allerede har sendt, så nye data afvises indtil videre. Afsendere prøver igen med det, der afvises, så det kommer for sent, medmindre en afsender giver op inden da.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptimes telemetrikø er næsten fuld, så nye data fra alle projekter afvises indtil videre. Afsendere prøver igen med det, der afvises, så det kommer for sent, medmindre en afsender giver op inden da."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptimes telemetrikø er næsten fuld, så nye data fra alle projekter afvises indtil videre. Afsendere prøver igen med det, der afvises, så det kommer for sent, medmindre en afsender giver op inden da.",
+  "Click any image in the visual editor to resize it.": "Klik på et billede i den visuelle editor for at ændre dets størrelse.",
+  "Drag to resize. Double-click to reset.": "Træk for at ændre størrelsen. Dobbeltklik for at nulstille.",
+  "Image size": "Billedstørrelse",
+  "Original size": "Oprindelig størrelse",
+  "Reset to original size": "Nulstil til oprindelig størrelse",
+  "Resize image": "Ændr billedstørrelse",
+  "Insert link": "Indsæt link",
+  "Edit link": "Rediger link",
+  "Remove link": "Fjern link",
+  "Open link": "Åbn link",
+  "Enter a valid URL.": "Indtast en gyldig URL.",
+  "Optional display text": "Valgfri visningstekst",
+  "Remove image": "Fjern billede",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start en linje med #, -, 1., [] eller > efterfulgt af mellemrum for at formatere, mens du skriver."
 }

@@ -99,7 +99,7 @@ https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
 | `application/cloudevents+json` 或其他 `+json` 类型 | 解析后的 JSON：Azure Event Grid 就是这样投递 CloudEvents 的。 |
 | 其他任何类型，或没有 | 空请求体（`{}`），因此对 `requestBody` 的引用都不会被解析，模板会将其原样保留。 |
 
-最多接受 50 MB 的请求体；更大的会以 `413` 拒绝。不要用 `Content-Encoding: gzip` 压缩请求体：那样它不会以 JSON 形式保存，其中的路径也无法解析。
+最多接受 50 MB 的请求体；更大的会以 `413` 拒绝。使用 `Content-Encoding: gzip` 压缩的请求体会被解压（最多 50 MB）并按其内容类型解析，与未压缩的请求体相同。
 
 ### 发送心跳
 

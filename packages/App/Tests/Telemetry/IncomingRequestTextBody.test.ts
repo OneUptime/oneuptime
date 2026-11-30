@@ -17,6 +17,7 @@ import fs from "fs";
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
 import path from "path";
+import zlib from "zlib";
 
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
@@ -119,6 +120,15 @@ beforeAll(async () => {
       .mockImplementation((async () => {}) as never);
 
     const Express: AnyModule = require_("Common/Server/Utils/Express");
+    const AppBodyParsers: AnyModule = require_(
+      "Common/Server/Middleware/AppBodyParsers",
+    ).default;
+    const { LARGE_REQUEST_BODY_LIMIT }: AnyModule = require_(
+      "Common/Server/Utils/RequestBodyLimit",
+    );
+    const { readRequestBodyRefusal }: AnyModule = require_(
+      "Common/Server/Utils/RequestBodyRefusal",
+    );
     const app: AnyModule = Express.createExpressApp();
     const route: AnyModule = require_(
       "../../FeatureSet/Telemetry/API/IncomingRequestIngest/IncomingRequest",
@@ -126,10 +136,26 @@ beforeAll(async () => {
 
     textBodyLimit = route.TEXT_BODY_LIMIT;
 
-    // As StartServer, for every route: JSON, then forms.
-    app.use(Express.ExpressJson({ limit: "50mb" }));
-    app.use(Express.ExpressUrlEncoded({ extended: true, limit: "50mb" }));
+    // As StartServer, for every route: gzip inflate, JSON, then forms.
+    app.use((req: AnyModule, res: AnyModule, next: AnyModule) => {
+      AppBodyParsers.read(req, res, next, LARGE_REQUEST_BODY_LIMIT);
+    });
+    app.use((req: AnyModule, res: AnyModule, next: AnyModule) => {
+      AppBodyParsers.readForm(req, res, next, LARGE_REQUEST_BODY_LIMIT);
+    });
     app.use(["/incoming-request-ingest", "/"], route.default);
+    app.use(
+      (err: unknown, _req: AnyModule, res: AnyModule, _next: AnyModule) => {
+        const refusal: AnyModule = readRequestBodyRefusal(err);
+
+        if (refusal) {
+          res.status(refusal.status).json({ error: refusal.message });
+          return;
+        }
+
+        res.status(500).json({ error: String(err) });
+      },
+    );
 
     http.on("request", app);
   });
@@ -145,12 +171,16 @@ afterAll(async () => {
 
 async function send(
   headers: Record<string, string>,
-  body: string,
+  body: string | Buffer,
 ): Promise<JSONObject> {
   const before: number = queued.length;
   const response: globalThis.Response = await fetch(
     `${origin}/incoming-request/${SECRET_KEY}`,
-    { method: "POST", headers: headers, body: body },
+    {
+      method: "POST",
+      headers: headers,
+      body: Buffer.isBuffer(body) ? new Uint8Array(body) : body,
+    },
   );
 
   expect(response.status).toBe(200);
@@ -280,6 +310,85 @@ describe("any other body", () => {
     );
 
     expect(job["requestBody"]).toEqual({ status: "up" });
+  });
+});
+
+describe("a gzip-compressed request body (#8947)", () => {
+  test("REGRESSION: gzipped JSON reaches the monitor as JSON, not as a serialized Buffer", async () => {
+    const job: JSONObject = await send(
+      {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync(JSON.stringify({ status: "up", region: "eu-west-1" })),
+    );
+
+    expect(job["requestBody"]).toEqual({ status: "up", region: "eu-west-1" });
+  });
+
+  test("REGRESSION: gzipped form reaches the monitor as parsed fields", async () => {
+    const job: JSONObject = await send(
+      {
+        "content-type": "application/x-www-form-urlencoded",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync("status=up&version=1.2.3"),
+    );
+
+    expect(job["requestBody"]).toEqual({ status: "up", version: "1.2.3" });
+  });
+
+  test("REGRESSION: gzipped text/plain reaches the monitor as its text and matches criteria", async () => {
+    const job: JSONObject = await send(
+      {
+        "content-type": "text/plain; charset=utf-8",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync("backup failed: error 42"),
+    );
+
+    expect(job["requestBody"]).toBe("backup failed: error 42");
+  });
+
+  test("REGRESSION: gzipped CloudEvents +json reaches the monitor as JSON", async () => {
+    const event: JSONObject = { specversion: "1.0", id: "gzip-ce-1" };
+    const job: JSONObject = await send(
+      {
+        "content-type": "application/cloudevents+json; charset=utf-8",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync(JSON.stringify(event)),
+    );
+
+    expect(job["requestBody"]).toEqual(event);
+  });
+
+  test("REGRESSION: gzipped unrecognized content type reaches the monitor empty", async () => {
+    const job: JSONObject = await send(
+      {
+        "content-type": "application/octet-stream",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync("raw bytes"),
+    );
+
+    expect(job["requestBody"]).toEqual({});
+  });
+
+  test("REGRESSION: gzipped malformed JSON is refused with 400, same as uncompressed", async () => {
+    const response: globalThis.Response = await fetch(
+      `${origin}/incoming-request/${SECRET_KEY}`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+        },
+        body: new Uint8Array(zlib.gzipSync("{not valid json")),
+      },
+    );
+
+    expect(response.status).toBe(400);
   });
 });
 

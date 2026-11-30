@@ -149,9 +149,12 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
   }
 
   if (payloadBytes > 0) {
-    AppMetrics.getIngestPayloadBytes().record(payloadBytes, {
+    const payloadAttributes: Record<string, string> = {
       "telemetry.signal": "session-replay",
-    });
+      "telemetry.surface": TelemetryIngestSurface.SessionReplay,
+    };
+    AppMetrics.getIngestPayloadBytes().record(payloadBytes, payloadAttributes);
+    AppMetrics.getIngestBytesCounter().add(payloadBytes, payloadAttributes);
   }
 
   let recorded: boolean = false;
@@ -163,7 +166,10 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
     recorded = true;
 
     const elapsedNs: bigint = process.hrtime.bigint() - startNs;
-    const statusCode: number = res.statusCode || 0;
+    const headersSent: boolean | undefined = (
+      res as ExpressResponse & { headersSent?: boolean }
+    ).headersSent;
+    const statusCode: number = headersSent === false ? 0 : res.statusCode || 0;
 
     /*
      * 204 is counted as "refused" rather than "accepted": it means we chose
@@ -177,12 +183,13 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
           ? "refused"
           : statusCode >= 400 && statusCode < 500
             ? "rejected"
-            : statusCode >= 500
+            : statusCode >= 500 || statusCode === 0
               ? "error"
               : "other";
 
     const attributes: Record<string, string> = {
       "telemetry.signal": "session-replay",
+      "telemetry.surface": TelemetryIngestSurface.SessionReplay,
       outcome,
     };
 

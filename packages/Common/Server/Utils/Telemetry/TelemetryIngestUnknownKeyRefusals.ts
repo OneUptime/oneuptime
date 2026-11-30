@@ -1,6 +1,7 @@
 import { UNNAMED_TELEMETRY_INGEST_SURFACE } from "../../../Types/Telemetry/TelemetryIngestRefusal";
 import TelemetryIngestSurface from "../../../Types/Telemetry/TelemetryIngestSurface";
 import logger from "../Logger";
+import AppMetrics from "./AppMetrics";
 
 /*
  * TELEMETRY REFUSED FOR A MISSING OR UNKNOWN INGESTION KEY, COUNTED PER
@@ -66,7 +67,18 @@ export class TelemetryIngestUnknownKeyRefusalCounter {
     surface: TelemetryIngestSurface | null;
   }): void {
     try {
-      const key: string = `${data.refusal}|${data.surface || UNNAMED_TELEMETRY_INGEST_SURFACE}`;
+      const surfaceLabel: string =
+        data.surface || UNNAMED_TELEMETRY_INGEST_SURFACE;
+      try {
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": "all",
+          "telemetry.surface": surfaceLabel,
+          reason: String(data.refusal),
+        });
+      } catch {
+        // OTel metric emission must never block refusal recording.
+      }
+      const key: string = `${data.refusal}|${surfaceLabel}`;
 
       if (
         this.counts.has(key) ||

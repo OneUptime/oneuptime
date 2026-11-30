@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{count}} درخواست از {{date}} رد شده است، آخرینِ آن {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} درخواست از {{date}} رد شده است، آخرینِ آن {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime هنوز در حال ذخیره داده‌هایی است که این پروژه از قبل فرستاده، پس فعلاً داده تازه را رد می‌کند. فرستنده‌ها آنچه را که رد می‌شود دوباره می‌فرستند، بنابراین دیر می‌رسد، مگر اینکه فرستنده‌اش پیش از آن دست بکشد.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: صف تله‌متری OneUptime تقریباً پر است، پس فعلاً داده تازه از همه پروژه‌ها رد می‌شود. فرستنده‌ها آنچه را که رد می‌شود دوباره می‌فرستند، بنابراین دیر می‌رسد، مگر اینکه فرستنده‌اش پیش از آن دست بکشد."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: صف تله‌متری OneUptime تقریباً پر است، پس فعلاً داده تازه از همه پروژه‌ها رد می‌شود. فرستنده‌ها آنچه را که رد می‌شود دوباره می‌فرستند، بنابراین دیر می‌رسد، مگر اینکه فرستنده‌اش پیش از آن دست بکشد.",
+  "Click any image in the visual editor to resize it.": "برای تغییر اندازهٔ هر تصویر، در ویرایشگر دیداری روی آن کلیک کنید.",
+  "Drag to resize. Double-click to reset.": "برای تغییر اندازه بکشید. برای بازنشانی دوبار کلیک کنید.",
+  "Image size": "اندازهٔ تصویر",
+  "Original size": "اندازهٔ اصلی",
+  "Reset to original size": "بازنشانی به اندازهٔ اصلی",
+  "Resize image": "تغییر اندازهٔ تصویر",
+  "Insert link": "درج پیوند",
+  "Edit link": "ویرایش پیوند",
+  "Remove link": "حذف پیوند",
+  "Open link": "باز کردن پیوند",
+  "Enter a valid URL.": "یک نشانی معتبر وارد کنید.",
+  "Optional display text": "متن نمایشی اختیاری",
+  "Remove image": "حذف تصویر",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "خط را با #، -، 1.، [] یا > و سپس فاصله شروع کنید تا هنگام تایپ قالب‌بندی شود."
 }

@@ -12,6 +12,7 @@ import Express, {
   RequestHandler,
 } from "Common/Server/Utils/Express";
 import SecurityEventsIngestService from "../Services/SecurityEventsIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 
@@ -53,6 +54,10 @@ const readSecurityEventsBody: RequestHandler =
 router.post(
   "/security-events/v1/ingest",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware(
+    "security-events",
+    TelemetryIngestSurface.SecurityEvents,
+  ),
   setSecurityEventsProductType,
   TelemetryIngest.forSurface(
     TelemetryIngestSurface.SecurityEvents,

@@ -45,7 +45,7 @@ import AIRunEventService from "../../../Services/AIRunEventService";
 import AIRunService from "../../../Services/AIRunService";
 import AIRunEvent from "../../../../Models/DatabaseModels/AIRunEvent";
 import logger from "../../Logger";
-import {
+import LLMService, {
   LLMMessage,
   LLMToolCall,
   LLMToolDefinition,
@@ -96,6 +96,9 @@ import { readRequestedReaderLanguage } from "../../../../Types/ReaderLanguage";
 import AggregationIntervalUtil from "../../../../Types/BaseDatabase/AggregationIntervalUtil";
 import Timezone from "../../../../Types/Timezone";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import Telemetry from "../../Telemetry";
+import AppMetrics from "../../Telemetry/AppMetrics";
+import SpanUtil from "../../Telemetry/SpanUtil";
 import { codesOf, withoutTrailingRun } from "../../../../Utils/TrailingRuns";
 import { isWhiteSpaceCode } from "../../../../Utils/RegExpCharacterClasses";
 import ModelReasoning from "../../../../Utils/LLM/ModelReasoning";
@@ -2476,6 +2479,46 @@ export default class ChatAgentRunner {
     })?.status;
   }
 
+  private static recordAiToolCallMetrics(data: {
+    toolName: string;
+    outcome: "success" | "error" | "parse_error";
+    durationMs: number;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const rawName: string = data.toolName || "unknown";
+      const toolName: string =
+        rawName.length > 64 ? rawName.slice(0, 64) : rawName;
+      const attrs: Record<string, string> = {
+        "ai.tool.name": toolName,
+        outcome: data.outcome,
+      };
+
+      if (typeof AppMetrics.getAiToolCallCounter === "function") {
+        AppMetrics.getAiToolCallCounter().add(1, attrs);
+      }
+
+      if (
+        data.outcome !== "parse_error" &&
+        typeof AppMetrics.getAiToolCallDuration === "function"
+      ) {
+        AppMetrics.getAiToolCallDuration().record(
+          Math.max(0, data.durationMs),
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never break AI tool calls.
+    }
+  }
+
+  @CaptureSpan()
   private static async executeToolCall(
     request: ChatTurnRequest,
     state: TurnState,
@@ -2484,6 +2527,10 @@ export default class ChatAgentRunner {
     // Set only when a person approved this call on its card (executeResume).
     options?: { isApprovedByPerson?: boolean | undefined } | undefined,
   ): Promise<string> {
+    SpanUtil.addAttributesToCurrentSpan({
+      "ai.tool.name": toolCall.name || "unknown",
+    });
+
     state.toolCallCount++;
 
     const isMutation: boolean = this.isMutationToolCall(request, toolCall.name);
@@ -2493,6 +2540,12 @@ export default class ChatAgentRunner {
      * defaults would return unrelated data that gets a real citation.
      */
     if (toolCall.argumentsParseError) {
+      this.recordAiToolCallMetrics({
+        toolName: toolCall.name,
+        outcome: "parse_error",
+        durationMs: 0,
+      });
+
       if (isMutation) {
         this.setToolActionStatus(
           state,
@@ -2541,6 +2594,12 @@ export default class ChatAgentRunner {
     const durationInMs: number = Date.now() - toolStartMs;
 
     if (!outcome.success || !outcome.result) {
+      this.recordAiToolCallMetrics({
+        toolName: toolCall.name,
+        outcome: "error",
+        durationMs: durationInMs,
+      });
+
       if (isMutation) {
         this.setToolActionStatus(
           state,
@@ -2571,6 +2630,12 @@ export default class ChatAgentRunner {
 
       return outcome.textForLlm;
     }
+
+    this.recordAiToolCallMetrics({
+      toolName: toolCall.name,
+      outcome: "success",
+      durationMs: durationInMs,
+    });
 
     state.lastToolCallFailed = false;
 
@@ -3000,29 +3065,46 @@ export default class ChatAgentRunner {
       return;
     }
 
-    const response: AILogResponse = await AIService.executeWithLogging({
-      projectId: request.projectId,
-      userId: request.userId,
-      aiRunId: request.aiRunId,
-      conversationId: request.conversationId,
-      llmProviderId: request.llmProviderId,
-      feature: CHAT_TITLE_FEATURE,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You title conversations. Reply with ONLY a concise 3-8 word title for the conversation — no quotes, no trailing punctuation, no explanation.",
-        },
-        {
-          role: "user",
-          content: `Title a conversation that starts with this user message:\n\n${firstMessageText}`,
-        },
-      ],
-      maxTokens: TITLE_MAX_OUTPUT_TOKENS,
-      temperature: TEMPERATURE,
-      // Same privacy rule as the chat itself: LlmLog is project-readable.
-      storeContentPreviews: false,
-    });
+    const requestTitle: (maxTokens: number) => Promise<AILogResponse> = async (
+      maxTokens: number,
+    ): Promise<AILogResponse> => {
+      return await AIService.executeWithLogging({
+        projectId: request.projectId,
+        userId: request.userId,
+        aiRunId: request.aiRunId,
+        conversationId: request.conversationId,
+        llmProviderId: request.llmProviderId,
+        feature: CHAT_TITLE_FEATURE,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You title conversations. Reply with ONLY a concise 3-8 word title for the conversation — no quotes, no trailing punctuation, no explanation.",
+          },
+          {
+            role: "user",
+            content: `Title a conversation that starts with this user message:\n\n${firstMessageText}`,
+          },
+        ],
+        maxTokens: maxTokens,
+        temperature: TEMPERATURE,
+        // Same privacy rule as the chat itself: LlmLog is project-readable.
+        storeContentPreviews: false,
+      });
+    };
+
+    let response: AILogResponse = await requestTitle(TITLE_MAX_OUTPUT_TOKENS);
+
+    /*
+     * A reasoning model called with the tight title cap may spend it thinking
+     * and come back cut off with reasoning in the reply (#11446). Ask once
+     * more with room to think on top.
+     */
+    if (response.stopReason === "length" && response.reasoning) {
+      response = await requestTitle(
+        TITLE_MAX_OUTPUT_TOKENS + LLMService.THINKING_ROOM_TOKENS,
+      );
+    }
 
     /*
      * A reply the output cap cut off is no title: a title is a few words,

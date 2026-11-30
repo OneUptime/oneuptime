@@ -53,6 +53,7 @@ const {
   readTemplate,
   stripComments,
 } = require("./NginxConfigParser");
+const { reservePorts } = require("./ReservePorts");
 
 const { after, before, describe } = test;
 
@@ -843,21 +844,6 @@ test(
 // A real nginx: what it negotiates
 // ---------------------------------------------------------------------------
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-
-      probe.close(() => {
-        resolve(port);
-      });
-    });
-  });
-}
-
 function wait(milliseconds) {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
@@ -937,8 +923,7 @@ async function startIngress(setting) {
     STATUS_PAGE_DOMAIN,
     { readableByWorkers: true },
   );
-  const httpPort = await freePort();
-  const tlsPort = await freePort();
+  const [httpPort, tlsPort] = await reservePorts(2);
 
   const rendered = renderModelled(setting, {
     certificate: primary.certificate,

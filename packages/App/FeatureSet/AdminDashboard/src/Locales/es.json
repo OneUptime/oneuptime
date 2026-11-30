@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{count}} solicitudes rechazadas desde el {{date}}; la última, {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} solicitud rechazada desde el {{date}}; la última, {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime aún está almacenando los datos que este proyecto ya envió, así que por ahora se rechazan los datos nuevos. Los emisores reintentan lo que se rechaza, por lo que llega con retraso, salvo que un emisor se rinda antes.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: la cola de telemetría de OneUptime está casi llena, así que por ahora se rechazan los datos nuevos de todos los proyectos. Los emisores reintentan lo que se rechaza, por lo que llega con retraso, salvo que un emisor se rinda antes."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: la cola de telemetría de OneUptime está casi llena, así que por ahora se rechazan los datos nuevos de todos los proyectos. Los emisores reintentan lo que se rechaza, por lo que llega con retraso, salvo que un emisor se rinda antes.",
+  "Click any image in the visual editor to resize it.": "Haga clic en cualquier imagen del editor visual para cambiar su tamaño.",
+  "Drag to resize. Double-click to reset.": "Arrastrar para cambiar el tamaño. Doble clic para restablecer.",
+  "Image size": "Tamaño de imagen",
+  "Original size": "Tamaño original",
+  "Reset to original size": "Restablecer al tamaño original",
+  "Resize image": "Cambiar tamaño de la imagen",
+  "Insert link": "Insertar enlace",
+  "Edit link": "Editar enlace",
+  "Remove link": "Quitar enlace",
+  "Open link": "Abrir enlace",
+  "Enter a valid URL.": "Introduce una URL válida.",
+  "Optional display text": "Texto visible opcional",
+  "Remove image": "Eliminar imagen",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Empieza una línea con #, -, 1., [] o > seguido de Espacio para dar formato mientras escribes."
 }

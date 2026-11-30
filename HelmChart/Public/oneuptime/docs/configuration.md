@@ -189,7 +189,7 @@ globalRunner:
 | `deployment.replicaCount`                       | Number of replicas.                                                                            | `1`     |
 | `keda.enabled`                                  | Render the chart's KEDA `ScaledObject`s, so the opted-in tiers scale on queue backlog instead of a plain HorizontalPodAutoscaler. Opt a tier in with `<service>.keda.enabled`. | `false` |
 | `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). | unset |
-| `autoscaling.enabled`                           | Enable autoscaling.                                                                            | `false` |
+| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, so set `<service>.resources.requests` for every service it scales (a `scale` profile does this for you). After install and upgrade, the chart warns about any that are missing. | `false` |
 | `autoscaling.minReplicas`                       | Minimum number of replicas.                                                                    | `1`     |
 | `autoscaling.maxReplicas`                       | Maximum number of replicas.                                                                    | `100`   |
 | `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization percentage.                                                            | `80`    |
@@ -302,7 +302,7 @@ every boot.
 | `globalRunner.keda.enabled`            | Scale the global Runner with KEDA on the AI code-fix tasks waiting for a Runner (`oneuptime_ai_agent_queue_size`, read from its own `/metrics/queue-size`). Needs `keda.enabled` too. | `false` |
 | `globalRunner.keda.minReplicas`, `globalRunner.keda.maxReplicas` | The fewest and the most global Runners KEDA runs.  | `1`, `100` |
 | `globalRunner.keda.queueSizeThreshold` | Waiting tasks per global Runner before KEDA adds one.                       | `5`     |
-| `globalRunner.keda.pollingInterval`, `globalRunner.keda.cooldownPeriod` | How often KEDA reads the queue, and how long it waits after scaling, in seconds. | `30`, `300` |
+| `globalRunner.keda.pollingInterval`, `globalRunner.keda.cooldownPeriod` | Used only when `globalRunner.keda.minReplicas` is `0`: how often KEDA checks the queue to wake the global Runner from zero, and how long the queue must stay empty before KEDA scales it back to zero, in seconds. Above zero, `keda.behavior` sets how fast it scales. | `30`, `300` |
 | `globalRunner.keda.fallback`           | Replicas KEDA keeps when it cannot read the queue (`replicas: 0` turns it off). | `{failureThreshold: 3, replicas: 1}` |
 
 ## Incidents & alerts

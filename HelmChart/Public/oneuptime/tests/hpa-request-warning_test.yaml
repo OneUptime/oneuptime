@@ -1,0 +1,266 @@
+# A HorizontalPodAutoscaler measures CPU and memory utilization against the
+# pods' requests. nginx requests nothing by default (nginx.resources: {}), so
+# with autoscaling.enabled and no scale profile its HPA reported
+# FailedGetResourceMetric and never scaled, and nothing said why. The chart
+# cannot see requests a cluster adds by itself (a LimitRange, GKE Autopilot),
+# so it keeps the HPA and warns in NOTES.txt instead.
+#
+# Each case checks the warning, and where it matters that the service's own
+# template renders (or leaves out) the HPA the warning is about, so
+# oneuptime.autoscalerRequestWarnings keeps agreeing with the templates.
+suite: HPA warning for pods without requests
+templates:
+  - templates/NOTES.txt
+  - templates/nginx.yaml
+  - templates/app.yaml
+  - templates/home.yaml
+  - templates/worker.yaml
+  - templates/probe.yaml
+  - templates/ingest.yaml
+  - templates/telemetry-writer.yaml
+  - templates/test-server.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: warns about nginx, app and the probe when autoscaling is on and they request nothing
+    set:
+      autoscaling.enabled: true
+      home.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\nWARNING: some services autoscale on a resource their pods do not request:\\n"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - nginx: set nginx\\.resources\\.requests\\.cpu and nginx\\.resources\\.requests\\.memory\\n"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app: set app\\.resources\\.requests\\.cpu and app\\.resources\\.requests\\.memory\\n"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - probes\\.one: set probes\\.one\\.resources\\.requests\\.cpu and probes\\.one\\.resources\\.requests\\.memory\\n"
+      # home ships with requests, so its HPA can measure.
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - home:"
+      - template: templates/home.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-home
+          any: true
+      - template: templates/nginx.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-nginx
+          any: true
+
+  - it: says nothing while autoscaling is off
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a resource their pods do not request"
+      - template: templates/nginx.yaml
+        not: true
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-nginx
+          any: true
+
+  - it: leaves nginx out once it requests what its HPA measures
+    set:
+      autoscaling.enabled: true
+      nginx.resources.requests.cpu: 100m
+      nginx.resources.requests.memory: 128Mi
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - nginx:"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app: set "
+
+  - it: counts a limit as a request, as Kubernetes copies it to the request
+    set:
+      autoscaling.enabled: true
+      nginx.resources.limits.cpu: 500m
+      nginx.resources.limits.memory: 512Mi
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - nginx:"
+
+  - it: names only the request that is missing
+    set:
+      autoscaling.enabled: true
+      nginx.resources.requests.cpu: 100m
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - nginx: set nginx\\.resources\\.requests\\.memory\\n"
+
+  - it: checks only what the HPA targets
+    set:
+      autoscaling.enabled: true
+      nginx.autoscaling.targetMemoryUtilizationPercentage: 0
+      nginx.resources.requests.cpu: 100m
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - nginx:"
+
+  - it: reads an HPA with no targets as the API server's default of 80% CPU
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 0
+      autoscaling.targetMemoryUtilizationPercentage: 0
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - nginx: set nginx\\.resources\\.requests\\.cpu\\n"
+
+  - it: says nothing under a scale profile, which sizes every service it autoscales
+    set:
+      scale: medium
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a resource their pods do not request"
+      - template: templates/nginx.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-nginx
+          any: true
+
+  - it: skips a service whose autoscaler is off
+    set:
+      autoscaling.enabled: true
+      nginx.disableAutoscaler: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - nginx:"
+      - template: templates/nginx.yaml
+        not: true
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-nginx
+          any: true
+
+  - it: skips the app while KEDA scales it instead of an HPA
+    set:
+      autoscaling.enabled: true
+      keda.enabled: true
+      app.keda.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - app:"
+      - template: templates/app.yaml
+        not: true
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-app
+          any: true
+
+  # null, not {}: Helm merges an empty map into the defaults and keeps them.
+  - it: warns about home when its stock requests are taken away
+    set:
+      autoscaling.enabled: true
+      home.enabled: true
+      home.resources: null
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - home: set home\\.resources\\.requests\\.cpu and home\\.resources\\.requests\\.memory\\n"
+      - template: templates/home.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-home
+          any: true
+
+  - it: warns about the worker when it runs and requests nothing
+    set:
+      autoscaling.enabled: true
+      worker.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - worker: set worker\\.resources\\.requests\\.cpu and worker\\.resources\\.requests\\.memory\\n"
+      - template: templates/worker.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-worker
+          any: true
+
+  - it: warns about ingest when it runs and requests nothing
+    set:
+      autoscaling.enabled: true
+      ingest.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - ingest: set ingest\\.resources\\.requests\\.cpu and ingest\\.resources\\.requests\\.memory\\n"
+      - template: templates/ingest.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-ingest
+          any: true
+
+  # Its own autoscaling block targets CPU alone (memory 0), so only the CPU
+  # request is asked for.
+  - it: warns about the telemetry writer only once it opts in to autoscaling
+    set:
+      autoscaling.enabled: true
+      telemetryWriter.enabled: true
+      telemetryWriter.autoscaling.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - telemetryWriter: set telemetryWriter\\.resources\\.requests\\.cpu\\n"
+      - template: templates/telemetry-writer.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-telemetry-writer
+          any: true
+
+  - it: leaves the telemetry writer out while it has not opted in
+    set:
+      autoscaling.enabled: true
+      telemetryWriter.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - telemetryWriter:"
+      - template: templates/telemetry-writer.yaml
+        not: true
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-telemetry-writer
+          any: true
+
+  - it: warns about the test server when it runs and requests nothing
+    set:
+      autoscaling.enabled: true
+      testServer.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - testServer: set testServer\\.resources\\.requests\\.cpu and testServer\\.resources\\.requests\\.memory\\n"
+      - template: templates/test-server.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-test-server
+          any: true

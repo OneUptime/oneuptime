@@ -8,6 +8,7 @@ import {
   CLOUD_STREAM_METRICS_PATH,
 } from "Common/Types/CloudConnection/CloudStream";
 import AwsFirehoseIngestService from "../Services/AwsFirehoseIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 
 /*
  * The Amazon Data Firehose endpoint an AWS connection's streams deliver to:
@@ -27,6 +28,10 @@ const router: ExpressRouter = Express.getRouter();
 for (const path of [CLOUD_STREAM_METRICS_PATH, CLOUD_STREAM_LOGS_PATH]) {
   router.post(
     path,
+    ingestMetricsMiddleware(
+      path === CLOUD_STREAM_METRICS_PATH ? "metrics" : "logs",
+      "aws-firehose",
+    ),
     async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
       return AwsFirehoseIngestService.ingest(req, res);
     },

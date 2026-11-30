@@ -3,6 +3,10 @@ import QueryTimeoutException from "../../../Types/Exception/QueryTimeoutExceptio
 import ServerException from "../../../Types/Exception/ServerException";
 import { JSONObject } from "../../../Types/JSON";
 import { EventLoopBudget } from "../EventLoop";
+import logger from "../Logger";
+import Telemetry from "../Telemetry";
+import AppMetrics from "../Telemetry/AppMetrics";
+import { DatabaseSystemName } from "../Telemetry/DatabaseClientSpan";
 
 /*
  * READING A CLICKHOUSE ANSWER (issue #4707).
@@ -214,6 +218,27 @@ export default class ClickhouseReadResult {
   public static toTimeLimitException(
     timeLimitInSeconds?: number,
   ): QueryTimeoutException {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getDbTimeoutCounter === "function"
+      ) {
+        AppMetrics.getDbTimeoutCounter().add(1, {
+          "db.system.name": DatabaseSystemName.ClickHouse,
+          reason: "max_execution_time",
+        });
+      }
+    } catch {
+      // Metrics must never disrupt timeout translation.
+    }
+
+    logger.warn(
+      timeLimitInSeconds !== undefined
+        ? `ClickHouse read query exceeded max_execution_time (${timeLimitInSeconds}s) and was stopped.`
+        : "ClickHouse read query exceeded its execution time limit and was stopped.",
+    );
+
     return new QueryTimeoutException(
       ClickhouseReadResult.getTimeLimitMessage(timeLimitInSeconds),
     );

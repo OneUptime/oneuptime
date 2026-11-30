@@ -6,6 +6,7 @@ import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import ProbeSyslogIngestService from "../../Services/ProbeSyslogIngestService";
+import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -29,6 +30,7 @@ const router: ExpressRouter = Express.getRouter();
 router.post(
   "/probe/syslog",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("logs", "probe-syslog"),
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,

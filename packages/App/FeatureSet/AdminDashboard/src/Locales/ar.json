@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "الطلبات المرفوضة منذ {{date}}: {{count}}، وآخرها {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "رُفض {{count}} طلب منذ {{date}}، وآخره {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: لا يزال OneUptime يخزّن البيانات التي أرسلها هذا المشروع بالفعل، لذا تُرفض البيانات الجديدة حاليًا. يعيد المرسلون محاولة إرسال ما يُرفض، فيصل متأخرًا، ما لم يتوقف مرسله عن المحاولة قبل ذلك.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: قائمة انتظار القياس عن بُعد في OneUptime شبه ممتلئة، لذا تُرفض البيانات الجديدة من كل مشروع حاليًا. يعيد المرسلون محاولة إرسال ما يُرفض، فيصل متأخرًا، ما لم يتوقف مرسله عن المحاولة قبل ذلك."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: قائمة انتظار القياس عن بُعد في OneUptime شبه ممتلئة، لذا تُرفض البيانات الجديدة من كل مشروع حاليًا. يعيد المرسلون محاولة إرسال ما يُرفض، فيصل متأخرًا، ما لم يتوقف مرسله عن المحاولة قبل ذلك.",
+  "Click any image in the visual editor to resize it.": "انقر على أي صورة في المحرر المرئي لتغيير حجمها.",
+  "Drag to resize. Double-click to reset.": "اسحب لتغيير الحجم. انقر نقرًا مزدوجًا لإعادة التعيين.",
+  "Image size": "حجم الصورة",
+  "Original size": "الحجم الأصلي",
+  "Reset to original size": "إعادة التعيين إلى الحجم الأصلي",
+  "Resize image": "تغيير حجم الصورة",
+  "Insert link": "إدراج رابط",
+  "Edit link": "تعديل الرابط",
+  "Remove link": "إزالة الرابط",
+  "Open link": "فتح الرابط",
+  "Enter a valid URL.": "أدخل عنوان رابط صالحًا.",
+  "Optional display text": "نص العرض الاختياري",
+  "Remove image": "إزالة الصورة",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "ابدأ السطر بـ # أو - أو 1. أو [] أو > متبوعًا بمسافة للتنسيق أثناء الكتابة."
 }

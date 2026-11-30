@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{count}} requêtes refusées depuis le {{date}}, la dernière {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} requête refusée depuis le {{date}}, la dernière {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}} : OneUptime stocke encore les données que ce projet a déjà envoyées, les nouvelles données sont donc refusées pour l'instant. Ce qui est refusé est renvoyé par les émetteurs et arrive ainsi en retard, sauf si un émetteur abandonne entre-temps.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}} : la file d'attente de télémétrie de OneUptime est presque pleine, les nouvelles données de tous les projets sont donc refusées pour l'instant. Ce qui est refusé est renvoyé par les émetteurs et arrive ainsi en retard, sauf si un émetteur abandonne entre-temps."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}} : la file d'attente de télémétrie de OneUptime est presque pleine, les nouvelles données de tous les projets sont donc refusées pour l'instant. Ce qui est refusé est renvoyé par les émetteurs et arrive ainsi en retard, sauf si un émetteur abandonne entre-temps.",
+  "Click any image in the visual editor to resize it.": "Cliquez sur une image dans l'éditeur visuel pour la redimensionner.",
+  "Drag to resize. Double-click to reset.": "Glisser pour redimensionner. Double-cliquer pour réinitialiser.",
+  "Image size": "Taille de l'image",
+  "Original size": "Taille d'origine",
+  "Reset to original size": "Réinitialiser à la taille d'origine",
+  "Resize image": "Redimensionner l'image",
+  "Insert link": "Insérer un lien",
+  "Edit link": "Modifier le lien",
+  "Remove link": "Supprimer le lien",
+  "Open link": "Ouvrir le lien",
+  "Enter a valid URL.": "Saisissez une URL valide.",
+  "Optional display text": "Texte d’affichage facultatif",
+  "Remove image": "Supprimer l’image",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Commencez une ligne par #, -, 1., [] ou > suivi d’une espace pour mettre en forme pendant la saisie."
 }

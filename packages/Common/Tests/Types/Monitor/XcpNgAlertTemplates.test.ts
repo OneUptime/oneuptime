@@ -715,6 +715,26 @@ describe("XcpNgAlertTemplates - spec table", () => {
       expect(description.length).toBeGreaterThan(80);
     }
   });
+
+  test("Pool Disconnected points at the probe's read and XCP-ng -> Connections as well as Xen Orchestra and the agent (#11649)", () => {
+    const template: XcpNgAlertTemplate = getTemplate(
+      "xcp-ng-pool-disconnected",
+    );
+    expect(template.description).toContain("probe");
+    expect(template.description).toContain("XCP-ng Agent");
+
+    const incidentDescription: string =
+      getCriteriaInstances(template.getMonitorStep(buildArgs()))[0]!.data
+        ?.incidents?.[0]?.description || "";
+    expect(incidentDescription).toContain("probe");
+    expect(incidentDescription).toContain("XCP-ng → Connections");
+    expect(incidentDescription).toContain("secret refused");
+    expect(incidentDescription).toContain("certificate that changed");
+    expect(incidentDescription).toContain("unreachable address");
+    expect(incidentDescription).toContain("probe offline or too old");
+    expect(incidentDescription).toContain("Xen Orchestra");
+    expect(incidentDescription).toContain("troubleshoot.sh");
+  });
 });
 
 /*

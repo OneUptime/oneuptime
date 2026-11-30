@@ -99,7 +99,7 @@ Wilt u velden in de body aanspreken (`{{requestBody.status}}` in een incidenttit
 | `application/cloudevents+json`, of een ander `+json`-type | De geparste JSON: zo levert Azure Event Grid CloudEvents af. |
 | Alles anders, of geen | Een lege body (`{}`), dus geen enkele verwijzing naar `requestBody` wordt opgelost, en een sjabloon laat die letterlijk staan. |
 
-Bodies tot 50 MB worden geaccepteerd; een grotere wordt geweigerd met een `413`. Comprimeer de body niet met `Content-Encoding: gzip`: dan wordt hij niet als JSON opgeslagen, en worden paden erin niet opgelost.
+Bodies tot 50 MB worden geaccepteerd; een grotere wordt geweigerd met een `413`. Bodies die met `Content-Encoding: gzip` zijn gecomprimeerd, worden gedecomprimeerd (tot 50 MB) en op basis van hun inhoudstype gelezen, net als ongecomprimeerde bodies.
 
 ### Een heartbeat sturen
 

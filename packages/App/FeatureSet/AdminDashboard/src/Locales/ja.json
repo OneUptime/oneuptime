@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{date}} 以降に {{count}} 件のリクエストが拒否されました。最新は {{time}}です。",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{date}} 以降に {{count}} 件のリクエストが拒否されました。最新は {{time}}です。",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime はこのプロジェクトがすでに送信したデータをまだ保存しているため、新しいデータを一時的に拒否しています。送信元は拒否されたものを再試行するので、送信元が先に諦めない限り、遅れて届きます。",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime のテレメトリキューがほぼ満杯のため、すべてのプロジェクトからの新しいデータを一時的に拒否しています。送信元は拒否されたものを再試行するので、送信元が先に諦めない限り、遅れて届きます。"
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime のテレメトリキューがほぼ満杯のため、すべてのプロジェクトからの新しいデータを一時的に拒否しています。送信元は拒否されたものを再試行するので、送信元が先に諦めない限り、遅れて届きます。",
+  "Click any image in the visual editor to resize it.": "ビジュアルエディターで画像をクリックするとサイズを変更できます。",
+  "Drag to resize. Double-click to reset.": "ドラッグしてサイズを変更します。ダブルクリックでリセットします。",
+  "Image size": "画像サイズ",
+  "Original size": "元のサイズ",
+  "Reset to original size": "元のサイズにリセット",
+  "Resize image": "画像のサイズを変更",
+  "Insert link": "リンクを挿入",
+  "Edit link": "リンクを編集",
+  "Remove link": "リンクを削除",
+  "Open link": "リンクを開く",
+  "Enter a valid URL.": "有効な URL を入力してください。",
+  "Optional display text": "表示テキスト（任意）",
+  "Remove image": "画像を削除",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。"
 }

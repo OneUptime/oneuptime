@@ -70,4 +70,64 @@ export default class RealtimeMetrics {
       logger.debug(err);
     }
   }
+
+  public static recordJoin(outcome: string): void {
+    try {
+      if (typeof AppMetrics.getRealtimeJoinCounter === "function") {
+        AppMetrics.getRealtimeJoinCounter().add(1, {
+          [AppMetrics.REALTIME_OUTCOME_ATTRIBUTE]: outcome,
+        });
+      }
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  public static recordEvent(data: {
+    tableName: string;
+    eventType: ModelEventType;
+    outcome: "enqueued" | "delivered" | "dropped";
+    count?: number | undefined;
+  }): void {
+    const count: number = data.count ?? 1;
+    if (count <= 0) {
+      return;
+    }
+
+    try {
+      if (typeof AppMetrics.getRealtimeEventCounter === "function") {
+        AppMetrics.getRealtimeEventCounter().add(count, {
+          [AppMetrics.REALTIME_TABLE_ATTRIBUTE]: data.tableName,
+          [AppMetrics.REALTIME_EVENT_TYPE_ATTRIBUTE]: data.eventType,
+          [AppMetrics.REALTIME_OUTCOME_ATTRIBUTE]: data.outcome,
+        });
+      }
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  public static recordClusterRpc(data: {
+    outcome: "success" | "timeout" | "error";
+    durationInMs: number;
+  }): void {
+    try {
+      if (typeof AppMetrics.getRealtimeClusterRpcDuration === "function") {
+        AppMetrics.getRealtimeClusterRpcDuration().record(
+          Math.max(0, data.durationInMs),
+          {
+            [AppMetrics.REALTIME_OUTCOME_ATTRIBUTE]: data.outcome,
+          },
+        );
+      }
+      if (
+        data.outcome === "timeout" &&
+        typeof AppMetrics.getRealtimeClusterRpcTimeoutCounter === "function"
+      ) {
+        AppMetrics.getRealtimeClusterRpcTimeoutCounter().add(1);
+      }
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
 }

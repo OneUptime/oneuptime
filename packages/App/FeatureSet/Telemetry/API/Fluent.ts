@@ -12,6 +12,7 @@ import Express, {
   RequestHandler,
 } from "Common/Server/Utils/Express";
 import FluentLogsIngestService from "../Services/FluentLogsIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 
@@ -56,6 +57,7 @@ const readFluentBody: RequestHandler = RequestBodyAfterAuthentication.readBody(
 router.post(
   "/fluentd/v1/logs",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("logs", TelemetryIngestSurface.Fluent),
   setFluentProductType,
   TelemetryIngest.forSurface(TelemetryIngestSurface.Fluent, readFluentBody),
   async (

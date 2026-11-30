@@ -4108,10 +4108,9 @@ not set" on upgrade. Mirrors the leading newline that oneuptime.service relies o
 {{- $maxReplicas := $g.maxReplicas -}}
 {{- if and $scale (eq (int $g.maxReplicas) 100) (($scaleCfg.autoscaling).maxReplicas) -}}{{- $maxReplicas = $scaleCfg.autoscaling.maxReplicas -}}{{- end -}}
 {{- if hasKey $o "maxReplicas" -}}{{- $maxReplicas = $o.maxReplicas -}}{{- end -}}
-{{- $targetCPU := $g.targetCPUUtilizationPercentage -}}
-{{- if hasKey $o "targetCPUUtilizationPercentage" -}}{{- $targetCPU = $o.targetCPUUtilizationPercentage -}}{{- end -}}
-{{- $targetMemory := $g.targetMemoryUtilizationPercentage -}}
-{{- if hasKey $o "targetMemoryUtilizationPercentage" -}}{{- $targetMemory = $o.targetMemoryUtilizationPercentage -}}{{- end }}
+{{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" .Values "Override" $o) | fromYaml -}}
+{{- $targetCPU := $targets.cpu -}}
+{{- $targetMemory := $targets.memory }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -4145,6 +4144,129 @@ spec:
     {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+oneuptime.autoscalerTargets returns, as YAML, the utilization targets of the
+HorizontalPodAutoscaler oneuptime.autoscaler renders: `cpu` and `memory`, each
+a percentage, present only when set and not 0. Each falls back from the
+per-service Override to the global .Values.autoscaling block.
+
+Usage: include "oneuptime.autoscalerTargets" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling) | fromYaml
+*/}}
+{{- define "oneuptime.autoscalerTargets" -}}
+{{- $g := .Values.autoscaling | default dict -}}
+{{- $o := .Override | default dict -}}
+{{- $targetCPU := $g.targetCPUUtilizationPercentage -}}
+{{- if hasKey $o "targetCPUUtilizationPercentage" -}}{{- $targetCPU = $o.targetCPUUtilizationPercentage -}}{{- end -}}
+{{- $targetMemory := $g.targetMemoryUtilizationPercentage -}}
+{{- if hasKey $o "targetMemoryUtilizationPercentage" -}}{{- $targetMemory = $o.targetMemoryUtilizationPercentage -}}{{- end -}}
+{{- if $targetCPU }}
+cpu: {{ $targetCPU }}
+{{- end }}
+{{- if $targetMemory }}
+memory: {{ $targetMemory }}
+{{- end }}
+{{- end -}}
+
+{{/*
+oneuptime.autoscalerUnmeasurable returns, comma-separated, the resources
+("cpu", "memory") the HorizontalPodAutoscaler from oneuptime.autoscaler
+targets for one service while its pods request none of them. An HPA measures
+utilization against the pods' requests: it cannot use a target its pods do
+not request, and then never scales the service down (nor at all, when it can
+use no target). A limit counts, because Kubernetes copies a container's limit
+to its unset request. Empty when the service gets no HPA, or when every
+target can be measured.
+
+The chart cannot see requests a cluster adds by itself (a LimitRange, GKE
+Autopilot), so NOTES.txt only warns about these instead of leaving the HPA
+out, which would end autoscaling that works on such clusters.
+
+Pass the same Values, Override and DisableAutoscaler as the service's
+oneuptime.autoscaler include, and the effective resources of the pod's only
+container as Resources.
+*/}}
+{{- define "oneuptime.autoscalerUnmeasurable" -}}
+{{- $o := .Override | default dict -}}
+{{- if and (eq (include "oneuptime.autoscalingEnabled" (dict "Values" .Values "Override" $o)) "true") (not .DisableAutoscaler) -}}
+{{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" .Values "Override" $o) | fromYaml -}}
+{{- /* An HPA without metrics gets the API server's default: 80% CPU. */ -}}
+{{- if not $targets -}}{{- $targets = dict "cpu" 80 -}}{{- end -}}
+{{- $resources := .Resources | default dict -}}
+{{- $requests := $resources.requests | default dict -}}
+{{- $limits := $resources.limits | default dict -}}
+{{- $missing := list -}}
+{{- range $resource := list "cpu" "memory" -}}
+{{- if and (hasKey $targets $resource) (not (get $requests $resource)) (not (get $limits $resource)) -}}
+{{- $missing = append $missing $resource -}}
+{{- end -}}
+{{- end -}}
+{{- join ", " $missing -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+oneuptime.autoscalerRequestWarnings returns one line per service whose
+HorizontalPodAutoscaler cannot measure its pods
+(oneuptime.autoscalerUnmeasurable), naming the requests to set, for
+NOTES.txt. Each service's conditions mirror where its template includes
+oneuptime.autoscaler, and its resources what its Deployment's container gets;
+tests/hpa-request-warning_test.yaml checks the two agree.
+*/}}
+{{- define "oneuptime.autoscalerRequestWarnings" -}}
+{{- $V := .Values -}}
+{{- $services := list -}}
+{{- if not $V.deployment.disableDeployments -}}
+{{- /* templates/nginx.yaml */ -}}
+{{- if and $V.nginx.enabled (not $V.nginx.disableAutoscaler) -}}
+{{- $services = append $services (dict "Key" "nginx" "Override" $V.nginx.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "nginx" "Configured" $V.nginx.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/app.yaml: KEDA replaces the HPA when it scales the app */ -}}
+{{- if and $V.app.enabled (not $V.app.disableAutoscaler) (not (and $V.keda.enabled (($V.app.keda).enabled))) -}}
+{{- $services = append $services (dict "Key" "app" "Override" $V.app.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/home.yaml, with its stock resources */ -}}
+{{- if and $V.home.enabled (not $V.home.disableAutoscaler) -}}
+{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") -}}
+{{- $services = append $services (dict "Key" "home" "Override" $V.home.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "home" "Configured" $V.home.resources "StockDefault" $homeStockResources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/worker.yaml: KEDA replaces the HPA when it scales the worker */ -}}
+{{- if and (eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true") (not $V.worker.disableAutoscaler) (not (and $V.keda.enabled (($V.worker.keda).enabled))) -}}
+{{- $services = append $services (dict "Key" "worker" "Override" $V.worker.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/probe.yaml: one Deployment and HPA per enabled probe */ -}}
+{{- range $key, $val := $V.probes -}}
+{{- if and (or (not (hasKey $val "enabled")) $val.enabled) (not $val.disableAutoscaler) (not (and $V.keda.enabled (and $val.keda $val.keda.enabled))) -}}
+{{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Override" $val.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* templates/ingest.yaml: KEDA replaces the HPA when it scales ingest */ -}}
+{{- if and (eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true") (not $V.ingest.disableAutoscaler) (not (and $V.keda.enabled (($V.ingest.keda).enabled))) -}}
+{{- $services = append $services (dict "Key" "ingest" "Override" $V.ingest.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/telemetry-writer.yaml: explicit opt-in only, and KEDA replaces the HPA */ -}}
+{{- if and (eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true") (($V.telemetryWriter.autoscaling | default dict).enabled) (not (and $V.keda.enabled (($V.telemetryWriter.keda).enabled))) -}}
+{{- $services = append $services (dict "Key" "telemetryWriter" "Override" $V.telemetryWriter.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/test-server.yaml: its Deployment takes testServer.resources as they are */ -}}
+{{- if $V.testServer.enabled -}}
+{{- $services = append $services (dict "Key" "testServer" "Override" $V.testServer.autoscaling "DisableAutoscaler" $V.testServer.disableAutoscaler "Resources" $V.testServer.resources) -}}
+{{- end -}}
+{{- end -}}
+{{- $lines := list -}}
+{{- range $services -}}
+{{- $missing := include "oneuptime.autoscalerUnmeasurable" (dict "Values" $V "Override" .Override "DisableAutoscaler" .DisableAutoscaler "Resources" .Resources) -}}
+{{- if $missing -}}
+{{- $key := .Key -}}
+{{- $requests := list -}}
+{{- range splitList ", " $missing -}}
+{{- $requests = append $requests (printf "%s.resources.requests.%s" $key .) -}}
+{{- end -}}
+{{- $lines = append $lines (printf "  - %s: set %s" $key (join " and " $requests)) -}}
+{{- end -}}
+{{- end -}}
+{{- join "\n" $lines -}}
+{{- end -}}
 
 
 {{/*
@@ -4287,8 +4409,18 @@ spec:
     name: {{ printf "%s-%s" .Release.Name .ServiceName }}
   minReplicaCount: {{ .MetricsConfig.minReplicas }}
   maxReplicaCount: {{ .MetricsConfig.maxReplicas }}
+  {{- /*
+    KEDA reads pollingInterval and cooldownPeriod only to take a tier to and
+    from zero replicas. Above zero the HPA asks KEDA for the metric itself and
+    behavior.scaleDown below paces scaling down, so KEDA ignores both fields,
+    and its admission webhook warns about them on every upgrade. Write them
+    only when the tier can scale to zero. An unset minReplicas leaves
+    minReplicaCount to KEDA's default, which is zero.
+  */}}
+  {{- if eq (int .MetricsConfig.minReplicas) 0 }}
   pollingInterval: {{ .MetricsConfig.pollingInterval }}
   cooldownPeriod: {{ .MetricsConfig.cooldownPeriod }}
+  {{- end }}
   {{- if and .MetricsConfig.fallback (gt (int .MetricsConfig.fallback.replicas) 0) }}
   fallback:
     failureThreshold: {{ .MetricsConfig.fallback.failureThreshold | default 3 }}

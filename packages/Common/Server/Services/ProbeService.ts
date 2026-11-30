@@ -55,12 +55,17 @@ import { createWhatsAppMessageFromTemplate } from "../Utils/WhatsAppTemplateUtil
 import { WhatsAppMessagePayload } from "../../Types/WhatsApp/WhatsAppMessage";
 
 /*
- * Cache namespace for the probe heartbeat throttle: holds the wall-clock of
- * the last attempted lastAlive write per probe, so at most one Postgres
- * write happens per probe per 30 seconds no matter how many requests the
- * probe sends.
+ * Cache namespace for the probe heartbeat throttle: a 30-second claim, taken
+ * with SET NX, so at most one Postgres write of lastAlive happens per probe
+ * per 30 seconds no matter how many requests the probe sends.
+ *
+ * Deliberately not "probe-last-alive". Releases before this claim kept each
+ * probe's last heartbeat time under that name, with the cache's 30-day
+ * default expiry. After an upgrade, such a leftover key held this claim for
+ * up to 30 days, so no heartbeat was saved and every probe showed
+ * Disconnected. A name no release has written cannot be held that way.
  */
-const PROBE_LAST_ALIVE_CACHE_NAMESPACE: string = "probe-last-alive";
+const PROBE_LAST_ALIVE_CLAIM_NAMESPACE: string = "probe-heartbeat-claim";
 const PROBE_LAST_ALIVE_THROTTLE_SECONDS: number = 30;
 const PROBE_LAST_ALIVE_LOCAL_THROTTLE_MS: number = 10000;
 const MAX_PROBE_LAST_ALIVE_LOCAL_THROTTLE_ENTRIES: number = 50000;
@@ -533,31 +538,6 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
-  public async saveLastAliveInCache(
-    probeId: ObjectID,
-    lastAlive: Date,
-  ): Promise<void> {
-    if (!probeId) {
-      throw new BadDataException("probeId is required");
-    }
-
-    try {
-      await this.boundedCacheOperation(
-        "Probe last-alive cache write",
-        GlobalCache.setString(
-          PROBE_LAST_ALIVE_CACHE_NAMESPACE,
-          probeId.toString(),
-          OneUptimeDate.toString(lastAlive),
-        ),
-      );
-    } catch (err) {
-      logger.error("Error in saving last alive in cache", {
-        projectId: probeId?.toString(),
-      } as LogAttributes);
-      logger.error(err, { projectId: probeId?.toString() } as LogAttributes);
-    }
-  }
-
   public async shouldSaveLastAlive(probeId: ObjectID): Promise<boolean> {
     const probeIdKey: string = probeId.toString();
     const nowMs: number = Date.now();
@@ -577,7 +557,7 @@ export class Service extends ProjectReferencesService<Model> {
       const acquired: boolean = await this.boundedCacheOperation(
         "Probe last-alive atomic throttle claim",
         GlobalCache.setStringIfNotExists(
-          PROBE_LAST_ALIVE_CACHE_NAMESPACE,
+          PROBE_LAST_ALIVE_CLAIM_NAMESPACE,
           probeIdKey,
           OneUptimeDate.toString(now),
           {
@@ -827,7 +807,7 @@ export class Service extends ProjectReferencesService<Model> {
       await this.boundedCacheOperation(
         "Probe last-alive throttle clear",
         GlobalCache.deleteKey(
-          PROBE_LAST_ALIVE_CACHE_NAMESPACE,
+          PROBE_LAST_ALIVE_CLAIM_NAMESPACE,
           probeId.toString(),
         ),
       );

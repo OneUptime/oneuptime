@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{count}} requests refused since {{date}}, the latest {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} request refused since {{date}}, the latest {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.",
+  "Click any image in the visual editor to resize it.": "Click any image in the visual editor to resize it.",
+  "Drag to resize. Double-click to reset.": "Drag to resize. Double-click to reset.",
+  "Image size": "Image size",
+  "Original size": "Original size",
+  "Reset to original size": "Reset to original size",
+  "Resize image": "Resize image",
+  "Insert link": "Insert link",
+  "Edit link": "Edit link",
+  "Remove link": "Remove link",
+  "Open link": "Open link",
+  "Enter a valid URL.": "Enter a valid URL.",
+  "Optional display text": "Optional display text",
+  "Remove image": "Remove image",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start a line with #, -, 1., [], or > followed by Space to format as you type."
 }

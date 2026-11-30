@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{count}} forespørsler avvist siden {{date}}, den siste {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} forespørsel avvist siden {{date}}, den siste {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime holder fortsatt på å lagre dataene dette prosjektet allerede har sendt, så nye data avvises foreløpig. Avsendere prøver på nytt med det som avvises, så det kommer sent, med mindre en avsender gir opp først.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptimes telemetrikø er nesten full, så nye data fra alle prosjekter avvises foreløpig. Avsendere prøver på nytt med det som avvises, så det kommer sent, med mindre en avsender gir opp først."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptimes telemetrikø er nesten full, så nye data fra alle prosjekter avvises foreløpig. Avsendere prøver på nytt med det som avvises, så det kommer sent, med mindre en avsender gir opp først.",
+  "Click any image in the visual editor to resize it.": "Klikk på et bilde i den visuelle redigeringen for å endre størrelsen.",
+  "Drag to resize. Double-click to reset.": "Dra for å endre størrelsen. Dobbeltklikk for å tilbakestille.",
+  "Image size": "Bildestørrelse",
+  "Original size": "Opprinnelig størrelse",
+  "Reset to original size": "Tilbakestill til opprinnelig størrelse",
+  "Resize image": "Endre bildestørrelse",
+  "Insert link": "Sett inn lenke",
+  "Edit link": "Rediger lenke",
+  "Remove link": "Fjern lenke",
+  "Open link": "Åpne lenke",
+  "Enter a valid URL.": "Skriv inn en gyldig URL.",
+  "Optional display text": "Valgfri visningstekst",
+  "Remove image": "Fjern bilde",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start en linje med #, -, 1., [] eller > etterfulgt av mellomrom for å formatere mens du skriver."
 }

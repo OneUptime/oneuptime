@@ -356,34 +356,54 @@ export default class WorkspaceUtil {
     }
 
     for (const messagePayloadByWorkspace of data.messagePayloadsByWorkspace) {
-      const projectAuthToken: WorkspaceProjectAuthToken | null =
-        await WorkspaceProjectAuthTokenService.getProjectAuth({
-          projectId: data.projectId,
-          workspaceType: messagePayloadByWorkspace.workspaceType,
-        });
-
-      if (!projectAuthToken) {
-        responses.push({
-          workspaceType: messagePayloadByWorkspace.workspaceType,
-          threads: [],
-          notSentReason: WorkspaceUtil.getCannotPostAsBotReason({
-            workspaceType: messagePayloadByWorkspace.workspaceType,
-            isConnected: false,
-          }),
-        });
-
-        continue;
-      }
-
       const workspaceType: WorkspaceType =
         messagePayloadByWorkspace.workspaceType;
 
-      let botUserId: string | undefined = undefined;
+      /*
+       * One destination failing outright (a Teams rule with no team picked,
+       * a revoked token, a failed token read) must not stop the payloads after
+       * it or make an earlier post look failed: each payload is a different
+       * channel, often in a different workspace (#9094).
+       */
+      try {
+        const projectAuthToken: WorkspaceProjectAuthToken | null =
+          await WorkspaceProjectAuthTokenService.getProjectAuth({
+            projectId: data.projectId,
+            workspaceType: workspaceType,
+          });
 
-      if (workspaceType === WorkspaceType.Slack) {
-        botUserId = (projectAuthToken.miscData as SlackMiscData).botUserId;
+        if (!projectAuthToken) {
+          responses.push({
+            workspaceType: workspaceType,
+            threads: [],
+            notSentReason: WorkspaceUtil.getCannotPostAsBotReason({
+              workspaceType: workspaceType,
+              isConnected: false,
+            }),
+          });
 
-        if (!botUserId) {
+          continue;
+        }
+
+        let botUserId: string | undefined = undefined;
+
+        if (workspaceType === WorkspaceType.Slack) {
+          botUserId = (projectAuthToken.miscData as SlackMiscData)?.botUserId;
+
+          if (!botUserId) {
+            responses.push({
+              workspaceType: workspaceType,
+              threads: [],
+              notSentReason: WorkspaceUtil.getCannotPostAsBotReason({
+                workspaceType: workspaceType,
+                isConnected: true,
+              }),
+            });
+            continue;
+          }
+        }
+
+        if (!projectAuthToken.authToken) {
           responses.push({
             workspaceType: workspaceType,
             threads: [],
@@ -394,26 +414,7 @@ export default class WorkspaceUtil {
           });
           continue;
         }
-      }
 
-      if (!projectAuthToken.authToken) {
-        responses.push({
-          workspaceType: workspaceType,
-          threads: [],
-          notSentReason: WorkspaceUtil.getCannotPostAsBotReason({
-            workspaceType: workspaceType,
-            isConnected: true,
-          }),
-        });
-        continue;
-      }
-
-      /*
-       * One destination failing outright (a Teams rule with no team picked,
-       * a revoked token) must not stop the payloads after it: each payload is
-       * a different channel, often in a different workspace.
-       */
-      try {
         const result: WorkspaceSendMessageResponse =
           await WorkspaceUtil.getWorkspaceTypeUtil(workspaceType).sendMessage({
             userId: botUserId || "",

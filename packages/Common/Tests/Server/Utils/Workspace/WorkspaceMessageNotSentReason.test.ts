@@ -370,4 +370,32 @@ describe("WorkspaceUtil.postMessageToAllWorkspaceChannelsAsBot says what a send 
     expect(responses[0]!.errors?.[0]?.error).toBe("socket hang up");
     expect(responses[1]).toEqual(sentBy(WorkspaceType.MicrosoftTeams));
   });
+
+  test("REGRESSION (#9094): a failed token read on a later payload becomes that payload's error instead of throwing after an earlier post went out", async () => {
+    connections[WorkspaceType.Mattermost] = connection({
+      workspaceType: WorkspaceType.Mattermost,
+    });
+
+    getProjectAuth.mockImplementation((async (data: {
+      workspaceType: WorkspaceType;
+    }) => {
+      if (data.workspaceType === WorkspaceType.MicrosoftTeams) {
+        throw new Error("database connection lost");
+      }
+
+      return connections[data.workspaceType] || null;
+    }) as never);
+
+    const responses: Array<WorkspaceSendMessageResponse> = await post([
+      WorkspaceType.Slack,
+      WorkspaceType.MicrosoftTeams,
+      WorkspaceType.Mattermost,
+    ]);
+
+    expect(responses[0]).toEqual(sentBy(WorkspaceType.Slack));
+    expect(responses[1]!.workspaceType).toBe(WorkspaceType.MicrosoftTeams);
+    expect(responses[1]!.threads).toEqual([]);
+    expect(responses[1]!.errors?.[0]?.error).toBe("database connection lost");
+    expect(responses[2]).toEqual(sentBy(WorkspaceType.Mattermost));
+  });
 });

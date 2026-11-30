@@ -1,5 +1,6 @@
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import logger from "Common/Server/Utils/Logger";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import ObjectID from "Common/Types/ObjectID";
 import Sleep from "Common/Types/Sleep";
 
@@ -75,22 +76,51 @@ export default class TelemetryBodyStore {
    * as a 5xx, which is correct: we can't ingest without storage.
    */
   public static async storeBody(buffer: Buffer): Promise<string> {
-    const client: ClientType | null = Redis.getClient();
-    if (!client || !Redis.isConnected()) {
-      throw new Error("Redis not connected; cannot store telemetry body");
+    const startNs: bigint = process.hrtime.bigint();
+    let outcome: "success" | "error" = "error";
+    try {
+      const client: ClientType | null = Redis.getClient();
+      if (!client || !Redis.isConnected()) {
+        throw new Error("Redis not connected; cannot store telemetry body");
+      }
+
+      const key: string = `${KEY_PREFIX}${ObjectID.generate().toString()}`;
+
+      /*
+       * ioredis' `set` signature accepts a Buffer for `value` and
+       * keeps it binary on the wire (no UTF-8 conversion). `"EX"`
+       * sets the TTL atomically with the write so we never end up
+       * with a body that has no expiry.
+       */
+      await client.set(key, buffer, "EX", TTL_SECONDS);
+      outcome = "success";
+
+      if (buffer.byteLength > 0) {
+        try {
+          AppMetrics.getTelemetryBodyStoreBytesCounter().add(
+            buffer.byteLength,
+            { operation: "store" },
+          );
+        } catch {
+          // Ignore metric errors.
+        }
+      }
+
+      return key;
+    } finally {
+      try {
+        AppMetrics.getTelemetryBodyStoreOperationCounter().add(1, {
+          operation: "store",
+          outcome,
+        });
+        AppMetrics.getTelemetryBodyStoreOperationDuration().record(
+          Number(process.hrtime.bigint() - startNs) / 1e6,
+          { operation: "store" },
+        );
+      } catch {
+        // Ignore metric errors.
+      }
     }
-
-    const key: string = `${KEY_PREFIX}${ObjectID.generate().toString()}`;
-
-    /*
-     * ioredis' `set` signature accepts a Buffer for `value` and
-     * keeps it binary on the wire (no UTF-8 conversion). `"EX"`
-     * sets the TTL atomically with the write so we never end up
-     * with a body that has no expiry.
-     */
-    await client.set(key, buffer, "EX", TTL_SECONDS);
-
-    return key;
   }
 
   /*
@@ -109,23 +139,63 @@ export default class TelemetryBodyStore {
    * backstop for jobs that are dropped or exhaust their retries.
    */
   public static async readBody(key: string): Promise<Buffer | null> {
-    const client: ClientType | null = await TelemetryBodyStore.waitForRedis(
-      TelemetryBodyStore.redisReadyWaitMs,
-    );
-    if (!client) {
-      throw new Error("Redis not connected; cannot read telemetry body");
-    }
-
-    const buffer: Buffer | null = await client.getBuffer(key);
-
-    if (!buffer) {
-      logger.warn(
-        `TelemetryBodyStore: body key not found or expired (${key}). The job will be processed with an empty payload.`,
+    const startNs: bigint = process.hrtime.bigint();
+    let outcome: "success" | "expired" | "error" = "error";
+    try {
+      const client: ClientType | null = await TelemetryBodyStore.waitForRedis(
+        TelemetryBodyStore.redisReadyWaitMs,
       );
-      return null;
-    }
+      if (!client) {
+        throw new Error("Redis not connected; cannot read telemetry body");
+      }
 
-    return buffer;
+      const buffer: Buffer | null = await client.getBuffer(key);
+
+      if (!buffer) {
+        outcome = "expired";
+        try {
+          AppMetrics.getIngestRejectedCounter().add(1, {
+            "telemetry.signal": "unknown",
+            "telemetry.surface": "body-store",
+            reason: "expired_body",
+          });
+        } catch {
+          // Ignore metric errors.
+        }
+        logger.warn(
+          `TelemetryBodyStore: body key not found or expired (${key}). The job will be processed with an empty payload.`,
+          { service: "telemetry" },
+        );
+        return null;
+      }
+
+      outcome = "success";
+      if (buffer.byteLength > 0) {
+        try {
+          AppMetrics.getTelemetryBodyStoreBytesCounter().add(
+            buffer.byteLength,
+            { operation: "read" },
+          );
+        } catch {
+          // Ignore metric errors.
+        }
+      }
+
+      return buffer;
+    } finally {
+      try {
+        AppMetrics.getTelemetryBodyStoreOperationCounter().add(1, {
+          operation: "read",
+          outcome,
+        });
+        AppMetrics.getTelemetryBodyStoreOperationDuration().record(
+          Number(process.hrtime.bigint() - startNs) / 1e6,
+          { operation: "read" },
+        );
+      } catch {
+        // Ignore metric errors.
+      }
+    }
   }
 
   /*

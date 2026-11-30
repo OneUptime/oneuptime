@@ -18,6 +18,7 @@ import {
   normalizeHost,
 } from "../../../Utils/Telemetry/NetworkHost";
 import Telemetry from "../Telemetry";
+import AppMetrics from "./AppMetrics";
 
 /*
  * W3C trace-context propagation across OneUptime's own processes.
@@ -147,6 +148,27 @@ export function shouldTraceIncomingRequest(req: {
   return !STATIC_ASSET_REGEX.test(path);
 }
 
+/** Format an Express route.path (string, string[], or RegExp) into a bounded template. */
+export function formatRoutePath(routePath: unknown): string | null {
+  if (typeof routePath === "string") {
+    return routePath;
+  }
+  if (Array.isArray(routePath)) {
+    const first: unknown = routePath[0];
+    if (typeof first === "string") {
+      return first;
+    }
+    if (first instanceof RegExp) {
+      return first.toString();
+    }
+    return null;
+  }
+  if (routePath instanceof RegExp) {
+    return routePath.toString();
+  }
+  return null;
+}
+
 /** `GET /api/monitor/:id` when Express matched a route, `GET` otherwise. */
 export function serverSpanName(req: {
   method?: string | undefined;
@@ -154,9 +176,9 @@ export function serverSpanName(req: {
   route?: { path?: unknown } | undefined;
 }): { name: string; route: string | null } {
   const method: string = (req.method || "HTTP").toUpperCase();
-  const routePath: unknown = req.route?.path;
-  if (typeof routePath === "string") {
-    const route: string = `${req.baseUrl || ""}${routePath}` || "/";
+  const formattedPath: string | null = formatRoutePath(req.route?.path);
+  if (formattedPath !== null) {
+    const route: string = `${req.baseUrl || ""}${formattedPath}` || "/";
     return { name: `${method} ${route}`, route };
   }
   return { name: method, route: null };
@@ -253,14 +275,60 @@ export default class TraceContextPropagation {
       if (route) {
         span.setAttribute("http.route", route);
       }
-      const statusCode: number = res.statusCode || 0;
+
+      /*
+       * Copy request-level correlation identifiers resolved after the SERVER
+       * span started (auth middleware populates tenantId/userAuthorization,
+       * StartServer populates requestId) onto the root SERVER span so trace
+       * search by projectId/userId/requestId finds the root span itself.
+       */
+      const enrichedReq: ExpressRequest & {
+        requestId?: string | undefined;
+        tenantId?: { toString(): string } | undefined;
+        userAuthorization?: { userId?: { toString(): string } } | undefined;
+      } = req as ExpressRequest & {
+        requestId?: string | undefined;
+        tenantId?: { toString(): string } | undefined;
+        userAuthorization?: { userId?: { toString(): string } } | undefined;
+      };
+      try {
+        if (enrichedReq.requestId) {
+          span.setAttribute("requestId", enrichedReq.requestId);
+        }
+        if (enrichedReq.tenantId) {
+          span.setAttribute("projectId", enrichedReq.tenantId.toString());
+        }
+        if (enrichedReq.userAuthorization?.userId) {
+          span.setAttribute(
+            "userId",
+            enrichedReq.userAuthorization.userId.toString(),
+          );
+        }
+      } catch {
+        // Correlation attributes are best-effort.
+      }
+
+      /*
+       * Node's http.ServerResponse defaults statusCode to 200. When a client
+       * disconnects before any headers are sent (headersSent === false),
+       * reporting 200 would misclassify an aborted connection as success.
+       */
+      const headersSent: boolean | undefined = (
+        res as ExpressResponse & { headersSent?: boolean }
+      ).headersSent;
+      const clientAborted: boolean = headersSent === false;
+      const statusCode: number = clientAborted ? 0 : res.statusCode || 0;
       span.setAttribute("http.response.status_code", statusCode);
+      if (clientAborted) {
+        span.setAttribute("error.type", "client_aborted");
+      }
       /*
        * Per semconv a SERVER span is an error only for 5xx: a 4xx is the
        * caller's mistake, correctly answered.
        */
       if (statusCode >= 500) {
         span.setStatus({ code: SpanStatusCode.ERROR });
+        span.setAttribute("error.type", String(statusCode));
       }
       span.end();
     };
@@ -273,12 +341,68 @@ export default class TraceContextPropagation {
     );
   }
 
+  public static isInternalHost(url: string): boolean {
+    const host: string | null = hostOf(url);
+    return Boolean(host && this.getPropagationHosts().has(host));
+  }
+
   public static shouldPropagateTo(url: string): boolean {
     if (!this.isActive()) {
       return false;
     }
-    const host: string | null = hostOf(url);
-    return Boolean(host && this.getPropagationHosts().has(host));
+    return this.isInternalHost(url);
+  }
+
+  public static recordHttpClientMetrics(data: {
+    method: string;
+    statusCode: number;
+    target: "internal" | "external";
+    library: "axios" | "fetch";
+    durationMs: number;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const statusClass: string =
+        data.statusCode >= 200 && data.statusCode < 300
+          ? "2xx"
+          : data.statusCode >= 300 && data.statusCode < 400
+            ? "3xx"
+            : data.statusCode >= 400 && data.statusCode < 500
+              ? "4xx"
+              : data.statusCode >= 500 && data.statusCode < 600
+                ? "5xx"
+                : "error";
+
+      if (typeof AppMetrics.getHttpClientRequestCounter === "function") {
+        AppMetrics.getHttpClientRequestCounter().add(1, {
+          "http.request.method": data.method,
+          "http.response.status_code": String(data.statusCode),
+          "http.response.status_class": statusClass,
+          "http.client.target": data.target,
+          "http.client.library": data.library,
+        });
+      }
+
+      if (typeof AppMetrics.getHttpClientRequestDuration === "function") {
+        AppMetrics.getHttpClientRequestDuration().record(
+          Math.max(0, data.durationMs),
+          {
+            "http.request.method": data.method,
+            "http.response.status_class": statusClass,
+            "http.client.target": data.target,
+            "http.client.library": data.library,
+          },
+        );
+      }
+    } catch {
+      // Metrics must never disrupt outbound HTTP requests.
+    }
   }
 
   private static readonly outgoingRequestTracer: OutgoingRequestTracer = {
@@ -286,8 +410,53 @@ export default class TraceContextPropagation {
       request: OutgoingRequest,
       send: () => Promise<T>,
     ): Promise<T> => {
-      if (!TraceContextPropagation.shouldPropagateTo(request.url)) {
-        return send();
+      const method: string = (request.method || "GET").toUpperCase();
+      const shouldTrace: boolean = TraceContextPropagation.shouldPropagateTo(
+        request.url,
+      );
+      const shouldMeasure: boolean =
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled();
+
+      if (!shouldTrace) {
+        if (!shouldMeasure) {
+          return send();
+        }
+
+        const startNs: bigint = process.hrtime.bigint();
+        const target: "internal" | "external" =
+          TraceContextPropagation.isInternalHost(request.url)
+            ? "internal"
+            : "external";
+
+        try {
+          const result: T = await send();
+          const statusCode: number =
+            result instanceof HTTPResponse
+              ? (result as HTTPResponse<JSONObject>).statusCode || 0
+              : 0;
+          TraceContextPropagation.recordHttpClientMetrics({
+            method,
+            statusCode,
+            target,
+            library: "axios",
+            durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+          });
+          return result;
+        } catch (err) {
+          const statusCode: number =
+            typeof (err as { statusCode?: unknown })?.statusCode === "number"
+              ? (err as { statusCode: number }).statusCode ?? 0
+              : 0;
+          TraceContextPropagation.recordHttpClientMetrics({
+            method,
+            statusCode,
+            target,
+            library: "axios",
+            durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+          });
+          throw err;
+        }
       }
 
       let port: number | undefined = undefined;
@@ -304,7 +473,9 @@ export default class TraceContextPropagation {
         // Host was resolvable above; scheme and port are best-effort extras.
       }
       const host: string | null = hostOf(request.url);
-      const method: string = (request.method || "GET").toUpperCase();
+      const startNs: bigint = shouldMeasure
+        ? process.hrtime.bigint()
+        : BigInt(0);
 
       return TraceContextPropagation.getTracer().startActiveSpan(
         method,
@@ -331,12 +502,44 @@ export default class TraceContextPropagation {
             if (statusCode !== undefined && statusCode > 0) {
               span.setAttribute("http.response.status_code", statusCode);
               if (statusCode >= 400) {
+                span.setAttribute("error.type", String(statusCode));
                 span.setStatus({ code: SpanStatusCode.ERROR });
               }
             }
+            if (shouldMeasure) {
+              TraceContextPropagation.recordHttpClientMetrics({
+                method,
+                statusCode: statusCode || 0,
+                target: "internal",
+                library: "axios",
+                durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+              });
+            }
             return result;
           } catch (err) {
-            span.setStatus({ code: SpanStatusCode.ERROR });
+            const errorType: string =
+              err instanceof Error
+                ? (err as Error & { code?: string }).code || err.name || "Error"
+                : "Error";
+            span.setAttribute("error.type", errorType);
+            span.setStatus({
+              code: SpanStatusCode.ERROR,
+              ...(err instanceof Error ? { message: err.message } : {}),
+            });
+            if (shouldMeasure) {
+              const statusCode: number =
+                typeof (err as { statusCode?: unknown })?.statusCode ===
+                "number"
+                  ? (err as { statusCode: number }).statusCode ?? 0
+                  : 0;
+              TraceContextPropagation.recordHttpClientMetrics({
+                method,
+                statusCode,
+                target: "internal",
+                library: "axios",
+                durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+              });
+            }
             throw err;
           } finally {
             span.end();

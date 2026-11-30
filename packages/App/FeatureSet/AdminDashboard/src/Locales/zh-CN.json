@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "自 {{date}} 起有 {{count}} 个请求被拒绝，最近一次在{{time}}。",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "自 {{date}} 起有 {{count}} 个请求被拒绝，最近一次在{{time}}。",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}：OneUptime 仍在存储此项目已发送的数据，因此暂时拒绝接收新数据。发送方会重试被拒绝的内容，因此数据会延迟到达，除非发送方先放弃重试。",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}：OneUptime 的遥测队列即将占满，因此暂时拒绝接收所有项目的新数据。发送方会重试被拒绝的内容，因此数据会延迟到达，除非发送方先放弃重试。"
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}：OneUptime 的遥测队列即将占满，因此暂时拒绝接收所有项目的新数据。发送方会重试被拒绝的内容，因此数据会延迟到达，除非发送方先放弃重试。",
+  "Click any image in the visual editor to resize it.": "在可视化编辑器中点击任意图片以调整其大小。",
+  "Drag to resize. Double-click to reset.": "拖动以调整大小。双击以重置。",
+  "Image size": "图片尺寸",
+  "Original size": "原始尺寸",
+  "Reset to original size": "重置为原始尺寸",
+  "Resize image": "调整图片大小",
+  "Insert link": "插入链接",
+  "Edit link": "编辑链接",
+  "Remove link": "移除链接",
+  "Open link": "打开链接",
+  "Enter a valid URL.": "请输入有效的 URL。",
+  "Optional display text": "可选显示文本",
+  "Remove image": "移除图片",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。"
 }

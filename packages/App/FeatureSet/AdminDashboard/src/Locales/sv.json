@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{count}} förfrågningar avvisade sedan {{date}}, den senaste {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} förfrågan avvisad sedan {{date}}, den senaste {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime håller fortfarande på att lagra data som det här projektet redan har skickat, så nya data avvisas för tillfället. Avsändare försöker igen med det som avvisas, så det kommer fram sent, om inte en avsändare ger upp först.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptimes telemetrikö är nästan full, så nya data från alla projekt avvisas för tillfället. Avsändare försöker igen med det som avvisas, så det kommer fram sent, om inte en avsändare ger upp först."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptimes telemetrikö är nästan full, så nya data från alla projekt avvisas för tillfället. Avsändare försöker igen med det som avvisas, så det kommer fram sent, om inte en avsändare ger upp först.",
+  "Click any image in the visual editor to resize it.": "Klicka på en bild i den visuella redigeraren för att ändra storlek.",
+  "Drag to resize. Double-click to reset.": "Dra för att ändra storlek. Dubbelklicka för att återställa.",
+  "Image size": "Bildstorlek",
+  "Original size": "Ursprunglig storlek",
+  "Reset to original size": "Återställ till ursprunglig storlek",
+  "Resize image": "Ändra bildstorlek",
+  "Insert link": "Infoga länk",
+  "Edit link": "Redigera länk",
+  "Remove link": "Ta bort länk",
+  "Open link": "Öppna länk",
+  "Enter a valid URL.": "Ange en giltig URL.",
+  "Optional display text": "Valfri visningstext",
+  "Remove image": "Ta bort bild",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Börja en rad med #, -, 1., [] eller > följt av mellanslag för att formatera medan du skriver."
 }

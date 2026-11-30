@@ -4767,5 +4767,19 @@
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "Отклонено запросов с {{date}}: {{count}}, последний — {{time}}.",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} запрос отклонён с {{date}}, последний — {{time}}.",
   "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime всё ещё сохраняет то, что этот проект уже отправил, поэтому пока отклоняет новые данные. Отправители повторяют отклонённые запросы, так что данные приходят с опозданием, если только отправитель раньше не прекратит попытки.",
-  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: очередь телеметрии OneUptime почти заполнена, поэтому новые данные от всех проектов пока отклоняются. Отправители повторяют отклонённые запросы, так что данные приходят с опозданием, если только отправитель раньше не прекратит попытки."
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: очередь телеметрии OneUptime почти заполнена, поэтому новые данные от всех проектов пока отклоняются. Отправители повторяют отклонённые запросы, так что данные приходят с опозданием, если только отправитель раньше не прекратит попытки.",
+  "Click any image in the visual editor to resize it.": "Нажмите на любое изображение в визуальном редакторе, чтобы изменить его размер.",
+  "Drag to resize. Double-click to reset.": "Перетащите, чтобы изменить размер. Дважды щёлкните, чтобы сбросить.",
+  "Image size": "Размер изображения",
+  "Original size": "Исходный размер",
+  "Reset to original size": "Сбросить до исходного размера",
+  "Resize image": "Изменить размер изображения",
+  "Insert link": "Вставить ссылку",
+  "Edit link": "Изменить ссылку",
+  "Remove link": "Удалить ссылку",
+  "Open link": "Открыть ссылку",
+  "Enter a valid URL.": "Введите корректный URL.",
+  "Optional display text": "Необязательный текст ссылки",
+  "Remove image": "Удалить изображение",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Начните строку с #, -, 1., [] или > и нажмите пробел для форматирования при вводе."
 }
