@@ -1,4 +1,11 @@
-import { beforeAll, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -7,10 +14,13 @@ import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import ColumnPermissions from "../../../Server/Types/Database/Permissions/ColumnPermission";
 import ColumnWriteRefusedException from "../../../Server/Types/Database/Permissions/ColumnWriteRefusedException";
+import OwnedScopePermission from "../../../Server/Types/Database/Permissions/OwnedScopePermission";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import OpenAPIUtil from "../../../Server/Utils/OpenAPI";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import ColumnLength from "../../../Types/Database/ColumnLength";
+import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
@@ -76,11 +86,11 @@ async function runOnBeforeUpdate(
 ): Promise<Record<string, unknown>> {
   const updateBy: UpdateBy<TeamMember> = {
     query: { _id: ObjectID.generate() },
-    data: data as unknown as TeamMember,
+    data: data,
     props: { isRoot: true, tenantId: PROJECT_ID },
     skip: 0,
     limit: 1,
-  };
+  } as unknown as UpdateBy<TeamMember>;
 
   const result: { updateBy: UpdateBy<TeamMember> } = await (
     TeamMemberService as unknown as {
@@ -182,6 +192,118 @@ describe("TeamMember.inviteeName update permissions (#10174)", () => {
       );
     }).toThrow(ColumnWriteRefusedException);
   });
+
+  describe("Owned-scoped InviteProjectTeamMembers", () => {
+    const OWNED_TEAM_ID: ObjectID = new ObjectID(
+      "10174000-0000-4000-8000-000000000010",
+    );
+    const OTHER_TEAM_ID: ObjectID = new ObjectID(
+      "10174000-0000-4000-8000-000000000020",
+    );
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    function ownedInviterProps(): DatabaseCommonInteractionProps {
+      return {
+        userId: USER_ID,
+        tenantId: PROJECT_ID,
+        ...ON_HIGHEST_PLAN,
+        userGlobalAccessPermission: {
+          _type: "UserGlobalAccessPermission",
+          globalPermissions: [Permission.CurrentUser],
+          projectIds: [PROJECT_ID],
+        },
+        userTenantAccessPermission: {
+          [PROJECT_ID.toString()]: {
+            _type: "UserTenantAccessPermission",
+            projectId: PROJECT_ID,
+            permissions: [
+              {
+                _type: "UserPermission",
+                permission: Permission.InviteProjectTeamMembers,
+                labelIds: [],
+                isBlockPermission: false,
+                scope: PermissionScope.Owned,
+                teamId: OWNED_TEAM_ID,
+              },
+            ],
+          },
+        },
+      };
+    }
+
+    test("allows updating inviteeName on a team owned by the caller", async () => {
+      jest
+        .spyOn(OwnedScopePermission, "getOwnedIds")
+        .mockResolvedValue([OWNED_TEAM_ID]);
+
+      const membership: TeamMember = new TeamMember();
+      membership.id = ObjectID.generate();
+      membership.teamId = OWNED_TEAM_ID;
+      membership.projectId = PROJECT_ID;
+
+      jest
+        .spyOn(TeamMemberService as never, "findRowsAndHoldUpdateToThem")
+        .mockResolvedValue([membership] as never);
+
+      const updateBy: UpdateBy<TeamMember> = {
+        query: { _id: membership.id },
+        data: { inviteeName: "  Ada Walker  " },
+        props: ownedInviterProps(),
+        skip: 0,
+        limit: 1,
+      } as unknown as UpdateBy<TeamMember>;
+
+      const result: { updateBy: UpdateBy<TeamMember> } = await (
+        TeamMemberService as unknown as {
+          onBeforeUpdate: (
+            u: UpdateBy<TeamMember>,
+          ) => Promise<{ updateBy: UpdateBy<TeamMember> }>;
+        }
+      ).onBeforeUpdate(updateBy);
+
+      expect(
+        (result.updateBy.data as unknown as Record<string, unknown>)[
+          "inviteeName"
+        ],
+      ).toBe("Ada Walker");
+    });
+
+    test("refuses updating inviteeName on a team the caller does not own", async () => {
+      jest
+        .spyOn(OwnedScopePermission, "getOwnedIds")
+        .mockResolvedValue([OWNED_TEAM_ID]);
+
+      const otherMembership: TeamMember = new TeamMember();
+      otherMembership.id = ObjectID.generate();
+      otherMembership.teamId = OTHER_TEAM_ID;
+      otherMembership.projectId = PROJECT_ID;
+
+      jest
+        .spyOn(TeamMemberService as never, "findRowsAndHoldUpdateToThem")
+        .mockResolvedValue([otherMembership] as never);
+
+      const updateBy: UpdateBy<TeamMember> = {
+        query: { _id: otherMembership.id },
+        data: { inviteeName: "Renamed Across Teams" },
+        props: ownedInviterProps(),
+        skip: 0,
+        limit: 1,
+      } as unknown as UpdateBy<TeamMember>;
+
+      await expect(
+        (
+          TeamMemberService as unknown as {
+            onBeforeUpdate: (
+              u: UpdateBy<TeamMember>,
+            ) => Promise<{ updateBy: UpdateBy<TeamMember> }>;
+          }
+        ).onBeforeUpdate(updateBy),
+      ).rejects.toThrow(NotAuthorizedException);
+    });
+  });
 });
 
 describe("Terraform provider: oneuptime_team_member.invitee_name updates in place (#10174)", () => {
@@ -234,7 +356,6 @@ describe("Terraform provider: oneuptime_team_member.invitee_name updates in plac
           providerVersion: "1.0.0",
           goModuleName: "github.com/oneuptime/terraform-provider-oneuptime",
           outputDir: outDir,
-          openApiSpecPath: "",
         },
         spec as unknown as OpenAPISpec,
       );

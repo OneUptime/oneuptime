@@ -165,6 +165,7 @@ describe("the send tells where it posted", () => {
       .mockRejectedValue(new Error("database unavailable"));
     const told: Array<Array<WorkspacePostedMessage>> = [];
 
+    // Logging is best-effort after posting (#9094): the send completes and still reports where it posted.
     await expect(
       WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotification({
         projectId: PROJECT,
@@ -177,7 +178,7 @@ describe("the send tells where it posted", () => {
           },
         },
       }),
-    ).rejects.toThrow("database unavailable");
+    ).resolves.toBeUndefined();
 
     expect(told).toEqual([[SLACK_POST]]);
   });

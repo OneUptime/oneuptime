@@ -161,6 +161,7 @@ function buildMergedColumnAccessControl(
   }
 
   const timestampReadPermissions: Array<Permission> =
+    Array.isArray(model.readRecordPermissions) &&
     model.readRecordPermissions.includes(Permission.UnAuthorizedSsoUser)
       ? Array.from(
           new Set<Permission>(

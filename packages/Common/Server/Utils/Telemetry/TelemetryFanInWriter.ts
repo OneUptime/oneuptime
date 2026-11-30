@@ -1754,7 +1754,7 @@ export class TelemetryFanInWriter {
               logger.warn(
                 `TelemetryFanInWriter: ClickHouse keeps refusing inserts into ${tableName}; holding ${rows.length} rows from ${group.length} submission(s) and trying again for up to ${Math.round(
                   holdMaxMs / 60_000,
-                )} min instead of dropping them: ${
+                )}\u00a0min instead of dropping them: ${
                   err instanceof Error ? err.message : String(err)
                 }`,
                 { tableName, rows: rows.length, attempt },

@@ -71,6 +71,9 @@ async function runInstrumentedCronTick(data: {
               Telemetry.recordExceptionOnSpan({ span, exception: e });
               logger.error(`Job ${jobName} failed`, { jobName });
               logger.error(e, { jobName });
+              if (isStartup) {
+                throw e;
+              }
             } finally {
               Telemetry.endSpan(span);
             }

@@ -155,7 +155,9 @@ async function withTimeout<T>(operation: Promise<T>, ms: number): Promise<T> {
   const timeout: Promise<never> = new Promise<never>(
     (_resolve: (value: never) => void, reject: (err: Error) => void) => {
       timer = setTimeout(() => {
-        reject(new Error(`The ingest queue did not answer within ${ms} ms.`));
+        reject(
+          new Error(`The ingest queue did not answer within ${ms}\u00a0ms.`),
+        );
       }, ms);
     },
   );

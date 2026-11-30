@@ -453,13 +453,13 @@ describe("an answer that trickles past the Response Timeout (#8970)", () => {
       const error: Error = await completionError(
         provider.config(origin),
         2,
-        350,
+        1000,
       );
       const elapsedInMs: number = Date.now() - startedAt;
 
       expect(error).toBeInstanceOf(APIException);
       expect(error.message).toBe(
-        `${provider.providerName} API request failed: the LLM provider did not finish answering within 350 ms.`,
+        `${provider.providerName} API request failed: the LLM provider did not finish answering within 1 second.`,
       );
       expectNoAddress(error.message, server);
       expect(elapsedInMs).toBeLessThan(3000);
@@ -556,12 +556,12 @@ describe("an answer that trickles past the Response Timeout (#8970)", () => {
         baseUrl: `${origin}/v1`,
       },
       1,
-      350,
+      1000,
     );
 
     expect(error).toBeInstanceOf(APIException);
     expect(error.message).toBe(
-      "OpenAICompatible API request failed: the LLM provider did not finish answering within 350 ms.",
+      "OpenAICompatible API request failed: the LLM provider did not finish answering within 1 second.",
     );
     expectNoAddress(error.message, server);
     expect(

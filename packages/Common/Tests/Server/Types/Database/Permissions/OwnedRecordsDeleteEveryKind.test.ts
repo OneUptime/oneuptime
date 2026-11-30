@@ -670,13 +670,25 @@ describe("a change by a caller limited to owned records, every kind the Owned sc
     expect(changeable).toEqual([
       "hasAcceptedInvitation",
       "invitationAcceptedAt",
+      "inviteeName",
     ]);
 
-    for (const column of changeable) {
+    for (const column of ["hasAcceptedInvitation", "invitationAcceptedAt"]) {
       expect(model.getColumnAccessControlFor(column)?.update).toEqual([
         Permission.CurrentUser,
       ]);
     }
+
+    /*
+     * inviteeName (#10174) is editable in place only by inviters, never by
+     * CurrentUser alone, and TeamMemberService.onBeforeUpdate enforces Owned
+     * scope on Team when the caller's inviteeName update grant is Owned-only.
+     */
+    expect(model.getColumnAccessControlFor("inviteeName")?.update).toEqual([
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.InviteProjectTeamMembers,
+    ]);
   });
 
   test.each(UPDATABLE_KINDS)(
