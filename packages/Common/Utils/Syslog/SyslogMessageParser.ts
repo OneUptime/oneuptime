@@ -47,6 +47,11 @@ export interface SyslogStructuredDataParam {
   name: string;
   value: string;
   valueSpan: SyslogTextSpan;
+  /*
+   * True when the device wrote `name=value` without surrounding quotes
+   * (#9076), so a raw-copy rewrite can quote the scrubbed value.
+   */
+  isUnquoted?: boolean | undefined;
 }
 
 /*
@@ -752,19 +757,25 @@ export function readSyslogStructuredData(structuredData: string): {
  * and ']' are written '\"', '\\' and '\]', and a backslash before any
  * other character is a backslash (RFC 5424 6.3.3).
  *
- * Devices get it wrong, and a line is read as well as it can be:
+ * Devices get it wrong, and a line is read as well as it can be (#9039,
+ * #9076):
  *
  *   - A "]" inside a quoted value does not end its element, escaped or not.
+ *   - White space before "]", an unquoted value (`name=value`), and two
+ *     parameters written without a space between them (`a="1"b="2"`) are
+ *     read as parameters so they can be indexed and scrubbed.
  *   - An element that does not read with its escapes - a Windows path that
  *     ends in a backslash, path="C:\" - is read as written, a value ending
  *     at the next quote, as before escapes were read.
- *   - An element that reads neither way keeps no parameters, and ends where
- *     its brackets close, counted as before.
+ *   - An element that reads neither way ends where its brackets close
+ *     (closingBracketByDepth, so no message is cut differently), and
+ *     recovers the well-formed parameters inside it in a single forward pass.
  *   - Elements may have spaces between them.
  *
  * `text` starts with "[". `close` is where the last element's "]" is, or
  * -1 when an element never closes: then everything is the structured data.
- * Each element is read once, so this takes time in line with the text.
+ * Each element is read in a bounded number of forward passes, so this takes
+ * time in line with the text.
  */
 function readStructuredDataElements(text: string): {
   elements: Array<StructuredDataElement>;
@@ -789,6 +800,13 @@ function readStructuredDataElements(text: string): {
       if (close === -1) {
         return { elements: elements, close: -1 };
       }
+
+      const recovered: StructuredDataElement | null =
+        readStructuredDataElementLenient(text, open, close);
+
+      if (recovered && recovered.params.length > 0) {
+        elements.push(recovered);
+      }
     }
 
     let next: number = close + 1;
@@ -806,11 +824,10 @@ function readStructuredDataElements(text: string): {
 }
 
 /*
- * One element, at the "[" at `open`: "[" SD-ID, then each parameter after
- * one or more spaces, then "]" - exactly as the pattern
- * \[([^\s\]]+)((?:\s+[^\s=]+="VALUE")*)\] reads it, where a VALUE is
- * (?:[^"\\]|\\[\s\S])* with its escapes read, or [^"]* without. Null when
- * the element does not read so.
+ * One element, at the "[" at `open`: "[" SD-ID, then parameters (quoted
+ * `name="value"` or unquoted `name=value`, with optional trailing white
+ * space before "]" and optional white space after a closing quote), then
+ * "]". Returns null when the element does not read cleanly to "]".
  */
 function readStructuredDataElement(
   text: string,
@@ -833,6 +850,7 @@ function readStructuredDataElement(
 
   const sdId: string = text.slice(open + 1, position);
   const params: Array<SyslogStructuredDataParam> = [];
+  let requiresWhitespace: boolean = true;
 
   for (;;) {
     if (position >= text.length) {
@@ -843,7 +861,9 @@ function readStructuredDataElement(
       return { sdId: sdId, params: params, close: position };
     }
 
-    if (!isWhitespace(text[position]!)) {
+    const hadWhitespace: boolean = isWhitespace(text[position]!);
+
+    if (requiresWhitespace && !hadWhitespace) {
       return null;
     }
 
@@ -851,11 +871,22 @@ function readStructuredDataElement(
       position++;
     }
 
+    if (position >= text.length) {
+      return null;
+    }
+
+    // Trailing white space before "]" (#9076): [auth@1 user="ada" ].
+    if (text[position] === "]") {
+      return { sdId: sdId, params: params, close: position };
+    }
+
     const nameStart: number = position;
 
     while (
       position < text.length &&
       text[position] !== "=" &&
+      text[position] !== "]" &&
+      text[position] !== '"' &&
       !isWhitespace(text[position]!)
     ) {
       position++;
@@ -867,59 +898,248 @@ function readStructuredDataElement(
 
     const name: string = text.slice(nameStart, position);
 
-    if (text[position + 1] !== '"') {
-      return null;
-    }
+    if (text[position + 1] === '"') {
+      position += 2;
 
-    position += 2;
+      const valueStart: number = position;
+      let value: string = "";
+      let unread: number = position;
 
-    const valueStart: number = position;
-    let value: string = "";
-    let unread: number = position;
-
-    for (;;) {
-      if (position >= text.length) {
-        return null;
-      }
-
-      const character: string = text[position]!;
-
-      if (character === '"') {
-        break;
-      }
-
-      if (withEscapes && character === "\\") {
-        if (position + 1 >= text.length) {
+      for (;;) {
+        if (position >= text.length) {
           return null;
         }
 
-        const escaped: string = text[position + 1]!;
+        const character: string = text[position]!;
 
-        if (escaped === '"' || escaped === "\\" || escaped === "]") {
-          value += text.slice(unread, position) + escaped;
-          unread = position + 2;
+        if (character === '"') {
+          break;
         }
 
-        // Any other character after it: both are kept as they are.
-        position += 2;
-        continue;
+        if (withEscapes && character === "\\") {
+          if (position + 1 >= text.length) {
+            return null;
+          }
+
+          const escaped: string = text[position + 1]!;
+
+          if (escaped === '"' || escaped === "\\" || escaped === "]") {
+            value += text.slice(unread, position) + escaped;
+            unread = position + 2;
+          }
+
+          // Any other character after it: both are kept as they are.
+          position += 2;
+          continue;
+        }
+
+        position++;
+      }
+
+      value += text.slice(unread, position);
+
+      params.push({
+        sdId: sdId,
+        name: name,
+        value: value,
+        valueSpan: { start: valueStart, end: position },
+      });
+
+      // Past the closing quote; a following parameter may start without white space (#9076).
+      position++;
+      requiresWhitespace = false;
+      continue;
+    }
+
+    // Unquoted value (#9076): name=value up to white space or "]".
+    position++;
+
+    const valueStart: number = position;
+
+    while (
+      position < text.length &&
+      text[position] !== "]" &&
+      !isWhitespace(text[position]!)
+    ) {
+      /*
+       * A "[" in an unquoted value may open a bracket pair that
+       * closingBracketByDepth balances: defer to lenient recovery inside that
+       * closing bracket so the structured data ends where it always did.
+       */
+      if (text[position] === "[") {
+        return null;
       }
 
       position++;
     }
 
-    value += text.slice(unread, position);
+    params.push({
+      sdId: sdId,
+      name: name,
+      value: text.slice(valueStart, position),
+      valueSpan: { start: valueStart, end: position },
+      isUnquoted: true,
+    });
+
+    requiresWhitespace = true;
+  }
+}
+
+/*
+ * Lenient recovery for an element that did not read cleanly from "[" to "]"
+ * (#9076): walks strictly inside `(open, close)` in one forward pass, keeping
+ * every well-formed parameter before or around a slip while leaving the end
+ * of the element at `close` so no message is cut differently.
+ */
+function readStructuredDataElementLenient(
+  text: string,
+  open: number,
+  close: number,
+): StructuredDataElement | null {
+  let position: number = open + 1;
+
+  while (position < close && !isWhitespace(text[position]!)) {
+    position++;
+  }
+
+  if (position === open + 1) {
+    return null;
+  }
+
+  const sdId: string = text.slice(open + 1, position);
+  const params: Array<SyslogStructuredDataParam> = [];
+
+  while (position < close) {
+    while (position < close && isWhitespace(text[position]!)) {
+      position++;
+    }
+
+    if (position >= close) {
+      break;
+    }
+
+    const nameStart: number = position;
+
+    while (
+      position < close &&
+      text[position] !== "=" &&
+      text[position] !== '"' &&
+      !isWhitespace(text[position]!)
+    ) {
+      position++;
+    }
+
+    if (position === nameStart || position >= close || text[position] !== "=") {
+      // Skip malformed token up to the next white space within this element.
+      while (position < close && !isWhitespace(text[position]!)) {
+        position++;
+      }
+
+      continue;
+    }
+
+    const name: string = text.slice(nameStart, position);
+
+    if (position + 1 < close && text[position + 1] === '"') {
+      position += 2;
+
+      const valueStart: number = position;
+      let value: string = "";
+      let unread: number = position;
+      let closedQuote: boolean = false;
+
+      while (position < close) {
+        const character: string = text[position]!;
+
+        if (character === '"') {
+          closedQuote = true;
+          break;
+        }
+
+        if (character === "\\") {
+          if (position + 1 >= close) {
+            break;
+          }
+
+          const escaped: string = text[position + 1]!;
+
+          if (escaped === '"' || escaped === "\\" || escaped === "]") {
+            value += text.slice(unread, position) + escaped;
+            unread = position + 2;
+          }
+
+          position += 2;
+          continue;
+        }
+
+        position++;
+      }
+
+      if (!closedQuote) {
+        // Unterminated quoted value: keep the parameters already recovered.
+        break;
+      }
+
+      value += text.slice(unread, position);
+      const valueEnd: number = position;
+      position++;
+
+      if (position < close && !isWhitespace(text[position]!)) {
+        let peek: number = position;
+
+        while (
+          peek < close &&
+          text[peek] !== "=" &&
+          text[peek] !== '"' &&
+          !isWhitespace(text[peek]!)
+        ) {
+          peek++;
+        }
+
+        if (peek === position || peek >= close || text[peek] !== "=") {
+          /*
+           * Trailing non-parameter text glued to the quote (e.g. note="it"s"):
+           * this quoted value was broken by an unescaped quote, so skip it.
+           */
+          position = peek;
+
+          while (position < close && !isWhitespace(text[position]!)) {
+            position++;
+          }
+
+          continue;
+        }
+      }
+
+      params.push({
+        sdId: sdId,
+        name: name,
+        value: value,
+        valueSpan: { start: valueStart, end: valueEnd },
+      });
+
+      continue;
+    }
+
+    // Unquoted value inside (open, close).
+    position++;
+
+    const valueStart: number = position;
+
+    while (position < close && !isWhitespace(text[position]!)) {
+      position++;
+    }
 
     params.push({
       sdId: sdId,
       name: name,
-      value: value,
+      value: text.slice(valueStart, position),
       valueSpan: { start: valueStart, end: position },
+      isUnquoted: true,
     });
-
-    // Past the closing quote.
-    position++;
   }
+
+  return { sdId: sdId, params: params, close: close };
 }
 
 // The "]" that closes the element at `open`, its brackets counted; -1 if none.
