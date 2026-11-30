@@ -2409,6 +2409,16 @@ test.describe("a resource's page and an account's Overview", () => {
   }: {
     page: Page;
   }) => {
+    /*
+     * Pin to mid-month so "this month" (14 days) is strictly shorter than
+     * "last 30 days" on every calendar date, including the 30th and 31st.
+     */
+    const midMonth: Date = new Date("2026-03-14T12:00:00Z");
+    if (SUITE_CLOCK) {
+      await page.clock.setSystemTime(midMonth);
+    } else {
+      await page.clock.install({ time: midMonth });
+    }
     await page.setViewportSize(LAPTOP);
     await open(page, `${CLOUD}/${ETL_RUNNER_ID}`);
 
