@@ -70203,7 +70203,7 @@
   "JSON object of input values passed to the runbook's steps.": "रनबुक के चरणों में भेजे जाने वाले इनपुट मानों का JSON ऑब्जेक्ट।",
   "Legacy server monitor via Infrastructure Agent. Use Hosts and Host monitors for new servers.": "Infrastructure Agent के माध्यम से पुराना सर्वर मॉनिटर। नए सर्वर के लिए होस्ट और होस्ट मॉनिटर का उपयोग करें।",
   "Marks matching alerts private so only their owners, Project Admins and Project Owners can view them.": "मेल खाने वाले अलर्ट को निजी चिह्नित करता है ताकि केवल उनके स्वामी, प्रोजेक्ट एडमिन और प्रोजेक्ट स्वामी ही उन्हें देख सकें।",
-  "Matches OpenTelemetry service.name. Leave blank without telemetry. Changing this means telemetry that still reports the old name creates a new service.": "OpenTelemetry service.name से मेल खाता है। टेलीमेट्री के बिना खाली छोड़ दें। इसे बदलने पर पुराना नाम भेजने वाली टेलीमेट्री एक नई सेवा बना देगी।",
+  "Matches OpenTelemetry service.name. Leave blank without telemetry. If changed, telemetry that still reports the old name creates a new service.": "OpenTelemetry service.name से मेल खाता है। टेलीमेट्री के बिना खाली छोड़ दें। इसे बदलने पर पुराना नाम भेजने वाली टेलीमेट्री एक नई सेवा बना देगी।",
   "Metric anomaly: {{metric}}": "मेट्रिक विसंगति: {{metric}}",
   "Metric anomaly: {{metric}} ({{service}})": "मेट्रिक विसंगति: {{metric}} ({{service}})",
   "Monitors PromQL query: {{query}}": "PromQL क्वेरी की निगरानी करता है: {{query}}",

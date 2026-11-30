@@ -70203,7 +70203,7 @@
   "JSON object of input values passed to the runbook's steps.": "傳遞給運行手冊步驟的輸入值 JSON 物件。",
   "Legacy server monitor via Infrastructure Agent. Use Hosts and Host monitors for new servers.": "透過 Infrastructure Agent 的舊版伺服器監測器。新伺服器請使用主機與主機監測器。",
   "Marks matching alerts private so only their owners, Project Admins and Project Owners can view them.": "將符合條件的警示標記為私密，僅其擁有者、專案管理員與專案擁有者可檢視。",
-  "Matches OpenTelemetry service.name. Leave blank without telemetry. Changing this means telemetry that still reports the old name creates a new service.": "符合 OpenTelemetry service.name。若無遙測資料請留空。變更此值後，仍回報舊名稱的遙測資料將建立新服務。",
+  "Matches OpenTelemetry service.name. Leave blank without telemetry. If changed, telemetry that still reports the old name creates a new service.": "符合 OpenTelemetry service.name。若無遙測資料請留空。變更此值後，仍回報舊名稱的遙測資料將建立新服務。",
   "Metric anomaly: {{metric}}": "指標異常：{{metric}}",
   "Metric anomaly: {{metric}} ({{service}})": "指標異常：{{metric}} ({{service}})",
   "Monitors PromQL query: {{query}}": "監測 PromQL 查詢：{{query}}",

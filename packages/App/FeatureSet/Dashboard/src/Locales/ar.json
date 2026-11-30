@@ -70203,7 +70203,7 @@
   "JSON object of input values passed to the runbook's steps.": "كائن JSON لقيم الإدخال المُمرَّرة إلى خطوات دليل التشغيل.",
   "Legacy server monitor via Infrastructure Agent. Use Hosts and Host monitors for new servers.": "مراقبة خادم قديمة عبر Infrastructure Agent. استخدم المضيفين ومراقبات المضيف للخوادم الجديدة.",
   "Marks matching alerts private so only their owners, Project Admins and Project Owners can view them.": "يُعلّم التنبيهات المطابقة كخاصة بحيث لا يتمكن من عرضها سوى مالكيها ومسؤول المشروع ومالك المشروع.",
-  "Matches OpenTelemetry service.name. Leave blank without telemetry. Changing this means telemetry that still reports the old name creates a new service.": "يطابق OpenTelemetry service.name. اتركه فارغاً بدون قياس عن بُعد. تغيير هذا يعني أن القياس عن بُعد الذي لا يزال يرسل الاسم القديم سينشئ خدمة جديدة.",
+  "Matches OpenTelemetry service.name. Leave blank without telemetry. If changed, telemetry that still reports the old name creates a new service.": "يطابق OpenTelemetry service.name. اتركه فارغاً بدون قياس عن بُعد. تغيير هذا يعني أن القياس عن بُعد الذي لا يزال يرسل الاسم القديم سينشئ خدمة جديدة.",
   "Metric anomaly: {{metric}}": "شذوذ المقياس: {{metric}}",
   "Metric anomaly: {{metric}} ({{service}})": "شذوذ المقياس: {{metric}} ({{service}})",
   "Monitors PromQL query: {{query}}": "يراقب استعلام PromQL: {{query}}",

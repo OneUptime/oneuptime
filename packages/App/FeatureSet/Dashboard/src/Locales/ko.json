@@ -70203,7 +70203,7 @@
   "JSON object of input values passed to the runbook's steps.": "런북 단계에 전달되는 입력값의 JSON 객체입니다.",
   "Legacy server monitor via Infrastructure Agent. Use Hosts and Host monitors for new servers.": "Infrastructure Agent를 통한 기존 서버 모니터입니다. 새 서버에는 호스트 및 호스트 모니터를 사용하세요.",
   "Marks matching alerts private so only their owners, Project Admins and Project Owners can view them.": "일치하는 경고를 비공개로 표시하여 해당 소유자, 프로젝트 관리자 및 프로젝트 소유자만 볼 수 있도록 합니다.",
-  "Matches OpenTelemetry service.name. Leave blank without telemetry. Changing this means telemetry that still reports the old name creates a new service.": "OpenTelemetry service.name과 일치합니다. 텔레메트리가 없으면 비워 두세요. 이 값을 변경하면 기존 이름으로 계속 보고되는 텔레메트리가 새 서비스를 생성합니다.",
+  "Matches OpenTelemetry service.name. Leave blank without telemetry. If changed, telemetry that still reports the old name creates a new service.": "OpenTelemetry service.name과 일치합니다. 텔레메트리가 없으면 비워 두세요. 이 값을 변경하면 기존 이름으로 계속 보고되는 텔레메트리가 새 서비스를 생성합니다.",
   "Metric anomaly: {{metric}}": "메트릭 이상: {{metric}}",
   "Metric anomaly: {{metric}} ({{service}})": "메트릭 이상: {{metric}} ({{service}})",
   "Monitors PromQL query: {{query}}": "PromQL 쿼리 모니터링: {{query}}",

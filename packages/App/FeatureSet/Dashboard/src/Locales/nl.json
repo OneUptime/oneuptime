@@ -70203,7 +70203,7 @@
   "JSON object of input values passed to the runbook's steps.": "JSON-object met invoerwaarden die worden doorgegeven aan de stappen van het runbook.",
   "Legacy server monitor via Infrastructure Agent. Use Hosts and Host monitors for new servers.": "Verouderde servermonitor via Infrastructure Agent. Gebruik Hosts en hostmonitoren voor nieuwe servers.",
   "Marks matching alerts private so only their owners, Project Admins and Project Owners can view them.": "Markeert overeenkomende waarschuwingen als privé zodat alleen hun eigenaren, Projectbeheerders en Projecteigenaren ze kunnen bekijken.",
-  "Matches OpenTelemetry service.name. Leave blank without telemetry. Changing this means telemetry that still reports the old name creates a new service.": "Komt overeen met OpenTelemetry service.name. Laat leeg zonder telemetrie. Als je dit wijzigt, maakt telemetrie met de oude naam een nieuwe service aan.",
+  "Matches OpenTelemetry service.name. Leave blank without telemetry. If changed, telemetry that still reports the old name creates a new service.": "Komt overeen met OpenTelemetry service.name. Laat leeg zonder telemetrie. Als je dit wijzigt, maakt telemetrie met de oude naam een nieuwe service aan.",
   "Metric anomaly: {{metric}}": "Metriek-anomalie: {{metric}}",
   "Metric anomaly: {{metric}} ({{service}})": "Metriek-anomalie: {{metric}} ({{service}})",
   "Monitors PromQL query: {{query}}": "Bewaakt PromQL-query: {{query}}",

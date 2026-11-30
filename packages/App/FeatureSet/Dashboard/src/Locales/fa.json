@@ -70203,7 +70203,7 @@
   "JSON object of input values passed to the runbook's steps.": "شیء JSON شامل مقادیر ورودی که به مراحل رانبوک ارسال می‌شود.",
   "Legacy server monitor via Infrastructure Agent. Use Hosts and Host monitors for new servers.": "مانیتور قدیمی سرور از طریق Infrastructure Agent. برای سرورهای جدید از میزبان‌ها و مانیتورهای میزبان استفاده کنید.",
   "Marks matching alerts private so only their owners, Project Admins and Project Owners can view them.": "هشدارهای منطبق را خصوصی می‌کند تا فقط مالکان آن‌ها، مدیر پروژه و مالک پروژه بتوانند آن‌ها را ببینند.",
-  "Matches OpenTelemetry service.name. Leave blank without telemetry. Changing this means telemetry that still reports the old name creates a new service.": "با service.name در OpenTelemetry مطابقت دارد. بدون تله‌متری خالی بگذارید. تغییر این مقدار باعث می‌شود تله‌متری‌هایی که هنوز نام قبلی را گزارش می‌کنند سرویس جدیدی بسازند.",
+  "Matches OpenTelemetry service.name. Leave blank without telemetry. If changed, telemetry that still reports the old name creates a new service.": "با service.name در OpenTelemetry مطابقت دارد. بدون تله‌متری خالی بگذارید. تغییر این مقدار باعث می‌شود تله‌متری‌هایی که هنوز نام قبلی را گزارش می‌کنند سرویس جدیدی بسازند.",
   "Metric anomaly: {{metric}}": "ناهنجاری متریک: {{metric}}",
   "Metric anomaly: {{metric}} ({{service}})": "ناهنجاری متریک: {{metric}} ({{service}})",
   "Monitors PromQL query: {{query}}": "پایش پرس‌وجوی PromQL: {{query}}",
