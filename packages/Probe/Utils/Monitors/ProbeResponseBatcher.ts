@@ -606,15 +606,15 @@ export default class ProbeResponseBatcher {
           });
 
         if (!isErrorHttpResponse(response)) {
-          for (const item of batch) {
-            item.resolve();
-          }
           this.recordBatchDelivery({
             outcome: "success",
             batchLength: batch.length,
             totalBytes,
             durationMs: getDurationMs(),
           });
+          for (const item of batch) {
+            item.resolve();
+          }
           return;
         }
 
@@ -664,9 +664,6 @@ export default class ProbeResponseBatcher {
         }
 
         const reason: string = describeHttpFailure(response);
-        for (const item of batch) {
-          item.reject(buildReportError(item, reason));
-        }
         this.recordDropped(batch.length, "delivery_failed");
         this.recordBatchDelivery({
           outcome: "error",
@@ -674,6 +671,9 @@ export default class ProbeResponseBatcher {
           totalBytes,
           durationMs: getDurationMs(),
         });
+        for (const item of batch) {
+          item.reject(buildReportError(item, reason));
+        }
         return;
       } catch (err) {
         if (attempt < this.maxRetries) {
@@ -686,9 +686,6 @@ export default class ProbeResponseBatcher {
         }
 
         const reason: string = API.getFriendlyErrorMessage(err as Error);
-        for (const item of batch) {
-          item.reject(buildReportError(item, reason));
-        }
         this.recordDropped(batch.length, "delivery_failed");
         this.recordBatchDelivery({
           outcome: "error",
@@ -696,6 +693,9 @@ export default class ProbeResponseBatcher {
           totalBytes,
           durationMs: getDurationMs(),
         });
+        for (const item of batch) {
+          item.reject(buildReportError(item, reason));
+        }
         return;
       }
     }

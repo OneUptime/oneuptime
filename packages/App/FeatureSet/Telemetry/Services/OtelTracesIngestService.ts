@@ -1327,27 +1327,40 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                   if (spanError instanceof TraceStorageFlushError) {
                     throw spanError;
                   }
-                  logger.error("Error processing individual span:");
-                  logger.error(spanError);
-                  logger.error(`Span data: ${JSON.stringify(span)}`);
+                  logger.error("Error processing individual span:", {
+                    projectId: projectId.toString(),
+                    serviceId: serviceId?.toString(),
+                  });
+                  logger.error(spanError, {
+                    projectId: projectId.toString(),
+                    serviceId: serviceId?.toString(),
+                  });
                 }
               }
             } catch (scopeError) {
               if (scopeError instanceof TraceStorageFlushError) {
                 throw scopeError;
               }
-              logger.error("Error processing scope span:");
-              logger.error(scopeError);
-              logger.error(`Scope span data: ${JSON.stringify(scopeSpan)}`);
+              logger.error("Error processing scope span:", {
+                projectId: projectId.toString(),
+                serviceId: serviceId?.toString(),
+              });
+              logger.error(scopeError, {
+                projectId: projectId.toString(),
+                serviceId: serviceId?.toString(),
+              });
             }
           }
         } catch (resourceError) {
           if (resourceError instanceof TraceStorageFlushError) {
             throw resourceError;
           }
-          logger.error("Error processing resource span:");
-          logger.error(resourceError);
-          logger.error(`Resource span data: ${JSON.stringify(resourceSpan)}`);
+          logger.error("Error processing resource span:", {
+            projectId: projectId.toString(),
+          });
+          logger.error(resourceError, {
+            projectId: projectId.toString(),
+          });
         }
       }
 
