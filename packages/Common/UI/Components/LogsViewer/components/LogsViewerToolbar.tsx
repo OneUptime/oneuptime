@@ -8,6 +8,8 @@ import SavedViewsDropdown from "./SavedViewsDropdown";
 import KeyboardShortcutsHelp from "./KeyboardShortcutsHelp";
 import Icon from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
+import MoreMenu from "../../MoreMenu/MoreMenu";
+import MoreMenuItem from "../../MoreMenu/MoreMenuItem";
 import Tooltip from "../../Tooltip/Tooltip";
 import {
   LiveLogsOptions,
@@ -356,32 +358,41 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
           </Tooltip>
         )}
 
-        {props.onAddToDashboard && (
-          <Tooltip text="Add this telemetry view as a widget on a dashboard.">
-            <button
-              type="button"
-              className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
-              onClick={props.onAddToDashboard}
-              data-testid="logs-add-to-dashboard"
-            >
-              <Icon icon={IconProp.ChartPie} className="h-3.5 w-3.5" />
-              <span>{translator.translateText("Add to dashboard")}</span>
-            </button>
-          </Tooltip>
-        )}
-
-        {props.onDeclareIncident && (
-          <Tooltip text="Declare an incident with this view's context pre-filled.">
-            <button
-              type="button"
-              className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 shadow-sm transition-colors hover:border-red-300 hover:bg-red-50"
-              onClick={props.onDeclareIncident}
-              data-testid="logs-declare-incident"
-            >
-              <Icon icon={IconProp.Alert} className="h-3.5 w-3.5" />
-              <span>{translator.translateText("Declare incident")}</span>
-            </button>
-          </Tooltip>
+        {(props.onAddToDashboard || props.onDeclareIncident) && (
+          <MoreMenu
+            ariaLabel="More actions"
+            dataTestId="logs-more-actions"
+            elementToBeShownInsteadOfButton={
+              <Icon
+                icon={IconProp.EllipsisHorizontal}
+                className="h-3.5 w-3.5"
+              />
+            }
+            triggerClassName="inline-flex items-center justify-center rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+          >
+            {props.onAddToDashboard ? (
+              <MoreMenuItem
+                text="Add to dashboard"
+                icon={IconProp.ChartPie}
+                tooltip="Add this telemetry view as a widget on a dashboard."
+                dataTestId="logs-add-to-dashboard"
+                onClick={props.onAddToDashboard}
+              />
+            ) : (
+              <></>
+            )}
+            {props.onDeclareIncident ? (
+              <MoreMenuItem
+                text="Declare incident"
+                icon={IconProp.Alert}
+                tooltip="Declare an incident with this view's context pre-filled."
+                dataTestId="logs-declare-incident"
+                onClick={props.onDeclareIncident}
+              />
+            ) : (
+              <></>
+            )}
+          </MoreMenu>
         )}
 
         {props.onShowDocumentation && (

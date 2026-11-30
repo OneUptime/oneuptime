@@ -217,25 +217,6 @@ async function rowHeights(rows: Locator): Promise<Array<number>> {
 }
 
 /*
- * The buttons beside an opened search fold away over 300ms (their max-width
- * runs down to none): measured before that, the header has not settled.
- */
-async function waitForFoldedButtons(page: Page): Promise<void> {
-  const buttons: Locator = page
-    .getByTestId("model-table-header-toolbar")
-    .locator("> div")
-    .last();
-
-  await expect
-    .poll(async (): Promise<number> => {
-      return Math.round((await box(buttons)).width);
-    })
-    .toBe(0);
-  // And a frame more, for whatever the fold moved.
-  await page.waitForTimeout(100);
-}
-
-/*
  * The alpha of a computed colour: "rgba(r, g, b, a)", "color(srgb r g b / a)"
  * (a color-mix()), or 1 for one written without it.
  */
@@ -4196,18 +4177,20 @@ test.describe("on a phone", () => {
     expect(create.y).toBeGreaterThan(search.y + search.height - 1);
     expect(Math.round(create.height)).toBeLessThanOrEqual(42);
 
-    // Opened: the card's width, the folded buttons clipped to nothing.
+    // Opened: the card's width, with the buttons remaining usable below it (#11678).
     await page.getByRole("button", { name: "Open search" }).click();
     await expect(
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
-    await waitForFoldedButtons(page);
 
     search = await box(slot);
     expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(search.x + search.width - textRight)).toBeLessThanOrEqual(
       1,
     );
+    await expect(
+      page.getByRole("button", { name: "Create Monitor" }),
+    ).toBeVisible();
     await expectNoSidewaysScroll(page);
 
     await screenshot(page, "monitors-search-open-390");
@@ -4220,23 +4203,27 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${INCIDENTS}?data=rich`, 640, 900);
 
-    const [title, search, declare] = (await boxesInOneFrame([
+    const [title, search, filter, declare] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
       page.getByTestId("model-table-search-slot"),
+      page.getByTestId("model-table-filter-button"),
       page.getByRole("button", { name: "Declare Incident" }),
-    ])) as [FrameBox, FrameBox, FrameBox];
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
-    // On one line with the buttons, up to them.
+    // On one line with Filter and Declare Incident, filling what they leave.
+    expect(
+      Math.abs(search.y + search.height / 2 - (filter.y + filter.height / 2)),
+    ).toBeLessThanOrEqual(1);
     expect(
       Math.abs(search.y + search.height / 2 - (declare.y + declare.height / 2)),
     ).toBeLessThanOrEqual(1);
-    expect(declare.x - (search.x + search.width)).toBeLessThanOrEqual(13);
+    expect(filter.x - (search.x + search.width)).toBeLessThanOrEqual(13);
   });
 });
 
 test.describe("the header's search, opened on a wide screen", () => {
-  test("stays level with the card's title: the buttons folded beside it keep to one line", async ({
+  test("stays level with the card's title while keeping the toolbar buttons usable beside it (#11678)", async ({
     page,
   }: {
     page: Page;
@@ -4253,15 +4240,12 @@ test.describe("the header's search, opened on a wide screen", () => {
     await expect(
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
-    await waitForFoldedButtons(page);
 
     const search: Box = await box(page.getByTestId("model-table-search-slot"));
 
     /*
-     * Squeezed to no width, "Create Monitor" broke over two lines and the
-     * opened search dropped 10px below the title. The header's controls
-     * are centred on the title (CardHeaders.spec.ts), so the opened search
-     * is too.
+     * The opened search stays centred on the title and keeps the header on
+     * one line while Filter, Create Monitor and ⋯ stay visible beside it.
      */
     expect(
       Math.abs(search.y + search.height / 2 - (title.y + title.height / 2)),
@@ -4270,26 +4254,12 @@ test.describe("the header's search, opened on a wide screen", () => {
       Math.round(before.height),
     );
 
-    // Tab from the opened search skips the buttons folded out of sight.
+    // Tab from the opened search moves into the toolbar buttons kept beside it.
     await page.keyboard.press("Tab");
+    await expect(page.getByTestId("model-table-filter-button")).toBeFocused();
     await expect(
       page.getByRole("button", { name: "Create Monitor" }),
-    ).not.toBeFocused();
-    expect(
-      await page.evaluate((): boolean => {
-        const focused: Element | null = document.activeElement;
-        const toolbar: Element | null = document.querySelector(
-          '[data-testid="model-table-header-toolbar"]',
-        );
-
-        return Boolean(
-          focused &&
-            toolbar &&
-            toolbar.lastElementChild &&
-            toolbar.lastElementChild.contains(focused),
-        );
-      }),
-    ).toBe(false);
+    ).toBeVisible();
     await expectNoSidewaysScroll(page);
   });
 });

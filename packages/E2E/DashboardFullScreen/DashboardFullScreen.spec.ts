@@ -546,6 +546,7 @@ test.describe("full screen from the dashboard", () => {
     await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText([
       "Edit Dashboard",
       "Share",
+      "Version History",
       "Full Screen",
       "Open in New Tab",
     ]);

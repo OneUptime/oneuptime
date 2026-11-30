@@ -326,12 +326,12 @@ function expectTitleAtThePadding(label: string, boxes: HeaderBoxes): void {
 
 test.describe("the Runbooks list of the maintainer's screenshot", () => {
   for (const theme of ["light", "dark"] as Array<"light" | "dark">) {
-    test(`at 1280px (${theme}) its description sits 9px under "Runbooks", not a button row down, and the search, Create Runbook and the ⋯ are centred on it`, async ({
+    test(`at 1440px (${theme}) its description sits 9px under "Runbooks", not a button row down, and the search, Filter, Create Runbook and the ⋯ are centred on it`, async ({
       page,
     }: {
       page: Page;
     }) => {
-      await open(page, RUNBOOKS, 1280, {
+      await open(page, RUNBOOKS, 1440, {
         theme: theme === "dark" ? "dark" : undefined,
       });
 
@@ -345,10 +345,11 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
 
       const boxes: HeaderBoxes = await headerBoxesOf(card);
 
-      // The search, Create Runbook and the ⋯, one height, on the title's line.
+      // The search, Filter, Create Runbook and the ⋯, one height, on the title's line.
       const toolbar: Locator = card.getByTestId("model-table-header-toolbar");
       const controls: Array<FrameBox> = await boxesInOneFrame([
         card.getByTestId("model-table-search-slot"),
+        toolbar.getByTestId("model-table-filter-button"),
         toolbar.getByRole("button", { name: "Create Runbook" }),
         toolbar.getByRole("button", { name: "More options" }),
       ]);
@@ -427,12 +428,12 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, RUNBOOKS, 1280);
+    await open(page, RUNBOOKS, 1440);
     const card: Locator = page.getByTestId("card").first();
     const wide: HeaderBoxes = await headerBoxesOf(card);
 
     expect(onTitleLine(wide)).toBe(true);
-    expectDescriptionUnderTitle("Runbooks at 1280px", wide);
+    expectDescriptionUnderTitle("Runbooks at 1440px", wide);
 
     await page.setViewportSize({ width: 1024, height: 1000 });
     /*
@@ -449,7 +450,7 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
     expectControlsUnderDescription("Runbooks resized to 1024px", narrow);
 
     // And back, to exactly where everything was.
-    await page.setViewportSize({ width: 1280, height: 1000 });
+    await page.setViewportSize({ width: 1440, height: 1000 });
     await expect
       .poll(async (): Promise<HeaderBoxes> => {
         return await headerBoxesOf(card);
@@ -509,29 +510,40 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
         "true",
       );
 
-      const [search, create] = (await boxesInOneFrame([
+      const [search, filter, create] = (await boxesInOneFrame([
         card.getByTestId("model-table-search-slot"),
+        card.getByTestId("model-table-filter-button"),
         card.getByRole("button", { name: "Create Runbook" }),
-      ])) as [FrameBox, FrameBox];
+      ])) as [FrameBox, FrameBox, FrameBox];
 
-      // From the line's start - the title's - to 12px before Create Runbook.
+      // From the line's start - the title's.
       expect(Math.abs(search.x - boxes.title.x)).toBeLessThanOrEqual(1);
-      expect(
-        Math.abs(create.x - (search.x + search.width) - 12),
-      ).toBeLessThanOrEqual(1);
-      /*
-       * Never under its 11rem floor; at 1024px the line leaves it more than
-       * the 14rem pill, at 768px (a 480px card) about 205px.
-       */
       expect(search.width).toBeGreaterThanOrEqual(176);
-      if (width >= 1024) {
-        expect(search.width).toBeGreaterThan(224);
-      }
       expect(Math.round(search.height)).toBe(CONTROL_HEIGHT);
-      // Still level with the buttons beside it, at the header's right edge.
-      expect(Math.abs(centreOf(search) - centreOf(create))).toBeLessThanOrEqual(
-        1,
-      );
+
+      if (width >= 1024) {
+        // On one line with Filter, Create Runbook and ⋯, filling what they leave.
+        expect(
+          Math.abs(filter.x - (search.x + search.width) - 12),
+        ).toBeLessThanOrEqual(1);
+        expect(search.width).toBeGreaterThan(224);
+        expect(
+          Math.abs(centreOf(search) - centreOf(filter)),
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(centreOf(search) - centreOf(create)),
+        ).toBeLessThanOrEqual(1);
+      } else {
+        /*
+         * At 768px (a 480px card beside the side menu) Search + Filter +
+         * Create Runbook + ⋯ wrap cleanly onto two lines, with Search filling
+         * its full line and the buttons aligned together underneath.
+         */
+        expect(
+          Math.abs(centreOf(filter) - centreOf(create)),
+        ).toBeLessThanOrEqual(1);
+        expect(filter.y).toBeGreaterThanOrEqual(bottomOf(search) - 1);
+      }
       expectControlsUnderDescription(`Runbooks at ${width}px`, boxes);
 
       await expectNoSidewaysScroll(page);
@@ -603,12 +615,12 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, RUNBOOKS, 1280);
+    await open(page, RUNBOOKS, 1440);
     const withRows: HeaderBoxes = await headerBoxesOf(
       page.getByTestId("card").first(),
     );
 
-    await open(page, `${RUNBOOKS}?data=empty`, 1280);
+    await open(page, `${RUNBOOKS}?data=empty`, 1440);
     await expect(page.getByTestId("table-empty-state")).toBeVisible();
     const empty: HeaderBoxes = await headerBoxesOf(
       page.getByTestId("card").first(),
@@ -624,7 +636,7 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
       bottomOf(empty.actions!) - TOLERANCE,
     );
 
-    await screenshot(page, "card-headers-runbooks-empty-1280");
+    await screenshot(page, "card-headers-runbooks-empty-1440");
   });
 
   test("opening the search moves nothing: the title, the description and the opened search stay on their lines", async ({
@@ -632,7 +644,7 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, RUNBOOKS, 1280);
+    await open(page, RUNBOOKS, 1600);
     const card: Locator = page.getByTestId("card").first();
     const before: HeaderBoxes = await headerBoxesOf(card);
 
