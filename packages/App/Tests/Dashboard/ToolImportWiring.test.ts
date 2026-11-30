@@ -246,8 +246,14 @@ describe("the page is reachable", () => {
       'title: "Security"',
     );
 
-    // Products, the products the project shows, joined Basic (#6814).
-    expect(titlesIn(basic)).toEqual(["Basic", "Project", "Products", "Labels"]);
+    // Products (#6814) and Connect Data Sources joined Basic.
+    expect(titlesIn(basic)).toEqual([
+      "Basic",
+      "Project",
+      "Products",
+      "Labels",
+      "Connect Data Sources",
+    ]);
     expect(basic).not.toContain(`PageMap.${PAGE_ID}]`);
 
     expect(titlesIn(advanced)).toEqual([
@@ -355,7 +361,12 @@ describe("the page is reachable", () => {
       return section.title === "Basic";
     });
 
-    expect(pageTitlesOf(basic)).toEqual(["Project", "Products", "Labels"]);
+    expect(pageTitlesOf(basic)).toEqual([
+      "Project",
+      "Products",
+      "Labels",
+      "Connect Data Sources",
+    ]);
     expect(
       SEARCH_ENTRIES.filter((candidate: PageSearchIndexEntry): boolean => {
         return candidate.page.page === PAGE_ID;

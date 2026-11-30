@@ -112,6 +112,7 @@ const MENUS: Array<ProductMenu> = [
     before: [
       ["Owner Rules", PageMap.SERVICE_SETTINGS_OWNER_RULES],
       ["Label Rules", PageMap.SERVICE_SETTINGS_LABEL_RULES],
+      ["Custom Fields", PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS],
     ],
     rulesAuditLogs: PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS,
   },

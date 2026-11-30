@@ -122,8 +122,8 @@ describe.each(EVENT_PAGES)(
       expect(sources.changeState).toContain(
         "summary={props.aiInvestigationSummary}",
       );
-      expect(sources.changeState).toContain(
-        "onViewProgress={scrollToAIInvestigationPanel}",
+      expect(sources.changeState).toMatch(
+        /onViewProgress=\{\s*(?:props\.onViewAIInvestigation\s*\|\|\s*)?scrollToAIInvestigationPanel\s*\}/,
       );
       expect(sources.changeState).toContain("<AIInvestigationStatusLiveRegion");
     });

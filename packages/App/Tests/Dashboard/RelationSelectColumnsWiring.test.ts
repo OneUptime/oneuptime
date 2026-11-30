@@ -256,6 +256,7 @@ describe("relation selects only name columns the permission layer allows", () =>
 
     expect(perReader.sort()).toEqual(
       [
+        "HomeOverviewData.ts SecurityPlaybookRun.securityCase.title true",
         "Logs.tsx CloudResource.cloudConnection.streamKeyCreatedAt true",
         "Metrics.tsx CloudResource.cloudConnection.addedMetrics true",
         "Metrics.tsx CloudResource.cloudConnection.config true",

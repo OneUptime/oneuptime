@@ -348,7 +348,7 @@ describe("finding a record's page by the name people give it", () => {
     [
       AskAiRecordKind.StatusPage,
       "SSO",
-      "/dashboard/:projectId/status-pages/:id/sso",
+      "/dashboard/:projectId/status-pages/:id/authentication-settings",
     ],
     [
       AskAiRecordKind.StatusPage,

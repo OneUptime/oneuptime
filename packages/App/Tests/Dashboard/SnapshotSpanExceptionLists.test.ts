@@ -432,7 +432,9 @@ describe("TracesViewer hosts a stored span query", () => {
     expect(TRACES_VIEWER).toContain(
       "const hasScopeHint: boolean = spanScope.notCarried.length > 0;",
     );
-    expect(TRACES_VIEWER).toContain("if (!hasScopeHint) { return viewer; }");
+    expect(TRACES_VIEWER).toContain(
+      "if (!hasScopeHint) { return ( <> {viewer} {addToDashboardDialog} </> ); }",
+    );
     expect(TRACES_VIEWER).toContain(
       "{ filters: getNotCarriedList(spanScope.notCarried) },",
     );
