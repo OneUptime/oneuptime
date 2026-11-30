@@ -371,7 +371,7 @@ As notificações de incidentes e de episódios de incidente — criado, mudanç
 - **Todo assinante é alcançado.** Os assinantes de uma página de status são lidos 10.000 de cada vez até o último, com 20 mensagens em andamento ao mesmo tempo. Uma notificação para de iniciar novas mensagens 20 minutos depois de começar: as páginas de status e os assinantes que ela não alcançou até então são listados como não enviados, e ela é marcada como **Falhou**.
 - **As contagens são registradas por página de status.** A mensagem de status lista, para cada página de status, quantas mensagens foram enviadas e quantas falharam em cada canal, por exemplo `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` A entrada **Notificação de assinante enviada** no feed do incidente lista as mesmas contagens com o assunto com que o e-mail de cada página saiu. **Logs de notificação** em cada página de status mostra cada mensagem.
 
-As notificações de manutenção programada e de anúncios ainda não são contadas assim. As mensagens delas são entregues aos remetentes sem esperar resposta, então **Notificações enviadas** significa que foram entregues, e um envio alcança no máximo 10.000 assinantes de cada página de status.
+As notificações de manutenção programada e de anúncios ainda não são contadas assim. As mensagens delas são entregues aos remetentes em lotes paginados sem esperar resposta, então **Notificações enviadas** significa que foram entregues.
 
 ### Envios interrompidos
 

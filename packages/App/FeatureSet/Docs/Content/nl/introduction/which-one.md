@@ -158,12 +158,12 @@ Databases komen op vijf plekken in OneUptime voor omdat telemetrie, beschikbaarh
 | Product | Wat het controleert | Gebruik het wanneer |
 | --- | --- | --- |
 | [Databases](/docs/telemetry/databases) | Databasetelemetrie: querylatentie, trage queries, verbindingen, locks en doorvoer via OpenTelemetry. | Je diepe prestatie-observability wilt voor PostgreSQL, MySQL, MongoDB of Redis. |
-| [Database Health-monitor](/docs/monitor/database-health-monitor) | Controleert bereikbaarheid, replicatievertraging, poolverzadiging en enginestatus volgens schema. | Je meldingen wilt zodra een database onbereikbaar of ongezond wordt. |
+| [Databasegezondheidsmonitor](/docs/monitor/database-health-monitor) | Controleert bereikbaarheid, replicatievertraging, poolverzadiging en enginestatus volgens schema. | Je meldingen wilt zodra een database onbereikbaar of ongezond wordt. |
 | [SQL-monitor](/docs/monitor/sql-monitor) | Voert een eigen SQL-query volgens schema uit en toetst rijen of waarden aan criteria. | Je bedrijfs- of beheerregels direct op queryresultaten wilt controleren. |
 | [Data Observability](/docs/data-observability/index) | Volgt tabelactualiteit, volume, schemawijzigingen en afwijkingen in warehouses en pijplijnen. | Datateams moeten weten wanneer analysetabellen verouderen of stil stukgaan. |
 | [Data Security](/docs/data-security/index) | Ontdekt gevoelige gegevens, bewaakt risicovolle toegangspatronen en handhaaft nalevingsbeleid op gegevensopslag. | Beveiligingsteams blootgestelde PII moeten vinden en databasetoegang moeten controleren. |
 
-Begin met Databases voor prestaties, Database Health-monitor voor uptime en Data Observability voor warehouse-actualiteit.
+Begin met Databases voor prestaties, Databasegezondheidsmonitor voor uptime en Data Observability voor warehouse-actualiteit.
 
 ## Volgende stappen
 

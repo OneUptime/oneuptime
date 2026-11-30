@@ -158,12 +158,12 @@ Databaser dyker upp på fem platser i OneUptime eftersom telemetri, drifttidskon
 | Produkt | Vad den kontrollerar | Använd när |
 | --- | --- | --- |
 | [Databases](/docs/telemetry/databases) | Databastelemetri: frågelatens, långsamma frågor, anslutningar, lås och genomströmning via OpenTelemetry. | Du vill ha djup prestandaobserverbarhet för PostgreSQL, MySQL, MongoDB eller Redis. |
-| [Database Health-monitor](/docs/monitor/database-health-monitor) | Kontrollerar anslutning, replikeringsfördröjning, poolmättnad och motorhälsa enligt schema. | Du vill få larm när en databas blir onåbar eller ohälsosam. |
+| [Databashälsomonitor](/docs/monitor/database-health-monitor) | Kontrollerar anslutning, replikeringsfördröjning, poolmättnad och motorhälsa enligt schema. | Du vill få larm när en databas blir onåbar eller ohälsosam. |
 | [SQL-monitor](/docs/monitor/sql-monitor) | Kör en anpassad SQL-fråga enligt schema och kontrollerar returnerade rader eller värden mot kriterier. | Du vill verifiera affärs- eller driftregler direkt mot frågeresultat. |
 | [Data Observability](/docs/data-observability/index) | Spårar tabellaktualitet, volym, schemaändringar och avvikelser i datalager och pipelines. | Datateam måste veta när analytiska tabeller blir föråldrade eller går sönder i tysthet. |
 | [Data Security](/docs/data-security/index) | Upptäcker känsliga data, övervakar riskfyllda åtkomstmönster och tillämpar efterlevnadspolicyer på datalager. | Säkerhetsteam behöver hitta exponerad PII och granska databasåtkomst. |
 
-Börja med Databases för prestanda, Database Health-monitor för drifttid och Data Observability för aktualitet i datalager.
+Börja med Databases för prestanda, Databashälsomonitor för drifttid och Data Observability för aktualitet i datalager.
 
 ## Nästa steg
 

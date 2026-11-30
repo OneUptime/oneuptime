@@ -194,7 +194,7 @@ describe("Home Page & Shortcuts explains Search", () => {
 
     expect(SECTION).toContain("*incident custom fields*");
     expect(first("incident custom fields")).toBe(
-      "Custom Fields — Incidents › Settings",
+      "Fields & Workflow — Incidents › Settings",
     );
 
     expect(SECTION).toContain("*incidnet*");

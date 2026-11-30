@@ -158,12 +158,12 @@ Databaser vises fem steder i OneUptime fordi telemetri, oppetidssjekker, spørri
 | Produkt | Hva det sjekker | Bruk det når |
 | --- | --- | --- |
 | [Databases](/docs/telemetry/databases) | Databasetelemetri: spørringsforsinkelse, trege spørringer, tilkoblinger, låser og gjennomstrømning via OpenTelemetry. | Du vil ha dyp ytelsesobserverbarhet for PostgreSQL, MySQL, MongoDB eller Redis. |
-| [Database Health-monitor](/docs/monitor/database-health-monitor) | Sjekker tilgjengelighet, replikeringsforsinkelse, pool-metning og motorhelse etter tidsplan. | Du vil ha varsler når en database blir utilgjengelig eller usunn. |
+| [Databasehelsemonitor](/docs/monitor/database-health-monitor) | Sjekker tilgjengelighet, replikeringsforsinkelse, pool-metning og motorhelse etter tidsplan. | Du vil ha varsler når en database blir utilgjengelig eller usunn. |
 | [SQL-monitor](/docs/monitor/sql-monitor) | Kjører en egen SQL-spørring etter tidsplan og sjekker rader eller verdier mot kriterier. | Du vil verifisere forretnings- eller driftsregler direkte fra spørringsresultater. |
 | [Data Observability](/docs/data-observability/index) | Sporer tabellferskhet, volum, skjemaendringer og avvik i datavarehus og pipelines. | Datateam må vite når analytiske tabeller blir utdaterte eller feiler stille. |
 | [Data Security](/docs/data-security/index) | Oppdager sensitive data, overvåker risikable tilgangsmønstre og håndhever etterlevelsesregler på datalagre. | Sikkerhetsteam må finne eksponert PII og revidere databasetilgang. |
 
-Begynn med Databases for ytelse, Database Health-monitor for oppetid og Data Observability for ferskhet i datavarehus.
+Begynn med Databases for ytelse, Databasehelsemonitor for oppetid og Data Observability for ferskhet i datavarehus.
 
 ## Neste steg
 

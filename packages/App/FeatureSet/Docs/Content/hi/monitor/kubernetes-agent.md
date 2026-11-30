@@ -3,7 +3,7 @@
 OneUptime Kubernetes एजेंट एक Helm चार्ट है जो आपके क्लस्टर के मेट्रिक्स, इवेंट और पॉड लॉग, eBPF से कैप्चर किए गए एप्लिकेशन ट्रेस, और हर नोड के OS मेट्रिक्स इकट्ठा करके OneUptime को भेजता है। एक `helm install` इसे लगा देता है, आपके ऐप के कोड में कोई बदलाव किए बिना। [Kubernetes मॉनिटर](/docs/monitor/kubernetes-monitor) इसके भेजे डेटा पर अलर्ट करते हैं।
 
 > [!NOTE]
-> यह पृष्ठ और [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) एक ही OneUptime Kubernetes Agent Helm चार्ट इंस्टॉल करते हैं। अपने प्लेटफ़ॉर्म के प्रीसेट के साथ त्वरित चरण-दर-चरण Helm इंस्टॉल के लिए इस पृष्ठ का उपयोग करें, या मुख्य पूर्ण संदर्भ (सभी विकल्प, Amazon EKS ऐड-ऑन, OpenShift और Kubernetes AI एजेंट) के लिए [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) खोलें।
+> यह पृष्ठ और Kubernetes एजेंट एक ही OneUptime Kubernetes Agent Helm चार्ट इंस्टॉल करते हैं। अपने प्लेटफ़ॉर्म के प्रीसेट के साथ त्वरित चरण-दर-चरण Helm इंस्टॉल के लिए इस पृष्ठ का उपयोग करें, या मुख्य पूर्ण संदर्भ (सभी विकल्प, Amazon EKS ऐड-ऑन, OpenShift और Kubernetes AI एजेंट) के लिए [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) खोलें।
 
 :::cards
 - [एजेंट इंस्टॉल करें](#एजेंट-इंस्टॉल-करें): Helm के साथ चार चरण।

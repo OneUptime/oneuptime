@@ -371,7 +371,7 @@ Varslinger for hendelser og hendelsesepisoder — opprettet, tilstand endret, of
 - **Alle abonnenter nås.** En statussides abonnenter leses 10 000 om gangen til den siste, med 20 meldinger underveis samtidig. En varsling slutter å starte nye meldinger 20 minutter etter at det startet: statussidene og abonnentene det ikke nådde innen da, står oppført som ikke sendt, og det merkes som **Mislyktes**.
 - **Tallene registreres per statusside.** Statusmeldingen viser for hver statusside hvor mange meldinger som ble sendt og mislyktes på hver kanal, for eksempel `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` Oppføringen **Abonnentvarsling sendt** i hendelsens feed viser de samme tallene med emnet hver sides e-post ble sendt med. **Varslingslogger** på hver statusside viser hver melding.
 
-Varslinger om planlagt vedlikehold og kunngjøringer telles ennå ikke på denne måten. Meldingene deres overleveres til avsenderne uten å vente på svar, så **Varslinger sendt** betyr at de er overlevert, og én utsending når høyst 10 000 abonnenter på hver statusside.
+Varslinger om planlagt vedligeholdelse og kunngjøringer telles ennå ikke på denne måten. Meldingene deres overleveres til avsenderne i paginerte puljer uten å vente på svar, så **Varslinger sendt** betyr at de er overlevert.
 
 ### Utsendinger som ble avbrutt
 

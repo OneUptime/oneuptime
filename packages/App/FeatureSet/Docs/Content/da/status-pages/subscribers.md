@@ -371,7 +371,7 @@ Notifikationer for hændelser og hændelsesepisoder — oprettet, tilstand ændr
 - **Alle abonnenter nås.** En statussides abonnenter læses 10.000 ad gangen indtil den sidste, med 20 beskeder undervejs på én gang. En notifikation holder op med at starte nye beskeder 20 minutter efter, at den startede: de statussider og abonnenter, den ikke nåede inden da, opføres som ikke sendt, og den markeres som **Mislykkedes**.
 - **Antallene registreres pr. statusside.** Statusbeskeden viser for hver statusside, hvor mange beskeder der blev sendt og mislykkedes på hver kanal, for eksempel `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` Posten **Abonnentnotifikation sendt** i hændelsens feed viser de samme antal med det emne, hver sides e-mail blev sendt med. **Notifikationslogs** på hver statusside viser hver besked.
 
-Notifikationer om planlagt vedligeholdelse og meddelelser tælles endnu ikke på denne måde. Deres beskeder overdrages til afsenderne uden at vente på svar, så **Notifikationer sendt** betyder, at de er overdraget, og én afsendelse når højst 10.000 abonnenter på hver statusside.
+Notifikationer om planlagt vedligeholdelse og meddelelser tælles endnu ikke på denne måde. Deres beskeder overdrages til afsenderne i paginerede grupper uden at vente på svar, så **Notifikationer sendt** betyder, at de er overdraget.
 
 ### Afsendelser, der blev afbrudt
 
