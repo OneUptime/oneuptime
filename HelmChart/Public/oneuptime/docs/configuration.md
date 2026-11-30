@@ -189,7 +189,7 @@ globalRunner:
 | `deployment.replicaCount`                       | Number of replicas.                                                                            | `1`     |
 | `keda.enabled`                                  | Render the chart's KEDA `ScaledObject`s, so the opted-in tiers scale on queue backlog instead of a plain HorizontalPodAutoscaler. Opt a tier in with `<service>.keda.enabled`. | `false` |
 | `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). | unset |
-| `autoscaling.enabled`                           | Enable autoscaling.                                                                            | `false` |
+| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, so set `<service>.resources.requests` for every service it scales (a `scale` profile does this for you). After install and upgrade, the chart warns about any that are missing. | `false` |
 | `autoscaling.minReplicas`                       | Minimum number of replicas.                                                                    | `1`     |
 | `autoscaling.maxReplicas`                       | Maximum number of replicas.                                                                    | `100`   |
 | `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization percentage.                                                            | `80`    |
