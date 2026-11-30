@@ -52,6 +52,23 @@ export default class ColumnPermissions {
   }
 
   /*
+   * Columns skipped by read checks (select, filter and sort). For a session
+   * awaiting its project's SSO sign-in (#11705), only `_id` is skipped:
+   * `createdAt`, `updatedAt`, `deletedAt` and `version` are weighed like any
+   * other column so such a session cannot learn when the project was created
+   * or last changed, or how many times its row changed.
+   */
+  public static getExcludedColumnNamesForRead(
+    props: DatabaseCommonInteractionProps,
+  ): string[] {
+    if (DatabaseCommonInteractionPropsUtil.getSsoSignInAwaitedSet(props)) {
+      return ["_id"];
+    }
+
+    return this.getExcludedColumnNames();
+  }
+
+  /*
    * A column's own list for a write - who may give a new record a value in
    * it (create), or change it (update) - as a refusal of the write names
    * them (ColumnRefusalMessage). Empty for a column only OneUptime writes.
