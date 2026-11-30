@@ -97,7 +97,10 @@ import RunbookService from "./RunbookService";
 import RunbookTriggerType from "../../Types/Runbook/RunbookTriggerType";
 import RunnerJobService from "./RunnerJobService";
 import AIInvestigationQueue from "../Utils/AI/SRE/InvestigationQueue";
-import ExternalMcpServerService from "./ExternalMcpServerService";
+import ExternalMcpServerService, {
+  ExternalMcpToolReadOnlyMarkRecord,
+} from "./ExternalMcpServerService";
+import ExternalMcpToolReadOnlyMarkService from "./ExternalMcpToolReadOnlyMarkService";
 import {
   EVERY_EXTERNAL_MCP_SERVER,
   ExternalMcpServerAllowance,
@@ -4631,7 +4634,17 @@ class AutoRemediationRuleEngineServiceClass {
     allowance: ExternalMcpServerAllowance;
   }): Promise<boolean> {
     try {
-      return await ExternalMcpServerService.hasServersThatMayFix(data);
+      return await ExternalMcpServerService.hasServersThatMayFix({
+        ...data,
+        readMarks: async (
+          externalMcpServerId: ObjectID,
+        ): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
+          return await ExternalMcpToolReadOnlyMarkService.findMarksOfServer({
+            projectId: data.projectId,
+            externalMcpServerId,
+          });
+        },
+      });
     } catch (error) {
       logger.error(
         `AutoRemediationRuleEngine: could not read the external MCP servers; fixing without them: ${error}`,

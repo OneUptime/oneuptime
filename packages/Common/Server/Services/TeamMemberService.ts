@@ -1989,6 +1989,26 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
     await super.onBeforeUpdate(updateBy);
 
     /*
+     * Invitee Name (#10174): trimmed and cut to the column's length on update
+     * just like on create; a blank or null value clears the column to null so
+     * callers (and Terraform) can edit or remove the pending label in place.
+     */
+    if (
+      Object.prototype.hasOwnProperty.call(updateBy.data, "inviteeName") &&
+      updateBy.data.inviteeName !== undefined
+    ) {
+      const normalizedInviteeName: string | undefined =
+        TeamMemberService.toInviteeName(updateBy.data.inviteeName);
+
+      if (normalizedInviteeName) {
+        updateBy.data.inviteeName = normalizedInviteeName;
+      } else {
+        (updateBy.data as unknown as Record<string, unknown>)["inviteeName"] =
+          null;
+      }
+    }
+
+    /*
      * CurrentUser may set this column so an invitee can accept a pending
      * invitation. The inverse transition is not a safe way to leave: merely
      * flipping the flag bypasses the delete hook that removes notification

@@ -93,6 +93,15 @@ export interface RequestOptions {
    */
   totalTimeoutInMs?: number | undefined;
   timeout?: number | undefined;
+  /*
+   * Bound the whole wall-clock duration of each individual attempt — from
+   * send through reading the entire response body — to `timeout` by aborting
+   * the in-flight request via an AbortController. Axios's `timeout` is a
+   * wall-clock timer only until response headers arrive and becomes an idle
+   * socket timeout afterwards, so a server that sends headers and trickles a
+   * byte at a time can otherwise hold a request open indefinitely (#8970).
+   */
+  abortAttemptOnTimeout?: boolean | undefined;
   doNotFollowRedirects?: boolean | undefined;
   /*
    * For a request that carries a key OneUptime's own components present -
@@ -223,6 +232,14 @@ export default class API {
    * at eight seconds), so it only ever bites on the long budgets that need it.
    */
   public static readonly DEFAULT_MAX_BACKOFF_IN_MS: number = 60 * 1000;
+
+  /*
+   * Small margin above `timeout` for the per-attempt AbortController timer
+   * (`abortAttemptOnTimeout`): lets axios's own connect/header timeout fire
+   * retryable ECONNABORTED first when no headers arrive at all, while cutting
+   * off a server that sends headers and trickles its body right after `timeout`.
+   */
+  private static readonly ATTEMPT_ABORT_GRACE_IN_MS: number = 50;
 
   /*
    * 4xx responses are the server saying the request itself is wrong, and
@@ -745,8 +762,56 @@ export default class API {
       for (let attempt: number = 0; attempt <= maxRetries; attempt++) {
         attempts++;
 
+        let attemptAbortTimer: ReturnType<typeof setTimeout> | null = null;
+        let onCallerAbort: (() => void) | null = null;
+        let attemptOptions: AxiosRequestConfig = axiosOptions;
+        let attemptSignal: AbortSignal | undefined = options?.signal;
+
+        if (
+          options?.abortAttemptOnTimeout &&
+          options.timeout !== undefined &&
+          options.timeout > 0
+        ) {
+          const controller: AbortController = new AbortController();
+          attemptSignal = controller.signal;
+
+          if (options.signal) {
+            if (options.signal.aborted) {
+              controller.abort();
+            } else {
+              onCallerAbort = (): void => {
+                controller.abort();
+              };
+              options.signal.addEventListener("abort", onCallerAbort, {
+                once: true,
+              });
+            }
+          }
+
+          attemptOptions = {
+            ...axiosOptions,
+            signal: controller.signal,
+          };
+
+          attemptAbortTimer = setTimeout(() => {
+            controller.abort();
+          }, options.timeout + API.ATTEMPT_ABORT_GRACE_IN_MS);
+        }
+
+        const clearAttemptDeadline: () => void = (): void => {
+          if (attemptAbortTimer) {
+            clearTimeout(attemptAbortTimer);
+            attemptAbortTimer = null;
+          }
+
+          if (options?.signal && onCallerAbort) {
+            options.signal.removeEventListener("abort", onCallerAbort);
+            onCallerAbort = null;
+          }
+        };
+
         try {
-          const axiosResult: AxiosResponse = await axios(axiosOptions);
+          const axiosResult: AxiosResponse = await axios(attemptOptions);
 
           if (options?.responseBodyBudget) {
             axiosResult.data = await API.readBudgetedResponseBody(
@@ -755,31 +820,37 @@ export default class API {
               options.limitRedirectResponseBody || false,
               method === HTTPMethod.HEAD,
               options.maximumResponseBytes,
-              options.signal,
+              attemptSignal,
             );
           }
 
+          clearAttemptDeadline();
           result = axiosResult;
 
           break;
         } catch (e) {
           if (e instanceof BadDataException) {
+            clearAttemptDeadline();
             throw e;
           }
 
-          if (
-            options?.responseBodyBudget &&
-            axios.isAxiosError(e) &&
-            e.response
-          ) {
-            e.response.data = await API.readBudgetedResponseBody(
-              e.response,
-              options.responseBodyBudget,
-              options.limitRedirectResponseBody || false,
-              method === HTTPMethod.HEAD,
-              options.maximumResponseBytes,
-              options.signal,
-            );
+          try {
+            if (
+              options?.responseBodyBudget &&
+              axios.isAxiosError(e) &&
+              e.response
+            ) {
+              e.response.data = await API.readBudgetedResponseBody(
+                e.response,
+                options.responseBodyBudget,
+                options.limitRedirectResponseBody || false,
+                method === HTTPMethod.HEAD,
+                options.maximumResponseBytes,
+                attemptSignal,
+              );
+            }
+          } finally {
+            clearAttemptDeadline();
           }
 
           if (attempt >= maxRetries) {

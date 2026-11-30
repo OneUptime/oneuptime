@@ -1020,9 +1020,9 @@ describe("read", () => {
       readOptions(fake),
     );
 
-    // With what Azure answered (its error code redacted, as stored).
+    // With what Azure answered (keeping its identifier error code readable, #10391).
     expect(result.warnings).toContain(
-      'Could not read the metrics of 1 resource this time: Azure metrics request failed with HTTP 400: {"code":"[REDACTED]"}',
+      'Could not read the metrics of 1 resource this time: Azure metrics request failed with HTTP 400: {"code":"BadRequest"}',
     );
     expect(
       datapoints(result).every((point: { stored: JSONObject }): boolean => {
@@ -1429,7 +1429,7 @@ describe("resources of one type that publish different metrics", () => {
 
     expect(metricNamesAsked(fake, SQL)).toHaveLength(1);
     expect(result.warnings).toContain(
-      'Could not read the metrics of 1 resource this time: Azure metrics request failed with HTTP 400: {"code":"[REDACTED]","message":"Invalid timespan."}',
+      'Could not read the metrics of 1 resource this time: Azure metrics request failed with HTTP 400: {"code":"BadRequest","message":"Invalid timespan."}',
     );
     expect(result.nextState.azureResourceMetricDefinitions).toEqual({});
   });

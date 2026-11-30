@@ -99,7 +99,7 @@ https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
 | `application/cloudevents+json` 또는 다른 `+json` 유형 | 파싱된 JSON. Azure Event Grid가 CloudEvents를 이렇게 전송합니다. |
 | 그 밖의 유형 또는 없음 | 빈 본문(`{}`). 따라서 어떤 `requestBody` 참조도 해석되지 않으며, 템플릿에서는 그대로 남습니다. |
 
-본문은 최대 50 MB까지 받으며, 그보다 크면 `413` 으로 거부됩니다. 본문을 `Content-Encoding: gzip` 으로 압축하지 마세요. JSON으로 저장되지 않아 그 안의 경로가 해석되지 않습니다.
+본문은 최대 50 MB까지 받으며, 그보다 크면 `413` 으로 거부됩니다. `Content-Encoding: gzip` 으로 압축된 본문은 (최대 50 MB까지) 압축을 해제한 뒤 비압축 본문과 동일하게 콘텐츠 유형에 따라 읽습니다.
 
 ### 하트비트 보내기
 

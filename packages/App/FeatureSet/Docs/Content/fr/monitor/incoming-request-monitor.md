@@ -99,7 +99,7 @@ Si vous voulez atteindre des champs du corps — `{{requestBody.status}}` dans u
 | `application/cloudevents+json`, ou un autre type `+json` | Le JSON analysé : c'est ainsi qu'Azure Event Grid envoie les CloudEvents. |
 | Tout autre, ou aucun | Un corps vide (`{}`) : aucune référence à `requestBody` ne se résout donc, et un modèle la laisse telle quelle. |
 
-Les corps jusqu'à 50 Mo sont acceptés ; un corps plus grand est refusé avec un `413`. Ne compressez pas le corps avec `Content-Encoding: gzip` : il ne serait pas stocké comme JSON, et les chemins vers son contenu ne se résoudraient pas.
+Les corps jusqu'à 50 Mo sont acceptés ; un corps plus grand est refusé avec un `413`. Les corps compressés avec `Content-Encoding: gzip` sont décompressés (jusqu'à 50 Mo) et lus selon leur type de contenu, comme les corps non compressés.
 
 ### Envoyer un heartbeat
 

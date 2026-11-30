@@ -530,6 +530,37 @@ describe("HOST, HTTP_PROTOCOL and PROVISION_SSL", () => {
     },
   );
 
+  test.each(["yes", "1", "on", "TRUE", "True", "no", "0", "FALSE"])(
+    "PROVISION_SSL=%p is warned about as read as false (#10207)",
+    (value) => {
+      const findings = findingsFor([
+        "HOST=oneuptime.example.com",
+        "HTTP_PROTOCOL=https",
+        `PROVISION_SSL=${value}`,
+      ]);
+
+      expect(findings).toEqual([
+        {
+          level: "warn",
+          message: `PROVISION_SSL in config.env is ${value}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
+        },
+      ]);
+    },
+  );
+
+  test.each(["true", " true ", "false", " false ", ""])(
+    "PROVISION_SSL=%p is valid and produces no spelling warning (#10207)",
+    (value) => {
+      expect(
+        findingsFor([
+          "HOST=oneuptime.example.com",
+          "HTTP_PROTOCOL=https",
+          `PROVISION_SSL=${value}`,
+        ]),
+      ).toEqual([]);
+    },
+  );
+
   test("PROVISION_SSL with an address Let's Encrypt cannot certify, or with http links", () => {
     expect(
       findingsFor([

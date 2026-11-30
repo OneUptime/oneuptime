@@ -26,6 +26,7 @@ jest.mock("isolated-vm", () => {
   return {};
 });
 
+import AppBodyParsers from "../../../../../Server/Middleware/AppBodyParsers";
 import WorkflowService from "../../../../../Server/Services/WorkflowService";
 import WebhookTrigger, {
   WEBHOOK_TEXT_BODY_LIMIT,
@@ -34,10 +35,16 @@ import { ExecuteWorkflowType } from "../../../../../Server/Types/Workflow/Trigge
 import Express, {
   createExpressApp,
   ExpressApplication,
-  ExpressJson,
+  ExpressRequest,
+  ExpressResponse,
   ExpressRouter,
-  ExpressUrlEncoded,
+  NextFunction,
 } from "../../../../../Server/Utils/Express";
+import { LARGE_REQUEST_BODY_LIMIT } from "../../../../../Server/Utils/RequestBodyLimit";
+import {
+  RequestBodyRefusal,
+  readRequestBodyRefusal,
+} from "../../../../../Server/Utils/RequestBodyRefusal";
 import Workflow from "../../../../../Models/DatabaseModels/Workflow";
 import { JSONObject } from "../../../../../Types/JSON";
 import ComponentID from "../../../../../Types/Workflow/ComponentID";
@@ -55,6 +62,7 @@ import {
 } from "@jest/globals";
 import http from "http";
 import { AddressInfo } from "net";
+import zlib from "zlib";
 
 const WORKFLOW_ID: string = "7723cccc-9dad-41d1-80b4-00c04fd430c8";
 const SECRET_KEY: string = "7723-webhook-secret";
@@ -89,11 +97,32 @@ beforeAll(async () => {
     removeWorkflow: async (): Promise<void> => {},
   });
 
-  // As StartServer, for every route: JSON, then forms.
+  // As StartServer, for every route: gzip inflate, JSON, then forms.
   const app: ExpressApplication = createExpressApp();
-  app.use(ExpressJson({ limit: "50mb" }));
-  app.use(ExpressUrlEncoded({ extended: true, limit: "50mb" }));
+  app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    AppBodyParsers.read(req, res, next, LARGE_REQUEST_BODY_LIMIT);
+  });
+  app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    AppBodyParsers.readForm(req, res, next, LARGE_REQUEST_BODY_LIMIT);
+  });
   app.use("/workflow", router);
+  app.use(
+    (
+      err: unknown,
+      _req: ExpressRequest,
+      res: ExpressResponse,
+      _next: NextFunction,
+    ) => {
+      const refusal: RequestBodyRefusal | null = readRequestBodyRefusal(err);
+
+      if (refusal) {
+        res.status(refusal.status).json({ error: refusal.message });
+        return;
+      }
+
+      res.status(500).json({ error: String(err) });
+    },
+  );
 
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve: (value: unknown) => void) => {
@@ -110,7 +139,10 @@ afterAll(async () => {
 });
 
 // POSTs to the trigger's URL; the status it answered with.
-function post(headers: Record<string, string>, body: string): Promise<number> {
+function post(
+  headers: Record<string, string>,
+  body: string | Buffer,
+): Promise<number> {
   return new Promise(
     (resolve: (status: number) => void, reject: (err: Error) => void) => {
       const outgoing: http.ClientRequest = http.request(
@@ -132,7 +164,7 @@ function post(headers: Record<string, string>, body: string): Promise<number> {
 
 async function trigger(
   headers: Record<string, string>,
-  body: string,
+  body: string | Buffer,
 ): Promise<JSONObject> {
   const before: number = started.length;
 
@@ -201,5 +233,89 @@ describe("a workflow's Webhook trigger", () => {
 
   test("reads text up to the JSON parser's own limit", () => {
     expect(WEBHOOK_TEXT_BODY_LIMIT).toBe("50mb");
+  });
+
+  test("REGRESSION (#8947): reads a gzipped JSON body as JSON", async () => {
+    const values: JSONObject = await trigger(
+      {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync(JSON.stringify({ event: "deployed", sha: "abc123" })),
+    );
+
+    expect(values["request-body"]).toEqual({
+      event: "deployed",
+      sha: "abc123",
+    });
+  });
+
+  test("REGRESSION (#8947): reads a gzipped form body as parsed fields", async () => {
+    const values: JSONObject = await trigger(
+      {
+        "content-type": "application/x-www-form-urlencoded",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync("event=deployed&env=prod"),
+    );
+
+    expect(values["request-body"]).toEqual({
+      event: "deployed",
+      env: "prod",
+    });
+  });
+
+  test("REGRESSION (#8947): reads a gzipped text/plain body as its text or JSON", async () => {
+    const plain: JSONObject = await trigger(
+      {
+        "content-type": "text/plain; charset=utf-8",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync("backup finished"),
+    );
+
+    expect(plain["request-body"]).toBe("backup finished");
+
+    const sns: JSONObject = await trigger(
+      { ...SNS_CONFIRMATION_HEADERS, "content-encoding": "gzip" },
+      zlib.gzipSync(JSON.stringify(snsSubscriptionConfirmation())),
+    );
+
+    expect(sns["request-body"]).toEqual(snsSubscriptionConfirmation());
+  });
+
+  test("REGRESSION (#8947): reads a gzipped +json body as JSON, and another type as {}", async () => {
+    const event: JSONObject = { specversion: "1.0", id: "gzip-wf-1" };
+    const cloudEvent: JSONObject = await trigger(
+      {
+        "content-type": "application/cloudevents+json",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync(JSON.stringify(event)),
+    );
+
+    expect(cloudEvent["request-body"]).toEqual(event);
+
+    const other: JSONObject = await trigger(
+      {
+        "content-type": "application/octet-stream",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync("raw"),
+    );
+
+    expect(other["request-body"]).toEqual({});
+  });
+
+  test("REGRESSION (#8947): refuses a gzipped malformed JSON body with 400", async () => {
+    const status: number = await post(
+      {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      zlib.gzipSync("{bad json"),
+    );
+
+    expect(status).toBe(400);
   });
 });

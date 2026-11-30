@@ -606,12 +606,15 @@ export default class LLMService {
     }
 
     const isAnthropicWire: boolean = config.llmType === LlmType.Anthropic;
+    const isOpenAIWireReasoningModel: boolean =
+      !isAnthropicWire &&
+      config.llmType !== LlmType.Ollama &&
+      this.REASONING_MODEL_NAME_REGEX.test(modelName);
 
     return {
-      tokenLimitParam:
-        !isAnthropicWire && this.REASONING_MODEL_NAME_REGEX.test(modelName)
-          ? TokenLimitParam.MaxCompletionTokens
-          : TokenLimitParam.Default,
+      tokenLimitParam: isOpenAIWireReasoningModel
+        ? TokenLimitParam.MaxCompletionTokens
+        : TokenLimitParam.Default,
       /*
        * A current Claude model refuses temperature, top_p and top_k on any
        * wire, including an OpenAI-compatible gateway (LiteLLM, OpenRouter)
@@ -622,8 +625,9 @@ export default class LLMService {
       unsupportedParams: ClaudeModels.rejectsSamplingParameters(modelName)
         ? new Set(ANTHROPIC_SAMPLING_PARAMETERS)
         : new Set(),
-      reservesThinkingRoom:
-        isAnthropicWire && ClaudeModels.thinksByDefault(modelName),
+      reservesThinkingRoom: isAnthropicWire
+        ? ClaudeModels.thinksByDefault(modelName)
+        : isOpenAIWireReasoningModel,
       anthropicPromptCache: AnthropicPromptCache.Conversation,
     };
   }
@@ -822,6 +826,57 @@ export default class LLMService {
     }
   }
 
+  /*
+   * How many tokens of output budget to add on top of a caller's cap for
+   * thinking on the OpenAI wire (#11446): none unless the model is known or
+   * remembered to reason, and none when the operator turned reasoning off.
+   */
+  private static getOpenAIThinkingRoom(
+    data: JSONObject,
+    adaptation: RequestAdaptation,
+  ): number {
+    if (!adaptation.reservesThinkingRoom) {
+      return 0;
+    }
+
+    if (
+      data["reasoning_effort"] === "none" ||
+      data["enable_thinking"] === false
+    ) {
+      return 0;
+    }
+
+    return LLMService.THINKING_ROOM_TOKENS;
+  }
+
+  /*
+   * Remember a model that emitted reasoning (tags, reasoning_content,
+   * thinking blocks, Ollama's message.thinking, or OpenAI reasoning_tokens)
+   * so later short calls leave room for thinking on top of the caller's cap
+   * (#11446).
+   */
+  private static rememberThinkingModelIfReasoned(
+    config: LLMProviderConfig,
+    modelName: string,
+    response: LLMCompletionResponse,
+  ): void {
+    if (!response.reasoning) {
+      return;
+    }
+
+    const adaptation: RequestAdaptation = this.getInitialRequestAdaptation(
+      config,
+      modelName,
+    );
+
+    if (!adaptation.reservesThinkingRoom) {
+      this.cacheRequestAdaptation(config, modelName, {
+        ...adaptation,
+        reservesThinkingRoom: true,
+      });
+    }
+  }
+
   private static buildOpenAIRequestBody(
     modelName: string,
     request: LLMCompletionRequest,
@@ -936,6 +991,29 @@ export default class LLMService {
       data["max_tokens"] !== undefined
     ) {
       delete data["max_tokens"];
+    }
+
+    /*
+     * A reasoning model spends the output cap thinking before writing its
+     * answer (#11446). When the caller owns the cap (and the operator did
+     * not set max_tokens / max_completion_tokens explicitly on an unprotected
+     * request), leave room for thinking on top of request.maxTokens.
+     */
+    const operatorSetsTokenLimit: boolean =
+      !request.protectRequestParameters &&
+      Boolean(
+        request.additionalParams &&
+          (request.additionalParams["max_tokens"] !== undefined ||
+            request.additionalParams["max_completion_tokens"] !== undefined),
+      );
+    const thinkingRoom: number = this.getOpenAIThinkingRoom(data, adaptation);
+
+    if (request.maxTokens && !operatorSetsTokenLimit && thinkingRoom > 0) {
+      if (data["max_completion_tokens"] !== undefined) {
+        data["max_completion_tokens"] = request.maxTokens + thinkingRoom;
+      } else {
+        data["max_tokens"] = request.maxTokens + thinkingRoom;
+      }
     }
 
     /*
@@ -1078,6 +1156,7 @@ export default class LLMService {
       return {
         ...adaptation,
         tokenLimitParam: TokenLimitParam.MaxTokens,
+        reservesThinkingRoom: false,
       };
     }
 
@@ -1235,6 +1314,13 @@ export default class LLMService {
       retryOnlyOnRetryableErrors: true,
       totalTimeoutInMs: this.getRetryDeadlineInMs(data.request, timeoutInMs),
       timeout: timeoutInMs,
+      /*
+       * Hard per-attempt wall-clock deadline: axios's `timeout` becomes an
+       * idle socket timeout once headers arrive, so a provider that trickles a
+       * byte at a time would otherwise hold the request open indefinitely
+       * (#8970).
+       */
+      abortAttemptOnTimeout: true,
     };
   }
 
@@ -1702,13 +1788,24 @@ export default class LLMService {
     const cacheWriteTokens: number | undefined = this.readTokenCount(
       promptTokensDetails?.["cache_write_tokens"],
     );
+    const completionTokensDetails: JSONObject | undefined =
+      usage &&
+      usage["completion_tokens_details"] &&
+      typeof usage["completion_tokens_details"] === "object" &&
+      !Array.isArray(usage["completion_tokens_details"])
+        ? (usage["completion_tokens_details"] as JSONObject)
+        : undefined;
+    const reasoningTokens: number | undefined = this.readTokenCount(
+      completionTokensDetails?.["reasoning_tokens"],
+    );
 
     const messageText: { text: string; hadSeparateReasoning: boolean } =
       this.readOpenAIMessageText(message);
 
     return this.toAnswer({
       text: messageText.text,
-      hadSeparateReasoning: messageText.hadSeparateReasoning,
+      hadSeparateReasoning:
+        messageText.hadSeparateReasoning || Boolean(reasoningTokens),
       toolCalls: toolCalls,
       stopReason: stopReason,
       usage: usage
@@ -1997,6 +2094,14 @@ export default class LLMService {
     );
   }
 
+  private static formatTimeoutDuration(timeoutInMs: number): string {
+    const seconds: number = Math.round(timeoutInMs / 1000);
+
+    return seconds >= 1
+      ? `${seconds} second${seconds === 1 ? "" : "s"}`
+      : `${timeoutInMs} ms`;
+  }
+
   private static describeTransportFailure(
     error: unknown,
     timeoutInMs: number | undefined,
@@ -2019,13 +2124,20 @@ export default class LLMService {
         return "the LLM provider did not respond in time";
       }
 
-      const seconds: number = Math.round(timeoutInMs / 1000);
+      return `the LLM provider did not respond within ${this.formatTimeoutDuration(
+        timeoutInMs,
+      )}`;
+    }
 
-      return `the LLM provider did not respond within ${
-        seconds >= 1
-          ? `${seconds} second${seconds === 1 ? "" : "s"}`
-          : `${timeoutInMs} ms`
-      }`;
+    // Hard per-attempt abort when an answer trickles past Response Timeout (#8970).
+    if (code === "ERR_CANCELED" || message.includes("canceled")) {
+      if (!timeoutInMs) {
+        return "the LLM provider did not finish answering in time";
+      }
+
+      return `the LLM provider did not finish answering within ${this.formatTimeoutDuration(
+        timeoutInMs,
+      )}`;
     }
 
     if (code === "ETIMEDOUT" || code === "ESOCKETTIMEDOUT") {
@@ -2553,12 +2665,16 @@ export default class LLMService {
       });
     }
 
+    const parsed: LLMCompletionResponse = this.parseOpenAIResponse(
+      response.jsonData as JSONObject,
+      config.llmType,
+      request,
+    );
+
+    this.rememberThinkingModelIfReasoned(config, modelName, parsed);
+
     return {
-      ...this.parseOpenAIResponse(
-        response.jsonData as JSONObject,
-        config.llmType,
-        request,
-      ),
+      ...parsed,
       modelName: modelName,
     };
   }
@@ -2653,12 +2769,16 @@ export default class LLMService {
       });
     }
 
+    const parsed: LLMCompletionResponse = this.parseOpenAIResponse(
+      response.jsonData as JSONObject,
+      "Azure OpenAI",
+      request,
+    );
+
+    this.rememberThinkingModelIfReasoned(config, modelName, parsed);
+
     return {
-      ...this.parseOpenAIResponse(
-        response.jsonData as JSONObject,
-        "Azure OpenAI",
-        request,
-      ),
+      ...parsed,
       modelName: modelName,
     };
   }
@@ -2867,7 +2987,10 @@ export default class LLMService {
    * is not a target, and the model still decides how much to think (an
    * operator who wants less sets a lower effort in Additional Parameters).
    */
-  public static readonly ANTHROPIC_THINKING_ROOM_TOKENS: number = 8192;
+  public static readonly THINKING_ROOM_TOKENS: number = 8192;
+
+  public static readonly ANTHROPIC_THINKING_ROOM_TOKENS: number =
+    LLMService.THINKING_ROOM_TOKENS;
 
   @CaptureSpan()
   private static async getAnthropicCompletion(
@@ -2916,8 +3039,14 @@ export default class LLMService {
       });
     }
 
+    const parsed: LLMCompletionResponse = this.parseAnthropicResponse(
+      response.jsonData as JSONObject,
+    );
+
+    this.rememberThinkingModelIfReasoned(config, modelName, parsed);
+
     return {
-      ...this.parseAnthropicResponse(response.jsonData as JSONObject),
+      ...parsed,
       modelName: modelName,
     };
   }
@@ -3660,6 +3789,10 @@ export default class LLMService {
 
     // llama2 predates tool calling entirely; llama3.1 is the oldest sane default.
     const modelName: string = config.modelName || "llama3.1";
+    const adaptation: RequestAdaptation = this.getInitialRequestAdaptation(
+      config,
+      modelName,
+    );
 
     const requestData: JSONObject = {
       model: modelName,
@@ -3710,6 +3843,8 @@ export default class LLMService {
      * object in additionalParams is merged INTO the defaults above rather
      * than replacing them; every other key is applied at the top level.
      */
+    let operatorSetsNumPredict: boolean = false;
+
     if (request.additionalParams) {
       const additionalOptions: JSONObject | undefined = request
         .additionalParams["options"] as JSONObject | undefined;
@@ -3734,6 +3869,13 @@ export default class LLMService {
         typeof additionalOptions === "object" &&
         !Array.isArray(additionalOptions)
       ) {
+        if (
+          !request.protectRequestParameters &&
+          additionalOptions["num_predict"] !== undefined
+        ) {
+          operatorSetsNumPredict = true;
+        }
+
         Object.assign(requestData["options"] as JSONObject, additionalOptions);
 
         /*
@@ -3757,6 +3899,22 @@ export default class LLMService {
           }
         }
       }
+    }
+
+    /*
+     * A thinking model on Ollama (DeepSeek-R1, QwQ, Qwen3) spends num_predict
+     * thinking before writing its answer (#11446). Once remembered to think,
+     * leave room on top of the caller's cap unless the operator turned
+     * thinking off (think: false) or set num_predict themselves.
+     */
+    if (
+      request.maxTokens &&
+      !operatorSetsNumPredict &&
+      adaptation.reservesThinkingRoom &&
+      requestData["think"] !== false
+    ) {
+      (requestData["options"] as JSONObject)["num_predict"] =
+        request.maxTokens + LLMService.THINKING_ROOM_TOKENS;
     }
 
     const ollamaRequestUrl: string = `${config.baseUrl}/api/chat`;
@@ -3874,22 +4032,26 @@ export default class LLMService {
      */
     const thinking: unknown = message["thinking"];
 
+    const parsed: LLMCompletionResponse = this.toAnswer({
+      text: typeof message["content"] === "string" ? message["content"] : "",
+      hadSeparateReasoning:
+        typeof thinking === "string" && thinking.trim().length > 0,
+      toolCalls: toolCalls,
+      stopReason: stopReason,
+      usage:
+        ollamaPromptTokens || ollamaCompletionTokens
+          ? {
+              promptTokens: ollamaPromptTokens,
+              completionTokens: ollamaCompletionTokens,
+              totalTokens: ollamaPromptTokens + ollamaCompletionTokens,
+            }
+          : undefined,
+    });
+
+    this.rememberThinkingModelIfReasoned(config, modelName, parsed);
+
     return {
-      ...this.toAnswer({
-        text: typeof message["content"] === "string" ? message["content"] : "",
-        hadSeparateReasoning:
-          typeof thinking === "string" && thinking.trim().length > 0,
-        toolCalls: toolCalls,
-        stopReason: stopReason,
-        usage:
-          ollamaPromptTokens || ollamaCompletionTokens
-            ? {
-                promptTokens: ollamaPromptTokens,
-                completionTokens: ollamaCompletionTokens,
-                totalTokens: ollamaPromptTokens + ollamaCompletionTokens,
-              }
-            : undefined,
-      }),
+      ...parsed,
       modelName: modelName,
     };
   }

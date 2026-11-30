@@ -1809,18 +1809,18 @@ export function buildAwsInventoryItem(
 }
 
 /*
- * A NAT gateway's public addresses (#10504): the Elastic IPs its
- * allocations name, from the Region's Elastic IPs, kept as its endpoints
- * and its PublicIps. Every private subnet's traffic leaves from them, so
- * the blocklist refuses to block one, naming the NAT gateway. A Region
- * whose Elastic IPs were not listed (a role set up before) leaves its NAT
- * gateways as they were: their addresses are protected once its setup
- * command runs again.
+ * A NAT gateway's public addresses (#10504, #10627): the Elastic IPs its
+ * allocations name, from the Region's Elastic IPs, or - when Elastic IPs
+ * could not be listed (a role set up before #10504 that cannot call
+ * ec2:DescribeAddresses yet) - from ec2:DescribeNatGateways
+ * (publicIpsByNatGatewayId). Kept as its endpoints and its PublicIps so the
+ * blocklist refuses to block one, naming the NAT gateway.
  */
 export function addAwsNatGatewayAddresses(data: {
   items: Array<CloudInventoryItem>;
   elasticIps: Array<AwsListedResource>;
   listedByItem: Map<CloudInventoryItem, AwsListedResource>;
+  publicIpsByNatGatewayId?: Map<string, Array<string>> | undefined;
 }): void {
   const addressByAllocation: Map<string, string> = new Map();
 
@@ -1833,7 +1833,11 @@ export function addAwsNatGatewayAddresses(data: {
     }
   }
 
-  if (addressByAllocation.size === 0) {
+  const hasFallback: boolean = Boolean(
+    data.publicIpsByNatGatewayId && data.publicIpsByNatGatewayId.size > 0,
+  );
+
+  if (addressByAllocation.size === 0 && !hasFallback) {
     return;
   }
 
@@ -1844,7 +1848,7 @@ export function addAwsNatGatewayAddresses(data: {
       continue;
     }
 
-    const addresses: Array<string> = getNatGatewayAllocationIds(
+    const fromElasticIps: Array<string> = getNatGatewayAllocationIds(
       listed.properties,
     )
       .map((allocationId: string): string => {
@@ -1853,6 +1857,13 @@ export function addAwsNatGatewayAddresses(data: {
       .filter((address: string): boolean => {
         return address.length > 0;
       });
+    const natGatewayId: string =
+      textAt(listed.properties, "NatGatewayId") || listed.identifier;
+    const fromDescribe: Array<string> =
+      data.publicIpsByNatGatewayId?.get(natGatewayId) || [];
+    const addresses: Array<string> = Array.from(
+      new Set<string>([...fromElasticIps, ...fromDescribe]),
+    );
 
     if (addresses.length === 0) {
       continue;

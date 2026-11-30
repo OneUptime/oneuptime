@@ -410,24 +410,36 @@ tests:
               role: system_r
               type: spc_t
               level: s0
+            seccompProfile:
+              type: RuntimeDefault
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
 
-  - it: leaves the node collector's identity and security context as they were on the standard preset
+  - it: keeps the node collector on the main service account without root or spc_t on the standard preset
     template: templates/daemonset.yaml
     asserts:
       - equal:
           path: spec.template.spec.serviceAccountName
           value: oneuptime-agent-kubernetes-agent
-      - notExists:
+      - equal:
           path: spec.template.spec.securityContext
-      - notExists:
+          value:
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
           path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
 
   - it: runs the eBPF instrumentation as the eBPF service account
     template: templates/daemonset-ebpf.yaml
@@ -467,8 +479,20 @@ tests:
       - equal:
           path: spec.template.spec.serviceAccountName
           value: oneuptime-agent-kubernetes-agent
-      - notExists:
+      - equal:
           path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
 
   # --- User and group IDs ---------------------------------------------------------
   - it: lets OpenShift assign the AI agent's user and group IDs

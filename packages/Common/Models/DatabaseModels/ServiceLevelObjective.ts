@@ -934,10 +934,9 @@ export default class ServiceLevelObjective extends BaseModel {
 
   /*
    * The monitor statuses that spend the SLO's error budget: a setting, which
-   * whoever creates the SLO may choose (#8907), as whoever edits it may. It is
-   * OneUptime's only when the create names none: ServiceLevelObjectiveService
-   * .onBeforeCreate then fills in every status of the project that is not
-   * operational.
+   * whoever creates or edits the SLO may choose (#8907, #8939). When a create
+   * names none, ServiceLevelObjectiveService.onBeforeCreate fills in every
+   * status of the project that is not operational.
    */
   @ColumnAccessControl({
     create: [
@@ -963,7 +962,6 @@ export default class ServiceLevelObjective extends BaseModel {
     type: TableColumnType.EntityArray,
     modelType: MonitorStatus,
     isDefaultValueColumn: true,
-    computed: true,
     title: "Downtime Monitor Statuses",
     description:
       'List of monitor statuses that are considered as "down" for this Service Level Objective.',
