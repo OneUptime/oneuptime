@@ -207,7 +207,8 @@ const EVENTS_DESCRIPTION: string =
   "Events show up here as soon as a source starts sending.";
 const INGEST_METHOD: string = "POST";
 const INGEST_PATH: string = "/security-events/v1/ingest";
-const CATEGORIES_LINE: string = "SIEM · EDR / XDR · Cloud security · Identity";
+const CATEGORIES_LINE: string =
+  "SIEM · EDR / XDR · Cloud security · Network security · Identity";
 
 interface WayIn {
   id: string;

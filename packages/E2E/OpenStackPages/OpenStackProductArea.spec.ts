@@ -247,6 +247,8 @@ test.describe("owners and labels", () => {
     await expect(dialog).toContainText("Select Labels");
     await dialog.getByRole("combobox").first().click();
     await page.getByRole("option", { name: /production/ }).click();
+    // Multi-select keeps its menu open until dismissed; close it before clicking the footer submit button.
+    await page.keyboard.press("Escape");
     await dialog
       .getByRole("button", { name: /^Add Labels|^Save|^Apply/ })
       .click();
