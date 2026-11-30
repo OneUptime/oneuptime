@@ -153,8 +153,36 @@ export const MAX_ZSTD_WINDOW_LOG: number = 24;
 
 export interface OtelDecodedPayload {
   body: JSONObject;
-  // The body's size with its content coding undone; null when it was gone.
+  // The body's size with its content coding undone.
   decodedBytes: number | null;
+}
+
+/*
+ * A queued batch whose body was gone when its worker came to it: the body's
+ * TTL in Valkey ran out while the job waited (TelemetryBodyStore). Nothing of
+ * the batch can be stored. It used to decode as an empty body, and the job
+ * then completed as if the batch had been stored - a 2xx'd batch dropped
+ * without a trace. Now the job fails for good, saying so, and the loss is
+ * recorded for the monitors (ProcessTelemetry).
+ */
+export class TelemetryBodyMissingError extends Error {
+  public readonly bodyKey: string;
+
+  public constructor(bodyKey: string) {
+    super(
+      `The queued telemetry body ${bodyKey} was gone when its worker came to it (its time to live in Valkey ran out while the job waited). The batch cannot be stored.`,
+    );
+    this.name = "TelemetryBodyMissingError";
+    this.bodyKey = bodyKey;
+  }
+}
+
+// Whether `err` is a TelemetryBodyMissingError (by name, across module copies).
+export function isTelemetryBodyMissing(err: unknown): boolean {
+  return (
+    err instanceof TelemetryBodyMissingError ||
+    (err as { name?: unknown } | null)?.name === "TelemetryBodyMissingError"
+  );
 }
 
 export enum OtelPayloadFormat {
@@ -253,11 +281,10 @@ export default class OtelPayloadDecoder {
    * `bodyKey` written at enqueue time — see TelemetryQueueService
    * for the producer side. We READ but do NOT delete here; the worker
    * deletes the body only after the job succeeds (so a transient-failure
-   * retry can re-read it). If the body is missing (the TTL elapsed before
-   * the worker got to it) we return an empty object: the downstream
-   * consumer treats an empty `resourceLogs` / `resourceSpans`
-   * / `resourceMetrics` as "nothing to ingest" and skips the
-   * batch, which is the correct behaviour for a lost body.
+   * retry can re-read it). A body that is missing (its TTL elapsed before
+   * the worker got to it) throws TelemetryBodyMissingError: the batch is
+   * lost, and saying so is the worker's job - decoding it as an empty body
+   * let the job complete as if it had been stored.
    */
   public static async decodeFromQueue(input: {
     productType: ProductType;
@@ -275,8 +302,8 @@ export default class OtelPayloadDecoder {
    * decodeFromQueue, with the size of the body once its content coding is
    * undone: what an ingestion budget counts, so the worker can settle a
    * compressed body that was counted on arrival at an estimate
-   * (TelemetryIngestionBudget.reconcile). decodedBytes is null when the body
-   * was gone (its TTL elapsed): nothing was stored, so nothing is settled.
+   * (TelemetryIngestionBudget.reconcile). A body that is gone (its TTL
+   * elapsed) throws TelemetryBodyMissingError, as decodeFromQueue does.
    */
   public static async decodeFromQueueMeasured(input: {
     productType: ProductType;
@@ -292,8 +319,8 @@ export default class OtelPayloadDecoder {
       input.bodyKey,
     );
     if (!stored) {
-      // Body expired (TTL) before the worker got to it — nothing to decode.
-      return { body: {} as JSONObject, decodedBytes: null };
+      // Body expired (TTL) before the worker got to it: the batch is lost.
+      throw new TelemetryBodyMissingError(input.bodyKey);
     }
 
     const raw: Buffer = await OtelPayloadDecoder.decompress(

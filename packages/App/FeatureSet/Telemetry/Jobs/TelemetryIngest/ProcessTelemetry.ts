@@ -38,6 +38,15 @@ import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import UnknownQueueJob from "Common/Server/Infrastructure/UnknownQueueJob";
+import QueueJobOutcome from "Common/Server/Infrastructure/QueueJobOutcome";
+import { runWhereRowsMayBeHeld } from "Common/Server/Utils/Telemetry/FanInHoldContext";
+import {
+  isFanInHoldInterrupted,
+  isStorageRefusal,
+} from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
+import TelemetryIngestLoss, {
+  TelemetryIngestLossReason,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestLoss";
 import { DisableQueueWorkers } from "Common/Server/EnvironmentConfig";
 import ObjectID from "Common/Types/ObjectID";
 import { isNonActionableIngestError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
@@ -50,6 +59,7 @@ import {
 } from "../../Config";
 import OtelPayloadDecoder, {
   OtelDecodedPayload,
+  isTelemetryBodyMissing,
 } from "../../Utils/OtelPayloadDecoder";
 import defaultDecodeByteBudget, {
   DecodeByteLease,
@@ -603,6 +613,159 @@ export function describeUnknownTelemetryJob(
 }
 
 /*
+ * The queues whose jobs' rows the fan-in writer may hold while ClickHouse
+ * refuses them (TelemetryFanInWriter's HOLD, DON'T DROP): the bulk
+ * telemetry and session replay a 2xx promised to store. Monitoring work is
+ * never held - it is judged on time or not at all.
+ */
+export function mayHoldRowsOf(queueName: QueueName): boolean {
+  return (
+    queueName === QueueName.Telemetry || queueName === QueueName.SessionReplay
+  );
+}
+
+/*
+ * A job handed back to its queue (its worker shutting down while its rows
+ * were held) is due again this soon, for a worker that keeps running.
+ */
+export const HAND_BACK_DELAY_MS: number = 1000;
+
+/*
+ * While a job runs, its body's TTL is renewed this often: a job held for a
+ * long time (HOLD, DON'T DROP) keeps its body for the worker that tries it
+ * next, should its own stop. Far below the body's TTL; a job that finishes
+ * within it - all but held ones - never renews it.
+ */
+export const BODY_TTL_REFRESH_INTERVAL_MS: number = 30 * 60 * 1000;
+
+// When the job's batch reached OneUptime.
+export function getReceivedAt(
+  job: QueueJob,
+  jobData: TelemetryIngestJobData | undefined,
+): Date {
+  const fromJobData: Date | null = jobData?.ingestionTimestamp
+    ? new Date(jobData.ingestionTimestamp)
+    : null;
+
+  if (fromJobData && Number.isFinite(fromJobData.getTime())) {
+    return fromJobData;
+  }
+
+  const queuedAtMs: number = Number(job.timestamp);
+
+  return new Date(
+    Number.isFinite(queuedAtMs) && queuedAtMs > 0 ? queuedAtMs : Date.now(),
+  );
+}
+
+// Deletes the job's out-of-band body, from the store it was staged in.
+async function reclaimBody(jobData: TelemetryIngestJobData): Promise<void> {
+  if (!jobData?.bodyKey) {
+    return;
+  }
+
+  if (jobData.type === TelemetryType.SessionReplay) {
+    await SessionReplayChunkStore.deleteBody(jobData.bodyKey);
+  } else {
+    await TelemetryBodyStore.deleteBody(jobData.bodyKey);
+  }
+}
+
+/*
+ * Renews the job's body TTL while the job runs (BODY_TTL_REFRESH_INTERVAL_MS).
+ * Returns what stops it. Session replay stages its chunks elsewhere, with a
+ * TTL of their own.
+ */
+function keepBodyWhileJobRuns(jobData: TelemetryIngestJobData): () => void {
+  const bodyKey: string | undefined = jobData?.bodyKey;
+
+  if (!bodyKey || jobData.type === TelemetryType.SessionReplay) {
+    return (): void => {};
+  }
+
+  const timer: ReturnType<typeof setInterval> = setInterval(() => {
+    TelemetryBodyStore.refreshTtl(bodyKey);
+  }, BODY_TTL_REFRESH_INTERVAL_MS);
+
+  timer.unref?.();
+
+  return (): void => {
+    clearInterval(timer);
+  };
+}
+
+/*
+ * What a telemetry job that failed throws, once what its failure means is
+ * done. Exported for tests.
+ *
+ *   - Its rows were held while ClickHouse refused them and its worker is
+ *     shutting down (FanInHoldInterruptedError): the job goes back to its
+ *     queue, using none of its attempts, for a worker that keeps running.
+ *     It is marked so that run counts nothing a second time.
+ *   - Its body was gone (TelemetryBodyMissingError): the batch is lost.
+ *     Recorded (TelemetryIngestLoss) so silence-based checks do not hold it
+ *     against the resources it came from, and failed for good: retrying
+ *     cannot bring the body back.
+ *   - It fails for good (its last attempt, or an unrecoverable error): its
+ *     body is deleted rather than left in Valkey for the TTL, and when it
+ *     failed because ClickHouse kept refusing its rows, the loss is recorded.
+ *   - Anything else fails this attempt, to be tried again.
+ */
+export async function settleFailedTelemetryJob(data: {
+  job: QueueJob;
+  token?: string | undefined;
+  queueName: QueueName;
+  jobData: TelemetryIngestJobData;
+  error: unknown;
+}): Promise<unknown> {
+  const { job, token, jobData, error } = data;
+
+  if (isFanInHoldInterrupted(error) && token) {
+    try {
+      await job.updateData({ ...jobData, wasHandedBack: true });
+
+      return await QueueJobOutcome.handBack({
+        job: job,
+        token: token,
+        delayInMs: HAND_BACK_DELAY_MS,
+      });
+    } catch (handBackError) {
+      logger.error(
+        `ProcessTelemetry: could not hand job ${job.id ?? "unknown"} back to the ${data.queueName} queue; it fails this attempt instead.`,
+      );
+      logger.error(handBackError);
+      return error;
+    }
+  }
+
+  const receivedAt: Date = getReceivedAt(job, jobData);
+
+  if (isTelemetryBodyMissing(error)) {
+    TelemetryIngestLoss.record({
+      receivedAt: receivedAt,
+      reason: TelemetryIngestLossReason.BodyExpired,
+    });
+
+    return QueueJobOutcome.failForGood(
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  if (QueueJobOutcome.isFailedForGood(error) || isFinalAttemptOf(job)) {
+    if (isStorageRefusal(error)) {
+      TelemetryIngestLoss.record({
+        receivedAt: receivedAt,
+        reason: TelemetryIngestLossReason.StorageRefused,
+      });
+    }
+
+    await reclaimBody(jobData);
+  }
+
+  return error;
+}
+
+/*
  * Shared job processor used by all four isolated telemetry-tier workers:
  *   - QueueName.Telemetry (bulk OTLP/logs/traces/metrics/profiles/syslog/
  *     fluent/security/k8s-cost/product-analytics, plus any legacy in-flight
@@ -650,8 +813,12 @@ export function createTelemetryJobHandler(
       });
     }
 
-    // A retry must not settle an ingestion budget charge a second time.
-    const isFirstAttempt: boolean = !job.attemptsMade;
+    /*
+     * A retry must not settle an ingestion budget charge a second time - nor
+     * a run after a hand-back, which used no attempt (wasHandedBack).
+     */
+    const isFirstAttempt: boolean =
+      !job.attemptsMade && !jobData?.wasHandedBack;
 
     /*
      * The job itself. Every type's fan-in submissions are merged with
@@ -970,13 +1137,40 @@ export function createTelemetryJobHandler(
           return;
         }
 
+        /*
+         * Said where it is settled (settleFailedTelemetryJob): a hand-back
+         * on shutdown is no error, and a lost body is logged where it is
+         * read.
+         */
+        if (isFanInHoldInterrupted(error) || isTelemetryBodyMissing(error)) {
+          throw error;
+        }
+
         logger.error(`Error processing telemetry job on ${queueName}:`);
         logger.error(error);
         throw error;
       }
     };
 
-    await processJob();
+    const stopKeepingBody: () => void = keepBodyWhileJobRuns(jobData);
+
+    try {
+      if (mayHoldRowsOf(queueName)) {
+        await runWhereRowsMayBeHeld(processJob);
+      } else {
+        await processJob();
+      }
+    } catch (error) {
+      throw await settleFailedTelemetryJob({
+        job: job,
+        token: token,
+        queueName: queueName,
+        jobData: jobData,
+        error: error,
+      });
+    } finally {
+      stopKeepingBody();
+    }
 
     /*
      * The job succeeded (processJob re-throws on failure, so we only get here
@@ -988,13 +1182,7 @@ export function createTelemetryJobHandler(
      * carry a bodyKey — and session replay stages into its own keyspace
      * with its own TTL, so it must be reclaimed through its own store.
      */
-    if (jobData.bodyKey) {
-      if (jobData.type === TelemetryType.SessionReplay) {
-        await SessionReplayChunkStore.deleteBody(jobData.bodyKey);
-      } else {
-        await TelemetryBodyStore.deleteBody(jobData.bodyKey);
-      }
-    }
+    await reclaimBody(jobData);
   };
 }
 

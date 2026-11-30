@@ -266,15 +266,15 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
 
       if (!resourceProfiles || !Array.isArray(resourceProfiles)) {
         /*
-         * Nothing to ingest. Reached when the out-of-band body was lost
-         * (TTL elapsed before the worker ran — decodeFromQueue returns {})
-         * or the payload genuinely carried no resourceProfiles. Skip, do NOT
+         * Nothing to ingest: the payload carried no resourceProfiles (a
+         * body that expired before the worker ran fails its job
+         * instead, with TelemetryBodyMissingError). Skip, do NOT
          * throw: this runs in the worker after the 200 was already sent, so
          * throwing only burns retries (the body won't reappear) and masks
          * the real first-attempt error behind "Invalid resourceProfiles format".
          */
         logger.warn(
-          "No resourceProfiles to ingest (empty or lost body); skipping batch.",
+          "No resourceProfiles to ingest (empty body); skipping batch.",
         );
         logger.warn(getLogAttributesFromRequest(req as RequestLike));
         return;
