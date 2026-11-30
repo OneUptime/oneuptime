@@ -6,6 +6,7 @@ import {
   EMAIL_ADDRESS_DETECTORS,
   PHONE_NUMBER_DETECTORS,
 } from "../../../../Utils/DataSecurity/Detectors/ContactDetectors";
+import { CARD_NUMBER_DETECTORS } from "../../../../Utils/DataSecurity/Detectors/FinancialDetectors";
 import { US_SSN_DETECTORS } from "../../../../Utils/DataSecurity/Detectors/GovernmentIdDetectors";
 import { digitZeroOf } from "../../../../Utils/DataSecurity/DigitReadings";
 import PercentDecodedText from "../../../../Utils/DataSecurity/PercentDecodedText";
@@ -255,18 +256,22 @@ const redactEmailAddresses: (
 };
 
 /*
- * Payment card numbers in the classic space/dash-separated grouping
- * (e.g. "4111 1111 1111 1111"). Deliberately NOT matching bare 16-digit
- * runs: an all-numeric 16-char OTel span id would collide with those and
- * break the search_logs → get_trace pivot. In any script's digits too, each
- * read by its value, as Data Security reads a card (#10960): ４１１１ １１１１
- * １１１１ １１１１ is hidden as written. And in a URL, as Data Security reads a
- * card there (#11199): card=4111%201111%201111%201111, and
- * card=4111+1111+1111+1111 as a query string writes its spaces. And typed
- * wholly in fullwidth, as Data Security reads one too (#11115): its groups
- * apart by fullwidth hyphens or ideographic spaces,
- * ４１１１－１１１１－１１１１－１１１１ - or by another dash, as Data Security
- * reads one since #11385: 4111–1111–1111–1111, ４１１１ー１１１１ー….
+ * Payment card numbers, in groups or as a contiguous run of digits (#11707):
+ *
+ *  - the classic space/dash-separated 4-4-4-4 grouping (e.g.
+ *    "4111 1111 1111 1111"), kept beside the detectors so grouped card-like
+ *    values are always hidden;
+ *  - every card Data Security's own card detectors find (CARD_NUMBER_DETECTORS),
+ *    validated by issuer brand, length and Luhn check — including contiguous
+ *    sixteen-digit runs ("4111111111111111", as logs or JSON numbers carry
+ *    them), 15-digit Amex, 14-digit Diners and 19-digit cards, plus
+ *    card-hinted fields (context.field).
+ *
+ * Read in every reading Data Security reads a card in: any script's digits
+ * (#10960), percent-encoded URLs and form "+" separators (#11199), and
+ * fullwidth forms, letters and dashes (#11115, #11385). Span ids, trace ids,
+ * Unix timestamps and order numbers that fail the brand/length/Luhn check
+ * stay untouched.
  */
 const SERIALIZER_CARD_PATTERN: RegExp = /\b\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}\b/g;
 
@@ -279,24 +284,37 @@ const redactCardNumbers: (
   placeholder: string,
   context: RedactionContext,
 ): { text: string; count: number } => {
+  if (!hasAnyDigit(text) && text.indexOf("%") === -1) {
+    return { text, count: 0 };
+  }
+
+  const readings: TextReadings = context.readingsOf(text);
+
   return replaceRanges(
     text,
-    findInEveryReading({
-      text,
-      needs: {
-        readsDigitsOfEveryScript: true,
-        readsPercentEncoded: true,
-        readsPlusAsSpace: true,
-        readsFullwidthForms: true,
-        readsFullwidthLetters: true,
-      },
-      findIn: (reading: string): Array<TextRange> => {
-        return scrubRegExpFromBuiltIn(SERIALIZER_CARD_PATTERN).matchRanges(
-          reading,
-        );
-      },
-      readings: context.readingsOf(text),
-    }),
+    mergeRanges([
+      ...findInEveryReading({
+        text,
+        needs: {
+          readsDigitsOfEveryScript: true,
+          readsPercentEncoded: true,
+          readsPlusAsSpace: true,
+          readsFullwidthForms: true,
+          readsFullwidthLetters: true,
+        },
+        findIn: (reading: string): Array<TextRange> => {
+          return scrubRegExpFromBuiltIn(SERIALIZER_CARD_PATTERN).matchRanges(
+            reading,
+          );
+        },
+        readings,
+      }),
+      ...findDetectorRanges(CARD_NUMBER_DETECTORS, text, readings, {
+        hintedDataTypeIds: context.field
+          ? getHintsOfKey(context.field)
+          : undefined,
+      }),
+    ]),
     placeholder,
   );
 };

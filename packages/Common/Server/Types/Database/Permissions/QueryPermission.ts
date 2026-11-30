@@ -96,7 +96,7 @@ export default class QueryPermission {
     });
 
     const excludedColumnNames: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(props);
 
     /*
      * Whether the read's own query is pinned to the caller's own records
@@ -488,7 +488,7 @@ export default class QueryPermission {
     const tableColumns: Array<string> = model.getTableColumns().columns;
 
     const excludedColumnNames: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(props);
 
     /*
      * What the caller holds, read the way the select check reads it - for
@@ -957,7 +957,7 @@ export default class QueryPermission {
     const relatedModel: BaseModel = new tableColumnMetadata.modelType();
 
     const excludedColumnNames: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(data.props);
 
     /*
      * The related model's columns the caller reads only on the records they

@@ -161,4 +161,20 @@ enum AnalyticsTableName {
   RumProductAnalyticsEvent = "RumProductAnalyticsEventV1",
 }
 
+/*
+ * ClickHouse tables intentionally excluded from ClickHouse backups (#10506):
+ * Security Events' address vault and user vault retain re-identification
+ * mappings for 30 days only (and obey erasure requests), so backups never
+ * retain vault rows past 30 days or revive erased rows on restore. Both the
+ * local storage tables and their Distributed wrappers are excluded; restore
+ * and boot recreate them empty from their models
+ * (AnalyticsTableManagement.createTables).
+ */
+export const CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP: ReadonlyArray<string> = [
+  "SecurityAddressVaultV1Local",
+  "SecurityAddressVaultV1",
+  "SecurityUserVaultV1Local",
+  "SecurityUserVaultV1",
+];
+
 export default AnalyticsTableName;
