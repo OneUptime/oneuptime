@@ -302,7 +302,7 @@ every boot.
 | `globalRunner.keda.enabled`            | Scale the global Runner with KEDA on the AI code-fix tasks waiting for a Runner (`oneuptime_ai_agent_queue_size`, read from its own `/metrics/queue-size`). Needs `keda.enabled` too. | `false` |
 | `globalRunner.keda.minReplicas`, `globalRunner.keda.maxReplicas` | The fewest and the most global Runners KEDA runs.  | `1`, `100` |
 | `globalRunner.keda.queueSizeThreshold` | Waiting tasks per global Runner before KEDA adds one.                       | `5`     |
-| `globalRunner.keda.pollingInterval`, `globalRunner.keda.cooldownPeriod` | How often KEDA reads the queue, and how long it waits after scaling, in seconds. | `30`, `300` |
+| `globalRunner.keda.pollingInterval`, `globalRunner.keda.cooldownPeriod` | Used only when `globalRunner.keda.minReplicas` is `0`: how often KEDA checks the queue to wake the global Runner from zero, and how long the queue must stay empty before KEDA scales it back to zero, in seconds. Above zero, `keda.behavior` sets how fast it scales. | `30`, `300` |
 | `globalRunner.keda.fallback`           | Replicas KEDA keeps when it cannot read the queue (`replicas: 0` turns it off). | `{failureThreshold: 3, replicas: 1}` |
 
 ## Incidents & alerts

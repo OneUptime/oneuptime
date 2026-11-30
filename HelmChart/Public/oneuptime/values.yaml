@@ -2418,9 +2418,13 @@ probes:
       maxReplicas: 100
       # Scale up when queue size exceeds this threshold per probe
       queueSizeThreshold: 10
-      # Polling interval for metrics (in seconds)
+      # Used only when minReplicas is 0: how often KEDA checks the queue to
+      # wake this probe from zero, in seconds. Above zero, the HPA reads the
+      # queue size itself.
       pollingInterval: 30
-      # Cooldown period after scaling (in seconds)
+      # Used only when minReplicas is 0: how long the queue must stay empty
+      # before KEDA scales this probe to zero, in seconds. Above zero, the
+      # scaleDown settings in keda.behavior pace scaling down.
       cooldownPeriod: 300
       # Fallback used when KEDA cannot read the metrics-api endpoint
       # (e.g. all pods are down). Prevents HPA from flapping between
@@ -2501,9 +2505,13 @@ probes:
   #   maxReplicas: 100
   #   # Scale up when queue size exceeds this threshold per probe
   #   queueSizeThreshold: 10
-  #   # Polling interval for metrics (in seconds)
+  #   # Used only when minReplicas is 0: how often KEDA checks the queue to
+  #   # wake this probe from zero, in seconds. Above zero, the HPA reads the
+  #   # queue size itself.
   #   pollingInterval: 30
-  #   # Cooldown period after scaling (in seconds)
+  #   # Used only when minReplicas is 0: how long the queue must stay empty
+  #   # before KEDA scales this probe to zero, in seconds. Above zero, the
+  #   # scaleDown settings in keda.behavior pace scaling down.
   #   cooldownPeriod: 300
   #   # Fallback used when KEDA cannot read the metrics-api endpoint
   #   # (e.g. all pods are down). Prevents HPA from flapping between
@@ -3089,9 +3097,13 @@ app:
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, app.resources.requests.memory must also be set.
     targetMemoryUtilizationPercentage: 0
-    # Polling interval for metrics (in seconds)
+    # Used only when minReplicas is 0: how often KEDA checks the metric to
+    # wake this tier from zero, in seconds. Above zero, the HPA reads the
+    # metric itself.
     pollingInterval: 30
-    # Cooldown period after scaling (in seconds)
+    # Used only when minReplicas is 0: how long the metric must stay idle
+    # before KEDA scales this tier to zero, in seconds. Above zero, the
+    # scaleDown settings in keda.behavior pace scaling down.
     cooldownPeriod: 300
     # Also scale up while probe requests wait for a slot of the probe
     # scheduling limit: when the app pods' queue depth together
@@ -3228,9 +3240,13 @@ worker:
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, worker.resources.requests.memory must also be set.
     targetMemoryUtilizationPercentage: 0
-    # Polling interval for metrics (in seconds)
+    # Used only when minReplicas is 0: how often KEDA checks the metric to
+    # wake this tier from zero, in seconds. Above zero, the HPA reads the
+    # metric itself.
     pollingInterval: 30
-    # Cooldown period after scaling (in seconds)
+    # Used only when minReplicas is 0: how long the metric must stay idle
+    # before KEDA scales this tier to zero, in seconds. Above zero, the
+    # scaleDown settings in keda.behavior pace scaling down.
     cooldownPeriod: 300
     # Fallback used when KEDA cannot read the metrics-api endpoint
     # (e.g. all worker pods are down). Prevents HPA from flapping between
@@ -3320,6 +3336,9 @@ telemetryWriter:
     # Scale on CPU/memory utilization too (0 to disable either).
     targetCPUUtilizationPercentage: 0
     targetMemoryUtilizationPercentage: 0
+    # No effect: KEDA reads these only to scale a tier to and from zero, and
+    # this tier keeps at least one replica (keda.behavior sets how fast it
+    # scales). They stay so existing values files still validate.
     pollingInterval: 30
     cooldownPeriod: 300
     # Fallback replicas when KEDA cannot read the shed-rate endpoint (e.g.
@@ -3415,6 +3434,9 @@ ingest:
     maxReplicas: 50
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 0
+    # No effect: KEDA reads these only to scale a tier to and from zero, and
+    # this tier keeps at least one replica (keda.behavior sets how fast it
+    # scales). They stay so existing values files still validate.
     pollingInterval: 15
     cooldownPeriod: 300
 
@@ -3516,9 +3538,13 @@ globalRunner:
     maxReplicas: 100
     # Scale up when queue size exceeds this threshold
     queueSizeThreshold: 5
-    # Polling interval for metrics (in seconds)
+    # Used only when minReplicas is 0: how often KEDA checks the metric to
+    # wake this tier from zero, in seconds. Above zero, the HPA reads the
+    # metric itself.
     pollingInterval: 30
-    # Cooldown period after scaling (in seconds)
+    # Used only when minReplicas is 0: how long the metric must stay idle
+    # before KEDA scales this tier to zero, in seconds. Above zero, the
+    # scaleDown settings in keda.behavior pace scaling down.
     cooldownPeriod: 300
     # Fallback used when KEDA cannot read the metrics-api endpoint
     # (e.g. all pods are down). Prevents HPA from flapping between
