@@ -33,8 +33,8 @@ flowchart LR
 | --- | --- | --- | --- |
 | क्लस्टर कलेक्टर | Deployment | Kubernetes API से क्लस्टर मेट्रिक्स, Kubernetes इवेंट, और पॉड, नोड और वर्कलोड के पूरे स्पेसिफ़िकेशन। | हाँ |
 | नोड कलेक्टर | DaemonSet | `/var/log/pods` से पॉड लॉग, kubelet और cAdvisor मेट्रिक्स, और नोड के OS मेट्रिक्स। | हाँ |
-| eBPF इंस्ट्रूमेंटेशन (OBI) | DaemonSet | हर पॉड से HTTP, gRPC, SQL और Redis ट्रेस और अनुरोध मेट्रिक्स, और सर्विस मैप। | हाँ |
-| Kubernetes AI एजेंट | Deployment | इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करते समय OneUptime AI को केवल-पढ़ने वाला `kubectl` चलाने देता है। | हाँ |
+| eBPF इंस्ट्रूमेंटेशन (OBI) | DaemonSet | हर पॉड से HTTP, gRPC, SQL और Redis ट्रेस और अनुरोध मेट्रिक्स, और सर्विस मैप। | नहीं |
+| Kubernetes AI एजेंट | Deployment | इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करते समय OneUptime AI को केवल-पढ़ने वाला `kubectl` चलाने देता है। | नहीं |
 | लागत इंजन और पोलर | Deployments | हर नेमस्पेस और वर्कलोड की लागत: OpenCost, उसके लिए ज़रूरी छोटा Prometheus, और लागत एजेंट जो उनका निकाला गया हिसाब भेजता है। | हाँ, `gke-autopilot` और `eks-fargate` प्रीसेट को छोड़कर |
 | लॉग टेलर | Deployment | जहाँ नोड कलेक्टर पॉड लॉग नहीं पढ़ सकता, वहाँ उन्हें Kubernetes API से पढ़ता है। | `gke-autopilot`, `eks-fargate` और `openshift-restricted` प्रीसेट के साथ |
 | eBPF प्रोफ़ाइलर | DaemonSet | हर प्रोसेस के निरंतर CPU फ़्लेम ग्राफ़। | नहीं |
@@ -318,7 +318,7 @@ ebpf:
 
 | विकल्प | डिफ़ॉल्ट | यह क्या करता है |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | eBPF DaemonSet चलाता है। `false` इसे बाहर रखता है। |
+| `ebpf.enabled` | `false` | eBPF DaemonSet चलाता है। `false` इसे बाहर रखता है। |
 | `ebpf.image.tag` | `v0.14.0` | OBI इमेज। OBI अभी 1.0 से पहले है: जिस संस्करण को आपने परखा है उसे पिन करें, और बदलने से पहले फिर से परखें। |
 | `ebpf.autoTargetExe` | `*` | इंस्ट्रूमेंट करने वाले एग्ज़िक्यूटेबल के ग्लोब, कॉमा से अलग। कम रनटाइम इंस्ट्रूमेंट करने के लिए इसे सीमित करें, जैसे `*/python,*/java`। |
 | `ebpf.excludeExePaths` | शेल, क्लस्टर का बुनियादी ढांचा, सर्विस-मेश sidecar, CNI एजेंट, ब्राउज़र, ClickHouse, कलेक्टर और खुद OBI | छोड़े जाने वाले एग्ज़िक्यूटेबल के ग्लोब, कॉमा से अलग। बहुत व्यापक ग्लोब आपकी अपनी बाइनरी भी छोड़ देता है। |
@@ -365,14 +365,14 @@ eBPF इंस्ट्रूमेंटेशन भी चालू होन
 | `csi.enabled` | बंद | `app=csi-driver` या `app.kubernetes.io/component=csi-driver` लेबल वाले पॉड से CSI स्टोरेज ड्राइवर के मेट्रिक्स: वॉल्यूम अटैच और डिटैच समय, प्रोविज़निंग विफलताएँ, IOPS। |
 | `coreDns.enabled` | बंद | `:9153/metrics` पर CoreDNS के मेट्रिक्स: क्वेरी दर, लेटेंसी, कैश हिट और त्रुटियाँ। |
 | `controlPlane.enabled` | बंद | API सर्वर, क्लस्टर के भीतर के अपने पते पर, और etcd, शेड्यूलर और कंट्रोलर मैनेजर, आपके दिए एंडपॉइंट पर ([कंट्रोल प्लेन निगरानी चालू करें](/docs/telemetry/kubernetes-agent#कंट्रोल-प्लेन-निगरानी-चालू-करें))। केवल सेल्फ़-मैनेज्ड क्लस्टर: मैनेज्ड क्लस्टर इन्हें उजागर नहीं करते। |
-| `cost.enabled` | `auto` | हर नेमस्पेस और वर्कलोड की लागत, निष्क्रिय क्षमता और दक्षता के साथ, अलर्ट करने लायक मेट्रिक्स के रूप में भी: `gke-autopilot` और `eks-fargate` प्रीसेट को छोड़कर चालू; `false` इसे बंद करता है। देखें [Kubernetes लागत ऑब्ज़र्वेबिलिटी](/docs/telemetry/kubernetes-cost)। |
+| `cost.enabled` | `false` | हर नेमस्पेस और वर्कलोड की लागत, निष्क्रिय क्षमता और दक्षता के साथ, अलर्ट करने लायक मेट्रिक्स के रूप में भी: `gke-autopilot` और `eks-fargate` प्रीसेट को छोड़कर चालू; `false` इसे बंद करता है। देखें [Kubernetes लागत ऑब्ज़र्वेबिलिटी](/docs/telemetry/kubernetes-cost)। |
 
 ## सामान्य विकल्प
 
 | विकल्प | डिफ़ॉल्ट | यह क्या करता है |
 | --- | --- | --- |
 | `oneuptime.url` | (ज़रूरी) | आपका OneUptime URL। |
-| `oneuptime.apiKey` | (ज़रूरी) | इंजेशन कुंजी, **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से। `x-oneuptime-token` हेडर के रूप में भेजी जाती है; प्रोजेक्ट API कुंजी काम नहीं करती। |
+| `oneuptime.ingestionKey` | (ज़रूरी) | इंजेशन कुंजी, **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से। `x-oneuptime-token` हेडर के रूप में भेजी जाती है; प्रोजेक्ट API कुंजी काम नहीं करती। पुराना उपनाम: `oneuptime.apiKey`। |
 | `clusterName` | (ज़रूरी) | क्लस्टर का नाम, प्रोजेक्ट में अद्वितीय। हर रिकॉर्ड इसे `k8s.cluster.name` के रूप में रखता है। |
 | `preset` | (खाली: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` या `openshift-restricted`। देखें [प्रीसेट चुनें](#प्रीसेट-चुनें)। |
 | `oneuptime.labels` | `{}` | इस एजेंट के हर रिकॉर्ड के लिए लेबल। देखें [क्लस्टर को लेबल दें](#क्लस्टर-को-लेबल-दें)। |
@@ -385,10 +385,10 @@ eBPF इंस्ट्रूमेंटेशन भी चालू होन
 | `logs.windowsPods.enabled` | `false` | Windows नोड पर पॉड को भी टेल करता है। देखें [मिश्रित OS क्लस्टर](#मिश्रित-os-क्लस्टर-windows-नोड-पूल)। |
 | `logs.api.replicas` | `1` | `api` मोड में लॉग टेलर की रेप्लिका। |
 | `logs.extraOperators` | `[]` | आपके अपने कलेक्टर operators, ऐसे लॉग फ़ॉर्मेट के लिए जिसे एजेंट नहीं पढ़ता, `daemonset` मोड में। देखें [अपना खुद का लॉग फ़ॉर्मेट पढ़ना](/docs/telemetry/kubernetes-agent#अपना-खुद-का-लॉग-फ़ॉर्मेट-पढ़ना)। |
-| `ebpf.enabled` | `true` | eBPF ट्रेस और अनुरोध मेट्रिक्स। देखें [eBPF के साथ एप्लिकेशन ट्रेस](#ebpf-के-साथ-एप्लिकेशन-ट्रेस)। |
+| `ebpf.enabled` | `false` | eBPF ट्रेस और अनुरोध मेट्रिक्स। देखें [eBPF के साथ एप्लिकेशन ट्रेस](#ebpf-के-साथ-एप्लिकेशन-ट्रेस)। |
 | `profiling.enabled` | `false` | CPU फ़्लेम ग्राफ़। देखें [निरंतर CPU प्रोफ़ाइलिंग](#निरंतर-cpu-प्रोफ़ाइलिंग)। |
 | `kubeStateMetrics.enabled` | `false` | kube-state-metrics से क्लस्टर की स्थिति। |
-| `aiAgent.enabled` | `true` | Kubernetes AI एजेंट। यह क्या कर सकता है, इसके लिए देखें [Kubernetes AI एजेंट](/docs/telemetry/kubernetes-agent#kubernetes-ai-एजेंट)। |
+| `aiAgent.enabled` | `false` | Kubernetes AI एजेंट। यह क्या कर सकता है, इसके लिए देखें [Kubernetes AI एजेंट](/docs/telemetry/kubernetes-agent#kubernetes-ai-एजेंट)। |
 
 चार्ट का [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) हर विकल्प को सूचीबद्ध करता है और समझाता है, और [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) फ़िल्टरिंग, सैंपलिंग और डेटा की मात्रा कम रखने को कवर करता है।
 

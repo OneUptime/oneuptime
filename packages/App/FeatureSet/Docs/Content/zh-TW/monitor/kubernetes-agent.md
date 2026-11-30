@@ -33,8 +33,8 @@ flowchart LR
 | --- | --- | --- | --- |
 | 叢集收集器 | Deployment | 從 Kubernetes API 收集叢集指標、Kubernetes 事件，以及 Pod、節點和工作負載的完整規格。 | 是 |
 | 節點收集器 | DaemonSet | 來自 `/var/log/pods` 的 Pod 日誌、kubelet 和 cAdvisor 指標，以及節點的作業系統指標。 | 是 |
-| eBPF 檢測(OBI) | DaemonSet | 來自每個 Pod 的 HTTP、gRPC、SQL 和 Redis 追蹤與請求指標，以及服務地圖。 | 是 |
-| Kubernetes AI 代理程式 | Deployment | 讓 OneUptime AI 在調查此叢集上的事件或警示時執行唯讀的 `kubectl`。 | 是 |
+| eBPF 檢測(OBI) | DaemonSet | 來自每個 Pod 的 HTTP、gRPC、SQL 和 Redis 追蹤與請求指標，以及服務地圖。 | 否 |
+| Kubernetes AI 代理程式 | Deployment | 讓 OneUptime AI 在調查此叢集上的事件或警示時執行唯讀的 `kubectl`。 | 否 |
 | 成本引擎和輪詢器 | Deployments | 每個命名空間和工作負載的成本：OpenCost、它所需的小型 Prometheus，以及傳送它們計算結果的成本代理程式。 | 是，但 `gke-autopilot` 和 `eks-fargate` 預設組合除外 |
 | 日誌追蹤器 | Deployment | 在節點收集器無法讀取的地方，透過 Kubernetes API 取得 Pod 日誌。 | 在 `gke-autopilot`、`eks-fargate` 和 `openshift-restricted` 預設組合中 |
 | eBPF 剖析器 | DaemonSet | 每個處理程序的持續 CPU 火焰圖。 | 否 |
@@ -318,7 +318,7 @@ ebpf:
 
 | 選項 | 預設值 | 作用 |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | 執行 eBPF DaemonSet。`false` 則不部署它。 |
+| `ebpf.enabled` | `false` | 執行 eBPF DaemonSet。`false` 則不部署它。 |
 | `ebpf.image.tag` | `v0.14.0` | OBI 映像檔。OBI 還處於 1.0 之前：請固定你測試過的版本，更換前再測試一次。 |
 | `ebpf.autoTargetExe` | `*` | 要檢測的執行檔的萬用字元模式，以逗號分隔。縮小範圍(例如 `*/python,*/java`)可以檢測較少的執行階段。 |
 | `ebpf.excludeExePaths` | Shell、叢集基礎元件、服務網格 sidecar、CNI 代理程式、瀏覽器、ClickHouse、收集器和 OBI 本身 | 要略過的執行檔的萬用字元模式，以逗號分隔。範圍過廣的模式也會略過你自己的二進位檔。 |
@@ -365,14 +365,14 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `csi.enabled` | 關閉 | 來自帶有 `app=csi-driver` 或 `app.kubernetes.io/component=csi-driver` 標籤之 Pod 的 CSI 儲存驅動程式指標：磁碟區掛接和卸離時間、佈建失敗、IOPS。 |
 | `coreDns.enabled` | 關閉 | `:9153/metrics` 上的 CoreDNS 指標：查詢速率、延遲、快取命中和錯誤。 |
 | `controlPlane.enabled` | 關閉 | API 伺服器（在其叢集內位址上），以及 etcd、排程器和控制器管理員（在你列出的端點上）（[啟用控制平面監控](/docs/telemetry/kubernetes-agent#啟用控制平面監控)）。僅限自行管理的叢集：受管理的叢集不會公開這些元件。 |
-| `cost.enabled` | `auto` | 每個命名空間和工作負載的成本，含閒置容量和效率，也以可設定警示的指標形式提供：除 `gke-autopilot` 和 `eks-fargate` 預設組合外皆為開啟；設為 `false` 即可關閉。請參閱 [Kubernetes 成本可觀測性](/docs/telemetry/kubernetes-cost)。 |
+| `cost.enabled` | `false` | 每個命名空間和工作負載的成本，含閒置容量和效率，也以可設定警示的指標形式提供：除 `gke-autopilot` 和 `eks-fargate` 預設組合外皆為開啟；設為 `false` 即可關閉。請參閱 [Kubernetes 成本可觀測性](/docs/telemetry/kubernetes-cost)。 |
 
 ## 常用選項
 
 | 選項 | 預設值 | 作用 |
 | --- | --- | --- |
 | `oneuptime.url` | (必填) | 你的 OneUptime URL。 |
-| `oneuptime.apiKey` | (必填) | 擷取金鑰，來自 **專案設定 → 遙測與 APM → 擷取金鑰**。作為 `x-oneuptime-token` 標頭傳送；專案 API 金鑰無法使用。 |
+| `oneuptime.ingestionKey` | (必填) | 擷取金鑰，來自 **專案設定 → 遙測與 APM → 擷取金鑰**。作為 `x-oneuptime-token` 標頭傳送；專案 API 金鑰無法使用。 舊別名：`oneuptime.apiKey`。 |
 | `clusterName` | (必填) | 叢集的名稱，在專案中唯一。每筆記錄都把它作為 `k8s.cluster.name` 攜帶。 |
 | `preset` | (空白：`standard`) | `standard`、`gke-autopilot`、`eks-fargate`、`openshift` 或 `openshift-restricted`。請參閱 [選擇預設組合](#選擇預設組合)。 |
 | `oneuptime.labels` | `{}` | 此代理程式傳送的每筆記錄的標籤。請參閱 [為叢集加上標籤](#為叢集加上標籤)。 |
@@ -385,10 +385,10 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `logs.windowsPods.enabled` | `false` | 同時追蹤 Windows 節點上的 Pod。請參閱 [混合作業系統叢集](#混合作業系統叢集windows-節點集區)。 |
 | `logs.api.replicas` | `1` | 在 `api` 模式下日誌追蹤器的副本數。 |
 | `logs.extraOperators` | `[]` | 你自己的 Collector operators，用於代理程式讀取不了的日誌格式，在 `daemonset` 模式下生效。請參閱 [讀取自訂日誌格式](/docs/telemetry/kubernetes-agent#讀取自訂日誌格式)。 |
-| `ebpf.enabled` | `true` | eBPF 追蹤和請求指標。請參閱 [使用 eBPF 的應用程式追蹤](#使用-ebpf-的應用程式追蹤)。 |
+| `ebpf.enabled` | `false` | eBPF 追蹤和請求指標。請參閱 [使用 eBPF 的應用程式追蹤](#使用-ebpf-的應用程式追蹤)。 |
 | `profiling.enabled` | `false` | CPU 火焰圖。請參閱 [持續 CPU 剖析](#持續-cpu-剖析)。 |
 | `kubeStateMetrics.enabled` | `false` | 來自 kube-state-metrics 的叢集狀態。 |
-| `aiAgent.enabled` | `true` | Kubernetes AI 代理程式。它可以做什麼，請參閱 [Kubernetes AI 代理程式](/docs/telemetry/kubernetes-agent#kubernetes-ai-代理程式)。 |
+| `aiAgent.enabled` | `false` | Kubernetes AI 代理程式。它可以做什麼，請參閱 [Kubernetes AI 代理程式](/docs/telemetry/kubernetes-agent#kubernetes-ai-代理程式)。 |
 
 Chart 的 [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) 列出並說明了每個選項，[Kubernetes 代理程式](/docs/telemetry/kubernetes-agent) 則介紹了篩選、取樣以及如何控制資料量。
 

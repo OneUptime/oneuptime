@@ -400,7 +400,7 @@ Chaque option ci-dessous est une valeur Helm. Définissez-la à l'installation, 
 
 ### Conserver la clé d'ingestion dans un Secret
 
-`--set oneuptime.apiKey` conserve la clé dans les valeurs de la release, que Helm enregistre à chaque révision. Pour qu'elle n'y figure pas, placez la clé dans un Secret du namespace de l'agent, sous `api-key`, et indiquez plutôt ce Secret :
+`--set oneuptime.ingestionKey` (ou l'ancien `--set oneuptime.apiKey`) conserve la clé dans les valeurs de la release, que Helm enregistre à chaque révision. Pour qu'elle n'y figure pas, placez la clé dans un Secret du namespace de l'agent, sous `api-key`, et indiquez plutôt ce Secret :
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -413,7 +413,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-Chaque charge de travail de l'agent lit alors la clé dans ce Secret, et le chart ne crée pas son propre Secret. Définissez `oneuptime.apiKey` ou `oneuptime.existingSecretName`, pas les deux : le chart refuse les deux à la fois. Le Secret peut provenir de tout ce qui en écrit un, comme l'External Secrets Operator.
+Chaque charge de travail de l'agent lit alors la clé dans ce Secret, et le chart ne crée pas son propre Secret. Définissez `oneuptime.ingestionKey` (ou l'ancien `oneuptime.apiKey`) ou `oneuptime.existingSecretName`, pas les deux : le chart refuse les deux à la fois. Le Secret peut provenir de tout ce qui en écrit un, comme l'External Secrets Operator.
 
 ### Filtrage par namespace
 
@@ -836,7 +836,7 @@ Injecter l'en-tête signifie réécrire du trafic déjà en transit : les requê
 
 Lorsqu'un incident ou une alerte survient sur ce cluster, OneUptime AI enquête. L'**Agent IA Kubernetes** du chart lui donne un terminal : il exécute `kubectl` en lecture seule comme le ferait un ingénieur d'astreinte (décrire le pod défaillant, lire ses événements, suivre les journaux du conteneur qui plante, vérifier la capacité des nœuds) et cite chaque commande sur la page de l'incident.
 
-L'agent est **activé par défaut** et **en lecture seule** : un petit Deployment (`kubernetes-agent-ai-agent`, étiquette de pod `component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) dont le ServiceAccount ne peut que lire. Il s'enregistre avec les mêmes `oneuptime.apiKey` et `clusterName` que le collecteur : il n'y a donc rien à configurer dans le tableau de bord. La page **Agent IA** du cluster (Kubernetes → cluster → IA → Agent) l'affiche comme connecté en une minute, et **Tester la connexion**, dans le menu **⋯** à côté de cet état, exécute `kubectl version` et `kubectl auth can-i --list` à travers lui. Tout ce que l'IA a fait avec lui figure sur la page **Journaux IA** du cluster (IA → Journaux), et ce qu'il faut savoir du cluster — les problèmes qui reviennent sans cesse et pourquoi, le nœud ou la charge de travail derrière la plupart d'entre eux, ce que l'IA a corrigé — sur la page **Analyses IA** (IA → Analyses). L'agent embarque un kubectl épinglé (v1.36.7). Ce n'est pas un Runner et il n'apparaît jamais sous Runbooks → Runners : OneUptime ne lui transmet jamais d'identifiants, n'exécute jamais de runbooks sur lui, et il n'est jamais accepté comme Runner de commandes d'une règle IA.
+L'agent est **activé par défaut** et **en lecture seule** : un petit Deployment (`kubernetes-agent-ai-agent`, étiquette de pod `component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) dont le ServiceAccount ne peut que lire. Il s'enregistre avec les mêmes `oneuptime.ingestionKey` (ou l'ancien `oneuptime.apiKey`) et `clusterName` que le collecteur : il n'y a donc rien à configurer dans le tableau de bord. La page **Agent IA** du cluster (Kubernetes → cluster → IA → Agent) l'affiche comme connecté en une minute, et **Tester la connexion**, dans le menu **⋯** à côté de cet état, exécute `kubectl version` et `kubectl auth can-i --list` à travers lui. Tout ce que l'IA a fait avec lui figure sur la page **Journaux IA** du cluster (IA → Journaux), et ce qu'il faut savoir du cluster — les problèmes qui reviennent sans cesse et pourquoi, le nœud ou la charge de travail derrière la plupart d'entre eux, ce que l'IA a corrigé — sur la page **Analyses IA** (IA → Analyses). L'agent embarque un kubectl épinglé (v1.36.7). Ce n'est pas un Runner et il n'apparaît jamais sous Runbooks → Runners : OneUptime ne lui transmet jamais d'identifiants, n'exécute jamais de runbooks sur lui, et il n'est jamais accepté comme Runner de commandes d'une règle IA.
 
 Sur un agent installé avant l'existence de l'agent IA, actualisez d'abord votre index de charts, puis mettez à jour (sur un OneUptime auto-hébergé, mettez d'abord OneUptime à jour — voir [Mettre à jour l'agent](#mettre-à-jour-lagent)) :
 

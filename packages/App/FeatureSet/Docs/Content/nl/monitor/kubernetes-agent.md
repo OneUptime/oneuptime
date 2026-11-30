@@ -33,8 +33,8 @@ flowchart LR
 | --- | --- | --- | --- |
 | Cluster-collector | Deployment | Clustermetrieken, Kubernetes-events en de volledige specificaties van pods, nodes en workloads, uit de Kubernetes-API. | Ja |
 | Node-collector | DaemonSet | Podlogs uit `/var/log/pods`, kubelet- en cAdvisor-metrieken, en de besturingssysteemmetrieken van de node. | Ja |
-| eBPF-instrumentatie (OBI) | DaemonSet | HTTP-, gRPC-, SQL- en Redis-traces en verzoekmetrieken van elke pod, en de servicemap. | Ja |
-| Kubernetes AI-agent | Deployment | Laat OneUptime AI alleen-lezen `kubectl` uitvoeren terwijl het een incident of waarschuwing op dit cluster onderzoekt. | Ja |
+| eBPF-instrumentatie (OBI) | DaemonSet | HTTP-, gRPC-, SQL- en Redis-traces en verzoekmetrieken van elke pod, en de servicemap. | Nee |
+| Kubernetes AI-agent | Deployment | Laat OneUptime AI alleen-lezen `kubectl` uitvoeren terwijl het een incident of waarschuwing op dit cluster onderzoekt. | Nee |
 | Kostenengine en poller | Deployments | Wat elke namespace en workload kost: OpenCost, de kleine Prometheus die het nodig heeft, en de kostenagent die verstuurt wat ze berekenen. | Ja, behalve met de presets `gke-autopilot` en `eks-fargate` |
 | Log-tailer | Deployment | Podlogs via de Kubernetes-API, waar de node-collector ze niet kan lezen. | Met de presets `gke-autopilot`, `eks-fargate` en `openshift-restricted` |
 | eBPF-profiler | DaemonSet | Doorlopende CPU-flamegraphs van elk proces. | Nee |
@@ -318,7 +318,7 @@ ebpf:
 
 | Optie | Standaard | Wat het doet |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | Draait de eBPF-DaemonSet. `false` laat hem weg. |
+| `ebpf.enabled` | `false` | Draait de eBPF-DaemonSet. `false` laat hem weg. |
 | `ebpf.image.tag` | `v0.14.0` | De OBI-image. OBI zit nog voor 1.0: pin een versie die je hebt getest, en test opnieuw voordat je hem verandert. |
 | `ebpf.autoTargetExe` | `*` | Globs van de uitvoerbare bestanden om te instrumenteren, gescheiden door komma's. Beperk het, zoals in `*/python,*/java`, om minder runtimes te instrumenteren. |
 | `ebpf.excludeExePaths` | Shells, clusterinfrastructuur, service-mesh-sidecars, CNI-agents, browsers, ClickHouse, collectors en OBI zelf | Globs van uitvoerbare bestanden om over te slaan, gescheiden door komma's. Een brede glob slaat ook je eigen binaries over. |
@@ -365,14 +365,14 @@ Profilering vereist **Linux 5.10** of later, en een geprivilegieerde pod met de 
 | `csi.enabled` | uit | De metrieken van CSI-opslagdrivers, van pods met het label `app=csi-driver` of `app.kubernetes.io/component=csi-driver`: koppel- en ontkoppeltijden van volumes, provisioningfouten, IOPS. |
 | `coreDns.enabled` | uit | De metrieken van CoreDNS op `:9153/metrics`: querysnelheid, latentie, cachehits en fouten. |
 | `controlPlane.enabled` | uit | De API-server, op zijn adres binnen het cluster, en etcd, de scheduler en de controller manager op de endpoints die je opgeeft ([Controlevlakmonitoring inschakelen](/docs/telemetry/kubernetes-agent#controlevlakmonitoring-inschakelen)). Alleen zelfbeheerde clusters: beheerde clusters stellen ze niet beschikbaar. |
-| `cost.enabled` | `auto` | Wat elke namespace en workload kost, met inactieve capaciteit en efficiëntie, ook als metrieken om op te waarschuwen: aan, behalve met de presets `gke-autopilot` en `eks-fargate`; `false` zet het uit. Zie [Kubernetes-kostenobservability](/docs/telemetry/kubernetes-cost). |
+| `cost.enabled` | `false` | Wat elke namespace en workload kost, met inactieve capaciteit en efficiëntie, ook als metrieken om op te waarschuwen: aan, behalve met de presets `gke-autopilot` en `eks-fargate`; `false` zet het uit. Zie [Kubernetes-kostenobservability](/docs/telemetry/kubernetes-cost). |
 
 ## Veelgebruikte opties
 
 | Optie | Standaard | Wat het doet |
 | --- | --- | --- |
 | `oneuptime.url` | (verplicht) | Je OneUptime-URL. |
-| `oneuptime.apiKey` | (verplicht) | De ingestiesleutel, uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. Wordt verstuurd als de header `x-oneuptime-token`; een project-API-sleutel werkt niet. |
+| `oneuptime.ingestionKey` | (verplicht) | De ingestiesleutel, uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. Wordt verstuurd als de header `x-oneuptime-token`; een project-API-sleutel werkt niet. Verouderde alias: `oneuptime.apiKey`. |
 | `clusterName` | (verplicht) | De naam van het cluster, uniek in het project. Elk record draagt hem als `k8s.cluster.name`. |
 | `preset` | (leeg: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` of `openshift-restricted`. Zie [Een preset kiezen](#een-preset-kiezen). |
 | `oneuptime.labels` | `{}` | Labels voor elk record van deze agent. Zie [Het cluster labelen](#het-cluster-labelen). |
@@ -385,10 +385,10 @@ Profilering vereist **Linux 5.10** of later, en een geprivilegieerde pod met de 
 | `logs.windowsPods.enabled` | `false` | Volgt ook pods op Windows-nodes. Zie [Clusters met meerdere besturingssystemen](#clusters-met-meerdere-besturingssystemen-windows-nodepools). |
 | `logs.api.replicas` | `1` | Replica's van de log-tailer, in de modus `api`. |
 | `logs.extraOperators` | `[]` | Eigen collector-operators, voor een logformaat dat de agent niet leest, in de modus `daemonset`. Zie [Een eigen logformaat lezen](/docs/telemetry/kubernetes-agent#een-eigen-logformaat-lezen). |
-| `ebpf.enabled` | `true` | eBPF-traces en verzoekmetrieken. Zie [Applicatietraces met eBPF](#applicatietraces-met-ebpf). |
+| `ebpf.enabled` | `false` | eBPF-traces en verzoekmetrieken. Zie [Applicatietraces met eBPF](#applicatietraces-met-ebpf). |
 | `profiling.enabled` | `false` | CPU-flamegraphs. Zie [Doorlopende CPU-profilering](#doorlopende-cpu-profilering). |
 | `kubeStateMetrics.enabled` | `false` | Clusterstatus uit kube-state-metrics. |
-| `aiAgent.enabled` | `true` | De Kubernetes AI-agent. Zie [Kubernetes AI-agent](/docs/telemetry/kubernetes-agent#kubernetes-ai-agent) voor wat hij mag doen. |
+| `aiAgent.enabled` | `false` | De Kubernetes AI-agent. Zie [Kubernetes AI-agent](/docs/telemetry/kubernetes-agent#kubernetes-ai-agent) voor wat hij mag doen. |
 
 De [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) van de chart somt elke optie op en legt die uit, en [Kubernetes-agent](/docs/telemetry/kubernetes-agent) behandelt filteren, sampling en het beperken van de hoeveelheid gegevens.
 

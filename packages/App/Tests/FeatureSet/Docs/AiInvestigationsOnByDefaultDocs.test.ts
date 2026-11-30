@@ -306,12 +306,12 @@ describe("the Kubernetes agent page", () => {
     );
   });
 
-  it("the flag restates the chart's default", () => {
+  it("the flag explicitly turns the AI agent on because the chart leaves it off by default", () => {
     const values: { aiAgent: { enabled: unknown } } = yaml.load(
       fs.readFileSync(path.join(CHART_DIR, "values.yaml"), "utf8"),
     ) as { aiAgent: { enabled: unknown } };
 
-    expect(values.aiAgent.enabled).toBe(true);
+    expect(values.aiAgent.enabled).toBe(false);
   });
 });
 
