@@ -1139,7 +1139,14 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         refCurrentValue.current,
       );
 
-      isSubmitting.current = true;
+      /*
+       * Only a submit locks out initial-value seeding: clicking Next walks
+       * to another step and must not stop defaults on later steps from
+       * filling in if Next is pressed before the initial effect has run.
+       */
+      if (data.submitOnLastStep) {
+        isSubmitting.current = true;
+      }
 
       if (Object.keys(validationErrors).length > 0) {
         // errors on form, do not submit.

@@ -640,9 +640,10 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
        * Turning Recurring Event on starts How often should this event recur?
        * on every 1 week (most maintenance windows are weekly) whenever the
        * template has no interval yet - both on Create and when turning an
-       * existing non-recurring template recurring in Edit (#10082). A
+       * existing non-recurring template recurring in Edit (#10082) - and
+       * starts Timezone on the reader's own time zone if none is set yet. A
        * template that stays non-recurring stores no interval, and an
-       * existing interval is kept.
+       * existing interval or time zone is kept.
        */
       onChange: (
         value: unknown,
@@ -651,12 +652,26 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
           values: FormValues<ScheduledMaintenanceTemplate>,
         ) => void,
       ) => {
-        if (value === true && !currentFormValues.recurringInterval) {
-          setNewFormValues({
+        if (value === true) {
+          const updated: FormValues<ScheduledMaintenanceTemplate> = {
             ...currentFormValues,
-            recurringInterval:
-              MaintenanceTemplateSchedule.getDefaultRecurringInterval(),
-          });
+          };
+          let hasUpdates: boolean = false;
+
+          if (!currentFormValues.recurringInterval) {
+            updated.recurringInterval =
+              MaintenanceTemplateSchedule.getDefaultRecurringInterval();
+            hasUpdates = true;
+          }
+
+          if (!currentFormValues.timezone) {
+            updated.timezone = OneUptimeDate.getCurrentTimezone();
+            hasUpdates = true;
+          }
+
+          if (hasUpdates) {
+            setNewFormValues(updated);
+          }
         }
       },
     },
