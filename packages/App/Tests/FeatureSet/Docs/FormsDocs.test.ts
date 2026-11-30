@@ -73,8 +73,10 @@ import {
 } from "Common/Types/Form/FormFileAnswer";
 import {
   FORM_ALERT_PERMISSION_MESSAGE,
+  FORM_INCIDENT_PERMISSION_MESSAGE,
   FORM_NETWORK_NOT_ALLOWED_MESSAGE,
   FORM_NOT_AVAILABLE_MESSAGE,
+  FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE,
 } from "Common/Server/Services/FormService";
 import slugify from "Common/Server/Types/MarkdownSlugify";
 import {
@@ -1329,8 +1331,10 @@ describe("Forms docs", () => {
         UPLOAD_OUTSIDE_PROJECT_MESSAGE,
         // An alert form with no severity (#10760), which the page has too.
         FORM_NO_ALERT_SEVERITY_MESSAGE,
-        // Setting up an alert form without permission to create alerts.
+        // Setting up a form without permission to create its target (#10760, #10943).
+        FORM_INCIDENT_PERMISSION_MESSAGE,
         FORM_ALERT_PERMISSION_MESSAGE,
+        FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE,
       ];
 
       for (const sentence of quoted) {
