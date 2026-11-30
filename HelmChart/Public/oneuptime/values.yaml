@@ -1644,12 +1644,16 @@ redis: {}
 
 
 # Global HorizontalPodAutoscaler defaults applied to every stateless service
-# (app, worker, nginx, home, probes, test-server) that is not managed
+# (app, worker, nginx, home, probes, ingest, test-server) that is not managed
 # by KEDA. Each service can override any of these keys via its own
 # `<service>.autoscaling:` block (e.g. `nginx.autoscaling.maxReplicas`); keys not
 # set there inherit the values below. Note: a service that pins `replicaCount`
 # keeps that fixed count and ignores the HPA — set `replicaCount: null` to let
 # autoscaling manage replicas.
+# An HPA measures utilization against the pods' requests, so give every service
+# it scales `<service>.resources.requests` for what it targets (a `scale`
+# profile does this for you). Of these, only home ships with requests; NOTES.txt
+# warns after install and upgrade when one is missing.
 autoscaling:
   enabled: false
   minReplicas: 1
