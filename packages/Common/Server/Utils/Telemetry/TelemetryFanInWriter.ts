@@ -1,5 +1,6 @@
 import logger from "../Logger";
 import Sleep from "../../../Types/Sleep";
+import { writeOwnValue } from "../../../Utils/LookupTable";
 import UUID from "../../../Utils/UUID";
 import { JSONObject } from "../../../Types/JSON";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
@@ -291,7 +292,7 @@ function canonicalizeClickhouseSettings(
 
   const ordered: Record<string, unknown> = {};
   for (const key of keys) {
-    ordered[key] = record[key];
+    writeOwnValue(ordered, key, record[key]);
   }
   return JSON.stringify(ordered);
 }

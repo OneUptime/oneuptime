@@ -293,7 +293,7 @@ export default class CrowdSecDecisionStream {
 
     if (status < 200 || status >= 300) {
       throw new BadDataException(
-        `The CrowdSec Local API's decision stream failed (HTTP ${status}): ${this.describe(response)}`,
+        `The CrowdSec Local API's decision stream failed (HTTP ${status}): ${this.describe(response)}.`,
       );
     }
 
@@ -337,7 +337,7 @@ export default class CrowdSecDecisionStream {
       return new BadDataException(
         `The CrowdSec Local API answered with more than ${Math.round(
           DATA_SOURCE_MAX_RESPONSE_SIZE_IN_BYTES / (1024 * 1024),
-        )} MiB of decisions, more than one read takes.`,
+        )}\u00a0MiB of decisions, more than one read takes.`,
       );
     }
 

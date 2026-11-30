@@ -151,7 +151,7 @@ export const getMicrosoftTeamsDocumentation: MessagingDocumentationFunction = (
     summary:
       "Posts a message to a Microsoft Teams channel using your connected Microsoft Teams workspace or an incoming webhook URL.",
     steps: [
-      "Pick a team and channel in **Connected Teams Team** and **Connected Teams Channel** if Microsoft Teams is connected in Project Settings, or paste a webhook URL into **Teams Incoming Webhook URL** ([Microsoft's guide](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)).",
+      "Pick **Connected Teams Team** and **Connected Teams Channel** if Teams is connected in Project Settings, or paste a URL in **Teams Incoming Webhook URL** ([Microsoft's guide](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)).",
       "Write the message in **Message Text**.",
       "Connect **Success** to what runs next, and **Error** to what should happen if Teams refuses the message.",
     ],

@@ -42,7 +42,7 @@ const components: Array<ComponentMetadata> = [
         id: "webhook-url",
         name: translationKey("Teams Incoming Webhook URL"),
         description: translationKey(
-          "Required when no connected Teams channel is selected. Create a channel webhook with Teams Workflows. See: https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams",
+          "Used when no connected Teams channel is selected. Create a channel webhook with Teams Workflows. See: https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams",
         ),
         type: ComponentInputType.URL,
         required: true,

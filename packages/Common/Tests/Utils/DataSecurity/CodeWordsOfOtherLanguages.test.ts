@@ -957,11 +957,11 @@ const LINES: ReadonlyMap<
 const TEMPLATE_WORD: RegExp = /[\p{L}\p{N}]+(?:['’._-][\p{L}\p{N}]+)*/gu;
 
 function wordsOf(text: string): Array<string> {
-  return text.replace(/<[^<>]*>/g, " ").match(TEMPLATE_WORD) || [];
+  return text.split("<value>").join(" ").match(TEMPLATE_WORD) || [];
 }
 
 function lettersOf(text: string): Array<string> {
-  return text.replace(/<[^<>]*>/g, "").match(/\p{L}/gu) || [];
+  return text.split("<value>").join("").match(/\p{L}/gu) || [];
 }
 
 describe("the words log lines are made of are kept, in each language", () => {

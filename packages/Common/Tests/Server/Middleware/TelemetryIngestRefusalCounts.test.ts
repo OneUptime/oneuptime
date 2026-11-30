@@ -233,7 +233,11 @@ function budgetRefusal(
     signal: ProductType.Logs,
     message: "refused for a test",
     retryAfterSeconds:
-      kind === TelemetryIngestionBudgetRefusalKind.RateLimited ? 6 : null,
+      kind === TelemetryIngestionBudgetRefusalKind.RateLimited ||
+      kind === TelemetryIngestionBudgetRefusalKind.QueueBacklogged ||
+      kind === TelemetryIngestionBudgetRefusalKind.QueueFull
+        ? 6
+        : null,
     resetsAt: new Date("2026-11-10T00:00:00Z"),
   };
 }
@@ -490,6 +494,16 @@ describe("each refusal of a known key is counted against it, with its reason and
       TelemetryIngestionBudgetRefusalKind.RateLimited,
       TelemetryIngestionBudgetScope.IngestionKey,
       TelemetryIngestRefusalReason.KeyIngestionRate,
+    ],
+    [
+      TelemetryIngestionBudgetRefusalKind.QueueBacklogged,
+      TelemetryIngestionBudgetScope.Project,
+      TelemetryIngestRefusalReason.QueueBacklogged,
+    ],
+    [
+      TelemetryIngestionBudgetRefusalKind.QueueFull,
+      TelemetryIngestionBudgetScope.Project,
+      TelemetryIngestRefusalReason.QueueFull,
     ],
   ])(
     "an ingestion budget refusal (%s, %s) is counted as %s",

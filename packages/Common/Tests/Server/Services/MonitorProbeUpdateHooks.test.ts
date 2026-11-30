@@ -75,7 +75,7 @@ const callOnUpdateSuccess: (
 };
 
 describe("MonitorProbeService update hooks for probe reassignment", () => {
-  let findBySpy: ReturnType<typeof getJestSpyOn>;
+  let findHeldRowsSpy: ReturnType<typeof getJestSpyOn>;
   let findOneBySpy: ReturnType<typeof getJestSpyOn>;
   let attachableSpy: ReturnType<typeof getJestSpyOn>;
   let updateOneByIdSpy: ReturnType<typeof getJestSpyOn>;
@@ -84,9 +84,10 @@ describe("MonitorProbeService update hooks for probe reassignment", () => {
 
   beforeEach(() => {
     stubProjectDirectory({});
-    findBySpy = getJestSpyOn(MonitorProbeService, "findBy").mockResolvedValue([
-      makeRow(),
-    ]);
+    findHeldRowsSpy = getJestSpyOn(
+      MonitorProbeService,
+      "findRowsAndHoldUpdateToThem",
+    ).mockResolvedValue([makeRow()]);
     findOneBySpy = getJestSpyOn(
       MonitorProbeService,
       "findOneBy",
@@ -161,7 +162,7 @@ describe("MonitorProbeService update hooks for probe reassignment", () => {
       makeUpdateBy({ isEnabled: false }),
     );
 
-    expect(findBySpy).not.toHaveBeenCalled();
+    expect(findHeldRowsSpy).not.toHaveBeenCalled();
     expect(attachableSpy).not.toHaveBeenCalled();
     expect(result.carryForward).toBeNull();
   });

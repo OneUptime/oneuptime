@@ -10,6 +10,10 @@ import TransformComponents, {
   TransformDateFormat,
   TransformOperation,
 } from "../../../../../Types/Workflow/Components/Transform";
+import LinearRegExp, {
+  LinearRegExpMatch,
+} from "../../../../../Utils/LinearRegExp/LinearRegExp";
+import { getLinearRegExp } from "../../../../../Utils/LinearRegExp/PatternCache";
 import CaptureSpan from "../../../../Utils/Telemetry/CaptureSpan";
 
 const MAX_REGEX_PATTERN_LENGTH: number = 256;
@@ -179,11 +183,11 @@ export default class TransformData extends ComponentCode {
     );
 
     if (!successPort) {
-      throw options.onError(new BadDataException("Success port not found"));
+      throw options.onError(new BadDataException("Success port not found."));
     }
 
     if (!errorPort) {
-      throw options.onError(new BadDataException("Error port not found"));
+      throw options.onError(new BadDataException("Error port not found."));
     }
 
     const operation: string = (
@@ -279,8 +283,11 @@ export default class TransformData extends ComponentCode {
             };
           }
 
-          const regex: RegExp = new RegExp(pattern);
-          const match: RegExpExecArray | null = regex.exec(text);
+          const regex: LinearRegExp = getLinearRegExp(pattern, "", {
+            captures: true,
+            maxLength: MAX_REGEX_PATTERN_LENGTH,
+          });
+          const match: LinearRegExpMatch | null = regex.exec(text);
 
           if (!match) {
             return {
@@ -291,6 +298,11 @@ export default class TransformData extends ComponentCode {
               executePort: successPort,
             };
           }
+
+          const values: Array<string | undefined> = [
+            match.value,
+            ...match.captures,
+          ];
 
           const rawGroup: unknown = args["group"];
           const requestedGroup: number | null =
@@ -305,13 +317,13 @@ export default class TransformData extends ComponentCode {
             Number.isInteger(requestedGroup) &&
             requestedGroup >= 0
               ? requestedGroup
-              : match.length > 1
+              : values.length > 1
                 ? 1
                 : 0;
 
           return {
             returnValues: {
-              result: match[groupIndex] ?? "",
+              result: values[groupIndex] ?? "",
               matched: true,
             },
             executePort: successPort,
@@ -366,13 +378,18 @@ export default class TransformData extends ComponentCode {
               };
             }
 
-            const regex: RegExp = new RegExp(search, "g");
+            const regex: LinearRegExp = getLinearRegExp(search, "g", {
+              maxLength: MAX_REGEX_PATTERN_LENGTH,
+            });
             const matched: boolean = regex.test(text);
-            regex.lastIndex = 0;
 
             return {
               returnValues: {
-                result: text.replace(regex, replacement),
+                result: matched
+                  ? regex.replace(text, (): string => {
+                      return replacement;
+                    })
+                  : text,
                 matched,
               },
               executePort: successPort,

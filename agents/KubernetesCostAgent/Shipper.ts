@@ -10,6 +10,7 @@ import {
 import { buildShipment, Shipment } from "./Shipment";
 import { httpPostJson, HttpResult } from "./HttpClient";
 import Logger from "./Logger";
+import RetryAfter from "./RetryAfter";
 import {
   KubernetesCostAllocationIngestRow,
   KubernetesCostEngineInfo,
@@ -18,7 +19,6 @@ import {
 } from "./Types";
 
 const MAX_RETRY_AFTER_MS: number = 300_000;
-const DIGITS_ONLY_REGEX: RegExp = /^\d+$/;
 
 export function isRetryableCostStatus(statusCode: number): boolean {
   return statusCode === 408 || statusCode === 429 || statusCode >= 500;
@@ -28,18 +28,13 @@ export function parseCostRetryAfterMs(
   headerValue: string | undefined,
   nowMs: number = Date.now(),
 ): number | null {
-  const raw: string = (headerValue || "").trim();
-  if (!raw) {
-    return null;
-  }
-  if (DIGITS_ONLY_REGEX.test(raw)) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(1000, Number(raw) * 1000));
-  }
-  const dateMs: number = Date.parse(raw);
-  if (Number.isFinite(dateMs)) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(1000, dateMs - nowMs));
-  }
-  return null;
+  return (
+    RetryAfter.parseMs(headerValue, {
+      nowMs,
+      minMs: 1000,
+      maxMs: MAX_RETRY_AFTER_MS,
+    }) ?? null
+  );
 }
 
 export function computeCostRetryDelayMs(

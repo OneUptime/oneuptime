@@ -453,6 +453,30 @@ describe("the conventions of each clock, as each language writes them", () => {
       "05 Nov, 17:00",
     );
   });
+
+  test("an hour's axis label keeps :00 across a half-hour spring-forward boundary", () => {
+    // Lord Howe Island jumps 02:00 -> 02:30 on 2026-10-04 (2026-10-03T15:30Z).
+    const lordHoweSpringForward: Date = new Date("2026-10-03T15:30:00.000Z");
+
+    OneUptimeDate.setUserTimezone(Timezone.AustraliaLord_Howe);
+
+    expect(
+      OneUptimeDate.getDateAsLocalDayMonthHourString(lordHoweSpringForward),
+    ).toBe("04 Oct, 02:00");
+
+    OneUptimeDate.setUserClock(ClockFormat.TwelveHour);
+    expect(
+      OneUptimeDate.getDateAsLocalDayMonthHourString(lordHoweSpringForward),
+    ).toBe("04 Oct, 2:00 AM");
+
+    OneUptimeDate.setUserClock(ClockFormat.TwentyFourHour);
+    setDateDisplayLanguage("de");
+    expect(
+      spaced(
+        OneUptimeDate.getDateAsLocalDayMonthHourString(lordHoweSpringForward),
+      ),
+    ).toContain("02:00");
+  });
 });
 
 describe("right to left", () => {

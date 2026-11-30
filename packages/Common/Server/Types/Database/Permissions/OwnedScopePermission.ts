@@ -53,6 +53,30 @@ export interface ColumnKeptToOwners {
   teamIds: Array<ObjectID>;
 }
 
+interface OwnerGatedColumnCandidate {
+  column: string;
+  readPermissions: ReadonlyArray<Permission>;
+}
+
+interface ModelOwnershipShape {
+  isOperationalResource: boolean;
+  ownedThrough: OwnedThroughMetadata | null;
+  constructorName: string;
+}
+
+const BASE_GET_ALL_ACCESS_CONTROL: BaseModel["getColumnAccessControlForAllColumns"] =
+  BaseModel.prototype.getColumnAccessControlForAllColumns;
+
+const ownerGatedColumnsByModel: WeakMap<
+  { new (): BaseModel },
+  ReadonlyArray<OwnerGatedColumnCandidate>
+> = new WeakMap();
+
+const ownershipShapeByModel: WeakMap<
+  { new (): BaseModel },
+  ModelOwnershipShape
+> = new WeakMap();
+
 /*
  * A table whose rows take their owners from a kind's records
  * (OwnedScopePermission.getTablesOwnedThrough): by the key naming the
@@ -975,6 +999,60 @@ export default class OwnedScopePermission {
     });
   }
 
+  private static computeOwnerGatedColumnCandidates(modelType: {
+    new (): BaseModel;
+  }): ReadonlyArray<OwnerGatedColumnCandidate> {
+    const model: BaseModel = new modelType();
+    const changePermissions: Array<Permission> = model.getUpdatePermissions();
+    const accessControl: Dictionary<ColumnAccessControl> =
+      model.getColumnAccessControlForAllColumns();
+    const candidates: Array<OwnerGatedColumnCandidate> = [];
+
+    for (const column of model.getTableColumns().columns) {
+      const readPermissions: Array<Permission> =
+        accessControl[column]?.read || [];
+
+      // A column nobody reads, or one some reader who may not change it reads.
+      if (
+        readPermissions.length === 0 ||
+        !readPermissions.every((permission: Permission): boolean => {
+          return changePermissions.includes(permission);
+        })
+      ) {
+        continue;
+      }
+
+      candidates.push({
+        column: column,
+        readPermissions: readPermissions,
+      });
+    }
+
+    return candidates;
+  }
+
+  private static getOwnerGatedColumnCandidates(modelType: {
+    new (): BaseModel;
+  }): ReadonlyArray<OwnerGatedColumnCandidate> {
+    if (
+      modelType.prototype.getColumnAccessControlForAllColumns !==
+      BASE_GET_ALL_ACCESS_CONTROL
+    ) {
+      return OwnedScopePermission.computeOwnerGatedColumnCandidates(modelType);
+    }
+
+    let candidates: ReadonlyArray<OwnerGatedColumnCandidate> | undefined =
+      ownerGatedColumnsByModel.get(modelType);
+
+    if (!candidates) {
+      candidates =
+        OwnedScopePermission.computeOwnerGatedColumnCandidates(modelType);
+      ownerGatedColumnsByModel.set(modelType, candidates);
+    }
+
+    return candidates;
+  }
+
   /*
    * The columns kept to the owners (getColumnsKeptToOwners), each with the
    * teams whose records it is read on beside the caller's own: the teams of
@@ -992,26 +1070,12 @@ export default class OwnedScopePermission {
       return [];
     }
 
-    const model: BaseModel = new modelType();
-    const changePermissions: Array<Permission> = model.getUpdatePermissions();
+    const candidates: ReadonlyArray<OwnerGatedColumnCandidate> =
+      OwnedScopePermission.getOwnerGatedColumnCandidates(modelType);
 
-    /*
-     * The teams whose records a read of the kind keeps to already, when it
-     * is limited to owned records: a column read on those teams' records
-     * at least is left out of none of them.
-     */
-    const readTeamIds: Array<ObjectID> | null =
-      OwnedScopePermission.isLimitedToOwnedRecords(
-        modelType,
-        props,
-        DatabaseRequestType.Read,
-      )
-        ? OwnedScopePermission.getOwningTeamIds(
-            modelType,
-            props,
-            DatabaseRequestType.Read,
-          )
-        : null;
+    if (candidates.length === 0) {
+      return [];
+    }
 
     const userPermissions: Array<UserPermission> =
       DatabaseCommonInteractionPropsUtil.getUserPermissions(
@@ -1019,49 +1083,92 @@ export default class OwnedScopePermission {
         PermissionType.Allow,
       );
 
-    const kept: Array<ColumnKeptToOwners> = [];
+    /*
+     * Index the caller's allow rows once per permission so each candidate
+     * column checks O(readPermissions) instead of filtering the full list.
+     * Any non-Owned or scope-exempt allow row disqualifies a column that
+     * accepts that permission.
+     */
+    const broadPermissions: Set<Permission> = new Set<Permission>();
+    const ownedRowsByPermission: Map<
+      Permission,
+      Array<UserPermission>
+    > = new Map<Permission, Array<UserPermission>>();
+
+    for (const row of userPermissions) {
+      if (
+        PermissionHelper.isScopeApplicable(row.permission) &&
+        row.scope === PermissionScope.Owned
+      ) {
+        if (!broadPermissions.has(row.permission)) {
+          let list: Array<UserPermission> | undefined =
+            ownedRowsByPermission.get(row.permission);
+          if (!list) {
+            list = [];
+            ownedRowsByPermission.set(row.permission, list);
+          }
+          list.push(row);
+        }
+      } else {
+        broadPermissions.add(row.permission);
+      }
+    }
+
+    if (ownedRowsByPermission.size === 0) {
+      return [];
+    }
 
     /*
-     * Who may read each column, read once for the whole loop. Asking
-     * getColumnAccessControlFor per column built the model's whole
-     * dictionary again for every column - about 150 columns times 150
-     * entries for a monitor - and every read and write a person makes runs
-     * this three or four times (OwnedScopeColumnsReadOnce.test.ts).
+     * Compute the read-level Owned team list lazily, only when at least one
+     * candidate column is actually restricted to Owned grants.
      */
-    const accessControl: Dictionary<ColumnAccessControl> =
-      model.getColumnAccessControlForAllColumns();
+    let hasComputedReadTeamIds: boolean = false;
+    let readTeamIds: Array<ObjectID> | null = null;
 
-    for (const column of model.getTableColumns().columns) {
-      const readPermissions: Array<Permission> =
-        accessControl[column]?.read || [];
+    const kept: Array<ColumnKeptToOwners> = [];
 
-      // A column nobody reads, or one some reader who may not change it reads.
-      if (
-        readPermissions.length === 0 ||
-        !readPermissions.every((permission: Permission): boolean => {
-          return changePermissions.includes(permission);
-        })
-      ) {
+    for (const candidate of candidates) {
+      let hasBroadGrant: boolean = false;
+      let grantingRows: Array<UserPermission> | null = null;
+
+      for (const permission of candidate.readPermissions) {
+        if (broadPermissions.has(permission)) {
+          hasBroadGrant = true;
+          break;
+        }
+
+        const rows: Array<UserPermission> | undefined =
+          ownedRowsByPermission.get(permission);
+
+        if (rows) {
+          if (!grantingRows) {
+            grantingRows = rows;
+          } else {
+            grantingRows = [...grantingRows, ...rows];
+          }
+        }
+      }
+
+      // No grant reads it at all, or a broader grant reads it.
+      if (hasBroadGrant || !grantingRows || grantingRows.length === 0) {
         continue;
       }
 
-      const grantingRows: Array<UserPermission> = userPermissions.filter(
-        (row: UserPermission): boolean => {
-          return readPermissions.includes(row.permission);
-        },
-      );
-
-      // No grant reads it at all: the select check refuses it already.
-      if (
-        grantingRows.length === 0 ||
-        !grantingRows.every((row: UserPermission): boolean => {
-          return (
-            PermissionHelper.isScopeApplicable(row.permission) &&
-            row.scope === PermissionScope.Owned
+      if (!hasComputedReadTeamIds) {
+        hasComputedReadTeamIds = true;
+        const readOwnedRows: Array<UserPermission> | null =
+          OwnedScopePermission.getOwnedOnlyGrantRows(
+            modelType,
+            props,
+            DatabaseRequestType.Read,
           );
-        })
-      ) {
-        continue;
+        readTeamIds = readOwnedRows
+          ? OwnedScopePermission.getTeamIdsOfRows(readOwnedRows)
+          : null;
+
+        if (readTeamIds && readTeamIds.length === 0) {
+          return [];
+        }
       }
 
       const teamIds: Array<ObjectID> =
@@ -1075,10 +1182,29 @@ export default class OwnedScopePermission {
         continue;
       }
 
-      kept.push({ column: column, teamIds: teamIds });
+      kept.push({ column: candidate.column, teamIds: teamIds });
     }
 
     return kept;
+  }
+
+  private static getModelOwnershipShape(modelType: {
+    new (): BaseModel;
+  }): ModelOwnershipShape {
+    let shape: ModelOwnershipShape | undefined =
+      ownershipShapeByModel.get(modelType);
+
+    if (!shape) {
+      const model: BaseModel = new modelType();
+      shape = {
+        isOperationalResource: Boolean(model.isOperationalResource),
+        ownedThrough: model.ownedThrough,
+        constructorName: model.constructor.name,
+      };
+      ownershipShapeByModel.set(modelType, shape);
+    }
+
+    return shape;
   }
 
   /*
@@ -1088,12 +1214,13 @@ export default class OwnedScopePermission {
    * nothing for the scope to narrow (getOwnedOnlyGrantRows).
    */
   public static hasOwners(modelType: { new (): BaseModel }): boolean {
-    const model: BaseModel = new modelType();
+    const shape: ModelOwnershipShape =
+      OwnedScopePermission.getModelOwnershipShape(modelType);
 
     return Boolean(
-      model.isOperationalResource ||
-        model.ownedThrough ||
-        this.getOwnerTableRegistry().has(model.constructor.name),
+      shape.isOperationalResource ||
+        shape.ownedThrough ||
+        this.getOwnerTableRegistry().has(shape.constructorName),
     );
   }
 
@@ -1395,7 +1522,8 @@ export default class OwnedScopePermission {
   public static getOwnedThrough(modelType: {
     new (): BaseModel;
   }): OwnedThroughMetadata | null {
-    const declared: OwnedThroughMetadata | null = new modelType().ownedThrough;
+    const declared: OwnedThroughMetadata | null =
+      OwnedScopePermission.getModelOwnershipShape(modelType).ownedThrough;
 
     if (declared) {
       return declared;

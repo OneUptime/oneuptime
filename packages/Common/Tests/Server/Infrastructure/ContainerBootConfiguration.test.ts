@@ -71,6 +71,8 @@ interface ServiceImage {
   productionDockerfile: string;
   // The `start` script the production CMD ultimately runs, if it runs one.
   startScript: string | null;
+  // Scripts declared in the service's package.json, if it has one.
+  scripts: Record<string, string>;
 }
 
 // One `FROM` stage of a Dockerfile.
@@ -108,8 +110,11 @@ const TS_NODE_ANYWHERE: RegExp = /ts-node\/register/;
 /*
  * The actual build step, anchored to a RUN instruction. A plain substring
  * search would also match a comment that merely mentions `npm run compile`.
+ * App runs `npm run compile-server` (sources only; CI's Compile step runs
+ * `npm run compile` for both sources and tests).
  */
-const RUN_COMPILE_INSTRUCTION: RegExp = /^\s*RUN\s+npm\s+run\s+compile\s*$/m;
+const RUN_COMPILE_INSTRUCTION: RegExp =
+  /^\s*RUN\s+npm\s+run\s+(compile(?:-server)?)\s*$/m;
 // Captures the body of a tsconfig `"include": [ ... ]` array.
 const INCLUDE_ARRAY_BLOCK: RegExp = /"include"\s*:\s*\[([^\]]*)\]/;
 const QUOTED_STRING: RegExp = /"[^"]*"/g;
@@ -269,6 +274,7 @@ const listServiceImages: () => Array<ServiceImage> =
           : dockerfile.slice(0, developmentIndex) + productionStanza;
 
       let startScript: string | null = null;
+      let scripts: Record<string, string> = {};
       const packageJsonPath: string = path.join(
         REPO_ROOT,
         directory,
@@ -278,7 +284,8 @@ const listServiceImages: () => Array<ServiceImage> =
         const parsed: { scripts?: Record<string, string> } = JSON.parse(
           fs.readFileSync(packageJsonPath, "utf8"),
         ) as { scripts?: Record<string, string> };
-        startScript = parsed.scripts?.["start"] ?? null;
+        scripts = parsed.scripts ?? {};
+        startScript = scripts["start"] ?? null;
       }
 
       images.push({
@@ -286,6 +293,7 @@ const listServiceImages: () => Array<ServiceImage> =
         productionStanza,
         productionDockerfile,
         startScript,
+        scripts,
       });
     }
 
@@ -471,7 +479,11 @@ describe("Container boot configuration", () => {
       );
 
       expect(image).toBeDefined();
-      expect(image?.productionStanza).toMatch(RUN_COMPILE_INSTRUCTION);
+      const match: RegExpMatchArray | null =
+        image?.productionStanza.match(RUN_COMPILE_INSTRUCTION) ?? null;
+      expect(match).not.toBeNull();
+      const scriptName: string = match![1]!;
+      expect(image?.scripts[scriptName] ?? "").toMatch(/\btsc\b/);
     });
   });
 

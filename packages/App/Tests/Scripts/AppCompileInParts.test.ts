@@ -143,7 +143,10 @@ describe("npm run compile", () => {
 
   test("builds the sources, then type-checks the tests in parts, each with an 8 GiB heap", () => {
     expect(manifest.scripts["compile"]).toBe(
-      'export NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" && tsc && node scripts/compile-tests.js',
+      "npm run compile-server && node scripts/compile-tests.js",
+    );
+    expect(manifest.scripts["compile-server"]).toBe(
+      'export NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" && tsc',
     );
     expect(manifest.scripts["compile-tests"]).toBe(
       "node scripts/compile-tests.js",
@@ -151,7 +154,7 @@ describe("npm run compile", () => {
     expect(SCRIPT_TEXT).toContain("const HEAP_MB = 8192;");
   });
 
-  test("is what CI's Compile App step and the image build run", () => {
+  test("is what CI's Compile App step runs, while the image build runs compile-server", () => {
     const workflow: string = fs.readFileSync(
       path.join(REPOSITORY, ".github", "workflows", "compile.yml"),
       "utf8",
@@ -161,7 +164,7 @@ describe("npm run compile", () => {
     expect(workflow).toContain(
       "command: cd packages/App && npm run compile && npm run dep-check",
     );
-    expect(dockerfile).toMatch(/^RUN npm run compile$/m);
+    expect(dockerfile).toMatch(/^RUN npm run compile-server$/m);
   });
 });
 

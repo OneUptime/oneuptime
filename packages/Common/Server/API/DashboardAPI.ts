@@ -750,7 +750,7 @@ export default class DashboardAPI extends BaseAPI<
       });
 
     if (!image) {
-      throw new NotFoundException("Dashboard image not found");
+      throw new NotFoundException("Dashboard image not found.");
     }
 
     const cacheControl: string = `${
@@ -2988,7 +2988,7 @@ export default class DashboardAPI extends BaseAPI<
         },
         fromRedis: (raw: unknown): Array<BaseModel | AnalyticsDataModel> => {
           if (!Array.isArray(raw)) {
-            throw new BadDataException("Invalid cached resource list");
+            throw new BadDataException("Invalid cached resource list.");
           }
           return isDatabaseModel
             ? (BaseModel.fromJSONArray(

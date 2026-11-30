@@ -303,7 +303,7 @@ function describePolicy(
           : "nobody right now";
       const wait: string =
         level.escalateAfterInMinutes !== undefined
-          ? ` (after ${level.escalateAfterInMinutes} min)`
+          ? ` (after ${level.escalateAfterInMinutes}\u00a0min)`
           : "";
       return `level ${level.order}${wait}: ${levelPeople}`;
     },

@@ -44,7 +44,7 @@ const definitionModelNames: Array<string> = (
 describe("the custom field definition routes under the API", () => {
   const index: string = readSource("App", "FeatureSet", "BaseAPI", "Index.ts");
 
-  test("there are ten definition tables", () => {
+  test("there are eleven definition tables", () => {
     expect(definitionModelNames).toEqual([
       "AlertCustomField",
       "IncidentCustomField",
@@ -53,6 +53,7 @@ describe("the custom field definition routes under the API", () => {
       "OnCallDutyPolicyCustomField",
       "ScheduledMaintenanceCustomField",
       "SecurityCaseCustomField",
+      "ServiceCustomField",
       "StatusPageCustomField",
       "TeamCustomField",
       "TeamMemberCustomField",

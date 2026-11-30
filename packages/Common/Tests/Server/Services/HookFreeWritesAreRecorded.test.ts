@@ -308,6 +308,10 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "AlertEpisodeOnCallRuleEngineServiceClass.applyRulesToEpisode AlertEpisode":
       Why.Automation,
   },
+  // Throttled lastUsedAt stamp written on authenticated API key requests.
+  "packages/Common/Server/Services/ApiKeyService.ts": {
+    "Service.markUsed ApiKey": Why.Bookkeeping,
+  },
   "packages/Common/Server/Services/AlertOnCallRuleEngineService.ts": {
     "AlertOnCallRuleEngineServiceClass.attachPolicies Alert": Why.Automation,
   },

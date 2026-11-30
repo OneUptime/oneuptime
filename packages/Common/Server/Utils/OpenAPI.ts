@@ -3,6 +3,7 @@ import {
   OpenApiGeneratorV3,
   RouteConfig,
 } from "@asteasolutions/zod-to-openapi";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import type {
   HeadersObject,
   ParameterObject,
@@ -59,8 +60,10 @@ export interface OpenAPISpecResponse {
 export default class OpenAPIUtil {
   private static specResponse: OpenAPISpecResponse | null = null;
   private static readonly MAX_SCOPED_SPEC_CACHE_ENTRIES: number = 64;
-  private static scopedSpecResponses: Map<string, OpenAPISpecResponse> =
-    new Map<string, OpenAPISpecResponse>();
+  private static scopedSpecResponses: OldestKeyMap<
+    string,
+    OpenAPISpecResponse
+  > = new OldestKeyMap<string, OpenAPISpecResponse>();
 
   /**
    * Helper method to check if permissions should exclude API generation.
@@ -185,9 +188,8 @@ export default class OpenAPIUtil {
       OpenAPIUtil.scopedSpecResponses.size >=
       OpenAPIUtil.MAX_SCOPED_SPEC_CACHE_ENTRIES
     ) {
-      const oldestKey: string | undefined = OpenAPIUtil.scopedSpecResponses
-        .keys()
-        .next().value;
+      const oldestKey: string | undefined =
+        OpenAPIUtil.scopedSpecResponses.oldestKey();
       if (oldestKey !== undefined) {
         OpenAPIUtil.scopedSpecResponses.delete(oldestKey);
       }

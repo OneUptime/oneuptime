@@ -31,7 +31,7 @@ const components: Array<ComponentMetadata> = [
         id: "inputs",
         name: translationKey("Runbook Inputs"),
         description: translationKey(
-          "Optional JSON object of input values passed to the runbook's steps.",
+          "JSON object of input values passed to the runbook's steps.",
         ),
         type: ComponentInputType.JSON,
         required: false,
@@ -41,7 +41,7 @@ const components: Array<ComponentMetadata> = [
         id: "incidentId",
         name: translationKey("Incident ID"),
         description: translationKey(
-          "Optional incident to link this runbook execution to.",
+          "Incident to link this runbook execution to.",
         ),
         type: ComponentInputType.Text,
         required: false,
@@ -52,9 +52,7 @@ const components: Array<ComponentMetadata> = [
       {
         id: "alertId",
         name: translationKey("Alert ID"),
-        description: translationKey(
-          "Optional alert to link this runbook execution to.",
-        ),
+        description: translationKey("Alert to link this runbook execution to."),
         type: ComponentInputType.Text,
         required: false,
         isAdvanced: true,

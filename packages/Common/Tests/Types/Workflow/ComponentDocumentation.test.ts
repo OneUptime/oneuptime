@@ -388,14 +388,14 @@ const UI_LABELS: Record<string, Array<{ file: string; text: string }>> = {
       text: 'title: "LLM Providers"',
     },
   ],
-  "Project Settings → AI → AI Logs": [
+  "Project Settings → AI → AI Activity": [
     {
       file: "App/FeatureSet/Dashboard/src/Pages/Settings/Layout.tsx",
       text: '"Project Settings"',
     },
     {
       file: "App/FeatureSet/Dashboard/src/Pages/Settings/SideMenu.tsx",
-      text: 'title: "AI Logs"',
+      text: 'title: "AI Activity"',
     },
   ],
 };
