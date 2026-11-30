@@ -191,7 +191,7 @@ const InsertMonitorSecretPicker: FunctionComponent<ComponentProps> = (
           to={secretsSettingsRoute}
           className="text-xs font-medium text-indigo-600 hover:text-indigo-500 underline"
         >
-          {translator.translateText("Create a monitor secret")}
+          <span>{translator.translateText("Create a monitor secret")}</span>
         </AppLink>
       </div>
     );

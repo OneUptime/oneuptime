@@ -250,7 +250,9 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
               ? tx("Incident automation pipeline")
               : tx("Alert automation pipeline")}
           </span>
-          <InlineSeparator className="mx-2 text-gray-500" />
+          <span className="mx-2 text-gray-500">
+            <InlineSeparator markOnly={true} />
+          </span>
           <span className="text-gray-600">
             {translator.translateTemplate(
               "{{enabled}} enabled of {{total}} total rules across {{stages}} stages",

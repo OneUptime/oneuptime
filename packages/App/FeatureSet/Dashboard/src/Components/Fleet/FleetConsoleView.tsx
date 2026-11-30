@@ -603,7 +603,7 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                         resize={fleetColumns.getResize(
                           "type",
                           translate(FLEET_CONSOLE_COPY.colType),
-                          ColumnWidthKind.Short,
+                          ColumnWidthKind.Text,
                         )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colType)}
@@ -614,7 +614,7 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                         resize={fleetColumns.getResize(
                           "status",
                           translate(FLEET_CONSOLE_COPY.colStatus),
-                          ColumnWidthKind.Short,
+                          ColumnWidthKind.Whole,
                         )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colStatus)}
@@ -625,7 +625,7 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                         resize={fleetColumns.getResize(
                           "version",
                           translate(FLEET_CONSOLE_COPY.colVersion),
-                          ColumnWidthKind.Short,
+                          ColumnWidthKind.Whole,
                         )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colVersion)}
@@ -636,7 +636,7 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                         resize={fleetColumns.getResize(
                           "lastHeartbeat",
                           translate(FLEET_CONSOLE_COPY.colLastHeartbeat),
-                          ColumnWidthKind.Short,
+                          ColumnWidthKind.Whole,
                         )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colLastHeartbeat)}
@@ -647,7 +647,7 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                         resize={fleetColumns.getResize(
                           "actions",
                           translate(FLEET_CONSOLE_COPY.colActions),
-                          ColumnWidthKind.Short,
+                          ColumnWidthKind.Whole,
                         )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colActions)}
