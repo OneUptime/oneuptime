@@ -1739,8 +1739,17 @@ describe("StartServer body-parser bypass covers session replay", () => {
         /req\.path\.includes\("\/session-replay\/v1\/"\)/g,
       ) || [];
 
-    /* One in the json/gzip predicate, one in its urlencoded twin. */
-    expect(matches).toHaveLength(2);
+    /*
+     * Either both JSON and urlencoded middlewares repeat the .includes check,
+     * or the JSON middleware sets BODY_PARSER_BYPASSED after checking .includes
+     * and the urlencoded middleware reuses that same BODY_PARSER_BYPASSED flag.
+     */
+    const sharesBypassFlag: boolean =
+      matches.length === 1 &&
+      startServerSource.includes("[BODY_PARSER_BYPASSED] = true;") &&
+      startServerSource.includes("[BODY_PARSER_BYPASSED])");
+
+    expect(matches.length === 2 || sharesBypassFlag).toBe(true);
   });
 
   test("the session-replay bypass is never written as startsWith", () => {
