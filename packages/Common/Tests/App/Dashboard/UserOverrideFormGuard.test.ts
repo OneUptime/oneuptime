@@ -407,7 +407,7 @@ describe("the project's forms", () => {
           }),
         ).toEqual([
           [
-            "SKIP_POLICIES_FIELD_KEY",
+            "onCallDutyPolicyIds",
             "On-call policies",
             "FormFieldSchemaType.CategoryCheckbox",
             SKIP_MODAL_FILE,

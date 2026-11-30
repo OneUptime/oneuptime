@@ -70214,7 +70214,7 @@
   "Trace {{shortId}}": "تتبع {{shortId}}",
   "Used when no connected Slack channel is selected. Need help creating a webhook? Check docs here: https://api.slack.com/messaging/webhooks": "يُستخدم عند عدم تحديد قناة Slack متصلة. هل تحتاج إلى مساعدة في إنشاء خطاف ويب؟ راجع التوثيق هنا: https://api.slack.com/messaging/webhooks",
   "Used when no connected Teams channel is selected. Create a channel webhook with Teams Workflows. See: https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams": "يُستخدم عند عدم تحديد قناة Teams متصلة. أنشئ خطاف ويب للقناة عبر مهام سير عمل Teams. انظر: https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams",
-  "{{name}} (TOTP)": "{{name}} (TOTP)",
+  "{{name}} (TOTP)": "{{name}} (رمز TOTP)",
   "Enterprise license required: SCIM is off, and this configuration is read-only.": "يلزم ترخيص المؤسسات: SCIM متوقف، وهذه التهيئة للقراءة فقط.",
   "Without a valid Enterprise license, your identity provider's SCIM requests are refused, so it cannot provision or deprovision users until the license is back. Nothing configured here is deleted: activate or renew the Enterprise license in the Admin Dashboard and everything resumes as configured.": "بدون ترخيص مؤسسات صالح، تُرفض طلبات SCIM من موفّر الهوية لديك، فلا يمكنه توفير المستخدمين أو إلغاء توفيرهم حتى يعود الترخيص. ولا يُحذف أي شيء مهيأ هنا: فعّل ترخيص المؤسسات أو جدّده في لوحة معلومات المسؤول ويُستأنف كل شيء كما هو مهيأ.",
   "No valid Enterprise license: SCIM stops when the trial or grace period ends.": "لا يوجد ترخيص مؤسسات صالح: يتوقف SCIM عند انتهاء الفترة التجريبية أو فترة السماح.",

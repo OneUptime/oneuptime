@@ -64,9 +64,11 @@ import { SERVICE_MONITOR_QUERY_PARAM } from "../../../../App/FeatureSet/Dashboar
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Project from "../../../Models/DatabaseModels/Project";
 import Service from "../../../Models/DatabaseModels/Service";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -118,6 +120,17 @@ describe("MonitorCreate with ?serviceId= (#11677)", () => {
       skip: 0,
       limit: 0,
     } as never);
+
+    jest.spyOn(API, "get").mockResolvedValue(
+      new HTTPResponse(
+        200,
+        {
+          limit: null,
+          activeMonitors: null,
+        },
+        {},
+      ) as never,
+    );
   });
 
   afterEach(() => {

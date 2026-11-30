@@ -553,6 +553,7 @@ describe("going full screen", () => {
     expect(menuItems()).toEqual([
       "Edit Dashboard",
       "Share",
+      "Version History",
       "Full Screen",
       "Open in New Tab",
     ]);
@@ -623,6 +624,7 @@ describe("going full screen", () => {
     expect(menuItems()).toEqual([
       "Edit Dashboard",
       "Share",
+      "Version History",
       "Exit Full Screen",
       "Open in New Tab",
     ]);

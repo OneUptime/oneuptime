@@ -425,7 +425,7 @@ describe("SecurityEventProviderTile", () => {
         "lg:grid-cols-[auto_minmax(0,1fr)]",
         "lg:items-start",
         "lg:gap-y-3",
-        "lg:p-4",
+        "lg:p-3.5",
       );
       // At lg the name drops under the badge and spans the full width...
       expect(textColumn(tile)).toHaveClass(
@@ -566,7 +566,7 @@ describe("SecurityEventProviderTile", () => {
         "items-center",
         "lg:items-start",
         "lg:gap-y-3",
-        "lg:p-4",
+        "lg:p-3.5",
       );
       expect(tile).not.toHaveClass("grid-cols-[auto_minmax(0,1fr)_auto]");
       expect(textColumn(tile)).toHaveClass("lg:col-span-2", "lg:row-start-2");
