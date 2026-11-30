@@ -5,6 +5,14 @@ import UUID from "../../../Utils/UUID";
 import { JSONObject } from "../../../Types/JSON";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import Telemetry from "../Telemetry";
+import AppMetrics from "./AppMetrics";
+import TelemetryContext from "./TelemetryContext";
+import {
+  COMPONENT_ATTRIBUTE_KEY,
+  TelemetryComponent,
+  UNIT_OF_WORK_ATTRIBUTE_KEY,
+  UnitOfWork,
+} from "../../../Types/Telemetry/UnitOfWork";
 import TelemetryInsertBackpressure from "./TelemetryInsertBackpressure";
 import TelemetryMilestones, {
   PendingTelemetryMilestones,
@@ -757,6 +765,21 @@ export class TelemetryFanInWriter {
     }
 
     this.registerShutdownHandlerOnce();
+    if (this === defaultWriter) {
+      AppMetrics.registerFanInGauges(() => {
+        const perTable: Array<{ table: string; bufferedRows: number }> = [];
+        for (const [name, buf] of this.buffers) {
+          perTable.push({ table: name, bufferedRows: buf.rowCount });
+        }
+        return {
+          pendingRows: this.pendingRows,
+          pendingBytes: this.pendingBytes,
+          activeInserts: this.activeInserts,
+          capacityWaiters: this.capacityWaiters.size,
+          perTable: perTable,
+        };
+      });
+    }
 
     const tableName: string = target.model.tableName;
 
@@ -775,15 +798,17 @@ export class TelemetryFanInWriter {
     const pendingLlmCalls: PendingTelemetryMilestones | null =
       TelemetryMilestones.collectLlmCalls(tableName, rows);
 
+    const estimatedBytes: number = this.hasByteLimits()
+      ? estimateRowsBytes(rows)
+      : 0;
+
     // Started before the capacity wait, so the span shows that wait too.
     const span: Span | undefined = startSubmissionSpan(
       tableName,
       rows.length,
       dedupToken,
+      estimatedBytes,
     );
-    const estimatedBytes: number = this.hasByteLimits()
-      ? estimateRowsBytes(rows)
-      : 0;
 
     this.acceptingSubmits++;
     try {
@@ -1195,48 +1220,95 @@ export class TelemetryFanInWriter {
     batchRows: number,
     batchBytes: number,
   ): Promise<void> {
-    const batchSpan: Span | undefined = startBatchSpan(
-      tableName,
-      batch,
-      batchRows,
-    );
-
-    if (!batchSpan) {
-      return this.insertBatch(
-        target,
-        tableName,
-        batch,
-        batchRows,
-        batchBytes,
-      ).then((): void => {
-        // Outcomes went to the submissions' acks.
+    const startNs: bigint = process.hrtime.bigint();
+    try {
+      AppMetrics.getFanInBatchRows().record(batchRows, {
+        "db.collection.name": tableName,
       });
+      if (batchBytes > 0) {
+        AppMetrics.getFanInBatchBytes().record(batchBytes, {
+          "db.collection.name": tableName,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt fan-in dispatch.
     }
 
+    const recordFlushOutcome: (failedGroups: number) => void = (
+      failedGroups: number,
+    ): void => {
+      try {
+        const durationMs: number =
+          Number(process.hrtime.bigint() - startNs) / 1e6;
+        const attrs: Record<string, string> = {
+          "db.collection.name": tableName,
+          outcome: failedGroups === 0 ? "success" : "failure",
+        };
+        AppMetrics.getFanInFlushCounter().add(1, attrs);
+        AppMetrics.getFanInFlushDuration().record(durationMs, attrs);
+      } catch {
+        // Metrics must never disrupt fan-in completion.
+      }
+    };
+
     /*
-     * The batch's own trace, not the trace of whichever job's submit or
-     * timer happened to cut it: the inserts below are made for every job in
-     * it.
+     * Isolate TelemetryContext when creating and running the multi-tenant
+     * batch span so synchronous cuts triggered from inside one job's submit()
+     * never stamp that single job's projectId/requestId onto the shared batch
+     * span or its logs.
      */
-    return OpenTelemetryAPI.context
-      .with(OpenTelemetryAPI.trace.setSpan(ROOT_CONTEXT, batchSpan), () => {
-        return this.insertBatch(
-          target,
+    return TelemetryContext.runWithIsolatedContext(
+      {
+        [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.WorkerJob,
+        [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Ingest,
+      },
+      (): Promise<void> => {
+        const batchSpan: Span | undefined = startBatchSpan(
           tableName,
           batch,
           batchRows,
           batchBytes,
         );
-      })
-      .then((failedGroups: number): void => {
-        if (failedGroups > 0) {
-          batchSpan.setStatus({
-            code: SpanStatusCode.ERROR,
-            message: `${failedGroups} insert(s) into ${tableName} failed`,
+
+        if (!batchSpan) {
+          return this.insertBatch(
+            target,
+            tableName,
+            batch,
+            batchRows,
+            batchBytes,
+          ).then((failedGroups: number): void => {
+            recordFlushOutcome(failedGroups);
           });
         }
-        batchSpan.end();
-      });
+
+        /*
+         * The batch's own trace, not the trace of whichever job's submit or
+         * timer happened to cut it: the inserts below are made for every job in
+         * it.
+         */
+        return OpenTelemetryAPI.context
+          .with(OpenTelemetryAPI.trace.setSpan(ROOT_CONTEXT, batchSpan), () => {
+            return this.insertBatch(
+              target,
+              tableName,
+              batch,
+              batchRows,
+              batchBytes,
+            );
+          })
+          .then((failedGroups: number): void => {
+            recordFlushOutcome(failedGroups);
+            if (failedGroups > 0) {
+              batchSpan.setStatus({
+                code: SpanStatusCode.ERROR,
+                message: `${failedGroups} insert(s) into ${tableName} failed`,
+              });
+            }
+            batchSpan.end();
+          });
+      },
+    );
   }
 
   /*
@@ -1438,8 +1510,16 @@ export class TelemetryFanInWriter {
           this.options.retryBaseDelayMs * Math.pow(2, attempt - 1),
         );
         const jitteredDelay: number = Math.ceil(Math.random() * expDelay);
+        try {
+          AppMetrics.getFanInRetryCounter().add(1, {
+            "db.collection.name": tableName,
+          });
+        } catch {
+          // Ignore metric errors on retry path.
+        }
         logger.warn(
           `TelemetryFanInWriter: transient insert failure on ${tableName} (${rows.length} rows, attempt ${attempt}/${this.options.retryMaxAttempts}); retrying with the same dedup token in ${jitteredDelay}ms: ${err instanceof Error ? err.message : String(err)}`,
+          { tableName, rows: rows.length, attempt },
         );
         await sleep(jitteredDelay);
       }
@@ -1471,6 +1551,7 @@ function startSubmissionSpan(
   tableName: string,
   rowCount: number,
   dedupToken?: string | undefined,
+  byteCount?: number | undefined,
 ): Span | undefined {
   if (
     !Telemetry.isSpanExportEnabled() ||
@@ -1485,6 +1566,9 @@ function startSubmissionSpan(
       attributes: {
         "oneuptime.fanin.table": tableName,
         "oneuptime.fanin.rows": rowCount,
+        ...(byteCount && byteCount > 0
+          ? { "oneuptime.fanin.bytes": byteCount }
+          : {}),
         ...(dedupToken ? { "oneuptime.fanin.token": dedupToken } : {}),
       },
     },
@@ -1523,6 +1607,7 @@ function startBatchSpan(
   tableName: string,
   batch: Array<PendingSubmission>,
   batchRows: number,
+  batchBytes?: number | undefined,
 ): Span | undefined {
   const tracedSubmissions: Array<PendingSubmission> = batch.filter(
     (submission: PendingSubmission): boolean => {
@@ -1548,6 +1633,9 @@ function startBatchSpan(
       attributes: {
         "oneuptime.fanin.table": tableName,
         "oneuptime.fanin.rows": batchRows,
+        ...(batchBytes && batchBytes > 0
+          ? { "oneuptime.fanin.bytes": batchBytes }
+          : {}),
         "oneuptime.fanin.submissions": batch.length,
       },
     },

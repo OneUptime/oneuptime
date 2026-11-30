@@ -12,6 +12,7 @@ import Express, {
   RequestHandler,
 } from "Common/Server/Utils/Express";
 import ChangeEventsIngestService from "../Services/ChangeEventsIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 
@@ -49,6 +50,7 @@ const readChangeEventsBody: RequestHandler =
 router.post(
   "/change-events/v1/ingest",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("change-events", TelemetryIngestSurface.ChangeEvents),
   setChangeEventsProductType,
   TelemetryIngest.forSurface(
     TelemetryIngestSurface.ChangeEvents,

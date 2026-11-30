@@ -1,4 +1,6 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import {
   PRODUCT_ANALYTICS_DERIVED_METRIC_PREFIX,
   isProductAnalyticsDerivedMetricName,
@@ -2808,36 +2810,51 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                   } else {
                     logger.warn(
                       `Unknown metric type or missing dataPoints for metric "${metricName}" (project ${projectId.toString()}, service ${serviceName}). Recognized OTLP types: sum, gauge, histogram, exponentialHistogram, summary.`,
+                      {
+                        projectId: projectId.toString(),
+                        metricName,
+                        serviceName,
+                      },
                     );
-                    logger.warn(`Metric data: ${JSON.stringify(metric)}`);
                   }
                 } catch (metricError) {
                   if (metricError instanceof MetricStorageFlushError) {
                     throw metricError;
                   }
-                  logger.error("Error processing individual metric:");
-                  logger.error(metricError);
-                  logger.error(`Metric data: ${JSON.stringify(metric)}`);
+                  logger.error("Error processing individual metric:", {
+                    projectId: projectId.toString(),
+                    metricName,
+                    serviceName,
+                  });
+                  logger.error(metricError, {
+                    projectId: projectId.toString(),
+                    metricName,
+                  });
                 }
               }
             } catch (scopeError) {
               if (scopeError instanceof MetricStorageFlushError) {
                 throw scopeError;
               }
-              logger.error("Error processing scope metric:");
-              logger.error(scopeError);
-              logger.error(`Scope metric data: ${JSON.stringify(scopeMetric)}`);
+              logger.error("Error processing scope metric:", {
+                projectId: projectId.toString(),
+                serviceName,
+              });
+              logger.error(scopeError, {
+                projectId: projectId.toString(),
+              });
             }
           }
         } catch (resourceError) {
           if (resourceError instanceof MetricStorageFlushError) {
             throw resourceError;
           }
-          logger.error("Error processing resource metric:");
-          logger.error(resourceError);
-          logger.error(
-            `Resource metric data: ${JSON.stringify(resourceMetric)}`,
-          );
+          logger.error("Error processing resource metric:", {
+            projectId: projectId.toString(),
+          });
+          logger.error(resourceError, {
+            projectId: projectId.toString(),
+          });
         }
       }
 
@@ -2971,6 +2988,17 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       if (totalMetricsProcessed === 0) {
         logger.warn("No valid metrics were processed from the request");
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalMetricsProcessed, {
+          "telemetry.signal": "metrics",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalMetricsProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       /*

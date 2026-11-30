@@ -403,6 +403,24 @@ export default class TelemetryUsageIngestTracker {
       .then(async (): Promise<void> => {
         const client: ClientType | null = Redis.getClient();
         if (!client || !Redis.isConnected()) {
+          /*
+           * Re-merge pending usage deltas when Redis is transiently
+           * disconnected instead of silently dropping them, bounded by the
+           * pending map cap so memory cannot grow unbounded during an outage.
+           */
+          for (const [key, delta] of toFlush.entries()) {
+            const existing: PendingDelta | undefined =
+              TelemetryUsageIngestTracker.pending.get(key);
+            if (existing) {
+              existing.rows += delta.rows;
+              existing.bytes += delta.bytes;
+            } else if (TelemetryUsageIngestTracker.pending.size < 10_000) {
+              TelemetryUsageIngestTracker.pending.set(key, delta);
+            }
+          }
+          logger.warn(
+            `TelemetryUsageIngestTracker: Redis disconnected during flush; deferred ${toFlush.size} usage bucket(s).`,
+          );
           return;
         }
 

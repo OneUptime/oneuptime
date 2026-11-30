@@ -104,6 +104,14 @@ export enum SpanStatusCode {
   ERROR = 2,
 }
 
+export enum SpanKind {
+  INTERNAL = 0,
+  SERVER = 1,
+  CLIENT = 2,
+  PRODUCER = 3,
+  CONSUMER = 4,
+}
+
 /*
  * Tells a descriptive error `code` ("ECONNREFUSED") from one that is really a
  * status number in disguise (an HTTP status, a Postgres SQLSTATE). See
@@ -745,6 +753,33 @@ export default class Telemetry {
     const { name } = data;
 
     return this.getTracer().startActiveSpan(name, data.options || {}, data.fn);
+  }
+
+  /*
+   * Starts an active span continuing any W3C trace context carried in
+   * `carrier` (e.g. gRPC metadata or custom protocol headers). Packages
+   * outside Common can use this without depending directly on
+   * @opentelemetry/api.
+   */
+  public static startActiveSpanWithCarrier<T>(data: {
+    name: string;
+    carrier?: Record<string, string> | undefined;
+    options?: SpanOptions | undefined;
+    fn: (span: Span) => T;
+  }): T {
+    const parentContext: opentelemetry.api.Context = data.carrier
+      ? OpenTelemetryAPI.propagation.extract(
+          OpenTelemetryAPI.context.active(),
+          data.carrier,
+        )
+      : OpenTelemetryAPI.context.active();
+
+    return this.getTracer().startActiveSpan(
+      data.name,
+      data.options || {},
+      parentContext,
+      data.fn,
+    );
   }
 
   /*

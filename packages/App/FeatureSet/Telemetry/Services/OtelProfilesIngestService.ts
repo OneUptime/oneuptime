@@ -1,4 +1,6 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import {
   TelemetryServiceMetadata,
   getScalarEntityKeyColumns,
@@ -1036,6 +1038,17 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       if (totalProfilesProcessed === 0) {
         logger.warn("No valid profiles were processed from the request");
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalProfilesProcessed, {
+          "telemetry.signal": "profiles",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalProfilesProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       logger.debug(

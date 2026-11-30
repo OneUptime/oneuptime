@@ -13,6 +13,7 @@ import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBody
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 import { SourceMapMaxFilesPerRequest } from "Common/Server/EnvironmentConfig";
 import SourceMapIngestService from "../Services/SourceMapIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -75,6 +76,7 @@ const mapBearerTokenMiddleware: RequestHandler = (
 router.post(
   "/source-maps/v1/upload",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("symbols", TelemetryIngestSurface.SourceMap),
   mapBearerTokenMiddleware,
   TelemetryIngest.forSurface(TelemetryIngestSurface.SourceMap),
   readSourceMapUpload,

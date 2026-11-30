@@ -9,6 +9,10 @@ import Express, {
   RequestHandler,
 } from "Common/Server/Utils/Express";
 import OpenTelemetryRequestMiddleware from "../Middleware/OtelRequestMiddleware";
+import IngestRequestMetrics, {
+  bodyBytesOf,
+  ingestMetricsMiddleware,
+} from "../Middleware/IngestRequestMetrics";
 import VercelLogDrainIngestService from "../Services/VercelLogDrainIngestService";
 
 /*
@@ -46,6 +50,8 @@ const readVercelDrainBody: RequestHandler = (
       return next(err);
     }
 
+    IngestRequestMetrics.recordPayloadSize(req, bodyBytesOf(req.body));
+
     VercelLogDrainIngestService.verifySignature(req, res, next);
   }) as NextFunction);
 };
@@ -53,6 +59,7 @@ const readVercelDrainBody: RequestHandler = (
 router.post(
   "/vercel/v1/logs",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("logs", TelemetryIngestSurface.VercelLogDrain),
   VercelLogDrainIngestService.setProductType,
   TelemetryIngest.forSurface(
     TelemetryIngestSurface.VercelLogDrain,

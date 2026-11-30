@@ -1,4 +1,6 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import {
   ScalarEntityKeys,
@@ -1406,6 +1408,17 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
           logger.warn("No valid spans were processed from the request");
         }
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalSpansProcessed, {
+          "telemetry.signal": "traces",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalSpansProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       logger.debug(

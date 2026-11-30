@@ -525,6 +525,14 @@ export default class AppMetrics {
   private static ingestCounter: TelemetryCounter | null = null;
   private static ingestDuration: TelemetryHistogram | null = null;
   private static ingestPayloadBytes: TelemetryHistogram | null = null;
+  private static ingestBytesCounter: TelemetryCounter | null = null;
+  private static ingestDecodedBytesCounter: TelemetryCounter | null = null;
+  private static ingestDecodedSizeHistogram: TelemetryHistogram | null = null;
+  private static ingestRecordsCounter: TelemetryCounter | null = null;
+  private static ingestPersistedBytesCounter: TelemetryCounter | null = null;
+  private static ingestPersistedRowsCounter: TelemetryCounter | null = null;
+  private static ingestRejectedCounter: TelemetryCounter | null = null;
+  private static mqttConnectionsActive: TelemetryUpDownCounter | null = null;
 
   public static readonly INGEST_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> =
     [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000];
@@ -540,6 +548,10 @@ export default class AppMetrics {
       256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216,
       67108864,
     ];
+
+  public static readonly FANIN_BATCH_ROWS_BUCKETS: ReadonlyArray<number> = [
+    1, 10, 50, 100, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000,
+  ];
 
   public static getIngestCounter(): TelemetryCounter {
     if (!this.ingestCounter) {
@@ -581,6 +593,451 @@ export default class AppMetrics {
     }
 
     return this.ingestPayloadBytes;
+  }
+
+  public static getIngestBytesCounter(): TelemetryCounter {
+    if (!this.ingestBytesCounter) {
+      this.ingestBytesCounter = Telemetry.getCounter({
+        name: "telemetry.ingest.bytes",
+        description:
+          "Total bytes of telemetry payloads received at ingestion endpoints, before decompression, partitioned by signal and surface.",
+        unit: "By",
+      });
+    }
+
+    return this.ingestBytesCounter;
+  }
+
+  public static getIngestDecodedBytesCounter(): TelemetryCounter {
+    if (!this.ingestDecodedBytesCounter) {
+      this.ingestDecodedBytesCounter = Telemetry.getCounter({
+        name: "telemetry.ingest.decoded.bytes",
+        description:
+          "Total decompressed/decoded telemetry payload bytes processed by ingestion workers, partitioned by signal.",
+        unit: "By",
+      });
+    }
+
+    return this.ingestDecodedBytesCounter;
+  }
+
+  public static getIngestDecodedSizeHistogram(): TelemetryHistogram {
+    if (!this.ingestDecodedSizeHistogram) {
+      this.ingestDecodedSizeHistogram = Telemetry.getHistogram({
+        name: "telemetry.ingest.decoded.size",
+        description:
+          "Distribution of decompressed/decoded telemetry payload sizes processed by ingestion workers, partitioned by signal.",
+        unit: "By",
+        explicitBucketBoundaries: [
+          ...this.INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        ],
+      });
+    }
+
+    return this.ingestDecodedSizeHistogram;
+  }
+
+  public static getIngestRecordsCounter(): TelemetryCounter {
+    if (!this.ingestRecordsCounter) {
+      this.ingestRecordsCounter = Telemetry.getCounter({
+        name: "telemetry.ingest.records",
+        description:
+          "Total number of telemetry records (logs, spans, metrics, profiles, exceptions, events, replay chunks) processed during ingestion, partitioned by signal.",
+        unit: "1",
+      });
+    }
+
+    return this.ingestRecordsCounter;
+  }
+
+  public static getIngestPersistedBytesCounter(): TelemetryCounter {
+    if (!this.ingestPersistedBytesCounter) {
+      this.ingestPersistedBytesCounter = Telemetry.getCounter({
+        name: "telemetry.ingest.persisted.bytes",
+        description:
+          "Total encoded bytes persisted to ClickHouse during telemetry ingestion, partitioned by table.",
+        unit: "By",
+      });
+    }
+
+    return this.ingestPersistedBytesCounter;
+  }
+
+  public static getIngestPersistedRowsCounter(): TelemetryCounter {
+    if (!this.ingestPersistedRowsCounter) {
+      this.ingestPersistedRowsCounter = Telemetry.getCounter({
+        name: "telemetry.ingest.persisted.rows",
+        description:
+          "Total rows persisted to ClickHouse during telemetry ingestion, partitioned by table.",
+        unit: "1",
+      });
+    }
+
+    return this.ingestPersistedRowsCounter;
+  }
+
+  public static getIngestRejectedCounter(): TelemetryCounter {
+    if (!this.ingestRejectedCounter) {
+      this.ingestRejectedCounter = Telemetry.getCounter({
+        name: "telemetry.ingest.rejected.count",
+        description:
+          "Number of telemetry ingestion requests or batches rejected, shed, or dropped before persistence, partitioned by signal, surface and reason.",
+        unit: "1",
+      });
+    }
+
+    return this.ingestRejectedCounter;
+  }
+
+  public static getMqttConnectionsActive(): TelemetryUpDownCounter {
+    if (!this.mqttConnectionsActive) {
+      this.mqttConnectionsActive = Telemetry.getGauge({
+        name: "oneuptime.telemetry.mqtt.active_connections",
+        description:
+          "Number of active MQTT telemetry client connections on this pod.",
+        unit: "1",
+      });
+    }
+
+    return this.mqttConnectionsActive;
+  }
+
+  // -- Telemetry fan-in writer, writer tier, body store & decode budget ---
+
+  private static fanInFlushCounter: TelemetryCounter | null = null;
+  private static fanInFlushDuration: TelemetryHistogram | null = null;
+  private static fanInBatchRows: TelemetryHistogram | null = null;
+  private static fanInBatchBytes: TelemetryHistogram | null = null;
+  private static fanInRetryCounter: TelemetryCounter | null = null;
+  private static fanInGaugesRegistered: boolean = false;
+
+  private static telemetryWriterShedCounter: TelemetryCounter | null = null;
+  private static telemetryWriterRequestCounter: TelemetryCounter | null = null;
+  private static telemetryWriterRequestDuration: TelemetryHistogram | null =
+    null;
+  private static telemetryWriterForwardBytesCounter: TelemetryCounter | null =
+    null;
+  private static telemetryWriterForwardSplitsCounter: TelemetryCounter | null =
+    null;
+  private static telemetryWriterGaugesRegistered: boolean = false;
+
+  private static telemetryBodyStoreOperationCounter: TelemetryCounter | null =
+    null;
+  private static telemetryBodyStoreOperationDuration: TelemetryHistogram | null =
+    null;
+  private static telemetryBodyStoreBytesCounter: TelemetryCounter | null = null;
+
+  private static decodeBudgetWaitDuration: TelemetryHistogram | null = null;
+  private static decodeBudgetGaugesRegistered: boolean = false;
+
+  public static getFanInFlushCounter(): TelemetryCounter {
+    if (!this.fanInFlushCounter) {
+      this.fanInFlushCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.fanin.flush.count",
+        description:
+          "Number of ClickHouse batch flushes executed by TelemetryFanInWriter, partitioned by table and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.fanInFlushCounter;
+  }
+
+  public static getFanInFlushDuration(): TelemetryHistogram {
+    if (!this.fanInFlushDuration) {
+      this.fanInFlushDuration = Telemetry.getHistogram({
+        name: "oneuptime.telemetry.fanin.flush.duration",
+        description:
+          "Duration of TelemetryFanInWriter batch flushes to ClickHouse or telemetry-writer, partitioned by table and outcome.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.INGEST_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.fanInFlushDuration;
+  }
+
+  public static getFanInBatchRows(): TelemetryHistogram {
+    if (!this.fanInBatchRows) {
+      this.fanInBatchRows = Telemetry.getHistogram({
+        name: "oneuptime.telemetry.fanin.batch.rows",
+        description:
+          "Number of rows per TelemetryFanInWriter batch flush, partitioned by table.",
+        unit: "1",
+        explicitBucketBoundaries: [...this.FANIN_BATCH_ROWS_BUCKETS],
+      });
+    }
+
+    return this.fanInBatchRows;
+  }
+
+  public static getFanInBatchBytes(): TelemetryHistogram {
+    if (!this.fanInBatchBytes) {
+      this.fanInBatchBytes = Telemetry.getHistogram({
+        name: "oneuptime.telemetry.fanin.batch.bytes",
+        description:
+          "Estimated JSON byte size per TelemetryFanInWriter batch flush, partitioned by table.",
+        unit: "By",
+        explicitBucketBoundaries: [
+          ...this.INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        ],
+      });
+    }
+
+    return this.fanInBatchBytes;
+  }
+
+  public static getFanInRetryCounter(): TelemetryCounter {
+    if (!this.fanInRetryCounter) {
+      this.fanInRetryCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.fanin.retry.count",
+        description:
+          "Number of transient insert retries in TelemetryFanInWriter, partitioned by table.",
+        unit: "1",
+      });
+    }
+
+    return this.fanInRetryCounter;
+  }
+
+  public static registerFanInGauges(
+    read: () => {
+      pendingRows: number;
+      pendingBytes: number;
+      activeInserts: number;
+      capacityWaiters: number;
+      perTable: Array<{ table: string; bufferedRows: number }>;
+    },
+  ): void {
+    if (this.fanInGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.fanInGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.telemetry.fanin.buffered_rows",
+      description:
+        "Rows currently buffered in TelemetryFanInWriter waiting for batch flush, partitioned by table.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        for (const item of read().perTable) {
+          result.observe(item.bufferedRows, {
+            "db.collection.name": item.table,
+          });
+        }
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.telemetry.fanin.pending_bytes",
+      description:
+        "Total estimated bytes currently buffered or in flight in TelemetryFanInWriter.",
+      unit: "By",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().pendingBytes);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.telemetry.fanin.active_inserts",
+      description:
+        "Number of ClickHouse batch inserts currently in flight in TelemetryFanInWriter.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().activeInserts);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.telemetry.fanin.capacity_waiters",
+      description:
+        "Number of TelemetryFanInWriter submissions currently blocked waiting for buffer capacity.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().capacityWaiters);
+      },
+    });
+  }
+
+  public static getTelemetryWriterShedCounter(): TelemetryCounter {
+    if (!this.telemetryWriterShedCounter) {
+      this.telemetryWriterShedCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.writer.shed.count",
+        description:
+          "Number of insert requests shed with 429 by the telemetry-writer admission gate.",
+        unit: "1",
+      });
+    }
+
+    return this.telemetryWriterShedCounter;
+  }
+
+  public static getTelemetryWriterRequestCounter(): TelemetryCounter {
+    if (!this.telemetryWriterRequestCounter) {
+      this.telemetryWriterRequestCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.writer.request.count",
+        description:
+          "Number of internal telemetry-writer insert requests handled, partitioned by table and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.telemetryWriterRequestCounter;
+  }
+
+  public static getTelemetryWriterRequestDuration(): TelemetryHistogram {
+    if (!this.telemetryWriterRequestDuration) {
+      this.telemetryWriterRequestDuration = Telemetry.getHistogram({
+        name: "oneuptime.telemetry.writer.request.duration",
+        description:
+          "Duration of internal telemetry-writer insert request handling, partitioned by table and outcome.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.INGEST_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.telemetryWriterRequestDuration;
+  }
+
+  public static getTelemetryWriterForwardBytesCounter(): TelemetryCounter {
+    if (!this.telemetryWriterForwardBytesCounter) {
+      this.telemetryWriterForwardBytesCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.writer.forward.bytes",
+        description:
+          "Total bytes forwarded from worker pods to the telemetry-writer tier, partitioned by table and encoding (raw or gzip).",
+        unit: "By",
+      });
+    }
+
+    return this.telemetryWriterForwardBytesCounter;
+  }
+
+  public static getTelemetryWriterForwardSplitsCounter(): TelemetryCounter {
+    if (!this.telemetryWriterForwardSplitsCounter) {
+      this.telemetryWriterForwardSplitsCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.writer.forward.splits.count",
+        description:
+          "Number of oversized telemetry-writer batches split in half before forwarding, partitioned by table.",
+        unit: "1",
+      });
+    }
+
+    return this.telemetryWriterForwardSplitsCounter;
+  }
+
+  public static registerTelemetryWriterGauges(
+    read: () => { inflight: number; inflightBytes: number },
+  ): void {
+    if (this.telemetryWriterGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.telemetryWriterGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.telemetry.writer.inflight",
+      description:
+        "Number of insert requests currently in flight on this telemetry-writer pod.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().inflight);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.telemetry.writer.inflight_bytes",
+      description:
+        "Estimated bytes currently in flight on this telemetry-writer pod.",
+      unit: "By",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().inflightBytes);
+      },
+    });
+  }
+
+  public static getTelemetryBodyStoreOperationCounter(): TelemetryCounter {
+    if (!this.telemetryBodyStoreOperationCounter) {
+      this.telemetryBodyStoreOperationCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.body_store.operation.count",
+        description:
+          "Number of TelemetryBodyStore operations (store, read, delete), partitioned by operation and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.telemetryBodyStoreOperationCounter;
+  }
+
+  public static getTelemetryBodyStoreOperationDuration(): TelemetryHistogram {
+    if (!this.telemetryBodyStoreOperationDuration) {
+      this.telemetryBodyStoreOperationDuration = Telemetry.getHistogram({
+        name: "oneuptime.telemetry.body_store.operation.duration",
+        description:
+          "Duration of TelemetryBodyStore operations (store, read, delete).",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.INGEST_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.telemetryBodyStoreOperationDuration;
+  }
+
+  public static getTelemetryBodyStoreBytesCounter(): TelemetryCounter {
+    if (!this.telemetryBodyStoreBytesCounter) {
+      this.telemetryBodyStoreBytesCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.body_store.bytes",
+        description:
+          "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation.",
+        unit: "By",
+      });
+    }
+
+    return this.telemetryBodyStoreBytesCounter;
+  }
+
+  public static getDecodeBudgetWaitDuration(): TelemetryHistogram {
+    if (!this.decodeBudgetWaitDuration) {
+      this.decodeBudgetWaitDuration = Telemetry.getHistogram({
+        name: "oneuptime.telemetry.decode_budget.wait.duration",
+        description:
+          "Time worker jobs waited for memory admission in TelemetryDecodeByteBudget.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.INGEST_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.decodeBudgetWaitDuration;
+  }
+
+  public static registerDecodeBudgetGauges(
+    read: () => { inFlightBytes: number; waitingCount: number },
+  ): void {
+    if (this.decodeBudgetGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.decodeBudgetGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.telemetry.decode_budget.inflight_bytes",
+      description:
+        "Bytes currently leased by active telemetry payload decodes on this worker.",
+      unit: "By",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().inFlightBytes);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.telemetry.decode_budget.waiting",
+      description:
+        "Number of telemetry decode jobs currently waiting for decode byte budget.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().waitingCount);
+      },
+    });
   }
 
   // -- Telemetry discarded by project drop filters -----------------------

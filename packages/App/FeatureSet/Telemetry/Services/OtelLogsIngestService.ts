@@ -1,4 +1,6 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import { readDeploymentEnvironment } from "Common/Utils/Telemetry/DeploymentEnvironment";
 import { readSessionIdFromAttributes } from "Common/Utils/Telemetry/CorrelationIdAttributes";
@@ -1960,6 +1962,17 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       if (totalLogsProcessed === 0) {
         logger.warn("No valid logs were processed from the request");
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalLogsProcessed, {
+          "telemetry.signal": "logs",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalLogsProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       logger.debug(

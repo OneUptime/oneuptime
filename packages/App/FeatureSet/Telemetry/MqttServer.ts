@@ -11,6 +11,19 @@ import {
 import WebSocket, { WebSocketServer } from "ws";
 import Express from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, {
+  SpanKind,
+  SpanStatusCode,
+} from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
+import {
+  COMPONENT_ATTRIBUTE_KEY,
+  TelemetryComponent,
+  UNIT_OF_WORK_ATTRIBUTE_KEY,
+  UnitOfWork,
+} from "Common/Types/Telemetry/UnitOfWork";
+import IngestRequestMetrics from "./Middleware/IngestRequestMetrics";
 import ObjectID from "Common/Types/ObjectID";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
@@ -547,6 +560,8 @@ async function handleAuthorizePublish(
   const payload: Buffer = Buffer.isBuffer(packet.payload)
     ? packet.payload
     : Buffer.from(packet.payload || "", "utf8");
+  const startNs: bigint = process.hrtime.bigint();
+  const payloadBytes: number = payload.byteLength;
 
   const parsed: MqttPublishParseResult = parseMqttPublish({
     topic: packet.topic,
@@ -566,6 +581,18 @@ async function handleAuthorizePublish(
       `MQTT: dropped publish to "${packet.topic}" — ${parsed.error}`,
       { service: "telemetry" },
     );
+    IngestRequestMetrics.recordProtocolIngest({
+      signal: "metrics",
+      surface: TelemetryIngestSurface.Mqtt,
+      outcome: "rejected",
+      durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+      payloadBytes: payloadBytes,
+    });
+    AppMetrics.getIngestRejectedCounter().add(1, {
+      "telemetry.signal": "metrics",
+      "telemetry.surface": TelemetryIngestSurface.Mqtt,
+      reason: "malformed_payload",
+    });
     return;
   }
 
@@ -588,6 +615,18 @@ async function handleAuthorizePublish(
         `MQTT: dropped publish to "${packet.topic}" — device credential "${authContext.device.credentialId}" is scoped to fleet "${authContext.device.fleetName}", device "${authContext.device.externalId}".`,
         { service: "telemetry" },
       );
+      IngestRequestMetrics.recordProtocolIngest({
+        signal: "metrics",
+        surface: TelemetryIngestSurface.Mqtt,
+        outcome: "rejected",
+        durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+        payloadBytes: payloadBytes,
+      });
+      AppMetrics.getIngestRejectedCounter().add(1, {
+        "telemetry.signal": "metrics",
+        "telemetry.surface": TelemetryIngestSurface.Mqtt,
+        reason: "device_scope_violation",
+      });
       return;
     }
 
@@ -595,6 +634,11 @@ async function handleAuthorizePublish(
   }
 
   if (TelemetryIngestionDisabled.isDisabled()) {
+    AppMetrics.getIngestRejectedCounter().add(1, {
+      "telemetry.signal": "metrics",
+      "telemetry.surface": TelemetryIngestSurface.Mqtt,
+      reason: "disabled",
+    });
     // Same contract as the other ingest paths: accept and drop.
     return;
   }
@@ -615,26 +659,87 @@ async function handleAuthorizePublish(
     url: "/mqtt/v1/metrics",
   };
 
-  try {
-    await MetricsQueueService.addMetricIngestJob(req as TelemetryRequest);
-  } catch (err) {
-    /*
-     * Refused while OneUptime catches up (TelemetryIngestShedding): counted
-     * against the key the client connected with, as the HTTP and gRPC
-     * ports count theirs (#11440), so the project's pages say so. A device
-     * credential names no key, and is counted nowhere.
-     */
-    if (err instanceof TelemetryIngestShedError && currentIngestionKey) {
-      TelemetryIngestRefusalRecorder.record({
-        projectId: currentIngestionKey.projectId,
-        ingestionKeyId: currentIngestionKey.ingestionKeyId,
-        reason: getTelemetryIngestRefusalReasonForBudget(err.refusal),
-        surface: QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[err.refusal.signal],
+  let outcome: "accepted" | "rejected" | "error" = "error";
+  const enqueuePublish: () => Promise<void> = async (): Promise<void> => {
+    try {
+      await MetricsQueueService.addMetricIngestJob(req as TelemetryRequest);
+      outcome = "accepted";
+    } catch (err) {
+      /*
+       * Refused while OneUptime catches up (TelemetryIngestShedding): counted
+       * against the key the client connected with, as the HTTP and gRPC
+       * ports count theirs (#11440), so the project's pages say so. A device
+       * credential names no key, and is counted nowhere.
+       */
+      if (err instanceof TelemetryIngestShedError) {
+        outcome = "rejected";
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": "metrics",
+          "telemetry.surface": TelemetryIngestSurface.Mqtt,
+          reason: "queue_shed",
+        });
+        if (currentIngestionKey) {
+          TelemetryIngestRefusalRecorder.record({
+            projectId: currentIngestionKey.projectId,
+            ingestionKeyId: currentIngestionKey.ingestionKeyId,
+            reason: getTelemetryIngestRefusalReasonForBudget(err.refusal),
+            surface: QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[err.refusal.signal],
+          });
+        }
+      }
+
+      throw err;
+    } finally {
+      IngestRequestMetrics.recordProtocolIngest({
+        signal: "metrics",
+        surface: TelemetryIngestSurface.Mqtt,
+        outcome: outcome,
+        durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+        payloadBytes: payloadBytes,
       });
     }
+  };
 
-    throw err;
-  }
+  await TelemetryContext.runWithContext(
+    {
+      projectId: projectId.toString(),
+      [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.HttpRequest,
+      [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Ingest,
+      telemetryIngestSurface: TelemetryIngestSurface.Mqtt,
+    },
+    async (): Promise<void> => {
+      if (!Telemetry.isSpanExportEnabled()) {
+        await enqueuePublish();
+        return;
+      }
+
+      await Telemetry.startActiveSpan({
+        name: "mqtt.publish",
+        options: {
+          kind: SpanKind.SERVER,
+          attributes: {
+            "messaging.system": "mqtt",
+            "telemetry.signal": "metrics",
+            "telemetry.surface": TelemetryIngestSurface.Mqtt,
+            "telemetry.payload.bytes": payloadBytes,
+          },
+        },
+        fn: async (span): Promise<void> => {
+          try {
+            await enqueuePublish();
+          } catch (err) {
+            span.setStatus({
+              code: SpanStatusCode.ERROR,
+              message: err instanceof Error ? err.message : String(err),
+            });
+            throw err;
+          } finally {
+            span.end();
+          }
+        },
+      });
+    },
+  );
 
   /*
    * The key is now in use, so "Last Used At" and the guides' first-data
@@ -797,6 +902,22 @@ async function createMqttBroker(): Promise<Aedes> {
     );
     callback(null, null);
   };
+
+  broker.on("clientReady", (): void => {
+    try {
+      AppMetrics.getMqttConnectionsActive().add(1);
+    } catch {
+      // Metrics must never disrupt client lifecycle.
+    }
+  });
+
+  broker.on("clientDisconnect", (): void => {
+    try {
+      AppMetrics.getMqttConnectionsActive().add(-1);
+    } catch {
+      // Metrics must never disrupt client lifecycle.
+    }
+  });
 
   broker.on("clientError", (client: Client, err: Error): void => {
     logger.debug(
