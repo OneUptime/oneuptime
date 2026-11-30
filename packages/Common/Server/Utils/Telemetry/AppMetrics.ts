@@ -27,6 +27,18 @@ export default class AppMetrics {
   private static httpRequestCounter: TelemetryCounter | null = null;
   private static httpRequestDuration: TelemetryHistogram | null = null;
   private static httpRequestsInFlight: TelemetryUpDownCounter | null = null;
+  private static httpRequestBodySize: TelemetryHistogram | null = null;
+  private static httpResponseBodySize: TelemetryHistogram | null = null;
+
+  public static readonly HTTP_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> = [
+    5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000,
+  ];
+
+  public static readonly HTTP_BODY_SIZE_BUCKETS_IN_BYTES: ReadonlyArray<number> =
+    [
+      128, 512, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216,
+      67108864,
+    ];
 
   public static getHttpRequestCounter(): TelemetryCounter {
     if (!this.httpRequestCounter) {
@@ -47,6 +59,7 @@ export default class AppMetrics {
         name: "http.server.request.duration",
         description: "Duration of HTTP server requests.",
         unit: "ms",
+        explicitBucketBoundaries: [...this.HTTP_DURATION_BUCKETS_IN_MS],
       });
     }
 
@@ -65,11 +78,43 @@ export default class AppMetrics {
     return this.httpRequestsInFlight;
   }
 
+  public static getHttpRequestBodySize(): TelemetryHistogram {
+    if (!this.httpRequestBodySize) {
+      this.httpRequestBodySize = Telemetry.getHistogram({
+        name: "http.server.request.body.size",
+        description: "Size of HTTP server request bodies.",
+        unit: "By",
+        explicitBucketBoundaries: [...this.HTTP_BODY_SIZE_BUCKETS_IN_BYTES],
+      });
+    }
+
+    return this.httpRequestBodySize;
+  }
+
+  public static getHttpResponseBodySize(): TelemetryHistogram {
+    if (!this.httpResponseBodySize) {
+      this.httpResponseBodySize = Telemetry.getHistogram({
+        name: "http.server.response.body.size",
+        description: "Size of HTTP server response bodies.",
+        unit: "By",
+        explicitBucketBoundaries: [...this.HTTP_BODY_SIZE_BUCKETS_IN_BYTES],
+      });
+    }
+
+    return this.httpResponseBodySize;
+  }
+
   // -- Worker / background jobs -----------------------------------------
 
   private static workerJobCounter: TelemetryCounter | null = null;
   private static workerJobDuration: TelemetryHistogram | null = null;
   private static workerJobsInFlight: TelemetryUpDownCounter | null = null;
+
+  public static readonly WORKER_JOB_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> =
+    [
+      10, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000,
+      300000, 600000,
+    ];
 
   public static getWorkerJobCounter(): TelemetryCounter {
     if (!this.workerJobCounter) {
@@ -90,6 +135,7 @@ export default class AppMetrics {
         name: "worker.job.duration",
         description: "Duration of background worker job execution.",
         unit: "ms",
+        explicitBucketBoundaries: [...this.WORKER_JOB_DURATION_BUCKETS_IN_MS],
       });
     }
 
@@ -113,6 +159,9 @@ export default class AppMetrics {
   private static probeCheckCounter: TelemetryCounter | null = null;
   private static probeCheckDuration: TelemetryHistogram | null = null;
 
+  public static readonly PROBE_CHECK_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> =
+    [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000];
+
   public static getProbeCheckCounter(): TelemetryCounter {
     if (!this.probeCheckCounter) {
       this.probeCheckCounter = Telemetry.getCounter({
@@ -132,6 +181,7 @@ export default class AppMetrics {
         name: "probe.monitor.check.duration",
         description: "Duration of probe monitor checks.",
         unit: "ms",
+        explicitBucketBoundaries: [...this.PROBE_CHECK_DURATION_BUCKETS_IN_MS],
       });
     }
 
@@ -476,12 +526,27 @@ export default class AppMetrics {
   private static ingestDuration: TelemetryHistogram | null = null;
   private static ingestPayloadBytes: TelemetryHistogram | null = null;
 
+  public static readonly INGEST_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> =
+    [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000];
+
+  /*
+   * OTLP/compatible payloads range from tiny 256-byte pings up to 64 MiB
+   * compressed/decompressed batches. Without explicit boundaries, OTel's
+   * default buckets top out at 10,000 bytes (~10 KB), collapsing virtually
+   * every production batch into the +Inf overflow bucket.
+   */
+  public static readonly INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES: ReadonlyArray<number> =
+    [
+      256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216,
+      67108864,
+    ];
+
   public static getIngestCounter(): TelemetryCounter {
     if (!this.ingestCounter) {
       this.ingestCounter = Telemetry.getCounter({
         name: "telemetry.ingest.request.count",
         description:
-          "Number of telemetry ingestion requests received, partitioned by signal and outcome.",
+          "Number of telemetry ingestion requests received, partitioned by signal, surface and outcome.",
         unit: "1",
       });
     }
@@ -495,6 +560,7 @@ export default class AppMetrics {
         name: "telemetry.ingest.request.duration",
         description: "Duration of telemetry ingestion request handling.",
         unit: "ms",
+        explicitBucketBoundaries: [...this.INGEST_DURATION_BUCKETS_IN_MS],
       });
     }
 
@@ -508,6 +574,9 @@ export default class AppMetrics {
         description:
           "Size of telemetry ingestion request payloads as received, before decompression.",
         unit: "By",
+        explicitBucketBoundaries: [
+          ...this.INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        ],
       });
     }
 
@@ -691,6 +760,12 @@ export default class AppMetrics {
   private static onCallCalendarRenderDuration: TelemetryHistogram | null = null;
   private static onCallCalendarRenderEvents: TelemetryHistogram | null = null;
 
+  public static readonly ON_CALL_CALENDAR_RENDER_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> =
+    [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000];
+
+  public static readonly ON_CALL_CALENDAR_RENDER_EVENTS_BUCKETS: ReadonlyArray<number> =
+    [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
+
   /*
    * Wall-clock time to materialise the shifts and serialise a feed body, on a
    * cache miss. Rendering expands every layer of every candidate schedule
@@ -704,6 +779,9 @@ export default class AppMetrics {
         description:
           "Time taken to render an on-call calendar feed body on a cache miss, partitioned by feed kind.",
         unit: "ms",
+        explicitBucketBoundaries: [
+          ...this.ON_CALL_CALENDAR_RENDER_DURATION_BUCKETS_IN_MS,
+        ],
       });
     }
 
@@ -722,6 +800,9 @@ export default class AppMetrics {
         description:
           "Number of calendar events in a rendered on-call calendar feed, partitioned by feed kind.",
         unit: "1",
+        explicitBucketBoundaries: [
+          ...this.ON_CALL_CALENDAR_RENDER_EVENTS_BUCKETS,
+        ],
       });
     }
 

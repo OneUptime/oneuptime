@@ -147,6 +147,27 @@ export function shouldTraceIncomingRequest(req: {
   return !STATIC_ASSET_REGEX.test(path);
 }
 
+/** Format an Express route.path (string, string[], or RegExp) into a bounded template. */
+export function formatRoutePath(routePath: unknown): string | null {
+  if (typeof routePath === "string") {
+    return routePath;
+  }
+  if (Array.isArray(routePath)) {
+    const first: unknown = routePath[0];
+    if (typeof first === "string") {
+      return first;
+    }
+    if (first instanceof RegExp) {
+      return first.toString();
+    }
+    return null;
+  }
+  if (routePath instanceof RegExp) {
+    return routePath.toString();
+  }
+  return null;
+}
+
 /** `GET /api/monitor/:id` when Express matched a route, `GET` otherwise. */
 export function serverSpanName(req: {
   method?: string | undefined;
@@ -154,9 +175,9 @@ export function serverSpanName(req: {
   route?: { path?: unknown } | undefined;
 }): { name: string; route: string | null } {
   const method: string = (req.method || "HTTP").toUpperCase();
-  const routePath: unknown = req.route?.path;
-  if (typeof routePath === "string") {
-    const route: string = `${req.baseUrl || ""}${routePath}` || "/";
+  const formattedPath: string | null = formatRoutePath(req.route?.path);
+  if (formattedPath !== null) {
+    const route: string = `${req.baseUrl || ""}${formattedPath}` || "/";
     return { name: `${method} ${route}`, route };
   }
   return { name: method, route: null };
@@ -253,14 +274,60 @@ export default class TraceContextPropagation {
       if (route) {
         span.setAttribute("http.route", route);
       }
-      const statusCode: number = res.statusCode || 0;
+
+      /*
+       * Copy request-level correlation identifiers resolved after the SERVER
+       * span started (auth middleware populates tenantId/userAuthorization,
+       * StartServer populates requestId) onto the root SERVER span so trace
+       * search by projectId/userId/requestId finds the root span itself.
+       */
+      const enrichedReq: ExpressRequest & {
+        requestId?: string | undefined;
+        tenantId?: { toString(): string } | undefined;
+        userAuthorization?: { userId?: { toString(): string } } | undefined;
+      } = req as ExpressRequest & {
+        requestId?: string | undefined;
+        tenantId?: { toString(): string } | undefined;
+        userAuthorization?: { userId?: { toString(): string } } | undefined;
+      };
+      try {
+        if (enrichedReq.requestId) {
+          span.setAttribute("requestId", enrichedReq.requestId);
+        }
+        if (enrichedReq.tenantId) {
+          span.setAttribute("projectId", enrichedReq.tenantId.toString());
+        }
+        if (enrichedReq.userAuthorization?.userId) {
+          span.setAttribute(
+            "userId",
+            enrichedReq.userAuthorization.userId.toString(),
+          );
+        }
+      } catch {
+        // Correlation attributes are best-effort.
+      }
+
+      /*
+       * Node's http.ServerResponse defaults statusCode to 200. When a client
+       * disconnects before any headers are sent (headersSent === false),
+       * reporting 200 would misclassify an aborted connection as success.
+       */
+      const headersSent: boolean | undefined = (
+        res as ExpressResponse & { headersSent?: boolean }
+      ).headersSent;
+      const clientAborted: boolean = headersSent === false;
+      const statusCode: number = clientAborted ? 0 : res.statusCode || 0;
       span.setAttribute("http.response.status_code", statusCode);
+      if (clientAborted) {
+        span.setAttribute("error.type", "client_aborted");
+      }
       /*
        * Per semconv a SERVER span is an error only for 5xx: a 4xx is the
        * caller's mistake, correctly answered.
        */
       if (statusCode >= 500) {
         span.setStatus({ code: SpanStatusCode.ERROR });
+        span.setAttribute("error.type", String(statusCode));
       }
       span.end();
     };
@@ -331,12 +398,23 @@ export default class TraceContextPropagation {
             if (statusCode !== undefined && statusCode > 0) {
               span.setAttribute("http.response.status_code", statusCode);
               if (statusCode >= 400) {
+                span.setAttribute("error.type", String(statusCode));
                 span.setStatus({ code: SpanStatusCode.ERROR });
               }
             }
             return result;
           } catch (err) {
-            span.setStatus({ code: SpanStatusCode.ERROR });
+            const errorType: string =
+              err instanceof Error
+                ? (err as Error & { code?: string }).code ||
+                  err.name ||
+                  "Error"
+                : "Error";
+            span.setAttribute("error.type", errorType);
+            span.setStatus({
+              code: SpanStatusCode.ERROR,
+              message: err instanceof Error ? err.message : undefined,
+            });
             throw err;
           } finally {
             span.end();

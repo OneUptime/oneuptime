@@ -261,6 +261,55 @@ describe("incoming requests", () => {
     const [clientError, serverError]: Array<ReadableSpan> = finishedSpans();
     expect(clientError!.status.code).not.toBe(SpanStatusCode.ERROR);
     expect(serverError!.status.code).toBe(SpanStatusCode.ERROR);
+    expect(serverError!.attributes["error.type"]).toBe("503");
+  });
+
+  test("records status 0 and client_aborted when client disconnects before headers are sent", () => {
+    const response: FakeResponse & { headersSent?: boolean } =
+      fakeResponse(200);
+    response.headersSent = false;
+
+    TraceContextPropagation.incomingRequestMiddleware(
+      fakeRequest({}),
+      response as unknown as ExpressResponse,
+      () => {},
+    );
+    response.emit("close");
+
+    const span: ReadableSpan = finishedSpans()[0]!;
+    expect(span.attributes["http.response.status_code"]).toBe(0);
+    expect(span.attributes["error.type"]).toBe("client_aborted");
+  });
+
+  test("copies requestId, projectId and userId onto the root SERVER span when present on req", () => {
+    const response: FakeResponse = fakeResponse(200);
+    const request: ExpressRequest = fakeRequest({
+      requestId: "req-123",
+      tenantId: {
+        toString: (): string => {
+          return "proj-456";
+        },
+      },
+      userAuthorization: {
+        userId: {
+          toString: (): string => {
+            return "user-789";
+          },
+        },
+      },
+    } as unknown as JSONObject);
+
+    TraceContextPropagation.incomingRequestMiddleware(
+      request,
+      response as unknown as ExpressResponse,
+      () => {},
+    );
+    response.emit("finish");
+
+    const span: ReadableSpan = finishedSpans()[0]!;
+    expect(span.attributes["requestId"]).toBe("req-123");
+    expect(span.attributes["projectId"]).toBe("proj-456");
+    expect(span.attributes["userId"]).toBe("user-789");
   });
 
   test("spans nested work under the request", () => {

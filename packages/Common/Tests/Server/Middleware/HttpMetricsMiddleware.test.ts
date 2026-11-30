@@ -31,12 +31,20 @@ interface Recorder {
   counter: Array<RecordedCall>;
   duration: Array<RecordedCall>;
   inFlight: Array<RecordedCall>;
+  requestBodySize: Array<RecordedCall>;
+  responseBodySize: Array<RecordedCall>;
 }
 
 type InstallRecorderFunction = () => Recorder;
 
 const installRecorder: InstallRecorderFunction = (): Recorder => {
-  const recorder: Recorder = { counter: [], duration: [], inFlight: [] };
+  const recorder: Recorder = {
+    counter: [],
+    duration: [],
+    inFlight: [],
+    requestBodySize: [],
+    responseBodySize: [],
+  };
 
   jest.spyOn(AppMetrics, "getHttpRequestCounter").mockReturnValue({
     add: (value: number, attributes: Record<string, string | number>): void => {
@@ -56,6 +64,24 @@ const installRecorder: InstallRecorderFunction = (): Recorder => {
   jest.spyOn(AppMetrics, "getHttpRequestsInFlight").mockReturnValue({
     add: (value: number, attributes: Record<string, string | number>): void => {
       recorder.inFlight.push({ value: value, attributes: attributes });
+    },
+  } as never);
+
+  jest.spyOn(AppMetrics, "getHttpRequestBodySize").mockReturnValue({
+    record: (
+      value: number,
+      attributes: Record<string, string | number>,
+    ): void => {
+      recorder.requestBodySize.push({ value: value, attributes: attributes });
+    },
+  } as never);
+
+  jest.spyOn(AppMetrics, "getHttpResponseBodySize").mockReturnValue({
+    record: (
+      value: number,
+      attributes: Record<string, string | number>,
+    ): void => {
+      recorder.responseBodySize.push({ value: value, attributes: attributes });
     },
   } as never);
 
@@ -378,5 +404,96 @@ describe("the labels it records", () => {
     for (const call of recorder.inFlight) {
       expect(Object.keys(call.attributes)).toEqual(["http.request.method"]);
     }
+  });
+
+  test("records status 0 / unknown when client disconnects before headers are sent", () => {
+    const recorder: Recorder = installRecorder();
+    const res: FakeResponse & { headersSent?: boolean } = buildResponse(200);
+    res.headersSent = false;
+
+    HttpMetricsMiddleware(
+      { method: "POST", route: { path: "/api/items" } } as unknown as ExpressRequest,
+      res as unknown as ExpressResponse,
+      ((): void => {}) as never,
+    );
+    res.emit("close");
+
+    expect(recorder.counter[0]!.attributes["http.response.status_code"]).toBe(0);
+    expect(recorder.counter[0]!.attributes["status_class"]).toBe("unknown");
+  });
+
+  test("handles Array and RegExp Express route paths without falling back to unmatched", () => {
+    const recorderArray: Recorder = installRecorder();
+    const resArray: FakeResponse = buildResponse(200);
+    HttpMetricsMiddleware(
+      {
+        method: "GET",
+        baseUrl: "/api",
+        route: { path: ["/v1/items", "/v2/items"] },
+      } as unknown as ExpressRequest,
+      resArray as unknown as ExpressResponse,
+      ((): void => {}) as never,
+    );
+    resArray.emit("finish");
+    expect(recorderArray.counter[0]!.attributes["http.route"]).toBe(
+      "/api/v1/items",
+    );
+
+    jest.restoreAllMocks();
+    const recorderRegex: Recorder = installRecorder();
+    const resRegex: FakeResponse = buildResponse(200);
+    HttpMetricsMiddleware(
+      {
+        method: "GET",
+        route: { path: /^\/docs\/.*/ },
+      } as unknown as ExpressRequest,
+      resRegex as unknown as ExpressResponse,
+      ((): void => {}) as never,
+    );
+    resRegex.emit("finish");
+    expect(recorderRegex.counter[0]!.attributes["http.route"]).toBe(
+      "/^\\/docs\\/.*/",
+    );
+  });
+
+  test("records request and response body sizes from Content-Length headers", () => {
+    const recorder: Recorder = installRecorder();
+    const res: FakeResponse & { getHeader: (k: string) => unknown } = {
+      ...buildResponse(200),
+      getHeader: (key: string): unknown => {
+        return key === "content-length" ? "4096" : undefined;
+      },
+    };
+
+    HttpMetricsMiddleware(
+      {
+        method: "POST",
+        route: { path: "/api/upload" },
+        headers: { "content-length": "2048" },
+      } as unknown as ExpressRequest,
+      res as unknown as ExpressResponse,
+      ((): void => {}) as never,
+    );
+    res.emit("finish");
+
+    expect(recorder.requestBodySize).toEqual([
+      {
+        value: 2048,
+        attributes: {
+          "http.request.method": "POST",
+          "http.route": "/api/upload",
+        },
+      },
+    ]);
+    expect(recorder.responseBodySize).toEqual([
+      {
+        value: 4096,
+        attributes: {
+          "http.request.method": "POST",
+          "http.route": "/api/upload",
+          status_class: "2xx",
+        },
+      },
+    ]);
   });
 });

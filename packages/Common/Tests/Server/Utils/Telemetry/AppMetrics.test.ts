@@ -63,6 +63,20 @@ const CATALOG: Array<Instrument> = [
     unit: "1",
   },
   {
+    getter: "getHttpRequestBodySize",
+    factory: "getHistogram",
+    kind: "histogram",
+    name: "http.server.request.body.size",
+    unit: "By",
+  },
+  {
+    getter: "getHttpResponseBodySize",
+    factory: "getHistogram",
+    kind: "histogram",
+    name: "http.server.response.body.size",
+    unit: "By",
+  },
+  {
     getter: "getWorkerJobCounter",
     factory: "getCounter",
     kind: "counter",
