@@ -167,15 +167,32 @@ describe("every setup request, asked of a model that proposes its plan", () => {
       reasons: [],
     });
 
-    // The model was asked the request, with Ask AI's tools.
+    // The model was asked the request, with Ask AI's relevant tools.
     expect(JSON.stringify(model.calls[0]!.messages)).toContain(
       JSON.stringify(request.request).slice(1, -1),
     );
-    expect(
-      (model.calls[0]!.tools || []).map((tool: { name: string }) => {
+    const offeredToolNames: Array<string> = (model.calls[0]!.tools || []).map(
+      (tool: { name: string }) => {
         return tool.name;
-      }),
-    ).toEqual(expect.arrayContaining(["set_up_website_monitoring"]));
+      },
+    );
+    const expectedToolNames: Array<string> = Array.from(
+      new Set(
+        request.expected.map((call: { tool: string }): string => {
+          return call.tool;
+        }),
+      ),
+    );
+
+    if (expectedToolNames.length > 0) {
+      expect(offeredToolNames).toEqual(
+        expect.arrayContaining(expectedToolNames),
+      );
+    } else {
+      expect(offeredToolNames).toEqual(
+        expect.arrayContaining(["lookup_context", "get_setup_health"]),
+      );
+    }
 
     // Each part reached the card, or was refused before it: none ran.
     const actions: Array<string> = request.expected

@@ -301,15 +301,15 @@ export const TOOL_DOMAIN_MEMBERS: Readonly<
   [ToolDomain.DataSecurity]: [
     "query_data_stores",
     "query_data_security_issues",
-    "query_data_store_access",
-    "query_data_security_proposals",
-    "draft_data_security_rule",
+    "respond_on_data_store",
     "scrub_data_security_finding",
     "judge_data_security_finding",
-    "change_data_security_issue",
-    "set_data_store_owners",
     "save_data_security_rule",
-    "respond_on_data_store",
+    "change_data_security_issue",
+    "draft_data_security_rule",
+    "query_data_store_access",
+    "query_data_security_proposals",
+    "set_data_store_owners",
     "fix_data_security_issue_with_ai",
     "decide_data_security_proposal",
   ],
@@ -378,12 +378,12 @@ const PROMPT_DOMAIN_RULES: ReadonlyArray<DomainRule> = [
   {
     domain: ToolDomain.Setup,
     pattern:
-      /\b(set ?up|configure|onboard|enable|turn on|apply.*fix|fix.*setup|setup health)\b|\b(create|add)\s+(a\s+|an\s+|new\s+)?(website\s+|api\s+|ssl\s+|port\s+|ping\s+|metric\s+|log\s+)?(monitor|slo|status page|on-?call|paging|rule)\b|\b(monitor|watch)\s+(https?:\/\/|[a-z0-9-]+\.[a-z]{2,})|\b(text|call|page|notify)\s+me\b|\bpublish\s+(a\s+)?status\s+page\b|\binvite\b/i,
+      /\b(set ?up|configure|onboard|enable|turn on|apply.*fix|fix.*setup|setup health)\b|\b(create|add)\s+(a\s+|an\s+|new\s+)?(website\s+|api\s+|ssl\s+|port\s+|ping\s+|metric\s+|log\s+)?(monitor|slo|status page|on-?call|paging|rule)\b|\b(monitor|watch|überwach\w*)\s+(https?:\/\/|[a-z0-9-]+\.[a-z]{2,})|\b(text|call|page|notify)\s+(me|my phone)\b|\b(tell me when|schick mir)\b|\bpublish\s+(a\s+)?status\s+page\b|\binvite\b/i,
   },
   {
     domain: ToolDomain.Monitors,
     pattern:
-      /\b(monitor|monitors|monitoring|uptime|downtime|probe|probes|ssl|tls|cert|certificate|port|ping|synthetic|heartbeat|endpoint|website|api check)\b/i,
+      /\b(monitor|monitors|monitoring|uptime|downtime|probe|probes|ssl|tls|cert|certificate|port|ping|synthetic|heartbeat|endpoint|website|api check|is down|goes down|stops answering|überwach\w*)\b|https?:\/\/|[a-z0-9-]+\.(com|org|net|io|dev|app|ai|co|example|uk|de|fr|eu)\b/i,
   },
   {
     domain: ToolDomain.Incidents,
@@ -461,7 +461,7 @@ const PROMPT_DOMAIN_RULES: ReadonlyArray<DomainRule> = [
   {
     domain: ToolDomain.DataSecurity,
     pattern:
-      /\b(data security|dspm|pii|sensitive data|data store|scrub|gdpr|hipaa|pci|ssn|credit card|classification|data exposure)\b/i,
+      /\b(data security|dspm|pii|sensitive data|personal data|data residency|data store|bucket|buckets|public access|scrub|gdpr|hipaa|pci|ssn|credit card|classification|data exposure)\b/i,
   },
   {
     domain: ToolDomain.Code,

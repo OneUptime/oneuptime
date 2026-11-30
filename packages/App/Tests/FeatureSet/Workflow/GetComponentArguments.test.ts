@@ -634,14 +634,28 @@ describe("getComponentArguments — unresolved reference warnings", () => {
     ).toHaveLength(0);
   });
 
-  test("warns about a reference padded with spaces, which never resolves", () => {
+  test("resolves a reference padded with spaces, and warns about a reference with spaces inside the path", () => {
     const runner: RunWorkflow = new RunWorkflow();
     const logs: Array<string> = logsOf(runner);
+
+    const trimmedArgs: JSONObject = runner.getComponentArguments(
+      makeStorage({ variables: { token: "abc" } }),
+      makeNode([makeArgument("message", ComponentInputType.Text)], {
+        message: "{{ local.variables.token }}",
+      }),
+    );
+
+    expect(trimmedArgs["message"]).toBe("abc");
+    expect(
+      logs.filter((line: string) => {
+        return line.startsWith("Warning:");
+      }),
+    ).toHaveLength(0);
 
     runner.getComponentArguments(
       makeStorage({ variables: { token: "abc" } }),
       makeNode([makeArgument("message", ComponentInputType.Text)], {
-        message: "{{ local.variables.token }}",
+        message: "{{local.variables . token}}",
       }),
     );
 
