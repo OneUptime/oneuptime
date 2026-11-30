@@ -238,6 +238,7 @@ import AddSensitiveFileServedToRecommendedRules from "./AddSensitiveFileServedTo
 import MergeBackExceptionsSplitByFailedLookups from "./MergeBackExceptionsSplitByFailedLookups";
 import AddMonitorStepIdToMetricTable from "./AddMonitorStepIdToMetricTable";
 import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricRollups";
+import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCostBudgets";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1865,6 +1866,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * idempotent; before the two slots kept last.
    */
   new LeaveStaleMarkersOutOfMetricRollups(),
+  /*
+   * Provider-account LLM cost budgets count provider bills, which name no
+   * telemetry service (#6557): clears any stale serviceId left on a budget
+   * switched from AI calls to Provider accounts before LlmCostBudgetService
+   * cleared it on write. Postgres only, idempotent; before the two slots
+   * kept last.
+   */
+  new ClearServiceOnProviderLlmCostBudgets(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

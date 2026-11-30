@@ -1,14 +1,20 @@
 import Model from "../../Models/DatabaseModels/LlmCostBudget";
 import BadDataException from "../../Types/Exception/BadDataException";
-import { isLlmBudgetSpendSource } from "../../Types/LlmObservability/LlmBudgetSpendSource";
+import LlmBudgetSpendSource, {
+  isLlmBudgetSpendSource,
+} from "../../Types/LlmObservability/LlmBudgetSpendSource";
 import CreateBy from "../Types/Database/CreateBy";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import UpdateBy from "../Types/Database/UpdateBy";
+import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ProjectReferencesService from "./ProjectReferencesService";
 
 const BUDGET_ERROR_MESSAGE: string =
   "Daily budget must be a number greater than 0.";
+
+// Both spellings of the optional service reference (FK column first).
+const SERVICE_KEYS: Array<string> = ["serviceId", "service"];
 
 /*
  * Budgets do not fire alerts themselves: the evaluation worker publishes each
@@ -41,6 +47,21 @@ export class Service extends ProjectReferencesService<Model> {
 
     this.validateSpendSource(createBy.data.spendSource);
 
+    /*
+     * Provider accounts' bills name no telemetry service (#6557). Clear the
+     * service reference under both names (serviceId and service) rather than
+     * refusing, because a form or API caller switching a budget to Provider
+     * accounts may still carry the previously selected service field; clearing
+     * guarantees a Providers budget never stores a stale service reference.
+     */
+    if (createBy.data.spendSource === LlmBudgetSpendSource.Providers) {
+      RelationIdUtil.stamp(
+        createBy.data as unknown as Record<string, unknown>,
+        SERVICE_KEYS,
+        null,
+      );
+    }
+
     return {
       createBy,
       carryForward: null,
@@ -61,6 +82,21 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     this.validateSpendSource(updateBy.data.spendSource as unknown);
+
+    /*
+     * Switching a budget to Provider accounts hides the Service field in the
+     * Edit form, so the form either omits it or sends the old value (#6557).
+     * Clearing both serviceId and service drops the stored service scope when
+     * spendSource becomes Providers; updates that do not touch spendSource are
+     * left alone.
+     */
+    if (updateBy.data.spendSource === LlmBudgetSpendSource.Providers) {
+      RelationIdUtil.stamp(
+        updateBy.data as unknown as Record<string, unknown>,
+        SERVICE_KEYS,
+        null,
+      );
+    }
 
     return {
       updateBy,
