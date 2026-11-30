@@ -233,8 +233,13 @@ other tenant (`7f888318-606f-4627-bc6e-0e348e9cb68b`), and was not what the
 notes promised: the Free plan, an AI balance of 0 USD, no monitors and no
 on-call policy. It was disconnected, moved to Growth with a trial to 30
 November 2027, and given 25 USD of AI balance, as [Check the test
-project](#notes-for-certification-template) says. It still needed an
-on-call policy with a schedule the test user is on, and a monitor or two.
+project](#notes-for-certification-template) says. The same day it was
+given what `oncall`, `page` and `ask` need: the on-call schedule **Primary
+On-Call** (the test user on call around the clock, rotating weekly), the
+on-call policy **Primary On-Call Policy** (level 1 pages that schedule; no
+rule pages it for every new incident or alert, so `page` pages a person
+once), and a Website monitor of https://oneuptime.com. Its SMS and call
+balance is 0 USD, so a page cannot reach the test user by SMS or phone call.
 
 A 👍 or 👎 on an AI answer reaches the operator's Slack channel set with
 `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` (Helm
