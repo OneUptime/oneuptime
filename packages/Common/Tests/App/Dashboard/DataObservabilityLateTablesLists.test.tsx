@@ -51,6 +51,18 @@ jest.mock("../../../UI/Components/Detail/RecordActivityLine", () => {
 });
 
 jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/DatabaseCrossLinks/DatabasePerspectiveBar",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
+
+jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/useResourceOwners",
   () => {
     return {

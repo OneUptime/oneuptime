@@ -371,6 +371,9 @@ async function everyChart(
   Page: React.FunctionComponent<PageComponentProps>,
   instance: i18n,
 ): Promise<Array<ChartWords>> {
+  // Reset any ?tab= query param written by clicking tabs in a prior render.
+  window.history.replaceState({}, "", window.location.pathname || "/");
+
   await act(async () => {
     render(
       <I18nextProvider i18n={instance}>

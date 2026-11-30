@@ -761,7 +761,7 @@ describe("the card", () => {
           name: "Data Security: Ireland PPS number in attributes.user.pps",
         })
         .getAttribute("href"),
-    ).toBe(routeFor(PageMap.TRACES_SETTINGS_SCRUB_RULES));
+    ).toBe(`${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=traces`);
     expect(within(notice).getAllByRole("link")).toHaveLength(1);
     expect(onChanged).toHaveBeenCalledTimes(1);
     await waitFor(() => {

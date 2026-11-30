@@ -218,7 +218,7 @@ export const ALERT_RULE_STAGES: ReadonlyArray<SimulatedStageDefinition> = [
     order: 1,
     title: "Privacy Rules",
     description:
-      "Marks matching alerts private so only owners and admins can view them.",
+      "Marks matching alerts private so only their owners, Project Admins and Project Owners can view them.",
     matchMode: "all-matches",
   },
   {

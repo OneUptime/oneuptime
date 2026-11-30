@@ -13,9 +13,11 @@ import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import Runbook from "Common/Models/DatabaseModels/Runbook";
 import RunbookRule from "Common/Models/DatabaseModels/RunbookRule";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import Team from "Common/Models/DatabaseModels/Team";
 import User from "Common/Models/DatabaseModels/User";
 import Route from "Common/Types/API/Route";
+import Includes from "Common/Types/BaseDatabase/Includes";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
@@ -37,6 +39,7 @@ import EventRulesHub, {
 } from "../../../Components/Rules/EventRulesHub";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import ScheduledMaintenanceStateUtil from "../../../Utils/ScheduledMaintenanceState";
 import {
   SimulatedLabelItem,
   SimulatedRuleItem,
@@ -324,15 +327,32 @@ const AlertRulesHub: FunctionComponent<
           select: { _id: true, name: true },
           sort: { name: SortOrder.Ascending },
         }),
-        ModelAPI.count<ScheduledMaintenance>({
-          modelType: ScheduledMaintenance,
-          query: {
-            projectId,
-            currentScheduledMaintenanceState: {
-              isEndedState: false,
+        (async (): Promise<number> => {
+          const activeStates: Array<ScheduledMaintenanceState> =
+            await ScheduledMaintenanceStateUtil.getActiveScheduledMaintenanceStates(
+              projectId,
+            );
+
+          const activeStateIds: Array<ObjectID> = activeStates
+            .map((state: ScheduledMaintenanceState): ObjectID | null => {
+              return state.id;
+            })
+            .filter((id: ObjectID | null): id is ObjectID => {
+              return id !== null;
+            });
+
+          if (activeStateIds.length === 0) {
+            return 0;
+          }
+
+          return await ModelAPI.count<ScheduledMaintenance>({
+            modelType: ScheduledMaintenance,
+            query: {
+              projectId,
+              currentScheduledMaintenanceStateId: new Includes(activeStateIds),
             },
-          },
-        }),
+          });
+        })(),
       ]);
 
       const privacyRules: Array<SimulatedRuleItem> = settledData(
