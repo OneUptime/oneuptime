@@ -70246,5 +70246,7 @@
   "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "لا يستطيع هذا الخادم إرسال الرسائل النصية الآن، لذا لا تُرسَل خطوات الرسائل النصية للأعضاء. اطلب من مسؤول الخادم إعداد الرسائل النصية والمكالمات.",
   "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "لا يستطيع هذا الخادم إرسال الرسائل النصية الآن، لذا لا تُرسَل خطوات الرسائل النصية للأعضاء. أعِدّ الرسائل النصية والمكالمات في Admin Dashboard.",
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني الآن، لذا لا تُرسَل خطوات البريد الإلكتروني للأعضاء. اطلب من مسؤول الخادم إعداد البريد الإلكتروني.",
-  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني الآن، لذا لا تُرسَل خطوات البريد الإلكتروني للأعضاء. أعِدّ البريد الإلكتروني في Admin Dashboard."
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني الآن، لذا لا تُرسَل خطوات البريد الإلكتروني للأعضاء. أعِدّ البريد الإلكتروني في Admin Dashboard.",
+  "A scrub rule hid the user from every event of this case.": "أخفت قاعدة تنقية المستخدم في كل حدث من أحداث هذه الحالة.",
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "إذا كان الحساب الذي وراء هذه الأحداث مخترقًا، فاعثر عليه في سجلات موفّر الهوية لديك أو في سجلات تطبيقك نفسه، ثم علّقه وأنهِ جلساته."
 }

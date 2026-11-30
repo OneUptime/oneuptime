@@ -1249,6 +1249,7 @@ import { AddServiceCatalogMetadataAndCustomFields1809188140000 } from "./1809188
 import { AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 } from "./1809188140001-AddServiceCatalogIndexesAndForeignKeyOnline";
 import { AddScheduledMaintenanceTemplateAffectedResources1809188140002 } from "./1809188140002-AddScheduledMaintenanceTemplateAffectedResources";
 import { AddApiKeyIsEnabledAndLastUsedAt1809188150000 } from "./1809188150000-AddApiKeyIsEnabledAndLastUsedAt";
+import { AddInstanceIngestLossPeriod1809188160000 } from "./1809188160000-AddInstanceIngestLossPeriod";
 
 export default [
   InitialMigration,
@@ -2502,4 +2503,5 @@ export default [
   AddServiceCatalogIndexesAndForeignKeyOnline1809188140001,
   AddScheduledMaintenanceTemplateAffectedResources1809188140002,
   AddApiKeyIsEnabledAndLastUsedAt1809188150000,
+  AddInstanceIngestLossPeriod1809188160000,
 ];

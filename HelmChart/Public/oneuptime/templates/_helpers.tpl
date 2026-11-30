@@ -2213,12 +2213,13 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ $.Values.home.ports.http | squote }}
 - name: WORKER_CONCURRENCY
   value: {{ .WorkerConcurrency | default $.Values.app.workerConcurrency | default 100 | squote }}
-# Ack mode for telemetry ClickHouse inserts. Default false = fire-and-forget
-# async inserts (ClickHouse owns flushing; acks mean "accepted into the
-# async-insert buffer"). Set true to make acks wait for the durable flush —
-# each waiting insert then holds a ClickHouse query slot until flushed.
+# Ack mode for telemetry ClickHouse inserts. Default true = an ack waits for
+# ClickHouse to write its async-insert buffer to disk, so an ack means the
+# rows are stored and a write that fails is retried. false = fire-and-forget
+# (acks mean "accepted into the async-insert buffer"). Only an explicit false
+# turns it off: `default` would read false as unset.
 - name: TELEMETRY_WAIT_FOR_ASYNC_INSERT
-  value: {{ $.Values.telemetryWaitForAsyncInsert | default false | quote }}
+  value: {{ ternary "false" "true" (eq (toString $.Values.telemetryWaitForAsyncInsert) "false") | quote }}
 - name: IP_WHITELIST
   value: {{ default "" $.Values.ipWhitelist | quote }}
 {{- include "oneuptime.env.globalLlmProvider" $ }}
