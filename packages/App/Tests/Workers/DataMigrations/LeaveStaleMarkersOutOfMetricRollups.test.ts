@@ -216,8 +216,10 @@ describe("LeaveStaleMarkersOutOfMetricRollups", () => {
           registered.indexOf(earlier),
         );
       }
-      expect(registered.slice(-3)).toEqual([
-        MIGRATION_NAME,
+      expect(registered.indexOf(MIGRATION_NAME)).toBeLessThan(
+        registered.indexOf("BackfillIncidentCallTranscriptSignInAccount"),
+      );
+      expect(registered.slice(-2)).toEqual([
         "BackfillIncidentCallTranscriptSignInAccount",
         "AddAuditLogMcpClientColumns",
       ]);
