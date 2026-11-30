@@ -58,6 +58,10 @@ class SlowLogExporter implements LogRecordExporter {
     }
   }
 
+  public forceFlush(): Promise<void> {
+    return Promise.resolve();
+  }
+
   public shutdown(): Promise<void> {
     return Promise.resolve();
   }

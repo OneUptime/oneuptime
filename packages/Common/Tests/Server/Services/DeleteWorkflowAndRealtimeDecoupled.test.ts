@@ -67,7 +67,7 @@ describe("deleteBy realtime events and on-delete workflow triggers (#9667)", () 
     });
 
     await world.service.deleteBy({
-      query: { _id: new ObjectID(RECORD_ID), projectId: PROJECT_ID },
+      query: { _id: new ObjectID(RECORD_ID), projectId: PROJECT_ID } as never,
       limit: 1,
       skip: 0,
       props: rootProps(),
@@ -87,7 +87,7 @@ describe("deleteBy realtime events and on-delete workflow triggers (#9667)", () 
     });
 
     await world.service.deleteBy({
-      query: { _id: new ObjectID(RECORD_ID), projectId: PROJECT_ID },
+      query: { _id: new ObjectID(RECORD_ID), projectId: PROJECT_ID } as never,
       limit: 1,
       skip: 0,
       props: rootProps(),
@@ -107,7 +107,7 @@ describe("deleteBy realtime events and on-delete workflow triggers (#9667)", () 
     });
 
     await world.service.deleteBy({
-      query: { _id: new ObjectID(RECORD_ID), projectId: PROJECT_ID },
+      query: { _id: new ObjectID(RECORD_ID), projectId: PROJECT_ID } as never,
       limit: 1,
       skip: 0,
       props: rootProps(),
@@ -133,7 +133,7 @@ describe("deleteBy realtime events and on-delete workflow triggers (#9667)", () 
     };
 
     await world.service.deleteBy({
-      query: { _id: new ObjectID(RECORD_ID), projectId: PROJECT_ID },
+      query: { _id: new ObjectID(RECORD_ID), projectId: PROJECT_ID } as never,
       limit: 1,
       skip: 0,
       props: rootProps(),

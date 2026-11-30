@@ -8,6 +8,7 @@ import {
   beforeEach,
   afterEach,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   DatabaseSystemName,
   recordDatabaseCallMetrics,
@@ -255,7 +256,7 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
 
       const fakeClient: {
         options: { host: string; port: number; db: number };
-        sendCommand: jest.Mock;
+        sendCommand: Mock;
         pipeline: () => {
           length: number;
           exec: () => Promise<Array<[Error | null, unknown]>>;
@@ -383,7 +384,7 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
       });
     });
 
-    test("emits oneuptime.cron.run.{count,duration} and catches runOnStartup failures without unhandled rejection", async () => {
+    test("emits oneuptime.cron.run.{count,duration}, propagates runOnStartup failures, and catches scheduled tick failures", async () => {
       const runCounts: Array<MetricRecord> = [];
       const runDurations: Array<MetricRecord> = [];
       let scheduledTick: (() => Promise<void>) | null = null;
@@ -409,26 +410,42 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
       }) as unknown as typeof cron.schedule);
 
       let callCount: number = 0;
-      await (BasicCron({
-        jobName: "TestCronJob",
-        options: {
-          schedule: "* * * * *",
-          runOnStartup: true,
-        },
-        runFunction: async (): Promise<void> => {
-          callCount++;
-          if (callCount === 1) {
-            throw new Error("startup boom");
-          }
-        },
-      }) as unknown as Promise<void>);
+      await expect(
+        BasicCron({
+          jobName: "TestCronJob",
+          options: {
+            schedule: "* * * * *",
+            runOnStartup: true,
+          },
+          runFunction: async (): Promise<void> => {
+            callCount++;
+            if (callCount === 1) {
+              throw new Error("startup boom");
+            }
+            if (callCount === 2) {
+              throw new Error("scheduled tick boom");
+            }
+          },
+        }) as unknown as Promise<void>,
+      ).rejects.toThrow("startup boom");
 
       expect(callCount).toBe(1);
       expect(scheduledTick).not.toBeNull();
+      // Scheduled tick errors are caught so the schedule stays alive.
       await scheduledTick!();
       expect(callCount).toBe(2);
+      await scheduledTick!();
+      expect(callCount).toBe(3);
 
       expect(runCounts).toEqual([
+        {
+          value: 1,
+          attributes: {
+            "cron.job": "TestCronJob",
+            "cron.runner": "node_cron",
+            outcome: "error",
+          },
+        },
         {
           value: 1,
           attributes: {
@@ -446,7 +463,7 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
           },
         },
       ]);
-      expect(runDurations).toHaveLength(2);
+      expect(runDurations).toHaveLength(3);
     });
   });
 
@@ -473,9 +490,9 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
 
       // 1. Over-limit rejection emits rejected metric with bounded scope (never raw IP).
       const mockPipeline: {
-        incr: jest.Mock;
-        expire: jest.Mock;
-        exec: jest.Mock<() => Promise<Array<[Error | null, number]>>>;
+        incr: Mock;
+        expire: Mock;
+        exec: Mock<() => Promise<Array<[Error | null, number]>>>;
       } = {
         incr: jest.fn().mockReturnThis(),
         expire: jest.fn().mockReturnThis(),
