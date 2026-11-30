@@ -417,14 +417,11 @@ describe("a session that has not signed in with the SSO its project requires (#1
     expect(allowedColumnsOf("Project")).toEqual(
       [
         "_id",
-        "createdAt",
-        "deletedAt",
         "manageSignInWithSso",
         "name",
         "requireSsoForLogin",
         "requireSsoWithSsoProviderId",
         "slug",
-        "updatedAt",
       ].sort(),
     );
   });

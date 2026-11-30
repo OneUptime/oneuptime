@@ -34,7 +34,10 @@ import DatabaseService from "./DatabaseService";
 import ProjectService from "./ProjectService";
 import Model from "../../Models/DatabaseModels/AIRun";
 import { applyAIRunPrivacyFilter } from "../Utils/AI/AIRunPrivacyFilter";
-import { AI_RUN_ABOUT_KEYS } from "../Utils/AI/AIRunOutputReadFilter";
+import {
+  AI_RUN_ABOUT_KEYS,
+  AI_RUN_DATA_SECURITY_KEYS,
+} from "../Utils/AI/AIRunOutputReadFilter";
 import GlobalRunnerRepositoryTokens from "../Utils/Runner/GlobalRunnerRepositoryTokens";
 import CodeFixClaimQuery, {
   CodeFixClaimQueryFacts,
@@ -960,7 +963,12 @@ export class Service extends DatabaseService<Model> {
    * (AIRunOutputReadFilter.applyToRunRow, #9165). See DatabaseService.
    */
   public override getColumnsReadHooksNarrowBy(): Array<string> {
-    return ["runType", "userId", ...AI_RUN_ABOUT_KEYS];
+    return [
+      "runType",
+      "userId",
+      ...AI_RUN_ABOUT_KEYS,
+      ...AI_RUN_DATA_SECURITY_KEYS,
+    ];
   }
 
   /*

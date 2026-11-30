@@ -70237,5 +70237,14 @@
   "Enter a valid URL.": "유효한 URL을 입력하세요.",
   "Optional display text": "선택 표시 텍스트",
   "Remove image": "이미지 제거",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "줄 시작에 #, -, 1., [] 또는 > 를 입력하고 스페이스를 누르면 입력하면서 서식이 적용됩니다."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "줄 시작에 #, -, 1., [] 또는 > 를 입력하고 스페이스를 누르면 입력하면서 서식이 적용됩니다.",
+  "A deleted data type": "삭제된 데이터 유형",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "이 서버는 지금 전화를 걸 수 없어 멤버의 전화 단계가 전송되지 않습니다. 서버 관리자에게 SMS와 전화 설정을 요청하세요.",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "이 서버는 지금 전화를 걸 수 없어 멤버의 전화 단계가 전송되지 않습니다. Admin Dashboard에서 SMS와 전화를 설정하세요.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "이 서버는 지금 SMS를 보내거나 전화를 걸 수 없어 멤버의 SMS 및 전화 단계가 전송되지 않습니다. 서버 관리자에게 SMS와 전화 설정을 요청하세요.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "이 서버는 지금 SMS를 보내거나 전화를 걸 수 없어 멤버의 SMS 및 전화 단계가 전송되지 않습니다. Admin Dashboard에서 SMS와 전화를 설정하세요.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "이 서버는 지금 SMS를 보낼 수 없어 멤버의 SMS 단계가 전송되지 않습니다. 서버 관리자에게 SMS와 전화 설정을 요청하세요.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "이 서버는 지금 SMS를 보낼 수 없어 멤버의 SMS 단계가 전송되지 않습니다. Admin Dashboard에서 SMS와 전화를 설정하세요.",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "이 서버는 지금 이메일을 보낼 수 없어 멤버의 이메일 단계가 전송되지 않습니다. 서버 관리자에게 이메일 설정을 요청하세요.",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "이 서버는 지금 이메일을 보낼 수 없어 멤버의 이메일 단계가 전송되지 않습니다. Admin Dashboard에서 이메일을 설정하세요."
 }

@@ -32,7 +32,7 @@ export default class SelectPermission {
     const tableColumns: ReadonlyArray<string> = getTableColumnNames(model).all;
 
     const excludedColumnNames: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(props);
 
     for (const key in select) {
       if (excludedColumnNames.includes(key)) {

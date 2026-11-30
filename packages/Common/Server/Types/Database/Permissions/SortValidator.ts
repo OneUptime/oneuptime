@@ -261,7 +261,7 @@ export default class SortValidator {
       ).columns;
 
     const alwaysReadable: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(data.props);
 
     for (const field of named) {
       const column: TableColumnMetadata | undefined = getTableColumn(
@@ -342,7 +342,7 @@ export default class SortValidator {
     const relatedModel: BaseModel = new data.relatedModelType();
 
     const alwaysReadable: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(data.props);
 
     for (const relatedField of Object.keys(data.fields)) {
       const value: unknown = data.fields[relatedField];
@@ -722,7 +722,7 @@ export default class SortValidator {
         ).columns;
 
     const alwaysReadable: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(level.props);
 
     const keptToOwners: Array<string> =
       OwnedScopePermission.getColumnsKeptToOwners(

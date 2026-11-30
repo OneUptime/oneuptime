@@ -5,11 +5,12 @@ import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTim
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { StateListType } from "Common/Utils/StateOrder";
 import EventRootCauseMetricChart, {
   RootCauseEventReader,
   RootCauseMoments,
+  readRootCauseMomentsListBestEffort,
 } from "../Telemetry/EventRootCauseMetricChart";
 import { readRootCauseMonitorSteps } from "../Telemetry/RootCauseMonitorSteps";
 import { MONITOR_THROUGH_RELATION_SELECT } from "../Monitor/ReadMonitorSteps";
@@ -55,53 +56,55 @@ export const INCIDENT_ROOT_CAUSE_READER: RootCauseEventReader = {
   },
   readMoments: async (incidentId: ObjectID): Promise<RootCauseMoments> => {
     const [timelines, states]: [
-      ListResult<IncidentStateTimeline>,
-      ListResult<IncidentState>,
+      Array<IncidentStateTimeline>,
+      Array<IncidentState>,
     ] = await Promise.all([
-      ModelAPI.getList<IncidentStateTimeline>({
-        modelType: IncidentStateTimeline,
-        query: {
-          incidentId: incidentId,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          startsAt: true,
-          incidentStateId: true,
-        },
-        sort: {
-          startsAt: SortOrder.Ascending,
-        },
+      readRootCauseMomentsListBestEffort(new IncidentStateTimeline(), () => {
+        return ModelAPI.getList<IncidentStateTimeline>({
+          modelType: IncidentStateTimeline,
+          query: {
+            incidentId: incidentId,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            _id: true,
+            startsAt: true,
+            incidentStateId: true,
+          },
+          sort: {
+            startsAt: SortOrder.Ascending,
+          },
+        });
       }),
-      ModelAPI.getList<IncidentState>({
-        modelType: IncidentState,
-        query: {},
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-          isAcknowledgedState: true,
-          isResolvedState: true,
-          order: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
+      readRootCauseMomentsListBestEffort(new IncidentState(), () => {
+        return ModelAPI.getList<IncidentState>({
+          modelType: IncidentState,
+          query: {},
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            _id: true,
+            name: true,
+            isAcknowledgedState: true,
+            isResolvedState: true,
+            order: true,
+          },
+          sort: {
+            order: SortOrder.Ascending,
+          },
+        });
       }),
     ]);
 
     return {
-      stateTimeline: (timelines.data || []).map(
-        (timeline: IncidentStateTimeline) => {
-          return {
-            stateId: timeline.incidentStateId?.toString(),
-            startsAt: timeline.startsAt,
-          };
-        },
-      ),
-      states: (states.data || []) as Array<IncidentState>,
+      stateTimeline: timelines.map((timeline: IncidentStateTimeline) => {
+        return {
+          stateId: timeline.incidentStateId?.toString(),
+          startsAt: timeline.startsAt,
+        };
+      }),
+      states: states,
     };
   },
 };

@@ -34,6 +34,9 @@ import PublicMessageRateLimit, {
   PublicMessageSendPermit,
   TeamMessageKind,
 } from "../Utils/RateLimit/PublicMessageRateLimit";
+import InvitationEmailWindow, {
+  InvitationEmailWindowClaim,
+} from "../Utils/TeamMember/InvitationEmailWindow";
 import Exception from "../../Types/Exception/Exception";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import PrivateUserEmailAddressChangedNotice from "../Utils/StatusPage/PrivateUserEmailAddressChangedNotice";
@@ -54,6 +57,8 @@ const STATUS_PAGE_KEYS: Array<string> = ["statusPageId", "statusPage"];
  */
 interface PrivateUserCreateCarryForward {
   invitationPermit: PublicMessageSendPermit | null;
+  // The status page's hourly email window for this address (#10259).
+  invitationWindow: InvitationEmailWindowClaim | null;
   // Set as onCreateSuccess starts: from then on the email may have gone out.
   isSending: boolean;
 }
@@ -117,6 +122,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     const carryForward: PrivateUserCreateCarryForward = {
       invitationPermit: null,
+      invitationWindow: null,
       isSending: false,
     };
 
@@ -178,17 +184,39 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
-    carryForward.invitationPermit =
-      await PublicMessageRateLimit.assertTeamMaySend({
-        kind: TeamMessageKind.Invitation,
-        projectId: statusPage.projectId,
-        contacts: [PublicMessageRateLimit.forEmail(user.email)],
+    /*
+     * One invitation email per status page and address per hour (#10259): a
+     * SCIM create-delete-create loop creates the private user each time, but
+     * emails them only once per window. Within the window nothing is sent, so
+     * nothing is counted against the project's hourly limit.
+     */
+    const invitationWindow: InvitationEmailWindowClaim =
+      await InvitationEmailWindow.claimForStatusPage({
+        statusPageId: statusPageId,
+        email: user.email,
       });
+    carryForward.invitationWindow = invitationWindow;
+
+    if (!invitationWindow.isClaimed) {
+      return;
+    }
+
+    try {
+      carryForward.invitationPermit =
+        await PublicMessageRateLimit.assertTeamMaySend({
+          kind: TeamMessageKind.Invitation,
+          projectId: statusPage.projectId,
+          contacts: [PublicMessageRateLimit.forEmail(user.email)],
+        });
+    } catch (err) {
+      await invitationWindow.release();
+      throw err;
+    }
   }
 
   /*
    * A create that failed before onCreateSuccess began sent no invitation:
-   * the address gets its count back.
+   * the address gets its count back and the window closes.
    */
   @CaptureSpan()
   protected override async onCreateError(
@@ -202,8 +230,14 @@ export class Service extends ProjectReferencesService<Model> {
         | null
         | undefined;
 
-    if (carryForward?.invitationPermit && !carryForward.isSending) {
-      await carryForward.invitationPermit.giveBack();
+    if (carryForward && !carryForward.isSending) {
+      if (carryForward.invitationPermit) {
+        await carryForward.invitationPermit.giveBack();
+      }
+
+      if (carryForward.invitationWindow) {
+        await carryForward.invitationWindow.release();
+      }
     }
 
     return await super.onCreateError(error, onCreate, failedStatement);
@@ -459,6 +493,17 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     if (createdItem.isSsoUser) {
+      return createdItem;
+    }
+
+    /*
+     * Already emailed for this status page within the window (#10259): keep
+     * the newly created private user without sending another welcome email.
+     */
+    if (
+      carryForward?.invitationWindow &&
+      !carryForward.invitationWindow.isClaimed
+    ) {
       return createdItem;
     }
 

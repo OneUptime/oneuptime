@@ -2,6 +2,7 @@ import LlmCostBudget from "../../../../Models/DatabaseModels/LlmCostBudget";
 import { MetricPointType } from "../../../../Models/AnalyticsModels/Metric";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
+import LlmBudgetSpendSource from "../../../../Types/LlmObservability/LlmBudgetSpendSource";
 import ObjectID from "../../../../Types/ObjectID";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
 import { LlmUsageDimension } from "../../../../Types/Telemetry/LlmUsageApi";
@@ -417,6 +418,35 @@ describe("LlmCostBudgetEvaluator.buildBudgetMetricRows", () => {
     );
     expect(scopedAttributes[LLM_BUDGET_PROVIDER_ATTRIBUTE]).toBe("openai");
     expect(scopedAttributes[LLM_BUDGET_MODEL_ATTRIBUTE]).toBe("gpt-4o");
+  });
+
+  test("omits service label for a Provider accounts budget even if a pre-migration row still holds serviceId (#6557)", () => {
+    const serviceId: ObjectID = ObjectID.generate();
+    const rows: Array<JSONObject> =
+      LlmCostBudgetEvaluator.buildBudgetMetricRows({
+        budget: makeBudget({
+          spendSource: LlmBudgetSpendSource.Providers,
+          serviceId: serviceId,
+          llmSystem: "openai",
+          llmModel: "gpt-4o",
+        }),
+        spendInUSD: 12,
+        percentUsed: 12,
+        now: NOW,
+      });
+
+    for (const row of rows) {
+      const attributes: Record<string, string> = row["attributes"] as Record<
+        string,
+        string
+      >;
+      expect(attributes[LLM_BUDGET_SERVICE_ID_ATTRIBUTE]).toBeUndefined();
+      expect(attributes[LLM_BUDGET_PROVIDER_ATTRIBUTE]).toBe("openai");
+      expect(attributes[LLM_BUDGET_MODEL_ATTRIBUTE]).toBe("gpt-4o");
+      expect(row["attributeKeys"]).not.toContain(
+        LLM_BUDGET_SERVICE_ID_ATTRIBUTE,
+      );
+    }
   });
 
   test("the two rows share one point in time", () => {

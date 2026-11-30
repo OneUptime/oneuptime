@@ -70237,5 +70237,14 @@
   "Enter a valid URL.": "请输入有效的 URL。",
   "Optional display text": "可选显示文本",
   "Remove image": "移除图片",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。"
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。",
+  "A deleted data type": "已删除的数据类型",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "此服务器目前无法拨打电话，因此成员的电话步骤不会被发送。请联系服务器管理员设置短信和电话。",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "此服务器目前无法拨打电话，因此成员的电话步骤不会被发送。请在 Admin Dashboard 中设置短信和电话。",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "此服务器目前无法发送短信或拨打电话，因此成员的短信和电话步骤不会被发送。请联系服务器管理员设置短信和电话。",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "此服务器目前无法发送短信或拨打电话，因此成员的短信和电话步骤不会被发送。请在 Admin Dashboard 中设置短信和电话。",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "此服务器目前无法发送短信，因此成员的短信步骤不会被发送。请联系服务器管理员设置短信和电话。",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "此服务器目前无法发送短信，因此成员的短信步骤不会被发送。请在 Admin Dashboard 中设置短信和电话。",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "此服务器目前无法发送电子邮件，因此成员的电子邮件步骤不会被发送。请联系服务器管理员设置电子邮件。",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "此服务器目前无法发送电子邮件，因此成员的电子邮件步骤不会被发送。请在 Admin Dashboard 中设置电子邮件。"
 }

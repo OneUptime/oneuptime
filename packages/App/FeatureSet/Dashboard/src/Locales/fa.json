@@ -70237,5 +70237,14 @@
   "Enter a valid URL.": "یک نشانی معتبر وارد کنید.",
   "Optional display text": "متن نمایشی اختیاری",
   "Remove image": "حذف تصویر",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "خط را با #، -، 1.، [] یا > و سپس فاصله شروع کنید تا هنگام تایپ قالب‌بندی شود."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "خط را با #، -، 1.، [] یا > و سپس فاصله شروع کنید تا هنگام تایپ قالب‌بندی شود.",
+  "A deleted data type": "یک نوع داده حذف‌شده",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "این سرور الان نمی‌تواند تماس بگیرد، پس گام‌های تماس اعضا فرستاده نمی‌شوند. از مدیر سرور بخواهید پیامک و تماس را راه‌اندازی کند.",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "این سرور الان نمی‌تواند تماس بگیرد، پس گام‌های تماس اعضا فرستاده نمی‌شوند. پیامک و تماس را در Admin Dashboard راه‌اندازی کنید.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "این سرور الان نمی‌تواند پیامک بفرستد یا تماس بگیرد، پس گام‌های پیامک و تماس اعضا فرستاده نمی‌شوند. از مدیر سرور بخواهید پیامک و تماس را راه‌اندازی کند.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "این سرور الان نمی‌تواند پیامک بفرستد یا تماس بگیرد، پس گام‌های پیامک و تماس اعضا فرستاده نمی‌شوند. پیامک و تماس را در Admin Dashboard راه‌اندازی کنید.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "این سرور الان نمی‌تواند پیامک بفرستد، پس گام‌های پیامک اعضا فرستاده نمی‌شوند. از مدیر سرور بخواهید پیامک و تماس را راه‌اندازی کند.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "این سرور الان نمی‌تواند پیامک بفرستد، پس گام‌های پیامک اعضا فرستاده نمی‌شوند. پیامک و تماس را در Admin Dashboard راه‌اندازی کنید.",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "این سرور الان نمی‌تواند ایمیل بفرستد، پس گام‌های ایمیل اعضا فرستاده نمی‌شوند. از مدیر سرور بخواهید ایمیل را راه‌اندازی کند.",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "این سرور الان نمی‌تواند ایمیل بفرستد، پس گام‌های ایمیل اعضا فرستاده نمی‌شوند. ایمیل را در Admin Dashboard راه‌اندازی کنید."
 }
