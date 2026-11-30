@@ -18,10 +18,10 @@ export { readWriterWaitForAsyncInsertFromEnv } from "./TelemetryFanInWriter";
  * handleWriterInsert.
  *
  * Status contract (mirrored by TelemetryWriterClient's classification):
- * - 200: ClickHouse accepted the rows — into its async-insert buffer by
- *   default (ClickHouse owns flushing), or durably flushed when
- *   TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT=true or
- *   TELEMETRY_WAIT_FOR_ASYNC_INSERT=true on the writer pods.
+ * - 200: ClickHouse accepted the rows — durably flushed by default, or
+ *   into its async-insert buffer (ClickHouse owns flushing) when
+ *   TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT=false, or
+ *   TELEMETRY_WAIT_FOR_ASYNC_INSERT=false on the writer pods.
  * - 400: malformed request — never retried.
  * - 429: this pod is at its inflight request or byte cap — retry (load
  *   shedding runs BEFORE body reading/JSON parsing so saturated writer pods

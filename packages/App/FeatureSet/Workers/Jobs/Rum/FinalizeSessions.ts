@@ -2574,9 +2574,10 @@ export async function finalizeSessionWithTabs(data: {
   /*
    * wait_for_async_insert is forced on for this one row.
    *
-   * insertJsonRows defaults to wait_for_async_insert: 0, where the await
-   * resolves as soon as ClickHouse has accepted the row into its
-   * async-insert buffer — NOT when it is durable. The caller removes the
+   * insertJsonRows waits for the durable flush by default, but an
+   * installation can turn that off (TELEMETRY_WAIT_FOR_ASYNC_INSERT=false),
+   * and then the await resolves as soon as ClickHouse has accepted the row
+   * into its async-insert buffer — NOT when it is durable. The caller removes the
    * session's queue entries immediately after this resolves, so a buffer
    * flush failure would silently lose the header while the session is
    * already off the queue, leaving it provisional (zeroed aggregates) and
