@@ -4429,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "Vercel로 로그인했으며, Vercel은 본인 확인을 할 수 없습니다. Vercel에 다시 로그인하도록 요청할 수 없고, Vercel은 로그인한 시간을 알려 주지 않습니다.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "대신 다른 방법으로 로그인을 선택해 이메일로 받은 링크로 로그인하세요.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "대신 로그인 페이지의 비밀번호를 잊으셨나요?에서 비밀번호를 설정한 다음, 그 비밀번호로 본인 확인을 하세요.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "OneUptime 비밀번호를 설정한 적이 없나요? 로그인 페이지의 비밀번호를 잊으셨나요?에서 비밀번호를 설정한 다음, 그 비밀번호로 본인 확인을 하세요.",
   "Enter your password to delete your account.": "계정을 삭제하려면 비밀번호를 입력하세요.",
   "Enter your password and a code from your authenticator app to delete your account.": "계정을 삭제하려면 비밀번호와 인증 앱의 코드를 입력하세요.",
   "Enter your password, then use your security key, to delete your account.": "계정을 삭제하려면 비밀번호를 입력한 다음 보안 키를 사용하세요.",

@@ -45216,6 +45216,7 @@
   "Set a first report date to schedule one.": "برای زمان‌بندی گزارش، تاریخ اولین گزارش را تعیین کنید.",
   "Set a later expiry date in this key's details above, or send with another key.": "در جزئیات همین کلید در بالا تاریخ انقضای دیرتری بگذارید، یا با کلید دیگری بفرستید.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "به‌جای آن با «رمز عبور را فراموش کرده‌اید؟» در صفحه ورود یک رمز عبور بگذارید و سپس با آن هویت خود را تأیید کنید.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "هرگز برای OneUptime رمز عبور نگذاشته‌اید؟ با «رمز عبور را فراموش کرده‌اید؟» در صفحه ورود یک رمز عبور بگذارید و سپس با آن هویت خود را تأیید کنید.",
   "Set a reliability target, and know before you miss it.": "یک هدف قابلیت اطمینان تعیین کنید و پیش از آنکه به آن نرسید باخبر شوید.",
   "Set a warning or a critical value to color this column.": "برای رنگ‌آمیزی این ستون، آستانهٔ هشدار یا بحرانی را تعیین کنید.",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "appArmorProfile.type را RuntimeDefault یا Localhost کنید، یا آن را حذف کنید.",
