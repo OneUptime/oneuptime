@@ -1,4 +1,13 @@
 import FieldError from "../Forms/Fields/FieldError";
+import DateTimePickerPopover from "./DateTimePickerPopover";
+import {
+  WallClockDateTime,
+  formatWallClockForInput,
+  parsePastedDateInput,
+  parseWallClockFromDisplayValue,
+  wallClockToIsoString,
+} from "./DateTimePickerUtil";
+import "./DateTimePicker.css";
 // Tailwind
 import { Logger } from "../../Utils/Logger";
 import joinAriaIds from "../../Utils/AriaIds";
@@ -17,6 +26,7 @@ import React, {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -263,32 +273,40 @@ const Input: FunctionComponent<ComponentProps> = (
    * required.".
    */
   const errorId: string = `input-error-${useId()}`;
+  const datePickerPopoverId: string = `input-date-picker-${useId()}`;
+  const isDateInput: boolean =
+    props.type === InputType.DATE || props.type === InputType.DATETIME_LOCAL;
+  const hasDatePicker: boolean =
+    isDateInput && !props.readOnly && !props.disabled;
   const hasPasswordToggle: boolean =
     props.type === InputType.PASSWORD && props.showPasswordToggle === true;
+  const hasTrailingButton: boolean = hasPasswordToggle || hasDatePicker;
   const [isPasswordVisible, setIsPasswordVisible] = useState<boolean>(false);
+  const [isDatePickerOpen, setIsDatePickerOpen] = useState<boolean>(false);
   let className: string = "";
 
   const endPaddingClass: string =
-    props.error && hasPasswordToggle
+    props.error && hasTrailingButton
       ? "pr-16"
-      : props.error || hasPasswordToggle
+      : props.error || hasTrailingButton
         ? "pr-10"
         : "pr-3";
 
   /*
-   * Room at the field's end for the error's icon and/or password visibility
-   * button: pr-10 (or pr-16 when both sit together) in place of pr-3.
-   * Written beside pr-3 it never applied - Tailwind's stylesheet puts pr-3
-   * after pr-10 - so a value ran under the icon; on a Persian page an
-   * English value starts at the left, where the icon is.
+   * Room at the field's end for the error's icon and/or trailing action button
+   * (password visibility or calendar picker): pr-10 (or pr-16 when both sit
+   * together) in place of pr-3. Written beside pr-3 it never applied -
+   * Tailwind's stylesheet puts pr-3 after pr-10 - so a value ran under the
+   * icon; on a Persian page an English value starts at the left, where the
+   * icon is.
    */
   if (!props.className) {
     className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 ${endPaddingClass} text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:text-sm`;
   } else {
     className =
-      props.error && hasPasswordToggle
+      props.error && hasTrailingButton
         ? `${props.className} pr-16`
-        : props.error || hasPasswordToggle
+        : props.error || hasTrailingButton
           ? `${props.className} pr-10`
           : props.className;
   }
@@ -301,8 +319,9 @@ const Input: FunctionComponent<ComponentProps> = (
     className += " bg-gray-100 text-gray-500 cursor-not-allowed";
   }
 
-  const isDateInput: boolean =
-    props.type === InputType.DATE || props.type === InputType.DATETIME_LOCAL;
+  if (isDateInput) {
+    className += " oneuptime-date-input";
+  }
 
   /*
    * What is typed reads the way it is written (TypedTextDirection): an
@@ -411,6 +430,8 @@ const Input: FunctionComponent<ComponentProps> = (
   );
   const ref: React.MutableRefObject<HTMLInputElement | null> =
     useRef<HTMLInputElement | null>(null);
+  const wrapperRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isDateInput) {
@@ -480,9 +501,62 @@ const Input: FunctionComponent<ComponentProps> = (
     setValue(props.value ? props.value : props.initialValue || "");
   }, [props.value]);
 
+  useEffect((): void => {
+    if (!hasDatePicker && isDatePickerOpen) {
+      setIsDatePickerOpen(false);
+    }
+  }, [hasDatePicker, isDatePickerOpen]);
+
+  const selectedWallClock: WallClockDateTime | null =
+    useMemo((): WallClockDateTime | null => {
+      if (!isDateInput) {
+        return null;
+      }
+
+      return parseWallClockFromDisplayValue(displayValue);
+    }, [isDateInput, displayValue]);
+
+  const applyWallClockSelection: (parts: WallClockDateTime) => void = (
+    parts: WallClockDateTime,
+  ): void => {
+    const includeTime: boolean = props.type === InputType.DATETIME_LOCAL;
+    const includeSeconds: boolean = Boolean(
+      includeTime && props.showSecondsForDateTime,
+    );
+    const localInputValue: string = formatWallClockForInput(parts, {
+      includeTime,
+      includeSeconds,
+    });
+    const isoValue: string = wallClockToIsoString(parts, {
+      includeTime,
+      includeSeconds,
+    });
+
+    setDateDisplayValue(localInputValue);
+    setValue(isoValue);
+    if (ref.current) {
+      ref.current.value = localInputValue;
+    }
+    if (props.onChange) {
+      props.onChange(isoValue);
+    }
+  };
+
+  const handleClearDateSelection: () => void = (): void => {
+    setDateDisplayValue("");
+    setValue("");
+    if (ref.current) {
+      ref.current.value = "";
+    }
+    if (props.onChange) {
+      props.onChange("");
+    }
+  };
+
   return (
     <>
       <div
+        ref={wrapperRef}
         className={
           props.outerDivClassName ||
           `relative mt-2 mb-1 rounded-md shadow-sm w-full`
@@ -542,9 +616,42 @@ const Input: FunctionComponent<ComponentProps> = (
               }
             }
           }}
+          onPaste={
+            hasDatePicker
+              ? (event: React.ClipboardEvent<HTMLInputElement>): void => {
+                  const pastedText: string =
+                    event.clipboardData?.getData("text") || "";
+                  if (!pastedText.trim()) {
+                    return;
+                  }
+
+                  const parsed: WallClockDateTime | null = parsePastedDateInput(
+                    pastedText,
+                    {
+                      includeTime: props.type === InputType.DATETIME_LOCAL,
+                      includeSeconds: Boolean(props.showSecondsForDateTime),
+                      fallbackTime: selectedWallClock
+                        ? {
+                            hours: selectedWallClock.hours,
+                            minutes: selectedWallClock.minutes,
+                            seconds: selectedWallClock.seconds,
+                          }
+                        : null,
+                    },
+                  );
+
+                  if (!parsed) {
+                    return;
+                  }
+
+                  event.preventDefault();
+                  applyWallClockSelection(parsed);
+                }
+              : undefined
+          }
           tabIndex={props.tabIndex}
           onKeyDown={
-            props.onEnterPress || props.onKeyDown
+            props.onEnterPress || props.onKeyDown || hasDatePicker
               ? (event: React.KeyboardEvent<HTMLInputElement>) => {
                   props.onKeyDown?.(event);
 
@@ -553,6 +660,16 @@ const Input: FunctionComponent<ComponentProps> = (
                    * on Enter, say - has already decided what it means.
                    */
                   if (event.defaultPrevented) {
+                    return;
+                  }
+
+                  if (
+                    hasDatePicker &&
+                    ((event.altKey && event.key === "ArrowDown") ||
+                      event.key === "F4")
+                  ) {
+                    event.preventDefault();
+                    setIsDatePickerOpen(true);
                     return;
                   }
 
@@ -588,6 +705,61 @@ const Input: FunctionComponent<ComponentProps> = (
             }
           }}
         />
+
+        {hasDatePicker && (
+          <button
+            type="button"
+            onClick={(): void => {
+              setIsDatePickerOpen((open: boolean): boolean => {
+                return !open;
+              });
+            }}
+            aria-label={translateString(
+              props.type === InputType.DATETIME_LOCAL
+                ? "Open date and time picker"
+                : "Open date picker",
+            )}
+            aria-haspopup="dialog"
+            aria-expanded={isDatePickerOpen}
+            aria-controls={isDatePickerOpen ? datePickerPopoverId : undefined}
+            data-testid={
+              props.dataTestId
+                ? `${props.dataTestId}-picker-toggle`
+                : "date-picker-toggle"
+            }
+            className={`oneuptime-date-picker-trigger absolute inset-y-px ${
+              props.error ? "right-9 rounded-md" : "right-px rounded-r-md"
+            } flex items-center bg-white px-2.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
+              isDatePickerOpen
+                ? "bg-indigo-50 text-indigo-600"
+                : "text-gray-500 hover:bg-gray-50 hover:text-indigo-600"
+            }`}
+          >
+            <span aria-hidden="true">
+              <Icon icon={IconProp.Calendar} className="h-4 w-4" />
+            </span>
+          </button>
+        )}
+
+        {hasDatePicker && isDatePickerOpen && (
+          <DateTimePickerPopover
+            id={datePickerPopoverId}
+            anchorRef={wrapperRef}
+            ownerRef={wrapperRef}
+            includeTime={props.type === InputType.DATETIME_LOCAL}
+            includeSeconds={Boolean(
+              props.type === InputType.DATETIME_LOCAL &&
+                props.showSecondsForDateTime,
+            )}
+            selected={selectedWallClock}
+            onSelect={applyWallClockSelection}
+            onClear={handleClearDateSelection}
+            onClose={(): void => {
+              setIsDatePickerOpen(false);
+            }}
+            dataTestId={props.dataTestId}
+          />
+        )}
 
         {hasPasswordToggle && (
           <button
