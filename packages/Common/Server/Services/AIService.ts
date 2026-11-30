@@ -1944,12 +1944,19 @@ export class Service extends BaseService {
         llmLog: savedLog,
       };
     } catch (error) {
-      const rawErrorMessage: string =
-        error instanceof Error ? error.message : String(error);
+      /*
+       * Keep no provider error details when the caller asked not to; for all
+       * other callers, keep only a safe first line with no quoted text so a
+       * provider echoing the prompt never lands in LlmLog, which every member
+       * of the project can read (#10457).
+       */
       const errorMessage: string =
         request.storeErrorDetails === false
           ? LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS
-          : rawErrorMessage;
+          : LLMService.formatProviderErrorForLog(
+              error,
+              LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS,
+            );
 
       /*
        * Log the error without persisting private provider details when asked.
