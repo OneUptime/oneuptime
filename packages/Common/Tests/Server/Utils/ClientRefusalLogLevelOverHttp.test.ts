@@ -19,6 +19,7 @@ import Express, {
 import logger from "../../../Server/Utils/Logger";
 import Response from "../../../Server/Utils/Response";
 import StartServer from "../../../Server/Utils/StartServer";
+import Telemetry from "../../../Server/Utils/Telemetry";
 import AppMetrics from "../../../Server/Utils/Telemetry/AppMetrics";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import Exception from "../../../Types/Exception/Exception";
@@ -206,6 +207,7 @@ beforeEach(() => {
       .mockImplementation((): void => {});
   }
 
+  jest.spyOn(Telemetry, "isMetricsEnabled").mockReturnValue(true);
   jest.spyOn(AppMetrics, "getHttpRequestCounter").mockReturnValue({
     add: (
       _value: number,

@@ -104,6 +104,10 @@ const MARKDOWN_COLUMNS_ADDED_LATER: Array<string> = [
   "DataSecurityAiProposal.proofMarkdown",
   "DataSecurityAiProposal.reasonMarkdown",
   "DataSecurityAiProposal.undoMarkdown",
+  // Form submission conversation messages (#11533) came after the backfill.
+  "FormSubmissionMessage.message",
+  // Service catalog custom fields (#11677) came after the backfill.
+  "Service.customFields",
 ];
 
 async function statementsFor(

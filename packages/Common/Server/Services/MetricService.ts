@@ -1070,7 +1070,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       const databaseName: string =
         this.database.getDatasourceOptions().database!;
 
-      const statement: Statement = SQL`SELECT name, any(metricPointType) AS metricPointType FROM `;
+      const statement: Statement = SQL`SELECT name, any(metricPointType) AS resolvedMetricPointType FROM `;
       statement.append(`${databaseName}.${this.model.tableName}`);
       statement.append(
         SQL` WHERE projectId = ${{
@@ -1100,7 +1100,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       const foundByName: Map<string, string | null> = new Map();
       for (const row of responseJSON.data || []) {
         const name: unknown = row["name"];
-        const pt: unknown = row["metricPointType"];
+        const pt: unknown = row["resolvedMetricPointType"];
         if (typeof name === "string") {
           foundByName.set(name, typeof pt === "string" ? pt : null);
         }

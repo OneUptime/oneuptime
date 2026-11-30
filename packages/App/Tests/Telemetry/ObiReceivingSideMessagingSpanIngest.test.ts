@@ -1684,7 +1684,7 @@ describe("the stored kind is decided once, before the evaluation row", () => {
       .replace(/\s+/g, " ");
   }
 
-  test("normalizeObiReceivingSideMessagingSpanKind wraps the only mapSpanKind call, ahead of buildSpanEvaluationRow", () => {
+  test("normalizeObiReceivingSideMessagingSpanKind wraps the only mapSpanKind call, ahead of buildSpanRow", () => {
     const source: string = readTracesService();
     const normalized: string =
       'const spanKind: SpanKind = openStackSpan ? (openStackSpan.kind as SpanKind) : normalizeObiReceivingSideMessagingSpanKind({ kind: OtelTracesIngestService.mapSpanKind(span["kind"]), attributes: spanAttributes, });';
@@ -1695,7 +1695,7 @@ describe("the stored kind is decided once, before the evaluation row", () => {
       source.indexOf("const spanAttributes:"),
     );
     expect(source.indexOf(normalized)).toBeLessThan(
-      source.indexOf("this.buildSpanEvaluationRow({"),
+      source.indexOf("this.buildSpanRow({"),
     );
     expect(source).toContain("kind: spanKind,");
   });

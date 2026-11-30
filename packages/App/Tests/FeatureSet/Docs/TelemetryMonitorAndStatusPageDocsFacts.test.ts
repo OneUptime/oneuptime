@@ -993,14 +993,15 @@ describe("the window a count looks back over", () => {
 
 describe("what each filter matches", () => {
   it("text filters are a substring search, which the analytics database runs ignoring case", () => {
-    expect(
-      oneLine(
-        readSource(
-          "Common/Server/Utils/AnalyticsDatabase/StatementGenerator.ts",
-        ),
-      ),
-    ).toContain(
-      "} else if (value instanceof Search) { whereStatement.append( SQL`AND ${columnRef(key)} ILIKE",
+    const generatorSource: string = oneLine(
+      readSource("Common/Server/Utils/AnalyticsDatabase/StatementGenerator.ts"),
+    );
+    const searchBranch: string = generatorSource.slice(
+      generatorSource.indexOf("} else if (value instanceof Search) {"),
+    );
+
+    expect(searchBranch).toContain(
+      "whereStatement.append( SQL`AND ${columnRef(key)} ILIKE",
     );
   });
 

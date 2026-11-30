@@ -143,6 +143,7 @@ describe("the model says the same", () => {
       getMetadataArgsStorage().indices.find((index: IndexMetadataArgs) => {
         return (
           index.target === TeamMember &&
+          !index.where &&
           Array.isArray(index.columns) &&
           (index.columns as Array<string>).includes("userId")
         );

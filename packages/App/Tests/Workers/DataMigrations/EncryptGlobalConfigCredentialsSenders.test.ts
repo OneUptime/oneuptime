@@ -114,11 +114,13 @@ jest.mock("Common/Server/Utils/DataSource/EgressGuard", () => {
   const actual: {
     default: {
       createPinnedLookup: (...args: Array<unknown>) => unknown;
+      createPinnedLookupForTarget: (...args: Array<unknown>) => unknown;
       createPinnedAgents: (...args: Array<unknown>) => unknown;
     };
   } = jest.requireActual("Common/Server/Utils/DataSource/EgressGuard") as {
     default: {
       createPinnedLookup: (...args: Array<unknown>) => unknown;
+      createPinnedLookupForTarget: (...args: Array<unknown>) => unknown;
       createPinnedAgents: (...args: Array<unknown>) => unknown;
     };
   };
@@ -136,6 +138,8 @@ jest.mock("Common/Server/Utils/DataSource/EgressGuard", () => {
         actual.default,
       ),
       createPinnedLookup: actual.default.createPinnedLookup,
+      createPinnedLookupForTarget:
+        actual.default.createPinnedLookupForTarget.bind(actual.default),
     },
   };
 });

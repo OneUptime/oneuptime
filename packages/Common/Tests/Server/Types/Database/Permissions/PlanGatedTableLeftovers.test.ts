@@ -147,6 +147,7 @@ const RESTRICTION_COLUMN: RegExp = /^is(Block|Deny|Excluded?)/;
  * switched off. A table with no switch is stopped by deleting its records.
  */
 const SWITCHABLE_TABLES: ReadonlyArray<string> = [
+  "ApiKey",
   "AuditLogExport",
   "DashboardOIDC",
   "DashboardSSO",
@@ -807,7 +808,7 @@ describe("the table-level permission check hands the update's data to the plan c
           type,
           data,
         );
-      }).toThrow("You do not have permissions");
+      }).toThrow("You do not have permission to");
     }
   });
 });

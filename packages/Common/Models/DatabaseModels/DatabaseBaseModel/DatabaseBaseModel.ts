@@ -634,7 +634,15 @@ export default class DatabaseBaseModel extends BaseEntity {
   public getColumnAccessControlFor(
     columnName: string,
   ): ColumnAccessControl | null {
-    return getMergedColumnAccessControlReadonly(this)[columnName] || null;
+    const dictionary: Readonly<Dictionary<ColumnAccessControl>> =
+      this.getColumnAccessControlForAllColumns ===
+      DatabaseBaseModel.prototype.getColumnAccessControlForAllColumns
+        ? getMergedColumnAccessControlReadonly(this)
+        : this.getColumnAccessControlForAllColumns();
+
+    return Object.prototype.hasOwnProperty.call(dictionary, columnName)
+      ? dictionary[columnName] || null
+      : null;
   }
 
   public getColumnAccessControlForAllColumns(): Dictionary<ColumnAccessControl> {

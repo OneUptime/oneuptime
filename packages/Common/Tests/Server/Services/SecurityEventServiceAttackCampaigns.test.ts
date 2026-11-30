@@ -13,6 +13,7 @@ import {
 } from "../../../Types/SecurityEvent/SecurityAttackCampaign";
 import SecurityEventRequestOutcome from "../../../Types/SecurityEvent/SecurityEventRequestOutcome";
 import { getJestSpyOn } from "../../Spy";
+import { readStatementValues } from "../../Helpers/StatementEcho";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 
 /*
@@ -491,7 +492,7 @@ describe("SecurityEventService.findCampaignOfAddress (#10354)", () => {
       expect(query).not.toContain("/.env");
     }
 
-    const otherValues: Array<unknown> = Object.values(others.query_params);
+    const otherValues: Array<unknown> = readStatementValues(others);
     expect(otherValues).toContainEqual([
       "35.205.11.131",
       "::ffff:35.205.11.131",

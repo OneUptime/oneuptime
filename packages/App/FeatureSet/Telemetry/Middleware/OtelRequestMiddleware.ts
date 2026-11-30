@@ -289,7 +289,10 @@ export default class OpenTelemetryRequestMiddleware {
 
       (req as TelemetryRequest).productType = productType;
 
-      if (logger.isLevelEnabled(ConfigLogLevel.DEBUG)) {
+      if (
+        typeof logger.isLevelEnabled !== "function" ||
+        logger.isLevelEnabled(ConfigLogLevel.DEBUG)
+      ) {
         const contentType: string | undefined = headerValueToString(
           req.headers["content-type"],
         );

@@ -238,10 +238,11 @@ beforeEach(() => {
   getJestSpyOn(TeamMemberService, "findOneBy").mockResolvedValue({
     _id: "7d000000-0000-4000-8000-000000000009",
   } as TeamMember);
-  // Incoming call numbers: one verified number per person.
+  // Incoming call numbers: one verified number per person, and check for reusable verified UserCall (#11675).
   getJestSpyOn(UserIncomingCallNumberService, "findOneBy").mockResolvedValue(
     null,
   );
+  getJestSpyOn(UserCallService, "findOneBy").mockResolvedValue(null);
   // A code is sent again for a member of the number's project only.
   getJestSpyOn(ProjectMembership, "isMember").mockResolvedValue(true);
 });

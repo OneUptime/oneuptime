@@ -46,6 +46,7 @@ const USER_ID: ObjectID = new ObjectID("22222222-2222-4222-8222-222222222222");
 
 const RESOURCE_OWNER_EVENTS: Array<NotificationSettingEventType> = [
   NotificationSettingEventType.SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION,
+  NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION,
   NotificationSettingEventType.SEND_DASHBOARD_OWNER_ADDED_NOTIFICATION,
   NotificationSettingEventType.SEND_WORKFLOW_OWNER_ADDED_NOTIFICATION,
   NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION,
@@ -108,7 +109,7 @@ describe("the resource owner settings' defaults", () => {
     },
   );
 
-  test("addResourceOwnerNotificationSettings seeds exactly the nine, each once", async () => {
+  test("addResourceOwnerNotificationSettings seeds exactly the ten, each once", async () => {
     await UserNotificationSettingService.addResourceOwnerNotificationSettings(
       USER_ID,
       PROJECT_ID,
@@ -122,7 +123,7 @@ describe("the resource owner settings' defaults", () => {
     expect(UserNotificationSettingService.create).toHaveBeenCalledTimes(
       RESOURCE_OWNER_EVENTS.length,
     );
-    expect(RESOURCE_OWNER_EVENTS).toHaveLength(9);
+    expect(RESOURCE_OWNER_EVENTS).toHaveLength(10);
   });
 
   test.each(RESOURCE_OWNER_EVENTS)(

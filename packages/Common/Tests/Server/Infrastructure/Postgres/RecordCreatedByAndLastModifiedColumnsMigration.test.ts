@@ -233,11 +233,22 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "ShownImage",
     migration: "1809187821478-AddShownImages.ts",
   },
+  // Form submission followers and conversation messages (#11533).
+  ...["FormSubmissionFollower", "FormSubmissionMessage"].map(
+    (table: string): { table: string; migration: string } => {
+      return { table, migration: "1809188000000-AddFormFollowUps.ts" };
+    },
+  ),
   // A vCenter's, a cluster's, an ESXi host's or a VM's own health rules (#11469).
   {
     table: "VMwareHealthRuleOverride",
     migration:
       "1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods.ts",
+  },
+  // Service catalog custom field definitions (#11677).
+  {
+    table: "ServiceCustomField",
+    migration: "1809188140000-AddServiceCatalogMetadataAndCustomFields.ts",
   },
 ];
 

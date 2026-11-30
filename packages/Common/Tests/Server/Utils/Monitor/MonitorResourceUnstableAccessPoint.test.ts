@@ -26,7 +26,9 @@ import IncidentStateService from "../../../../Server/Services/IncidentStateServi
 import MetricService, {
   MonitorCheckCondition,
   MonitorCheckSummaryRow,
+  MonitorWindowAggregate,
 } from "../../../../Server/Services/MetricService";
+import { aggregateSamplesInMemory } from "./Criteria/MonitorWindowAggregateTestHelper";
 import MonitorProbeService from "../../../../Server/Services/MonitorProbeService";
 import MonitorService from "../../../../Server/Services/MonitorService";
 import MonitorStatusService from "../../../../Server/Services/MonitorStatusService";
@@ -431,49 +433,72 @@ describe("A flapping access point is unstable, and one that is down is an outage
           });
         }
       });
+    const readRowsInMemory: (
+      read: Omit<
+        Parameters<typeof MetricService.readMonitorWindowRows>[0],
+        "limit"
+      >,
+    ) => Array<Metric> = (
+      read: Omit<
+        Parameters<typeof MetricService.readMonitorWindowRows>[0],
+        "limit"
+      >,
+    ): Array<Metric> => {
+      const attributes: Record<string, string | Array<string>> =
+        read.attributes || {};
+
+      return store
+        .filter((row: StoredRow): boolean => {
+          return (
+            row.name === read.metricName &&
+            row.primaryEntityId === read.monitorId.toString() &&
+            row.time.getTime() >= read.windowStart.getTime() &&
+            row.time.getTime() <= read.windowEnd.getTime() &&
+            row.value !== null &&
+            Object.entries(attributes).every(
+              ([key, value]: [string, string | Array<string>]): boolean => {
+                /*
+                 * A list is any of its values, a missing key read as "",
+                 * as the analytics query reads a map: a one-step
+                 * monitor's step, or no step (#10906).
+                 */
+                const stored: string = String(row.attributes[key] ?? "");
+
+                return Array.isArray(value)
+                  ? value.includes(stored)
+                  : stored === value;
+              },
+            )
+          );
+        })
+        .sort((a: StoredRow, b: StoredRow): number => {
+          return b.time.getTime() - a.time.getTime();
+        })
+        .map((row: StoredRow): Metric => {
+          const metric: Metric = new Metric();
+          metric.value = row.value ?? undefined;
+          metric.time = row.time;
+          metric.attributes = row.attributes;
+          return metric;
+        });
+    };
+
     jest
       .spyOn(MetricService, "readMonitorWindowRows")
       .mockImplementation(
         async (
           read: Parameters<typeof MetricService.readMonitorWindowRows>[0],
         ): Promise<Array<Metric>> => {
-          const attributes: Record<string, string | Array<string>> =
-            read.attributes || {};
-
-          return store
-            .filter((row: StoredRow): boolean => {
-              return (
-                row.name === read.metricName &&
-                row.primaryEntityId === read.monitorId.toString() &&
-                row.time.getTime() >= read.windowStart.getTime() &&
-                row.time.getTime() <= read.windowEnd.getTime() &&
-                row.value !== null &&
-                Object.entries(attributes).every(
-                  ([key, value]: [string, string | Array<string>]): boolean => {
-                    /*
-                     * A list is any of its values, a missing key read as "",
-                     * as the analytics query reads a map: a one-step
-                     * monitor's step, or no step (#10906).
-                     */
-                    const stored: string = String(row.attributes[key] ?? "");
-
-                    return Array.isArray(value)
-                      ? value.includes(stored)
-                      : stored === value;
-                  },
-                )
-              );
-            })
-            .sort((a: StoredRow, b: StoredRow): number => {
-              return b.time.getTime() - a.time.getTime();
-            })
-            .map((row: StoredRow): Metric => {
-              const metric: Metric = new Metric();
-              metric.value = row.value ?? undefined;
-              metric.time = row.time;
-              metric.attributes = row.attributes;
-              return metric;
-            });
+          return readRowsInMemory(read);
+        },
+      );
+    jest
+      .spyOn(MetricService, "aggregateMonitorWindow")
+      .mockImplementation(
+        async (
+          read: Parameters<typeof MetricService.aggregateMonitorWindow>[0],
+        ): Promise<MonitorWindowAggregate> => {
+          return aggregateSamplesInMemory(readRowsInMemory(read), read);
         },
       );
     jest

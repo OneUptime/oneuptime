@@ -158,7 +158,7 @@ describe("an archived status page is not served", () => {
       statusPage({ isPublicStatusPage: true, isArchived: false }),
     );
 
-    expect(result).toEqual({ hasReadAccess: true });
+    expect(result).toEqual({ hasReadAccess: true, isOpenToEveryone: true });
   });
 
   it("unarchiving puts the page back: the same page, no longer archived, is served", async () => {

@@ -226,10 +226,11 @@ describe.each(KINDS)(
       expect(world.written).toEqual(["delete"]);
       expect(posted).toEqual([]);
       expectCauseLoggedFor([RECORD_ID, OTHER_RECORD_ID]);
-      expect(world.realtime).toEqual([
-        `Delete ${RECORD_ID}`,
-        `Delete ${OTHER_RECORD_ID}`,
-      ]);
+      expect(world.realtime).toEqual(
+        new kind.modelType().enableRealtimeEventsOn?.delete
+          ? [`Delete ${RECORD_ID}`, `Delete ${OTHER_RECORD_ID}`]
+          : [],
+      );
       expect(audited).toEqual([
         `delete ${RECORD_ID}`,
         `delete ${OTHER_RECORD_ID}`,
@@ -274,11 +275,15 @@ describe.each(KINDS)(
               "its incident",
             ],
       );
-      expect(world.realtime).toEqual([
-        `Create ${RECORD_ID}`,
-        `Update ${RECORD_ID}`,
-        `Delete ${RECORD_ID}`,
-      ]);
+      expect(world.realtime).toEqual(
+        new kind.modelType().enableRealtimeEventsOn?.delete
+          ? [
+              `Create ${RECORD_ID}`,
+              `Update ${RECORD_ID}`,
+              `Delete ${RECORD_ID}`,
+            ]
+          : [`Create ${RECORD_ID}`, `Update ${RECORD_ID}`],
+      );
       expect(audited).toEqual([
         `create ${RECORD_ID}`,
         `update ${RECORD_ID}`,
@@ -319,11 +324,15 @@ describe.each(KINDS)(
         `${table.toLowerCase()} on-delete ${RECORD_ID}`,
       ]);
       expect(loggedCauses()).toEqual([]);
-      expect(world.realtime).toEqual([
-        `Create ${RECORD_ID}`,
-        `Update ${RECORD_ID}`,
-        `Delete ${RECORD_ID}`,
-      ]);
+      expect(world.realtime).toEqual(
+        new kind.modelType().enableRealtimeEventsOn?.delete
+          ? [
+              `Create ${RECORD_ID}`,
+              `Update ${RECORD_ID}`,
+              `Delete ${RECORD_ID}`,
+            ]
+          : [`Create ${RECORD_ID}`, `Update ${RECORD_ID}`],
+      );
       expect(audited).toEqual([
         `create ${RECORD_ID}`,
         `update ${RECORD_ID}`,

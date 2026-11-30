@@ -3,6 +3,7 @@ import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import Metric from "Common/Models/AnalyticsModels/Metric";
+import MetricItemAggMV1m from "Common/Models/AnalyticsModels/MetricItemAggMV1m";
 import Span from "Common/Models/AnalyticsModels/Span";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
@@ -152,9 +153,14 @@ async function createTable(
   );
 
   await client.command({
-    query: `CREATE TABLE ${database}.${model.tableName} (${columns.query}) ENGINE = MergeTree PARTITION BY (${model.partitionKey}) ORDER BY (${model.sortKeys.join(", ")})`,
+    query: `CREATE TABLE ${database}.${model.tableName} (${columns.query}) ENGINE = ${model.tableEngine} PARTITION BY (${model.partitionKey}) PRIMARY KEY (${model.primaryKeys.join(", ")}) ORDER BY (${model.sortKeys.join(", ")})`,
     query_params: columns.query_params,
   });
+
+  // A rollup's own view, read from the table it is written for.
+  for (const view of model.materializedViews || []) {
+    await client.command({ query: view.query });
+  }
 }
 
 interface ServiceConnection {
@@ -238,6 +244,11 @@ integration("AI provider usage and chat imports against ClickHouse", () => {
       client,
       clickhouse,
       Metric as unknown as { new (): AnalyticsBaseModel },
+    );
+    await createTable(
+      client,
+      clickhouse,
+      MetricItemAggMV1m as unknown as { new (): AnalyticsBaseModel },
     );
     await createTable(
       client,

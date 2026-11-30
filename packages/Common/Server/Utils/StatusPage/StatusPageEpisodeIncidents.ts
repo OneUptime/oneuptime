@@ -91,6 +91,12 @@ export default class StatusPageEpisodeIncidents {
     projectId: ObjectID;
     episodeIds: Array<ObjectID | string>;
     monitorsOnStatusPage: Array<ObjectID>;
+    /*
+     * Optional pre-loaded episode members covering every shown incident of this
+     * status page (when the caller already queried IncidentEpisodeMember for
+     * those incidents), avoiding a duplicate IncidentEpisodeMember read.
+     */
+    preloadedMembers?: Array<IncidentEpisodeMember> | undefined;
   }): Promise<Map<string, Array<Incident>>> {
     const incidentsByEpisode: Map<string, Array<Incident>> = new Map();
 
@@ -109,26 +115,34 @@ export default class StatusPageEpisodeIncidents {
       return incidentsByEpisode;
     }
 
-    const members: Array<IncidentEpisodeMember> =
-      await IncidentEpisodeMemberService.findBy({
-        query: {
-          incidentEpisodeId: QueryHelper.any(
-            episodeIds.map((id: string): ObjectID => {
-              return new ObjectID(id);
-            }),
-          ),
-          projectId: data.projectId,
-        },
-        select: {
-          incidentEpisodeId: true,
-          incidentId: true,
-        },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        props: {
-          isRoot: true,
-        },
-      });
+    const members: Array<IncidentEpisodeMember> = data.preloadedMembers
+      ? data.preloadedMembers.filter(
+          (member: IncidentEpisodeMember): boolean => {
+            const episodeId: string | undefined = normalizeId(
+              member.incidentEpisodeId,
+            );
+            return Boolean(episodeId && incidentsByEpisode.has(episodeId));
+          },
+        )
+      : await IncidentEpisodeMemberService.findBy({
+          query: {
+            incidentEpisodeId: QueryHelper.any(
+              episodeIds.map((id: string): ObjectID => {
+                return new ObjectID(id);
+              }),
+            ),
+            projectId: data.projectId,
+          },
+          select: {
+            incidentEpisodeId: true,
+            incidentId: true,
+          },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: {
+            isRoot: true,
+          },
+        });
 
     const memberIncidentIds: Array<string> = [];
 

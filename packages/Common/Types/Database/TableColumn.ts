@@ -260,15 +260,6 @@ export const getTableColumn: GetTableColumnFunction = <T extends BaseModel>(
   target: T,
   propertyKey: string,
 ): TableColumnMetadata => {
-  const result: {
-    dictionary: Dictionary<TableColumnMetadata>;
-    isClassCache: boolean;
-  } = readTableColumns(target);
-
-  if (result.isClassCache) {
-    return result.dictionary[propertyKey] as TableColumnMetadata;
-  }
-
   return resolveModelType(
     Reflect.getMetadata(
       tableColumn,
@@ -331,7 +322,9 @@ function readTableColumns<T extends BaseModel>(
 
   const canonical: T | null = getCanonicalModelInstance(target);
   const metadataSource: T = canonical || target;
-  const dictonary: Dictionary<TableColumnMetadata> = {};
+  const dictonary: Dictionary<TableColumnMetadata> = Object.create(
+    null,
+  ) as Dictionary<TableColumnMetadata>;
   const keys: Array<string> = Object.keys(metadataSource);
 
   for (const key of keys) {

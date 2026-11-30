@@ -7,6 +7,8 @@ import { DataSource, EntityManager } from "typeorm";
 const PENDING_MEMBERSHIPS_STATEMENTS: Array<string> = [
   PendingInviteeProfiles.getPendingMembershipsStatement({ userId: "" }),
   PendingInviteeProfiles.getPendingMembershipsStatement({ projectId: "" }),
+  PendingInviteeProfiles.getProjectPendingInviteesStatement(),
+  `SELECT DISTINCT "projectId" FROM "TeamMember" WHERE "userId" = $1::uuid AND "deletedAt" IS NULL`,
 ];
 
 /*
@@ -54,6 +56,8 @@ export function useInMemoryLimitTransactions(data: {
       ) => Promise<unknown>)
     | undefined;
 }): LimitTransactions {
+  PendingInviteeProfiles.clearCache();
+
   const log: LimitTransactions = { events: [], opened: 0 };
 
   const manager: EntityManager = {
