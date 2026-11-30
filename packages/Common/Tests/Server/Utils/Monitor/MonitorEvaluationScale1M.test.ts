@@ -269,7 +269,7 @@ describe("Monitor Evaluation 1M+ Scale Optimizations (#11746)", () => {
 
       await MonitorService.compareAndSetColumnsByIdWithoutHooks({
         id: MONITOR_ID,
-        expected: { currentMonitorStatusId: ObjectID.generate() },
+        expectedData: { currentMonitorStatusId: ObjectID.generate() },
         data: { currentMonitorStatusId: ObjectID.generate() },
       });
       expect(invalidateSpy).toHaveBeenCalledTimes(2);
@@ -277,7 +277,7 @@ describe("Monitor Evaluation 1M+ Scale Optimizations (#11746)", () => {
       compareAndSetSpy.mockResolvedValueOnce(false);
       await MonitorService.compareAndSetColumnsByIdWithoutHooks({
         id: MONITOR_ID,
-        expected: { currentMonitorStatusId: ObjectID.generate() },
+        expectedData: { currentMonitorStatusId: ObjectID.generate() },
         data: { currentMonitorStatusId: ObjectID.generate() },
       });
       expect(invalidateSpy).toHaveBeenCalledTimes(2);
