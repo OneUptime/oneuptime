@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { MigrationInterface, QueryRunner } from "typeorm";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
-import { AddMonitorCronJobRunState1809187452020 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187452020-AddMonitorCronJobRunState";
+import { AddMonitorCronJobRunState1809188420010 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188420010-AddMonitorCronJobRunState";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 import Permission from "../../../../Types/Permission";
@@ -25,11 +25,11 @@ import ModelImportExport from "../../../../Utils/ModelImportExport";
  * model.
  */
 
-const MIGRATION_TIMESTAMP: string = "1809187452020";
+const MIGRATION_TIMESTAMP: string = "1809188420010";
 const MIGRATION_BASE_NAME: string = "AddMonitorCronJobRunState";
 const MIGRATION_CLASS_NAME: string = `${MIGRATION_BASE_NAME}${MIGRATION_TIMESTAMP}`;
 const PREVIOUS_MIGRATION: string =
-  "AddSecurityCaseAiNextLookIndex1809187452010";
+  "AddCollaborativePostmortems1809188420000";
 
 const MIGRATION_DIRECTORY: string = path.join(
   __dirname,
@@ -44,7 +44,7 @@ async function statementsOf(direction: "up" | "down"): Promise<Array<string>> {
     },
   } as unknown as QueryRunner;
   const migration: MigrationInterface =
-    new AddMonitorCronJobRunState1809187452020();
+    new AddMonitorCronJobRunState1809188420010();
 
   if (direction === "up") {
     await migration.up(runner);
@@ -55,7 +55,7 @@ async function statementsOf(direction: "up" | "down"): Promise<Array<string>> {
   return statements;
 }
 
-describe("AddMonitorCronJobRunState1809187452020", () => {
+describe("AddMonitorCronJobRunState1809188420010", () => {
   test("adds cronJobRunState to Monitor, a nullable jsonb with no default", async () => {
     expect(await statementsOf("up")).toEqual([
       `ALTER TABLE "Monitor" ADD "cronJobRunState" jsonb`,
@@ -124,7 +124,7 @@ describe("AddMonitorCronJobRunState1809187452020", () => {
         return name === MIGRATION_CLASS_NAME;
       }),
     ).toHaveLength(1);
-    expect(new AddMonitorCronJobRunState1809187452020().name).toBe(
+    expect(new AddMonitorCronJobRunState1809188420010().name).toBe(
       MIGRATION_CLASS_NAME,
     );
 

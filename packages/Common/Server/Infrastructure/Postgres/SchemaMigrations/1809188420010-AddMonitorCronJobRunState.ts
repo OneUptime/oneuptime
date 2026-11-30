@@ -10,10 +10,10 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * A nullable column with no default: adding it does not rewrite the table,
  * and it stays empty on every monitor that is not a Cron Job.
  */
-export class AddMonitorCronJobRunState1809187452020
+export class AddMonitorCronJobRunState1809188420010
   implements MigrationInterface
 {
-  public name: string = "AddMonitorCronJobRunState1809187452020";
+  public name: string = "AddMonitorCronJobRunState1809188420010";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
