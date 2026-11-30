@@ -45,7 +45,7 @@ import AIRunEventService from "../../../Services/AIRunEventService";
 import AIRunService from "../../../Services/AIRunService";
 import AIRunEvent from "../../../../Models/DatabaseModels/AIRunEvent";
 import logger from "../../Logger";
-import {
+import LLMService, {
   LLMMessage,
   LLMToolCall,
   LLMToolDefinition,
@@ -3065,29 +3065,46 @@ export default class ChatAgentRunner {
       return;
     }
 
-    const response: AILogResponse = await AIService.executeWithLogging({
-      projectId: request.projectId,
-      userId: request.userId,
-      aiRunId: request.aiRunId,
-      conversationId: request.conversationId,
-      llmProviderId: request.llmProviderId,
-      feature: CHAT_TITLE_FEATURE,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You title conversations. Reply with ONLY a concise 3-8 word title for the conversation — no quotes, no trailing punctuation, no explanation.",
-        },
-        {
-          role: "user",
-          content: `Title a conversation that starts with this user message:\n\n${firstMessageText}`,
-        },
-      ],
-      maxTokens: TITLE_MAX_OUTPUT_TOKENS,
-      temperature: TEMPERATURE,
-      // Same privacy rule as the chat itself: LlmLog is project-readable.
-      storeContentPreviews: false,
-    });
+    const requestTitle: (maxTokens: number) => Promise<AILogResponse> = async (
+      maxTokens: number,
+    ): Promise<AILogResponse> => {
+      return await AIService.executeWithLogging({
+        projectId: request.projectId,
+        userId: request.userId,
+        aiRunId: request.aiRunId,
+        conversationId: request.conversationId,
+        llmProviderId: request.llmProviderId,
+        feature: CHAT_TITLE_FEATURE,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You title conversations. Reply with ONLY a concise 3-8 word title for the conversation — no quotes, no trailing punctuation, no explanation.",
+          },
+          {
+            role: "user",
+            content: `Title a conversation that starts with this user message:\n\n${firstMessageText}`,
+          },
+        ],
+        maxTokens: maxTokens,
+        temperature: TEMPERATURE,
+        // Same privacy rule as the chat itself: LlmLog is project-readable.
+        storeContentPreviews: false,
+      });
+    };
+
+    let response: AILogResponse = await requestTitle(TITLE_MAX_OUTPUT_TOKENS);
+
+    /*
+     * A reasoning model called with the tight title cap may spend it thinking
+     * and come back cut off with reasoning in the reply (#11446). Ask once
+     * more with room to think on top.
+     */
+    if (response.stopReason === "length" && response.reasoning) {
+      response = await requestTitle(
+        TITLE_MAX_OUTPUT_TOKENS + LLMService.THINKING_ROOM_TOKENS,
+      );
+    }
 
     /*
      * A reply the output cap cut off is no title: a title is a few words,

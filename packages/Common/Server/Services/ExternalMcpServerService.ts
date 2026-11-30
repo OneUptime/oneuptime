@@ -6,6 +6,7 @@ import CreateLimit from "../Types/Database/CreateLimit";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import ProjectCountLimit from "../Utils/Database/ProjectCountLimit";
+import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ExternalMcpServerConnection, {
   EXTERNAL_MCP_SERVER_CONNECTION_SELECT,
@@ -33,6 +34,11 @@ import {
   ExternalMcpServerTool,
   readExternalMcpServerTools,
 } from "../../Types/AI/ExternalMcpServer/ExternalMcpServerTool";
+import {
+  ExternalMcpToolMarkFingerprint,
+  getExternalMcpToolReadOnlyStatus,
+  isExternalMcpToolReadOnly,
+} from "../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
 
 /*
  * External MCP servers: checked when saved, so a server that stores is one
@@ -56,6 +62,11 @@ export const EXTERNAL_MCP_SERVER_COUNT_STATEMENT: string =
   'SELECT COUNT(*)::int AS "count" FROM "ExternalMcpServer" WHERE "projectId" = $1 AND "deletedAt" IS NULL';
 
 export const EXTERNAL_MCP_SERVER_LIMIT_MESSAGE: string = `A project can have at most ${MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT} MCP servers. Remove one you no longer use first.`;
+
+export interface ExternalMcpToolReadOnlyMarkRecord
+  extends ExternalMcpToolMarkFingerprint {
+  toolName?: string | undefined;
+}
 
 // The columns that hold a secret, written and never read back.
 const SECRET_COLUMNS: Array<string> = [
@@ -392,14 +403,18 @@ export class Service extends DatabaseService<Model> {
   /*
    * Whether any server a fix may use could make the fix: one that is on,
    * allowed, and offers a tool that may change something - or whose tools
-   * OneUptime has not read yet (the fix reads them). A project whose servers
-   * only read starts no fix through them: there would be nothing to fix
-   * with.
+   * OneUptime has not read yet (the fix reads them). A tool a Project Admin
+   * marked read-only (#11081, #11356) counts as one that reads while its
+   * stored fingerprint still matches the mark. A project whose servers only
+   * read starts no fix through them: there would be nothing to fix with.
    */
   @CaptureSpan()
   public async hasServersThatMayFix(data: {
     projectId: ObjectID;
     allowance: ExternalMcpServerAllowance;
+    readMarks?: (
+      serverId: ObjectID,
+    ) => Promise<Array<ExternalMcpToolReadOnlyMarkRecord>>;
   }): Promise<boolean> {
     if (
       !data.allowance.isEveryServer &&
@@ -419,12 +434,12 @@ export class Service extends DatabaseService<Model> {
       props: { isRoot: true },
     });
 
-    return servers.some((server: Model): boolean => {
+    for (const server of servers) {
       if (
         server.projectId?.toString() !== data.projectId.toString() ||
         !isExternalMcpServerAllowed(data.allowance, server.id)
       ) {
-        return false;
+        continue;
       }
 
       // Never read: the fix reads the tools, and may find one.
@@ -432,12 +447,80 @@ export class Service extends DatabaseService<Model> {
         return true;
       }
 
-      return readExternalMcpServerTools(server.tools).some(
+      const candidateChangeTools: Array<ExternalMcpServerTool> =
+        readExternalMcpServerTools(server.tools).filter(
+          (tool: ExternalMcpServerTool): boolean => {
+            return !tool.readsOnly;
+          },
+        );
+
+      if (candidateChangeTools.length === 0) {
+        continue;
+      }
+
+      /*
+       * A tool the server marks as changing something, one OneUptime
+       * refuses to mark, or one stored without a fingerprint cannot be held
+       * read-only by any mark.
+       */
+      if (
+        candidateChangeTools.some((tool: ExternalMcpServerTool): boolean => {
+          return Boolean(
+            tool.serverMarksAsChange || tool.markRefusal || !tool.fingerprint,
+          );
+        })
+      ) {
+        return true;
+      }
+
+      if (!data.readMarks || !server.id) {
+        return true;
+      }
+
+      let marks: Array<ExternalMcpToolReadOnlyMarkRecord> = [];
+
+      try {
+        marks = await data.readMarks(server.id);
+      } catch (error) {
+        logger.error(
+          `External MCP server ${server.id.toString()}: could not read read-only marks while checking whether a fix may use it; treating none of its tools as marked: ${error}`,
+        );
+        marks = [];
+      }
+
+      const marksByTool: Map<
+        string,
+        Array<ExternalMcpToolMarkFingerprint>
+      > = new Map<string, Array<ExternalMcpToolMarkFingerprint>>();
+
+      for (const mark of marks) {
+        if (!mark.toolName) {
+          continue;
+        }
+
+        const forTool: Array<ExternalMcpToolMarkFingerprint> =
+          marksByTool.get(mark.toolName) || [];
+        forTool.push(mark);
+        marksByTool.set(mark.toolName, forTool);
+      }
+
+      const hasToolThatMayChange: boolean = candidateChangeTools.some(
         (tool: ExternalMcpServerTool): boolean => {
-          return !tool.readsOnly;
+          return !isExternalMcpToolReadOnly(
+            getExternalMcpToolReadOnlyStatus({
+              tool,
+              marks: marksByTool.get(tool.name),
+            }),
+          );
         },
       );
-    });
+
+      if (hasToolThatMayChange) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   // A connection to one stored server (see ExternalMcpServerConnection).
