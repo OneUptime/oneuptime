@@ -70214,5 +70214,13 @@
   "Image size": "Afbeeldingsgrootte",
   "Original size": "Oorspronkelijke grootte",
   "Reset to original size": "Opnieuw instellen op oorspronkelijke grootte",
-  "Resize image": "Formaat van afbeelding wijzigen"
+  "Resize image": "Formaat van afbeelding wijzigen",
+  "Insert link": "Link invoegen",
+  "Edit link": "Link bewerken",
+  "Remove link": "Link verwijderen",
+  "Open link": "Link openen",
+  "Enter a valid URL.": "Voer een geldige URL in.",
+  "Optional display text": "Optionele weergavetekst",
+  "Remove image": "Afbeelding verwijderen",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Begin een regel met #, -, 1., [] of > gevolgd door een spatie om tijdens het typen op te maken."
 }

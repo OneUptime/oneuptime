@@ -70214,5 +70214,13 @@
   "Image size": "Billedstørrelse",
   "Original size": "Oprindelig størrelse",
   "Reset to original size": "Nulstil til oprindelig størrelse",
-  "Resize image": "Ændr billedstørrelse"
+  "Resize image": "Ændr billedstørrelse",
+  "Insert link": "Indsæt link",
+  "Edit link": "Rediger link",
+  "Remove link": "Fjern link",
+  "Open link": "Åbn link",
+  "Enter a valid URL.": "Indtast en gyldig URL.",
+  "Optional display text": "Valgfri visningstekst",
+  "Remove image": "Fjern billede",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start en linje med #, -, 1., [] eller > efterfulgt af mellemrum for at formatere, mens du skriver."
 }

@@ -4743,5 +4743,13 @@
   "Image size": "Dimensioni immagine",
   "Original size": "Dimensioni originali",
   "Reset to original size": "Reimposta alle dimensioni originali",
-  "Resize image": "Ridimensiona immagine"
+  "Resize image": "Ridimensiona immagine",
+  "Insert link": "Inserisci collegamento",
+  "Edit link": "Modifica collegamento",
+  "Remove link": "Rimuovi collegamento",
+  "Open link": "Apri collegamento",
+  "Enter a valid URL.": "Inserisci un URL valido.",
+  "Optional display text": "Testo visualizzato facoltativo",
+  "Remove image": "Rimuovi immagine",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Inizia una riga con #, -, 1., [] o > seguito da Spazio per formattare mentre scrivi."
 }

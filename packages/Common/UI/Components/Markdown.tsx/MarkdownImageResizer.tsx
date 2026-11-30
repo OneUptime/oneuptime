@@ -1,4 +1,6 @@
+import Icon from "../Icon/Icon";
 import LayeredPopover from "../Tooltip/LayeredPopover";
+import IconProp from "../../../Types/Icon/IconProp";
 import {
   MARKDOWN_IMAGE_WIDTH_ATTR,
   MIN_INTERACTIVE_IMAGE_WIDTH_PX,
@@ -55,6 +57,7 @@ export const IMAGE_RESIZE_ORIGINAL_LABEL: string =
 export const IMAGE_RESIZE_ORIGINAL_HINT: string = translationKey(
   "Reset to original size",
 );
+export const IMAGE_REMOVE_LABEL: string = translationKey("Remove image");
 export const IMAGE_RESIZE_WIDTH_TEMPLATE: PluralTemplate = {
   one: "{{count}} pixel wide",
   other: "{{count}} pixels wide",
@@ -177,6 +180,7 @@ export interface MarkdownImageResizerProps {
     previousWidth: number | null,
     nextWidth: number | null,
   ) => void;
+  onRemove?: ((image: HTMLImageElement) => void) | undefined;
   onUndo?: (() => boolean) | undefined;
   onRedo?: (() => boolean) | undefined;
   onDeselect: () => void;
@@ -218,10 +222,11 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
   } | null> = useRef(null);
 
   // Keep latest callbacks in refs so long-lived window listeners never read stale closures.
-  const { onCommitWidth, onUndo, onRedo, onDeselect } = props;
+  const { onCommitWidth, onRemove, onUndo, onRedo, onDeselect } = props;
   const propsRef: React.MutableRefObject<MarkdownImageResizerProps> = useRef({
     ...props,
     onCommitWidth,
+    onRemove,
     onUndo,
     onRedo,
     onDeselect,
@@ -229,6 +234,7 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
   propsRef.current = {
     ...props,
     onCommitWidth,
+    onRemove,
     onUndo,
     onRedo,
     onDeselect,
@@ -592,6 +598,16 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
       return;
     }
 
+    if (
+      (event.key === "Delete" || event.key === "Backspace") &&
+      propsRef.current.onRemove
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      propsRef.current.onRemove(propsRef.current.image);
+      return;
+    }
+
     const { image, editableRef } = propsRef.current;
     const maxWidth: number = Math.max(
       MIN_INTERACTIVE_IMAGE_WIDTH_PX,
@@ -664,6 +680,8 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
   const originalHint: string =
     translator.translateText(IMAGE_RESIZE_ORIGINAL_HINT) ||
     IMAGE_RESIZE_ORIGINAL_HINT;
+  const removeLabel: string =
+    translator.translateText(IMAGE_REMOVE_LABEL) || IMAGE_REMOVE_LABEL;
   const widthAnnouncement: string =
     shownWidthPx > 0
       ? translator.translatePlural(IMAGE_RESIZE_WIDTH_TEMPLATE, shownWidthPx, {
@@ -873,6 +891,27 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
             >
               {originalLabel}
             </button>
+            {onRemove ? (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="mx-0.5 h-4 w-px shrink-0 bg-gray-200"
+                />
+                <button
+                  type="button"
+                  title={removeLabel}
+                  aria-label={removeLabel}
+                  data-testid="markdown-image-remove"
+                  onMouseDown={keepFocusOnMouseDown}
+                  onClick={() => {
+                    onRemove(props.image);
+                  }}
+                  className="inline-flex items-center justify-center rounded-md p-1.5 text-gray-600 transition-colors duration-150 hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                >
+                  <Icon icon={IconProp.Trash} className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : null}
           </div>
         </LayeredPopover>
       ) : null}

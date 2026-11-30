@@ -70214,5 +70214,13 @@
   "Image size": "이미지 크기",
   "Original size": "원본 크기",
   "Reset to original size": "원본 크기로 재설정",
-  "Resize image": "이미지 크기 조절"
+  "Resize image": "이미지 크기 조절",
+  "Insert link": "링크 삽입",
+  "Edit link": "링크 편집",
+  "Remove link": "링크 제거",
+  "Open link": "링크 열기",
+  "Enter a valid URL.": "유효한 URL을 입력하세요.",
+  "Optional display text": "선택 표시 텍스트",
+  "Remove image": "이미지 제거",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "줄 시작에 #, -, 1., [] 또는 > 를 입력하고 스페이스를 누르면 입력하면서 서식이 적용됩니다."
 }

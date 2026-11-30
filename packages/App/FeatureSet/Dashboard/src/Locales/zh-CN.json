@@ -70214,5 +70214,13 @@
   "Image size": "图片尺寸",
   "Original size": "原始尺寸",
   "Reset to original size": "重置为原始尺寸",
-  "Resize image": "调整图片大小"
+  "Resize image": "调整图片大小",
+  "Insert link": "插入链接",
+  "Edit link": "编辑链接",
+  "Remove link": "移除链接",
+  "Open link": "打开链接",
+  "Enter a valid URL.": "请输入有效的 URL。",
+  "Optional display text": "可选显示文本",
+  "Remove image": "移除图片",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。"
 }

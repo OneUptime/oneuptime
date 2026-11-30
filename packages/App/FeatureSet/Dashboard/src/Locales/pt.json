@@ -70214,5 +70214,13 @@
   "Image size": "Tamanho da imagem",
   "Original size": "Tamanho original",
   "Reset to original size": "Redefinir para o tamanho original",
-  "Resize image": "Redimensionar imagem"
+  "Resize image": "Redimensionar imagem",
+  "Insert link": "Inserir link",
+  "Edit link": "Editar link",
+  "Remove link": "Remover link",
+  "Open link": "Abrir link",
+  "Enter a valid URL.": "Insira uma URL válida.",
+  "Optional display text": "Texto de exibição opcional",
+  "Remove image": "Remover imagem",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Inicie uma linha com #, -, 1., [] ou > seguido de Espaço para formatar enquanto digita."
 }

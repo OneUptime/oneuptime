@@ -70214,5 +70214,13 @@
   "Image size": "حجم الصورة",
   "Original size": "الحجم الأصلي",
   "Reset to original size": "إعادة التعيين إلى الحجم الأصلي",
-  "Resize image": "تغيير حجم الصورة"
+  "Resize image": "تغيير حجم الصورة",
+  "Insert link": "إدراج رابط",
+  "Edit link": "تعديل الرابط",
+  "Remove link": "إزالة الرابط",
+  "Open link": "فتح الرابط",
+  "Enter a valid URL.": "أدخل عنوان رابط صالحًا.",
+  "Optional display text": "نص العرض الاختياري",
+  "Remove image": "إزالة الصورة",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "ابدأ السطر بـ # أو - أو 1. أو [] أو > متبوعًا بمسافة للتنسيق أثناء الكتابة."
 }
