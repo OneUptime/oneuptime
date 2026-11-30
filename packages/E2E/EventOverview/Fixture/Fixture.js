@@ -10152,6 +10152,16 @@ async function handleApi(method, options) {
     return ok({ nothingSentReason: null });
   }
 
+  /*
+   * Form submission follow-up thread on an incident, alert or scheduled
+   * maintenance event (GET /api/form-follow-up/:recordType/:recordId).
+   * None of this fixture's records came from a form submission, so an empty
+   * answer hides FormFollowUpRecordCard cleanly.
+   */
+  if (method === "GET" && url.includes("/form-follow-up/")) {
+    return ok({});
+  }
+
   fixture.unhandled.push({ kind: "api", method, url });
   return ok({ data: [], count: 0 });
 }

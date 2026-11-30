@@ -101,6 +101,17 @@ jest.mock("../../../UI/Components/Detail/RecordActivityLine", () => {
     },
   };
 });
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/DatabaseCrossLinks/DatabasePerspectiveBar",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
 
 /*
  * COLLECT NOW, PRESSED AFTER A COLLECTION FAILED (#9506).

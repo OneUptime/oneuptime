@@ -3920,6 +3920,21 @@ async function handleApi(method, options) {
   });
   const parsed = new window.URL(url);
 
+  // Batched exemplar availability check (#11778): monitor metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
+
   /*
    * GET /global-config/vars, which anybody may read, as the server answers
    * it (GlobalConfigAPI.buildVarsResponse): Create Monitor's card asks

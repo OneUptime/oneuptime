@@ -148,6 +148,32 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
+/*
+ * Header batches notification-bell counts through POST /dashboard/header-counts
+ * and falls back to ModelAPI.count when API.post is unavailable or fails.
+ */
+jest.mock("../../../UI/Utils/API/API", () => {
+  return {
+    __esModule: true,
+    default: {
+      post: async () => {
+        return {
+          data: {
+            incidentsCount: INCIDENT_COUNT,
+            alertsCount: ALERT_COUNT,
+          },
+          isFailure: () => {
+            return false;
+          },
+        };
+      },
+      getCommonHeaders: () => {
+        return {};
+      },
+    },
+  };
+});
+
 // No socket in a unit test; every subscription hands back a no-op unsubscribe.
 jest.mock("../../../UI/Utils/Realtime", () => {
   return {

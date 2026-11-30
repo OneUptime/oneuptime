@@ -1633,6 +1633,20 @@ async function handleApi(method, options) {
     return setupHealthResponse;
   }
 
+  // Goal picker applies a workspace preset (#11666): accept and echo empty hidden list.
+  if (method === "POST" && url.endsWith("/project-products/visibility")) {
+    return ok({
+      hidden: [],
+      chosenBy: null,
+      pinned: [],
+      usage: {},
+      neededPlans: {},
+      canChooseProducts: true,
+      hiddenWithData: [],
+      offOnServer: {},
+    });
+  }
+
   fixture.unhandled.push({ kind: "api", method, url });
   return ok({ data: [], count: 0 });
 }

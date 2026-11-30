@@ -352,7 +352,10 @@ test.describe("an API key's page", () => {
     const ownReads: Array<RecordedList> = (
       await fixtureLog(page)
     ).listRequests.filter((request: RecordedList): boolean => {
-      return request.tableName === "ApiKeyPermission";
+      // ApiKeyProductAccess reads all product-level rows (with query.permission) to show effective access.
+      return (
+        request.tableName === "ApiKeyPermission" && !request.query["permission"]
+      );
     });
     expect(ownReads.length).toBeGreaterThan(0);
     for (const request of ownReads) {

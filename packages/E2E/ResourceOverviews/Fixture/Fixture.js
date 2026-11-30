@@ -579,6 +579,11 @@ function matches(record, query) {
 
 const store = {
   Service: [service, ...callerServices],
+  ServiceCustomField: [],
+  CloudApp: [],
+  InventoryItem: [],
+  DataStore: [],
+  CloudResource: [],
   DatabaseServer: [database],
   DatabaseServerEndpoint: databaseEndpoints,
   MessageQueue: [queue],
@@ -840,6 +845,14 @@ async function handleApi(method, options) {
     parsed.pathname.endsWith("/data-observability/stores/of-database-server")
   ) {
     return ok({ stores: [] });
+  }
+
+  // ServiceRuntimeCard's topology lookup (#11677): no runs-on edges here.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/topology/entity/all-time")
+  ) {
+    return ok({ entity: null, sections: {} });
   }
 
   // The logs and exceptions charts: nothing in this half hour.

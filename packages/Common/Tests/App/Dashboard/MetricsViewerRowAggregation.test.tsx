@@ -116,14 +116,40 @@ jest.mock("../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
         mockAggregateRequests.push(request.aggregateBy);
         // Sum 60, Max 30, anything else 20: the row says which it read.
         const aggregationType: unknown = request.aggregateBy["aggregationType"];
-        if (mockSeries) {
-          return Promise.resolve({ data: mockSeries(aggregationType) });
+        const queryName: unknown = (
+          request.aggregateBy["query"] as { name?: unknown } | undefined
+        )?.name;
+        const batchedNames: Array<string> | null =
+          queryName &&
+          typeof queryName === "object" &&
+          Array.isArray((queryName as { values?: unknown }).values)
+            ? ((queryName as { values: Array<string> }).values as Array<string>)
+            : null;
+        const basePoints: Array<{ timestamp: Date; value: number }> = mockSeries
+          ? mockSeries(aggregationType)
+          : [
+              {
+                timestamp: new Date("2026-11-09T10:00:00.000Z"),
+                value:
+                  aggregationType === "Sum"
+                    ? 60
+                    : aggregationType === "Max"
+                      ? 30
+                      : 20,
+              },
+            ];
+        if (batchedNames) {
+          return Promise.resolve({
+            data: batchedNames.flatMap((metricName: string) => {
+              return basePoints.map(
+                (point: { timestamp: Date; value: number }) => {
+                  return { ...point, name: metricName };
+                },
+              );
+            }),
+          });
         }
-        const value: number =
-          aggregationType === "Sum" ? 60 : aggregationType === "Max" ? 30 : 20;
-        return Promise.resolve({
-          data: [{ timestamp: new Date("2026-11-09T10:00:00.000Z"), value }],
-        });
+        return Promise.resolve({ data: basePoints });
       },
       getCommonHeaders: () => {
         return {};
@@ -224,10 +250,30 @@ function lastRowOf(name: string): Record<string, unknown> {
   return rows[rows.length - 1]!;
 }
 
+function requestMatchesName(
+  request: Record<string, unknown>,
+  name: string,
+): boolean {
+  const queryName: unknown = (
+    request["query"] as { name?: unknown } | undefined
+  )?.name;
+  if (queryName === name) {
+    return true;
+  }
+  if (
+    queryName &&
+    typeof queryName === "object" &&
+    Array.isArray((queryName as { values?: unknown }).values)
+  ) {
+    return (queryName as { values: Array<unknown> }).values.includes(name);
+  }
+  return false;
+}
+
 function aggregationsOf(name: string): Array<unknown> {
   return mockAggregateRequests
     .filter((request: Record<string, unknown>) => {
-      return (request["query"] as { name: string }).name === name;
+      return requestMatchesName(request, name);
     })
     .map((request: Record<string, unknown>) => {
       return request["aggregationType"];
@@ -397,7 +443,7 @@ describe("a list with row aggregations", () => {
 
     const parts: Array<Record<string, unknown>> = mockAggregateRequests.filter(
       (request: Record<string, unknown>) => {
-        return (request["query"] as { name: string }).name === "parts";
+        return requestMatchesName(request, "parts");
       },
     );
     expect(parts).toHaveLength(1);

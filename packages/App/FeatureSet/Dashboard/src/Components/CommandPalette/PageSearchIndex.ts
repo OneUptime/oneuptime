@@ -1543,44 +1543,6 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         title: "Settings",
         pages: [
           {
-            page: PageMap.INCIDENTS_SETTINGS_LIFECYCLE,
-            title: "States & Severities",
-            icon: IconProp.ArrowCircleRight,
-            keywords: [
-              "incident lifecycle",
-              "incident state",
-              "incident severity",
-              "priority",
-              "acknowledged",
-              "resolved",
-            ],
-          },
-          {
-            page: PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES,
-            title: "Templates & Notes",
-            icon: IconProp.Template,
-            keywords: [
-              "incident templates",
-              "note templates",
-              "public note approval",
-              "subscriber notifications",
-              "postmortem templates",
-              "postmortem statuses",
-            ],
-          },
-          {
-            page: PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW,
-            title: "Fields & Workflow",
-            icon: IconProp.TableCells,
-            keywords: [
-              "custom fields",
-              "incident roles",
-              "measurements",
-              "linked alerts",
-              "episode membership",
-            ],
-          },
-          {
             page: PageMap.INCIDENTS_SETTINGS_STATE,
             title: "Incident State",
             icon: IconProp.ArrowCircleRight,
@@ -1647,6 +1609,24 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS,
             title: "Linked Alerts",
             icon: IconProp.Link,
+          },
+          {
+            page: PageMap.INCIDENTS_SETTINGS_LIFECYCLE,
+            title: "States & Severities",
+            icon: IconProp.ArrowCircleRight,
+            keywords: ["incident lifecycle"],
+          },
+          {
+            page: PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES,
+            title: "Templates & Notes",
+            icon: IconProp.Template,
+            keywords: ["templates and notes"],
+          },
+          {
+            page: PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW,
+            title: "Fields & Workflow",
+            icon: IconProp.TableCells,
+            keywords: ["fields and workflow"],
           },
           {
             page: PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL,
@@ -1829,25 +1809,13 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.ALERTS_SETTINGS_LIFECYCLE,
             title: "States & Severities",
             icon: IconProp.ArrowCircleRight,
-            keywords: [
-              "alert lifecycle",
-              "alert state",
-              "alert severity",
-              "priority",
-              "acknowledged",
-              "resolved",
-            ],
+            keywords: ["alert lifecycle"],
           },
           {
             page: PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS,
             title: "Templates & Fields",
             icon: IconProp.TableCells,
-            keywords: [
-              "note templates",
-              "custom fields",
-              "measurements",
-              "episode membership",
-            ],
+            keywords: ["templates and fields"],
           },
           {
             page: PageMap.ALERTS_SETTINGS_STATE,

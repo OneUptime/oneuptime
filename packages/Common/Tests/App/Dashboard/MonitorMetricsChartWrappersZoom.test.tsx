@@ -397,6 +397,7 @@ async function clickPanel(
 }
 
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(NOW);
   getItemMock.mockReset();

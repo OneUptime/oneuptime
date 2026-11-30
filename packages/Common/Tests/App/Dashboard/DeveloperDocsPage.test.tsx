@@ -1335,11 +1335,14 @@ describe("AI Assistants", () => {
     });
   });
 
-  test("for a workflow, which the MCP server does not cover, it says so", async () => {
-    getItemMock.mockResolvedValue(workflow());
+  test("for a custom role, which the MCP server does not cover, it says so", async () => {
+    const role: CustomRole = new CustomRole();
+    role._id = WORKFLOW_ID;
+    role.name = "Incident Responder";
+    getItemMock.mockResolvedValue(role);
 
     renderPage({
-      modelType: Workflow,
+      modelType: CustomRole,
       scope: DeveloperDocsScope.View,
       page: DeveloperDocsPageType.AiAssistants,
     });
@@ -1347,7 +1350,7 @@ describe("AI Assistants", () => {
     expect(
       await screen.findByTestId("developer-docs-notice"),
     ).toHaveTextContent(
-      "OneUptime's MCP server does not have tools for workflows yet.",
+      "OneUptime's MCP server does not have tools for custom roles yet.",
     );
   });
 });

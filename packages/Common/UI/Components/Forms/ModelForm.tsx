@@ -206,8 +206,6 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   formRef?: undefined | MutableRefObject<FormProps<FormValues<TBaseModel>>>;
   // Whether the step on screen is the last one (see BasicForm).
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
-  // Whether the step on screen is the first one (see BasicForm).
-  onIsFirstFormStep?: undefined | ((isFirstFormStep: boolean) => void);
   // Whether the reader has unsaved edits in the form (see BasicForm).
   onDirtyChange?: undefined | ((isDirty: boolean) => void);
   onLoadingChange?: undefined | ((isLoading: boolean) => void);
@@ -2103,9 +2101,7 @@ const ModelForm: <TBaseModel extends BaseModel>(
         )}
         onFormStepChange={props.onFormStepChange}
         onIsLastFormStep={props.onIsLastFormStep}
-        onIsFirstFormStep={props.onIsFirstFormStep}
         onDirtyChange={props.onDirtyChange}
-        isEditingExistingRecord={props.formType === FormType.Update}
         fields={fieldsToRender}
         steps={props.steps}
         onChange={(

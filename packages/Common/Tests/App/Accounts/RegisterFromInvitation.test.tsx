@@ -288,7 +288,6 @@ async function setField(name: string, value: string): Promise<void> {
 // What the sign-up sent, beside the account.
 async function signUp(buttonName: string): Promise<JSONObject> {
   await setField("password", PASSWORD);
-  await setField("confirmPassword", PASSWORD);
 
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: buttonName }));

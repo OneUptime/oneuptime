@@ -7367,7 +7367,7 @@ test.describe("detections", () => {
       ["Security Cases", "true"],
       ["Events", "true"],
       ["Detections", "false"],
-      ["Playbooks", "true"],
+      ["Playbooks", "false"],
       ["AI", "false"],
       ["Workspace", "false"],
       ["Connections", "false"],
@@ -7389,15 +7389,15 @@ test.describe("detections", () => {
       "Events",
       "Entity Risk",
       "Correlate",
-      "Playbooks",
-      "Approvals",
-      "Playbook Runs",
     ]) {
       await expect(menuEntry(page, title)).toBeVisible();
     }
     // Folded: there, one click away, but not one more row on every visit.
     for (const title of [
       "Rule Library",
+      "Playbooks",
+      "Approvals",
+      "Playbook Runs",
       "Settings",
       "Setup Guide",
       "Case Priorities",
@@ -7410,9 +7410,11 @@ test.describe("detections", () => {
     // What waits for someone is counted beside the page that lists it.
     await expect(menuEntry(page, "Open Cases")).toContainText("6");
     await expect(menuEntry(page, "Assigned to Me")).toContainText("2");
-    await expect(menuEntry(page, "Approvals")).toContainText("1");
 
     await screenshot(page, "side-menu-desktop", { fullPage: false });
+
+    await menuSection(page, "Playbooks").click();
+    await expect(menuEntry(page, "Approvals")).toContainText("1");
 
     await menuSection(page, "Detections").click();
     await expect(menuEntry(page, "Rule Library")).toBeVisible();
@@ -8467,6 +8469,12 @@ test.describe("detection rules and threat intel", () => {
         title: "Google SecOps",
         step: "Google SecOps",
         settings: [/^Google SecOps Connection/],
+      },
+      {
+        title: "CrowdSec decisions",
+        step: "CrowdSec",
+        settings: [/^Local API URL/, /^Bouncer API Key/],
+        folded: ["Confidence"],
       },
     ];
 

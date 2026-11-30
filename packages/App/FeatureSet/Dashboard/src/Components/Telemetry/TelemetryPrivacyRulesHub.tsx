@@ -18,6 +18,17 @@ import TracesSettingsScrubRules from "../../Pages/Traces/Settings/ScrubRules";
 import MetricsSettingsPipelineRules from "../../Pages/Metrics/Settings/PipelineRules";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import {
+  parseTelemetryPrivacyTab,
+  TELEMETRY_PRIVACY_TAB_QUERY_PARAM,
+  TelemetryPrivacyTab,
+} from "./TelemetryPrivacyRulesTab";
+
+export {
+  parseTelemetryPrivacyTab,
+  TELEMETRY_PRIVACY_TAB_QUERY_PARAM,
+  type TelemetryPrivacyTab,
+};
 
 /*
  * UNIFIED TELEMETRY PRIVACY & SCRUBBING RULES HUB (#11684).
@@ -27,26 +38,6 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
  * Scrubbing, linked directly from Data Security > In Your Telemetry and every
  * "Scrub It" / "Drop This Metric" confirmation.
  */
-
-export type TelemetryPrivacyTab = "logs" | "traces" | "metrics";
-
-export const TELEMETRY_PRIVACY_TAB_QUERY_PARAM: string = "tab";
-
-export function parseTelemetryPrivacyTab(
-  raw: string | null | undefined,
-): TelemetryPrivacyTab {
-  const normalized: string = (raw || "").trim().toLowerCase();
-
-  if (normalized === "traces" || normalized === "trace") {
-    return "traces";
-  }
-
-  if (normalized === "metrics" || normalized === "metric") {
-    return "metrics";
-  }
-
-  return "logs";
-}
 
 interface PrivacyTabOption {
   id: TelemetryPrivacyTab;

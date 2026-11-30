@@ -41,9 +41,6 @@ import { isFormSectionConfigured } from "./Utils/AdvancedFormSection";
 import { getFoldedFormFieldItems } from "./Utils/FoldedFormFields";
 import FormAnalyticsName from "./Utils/FormAnalyticsName";
 import {
-  BACK_BUTTON_STYLE,
-  BACK_BUTTON_TEXT,
-  FORM_BACK_BUTTON_TEST_ID,
   FORM_NEXT_BUTTON_TEST_ID,
   NEXT_BUTTON_STYLE,
   NEXT_BUTTON_TEXT,
@@ -134,10 +131,6 @@ export interface BasicFormHandle {
    */
   goToNextStep: () => void;
   /*
-   * Moves back to the previous visible step without validating or submitting.
-   */
-  goToPreviousStep: () => void;
-  /*
    * The form's action: validates every step and submits. A field that fails
    * sends the user to the first step it is on, with its error showing. On a
    * form without steps it validates the form and submits.
@@ -180,27 +173,16 @@ export interface BaseComponentProps<T> {
   onFormStepChange?: undefined | ((stepId: string) => void);
   /*
    * Whether the step on screen is the last one. A host that draws its own
-   * buttons (hideSubmitButton) offers the form's action on the last step for
-   * create wizards (or on every step when editing an existing record), and a
-   * plain Next on every other step (Utils/SteppedFormFooter.ts).
+   * buttons (hideSubmitButton) offers the form's action on the last step only,
+   * and a plain Next on every other step (Utils/SteppedFormFooter.ts).
    */
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
-  /*
-   * Whether the step on screen is the first one. Steps 2+ offer a plain Back
-   * button to return to the previous step.
-   */
-  onIsFirstFormStep?: undefined | ((isFirstFormStep: boolean) => void);
   /*
    * Reported when the reader modifies a field value (true) or after a save
    * completes cleanly (false). Modal hosts use this to confirm before
    * discarding unsaved edits.
    */
   onDirtyChange?: undefined | ((isDirty: boolean) => void);
-  /*
-   * Whether this stepped form is editing an existing record (FormType.Update):
-   * exposes the primary Save action on every step alongside Next.
-   */
-  isEditingExistingRecord?: boolean | undefined;
   onFormValidationErrorChanged?: ((hasError: boolean) => void) | undefined;
   showSubmitButtonOnlyIfSomethingChanged?: boolean | undefined;
   summary?: FormSummaryConfig | undefined;
@@ -410,11 +392,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
           currentFormStepId
         : visibleFormSteps.length === 1);
 
-    const isOnFirstFormStep: boolean =
-      visibleFormSteps.length === 0 ||
-      !currentFormStepId ||
-      (visibleFormSteps[0] as FormStep<T>).id === currentFormStepId;
-
     useEffect(() => {
       if (props.values) {
         refCurrentValue.current = props.values || {};
@@ -449,14 +426,10 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         props.onIsLastFormStep(isOnLastFormStep);
       }
 
-      if (props.onIsFirstFormStep) {
-        props.onIsFirstFormStep(isOnFirstFormStep);
-      }
-
       if (props.onFormStepChange && currentFormStepId) {
         props.onFormStepChange(currentFormStepId);
       }
-    }, [currentFormStepId, formSteps, isOnLastFormStep, isOnFirstFormStep]);
+    }, [currentFormStepId, formSteps, isOnLastFormStep]);
 
     const [currentValue, setCurrentValue] = useState<FormValues<T>>(
       props.initialValues || {},
@@ -513,8 +486,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
     const footer: SteppedFormFooter = getSteppedFormFooter({
       hasSteps: visibleFormSteps.length > 0,
       isOnLastStep: isOnLastFormStep,
-      isOnFirstStep: isOnFirstFormStep,
-      isEditingExistingRecord: props.isEditingExistingRecord,
     });
 
     const actionText: string = props.submitButtonText || "Submit";
@@ -523,9 +494,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
 
     const nextButtonText: string =
       translateString(NEXT_BUTTON_TEXT) ?? NEXT_BUTTON_TEXT;
-
-    const backButtonText: string =
-      translateString(BACK_BUTTON_TEXT) ?? BACK_BUTTON_TEXT;
 
     const setFieldTouched: (fieldName: string, value: boolean) => void = (
       fieldName: string,
@@ -566,7 +534,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         setFieldValue,
         submitForm,
         goToNextStep,
-        goToPreviousStep,
         submitAllSteps,
       };
     }, [
@@ -1216,22 +1183,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       validateStepAndWalkOn({ submitOnLastStep: false });
     };
 
-    const goToPreviousStep: () => void = (): void => {
-      const steps: Array<FormStep<T>> | undefined = getVisibleFormSteps();
-
-      if (!steps || steps.length === 0 || currentFormStepId === null) {
-        return;
-      }
-
-      const currentStepIndex: number = steps.findIndex((step: FormStep<T>) => {
-        return step.id === currentFormStepId;
-      });
-
-      if (currentStepIndex > 0) {
-        setCurrentFormStepId((steps[currentStepIndex - 1] as FormStep<T>).id);
-      }
-    };
-
     const submitAllSteps: () => void = (): void => {
       const steps: Array<FormStep<T>> | undefined = getVisibleFormSteps();
 
@@ -1527,24 +1478,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
     if (props.showSubmitButtonOnlyIfSomethingChanged && didSomethingChange) {
       showSubmitButton = true;
     }
-
-    const backButtonElement: ReactElement | null =
-      showSubmitButton && footer.showBackButton ? (
-        <div className="mt-3">
-          <Button
-            title={backButtonText}
-            isTitleTranslated={true}
-            dataTestId={FORM_BACK_BUTTON_TEST_ID}
-            id={`${props.id}-back-button`}
-            type={ButtonTypes.Button}
-            onClick={() => {
-              goToPreviousStep();
-            }}
-            disabled={isLoading || isDropdownOptionsLoading || false}
-            buttonStyle={BACK_BUTTON_STYLE}
-          />
-        </div>
-      ) : null;
 
     /*
      * Next, on every step but the last, where the form's action will be.
@@ -1954,7 +1887,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                  * its own (#9128).
                  */}
                 <div className="flex w-full justify-end gap-3">
-                  {backButtonElement}
                   {nextButtonElement}
                   {showSubmitButton && footer.showActionButton && (
                     <div

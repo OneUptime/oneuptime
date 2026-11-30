@@ -18,8 +18,64 @@ export const DEFAULT_TABS_URL_PARAM_KEY: string = "tab";
  */
 const claimedTabUrlParams: Set<string> = new Set<string>();
 
+/*
+ * Tracks URL query keys that <Tabs> itself wrote via history.replaceState so
+ * test runners can strip only tab-owned params between tests without clobbering
+ * pathnames or unrelated query params.
+ */
+const writtenTabUrlParams: Set<string> = new Set<string>();
+
 export function resetClaimedTabUrlParams(): void {
   claimedTabUrlParams.clear();
+}
+
+export function resetTabUrlStateForTests(): void {
+  claimedTabUrlParams.clear();
+
+  if (
+    writtenTabUrlParams.size > 0 &&
+    typeof window !== "undefined" &&
+    typeof window.history?.replaceState === "function"
+  ) {
+    try {
+      const url: URL = new URL(window.location.href);
+      let changed: boolean = false;
+
+      for (const paramKey of writtenTabUrlParams) {
+        if (url.searchParams.has(paramKey)) {
+          url.searchParams.delete(paramKey);
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${url.pathname}${url.search}${url.hash}`,
+        );
+      }
+    } catch {
+      // Ignore history errors in restricted environments.
+    }
+  }
+
+  writtenTabUrlParams.clear();
+}
+
+type GlobalWithTabsUrlReset = typeof globalThis & {
+  __oneuptimeResetTabsUrlState?: Set<() => void>;
+};
+
+if (typeof globalThis !== "undefined") {
+  const globalWithReset: GlobalWithTabsUrlReset =
+    globalThis as GlobalWithTabsUrlReset;
+
+  if (!globalWithReset.__oneuptimeResetTabsUrlState) {
+    globalWithReset.__oneuptimeResetTabsUrlState = new Set<() => void>();
+  }
+
+  globalWithReset.__oneuptimeResetTabsUrlState.add(resetTabUrlStateForTests);
 }
 
 export function toTabUrlSlug(name: string): string {
@@ -67,6 +123,12 @@ function writeTabParamToUrl(paramKey: string, slug: string | null): void {
 
     if (nextAddress !== currentAddress) {
       window.history.replaceState(window.history.state, "", nextAddress);
+
+      if (slug) {
+        writtenTabUrlParams.add(paramKey);
+      } else {
+        writtenTabUrlParams.delete(paramKey);
+      }
     }
   } catch {
     // Ignore history errors in restricted environments.

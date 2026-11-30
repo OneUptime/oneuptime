@@ -60,7 +60,11 @@ import MonitorRecommendationCreateRunner, {
   MonitorRecommendationCreateProgress,
 } from "./MonitorRecommendationCreateRunner";
 import MonitorRecommendationCreateSideOver from "./MonitorRecommendationCreateSideOver";
-import { CREATE_MONITORS_LOCKED_SENTENCE } from "./MonitorRecommendationProjectSetup";
+import {
+  CREATE_MONITORS_LOCKED_SENTENCE,
+  MonitorRecommendationProjectSetup,
+  loadMonitorRecommendationProjectSetup,
+} from "./MonitorRecommendationProjectSetup";
 import {
   notifyRecommendationsChanged,
   useRecommendationsChangedCount,
@@ -95,6 +99,8 @@ const FleetBaselineAlertsBanner: FunctionComponent<ComponentProps> = (
   const recommendationsVersion: number = useRecommendationsChangedCount();
 
   const [status, setStatus] = useState<FleetBaselineStatus | null>(null);
+  const [projectSetup, setProjectSetup] =
+    useState<MonitorRecommendationProjectSetup | null>(null);
   const [showCreateSideOver, setShowCreateSideOver] = useState<boolean>(false);
   const [showActiveDrawer, setShowActiveDrawer] = useState<boolean>(false);
   const [isCreating, setIsCreating] = useState<boolean>(false);
@@ -160,7 +166,7 @@ const FleetBaselineAlertsBanner: FunctionComponent<ComponentProps> = (
       ? monitorCreateGate.disabledReason
       : undefined;
 
-  if (!status || !status.setup || status.totalCount === 0) {
+  if (!status || status.totalCount === 0) {
     return <></>;
   }
 
@@ -173,6 +179,16 @@ const FleetBaselineAlertsBanner: FunctionComponent<ComponentProps> = (
     setCreateProgress(null);
     setLimitReached(null);
     setShowCreateSideOver(true);
+
+    if (!projectSetup) {
+      void loadMonitorRecommendationProjectSetup(translator)
+        .then((loadedSetup: MonitorRecommendationProjectSetup) => {
+          setProjectSetup(loadedSetup);
+        })
+        .catch((err: Error) => {
+          setActionError(API.getFriendlyMessage(err));
+        });
+    }
 
     void readActiveMonitorLimitIfReached()
       .then((limitStatus: ActiveMonitorLimitStatus | null) => {
@@ -190,8 +206,10 @@ const FleetBaselineAlertsBanner: FunctionComponent<ComponentProps> = (
     notificationSettings: MonitorRecommendationNotificationSettings,
     hasAcknowledgedBilling: boolean,
   ): Promise<void> => {
-    if (!status.setup) {
-      return;
+    const resolvedSetup: MonitorRecommendationProjectSetup =
+      projectSetup || (await loadMonitorRecommendationProjectSetup(translator));
+    if (!projectSetup) {
+      setProjectSetup(resolvedSetup);
     }
 
     setIsCreating(true);
@@ -207,13 +225,13 @@ const FleetBaselineAlertsBanner: FunctionComponent<ComponentProps> = (
           },
         ),
         args: {
-          onlineMonitorStatusId: status.setup.defaults.onlineMonitorStatusId,
-          offlineMonitorStatusId: status.setup.defaults.offlineMonitorStatusId,
+          onlineMonitorStatusId: resolvedSetup.defaults.onlineMonitorStatusId,
+          offlineMonitorStatusId: resolvedSetup.defaults.offlineMonitorStatusId,
           defaultIncidentSeverityId:
-            status.setup.defaults.defaultIncidentSeverityId,
-          defaultAlertSeverityId: status.setup.defaults.defaultAlertSeverityId,
+            resolvedSetup.defaults.defaultIncidentSeverityId,
+          defaultAlertSeverityId: resolvedSetup.defaults.defaultAlertSeverityId,
         },
-        defaultMonitorStatusId: status.setup.defaults.defaultMonitorStatusId,
+        defaultMonitorStatusId: resolvedSetup.defaults.defaultMonitorStatusId,
         notificationSettings,
         coveredRecommendationIds: new Set<string>(
           status.coveredMonitorIds.keys(),
@@ -421,7 +439,7 @@ const FleetBaselineAlertsBanner: FunctionComponent<ComponentProps> = (
         </div>
       )}
 
-      {showCreateSideOver && status.setup ? (
+      {showCreateSideOver && projectSetup ? (
         <MonitorRecommendationCreateSideOver
           selectedRecommendations={status.missingRecommendations}
           resourceLabel={fleetLabel}
@@ -439,9 +457,9 @@ const FleetBaselineAlertsBanner: FunctionComponent<ComponentProps> = (
               });
             },
           )}
-          hasOnCallPolicies={status.setup.hasOnCallPolicies}
-          incidentSeverityOptions={status.setup.incidentSeverityOptions}
-          alertSeverityOptions={status.setup.alertSeverityOptions}
+          hasOnCallPolicies={projectSetup.hasOnCallPolicies}
+          incidentSeverityOptions={projectSetup.incidentSeverityOptions}
+          alertSeverityOptions={projectSetup.alertSeverityOptions}
           isCreating={isCreating}
           error={createProgress ? undefined : actionError || undefined}
           limitReached={limitReached || undefined}

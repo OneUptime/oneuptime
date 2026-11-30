@@ -122,7 +122,7 @@ test("keeps title and description searches and restores the folded menu when cle
   const foldedSections: Locator = page.locator(
     '#navbar-menu-listbox button[aria-expanded="false"]',
   );
-  await expect(foldedSections).toHaveCount(9);
+  await expect(foldedSections).toHaveCount(8);
   await search.fill("Kubernetes");
   await expect(page.getByRole("option")).toHaveCount(1);
   await expect(page.getByRole("option")).toContainText("Kubernetes");
@@ -134,7 +134,7 @@ test("keeps title and description searches and restores the folded menu when cle
   await expect(search).toHaveValue("");
   await expect(search).toBeFocused();
   await expect(page.getByRole("option")).toHaveCount(7);
-  await expect(foldedSections).toHaveCount(9);
+  await expect(foldedSections).toHaveCount(8);
 });
 
 test("does not navigate for an unmatched query and recovers when a matching alias is typed", async ({

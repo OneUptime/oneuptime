@@ -282,12 +282,17 @@ test("uses the shared table and groups replay navigation in its own category", a
   /*
    * User Flows is product analytics: it sits in the Product Analytics
    * section, beside Events, Funnels and User Retention, not with replay.
+   * Product Analytics starts folded while viewing Session Replay, so expand
+   * it to inspect its links.
    */
   const productAnalytics: Locator = page
     .locator("h6")
     .filter({ hasText: /^Product Analytics$/ })
     .locator("../..")
     .locator("..");
+  await productAnalytics
+    .getByRole("button", { name: /^Product Analytics$/ })
+    .click();
   await expect(
     productAnalytics.getByRole("link", { name: "User Flows" }),
   ).toHaveAttribute("href", userFlowsRoute);

@@ -218,7 +218,7 @@ describe("the AI Insights inbox", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Documentation/ })).toHaveAttribute(
       "href",
-      "/docs/ai/ai-sre",
+      "/docs/ai/ai-sre#insights-proactive-detection",
     );
     // No status tiles, no filters, no intro, and no second empty state.
     expect(screen.queryByText("All insights")).not.toBeInTheDocument();
