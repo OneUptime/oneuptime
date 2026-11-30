@@ -29,7 +29,9 @@ import DatabaseServerService from "../../../Server/Services/DatabaseServerServic
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import DockerHostService from "../../../Server/Services/DockerHostService";
 import DockerSwarmClusterService from "../../../Server/Services/DockerSwarmClusterService";
-import FormService from "../../../Server/Services/FormService";
+import FormService, {
+  FORM_INCIDENT_PERMISSION_MESSAGE,
+} from "../../../Server/Services/FormService";
 import HostService from "../../../Server/Services/HostService";
 import InventoryItemService from "../../../Server/Services/InventoryItemService";
 import IoTFleetService from "../../../Server/Services/IoTFleetService";
@@ -474,6 +476,30 @@ describe("a product's level does on its records what the role it follows does", 
           records,
           operation,
         );
+
+        /*
+         * Creating a form defaults to an incident form and takes permission
+         * to create incidents too (#10943), so Form Admin alone cannot reach
+         * into Incidents; with Create Incident it matches Project Admin.
+         */
+        if (
+          records.product === ProductKey.Forms &&
+          level === ProductLevel.Admin &&
+          operation === "create"
+        ) {
+          expect(asLevel.status).toBe(REFUSED);
+          expect(
+            asLevel.said.startsWith(FORM_INCIDENT_PERMISSION_MESSAGE),
+          ).toBe(true);
+          expect(
+            await sendAs(
+              [permission, Permission.CreateProjectIncident],
+              records,
+              operation,
+            ),
+          ).toEqual(asRole);
+          continue;
+        }
 
         expect({ operation, answer: asLevel }).toEqual({
           operation,
