@@ -84,7 +84,9 @@ import {
   entitiesFromObservables,
   mergeSecurityEntities,
 } from "../../../../Types/SecurityCase/SecurityEntity";
-import { NetworkAddressBlock } from "../../../../Utils/NetworkTraffic/NetworkAddressBlock";
+import NetworkAddressBlockUtil, {
+  NetworkAddressBlock,
+} from "../../../../Utils/NetworkTraffic/NetworkAddressBlock";
 import {
   isIndicatorRange,
   readIndicatorRangeBlock,
@@ -636,7 +638,10 @@ export default class ThreatIntelMatcher {
         ranges.push(range);
 
         for (const address of matchGroup.rangeAddresses || []) {
-          rangeAddresses.add(address.trim().toLowerCase());
+          const canonical: string =
+            NetworkAddressBlockUtil.canonicalAddress(address) ??
+            address.trim().toLowerCase();
+          rangeAddresses.add(canonical);
         }
       }
     }
@@ -801,7 +806,10 @@ export default class ThreatIntelMatcher {
             matchGroup.indicatorValue,
             ...matchGroup.sampleObservables.filter(
               (observable: string): boolean => {
-                return observable.toLowerCase() !== matchGroup.indicatorValue;
+                const canonical: string =
+                  NetworkAddressBlockUtil.canonicalAddress(observable) ??
+                  observable.trim().toLowerCase();
+                return canonical !== matchGroup.indicatorValue;
               },
             ),
           ],
@@ -856,9 +864,10 @@ export default class ThreatIntelMatcher {
         entitiesFromObservables(matchGroup.rangeAddresses || []),
         entitiesFromObservables(
           matchGroup.sampleObservables.filter((observable: string): boolean => {
-            return (
-              observable.trim().toLowerCase() !== matchGroup.indicatorValue
-            );
+            const canonical: string =
+              NetworkAddressBlockUtil.canonicalAddress(observable) ??
+              observable.trim().toLowerCase();
+            return canonical !== matchGroup.indicatorValue;
           }),
         ),
       );

@@ -2932,7 +2932,7 @@ describe("the Threat Intelligence page", () => {
       ],
     ).toBe("evil.example");
     expect(flat(source("indicatorService"))).toContain(
-      ") AS i ON lowerUTF8(matchedObservable) = i.indicatorValue",
+      ') AS i ON ${canonicalObservableSql("matchedObservable")} = i.indicatorValue',
     );
     expect(page).toContain(
       "- Values are stored in lowercase and matched whatever their case.",
