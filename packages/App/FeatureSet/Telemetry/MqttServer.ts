@@ -12,6 +12,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import Express from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import Telemetry, {
+  Span,
   SpanKind,
   SpanStatusCode,
 } from "Common/Server/Utils/Telemetry";
@@ -704,7 +705,7 @@ async function handleAuthorizePublish(
     {
       projectId: projectId.toString(),
       [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.HttpRequest,
-      [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Ingest,
+      [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Api,
       telemetryIngestSurface: TelemetryIngestSurface.Mqtt,
     },
     async (): Promise<void> => {
@@ -724,7 +725,7 @@ async function handleAuthorizePublish(
             "telemetry.payload.bytes": payloadBytes,
           },
         },
-        fn: async (span): Promise<void> => {
+        fn: async (span: Span): Promise<void> => {
           try {
             await enqueuePublish();
           } catch (err) {

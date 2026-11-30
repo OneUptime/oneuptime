@@ -14,11 +14,7 @@ import {
   UNIT_OF_WORK_ATTRIBUTE_KEY,
   UnitOfWork,
 } from "../../Types/Telemetry/UnitOfWork";
-import Telemetry, {
-  Span,
-  SpanKind,
-  SpanStatusCode,
-} from "../Utils/Telemetry";
+import Telemetry, { Span, SpanKind, SpanStatusCode } from "../Utils/Telemetry";
 import Redis from "./Redis";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
@@ -226,7 +222,7 @@ export default class QueueWorker {
         ) {
           const delayMs: number =
             typeof (job as { delay?: unknown }).delay === "number"
-              ? ((job as { delay?: number }).delay ?? 0)
+              ? (job as { delay?: number }).delay ?? 0
               : 0;
           const waitMs: number = Math.max(
             0,

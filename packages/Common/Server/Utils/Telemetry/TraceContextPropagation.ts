@@ -446,7 +446,7 @@ export default class TraceContextPropagation {
         } catch (err) {
           const statusCode: number =
             typeof (err as { statusCode?: unknown })?.statusCode === "number"
-              ? ((err as { statusCode: number }).statusCode ?? 0)
+              ? (err as { statusCode: number }).statusCode ?? 0
               : 0;
           TraceContextPropagation.recordHttpClientMetrics({
             method,
@@ -473,7 +473,9 @@ export default class TraceContextPropagation {
         // Host was resolvable above; scheme and port are best-effort extras.
       }
       const host: string | null = hostOf(request.url);
-      const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
+      const startNs: bigint = shouldMeasure
+        ? process.hrtime.bigint()
+        : BigInt(0);
 
       return TraceContextPropagation.getTracer().startActiveSpan(
         method,
@@ -517,20 +519,18 @@ export default class TraceContextPropagation {
           } catch (err) {
             const errorType: string =
               err instanceof Error
-                ? (err as Error & { code?: string }).code ||
-                  err.name ||
-                  "Error"
+                ? (err as Error & { code?: string }).code || err.name || "Error"
                 : "Error";
             span.setAttribute("error.type", errorType);
             span.setStatus({
               code: SpanStatusCode.ERROR,
-              message: err instanceof Error ? err.message : undefined,
+              ...(err instanceof Error ? { message: err.message } : {}),
             });
             if (shouldMeasure) {
               const statusCode: number =
                 typeof (err as { statusCode?: unknown })?.statusCode ===
                 "number"
-                  ? ((err as { statusCode: number }).statusCode ?? 0)
+                  ? (err as { statusCode: number }).statusCode ?? 0
                   : 0;
               TraceContextPropagation.recordHttpClientMetrics({
                 method,

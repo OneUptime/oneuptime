@@ -1601,8 +1601,7 @@ export default class AppMetrics {
 
     Telemetry.getObservableGauge({
       name: "oneuptime.realtime.connections.active",
-      description:
-        "Number of active Socket.IO client connections on this pod.",
+      description: "Number of active Socket.IO client connections on this pod.",
       unit: "1",
       callback: (result: TelemetryObservableResult): void => {
         result.observe(read().connections);

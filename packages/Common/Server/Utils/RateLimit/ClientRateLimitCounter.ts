@@ -590,11 +590,7 @@ export default class ClientRateLimitCounter {
 
     ClientRateLimitCounter.recordRefusal(
       refusedBy.scope,
-      data.ipv6Network64
-        ? "ipv6_network"
-        : data.isFixed
-          ? "fixed"
-          : "address",
+      data.ipv6Network64 ? "ipv6_network" : data.isFixed ? "fixed" : "address",
     );
 
     return {

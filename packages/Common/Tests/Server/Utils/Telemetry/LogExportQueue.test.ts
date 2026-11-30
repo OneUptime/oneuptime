@@ -154,27 +154,40 @@ describe("LogExportQueue", () => {
       }
     }
 
-    const processed: SumMetricData | undefined = metrics.find((m) => {
-      return m.descriptor.name === PROCESSED_LOGS_METRIC;
-    }) as unknown as SumMetricData | undefined;
+    const processed: SumMetricData | undefined = metrics.find(
+      (m: {
+        descriptor: { name: string };
+        dataPoints: Array<DataPoint<number>>;
+      }): boolean => {
+        return m.descriptor.name === PROCESSED_LOGS_METRIC;
+      },
+    ) as unknown as SumMetricData | undefined;
     const queueFullPoint: DataPoint<number> | undefined =
-      processed?.dataPoints.find((dp) => {
+      processed?.dataPoints.find((dp: DataPoint<number>): boolean => {
         return dp.attributes["error.type"] === "queue_full";
       });
     expect(queueFullPoint?.value).toBe(3);
 
-    const sizeMetric:
-      | { dataPoints: Array<DataPoint<number>> }
-      | undefined = metrics.find((m) => {
-      return m.descriptor.name === LOG_QUEUE_SIZE_METRIC;
-    });
+    const sizeMetric: { dataPoints: Array<DataPoint<number>> } | undefined =
+      metrics.find(
+        (m: {
+          descriptor: { name: string };
+          dataPoints: Array<DataPoint<number>>;
+        }): boolean => {
+          return m.descriptor.name === LOG_QUEUE_SIZE_METRIC;
+        },
+      );
     expect(sizeMetric?.dataPoints[0]?.value).toBe(2_048);
 
-    const capacityMetric:
-      | { dataPoints: Array<DataPoint<number>> }
-      | undefined = metrics.find((m) => {
-      return m.descriptor.name === LOG_QUEUE_CAPACITY_METRIC;
-    });
+    const capacityMetric: { dataPoints: Array<DataPoint<number>> } | undefined =
+      metrics.find(
+        (m: {
+          descriptor: { name: string };
+          dataPoints: Array<DataPoint<number>>;
+        }): boolean => {
+          return m.descriptor.name === LOG_QUEUE_CAPACITY_METRIC;
+        },
+      );
     expect(capacityMetric?.dataPoints[0]?.value).toBe(2_048);
 
     // Release exporter and shut down — reporter flushes drop summary.

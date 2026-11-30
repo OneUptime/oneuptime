@@ -1260,7 +1260,7 @@ export class TelemetryFanInWriter {
     return TelemetryContext.runWithIsolatedContext(
       {
         [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.WorkerJob,
-        [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Ingest,
+        [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Worker,
       },
       (): Promise<void> => {
         const batchSpan: Span | undefined = startBatchSpan(

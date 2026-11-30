@@ -170,24 +170,28 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
         typeof Telemetry.isLogExportEnabled === "function" &&
         Telemetry.isLogExportEnabled()
       ) {
-        const redactedQuery: string = redactLogString(data.query);
-        const body: string =
-          data.cause === "database"
-            ? `Postgres query is slow (${data.time} ms, event loop blocked up to ${data.blockedMs} ms, Postgres >= ${data.databaseAtLeastMs} ms): ${redactedQuery}`
-            : `Postgres query waited for the event loop (${data.time} ms, event loop blocked up to ${data.blockedMs} ms, Postgres >= ${data.databaseAtLeastMs} ms): ${redactedQuery}`;
+        const otelLogger: ReturnType<typeof Telemetry.getLogger> =
+          Telemetry.getLogger();
+        if (otelLogger) {
+          const redactedQuery: string = redactLogString(data.query);
+          const body: string =
+            data.cause === "database"
+              ? `Postgres query is slow (${data.time} ms, event loop blocked up to ${data.blockedMs} ms, Postgres >= ${data.databaseAtLeastMs} ms): ${redactedQuery}`
+              : `Postgres query waited for the event loop (${data.time} ms, event loop blocked up to ${data.blockedMs} ms, Postgres >= ${data.databaseAtLeastMs} ms): ${redactedQuery}`;
 
-        Telemetry.getLogger().emit({
-          severityNumber: SeverityNumber.WARN,
-          severityText: "WARN",
-          body,
-          attributes: {
-            ...TelemetryContext.getAttributes(),
-            "db.system.name": DatabaseSystemName.Postgres,
-            "db.slow_query.cause": data.cause,
-            "db.slow_query.duration_ms": data.time,
-            "db.slow_query.event_loop_blocked_ms": data.blockedMs,
-          },
-        });
+          otelLogger.emit({
+            severityNumber: SeverityNumber.WARN,
+            severityText: "WARN",
+            body,
+            attributes: {
+              ...TelemetryContext.getAttributes(),
+              "db.system.name": DatabaseSystemName.Postgres,
+              "db.slow_query.cause": data.cause,
+              "db.slow_query.duration_ms": data.time,
+              "db.slow_query.event_loop_blocked_ms": data.blockedMs,
+            },
+          });
+        }
       }
     } catch {
       // OTLP log export must never disrupt query logging.

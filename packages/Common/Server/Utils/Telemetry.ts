@@ -151,6 +151,14 @@ export default class Telemetry {
     return this.spanExportEnabled;
   }
 
+  public static isLogExportEnabled(): boolean {
+    if (DisableTelemetry) {
+      return false;
+    }
+
+    return this.loggerProvider !== null;
+  }
+
   /*
    * Whether the operator has been told about a header OneUptime cannot read.
    * They are told once a process, however often the headers are read.

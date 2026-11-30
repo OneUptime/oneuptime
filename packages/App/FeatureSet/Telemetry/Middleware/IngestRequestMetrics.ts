@@ -60,13 +60,14 @@ export type IngestMetricsSignal =
 export type IngestSurfaceLabel = TelemetryIngestSurface | string;
 
 // Where each OTLP/HTTP signal arrives: what an OTLP route records by default.
-const OTLP_SURFACES: Partial<Record<IngestMetricsSignal, TelemetryIngestSurface>> =
-  {
-    traces: TelemetryIngestSurface.OtelTraces,
-    metrics: TelemetryIngestSurface.OtelMetrics,
-    logs: TelemetryIngestSurface.OtelLogs,
-    profiles: TelemetryIngestSurface.OtelProfiles,
-  };
+const OTLP_SURFACES: Partial<
+  Record<IngestMetricsSignal, TelemetryIngestSurface>
+> = {
+  traces: TelemetryIngestSurface.OtelTraces,
+  metrics: TelemetryIngestSurface.OtelMetrics,
+  logs: TelemetryIngestSurface.OtelLogs,
+  profiles: TelemetryIngestSurface.OtelProfiles,
+};
 
 // A request whose payload is recorded once its body is read, and with what.
 const PENDING_PAYLOADS: WeakMap<
@@ -74,7 +75,9 @@ const PENDING_PAYLOADS: WeakMap<
   Record<string, string>
 > = new WeakMap<ExpressRequest, Record<string, string>>();
 
-export const bodyBytesOf: (body: unknown) => number = (body: unknown): number => {
+export const bodyBytesOf: (body: unknown) => number = (
+  body: unknown,
+): number => {
   if (body instanceof Uint8Array) {
     return body.byteLength;
   }

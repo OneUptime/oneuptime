@@ -2,10 +2,7 @@ import RunbookExecutionService from "Common/Server/Services/RunbookExecutionServ
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import ObjectID from "Common/Types/ObjectID";
 import logger from "Common/Server/Utils/Logger";
-import Telemetry, {
-  Span,
-  SpanStatusCode,
-} from "Common/Server/Utils/Telemetry";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import { JSONArray, JSONObject } from "Common/Types/JSON";

@@ -96,8 +96,9 @@ export default class OpenTelemetryRequestMiddleware {
         if (!isNaN(declaredLength) && declaredLength > MAX_OTLP_REQUEST_BYTES) {
           IngestRequestMetrics.recordPayloadSize(req, declaredLength);
           AppMetrics.getIngestRejectedCounter().add(1, {
-            "telemetry.signal":
-              ((req as TelemetryRequest).productType || "unknown").toLowerCase(),
+            "telemetry.signal": (
+              (req as TelemetryRequest).productType || "unknown"
+            ).toLowerCase(),
             "telemetry.surface": "otlp",
             reason: "payload_too_large",
           });
@@ -140,10 +141,9 @@ export default class OpenTelemetryRequestMiddleware {
                */
               IngestRequestMetrics.recordPayloadSize(req, receivedBytes);
               AppMetrics.getIngestRejectedCounter().add(1, {
-                "telemetry.signal":
-                  (
-                    (req as TelemetryRequest).productType || "unknown"
-                  ).toLowerCase(),
+                "telemetry.signal": (
+                  (req as TelemetryRequest).productType || "unknown"
+                ).toLowerCase(),
                 "telemetry.surface": "otlp",
                 reason: "payload_too_large",
               });

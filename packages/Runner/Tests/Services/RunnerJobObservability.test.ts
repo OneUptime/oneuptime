@@ -9,7 +9,14 @@ import ObjectID from "Common/Types/ObjectID";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import logger from "Common/Server/Utils/Logger";
-import { afterEach, beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 interface MetricRecord {
   value: number;
@@ -77,8 +84,9 @@ describe("Runner Job Self-Observability Metrics", () => {
       jobId: ObjectID.generate().toString(),
       stepId: "step-1",
       stepType: RunbookStepType.Kubectl,
+      script: "",
+      timeoutInMs: 5_000,
       payload: {},
-      timeoutInSeconds: 5,
     };
 
     await Executor.executeAndReport(job);
@@ -108,32 +116,52 @@ describe("Runner Job Self-Observability Metrics", () => {
       taskType: CodeFixTaskType.FixException,
     };
 
-    const executeMock = jest.fn<() => Promise<TaskResult>>();
+    const queuedResponses: Array<() => Promise<TaskResult>> = [
+      async (): Promise<TaskResult> => {
+        return {
+          success: true,
+          message: "Opened PR",
+        };
+      },
+      async (): Promise<TaskResult> => {
+        return {
+          success: false,
+          message: "Not reproducible",
+          data: { noFixFound: true },
+        };
+      },
+      async (): Promise<TaskResult> => {
+        throw new Error("git clone failed");
+      },
+    ];
+    let nextCall: number = 0;
+    const executeFn: () => Promise<TaskResult> = (): Promise<TaskResult> => {
+      const fn: (() => Promise<TaskResult>) | undefined =
+        queuedResponses[nextCall++];
+      if (!fn) {
+        throw new Error("Unexpected extra handler.execute call");
+      }
+      return fn();
+    };
     jest.spyOn(getTaskHandlerRegistry(), "getHandler").mockReturnValue({
       name: "TestFixHandler",
       taskType: CodeFixTaskType.FixException,
-      execute: executeMock,
-    } as unknown as ReturnType<ReturnType<typeof getTaskHandlerRegistry>["getHandler"]>);
+      execute: executeFn,
+    } as unknown as ReturnType<
+      ReturnType<typeof getTaskHandlerRegistry>["getHandler"]
+    >);
 
     // 1. Success
-    executeMock.mockResolvedValueOnce({
-      success: true,
-      message: "Opened PR",
-    });
-    const okOutcome = await executeTask(fakeTask);
+    const okOutcome: Awaited<ReturnType<typeof executeTask>> =
+      await executeTask(fakeTask);
     expect(okOutcome.status).toBe(AIAgentTaskStatus.Completed);
 
     // 2. No fix found
-    executeMock.mockResolvedValueOnce({
-      success: false,
-      message: "Not reproducible",
-      data: { noFixFound: true },
-    });
-    const noFixOutcome = await executeTask(fakeTask);
+    const noFixOutcome: Awaited<ReturnType<typeof executeTask>> =
+      await executeTask(fakeTask);
     expect(noFixOutcome.status).toBe(AIAgentTaskStatus.NoFixFound);
 
     // 3. Error
-    executeMock.mockRejectedValueOnce(new Error("git clone failed"));
     await expect(executeTask(fakeTask)).rejects.toThrow("git clone failed");
 
     // Active gauge always balanced (+1 / -1 for each of the 3 runs).

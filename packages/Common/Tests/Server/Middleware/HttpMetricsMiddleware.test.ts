@@ -412,13 +412,18 @@ describe("the labels it records", () => {
     res.headersSent = false;
 
     HttpMetricsMiddleware(
-      { method: "POST", route: { path: "/api/items" } } as unknown as ExpressRequest,
+      {
+        method: "POST",
+        route: { path: "/api/items" },
+      } as unknown as ExpressRequest,
       res as unknown as ExpressResponse,
       ((): void => {}) as never,
     );
     res.emit("close");
 
-    expect(recorder.counter[0]!.attributes["http.response.status_code"]).toBe(0);
+    expect(recorder.counter[0]!.attributes["http.response.status_code"]).toBe(
+      0,
+    );
     expect(recorder.counter[0]!.attributes["status_class"]).toBe("unknown");
   });
 

@@ -1679,11 +1679,9 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                   }
                   logger.error("Error processing individual log record:", {
                     projectId: projectId.toString(),
-                    serviceId: serviceId?.toString(),
                   });
                   logger.error(logError, {
                     projectId: projectId.toString(),
-                    serviceId: serviceId?.toString(),
                   });
                 }
               }
@@ -1693,11 +1691,9 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
               }
               logger.error("Error processing scope log:", {
                 projectId: projectId.toString(),
-                serviceId: serviceId?.toString(),
               });
               logger.error(scopeError, {
                 projectId: projectId.toString(),
-                serviceId: serviceId?.toString(),
               });
             }
           }

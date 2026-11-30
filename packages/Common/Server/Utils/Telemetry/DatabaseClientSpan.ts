@@ -323,7 +323,7 @@ export function traceDatabaseCall<T>(
     return run();
   }
 
-  const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
+  const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : BigInt(0);
   const span: Span | null = shouldTrace ? startDatabaseClientSpan(call) : null;
 
   const finish: (error?: unknown) => void = (error?: unknown): void => {
@@ -332,7 +332,8 @@ export function traceDatabaseCall<T>(
     }
 
     if (shouldMeasure) {
-      const durationMs: number = Number(process.hrtime.bigint() - startNs) / 1e6;
+      const durationMs: number =
+        Number(process.hrtime.bigint() - startNs) / 1e6;
       recordDatabaseCallMetrics({
         system: call.system,
         operation: call.operation,

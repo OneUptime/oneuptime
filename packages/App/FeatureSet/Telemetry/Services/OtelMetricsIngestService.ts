@@ -2821,14 +2821,17 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                   if (metricError instanceof MetricStorageFlushError) {
                     throw metricError;
                   }
+                  const failedMetricName: string = String(
+                    metric?.["name"] || "",
+                  );
                   logger.error("Error processing individual metric:", {
                     projectId: projectId.toString(),
-                    metricName,
+                    metricName: failedMetricName,
                     serviceName,
                   });
                   logger.error(metricError, {
                     projectId: projectId.toString(),
-                    metricName,
+                    metricName: failedMetricName,
                   });
                 }
               }

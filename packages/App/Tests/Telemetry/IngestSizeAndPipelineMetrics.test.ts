@@ -15,8 +15,16 @@ import {
   ExpressRequest,
   ExpressResponse,
   NextFunction,
+  RequestHandler,
 } from "Common/Server/Utils/Express";
-import { afterEach, beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 interface RecordedMetricCall {
   value: number;
@@ -89,7 +97,7 @@ describe("Telemetry Ingest Size & Pipeline Self-Observability", () => {
     const res: ExpressResponse & EventEmitter = makeFakeRes(200, true);
     const next: NextFunction = jest.fn();
 
-    const middleware = ingestMetricsMiddleware(
+    const middleware: RequestHandler = ingestMetricsMiddleware(
       "logs",
       TelemetryIngestSurface.OtelLogs,
     );
@@ -137,7 +145,7 @@ describe("Telemetry Ingest Size & Pipeline Self-Observability", () => {
     const res: ExpressResponse & EventEmitter = makeFakeRes(200, true);
     const next: NextFunction = jest.fn();
 
-    const middleware = ingestMetricsMiddleware(
+    const middleware: RequestHandler = ingestMetricsMiddleware(
       "traces",
       TelemetryIngestSurface.OtelTraces,
     );
@@ -167,7 +175,7 @@ describe("Telemetry Ingest Size & Pipeline Self-Observability", () => {
       headers: { "content-length": "2500" },
     });
     const acceptedRes: ExpressResponse & EventEmitter = makeFakeRes(200, true);
-    const middleware = ingestMetricsMiddleware(
+    const middleware: RequestHandler = ingestMetricsMiddleware(
       "session-replay",
       "session-replay",
     );
@@ -194,7 +202,9 @@ describe("Telemetry Ingest Size & Pipeline Self-Observability", () => {
     rejectedRes.emit("finish");
 
     expect(ingestBytesCalls).toHaveLength(0);
-    expect(requestCounterCalls[requestCounterCalls.length - 1]!.attributes).toEqual({
+    expect(
+      requestCounterCalls[requestCounterCalls.length - 1]!.attributes,
+    ).toEqual({
       "telemetry.signal": "session-replay",
       "telemetry.surface": "session-replay",
       outcome: "rejected",

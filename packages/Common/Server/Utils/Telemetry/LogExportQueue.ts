@@ -1,13 +1,12 @@
 import type {
   Attributes,
+  Context,
   Counter,
   Meter,
   MeterProvider,
   ObservableResult,
 } from "@opentelemetry/api";
-import type { Context } from "@opentelemetry/api";
-import type { ExportResult } from "@opentelemetry/core";
-import { ExportResultCode } from "@opentelemetry/core";
+import { ExportResult, ExportResultCode } from "@opentelemetry/core";
 import {
   BatchLogRecordProcessor,
   LogRecordExporter,
@@ -299,7 +298,7 @@ class ObservableLogExportProcessor implements LogRecordProcessor {
       : 0;
   }
 
-  public onEmit(logRecord: SdkLogRecord, context?: Context): void {
+  public onEmit(logRecord: SdkLogRecord, _context?: Context): void {
     const internal: InternalBatchBuffer = this
       .inner as unknown as InternalBatchBuffer;
 
@@ -317,7 +316,7 @@ class ObservableLogExportProcessor implements LogRecordProcessor {
       return;
     }
 
-    this.inner.onEmit(logRecord, context);
+    this.inner.onEmit(logRecord);
   }
 
   public forceFlush(): Promise<void> {
@@ -338,8 +337,7 @@ export function createLogExportProcessor(data: {
 }): LogRecordProcessor {
   const limits: LogExportLimits = getLogExportLimits(data.env ?? process.env);
   const reporter: LogDropReporter =
-    data.reporter ??
-    new LogDropReporter({ maxQueueSize: limits.maxQueueSize });
+    data.reporter ?? new LogDropReporter({ maxQueueSize: limits.maxQueueSize });
 
   return new ObservableLogExportProcessor({
     exporter: data.exporter,

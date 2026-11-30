@@ -28,15 +28,19 @@ export default class MCPLogger {
         typeof Telemetry.isLogExportEnabled === "function" &&
         Telemetry.isLogExportEnabled()
       ) {
-        Telemetry.getLogger().emit({
-          severityNumber,
-          severityText,
-          body: serializedBody,
-          attributes: {
-            ...TelemetryContext.getAttributes(),
-            "oneuptime.component": "mcp",
-          },
-        });
+        const otelLogger: ReturnType<typeof Telemetry.getLogger> =
+          Telemetry.getLogger();
+        if (otelLogger) {
+          otelLogger.emit({
+            severityNumber,
+            severityText,
+            body: serializedBody,
+            attributes: {
+              ...TelemetryContext.getAttributes(),
+              "oneuptime.component": "mcp",
+            },
+          });
+        }
       }
     } catch {
       // OTLP log export must never disrupt MCP stderr logging.

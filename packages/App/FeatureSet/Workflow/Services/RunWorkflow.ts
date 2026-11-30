@@ -103,10 +103,7 @@ import Components from "Common/Server/Types/Workflow/Components/Index";
 import QueueWorkflow from "./QueueWorkflow";
 import { RunProps } from "Common/Server/Types/Workflow/Workflow";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
-import Telemetry, {
-  Span,
-  SpanStatusCode,
-} from "Common/Server/Utils/Telemetry";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import VMAPI from "Common/Server/Utils/VM/VMAPI";
@@ -1632,21 +1629,21 @@ export default class RunWorkflow {
           },
         });
         return "timeout";
-      } else {
-        // update workflow log.
-        await WorkflowLogService.updateColumnsByIdWithoutHooks({
-          id: runProps.workflowLogId,
-          data: {
-            workflowStatus: WorkflowStatus.Error,
-            logs: this.formatLogsForPersistence(),
-            stepTrace: this.stepTrace as any,
-            completedAt: OneUptimeDate.getCurrentDate(),
-            resumeData: null!,
-            resumeAt: null!,
-          },
-        });
-        return "error";
       }
+
+      // update workflow log.
+      await WorkflowLogService.updateColumnsByIdWithoutHooks({
+        id: runProps.workflowLogId,
+        data: {
+          workflowStatus: WorkflowStatus.Error,
+          logs: this.formatLogsForPersistence(),
+          stepTrace: this.stepTrace as any,
+          completedAt: OneUptimeDate.getCurrentDate(),
+          resumeData: null!,
+          resumeAt: null!,
+        },
+      });
+      return "error";
     }
   }
 

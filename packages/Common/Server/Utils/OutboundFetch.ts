@@ -424,7 +424,7 @@ export default class OutboundFetch {
     const shouldMeasure: boolean =
       typeof Telemetry.isMetricsEnabled === "function" &&
       Telemetry.isMetricsEnabled();
-    const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
+    const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : BigInt(0);
     const method: string = (init?.method || "GET").toUpperCase();
     const urlStr: string = String(url);
 

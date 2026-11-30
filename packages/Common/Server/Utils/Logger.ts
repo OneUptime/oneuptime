@@ -476,7 +476,9 @@ export default class logger {
         }
         if (body.stack && !attributes?.["exception.stacktrace"]) {
           errorDetails["exception.stacktrace"] =
-            body.stack.length > 8000 ? body.stack.substring(0, 8000) : body.stack;
+            body.stack.length > 8000
+              ? body.stack.substring(0, 8000)
+              : body.stack;
         }
       }
 

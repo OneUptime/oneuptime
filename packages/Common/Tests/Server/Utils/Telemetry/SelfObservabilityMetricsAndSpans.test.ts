@@ -91,7 +91,11 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
         () => {
           return {
             system: DatabaseSystemName.Postgres,
-            server: { address: "pg-primary", port: 5432, namespace: "oneuptime" },
+            server: {
+              address: "pg-primary",
+              port: 5432,
+              namespace: "oneuptime",
+            },
             operation: "SELECT",
             collection: '"Monitor"',
             poolRole: "primary",
@@ -190,8 +194,14 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
     test("resolves replica host/port and db.pool.role=replica for slave runners", () => {
       const options: Record<string, unknown> = {
         replication: {
-          master: { host: "pg-master.internal", port: 5432, database: "oneuptime" },
-          slaves: [{ host: "pg-replica.internal", port: 5433, database: "oneuptime" }],
+          master: {
+            host: "pg-master.internal",
+            port: 5432,
+            database: "oneuptime",
+          },
+          slaves: [
+            { host: "pg-replica.internal", port: 5433, database: "oneuptime" },
+          ],
         },
       };
 
@@ -206,19 +216,17 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
         namespace: "oneuptime",
       });
 
-      const replicaCall = describePostgresStatement(
-        options,
-        'SELECT * FROM "Monitor"',
-        "slave",
-      );
+      const replicaCall: ReturnType<typeof describePostgresStatement> =
+        describePostgresStatement(options, 'SELECT * FROM "Monitor"', "slave");
       expect(replicaCall.poolRole).toBe("replica");
       expect(replicaCall.server.address).toBe("pg-replica.internal");
 
-      const primaryCall = describePostgresStatement(
-        options,
-        'UPDATE "Monitor" SET name = $1',
-        "master",
-      );
+      const primaryCall: ReturnType<typeof describePostgresStatement> =
+        describePostgresStatement(
+          options,
+          'UPDATE "Monitor" SET name = $1',
+          "master",
+        );
       expect(primaryCall.poolRole).toBe("primary");
       expect(primaryCall.server.address).toBe("pg-master.internal");
     });
@@ -248,8 +256,14 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
       const fakeClient: {
         options: { host: string; port: number; db: number };
         sendCommand: jest.Mock;
-        pipeline: () => { length: number; exec: () => Promise<Array<[Error | null, unknown]>> };
-        multi: () => { length: number; exec: () => Promise<Array<[Error | null, unknown]>> };
+        pipeline: () => {
+          length: number;
+          exec: () => Promise<Array<[Error | null, unknown]>>;
+        };
+        multi: () => {
+          length: number;
+          exec: () => Promise<Array<[Error | null, unknown]>>;
+        };
       } = {
         options: { host: "sentinel-promoted-master", port: 6379, db: 0 },
         sendCommand: jest.fn(),
@@ -259,7 +273,12 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
             exec: async (): Promise<Array<[Error | null, unknown]>> => {
               return [
                 [null, "OK"],
-                [new Error("OOM command not allowed when used memory > maxmemory"), null],
+                [
+                  new Error(
+                    "OOM command not allowed when used memory > maxmemory",
+                  ),
+                  null,
+                ],
               ];
             },
           };
@@ -274,9 +293,15 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
         },
       };
 
-      RedisCommandSpans.instrument(fakeClient as unknown as Parameters<typeof RedisCommandSpans.instrument>[0]);
+      RedisCommandSpans.instrument(
+        fakeClient as unknown as Parameters<
+          typeof RedisCommandSpans.instrument
+        >[0],
+      );
 
-      const results = await fakeClient.pipeline().exec();
+      const results: Array<[Error | null, unknown]> = await fakeClient
+        .pipeline()
+        .exec();
       expect(results).toHaveLength(2);
       // Let microtask .then() handler finish.
       await Promise.resolve();
@@ -323,7 +348,9 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
           incidentId: "inc-A",
         },
         () => {
-          expect(TelemetryContext.getAttributes()["projectId"]).toBe("tenant-A");
+          expect(TelemetryContext.getAttributes()["projectId"]).toBe(
+            "tenant-A",
+          );
 
           TelemetryContext.runWithIsolatedContext(
             { jobName: "BackgroundFlush" },
@@ -338,7 +365,9 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
           );
 
           // Enclosing request context remains intact afterwards.
-          expect(TelemetryContext.getAttributes()["projectId"]).toBe("tenant-A");
+          expect(TelemetryContext.getAttributes()["projectId"]).toBe(
+            "tenant-A",
+          );
         },
       );
     });
@@ -371,13 +400,16 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
         },
       } as unknown as ReturnType<typeof AppMetrics.getCronRunDuration>);
 
-      jest.spyOn(cron, "schedule").mockImplementation(((_expr: string, fn: unknown) => {
+      jest.spyOn(cron, "schedule").mockImplementation(((
+        _expr: string,
+        fn: unknown,
+      ) => {
         scheduledTick = fn as () => Promise<void>;
         return { stop: jest.fn() };
       }) as unknown as typeof cron.schedule);
 
       let callCount: number = 0;
-      await BasicCron({
+      await (BasicCron({
         jobName: "TestCronJob",
         options: {
           schedule: "* * * * *",
@@ -389,7 +421,7 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
             throw new Error("startup boom");
           }
         },
-      });
+      }) as unknown as Promise<void>);
 
       expect(callCount).toBe(1);
       expect(scheduledTick).not.toBeNull();
@@ -428,42 +460,53 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
         add: (value: number, attributes?: Record<string, unknown>): void => {
           rejectedCounts.push({ value, attributes });
         },
-      } as unknown as ReturnType<typeof AppMetrics.getRateLimitRejectedCounter>);
+      } as unknown as ReturnType<
+        typeof AppMetrics.getRateLimitRejectedCounter
+      >);
       jest.spyOn(AppMetrics, "getRateLimitUnavailableCounter").mockReturnValue({
         add: (value: number, attributes?: Record<string, unknown>): void => {
           unavailableCounts.push({ value, attributes });
         },
-      } as unknown as ReturnType<typeof AppMetrics.getRateLimitUnavailableCounter>);
+      } as unknown as ReturnType<
+        typeof AppMetrics.getRateLimitUnavailableCounter
+      >);
 
       // 1. Over-limit rejection emits rejected metric with bounded scope (never raw IP).
-      const mockPipeline = {
+      const mockPipeline: {
+        incr: jest.Mock;
+        expire: jest.Mock;
+        exec: jest.Mock<() => Promise<Array<[Error | null, number]>>>;
+      } = {
         incr: jest.fn().mockReturnThis(),
         expire: jest.fn().mockReturnThis(),
-        exec: jest.fn<() => Promise<Array<[Error | null, number]>>>().mockResolvedValue([
-          [null, 11],
-          [null, 1],
-        ]),
+        exec: jest
+          .fn<() => Promise<Array<[Error | null, number]>>>()
+          .mockResolvedValue([
+            [null, 11],
+            [null, 1],
+          ]),
       };
-      const fakeRedis = {
+      const fakeRedis: NonNullable<ReturnType<typeof Redis.getClient>> = {
         pipeline: () => {
           return mockPipeline;
         },
       } as unknown as NonNullable<ReturnType<typeof Redis.getClient>>;
 
-      const refusal = await ClientRateLimitCounter.count({
-        redis: fakeRedis,
-        clientIp: "203.0.113.42",
-        ttlSeconds: 60,
-        counters: [
-          {
-            scope: "identity:login",
-            keyFor: (client: string): string => {
-              return `rl:login:${client}`;
+      const refusal: Awaited<ReturnType<typeof ClientRateLimitCounter.count>> =
+        await ClientRateLimitCounter.count({
+          redis: fakeRedis,
+          clientIp: "203.0.113.42",
+          ttlSeconds: 60,
+          counters: [
+            {
+              scope: "identity:login",
+              keyFor: (client: string): string => {
+                return `rl:login:${client}`;
+              },
+              limit: 10,
             },
-            limit: 10,
-          },
-        ],
-      });
+          ],
+        });
 
       expect(refusal).not.toBeNull();
       expect(refusal?.scope).toBe("identity:login");
@@ -478,7 +521,7 @@ describe("Core & Infrastructure Self-Observability Metrics and Spans", () => {
       ]);
 
       // 2. Redis failure during pipeline emits unavailable metric.
-      const failingRedis = {
+      const failingRedis: NonNullable<ReturnType<typeof Redis.getClient>> = {
         pipeline: () => {
           return {
             incr: jest.fn().mockReturnThis(),

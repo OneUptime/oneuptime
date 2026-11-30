@@ -17,7 +17,14 @@ import MonitorType from "Common/Types/Monitor/MonitorType";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import logger from "Common/Server/Utils/Logger";
-import { afterEach, beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 interface MetricRecord {
   value: number;
@@ -88,7 +95,9 @@ describe("Probe Self-Observability Metrics", () => {
       add: (value: number, attributes?: Record<string, unknown>): void => {
         batchBytesCalls.push({ value, attributes });
       },
-    } as unknown as ReturnType<typeof AppMetrics.getProbeIngestBatchBytesCounter>);
+    } as unknown as ReturnType<
+      typeof AppMetrics.getProbeIngestBatchBytesCounter
+    >);
 
     jest.spyOn(AppMetrics, "getProbeIngestDroppedCounter").mockReturnValue({
       add: (value: number, attributes?: Record<string, unknown>): void => {

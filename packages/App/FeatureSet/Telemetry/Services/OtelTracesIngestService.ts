@@ -1329,11 +1329,9 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                   }
                   logger.error("Error processing individual span:", {
                     projectId: projectId.toString(),
-                    serviceId: serviceId?.toString(),
                   });
                   logger.error(spanError, {
                     projectId: projectId.toString(),
-                    serviceId: serviceId?.toString(),
                   });
                 }
               }
@@ -1343,11 +1341,9 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
               }
               logger.error("Error processing scope span:", {
                 projectId: projectId.toString(),
-                serviceId: serviceId?.toString(),
               });
               logger.error(scopeError, {
                 projectId: projectId.toString(),
-                serviceId: serviceId?.toString(),
               });
             }
           }

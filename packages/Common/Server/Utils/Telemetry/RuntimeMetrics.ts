@@ -252,18 +252,20 @@ export default class RuntimeMetrics {
         explicitBucketBoundaries: [...this.GC_DURATION_BUCKETS_IN_MS],
       });
 
-      const observer: PerformanceObserver = new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          const detail: { kind?: number } | undefined = (
-            entry as { detail?: { kind?: number } }
-          ).detail;
-          const gcType: string = this.gcKindName(detail?.kind);
+      const observer: PerformanceObserver = new PerformanceObserver(
+        (list: PerformanceObserverEntryList): void => {
+          for (const entry of list.getEntries()) {
+            const detail: { kind?: number } | undefined = (
+              entry as { detail?: { kind?: number } }
+            ).detail;
+            const gcType: string = this.gcKindName(detail?.kind);
 
-          if (Number.isFinite(entry.duration) && entry.duration >= 0) {
-            gcDuration.record(entry.duration, { "gc.type": gcType });
+            if (Number.isFinite(entry.duration) && entry.duration >= 0) {
+              gcDuration.record(entry.duration, { "gc.type": gcType });
+            }
           }
-        }
-      });
+        },
+      );
 
       observer.observe({ entryTypes: ["gc"] });
       this.gcObserver = observer;
@@ -292,7 +294,10 @@ export default class RuntimeMetrics {
   }
 
   private static sampleEventLoopUtilization(): number {
-    if (!performance || typeof performance.eventLoopUtilization !== "function") {
+    if (
+      !performance ||
+      typeof performance.eventLoopUtilization !== "function"
+    ) {
       return 0;
     }
 

@@ -412,7 +412,10 @@ export default abstract class Realtime {
       data && typeof data === "object" ? data["tenantId"] : undefined;
 
     if (typeof tenantId !== "string" || !ObjectID.isValidUUID(tenantId)) {
-      logger.error("ListenToProjectUsage tenantId is not an id", EXTERNAL_FAULT);
+      logger.error(
+        "ListenToProjectUsage tenantId is not an id",
+        EXTERNAL_FAULT,
+      );
       RealtimeMetrics.recordJoin(ListenToModelEventOutcome.InvalidRequest);
       return ListenToModelEventOutcome.InvalidRequest;
     }

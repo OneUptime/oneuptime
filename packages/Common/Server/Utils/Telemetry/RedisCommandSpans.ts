@@ -177,7 +177,9 @@ export default class RedisCommandSpans {
 
       const operation: string | null =
         typeof command.name === "string" ? command.name.toUpperCase() : null;
-      const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
+      const startNs: bigint = shouldMeasure
+        ? process.hrtime.bigint()
+        : BigInt(0);
       const span: Span | null = shouldTrace
         ? startDatabaseClientSpan({
             system: DatabaseSystemName.Redis,
@@ -286,7 +288,9 @@ export default class RedisCommandSpans {
         return exec.apply(this, args);
       }
 
-      const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
+      const startNs: bigint = shouldMeasure
+        ? process.hrtime.bigint()
+        : BigInt(0);
       const span: Span | null = shouldTrace
         ? startDatabaseClientSpan({
             system: DatabaseSystemName.Redis,

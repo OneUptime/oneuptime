@@ -58,10 +58,7 @@ import {
 import FieldsLeftOut from "Common/Types/API/FieldsLeftOut";
 import Headers from "Common/Types/API/Headers";
 import logger from "Common/Server/Utils/Logger";
-import Telemetry, {
-  Span,
-  SpanStatusCode,
-} from "Common/Server/Utils/Telemetry";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import {
   DeleteChoice,

@@ -956,7 +956,8 @@ export async function handleExport(
       // Return success to avoid OTel SDK retries
       callback(null, {});
     } finally {
-      const durationMs: number = Number(process.hrtime.bigint() - startNs) / 1e6;
+      const durationMs: number =
+        Number(process.hrtime.bigint() - startNs) / 1e6;
       IngestRequestMetrics.recordProtocolIngest({
         signal: signal,
         surface: TelemetryIngestSurface.Grpc,
@@ -970,7 +971,7 @@ export async function handleExport(
   await TelemetryContext.runWithContext(
     {
       [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.HttpRequest,
-      [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Ingest,
+      [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Api,
       telemetryIngestSurface: TelemetryIngestSurface.Grpc,
     },
     async (): Promise<void> => {
@@ -1001,7 +1002,7 @@ export async function handleExport(
             if (outcome === "error") {
               span.setStatus({
                 code: SpanStatusCode.ERROR,
-                message: spanErrorMessage,
+                ...(spanErrorMessage ? { message: spanErrorMessage } : {}),
               });
             }
           } finally {
