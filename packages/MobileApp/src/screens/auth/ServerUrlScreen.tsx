@@ -95,7 +95,19 @@ export default function ServerUrlScreen(
 
       await setServerUrl(normalizedUrl);
       setNeedsServerUrl(false);
-      navigation.navigate("Login");
+      /*
+       * AuthStackNavigator starts on Login, so Change Server pushes ServerUrl
+       * on top of it ([Login, ServerUrl]). Calling navigate("Login") in React
+       * Navigation v7 pushes a second Login screen instead of returning to the
+       * existing one. popTo("Login") pops back to Login when it is already on
+       * the stack and replaces ServerUrl with Login when ServerUrl was the
+       * initial route.
+       */
+      if (typeof navigation.popTo === "function") {
+        navigation.popTo("Login");
+      } else {
+        navigation.navigate("Login");
+      }
     } catch {
       setError("An unexpected error occurred. Please try again.");
     } finally {

@@ -312,7 +312,9 @@ export default function LoginScreen(): React.JSX.Element {
     if (passkeyProgress === "verifying" || isLoading || isOAuthLoading) {
       return;
     }
-    handleCancelPasskey();
+    if (passkeyAttempt.current || isPasskeyLoading) {
+      handleCancelPasskey();
+    }
     setNeedsServerUrl(true);
     navigation.navigate("ServerUrl");
   };

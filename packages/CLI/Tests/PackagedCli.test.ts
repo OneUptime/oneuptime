@@ -751,7 +751,7 @@ describe("the CLI installed from it", () => {
         "alice@example.com",
         "--json",
       ],
-      ["incident", "delete", RECORD_ID, "--json"],
+      ["incident", "delete", RECORD_ID, "--force", "--json"],
     ];
 
     for (const command of commands) {
@@ -829,6 +829,7 @@ describe("the CLI installed from it", () => {
       "https://staging.oneuptime.example.com",
       "--context-name",
       "staging",
+      "--skip-verify",
     ]);
 
     expect(login.status).toBe(0);

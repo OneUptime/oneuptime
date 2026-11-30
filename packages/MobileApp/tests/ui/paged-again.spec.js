@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures } = require("./fixtures");
+const { installFixtures, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * A PAGE AGAIN: the on-call policy's acknowledgement timeout ran out with the
@@ -81,7 +81,7 @@ async function capture(page, name, testInfo) {
 }
 
 async function openInboxCategory(page, category) {
-  const inbox = page.getByRole("tab", { name: "Inbox", exact: true });
+  const inbox = page.getByRole("tab", { name: INBOX_TAB_NAME });
   if ((await inbox.getAttribute("aria-selected")) !== "true") {
     await inbox.click();
   }

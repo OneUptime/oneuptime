@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures } = require("./fixtures");
+const { installFixtures, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * Hinge and posture, in a real browser rendering of the app.
@@ -202,7 +202,7 @@ test.describe("half open on a table", () => {
     );
     expect(bar.y).toBeGreaterThan(442);
 
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     const listPane = page.getByTestId("list-pane");
     await expect(
       listPane.getByText(INCIDENT_TITLE, { exact: true }),
@@ -270,7 +270,7 @@ test.describe("half open on a table", () => {
       orientation: "horizontal",
       offset: 457,
     });
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     const listPane = page.getByTestId("list-pane");
     await waitForFirstRow(listPane);
     await listPane.getByText(INCIDENT_TITLE, { exact: true }).click();
@@ -313,7 +313,7 @@ test.describe("half open on a table", () => {
       orientation: "horizontal",
       offset: 442,
     });
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
 
     const listPane = page.getByTestId("list-pane");
     const retry = listPane.getByRole("button", { name: "Retry" });
@@ -353,7 +353,7 @@ test.describe("half open on a table", () => {
       orientation: "horizontal",
       offset: 442,
     });
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
 
     const listPane = page.getByTestId("list-pane");
     const status = listPane.getByTestId("response-list-status");
@@ -385,7 +385,7 @@ test.describe("half open on a table", () => {
     page,
   }) => {
     const { mutations } = await openApp(page, WINDOWS.innerLandscape, null);
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     await page
       .getByTestId("list-pane")
       .getByText(INCIDENT_TITLE, { exact: true })
@@ -491,7 +491,7 @@ test.describe("Home, Settings and sheets half open on a table", () => {
       orientation: "horizontal",
       offset: 442,
     });
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     const listPane = page.getByTestId("list-pane");
     await waitForFirstRow(listPane);
     await listPane.getByText(INCIDENT_TITLE, { exact: true }).click();
@@ -565,7 +565,7 @@ test.describe("half open like a book", () => {
       orientation: "vertical",
       offset: 442,
     });
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     const listPane = page.getByTestId("list-pane");
     await listPane.getByText(INCIDENT_TITLE, { exact: true }).click();
     await expect(
@@ -584,7 +584,7 @@ test.describe("lying flat", () => {
     page,
   }, testInfo) => {
     await openApp(page, WINDOWS.inner, null);
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     const listPane = page.getByTestId("list-pane");
     await listPane.getByText(INCIDENT_TITLE, { exact: true }).click();
     await expect(
@@ -617,7 +617,7 @@ test.describe("lying flat", () => {
     await page.reload();
     await expect(page.getByText("Overview", { exact: true })).toBeVisible();
     await emulate(page, WINDOWS.inner, null);
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     const reloaded = await box(page.getByTestId("list-pane"));
     expect(Math.abs(reloaded.width - after.width)).toBeLessThanOrEqual(1);
 
@@ -635,7 +635,7 @@ test.describe("lying flat", () => {
     page,
   }, testInfo) => {
     await openApp(page, WINDOWS.inner, null);
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     const listPane = page.getByTestId("list-pane");
     await listPane.getByText(INCIDENT_TITLE, { exact: true }).click();
     const handle = page.getByTestId("pane-divider");
@@ -706,7 +706,7 @@ test.describe("lying flat", () => {
     page,
   }) => {
     await openApp(page, WINDOWS.inner, null);
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     const grip = await box(page.getByTestId("pane-divider"));
     const startX = grip.x + grip.width / 2;
     const startY = grip.y + grip.height / 2;
@@ -733,7 +733,7 @@ test.describe("where nothing reports a fold", () => {
       });
     });
     await openApp(page, WINDOWS.duoOpen, null);
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
 
     const pane = await box(page.getByTestId("list-pane"));
     expect(Math.abs(pane.x + pane.width - 475.5)).toBeLessThanOrEqual(1);
@@ -751,7 +751,7 @@ test.describe("in dark mode", () => {
       orientation: "horizontal",
       offset: 442,
     });
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     await waitForFirstRow(page.getByTestId("list-pane"));
     await page
       .getByTestId("list-pane")
