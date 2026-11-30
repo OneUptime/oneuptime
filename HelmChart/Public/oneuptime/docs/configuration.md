@@ -683,10 +683,14 @@ Also:
   connections. The same keys exist under `app:` for installs that ingest on the
   `app` pods.
 - **Durability:** ClickHouse acknowledges a telemetry insert once it has
-  buffered it, and writes the buffer to disk on its own, so a ClickHouse crash
-  in between loses that buffer. Set `telemetryWaitForAsyncInsert: true` to make
-  every insert wait for that write. Each insert in flight then holds a
-  ClickHouse query slot until its buffer is written.
+  written the insert's buffer to disk, so an acknowledged batch is stored, and
+  a write ClickHouse refuses is retried rather than lost. Each insert in flight
+  holds a ClickHouse query slot until its buffer is written, about a second.
+  Every other analytics row OneUptime creates (audit log entries, incident and
+  alert metrics, API creates) is acknowledged the same way, waiting up to
+  about 200 ms for its buffer. `telemetryWaitForAsyncInsert: false` acknowledges
+  inserts as soon as they are buffered instead: a write that fails then, or a
+  ClickHouse crash before it, loses that buffer.
 
 ## Private network access
 

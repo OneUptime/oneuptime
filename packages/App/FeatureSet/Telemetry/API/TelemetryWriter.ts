@@ -40,9 +40,10 @@ import logger from "Common/Server/Utils/Logger";
  * every fan-in token group here instead of opening ClickHouse connections,
  * so ClickHouse concurrency is (writerReplicas × per-pod insert cap) — a
  * constant — no matter how far the worker fleet scales out. The response
- * is the acceptance ack: 200 means ClickHouse accepted the rows (async
- * buffer by default; durable flush when TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT
- * or TELEMETRY_WAIT_FOR_ASYNC_INSERT is enabled on this pod).
+ * is the acceptance ack: 200 means ClickHouse accepted the rows (durably
+ * flushed by default; into its async buffer when
+ * TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT or TELEMETRY_WAIT_FOR_ASYNC_INSERT is
+ * false on this pod).
  */
 
 const router: ExpressRouter = Express.getRouter();

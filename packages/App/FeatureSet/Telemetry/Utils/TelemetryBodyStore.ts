@@ -24,10 +24,10 @@ import Sleep from "Common/Types/Sleep";
  * (binary-safe — `client.set(key, Buffer)` keeps bytes as bytes,
  * no string coercion), put only the key into the job data, and
  * the worker reads it via `getBuffer` (readBody, no delete) and
- * reclaims it via `deleteBody` only AFTER the job succeeds — so a
- * transient-failure retry can re-read the same body. A 1-hour TTL
- * handles the edge cases where the job is dropped, exhausts its
- * retries, or is never picked up at all.
+ * reclaims it via `deleteBody` only AFTER the job succeeds (or fails
+ * for good) — so a transient-failure retry can re-read the same body.
+ * A TTL (DEFAULT_BODY_TTL_SECONDS) reclaims the orphans a crash
+ * leaves.
  *
  * Net effect: the HTTP path does a single binary `SET` per
  * request instead of a CPU-bound encode plus a larger `SET`.
@@ -41,15 +41,37 @@ import Sleep from "Common/Types/Sleep";
  */
 const KEY_PREFIX: string = "telemetry:body:";
 /*
- * 1-hour expiry. The worker normally picks up the job in seconds;
- * the only reason this TTL exists is to reclaim orphans when the
- * job is dropped (BullMQ retry exhaustion, manual queue purge, or
- * a worker crash between dequeue and read). Long enough that even
- * a deep queue with a sustained backlog will not lose bodies, short
- * enough that orphaned blobs from a misconfigured cluster don't
- * pile up forever in Redis.
+ * How long a body outlives its enqueue. The worker normally picks the job up
+ * in seconds and deletes the body once it is stored (deleteBody), or once
+ * the job fails for good (ProcessTelemetry), so the TTL only reclaims
+ * orphans: a crash between storing the body and queueing its job, a delete
+ * that did not reach Valkey.
+ *
+ * It used to be an hour, and a body that ran out before its job ran was
+ * decoded as an empty batch and dropped without a trace. A job can now be
+ * held for an hour, and tried three times, while ClickHouse refuses inserts
+ * (TelemetryFanInWriter's HOLD, DON'T DROP) - and a worker refreshes the
+ * TTL of a body whose job runs that long (refreshTtl) - so the TTL is six
+ * hours: longer than a job is ever held, so its body is there when it is
+ * tried again. It costs no memory in steady state - stored batches are
+ * deleted - and Valkey's memory is capped anyway: the edge refuses new
+ * batches (429) once it fills (TelemetryIngestShedding).
+ * TELEMETRY_BODY_TTL_SECONDS overrides it.
  */
-const TTL_SECONDS: number = 60 * 60;
+export const DEFAULT_BODY_TTL_SECONDS: number = 6 * 60 * 60;
+
+export function readBodyTtlSecondsFromEnv(): number {
+  const parsed: number = parseInt(
+    process.env["TELEMETRY_BODY_TTL_SECONDS"] || "",
+    10,
+  );
+
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_BODY_TTL_SECONDS;
+}
+
+const TTL_SECONDS: number = readBodyTtlSecondsFromEnv();
 
 /*
  * How long readBody waits for the shared Redis client to (re)connect before
@@ -163,7 +185,7 @@ export default class TelemetryBodyStore {
           // Ignore metric errors.
         }
         logger.warn(
-          `TelemetryBodyStore: body key not found or expired (${key}). The job will be processed with an empty payload.`,
+          `TelemetryBodyStore: body key not found or expired (${key}). Its batch cannot be stored, and its job fails.`,
           { service: "telemetry" },
         );
         return null;
@@ -220,8 +242,27 @@ export default class TelemetryBodyStore {
   }
 
   /*
-   * Best-effort reclaim of a consumed body. Called only after the worker
-   * job succeeds, so the blob does not linger for the full TTL. The DEL is
+   * Gives a body its full TTL again, from now: for a job that has been
+   * running for a long time - held while ClickHouse refuses its rows - so
+   * that if its worker stops, the body is still there for the worker that
+   * tries the job next. Best effort and fire-and-forget, like deleteBody.
+   */
+  public static refreshTtl(key: string): void {
+    const client: ClientType | null = Redis.getClient();
+    if (!client || !Redis.isConnected()) {
+      return;
+    }
+
+    client.expire(key, TTL_SECONDS).catch((err: Error) => {
+      logger.warn(`TelemetryBodyStore: EXPIRE failed for ${key}`);
+      logger.warn(err);
+    });
+  }
+
+  /*
+   * Best-effort reclaim of a consumed body. Called once the worker job
+   * succeeds, or fails for good, so the blob does not linger for the full
+   * TTL. The DEL is
    * fire-and-forget — leaving an orphan until TTL_SECONDS is cheap, and a
    * delete must never block (or fail) an already-successful job. A missing
    * key or a disconnected Redis is a no-op (the TTL reclaims it).

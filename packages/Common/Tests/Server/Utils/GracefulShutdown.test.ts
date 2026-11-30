@@ -60,6 +60,8 @@ jest.mock("../../../Server/Utils/Logger", () => {
 interface MutableGracefulShutdown {
   handlers: Array<{ name: string; priority: ShutdownPriority }>;
   isShuttingDown: boolean;
+  started: Promise<void> | null;
+  resolveStarted: (() => void) | null;
   signalListenersInstalled: boolean;
   perHandlerTimeoutMs: number;
   overallTimeoutMs: number;
@@ -87,6 +89,8 @@ const resetCoordinator: (overrides?: {
 ): void => {
   internals.handlers = [];
   internals.isShuttingDown = false;
+  internals.started = null;
+  internals.resolveStarted = null;
   internals.signalListenersInstalled = false;
   internals.perHandlerTimeoutMs = overrides.perHandlerTimeoutMs ?? 50;
   internals.overallTimeoutMs = overrides.overallTimeoutMs ?? 5_000;
@@ -165,6 +169,56 @@ describe("GracefulShutdown", () => {
         }
       }
     }
+  });
+
+  /*
+   * Work that may wait a long time - the fan-in writer holding rows
+   * ClickHouse refuses (HOLD, DON'T DROP) - stops waiting once a shutdown
+   * begins, and hands its work back, rather than holding the Workers tier
+   * until the process is killed with it in hand.
+   */
+  describe("telling long waits that a shutdown has begun", () => {
+    test("isInProgress is false until a shutdown begins", async () => {
+      expect(GracefulShutdown.isInProgress()).toBe(false);
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(GracefulShutdown.isInProgress()).toBe(true);
+    });
+
+    test("whenStarted settles as a shutdown begins, before its first handler runs", async () => {
+      let settled: boolean = false;
+      void GracefulShutdown.whenStarted().then(() => {
+        settled = true;
+      });
+
+      let settledWhenTheFirstHandlerRan: boolean | null = null;
+      GracefulShutdown.registerHandler(
+        "http",
+        ShutdownPriority.HttpServer,
+        async () => {
+          // Let the whenStarted reaction run first, as it would in a process.
+          await Promise.resolve();
+          settledWhenTheFirstHandlerRan = settled;
+        },
+      );
+
+      await new Promise<void>((resolve: () => void) => {
+        timers.setTimeout(resolve, 0);
+      });
+      expect(settled).toBe(false);
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(settled).toBe(true);
+      expect(settledWhenTheFirstHandlerRan).toBe(true);
+    });
+
+    test("whenStarted settles at once once a shutdown has begun", async () => {
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      await expect(GracefulShutdown.whenStarted()).resolves.toBeUndefined();
+    });
   });
 
   describe("registration", () => {

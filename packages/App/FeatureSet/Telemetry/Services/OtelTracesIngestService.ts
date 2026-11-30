@@ -421,16 +421,14 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
 
       if (!resourceSpans || !Array.isArray(resourceSpans)) {
         /*
-         * Nothing to ingest. Reached when the out-of-band body was lost
-         * (TTL elapsed before the worker ran — decodeFromQueue returns {})
-         * or the payload genuinely carried no resourceSpans. Skip, do NOT
+         * Nothing to ingest: the payload carried no resourceSpans (a
+         * body that expired before the worker ran fails its job
+         * instead, with TelemetryBodyMissingError). Skip, do NOT
          * throw: this runs in the worker after the 200 was already sent, so
          * throwing only burns retries (the body won't reappear) and masks
          * the real first-attempt error behind "Invalid resourceSpans format".
          */
-        logger.warn(
-          "No resourceSpans to ingest (empty or lost body); skipping batch.",
-        );
+        logger.warn("No resourceSpans to ingest (empty body); skipping batch.");
         logger.warn(getLogAttributesFromRequest(req as RequestLike));
         return;
       }
