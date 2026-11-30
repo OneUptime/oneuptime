@@ -99,6 +99,14 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "on-call test pages sent per project and hour",
   "packages/Common/Server/Utils/Workspace/WorkspaceCreatedMessageLine.ts":
     "the tickets of a new record's line, where its workspace messages wait for its Created message, per record (#11198): a place in a queue, never who sent anything",
+  "packages/App/FeatureSet/Workflow/Services/QueueWorkflow.ts":
+    "rolling 30-day workflow run count per project for plan quota caching",
+  "packages/Common/Server/Services/RunnerJobService.ts":
+    "pending job sequence counter per runner or project scope for idle-poll wakeup hints",
+  "packages/Common/Server/Utils/Telemetry/ProbeReadAgentData.ts":
+    "datapoints left out per probe-read resource and day when reporting partial reads",
+  "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
+    "ingested telemetry rows and bytes per signal, project, UTC day and entity (#11741)",
 };
 
 /*
@@ -184,6 +192,8 @@ const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
     "records the address a syslog message arrived from",
   "packages/Probe/Utils/ProbeApiDiagnostics.ts":
     "reports the address an outbound connection to the API reached",
+  "packages/Common/Server/Utils/RateLimit/WrongComponentKeyLimit.ts":
+    "caches recent failure windows per component and client address or IPv6 /64 to skip post-verify Redis reads on valid keys; all wrong-key counting is done in Redis by WrongKeyLimit through ClientRateLimitCounter",
 };
 
 /*
