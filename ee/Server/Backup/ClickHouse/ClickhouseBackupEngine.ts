@@ -9,6 +9,7 @@ import {
 import BackupSettingsUtil, {
   BackupDestinationSettings,
 } from "Common/Server/Utils/Backup/BackupSettings";
+import { CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP } from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import BackupDestinationType from "Common/Types/Backup/BackupDestinationType";
 import { JSONObject } from "Common/Types/JSON";
 import { getS3Target } from "../../AuditLogExport/Destinations/S3Destination";
@@ -332,6 +333,27 @@ export default class ClickhouseBackupEngine {
     return ` ON CLUSTER ${clickhouseString(this.cluster)}`;
   }
 
+  /*
+   * Security Events' address vault and user vault (both local and Distributed
+   * tables) are excluded from backups so their 30-day retention and erasure
+   * guarantees hold in backups too (#10506). ClickHouse 24.8+ accepts
+   * unqualified table names after `BACKUP DATABASE <db> EXCEPT TABLES`.
+   * Restores recreate them empty via AnalyticsTableManagement.createTables.
+   */
+  private exceptTablesClause(): string {
+    if (CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP.length === 0) {
+      return "";
+    }
+
+    const excluded: string = CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP.map(
+      (tableName: string): string => {
+        return clickhouseIdentifier(tableName);
+      },
+    ).join(", ");
+
+    return ` EXCEPT TABLES ${excluded}`;
+  }
+
   public async getServerVersion(): Promise<string> {
     const rows: Array<JSONObject> = await this.rows(
       "SELECT version() AS version",
@@ -383,7 +405,7 @@ export default class ClickhouseBackupEngine {
     });
 
     await this.command(
-      `BACKUP DATABASE ${clickhouseIdentifier(this.database)}${this.onCluster()} TO ${engine} SETTINGS id = ${clickhouseString(data.id)}${
+      `BACKUP DATABASE ${clickhouseIdentifier(this.database)}${this.exceptTablesClause()}${this.onCluster()} TO ${engine} SETTINGS id = ${clickhouseString(data.id)}${
         data.structureOnly ? ", structure_only = 1" : ""
       } ASYNC`,
     );
