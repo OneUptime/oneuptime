@@ -790,7 +790,12 @@ describe("an API key's custom roles", () => {
     await renderPage();
     await customRolesCard();
 
-    const ownRows: Array<any> = listCallsFor(ApiKeyPermission);
+    const ownRows: Array<any> = listCallsFor(ApiKeyPermission).filter(
+      (call: any): boolean => {
+        // ApiKeyProductAccess reads all product-level rows (including role copies) to show effective access.
+        return !call.query?.permission;
+      },
+    );
     expect(ownRows.length).toBeGreaterThan(0);
 
     for (const call of ownRows) {

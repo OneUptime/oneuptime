@@ -555,7 +555,7 @@ test.describe("Teams > Settings > Roles", () => {
 
     const builtIn: Locator = page.getByTestId("built-in-roles");
     await expect(builtIn).toContainText(
-      "Every project has these 40 roles. They can't be changed",
+      "Every project has these 118 roles. They can't be changed",
     );
     await expect(page.getByTestId("built-in-roles-list")).toHaveCount(0);
 
@@ -563,9 +563,12 @@ test.describe("Teams > Settings > Roles", () => {
 
     const list: Locator = page.getByTestId("built-in-roles-list");
     await expect(list).toBeVisible();
-    await expect(list.locator("li")).toHaveCount(40);
-    // As Add Role's picker finds them: the whole project, then each area.
-    await expect(list.getByRole("heading")).toHaveText([
+    await expect(list.locator("li")).toHaveCount(118);
+    // Whole project and core area groups come first, followed by per-product level role groups (#11685).
+    const headings: Array<string> = await list
+      .getByRole("heading")
+      .allTextContents();
+    expect(headings.slice(0, 13)).toEqual([
       "Whole project",
       "Incidents",
       "Alerts",
@@ -580,6 +583,7 @@ test.describe("Teams > Settings > Roles", () => {
       "Settings",
       "Billing",
     ]);
+    expect(headings.length).toBeGreaterThan(13);
     await expect(
       list.getByText("Project Owner", { exact: true }),
     ).toBeVisible();

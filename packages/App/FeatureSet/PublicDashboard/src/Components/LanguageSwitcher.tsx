@@ -5,13 +5,17 @@ import {
 } from "Common/Types/StatusPage/StatusPageLanguage";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import {
+  changeVisitorLanguage,
+  getCurrentVisitorLanguage,
+  onVisitorLanguageChanged,
+} from "Common/UI/Utils/VisitorLanguage";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
   useState,
 } from "react";
-import { useTranslation } from "react-i18next";
 import { PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY } from "../Utils/i18n";
 
 export const LANGUAGE_SWITCHER_TEST_ID: string =
@@ -31,24 +35,15 @@ export const getLanguageChoiceTestId: (code: string) => string = (
  * persisting the visitor's choice in localStorage so reloads keep it.
  */
 const LanguageSwitcher: FunctionComponent = (): ReactElement => {
-  const { i18n } = useTranslation();
   const [currentLanguage, setCurrentLanguage] = useState<string>(
-    i18n.resolvedLanguage || i18n.language || "en",
+    getCurrentVisitorLanguage(),
   );
 
   useEffect(() => {
-    const handleLanguageChanged: (lng: string) => void = (
-      lng: string,
-    ): void => {
+    return onVisitorLanguageChanged((lng: string): void => {
       setCurrentLanguage(lng);
-    };
-
-    i18n.on?.("languageChanged", handleLanguageChanged);
-
-    return () => {
-      i18n.off?.("languageChanged", handleLanguageChanged);
-    };
-  }, [i18n]);
+    });
+  }, []);
 
   const selectLanguage: (code: string) => void = (code: string): void => {
     try {
@@ -58,10 +53,7 @@ const LanguageSwitcher: FunctionComponent = (): ReactElement => {
     }
 
     setCurrentLanguage(code);
-
-    if (typeof i18n.changeLanguage === "function") {
-      void i18n.changeLanguage(code);
-    }
+    void changeVisitorLanguage(code);
   };
 
   return (

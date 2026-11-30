@@ -43,9 +43,13 @@ export interface LazyDashboardWidgetOptions<Props> {
   shape: LazyDashboardWidgetShape;
 }
 
+export type LazyDashboardWidgetComponent<Props> = FunctionComponent<Props> & {
+  preload: () => Promise<ComponentType<Props>>;
+};
+
 export function lazyDashboardWidget<Props>(
   options: LazyDashboardWidgetOptions<Props>,
-): FunctionComponent<Props> {
+): LazyDashboardWidgetComponent<Props> {
   // Loaded once however many of the widget a board draws; a failed load is retried.
   const widget: LazyLibrary<ComponentType<Props>> = new LazyLibrary<
     ComponentType<Props>
@@ -95,5 +99,14 @@ export function lazyDashboardWidget<Props>(
     return <Widget {...widgetProps} />;
   };
 
-  return LazyDashboardWidget;
+  const component: LazyDashboardWidgetComponent<Props> = Object.assign(
+    LazyDashboardWidget,
+    {
+      preload: (): Promise<ComponentType<Props>> => {
+        return widget.load();
+      },
+    },
+  );
+
+  return component;
 }
