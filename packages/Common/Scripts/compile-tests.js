@@ -100,6 +100,13 @@
  *     most of any Dashboard part for its 130 tests: the next to split;
  *   - ../tsconfig.tests.app-dashboard-q-r.json (11,382 files): 4.94 GiB.
  *
+ * On 2026-11-30 (#11104) the rest passed 85% of its 8 GiB heap (6.87 GiB,
+ * 86% on 2026-11-24). Tests/Types (1,605 tests, over half of rest) became a
+ * part of its own, with Tests/Types/tsconfig.json extending it for editors
+ * and typed ESLint. Measured with tsc --diagnostics ("Memory used"):
+ *   - ../tsconfig.tests.types.json (Tests/Types, 12,739 files): 5.83 GiB (73%);
+ *   - ../tsconfig.tests.rest.json (what was left, 13,343 files): 5.96 GiB (75%).
+ *
  * Nothing goes unchecked:
  *   - every part extends tsconfig.tests.json and changes only which files it
  *     includes, so a test is held to the same rules in whichever part it is;
@@ -166,6 +173,7 @@ const PARTS = [
   "tsconfig.tests.server-utils-a-o.json",
   "tsconfig.tests.server-utils-p-z.json",
   "tsconfig.tests.server-utils-ai.json",
+  "tsconfig.tests.types.json",
   "tsconfig.tests.rest.json",
 ];
 /*

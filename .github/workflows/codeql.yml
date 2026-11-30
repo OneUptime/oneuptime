@@ -56,8 +56,10 @@ jobs:
     name: Analyze (${{ matrix.language }})
     if: vars.CODEQL_ADVANCED_SETUP == 'true'
     runs-on: ubuntu-latest
-    # The JavaScript/TypeScript analysis is the long one, at about 50 minutes.
-    timeout-minutes: 120
+    # Full-repository JavaScript/TypeScript analysis (extraction, TRAP import
+    # and all 89 default queries) outgrew 120 minutes and timed out on pull
+    # requests (#9279). Give it 4 hours so it completes instead of cancelling.
+    timeout-minutes: 240
     permissions:
       # actions: read is what the CodeQL action reads its own run with.
       actions: read

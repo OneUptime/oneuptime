@@ -125,8 +125,11 @@ describe("Postgres Schema Drift's shards", () => {
 
   test("every step after the drift check runs in exactly one shard the matrix has", () => {
     const shards = job.strategy.matrix.shard;
+    const totalSuiteRuns = suites.reduce((sum, step) => {
+      return sum + suiteFilesOf(step).length;
+    }, 0);
 
-    expect(suites.length).toBeGreaterThan(100);
+    expect(totalSuiteRuns).toBeGreaterThan(100);
     expect(
       suites
         .filter((step) => {
@@ -136,6 +139,31 @@ describe("Postgres Schema Drift's shards", () => {
           return `${nameOf(step)}: ${step.if}`;
         }),
     ).toEqual([]);
+  });
+
+  test("each shard batches its suites into a few jest invocations rather than one per suite", () => {
+    const shards = job.strategy.matrix.shard;
+    const jestStepsPerShard = new Map(
+      shards.map((shard) => {
+        return [shard, 0];
+      }),
+    );
+
+    for (const step of suites) {
+      if (suiteFilesOf(step).length > 0) {
+        const shard = shardOf(step);
+        jestStepsPerShard.set(shard, (jestStepsPerShard.get(shard) || 0) + 1);
+      }
+    }
+
+    for (const [shard, count] of jestStepsPerShard) {
+      expect({ shard, count }).toEqual({
+        shard,
+        count: expect.any(Number),
+      });
+      expect(count).toBeGreaterThanOrEqual(1);
+      expect(count).toBeLessThanOrEqual(5);
+    }
   });
 
   test("a suite runs in the shard that installed what it needs", () => {

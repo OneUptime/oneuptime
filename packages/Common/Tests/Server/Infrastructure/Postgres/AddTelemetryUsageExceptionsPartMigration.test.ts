@@ -395,17 +395,21 @@ describe("the opt-in Postgres suite runs in CI", () => {
 
   // The workflow step that runs the suite, up to the next step.
   const step: string = ((): string => {
-    const start: number = WORKFLOW.indexOf(
-      "- name: Test telemetry usage with exceptions apart, on migrated Postgres",
-    );
+    const suiteAt: number = WORKFLOW.indexOf(SUITE_FILE);
+
+    if (suiteAt === -1) {
+      return "";
+    }
+
+    const start: number = WORKFLOW.lastIndexOf("\n      - name:", suiteAt);
 
     if (start === -1) {
       return "";
     }
 
-    const next: number = WORKFLOW.indexOf("\n      - name:", start + 1);
+    const next: number = WORKFLOW.indexOf("\n      - name:", suiteAt);
 
-    return WORKFLOW.slice(start, next === -1 ? undefined : next);
+    return WORKFLOW.slice(start + 1, next === -1 ? undefined : next);
   })();
 
   test("the schema drift workflow has a step for it", () => {

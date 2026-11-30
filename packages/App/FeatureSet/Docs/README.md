@@ -429,6 +429,9 @@ page with no translation is served in English.
 
 ## Checking your work
 
+Prettier leaves docs pages alone (`.prettierignore`), because its Markdown
+breaks callouts, containers and code samples, so do not format a page with it.
+
 ```bash
 # Every docs test: content, translations, diagrams, rendering and the views.
 cd packages/App && npx jest Tests/FeatureSet/Docs
