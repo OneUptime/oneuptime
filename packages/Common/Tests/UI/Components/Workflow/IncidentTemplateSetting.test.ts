@@ -23,6 +23,7 @@ import Incident from "../../../../Models/DatabaseModels/Incident";
 import IncidentSeverity from "../../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentTemplate from "../../../../Models/DatabaseModels/IncidentTemplate";
 import Label from "../../../../Models/DatabaseModels/Label";
+import Runbook from "../../../../Models/DatabaseModels/Runbook";
 import Workflow from "../../../../Models/DatabaseModels/Workflow";
 import {
   LintGraphNode,
@@ -327,10 +328,22 @@ describe("the list a setting picked from the project's records offers", () => {
     ]);
   });
 
+  test("Runbook lists the project's runbooks", () => {
+    const source: RecordChoiceSource | null = getRecordChoiceSource(
+      ComponentInputType.RunbookSelect,
+    );
+
+    expect(source?.modelType).toBe(Runbook);
+    expect(source?.labelColumn).toBe("name");
+    expect(source?.excludesCurrentWorkflow).toBe(false);
+    expect(source?.searchesServer).toBe(true);
+  });
+
   test("the other two are in the order of their names", () => {
     for (const type of [
       ComponentInputType.IncidentTemplateSelect,
       ComponentInputType.WorkflowSelect,
+      ComponentInputType.RunbookSelect,
     ]) {
       expect(getRecordChoiceSource(type)?.sortColumn).toBeUndefined();
     }
@@ -342,7 +355,8 @@ describe("the list a setting picked from the project's records offers", () => {
         type === ComponentInputType.IncidentTemplateSelect ||
         type === ComponentInputType.WorkflowSelect ||
         type === ComponentInputType.AlertSeveritySelect ||
-        type === ComponentInputType.IncidentSeveritySelect
+        type === ComponentInputType.IncidentSeveritySelect ||
+        type === ComponentInputType.RunbookSelect
       ) {
         continue;
       }
