@@ -285,6 +285,7 @@ class IncidentGroupingEngineServiceClass {
    * WhoIsToldService; creates no episodes).
    */
   @CaptureSpan()
+  @RuleEvaluation()
   public async findMatchingRule(data: {
     incident: Incident;
     rules: ReadonlyArray<IncidentGroupingRule>;

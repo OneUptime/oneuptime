@@ -3,6 +3,7 @@ import http from "http";
 import https from "https";
 import net from "net";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import OldestKeyMap from "../../../Utils/OldestKeyMap";
 import EgressGuardException, {
   EgressFailureReason,
 } from "../../../Types/Exception/EgressGuardException";
@@ -312,7 +313,8 @@ const PRIVATE_IPV4_RANGE_SPECS: Array<RangeSpec> = [
 ];
 
 export default class DataSourceEgressGuard {
-  private static dnsCache: Map<string, CachedDnsEntry> = new Map();
+  private static dnsCache: OldestKeyMap<string, CachedDnsEntry> =
+    new OldestKeyMap();
   private static inFlightDnsResolutions: Map<
     string,
     Promise<Array<ResolvedAddress>>
@@ -397,7 +399,7 @@ export default class DataSourceEgressGuard {
       }
 
       if (this.dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
-        const oldestKey: string | undefined = this.dnsCache.keys().next().value;
+        const oldestKey: string | undefined = this.dnsCache.oldestKey();
         if (oldestKey !== undefined) {
           this.dnsCache.delete(oldestKey);
         }

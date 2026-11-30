@@ -1,3 +1,4 @@
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import { buildNotificationSms } from "../../Utils/Sms/NotificationSms";
 import crypto from "crypto";
 import User from "../../Models/DatabaseModels/User";
@@ -113,7 +114,8 @@ export class Service extends ProjectReferencesService<Model> {
    * Short process-local memo (10s) of recently throttled probe IDs so rapid
    * requests from the same probe skip even the Redis SET NX round-trip.
    */
-  private lastAliveLocalThrottleUntilMs: Map<string, number> = new Map();
+  private lastAliveLocalThrottleUntilMs: OldestKeyMap<string, number> =
+    new OldestKeyMap();
 
   public constructor() {
     super(Model);
@@ -158,9 +160,8 @@ export class Service extends ProjectReferencesService<Model> {
         this.lastAliveLocalThrottleUntilMs.size >=
         MAX_PROBE_LAST_ALIVE_LOCAL_THROTTLE_ENTRIES
       ) {
-        const oldestKey: string | undefined = this.lastAliveLocalThrottleUntilMs
-          .keys()
-          .next().value;
+        const oldestKey: string | undefined =
+          this.lastAliveLocalThrottleUntilMs.oldestKey();
 
         if (oldestKey !== undefined) {
           this.lastAliveLocalThrottleUntilMs.delete(oldestKey);

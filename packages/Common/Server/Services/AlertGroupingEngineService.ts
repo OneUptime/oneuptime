@@ -274,6 +274,7 @@ class AlertGroupingEngineServiceClass {
    * WhoIsToldService; creates no episodes).
    */
   @CaptureSpan()
+  @RuleEvaluation()
   public async findMatchingRule(data: {
     alert: Alert;
     rules: ReadonlyArray<AlertGroupingRule>;

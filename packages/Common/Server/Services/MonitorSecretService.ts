@@ -1,3 +1,4 @@
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import CreateBy from "../Types/Database/CreateBy";
 import Query from "../Types/Database/Query";
@@ -76,13 +77,17 @@ export const SETUP_KEY_AS_TEXT_MESSAGE: string =
 
 export class Service extends ProjectReferencesService<MonitorSecret> {
   // Decrypted MonitorSecret cache keyed by "<projectId>:<secretId>".
-  private decryptedSecretCache: Map<string, CachedDecryptedSecret> = new Map();
+  private decryptedSecretCache: OldestKeyMap<string, CachedDecryptedSecret> =
+    new OldestKeyMap();
   // Project-wide AllMonitors secret keys keyed by "<projectId>".
-  private allMonitorsCache: Map<string, CachedSecretKeys> = new Map();
+  private allMonitorsCache: OldestKeyMap<string, CachedSecretKeys> =
+    new OldestKeyMap();
   // SpecificMonitors secret keys keyed by "<projectId>:<monitorId>".
-  private specificMonitorCache: Map<string, CachedSecretKeys> = new Map();
+  private specificMonitorCache: OldestKeyMap<string, CachedSecretKeys> =
+    new OldestKeyMap();
   // MonitorsWithLabels secret keys keyed by "<projectId>:<labelId>".
-  private labelCache: Map<string, CachedSecretKeys> = new Map();
+  private labelCache: OldestKeyMap<string, CachedSecretKeys> =
+    new OldestKeyMap();
 
   public constructor() {
     super(MonitorSecret);
@@ -168,7 +173,7 @@ export class Service extends ProjectReferencesService<MonitorSecret> {
   }
 
   private setBoundedCache<T extends { expiresAtMs: number }>(
-    map: Map<string, T>,
+    map: OldestKeyMap<string, T>,
     key: string,
     value: T,
     maxSize: number,
@@ -182,7 +187,7 @@ export class Service extends ProjectReferencesService<MonitorSecret> {
       }
 
       if (map.size >= maxSize) {
-        const oldestKey: string | undefined = map.keys().next().value;
+        const oldestKey: string | undefined = map.oldestKey();
         if (oldestKey !== undefined) {
           map.delete(oldestKey);
         }

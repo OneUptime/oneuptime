@@ -1,4 +1,5 @@
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import HTTPMethod from "../../Types/API/HTTPMethod";
 import HTTPResponse from "../../Types/API/HTTPResponse";
 import Headers from "../../Types/API/Headers";
@@ -195,7 +196,8 @@ const MAX_POOLED_WEBHOOK_AGENTS: number = 500;
 const POOLED_WEBHOOK_AGENT_TTL_MS: number = 60 * 1000;
 
 export default class SafeWebhookRequest {
-  private static pooledAgents: Map<string, PooledPinnedAgentsEntry> = new Map();
+  private static pooledAgents: OldestKeyMap<string, PooledPinnedAgentsEntry> =
+    new OldestKeyMap();
 
   private static hasCustomTls(tls?: TargetTlsOptions | undefined): boolean {
     if (!tls) {
@@ -251,9 +253,8 @@ export default class SafeWebhookRequest {
     }
 
     if (SafeWebhookRequest.pooledAgents.size >= MAX_POOLED_WEBHOOK_AGENTS) {
-      const oldestKey: string | undefined = SafeWebhookRequest.pooledAgents
-        .keys()
-        .next().value;
+      const oldestKey: string | undefined =
+        SafeWebhookRequest.pooledAgents.oldestKey();
 
       if (oldestKey !== undefined) {
         const evicted: PooledPinnedAgentsEntry | undefined =
