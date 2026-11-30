@@ -229,9 +229,7 @@ describe("TelemetryQueueLossWatch: a queue that kept what it held", () => {
 
     for (let beat: number = 1; beat <= 5; beat++) {
       backlog.oldestUnstored = at(beat * HEARTBEAT - 2 * MINUTE);
-      expect(await watch.check(at(beat * HEARTBEAT))).toBe(
-        QueueLook.Unchanged,
-      );
+      expect(await watch.check(at(beat * HEARTBEAT))).toBe(QueueLook.Unchanged);
     }
 
     expect(recorded).toEqual([]);
@@ -336,13 +334,15 @@ describe("TelemetryQueueLossWatch: a queue that lost what it held", () => {
     valkey.loseEverything();
     expect(await watch.check(at(2 * HEARTBEAT))).toBe(QueueLook.Lost);
 
-    expect(recorded.map((loss: RecordedLoss): Date => loss.receivedAt)).toEqual(
-      [
-        at(-11 * MINUTE),
-        // From the look that found the first loss, not from what that loss took.
-        at(HEARTBEAT - QUEUE_LOSS_ALLOWANCE_MS),
-      ],
-    );
+    expect(
+      recorded.map((loss: RecordedLoss): Date => {
+        return loss.receivedAt;
+      }),
+    ).toEqual([
+      at(-11 * MINUTE),
+      // From the look that found the first loss, not from what that loss took.
+      at(HEARTBEAT - QUEUE_LOSS_ALLOWANCE_MS),
+    ]);
   });
 
   test("the look that finds a loss does not carry the lost backlog forward", async () => {
@@ -387,7 +387,9 @@ describe("TelemetryQueueLossWatch: a queue that cannot be read is no look", () =
     await watch.check(at(0));
     const before: ReturnType<Watch["getLastLook"]> = watch.getLastLook();
 
-    valkey.readFailure = new Error("READONLY You can't write against a read only replica.");
+    valkey.readFailure = new Error(
+      "READONLY You can't write against a read only replica.",
+    );
 
     expect(await watch.check(at(HEARTBEAT))).toBe(QueueLook.Unreadable);
     expect(recorded).toEqual([]);
@@ -453,7 +455,9 @@ describe("TelemetryQueueLossWatch: a queue that cannot be read is no look", () =
     await watch.check(at(0));
 
     valkey.loseEverything();
-    valkey.armFailure = new Error("OOM command not allowed when used memory > 'maxmemory'.");
+    valkey.armFailure = new Error(
+      "OOM command not allowed when used memory > 'maxmemory'.",
+    );
 
     expect(await watch.check(at(HEARTBEAT))).toBe(QueueLook.Unreadable);
     expect(recorded).toEqual([]);
@@ -522,15 +526,21 @@ describe("TelemetryQueueLossWatch: several processes at once", () => {
      * stretch from the earliest (InstanceIngestLossPeriodPostgres: "many
      * workers recording losses at once converge on one stretch").
      */
-    expect(recordedBy["a"]!.map((l: RecordedLoss) => l.receivedAt)).toEqual([
-      at(-8 * MINUTE),
-    ]);
-    expect(recordedBy["b"]!.map((l: RecordedLoss) => l.receivedAt)).toEqual([
-      at(-7 * MINUTE),
-    ]);
-    expect(recordedBy["c"]!.map((l: RecordedLoss) => l.receivedAt)).toEqual([
-      at(10 * SECOND - QUEUE_LOSS_ALLOWANCE_MS),
-    ]);
+    expect(
+      recordedBy["a"]!.map((l: RecordedLoss) => {
+        return l.receivedAt;
+      }),
+    ).toEqual([at(-8 * MINUTE)]);
+    expect(
+      recordedBy["b"]!.map((l: RecordedLoss) => {
+        return l.receivedAt;
+      }),
+    ).toEqual([at(-7 * MINUTE)]);
+    expect(
+      recordedBy["c"]!.map((l: RecordedLoss) => {
+        return l.receivedAt;
+      }),
+    ).toEqual([at(10 * SECOND - QUEUE_LOSS_ALLOWANCE_MS)]);
   });
 
   test("a process that starts after the loss records nothing, while those that saw it do", async () => {
