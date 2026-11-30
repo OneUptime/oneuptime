@@ -7,6 +7,7 @@ import ReceivingCoverage, {
 import InstanceReceivingPeriodService, {
   ReceivingLedgerRead,
 } from "../../../../Server/Services/InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService from "../../../../Server/Services/InstanceIngestLossPeriodService";
 import TelemetryIngestBacklog from "../../../../Server/Utils/Telemetry/TelemetryIngestBacklog";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
 import logger from "../../../../Server/Utils/Logger";
@@ -78,6 +79,10 @@ beforeEach(() => {
   ReceivingCoverage.clearCache();
   jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(true);
   readLedger = jest.spyOn(InstanceReceivingPeriodService, "readLedger");
+  // No telemetry lost: ReceivingCoverageIngestLoss.test.ts covers losses.
+  jest
+    .spyOn(InstanceIngestLossPeriodService, "readLossPeriods")
+    .mockResolvedValue([]);
   oldestWaiting = jest.spyOn(TelemetryIngestBacklog, "getOldestWaitingSince");
   givenLedger([period(10 * DAY, 10 * SECOND)]);
   givenBacklogSince(null);

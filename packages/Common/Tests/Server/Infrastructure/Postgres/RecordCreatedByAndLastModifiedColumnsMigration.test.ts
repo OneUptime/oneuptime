@@ -250,6 +250,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "ServiceCustomField",
     migration: "1809188140000-AddServiceCatalogMetadataAndCustomFields.ts",
   },
+  // Telemetry OneUptime accepted and could not store (2026-11-27).
+  {
+    table: "InstanceIngestLossPeriod",
+    migration: "1809188160000-AddInstanceIngestLossPeriod.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

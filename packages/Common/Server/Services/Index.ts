@@ -18,6 +18,7 @@ import InstanceHealthLogService from "./InstanceHealthLogService";
 import ServerEmailLogService from "./ServerEmailLogService";
 import ProductFeedbackService from "./ProductFeedbackService";
 import InstanceReceivingPeriodService from "./InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService from "./InstanceIngestLossPeriodService";
 import InstanceTokenSigningKeyService from "./InstanceTokenSigningKeyService";
 import InstanceSamlSigningKeyService from "./InstanceSamlSigningKeyService";
 import DomainService from "./DomainService";
@@ -722,6 +723,7 @@ const services: Array<BaseService> = [
   ServerEmailLogService,
   ProductFeedbackService,
   InstanceReceivingPeriodService,
+  InstanceIngestLossPeriodService,
   InstanceTokenSigningKeyService,
   InstanceSamlSigningKeyService,
   DomainService,
