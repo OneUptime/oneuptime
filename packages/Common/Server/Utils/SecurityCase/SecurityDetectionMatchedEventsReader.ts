@@ -18,7 +18,10 @@ import { SQL, Statement } from "../AnalyticsDatabase/Statement";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import { NetworkAddressBlock } from "../../../Utils/NetworkTraffic/NetworkAddressBlock";
-import { buildFirstRangeHoldingSql } from "../SecurityEvent/ThreatIntel/IndicatorRangeSql";
+import {
+  buildFirstRangeHoldingSql,
+  canonicalObservableSql,
+} from "../SecurityEvent/ThreatIntel/IndicatorRangeSql";
 
 /*
  * THE EVENTS A DETECTION MATCHED, READ AS IT FIRES (#9619).
@@ -90,6 +93,9 @@ export interface MatchedEventsRead {
 // The group expression of a read: what each event is kept under.
 function getGroupExpression(read: MatchedEventsRead): Statement {
   if (read.groupByObservable) {
+    const canonicalObservable: string =
+      canonicalObservableSql("keptObservable");
+
     if (
       read.groupRanges &&
       read.groupRanges.length > 0 &&
@@ -99,12 +105,20 @@ function getGroupExpression(read: MatchedEventsRead): Statement {
       const statement: Statement = SQL`if(has(${{
         type: TableColumnType.ArrayText,
         value: read.groupValues,
-      }}, lowerUTF8(keptObservable)), lowerUTF8(keptObservable), if(has(${{
-        type: TableColumnType.ArrayText,
-        value: read.groupRangeAddresses,
-        // The events' own addresses: no record ClickHouse keeps may hold them (#11623).
-        keepOutOfPlan: true,
-      }}, lowerUTF8(keptObservable)), `;
+      }}, `;
+      statement.append(canonicalObservable);
+      statement.append("), ");
+      statement.append(canonicalObservable);
+      statement.append(
+        SQL`, if(has(${{
+          type: TableColumnType.ArrayText,
+          value: read.groupRangeAddresses,
+          // The events' own addresses: no record ClickHouse keeps may hold them (#11623).
+          keepOutOfPlan: true,
+        }}, `,
+      );
+      statement.append(canonicalObservable);
+      statement.append("), ");
       statement.append(
         buildFirstRangeHoldingSql("keptObservable", read.groupRanges),
       );
@@ -112,7 +126,7 @@ function getGroupExpression(read: MatchedEventsRead): Statement {
       return statement;
     }
 
-    return SQL`lowerUTF8(keptObservable)`;
+    return new Statement([canonicalObservable]);
   }
 
   return read.groupExpression || SQL`''`;
