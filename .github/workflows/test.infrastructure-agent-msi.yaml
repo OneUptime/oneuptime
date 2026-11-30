@@ -41,6 +41,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: agents/InfrastructureAgent/go.mod
+          cache-dependency-path: agents/InfrastructureAgent/go.sum
       # build-msi.sh writes an SBOM of each MSI's program with syft, as it does
       # in the release.
       - name: Install syft

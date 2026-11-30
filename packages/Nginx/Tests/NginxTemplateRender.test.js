@@ -30,6 +30,7 @@ const {
   readNginxConf,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
+const { reservePorts } = require("./ReservePorts");
 const {
   exampleOf,
   listPublicAddresses,
@@ -813,43 +814,6 @@ function startUpstream(name) {
       });
     });
   });
-}
-
-/*
- * Ports nothing is listening on right now, for nginx to take, each a
- * different one: every probe holds its port until all have one, so the
- * system cannot hand the same free port out twice (two probes opened and
- * closed one after the other can get the same port, and then nginx sees two
- * default servers on it).
- */
-async function reservePorts(count) {
-  const probes = [];
-
-  try {
-    for (let index = 0; index < count; index++) {
-      const probe = net.createServer();
-      probes.push(probe);
-
-      await new Promise((resolve, reject) => {
-        probe.once("error", reject);
-        probe.listen(0, "127.0.0.1", resolve);
-      });
-    }
-
-    return probes.map((probe) => {
-      return probe.address().port;
-    });
-  } finally {
-    await Promise.all(
-      probes.map((probe) => {
-        return new Promise((resolve) => {
-          probe.close(() => {
-            resolve();
-          });
-        });
-      }),
-    );
-  }
 }
 
 function canConnect(port) {

@@ -246,14 +246,14 @@ describe("the dashboard's view of the provider", () => {
     expect(member.get("team_id")!.personEmail).toBeUndefined();
   });
 
-  test("a team member's invitee_name: what the inviter typed, given with the invitation and never required", () => {
+  test("a team member's invitee_name: what the inviter typed, editable in place and never required (#10174)", () => {
     const inviteeName: TerraformAttributeDescriptor =
       attributes(TeamMember).get("invitee_name")!;
 
     expect(inviteeName.columnName).toBe("inviteeName");
-    // Given with the invitation, as the Invite form's Name is: no update writes it.
+    // Given with the invitation and editable in place by inviters (#10174).
     expect(inviteeName.inCreateSchema).toBe(true);
-    expect(inviteeName.inUpdateSchema).toBe(false);
+    expect(inviteeName.inUpdateSchema).toBe(true);
     expect(isRequiredInTerraform(inviteeName)).toBe(false);
     // The inviter's words: not the server's, and not the invitee's to decide.
     expect(inviteeName.isServerManaged).toBe(false);

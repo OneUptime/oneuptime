@@ -207,6 +207,23 @@ describe("LLMService reports an unreachable provider without its address", () =>
   );
 
   test.each(providerCases)(
+    "$name: a hard-deadline abort says the provider did not finish answering and names no address (#8970)",
+    async (providerCase: ProviderCase) => {
+      failTransport({
+        code: "ERR_CANCELED",
+        message: "canceled",
+      });
+
+      const error: Error = await getCompletionError(providerCase);
+
+      expect(error.message).toBe(
+        `${providerCase.providerName} API request failed: the LLM provider did not finish answering within ${providerCase.defaultTimeoutInSeconds} seconds.`,
+      );
+      expectNoAddress(error.message, providerCase.addressParts);
+    },
+  );
+
+  test.each(providerCases)(
     "$name: a refused connection names neither the URL nor the address it dialed",
     async (providerCase: ProviderCase) => {
       // Node puts the dialed address in the socket error's own message.

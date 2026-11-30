@@ -312,6 +312,10 @@ jobs:
               rm -rf "./${chart}"
             fi
           done
+          # HelmChart/Public/index.yaml is a stale placeholder; remove it before
+          # copying so cp -r does not overwrite the published index.yaml we
+          # merge into below (#11714).
+          rm -f ./index.yaml
           cd ..
           ls
           echo "Copying the package to helm-chart repo"
@@ -320,13 +324,27 @@ jobs:
           done
           cp -r ./Public/* ../../helm-chart
           echo "Package copied successfully"
+          # Index only the chart archives this run packaged, merged into the
+          # existing index.yaml, so every earlier chart version keeps its
+          # original created timestamp (#11714).
+          index_dir="$(mktemp -d)"
+          trap 'rm -rf "$index_dir"' EXIT
+          for chart in "${publish[@]}"; do
+            cp "./Public/${chart}-${VERSION}.tgz" "$index_dir/"
+          done
           cd .. && cd .. && cd helm-chart
           echo "Updating helm-chart repo"
           git config --global user.name "${{ env.CI_COMMIT_AUTHOR }}"
           git config --global user.email "hello@oneuptime.com"
           echo "Git config set successfully"
           echo "Adding the package to helm-chart repo"
-          helm repo index .
+          if [ -f index.yaml ]; then
+            helm repo index "$index_dir" --merge index.yaml
+          else
+            helm repo index "$index_dir"
+          fi
+          mv "$index_dir/index.yaml" ./index.yaml
+          rm -rf "$index_dir"
           git add -A
           git commit -m "Helm Chart Release ${{needs.read-version.outputs.major_minor}}"
           git push origin master

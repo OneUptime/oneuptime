@@ -1,0 +1,534 @@
+# Pod Security Standards hardening for the metrics collector Deployment and
+# the node collector DaemonSet (#10131).
+#
+# - The metrics collector reads only the Kubernetes API (and optional HTTP
+#   scrape targets), so on every preset it meets Pod Security Standards:
+#   Restricted and NSA/CISA's read-only root filesystem control, with no
+#   pinned user ID so OpenShift's restricted-v2 SCC admits it too.
+# - The node collector always sets RuntimeDefault seccomp,
+#   allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, and
+#   capabilities.drop: [ALL]. When no hostPath volume is mounted (gke-autopilot,
+#   openshift-restricted, or logs.mode=api with hostMetrics.enabled=false) it
+#   also sets runAsNonRoot: true and passes Restricted completely. When it
+#   mounts hostPath node files, it leaves runAsNonRoot unset on standard (or
+#   sets runAsUser: 0 and SELinux type spc_t on openshift) so it can read
+#   root-owned pod logs and node files.
+# - User overrides via deployment.podSecurityContext, deployment.securityContext,
+#   logs.podSecurityContext and logs.securityContext merge onto the defaults
+#   (user keys win, including false and 0; null omits a key).
+suite: metrics collector and node collector Pod Security Standards hardening
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+templates:
+  - templates/deployment.yaml
+  - templates/daemonset.yaml
+  - templates/configmap-deployment.yaml
+  - templates/configmap-daemonset.yaml
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.apiKey: key-123
+tests:
+  # --- Default (standard) preset ----------------------------------------------
+  - it: hardens the metrics collector Deployment to pass Pod Security Standards Restricted on the default preset
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - notExists:
+          path: spec.template.spec.securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.securityContext.runAsGroup
+      - notExists:
+          path: spec.template.spec.securityContext.fsGroup
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      - notExists:
+          path: spec.template.spec.hostNetwork
+      - notExists:
+          path: spec.template.spec.hostPID
+      - notExists:
+          path: spec.template.spec.hostIPC
+
+  - it: hardens the node collector DaemonSet on the default preset while leaving runAsNonRoot unset for hostPath files
+    template: templates/daemonset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            seccompProfile:
+              type: RuntimeDefault
+      - notExists:
+          path: spec.template.spec.securityContext.runAsNonRoot
+      - notExists:
+          path: spec.template.spec.securityContext.runAsUser
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+  - it: runs the node collector non-root when pod logs go through the API and hostMetrics are off
+    template: templates/daemonset.yaml
+    set:
+      logs.mode: api
+      hostMetrics.enabled: false
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+  - it: runs the node collector non-root when both logs and hostMetrics are disabled
+    template: templates/daemonset.yaml
+    set:
+      logs.enabled: false
+      hostMetrics.enabled: false
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: leaves runAsNonRoot unset on the node collector when auditLogs mounts a hostPath
+    template: templates/daemonset.yaml
+    set:
+      logs.mode: api
+      hostMetrics.enabled: false
+      auditLogs.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            seccompProfile:
+              type: RuntimeDefault
+      - notExists:
+          path: spec.template.spec.securityContext.runAsNonRoot
+
+  # --- Managed presets (GKE Autopilot and EKS Fargate) ------------------------
+  - it: passes Restricted on both collectors on the gke-autopilot preset
+    set:
+      preset: gke-autopilot
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+        template: templates/daemonset.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/daemonset.yaml
+
+  - it: passes Restricted on the metrics collector on the eks-fargate preset
+    template: templates/deployment.yaml
+    set:
+      preset: eks-fargate
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+  # --- OpenShift presets ------------------------------------------------------
+  - it: hardens both collectors on the openshift preset while keeping root and spc_t for node files
+    set:
+      preset: openshift
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsUser: 0
+            seLinuxOptions:
+              user: system_u
+              role: system_r
+              type: spc_t
+              level: s0
+            seccompProfile:
+              type: RuntimeDefault
+        template: templates/daemonset.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/daemonset.yaml
+
+  - it: drops root and spc_t on the openshift preset when no hostPath is mounted
+    template: templates/daemonset.yaml
+    set:
+      preset: openshift
+      logs.mode: api
+      hostMetrics.enabled: false
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - notExists:
+          path: spec.template.spec.securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.securityContext.seLinuxOptions
+
+  - it: passes restricted-v2 on both collectors on the openshift-restricted preset
+    set:
+      preset: openshift-restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+        template: templates/daemonset.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/daemonset.yaml
+
+  # --- Custom securityContext overrides ---------------------------------------
+  - it: merges custom deployment.podSecurityContext onto the hardened defaults
+    template: templates/deployment.yaml
+    set:
+      deployment.podSecurityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: lets custom deployment.podSecurityContext override boolean and nested defaults
+    template: templates/deployment.yaml
+    set:
+      deployment.podSecurityContext:
+        runAsNonRoot: false
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/otel.json
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: false
+            seccompProfile:
+              type: Localhost
+              localhostProfile: profiles/otel.json
+
+  - it: lets custom deployment.podSecurityContext omit a default key with null
+    template: templates/deployment.yaml
+    set:
+      deployment.podSecurityContext:
+        runAsNonRoot: null
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            seccompProfile:
+              type: RuntimeDefault
+      - notExists:
+          path: spec.template.spec.securityContext.runAsNonRoot
+
+  - it: merges custom deployment.securityContext onto the hardened container defaults
+    template: templates/deployment.yaml
+    set:
+      deployment.securityContext:
+        readOnlyRootFilesystem: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+
+  - it: merges custom logs.podSecurityContext onto the node collector defaults on standard
+    template: templates/daemonset.yaml
+    set:
+      logs.podSecurityContext:
+        runAsUser: 0
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsUser: 0
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: lets custom logs.podSecurityContext opt into runAsNonRoot on standard
+    template: templates/daemonset.yaml
+    set:
+      logs.podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: merges custom logs.podSecurityContext onto the openshift node collector defaults
+    template: templates/daemonset.yaml
+    set:
+      preset: openshift
+      logs.podSecurityContext:
+        supplementalGroups:
+          - 1000
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsUser: 0
+            seLinuxOptions:
+              user: system_u
+              role: system_r
+              type: spc_t
+              level: s0
+            seccompProfile:
+              type: RuntimeDefault
+            supplementalGroups:
+              - 1000
+
+  - it: merges custom logs.securityContext onto the node collector container defaults
+    template: templates/daemonset.yaml
+    set:
+      logs.securityContext:
+        readOnlyRootFilesystem: false
+        capabilities:
+          add:
+            - DAC_OVERRIDE
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - DAC_OVERRIDE
+
+  - it: preserves custom debug.securityContext alongside the hardened collectors
+    set:
+      debug.enabled: true
+      debug.securityContext:
+        capabilities:
+          add:
+            - NET_RAW
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[1].securityContext
+          value:
+            capabilities:
+              add:
+                - NET_RAW
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/daemonset.yaml
+      - equal:
+          path: spec.template.spec.containers[1].securityContext
+          value:
+            capabilities:
+              add:
+                - NET_RAW
+        template: templates/daemonset.yaml
+
+  # --- Upgrade with --reuse-values from an older chart ------------------------
+  - it: hardens both collectors cleanly when upgrading with --reuse-values from an older release
+    values:
+      - values/reuse-values-14.0.10.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/deployment.yaml
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            seccompProfile:
+              type: RuntimeDefault
+        template: templates/daemonset.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+        template: templates/daemonset.yaml
+
+  # --- values.schema.json -----------------------------------------------------
+  - it: refuses a non-object deployment.podSecurityContext
+    template: templates/deployment.yaml
+    set:
+      deployment.podSecurityContext: "invalid"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/deployment/podSecurityContext.*want object"
+
+  - it: refuses a non-object deployment.securityContext
+    template: templates/deployment.yaml
+    set:
+      deployment.securityContext: "invalid"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/deployment/securityContext.*want object"
+
+  - it: refuses a non-object logs.podSecurityContext
+    template: templates/daemonset.yaml
+    set:
+      logs.podSecurityContext: "invalid"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/logs/podSecurityContext.*want object"
+
+  - it: refuses a non-object logs.securityContext
+    template: templates/daemonset.yaml
+    set:
+      logs.securityContext: "invalid"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/logs/securityContext.*want object"

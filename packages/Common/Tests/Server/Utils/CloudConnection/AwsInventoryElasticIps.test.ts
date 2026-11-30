@@ -15,6 +15,7 @@ import {
   getElasticIpAllocationId,
   getNatGatewayAllocationIds,
 } from "../../../../Server/Utils/CloudConnection/Aws/AwsInventoryCatalog";
+import { readNatGatewayAddressesAnswer } from "../../../../Server/Utils/CloudConnection/Aws/AwsNatGatewayAddresses";
 import {
   CloudConnectionSettings,
   CloudInventoryItem,
@@ -326,20 +327,80 @@ describe("an account's inventory, against a fake AWS", () => {
         return call.typeName;
       }),
     ).toContain(ELASTIC_IP);
+    // Elastic IPs succeeded in full, so no fallback DescribeNatGateways call is needed.
+    expect(fake.natGatewayCalls).toEqual([]);
   });
 
-  test("a role set up before they were listed is not warned about, nothing of them is taken for gone, and its NAT gateways keep the rows they had", async () => {
+  test("a role refused ec2:DescribeAddresses still protects its NAT gateway's public addresses via ec2:DescribeNatGateways (#10627)", async () => {
     const refused: FakeResponse = awsError(
       403,
       "AccessDeniedException",
       "User is not authorized to perform: ec2:DescribeAddresses",
     );
+    const natB: AwsListedResource = listed("nat-0bbb", {
+      NatGatewayId: "nat-0bbb",
+      ConnectivityType: "public",
+      SubnetId: "subnet-0pub-b",
+      VpcId: "vpc-0abc",
+      AllocationId: "eipalloc-0b",
+    });
+    const privateNat: AwsListedResource = listed("nat-0priv", {
+      NatGatewayId: "nat-0priv",
+      ConnectivityType: "private",
+      SubnetId: "subnet-0priv",
+      VpcId: "vpc-0abc",
+    });
     const fake: FakeAws = createFakeAws({
       regions: {
         "eu-west-1": {
           metrics: [],
-          resources: { [NAT_GATEWAY]: [asCloudControl(NAT_A)] },
+          resources: {
+            [NAT_GATEWAY]: [
+              asCloudControl(NAT_A),
+              asCloudControl(natB),
+              asCloudControl(privateNat),
+            ],
+          },
           resourceErrors: { [ELASTIC_IP]: refused },
+          natGatewayPageSize: 1,
+          natGateways: [
+            {
+              natGatewayId: "nat-0aaa",
+              addresses: [
+                {
+                  allocationId: "eipalloc-0nat",
+                  publicIp: "34.240.10.20",
+                  privateIp: "10.0.0.12",
+                  status: "succeeded",
+                },
+                {
+                  allocationId: "eipalloc-0second",
+                  publicIp: "34.240.10.21",
+                  status: "succeeded",
+                },
+                {
+                  allocationId: "eipalloc-0failed",
+                  publicIp: "34.240.10.99",
+                  status: "failed",
+                },
+              ],
+            },
+            {
+              natGatewayId: "nat-0bbb",
+              addresses: [
+                {
+                  allocationId: "eipalloc-0b",
+                  publicIp: "54.155.8.9",
+                  status: "succeeded",
+                },
+              ],
+            },
+            {
+              natGatewayId: "nat-0priv",
+              connectivityType: "private",
+              addresses: [{ privateIp: "10.0.5.5", status: "succeeded" }],
+            },
+          ],
         },
         "us-east-1": {
           metrics: [],
@@ -360,6 +421,66 @@ describe("an account's inventory, against a fake AWS", () => {
       expect(entry.resourceTypes).not.toContain(ELASTIC_IP);
     }
 
+    const byName: Map<string, CloudInventoryItem> = new Map(
+      result.items
+        .filter((entry: CloudInventoryItem): boolean => {
+          return entry.resource.resourceType === NAT_GATEWAY;
+        })
+        .map((entry: CloudInventoryItem): [string, CloudInventoryItem] => {
+          return [entry.resource.name, entry];
+        }),
+    );
+
+    expect(byName.get("nat-0aaa")?.endpoints).toEqual([
+      "34.240.10.20",
+      "34.240.10.21",
+    ]);
+    expect(byName.get("nat-0aaa")?.properties["PublicIps"]).toEqual([
+      "34.240.10.20",
+      "34.240.10.21",
+    ]);
+    expect(byName.get("nat-0bbb")?.endpoints).toEqual(["54.155.8.9"]);
+    expect(byName.get("nat-0bbb")?.properties["PublicIps"]).toEqual([
+      "54.155.8.9",
+    ]);
+    expect(byName.get("nat-0priv")?.endpoints).toEqual([]);
+    expect(byName.get("nat-0priv")?.properties["PublicIps"]).toBeUndefined();
+
+    // Only Regions with NAT gateways call DescribeNatGateways (paginated across all 3).
+    expect(
+      fake.natGatewayCalls.map((call: { region: string }): string => {
+        return call.region;
+      }),
+    ).toEqual(["eu-west-1", "eu-west-1", "eu-west-1"]);
+  });
+
+  test("a role refused ec2:DescribeAddresses where DescribeNatGateways also fails keeps the NAT gateway rows quietly (#10627)", async () => {
+    const refused: FakeResponse = awsError(
+      403,
+      "AccessDeniedException",
+      "User is not authorized to perform: ec2:DescribeAddresses",
+    );
+    const fake: FakeAws = createFakeAws({
+      regions: {
+        "eu-west-1": {
+          metrics: [],
+          resources: { [NAT_GATEWAY]: [asCloudControl(NAT_A)] },
+          resourceErrors: { [ELASTIC_IP]: refused },
+          natGatewayError: awsError(
+            500,
+            "InternalError",
+            "temporary ec2 error",
+          ),
+        },
+        "us-east-1": {
+          metrics: [],
+          resourceErrors: { [ELASTIC_IP]: refused },
+        },
+      },
+    });
+
+    const result: CloudInventoryResult = await readInventory(fake);
+
     const nat: CloudInventoryItem = result.items.find(
       (entry: CloudInventoryItem): boolean => {
         return entry.resource.resourceType === NAT_GATEWAY;
@@ -367,5 +488,41 @@ describe("an account's inventory, against a fake AWS", () => {
     )!;
 
     expect(nat.endpoints).toEqual([]);
+  });
+
+  test("readNatGatewayAddressesAnswer reads public IPs per gateway and ignores failed or private addresses (#10627)", () => {
+    const parsed: {
+      publicIpsByNatGatewayId: Map<string, Array<string>>;
+      nextToken: string;
+    } = readNatGatewayAddressesAnswer(`
+      <DescribeNatGatewaysResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+        <natGatewaySet>
+          <item>
+            <natGatewayId>nat-0one</natGatewayId>
+            <natGatewayAddressSet>
+              <item><publicIp>198.51.100.1</publicIp><status>succeeded</status></item>
+              <item><publicIp>198.51.100.1</publicIp><status>succeeded</status></item>
+              <item><publicIp>198.51.100.2</publicIp><status>associating</status></item>
+              <item><publicIp>198.51.100.99</publicIp><status>failed</status></item>
+              <item><privateIp>10.0.0.10</privateIp><status>succeeded</status></item>
+            </natGatewayAddressSet>
+          </item>
+          <item>
+            <natGatewayId>nat-0priv</natGatewayId>
+            <natGatewayAddressSet>
+              <item><privateIp>10.0.0.20</privateIp></item>
+            </natGatewayAddressSet>
+          </item>
+        </natGatewaySet>
+        <nextToken>page-2</nextToken>
+      </DescribeNatGatewaysResponse>
+    `);
+
+    expect(parsed.nextToken).toBe("page-2");
+    expect(parsed.publicIpsByNatGatewayId.get("nat-0one")).toEqual([
+      "198.51.100.1",
+      "198.51.100.2",
+    ]);
+    expect(parsed.publicIpsByNatGatewayId.has("nat-0priv")).toBe(false);
   });
 });

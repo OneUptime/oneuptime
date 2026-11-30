@@ -131,6 +131,14 @@ export interface FakeRegion {
   networkInterfaces?: Array<FakeNetworkInterface> | undefined;
   networkInterfaceError?: FakeResponse | undefined;
   /*
+   * EC2's 2016-11-15 DescribeNatGateways (#10627): the Region's NAT gateways
+   * with their public addresses, answered in pages of MaxResults (or
+   * natGatewayPageSize when given), or the error it answers with instead.
+   */
+  natGateways?: Array<FakeNatGateway> | undefined;
+  natGatewayPageSize?: number | undefined;
+  natGatewayError?: FakeResponse | undefined;
+  /*
    * EKS: each cluster as DescribeCluster answers it (`cluster`), listed by
    * ListClusters in pages of maxResults, or the error both answer with
    * instead. None when absent.
@@ -207,6 +215,19 @@ export interface FakeNetworkInterface {
   // The primary one first, as the answer lists them.
   privateIpAddresses?: Array<string> | undefined;
   ipv6Addresses?: Array<string> | undefined;
+}
+
+export interface FakeNatGateway {
+  natGatewayId: string;
+  connectivityType?: string | undefined;
+  addresses?:
+    | Array<{
+        publicIp?: string | undefined;
+        privateIp?: string | undefined;
+        allocationId?: string | undefined;
+        status?: string | undefined;
+      }>
+    | undefined;
 }
 
 // A manual RDS snapshot, and the accounts its "restore" attribute names ("all": everyone).
@@ -476,6 +497,11 @@ export interface FakeAws extends FakeProviderApi {
   targetGroupAttributeCalls: Array<{ region: string; targetGroupArn: string }>;
   // DescribeNetworkInterfaces calls (#11492), by Region and form fields.
   networkInterfaceCalls: Array<{
+    region: string;
+    params: Record<string, string>;
+  }>;
+  // DescribeNatGateways calls (#10627), by Region and form fields.
+  natGatewayCalls: Array<{
     region: string;
     params: Record<string, string>;
   }>;
@@ -1657,6 +1683,7 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
   const classicLoadBalancerCalls: FakeAws["classicLoadBalancerCalls"] = [];
   const targetGroupAttributeCalls: FakeAws["targetGroupAttributeCalls"] = [];
   const networkInterfaceCalls: FakeAws["networkInterfaceCalls"] = [];
+  const natGatewayCalls: FakeAws["natGatewayCalls"] = [];
   const eksCalls: FakeAws["eksCalls"] = [];
   const assumedRoles: Array<string> = [];
   const assumeRoleAnswers: Array<FakeResponse> = [
@@ -2117,11 +2144,53 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
         return json({ Endpoints: fakeRegion.sageMakerEndpoints || [] });
       }
 
-      // The Region's network interfaces, over EC2's Query protocol (version 2016-11-15, #11492).
+      // The Region's network interfaces and NAT gateways, over EC2's Query protocol (version 2016-11-15).
       if (service === "ec2") {
         const params: Record<string, string> = formFieldsOf(
           new URLSearchParams(String(request.body || "")),
         );
+
+        if (params["Action"] === "DescribeNatGateways") {
+          natGatewayCalls.push({ region, params });
+
+          if (fakeRegion.natGatewayError) {
+            return fakeRegion.natGatewayError;
+          }
+
+          const gateways: Array<FakeNatGateway> = fakeRegion.natGateways || [];
+          const offset: number = Number(params["NextToken"] || "0") || 0;
+          const maxResults: number = Math.min(
+            1000,
+            Math.max(5, Number(params["MaxResults"] || "1000") || 1000),
+          );
+          const size: number = fakeRegion.natGatewayPageSize || maxResults;
+          const next: string =
+            offset + size < gateways.length ? String(offset + size) : "";
+          const itemsXml: string = gateways
+            .slice(offset, offset + size)
+            .map((gateway: FakeNatGateway): string => {
+              const addressesXml: string = (gateway.addresses || [])
+                .map(
+                  (address: {
+                    publicIp?: string | undefined;
+                    privateIp?: string | undefined;
+                    allocationId?: string | undefined;
+                    status?: string | undefined;
+                  }): string => {
+                    return `<item>${address.allocationId ? `<allocationId>${address.allocationId}</allocationId>` : ""}${address.privateIp ? `<privateIp>${address.privateIp}</privateIp>` : ""}${address.publicIp ? `<publicIp>${address.publicIp}</publicIp>` : ""}${address.status ? `<status>${address.status}</status>` : "<status>succeeded</status>"}</item>`;
+                  },
+                )
+                .join("");
+
+              return `<item><natGatewayId>${gateway.natGatewayId}</natGatewayId><connectivityType>${gateway.connectivityType || "public"}</connectivityType><state>available</state><natGatewayAddressSet>${addressesXml}</natGatewayAddressSet></item>`;
+            })
+            .join("");
+
+          return {
+            status: 200,
+            body: `<DescribeNatGatewaysResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>59dbff89-35bd-4eac-99ed-be587EXAMPLE</requestId><natGatewaySet>${itemsXml}</natGatewaySet>${next ? `<nextToken>${next}</nextToken>` : ""}</DescribeNatGatewaysResponse>`,
+          };
+        }
 
         if (params["Action"] !== "DescribeNetworkInterfaces") {
           return ec2Error(
@@ -2958,6 +3027,7 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
     classicLoadBalancerCalls,
     targetGroupAttributeCalls,
     networkInterfaceCalls,
+    natGatewayCalls,
     eksCalls,
     organizationsCalls,
     assumedRoles,

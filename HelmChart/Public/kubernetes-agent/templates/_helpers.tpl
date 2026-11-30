@@ -190,10 +190,11 @@ through the Kubernetes API (kubernetes-agent.logMode). The node collector
 still runs, for the kubelet's metrics.
 
 restricted-v2 would fill in what a pod leaves unset, and refuses what it gets
-wrong. So here every pod states it: the pods that state nothing on any other
-preset (the two collectors, and the debug sidecar) take
-kubernetes-agent.nonRootPodSecurityContext and
-kubernetes-agent.restrictedContainerSecurityContext.
+wrong. So here every pod states it: the two collectors state their security
+context on every preset (with no hostPath mounts on openshift-restricted, the
+node collector runs non-root as well), and the debug sidecar takes
+kubernetes-agent.restrictedContainerSecurityContext when debug.securityContext
+is empty.
 Usage: {{- if eq (include "kubernetes-agent.openshiftRestricted" .) "true" }}
 */}}
 {{- define "kubernetes-agent.openshiftRestricted" -}}
@@ -217,6 +218,41 @@ allowPrivilegeEscalation: false
 capabilities:
   drop:
     - ALL
+{{- end -}}
+
+{{/*
+A collector container's default securityContext: no privilege escalation,
+read-only root filesystem, and every Linux capability dropped. The
+otel/opentelemetry-collector-contrib image is FROM scratch and neither
+collector writes to the container filesystem.
+Usage:
+  {{- $default := include "kubernetes-agent.collectorContainerSecurityContext" . | fromYaml }}
+*/}}
+{{- define "kubernetes-agent.collectorContainerSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop:
+    - ALL
+{{- end -}}
+
+{{/*
+Merge a user-supplied securityContext override onto a hardened default map.
+User keys win on conflict (including false and 0); setting a key to null
+omits it from the rendered YAML. Neither input map is mutated.
+Usage:
+  securityContext:
+    {{- include "kubernetes-agent.mergeSecurityContext" (dict "default" $default "override" $override) | nindent 8 }}
+*/}}
+{{- define "kubernetes-agent.mergeSecurityContext" -}}
+{{- $merged := mergeOverwrite (deepCopy (.default | default dict)) (deepCopy (.override | default dict)) -}}
+{{- $out := dict -}}
+{{- range $k, $v := $merged -}}
+{{- if not (kindIs "invalid" $v) -}}
+{{- $_ := set $out $k $v -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $out -}}
 {{- end -}}
 
 {{/*

@@ -437,4 +437,166 @@ describe("a finding on the agent's own workload says whose it is", () => {
       }),
     ).toContain("fluent-bit");
   });
+
+  test("the hardened collectors leave only the node collector's explained findings under Restricted (#10131)", () => {
+    const hardenedMetricsSpec: JSONObject = {
+      securityContext: {
+        runAsNonRoot: true,
+        seccompProfile: { type: "RuntimeDefault" },
+      },
+      containers: [
+        {
+          name: "otel-collector",
+          securityContext: {
+            allowPrivilegeEscalation: false,
+            readOnlyRootFilesystem: true,
+            capabilities: { drop: ["ALL"] },
+          },
+          resources: {
+            limits: { cpu: "1000m", memory: "4Gi" },
+          },
+        },
+      ],
+    };
+
+    const hardenedNodeCollectorSpec: JSONObject = {
+      securityContext: {
+        seccompProfile: { type: "RuntimeDefault" },
+      },
+      containers: [
+        {
+          name: "otel-collector",
+          securityContext: {
+            allowPrivilegeEscalation: false,
+            readOnlyRootFilesystem: true,
+            capabilities: { drop: ["ALL"] },
+          },
+          resources: {
+            limits: { cpu: "200m", memory: "512Mi" },
+          },
+        },
+      ],
+      volumes: [
+        { name: "varlogpods", hostPath: { path: "/var/log/pods" } },
+        { name: "host-proc", hostPath: { path: "/proc" } },
+        { name: "host-sys", hostPath: { path: "/sys" } },
+        { name: "host-root", hostPath: { path: "/" } },
+      ],
+    };
+
+    const hardenedNoHostPathNodeCollectorSpec: JSONObject = {
+      securityContext: {
+        runAsNonRoot: true,
+        seccompProfile: { type: "RuntimeDefault" },
+      },
+      containers: [
+        {
+          name: "otel-collector",
+          securityContext: {
+            allowPrivilegeEscalation: false,
+            readOnlyRootFilesystem: true,
+            capabilities: { drop: ["ALL"] },
+          },
+          resources: {
+            limits: { cpu: "200m", memory: "512Mi" },
+          },
+        },
+      ],
+    };
+
+    const snapshot: KubernetesComplianceSnapshot = {
+      version: { major: 1, minor: 33 },
+      provider: null,
+      pods: [
+        agentPod(
+          "kb-agent-kubernetes-agent-7d9f8-abcde",
+          { kind: "Deployment", name: "kb-agent-kubernetes-agent" },
+          hardenedMetricsSpec,
+          OneUptimeAgentComponent.Other,
+        ),
+        agentPod(
+          "kb-agent-kubernetes-agent-logs-x1",
+          { kind: "DaemonSet", name: "kb-agent-kubernetes-agent-logs" },
+          hardenedNodeCollectorSpec,
+          OneUptimeAgentComponent.NodeCollector,
+        ),
+      ],
+      templates: [],
+      namespaces: [],
+      roles: [],
+      bindings: [],
+      serviceAccounts: [],
+      networkPolicies: [],
+      hasPolicyObjects: false,
+    };
+
+    const restricted: KubernetesComplianceFrameworkResult =
+      scoreKubernetesFramework(
+        KubernetesComplianceFramework.PssRestricted,
+        snapshot,
+        [],
+      );
+    const failedByObject: Record<string, Array<string>> = {};
+
+    for (const row of restricted.requirements) {
+      for (const finding of row.findings) {
+        const list: Array<string> = failedByObject[finding.object.name] || [];
+
+        list.push(row.requirement);
+        failedByObject[finding.object.name] = list;
+      }
+    }
+
+    // The metrics collector passes every Restricted control.
+    expect(failedByObject["kb-agent-kubernetes-agent"]).toBeUndefined();
+    // The node collector fails only the hostPath and non-root controls it needs.
+    expect(failedByObject["kb-agent-kubernetes-agent-logs"]).toEqual([
+      PodSecurityControl.HostPathVolumes,
+      PodSecurityControl.VolumeTypes,
+      PodSecurityControl.RunningAsNonRoot,
+    ]);
+    // Its reason explains both hostPath mounts and running as root.
+    expect(
+      ONEUPTIME_AGENT_COMPONENT_WORDS[OneUptimeAgentComponent.NodeCollector]!
+        .why,
+    ).toMatch(/hostPath.*root/);
+
+    // Neither collector fails NSA/CISA's read-only root filesystem control.
+    const nsa: KubernetesComplianceFrameworkResult = scoreKubernetesFramework(
+      KubernetesComplianceFramework.NsaCisaHardening,
+      snapshot,
+      [],
+    );
+
+    expect(findingsOf(nsa, "Immutable container file systems")).toEqual([]);
+
+    /*
+     * With no hostPath mounts (logs.mode=api and hostMetrics.enabled=false),
+     * the node collector passes every Restricted control too.
+     */
+    const noHostPathRestricted: KubernetesComplianceFrameworkResult =
+      scoreKubernetesFramework(
+        KubernetesComplianceFramework.PssRestricted,
+        {
+          ...snapshot,
+          pods: [
+            agentPod(
+              "kb-agent-kubernetes-agent-logs-x1",
+              { kind: "DaemonSet", name: "kb-agent-kubernetes-agent-logs" },
+              hardenedNoHostPathNodeCollectorSpec,
+              OneUptimeAgentComponent.NodeCollector,
+            ),
+          ],
+        },
+        [],
+      );
+    const noHostPathFindings: Array<KubernetesComplianceFinding> =
+      noHostPathRestricted.requirements.flatMap(
+        (row: KubernetesComplianceRequirementResult) => {
+          return row.findings;
+        },
+      );
+
+    expect(noHostPathFindings).toEqual([]);
+  });
 });

@@ -3,7 +3,8 @@
    * The last part of tsconfig.tests.json that `npm run compile-tests`
    * (Scripts/compile-tests.js) type-checks on its own: the whole program
    * minus the directories the other parts hold (tsconfig.tests.app.json,
-   * tsconfig.tests.ui.json, tsconfig.tests.server.json). Its "include" is
+   * tsconfig.tests.ui.json, tsconfig.tests.server.json,
+   * tsconfig.tests.types.json). Its "include" is
    * inherited, so a test in a new directory lands here without anyone
    * listing it. A new part's directory goes into "exclude" below.
    *
@@ -12,5 +13,12 @@
    * Scripts/compile-tests.js.
    */
   "extends": "./tsconfig.tests.json",
-  "exclude": ["node_modules", "build", "Tests/App", "Tests/UI", "Tests/Server"]
+  "exclude": [
+    "node_modules",
+    "build",
+    "Tests/App",
+    "Tests/UI",
+    "Tests/Server",
+    "Tests/Types"
+  ]
 }

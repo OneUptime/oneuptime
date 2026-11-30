@@ -12,6 +12,7 @@ import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, {
   getLogAttributesFromRequest,
 } from "Common/Server/Utils/Logger";
+import { stopReadingRequestBody } from "Common/Server/Utils/RequestBodyRefusal";
 import OtelPayloadDecoder, {
   SUPPORTED_OTLP_CONTENT_ENCODINGS,
 } from "../Utils/OtelPayloadDecoder";
@@ -102,7 +103,11 @@ export default class OpenTelemetryRequestMiddleware {
             "telemetry.surface": "otlp",
             reason: "payload_too_large",
           });
-          OpenTelemetryRequestMiddleware.rejectTooLarge(res, declaredLength);
+          OpenTelemetryRequestMiddleware.rejectTooLarge(
+            req,
+            res,
+            declaredLength,
+          );
           return;
         }
       }
@@ -115,6 +120,22 @@ export default class OpenTelemetryRequestMiddleware {
           const chunks: Array<Buffer> = [];
           let receivedBytes: number = 0;
           let rejected: boolean = false;
+
+          const onEnd: () => void = (): void => {
+            if (rejected) {
+              return;
+            }
+
+            resolve(chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks));
+          };
+
+          const onError: (err: Error) => void = (err: Error): void => {
+            if (rejected) {
+              return;
+            }
+
+            reject(err);
+          };
 
           const onData: (chunk: Buffer | string) => void = (
             chunk: Buffer | string,
@@ -131,13 +152,18 @@ export default class OpenTelemetryRequestMiddleware {
 
             if (receivedBytes > MAX_OTLP_REQUEST_BYTES) {
               rejected = true;
+              chunks.length = 0;
+
+              req.removeListener("data", onData);
+              req.removeListener("end", onEnd);
 
               /*
-               * Answer FIRST, then stop accumulating. The OTel spec tells
-               * exporters to treat 4xx as non-retryable, so a 413 makes a
-               * misconfigured batch size stop rather than loop; tearing
-               * the socket down instead would read as a network error and
-               * be retried forever.
+               * Pause the request and close the connection once the 413 is
+               * written (stopReadingRequestBody, #10826) instead of draining
+               * every remaining byte. The socket is half-closed after the
+               * answer flushes (never torn down immediately), so OTel
+               * exporters read the non-retryable 413 rather than seeing a
+               * connection reset and looping.
                */
               IngestRequestMetrics.recordPayloadSize(req, receivedBytes);
               AppMetrics.getIngestRejectedCounter().add(1, {
@@ -147,12 +173,11 @@ export default class OpenTelemetryRequestMiddleware {
                 "telemetry.surface": "otlp",
                 reason: "payload_too_large",
               });
-              OpenTelemetryRequestMiddleware.rejectTooLarge(res, receivedBytes);
-
-              chunks.length = 0;
-
-              req.removeListener("data", onData);
-              req.resume();
+              OpenTelemetryRequestMiddleware.rejectTooLarge(
+                req,
+                res,
+                receivedBytes,
+              );
 
               resolve(null);
               return;
@@ -162,22 +187,8 @@ export default class OpenTelemetryRequestMiddleware {
           };
 
           req.on("data", onData);
-
-          req.on("end", () => {
-            if (rejected) {
-              return;
-            }
-
-            resolve(chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks));
-          });
-
-          req.on("error", (err: Error) => {
-            if (rejected) {
-              return;
-            }
-
-            reject(err);
-          });
+          req.on("end", onEnd);
+          req.on("error", onError);
         },
       );
 
@@ -228,7 +239,13 @@ export default class OpenTelemetryRequestMiddleware {
     }) as NextFunction);
   }
 
-  private static rejectTooLarge(res: ExpressResponse, bytes: number): void {
+  private static rejectTooLarge(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    bytes: number,
+  ): void {
+    stopReadingRequestBody(req, res);
+
     if (res.headersSent) {
       return;
     }
@@ -253,8 +270,11 @@ export default class OpenTelemetryRequestMiddleware {
     req: ExpressRequest,
     res: ExpressResponse,
   ): void {
-    // Drain the unread body rather than buffer it, as the over-cap path does.
-    req.resume();
+    /*
+     * Pause the unread body and close the connection once the 415 is written
+     * instead of draining every remaining byte off the socket (#10826).
+     */
+    stopReadingRequestBody(req, res);
 
     if (res.headersSent) {
       return;
