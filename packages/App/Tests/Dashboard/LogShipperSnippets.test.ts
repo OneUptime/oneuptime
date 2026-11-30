@@ -33,6 +33,10 @@ import {
   getFluentdDockerCompose,
   getFluentdHostCommands,
 } from "../../FeatureSet/Dashboard/src/Components/Telemetry/LogShipperSnippets";
+import {
+  DEFAULT_EXAMPLE_SERVICE_NAME,
+  withServiceName,
+} from "../../FeatureSet/Dashboard/src/Components/Telemetry/ServiceNameSnippet";
 import FluentRecordTimeUtil, {
   FLUENTD_EVENT_TIME_FIELD,
   FLUENT_RECORD_TIME_FIELDS,
@@ -304,7 +308,7 @@ describe("Fluentd's file", () => {
 <match **>
   @type http
   endpoint http://localhost:18811/fluentd/logs
-  headers {"x-oneuptime-token":"${KEY}"}
+  headers {"x-oneuptime-token":"${KEY}","x-oneuptime-service-name":"my-service"}
   json_array true
   # Send a batch again when OneUptime is busy (429) or restarting (502, 503, 504)
   retryable_response_codes 429,502,503,504
@@ -393,7 +397,64 @@ describe("Fluentd's file", () => {
       expect(fluentdEndpoint(config)).toBe(
         "https://oneuptime.com/fluentd/logs",
       );
-      expect(config).toContain(`headers {"x-oneuptime-token":"${KEY}"}`);
+      expect(config).toContain(
+        `headers {"x-oneuptime-token":"${KEY}","x-oneuptime-service-name":"my-service"}`,
+      );
+    },
+  );
+
+  test.each(RUNS_IN)(
+    "%s: sets x-oneuptime-service-name from the service name given, and falls back when absent or unsafe (#8008)",
+    (runsIn: FluentdRunsIn) => {
+      const baseConfig: string = getFluentdConfig(CLOUD, runsIn);
+      const parseHeaders: (config: string) => Record<string, string> = (
+        config: string,
+      ): Record<string, string> => {
+        const raw: string = httpOutput(config).parameters["headers"]!;
+        return JSON.parse(raw) as Record<string, string>;
+      };
+
+      expect(parseHeaders(baseConfig)).toEqual({
+        "x-oneuptime-token": KEY,
+        "x-oneuptime-service-name": DEFAULT_EXAMPLE_SERVICE_NAME,
+      });
+
+      for (const name of [
+        "checkout-api",
+        "User Authentication API",
+        "team/orders.v2:api",
+      ]) {
+        const direct: string = getFluentdConfig(CLOUD, runsIn, name);
+        const viaWithServiceName: string = withServiceName(baseConfig, name);
+
+        expect(direct).toBe(viaWithServiceName);
+        expect(parseHeaders(direct)).toEqual({
+          "x-oneuptime-token": KEY,
+          "x-oneuptime-service-name": name,
+        });
+      }
+
+      for (const absentOrUnsafe of [
+        undefined,
+        "",
+        "   ",
+        'my"service',
+        "my\\service",
+        "my$service",
+      ]) {
+        expect(
+          parseHeaders(getFluentdConfig(CLOUD, runsIn, absentOrUnsafe)),
+        ).toEqual({
+          "x-oneuptime-token": KEY,
+          "x-oneuptime-service-name": DEFAULT_EXAMPLE_SERVICE_NAME,
+        });
+        expect(
+          parseHeaders(withServiceName(baseConfig, absentOrUnsafe)),
+        ).toEqual({
+          "x-oneuptime-token": KEY,
+          "x-oneuptime-service-name": DEFAULT_EXAMPLE_SERVICE_NAME,
+        });
+      }
     },
   );
 

@@ -766,3 +766,162 @@ describe("a request the operator streams", () => {
     expect(response.content).toBe(ROOT_CAUSE_ANSWER);
   });
 });
+
+describe("issue #11446: models that think first get room to think on top of short caps", () => {
+  const ROOM: number = LLMService.THINKING_ROOM_TOKENS;
+
+  test.each(["gpt-5", "gpt-5.1", "o3-mini", "o4-mini"])(
+    "OpenAI %s reserves thinking room up front, unless reasoning_effort is none",
+    async (modelName: string) => {
+      const post: PostSpy = mockJson(
+        openAIBody({ content: "Checkout Failure" }),
+      );
+      const config: LLMProviderConfig = {
+        llmType: LlmType.OpenAI,
+        apiKey: "test-key",
+        modelName,
+      };
+
+      await complete(config, { maxTokens: 100 });
+      await complete(config, {
+        maxTokens: 100,
+        additionalParams: { reasoning_effort: "none" },
+      });
+
+      expect(sentBody(post, 0)["max_completion_tokens"]).toBe(100 + ROOM);
+      expect(sentBody(post, 1)["max_completion_tokens"]).toBe(100);
+    },
+  );
+
+  test("an OpenAI-compatible model whose reply carries reasoning is remembered for later short calls", async () => {
+    const post: PostSpy = jest
+      .spyOn(API, "post")
+      .mockResolvedValueOnce({
+        jsonData: openAIBody({
+          content: `${ROOT_CAUSE_REASONING}\n</think>\n\n${ROOT_CAUSE_ANSWER}`,
+        }),
+      } as unknown as HTTPResponse<JSONObject>)
+      .mockResolvedValueOnce({
+        jsonData: openAIBody({ content: "Checkout Failure" }),
+      } as unknown as HTTPResponse<JSONObject>)
+      .mockResolvedValueOnce({
+        jsonData: openAIBody({ content: "Checkout Failure" }),
+      } as unknown as HTTPResponse<JSONObject>) as PostSpy;
+
+    await complete(vllmConfig, { maxTokens: 4096 });
+    await complete(vllmConfig, { maxTokens: 100 });
+    await complete(vllmConfig, {
+      maxTokens: 100,
+      additionalParams: { enable_thinking: false },
+    });
+
+    expect(sentBody(post, 0)["max_tokens"]).toBe(4096);
+    expect(sentBody(post, 1)["max_tokens"]).toBe(100 + ROOM);
+    expect(sentBody(post, 2)["max_tokens"]).toBe(100);
+  });
+
+  test("an Azure deployment with a custom name learns from completion_tokens_details.reasoning_tokens", async () => {
+    const customAzure: LLMProviderConfig = {
+      llmType: LlmType.AzureOpenAI,
+      apiKey: "test-key",
+      baseUrl: "https://example.openai.azure.com/openai/v1",
+      modelName: "prod-fast",
+    };
+    const post: PostSpy = jest
+      .spyOn(API, "post")
+      .mockResolvedValueOnce({
+        jsonData: {
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: "Done." },
+              finish_reason: "stop",
+            },
+          ],
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 250,
+            total_tokens: 350,
+            completion_tokens_details: { reasoning_tokens: 220 },
+          },
+        },
+      } as unknown as HTTPResponse<JSONObject>)
+      .mockResolvedValueOnce({
+        jsonData: openAIBody({ content: "Short Title" }),
+      } as unknown as HTTPResponse<JSONObject>) as PostSpy;
+
+    const first: LLMCompletionResponse = await complete(customAzure, {
+      maxTokens: 1000,
+    });
+    await complete(customAzure, { maxTokens: 100 });
+
+    expect(first.reasoning).toEqual({ startedInsideReasoning: false });
+    expect(sentBody(post, 0)["max_tokens"]).toBe(1000);
+    expect(sentBody(post, 1)["max_tokens"]).toBe(100 + ROOM);
+  });
+
+  test("an Ollama thinking model is remembered from its reply and reserves room on num_predict, unless think is false", async () => {
+    const post: PostSpy = jest
+      .spyOn(API, "post")
+      .mockResolvedValueOnce({
+        jsonData: {
+          model: "deepseek-r1:14b",
+          message: {
+            role: "assistant",
+            thinking: "Let me analyze the incident.",
+            content: ROOT_CAUSE_ANSWER,
+          },
+          done: true,
+          done_reason: "stop",
+          prompt_eval_count: 100,
+          eval_count: 50,
+        },
+      } as unknown as HTTPResponse<JSONObject>)
+      .mockResolvedValue({
+        jsonData: {
+          model: "deepseek-r1:14b",
+          message: { role: "assistant", content: "Checkout Failure" },
+          done: true,
+          done_reason: "stop",
+          prompt_eval_count: 40,
+          eval_count: 10,
+        },
+      } as unknown as HTTPResponse<JSONObject>) as PostSpy;
+
+    await complete(ollamaConfig, { maxTokens: 4096 });
+    await complete(ollamaConfig, { maxTokens: 100 });
+    await complete(ollamaConfig, {
+      maxTokens: 100,
+      additionalParams: { think: false },
+    });
+
+    expect((sentBody(post, 0)["options"] as JSONObject)["num_predict"]).toBe(
+      4096,
+    );
+    expect((sentBody(post, 1)["options"] as JSONObject)["num_predict"]).toBe(
+      100 + ROOM,
+    );
+    expect((sentBody(post, 2)["options"] as JSONObject)["num_predict"]).toBe(
+      100,
+    );
+  });
+
+  test("protected requests still add thinking room for reasoning models while ignoring operator token limits", async () => {
+    const post: PostSpy = mockJson(openAIBody({ content: "Summary." }));
+
+    await complete(
+      {
+        llmType: LlmType.OpenAI,
+        apiKey: "test-key",
+        modelName: "gpt-5",
+      },
+      {
+        maxTokens: 300,
+        protectRequestParameters: true,
+        additionalParams: { max_completion_tokens: 50 },
+      },
+    );
+
+    expect(sentBody(post, 0)["max_completion_tokens"]).toBe(300 + ROOM);
+  });
+});

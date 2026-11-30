@@ -25,6 +25,7 @@ import {
   AwsInventoryContext,
   AwsInventoryType,
   ELASTIC_IP,
+  NAT_GATEWAY,
   addAwsLoadBalancerEdges,
   addAwsLoadBalancerInterfaceFacts,
   addAwsNatGatewayAddresses,
@@ -35,6 +36,7 @@ import {
   UNREAD_LOAD_BALANCER_INTERFACES,
   listLoadBalancerInterfaces,
 } from "./AwsLoadBalancerInterfaces";
+import { listNatGatewayPublicIps } from "./AwsNatGatewayAddresses";
 import { addTargetGroupAttributes } from "./AwsTargetGroupAttributes";
 import {
   AWS_CLASSIC_LOAD_BALANCER_TYPE,
@@ -364,11 +366,37 @@ async function listRegion(data: {
     context,
   });
 
-  // A NAT gateway's public addresses, from the Elastic IPs it names (#10504).
+  /*
+   * A NAT gateway's public addresses: from the Elastic IPs it names (#10504),
+   * or from ec2:DescribeNatGateways when Elastic IPs could not be listed
+   * (for example on a role set up before #10504 that lacks
+   * ec2:DescribeAddresses, #10627).
+   */
+  const hasNatGateways: boolean = outcome.items.some(
+    (item: CloudInventoryItem): boolean => {
+      return item.resource.resourceType === NAT_GATEWAY;
+    },
+  );
+  const publicIpsByNatGatewayId: Map<string, Array<string>> | undefined =
+    hasNatGateways &&
+    !outcome.listedTypes.includes(ELASTIC_IP) &&
+    !outcome.budgetSpent
+      ? await listNatGatewayPublicIps({
+          transport: data.options.transport,
+          credentials: data.credentials,
+          region: data.region,
+          now: data.options.now,
+          timeoutInMs: data.options.requestTimeoutInMs,
+          sleep: data.options.sleep,
+          budget: data.budget,
+        })
+      : undefined;
+
   addAwsNatGatewayAddresses({
     items: outcome.items,
     elasticIps: listedByType.get(ELASTIC_IP) || [],
     listedByItem,
+    publicIpsByNatGatewayId,
   });
 
   /*

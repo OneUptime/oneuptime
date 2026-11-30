@@ -16,6 +16,7 @@ import ResourceAiAccessService from "../../../Server/Services/ResourceAiAccessSe
 import RunbookService from "../../../Server/Services/RunbookService";
 import RunnerService from "../../../Server/Services/RunnerService";
 import ExternalMcpServerService from "../../../Server/Services/ExternalMcpServerService";
+import ExternalMcpToolReadOnlyMarkService from "../../../Server/Services/ExternalMcpToolReadOnlyMarkService";
 import Semaphore, {
   SemaphoreMutex,
 } from "../../../Server/Infrastructure/Semaphore";
@@ -40,6 +41,7 @@ import AutoRemediationTriggerEntity from "../../../Types/AutoRemediation/AutoRem
 import AutoRemediationExecutionMode from "../../../Types/AutoRemediation/AutoRemediationExecutionMode";
 import AutoRemediationSuggestionType from "../../../Types/AutoRemediation/AutoRemediationSuggestionType";
 import ExternalMcpServer from "../../../Models/DatabaseModels/ExternalMcpServer";
+import ExternalMcpToolReadOnlyMark from "../../../Models/DatabaseModels/ExternalMcpToolReadOnlyMark";
 import { ExternalMcpServerAllowance } from "../../../Types/AI/ExternalMcpServer/ExternalMcpServerAllowance";
 import {
   KubernetesAiAccessGap,
@@ -2592,6 +2594,48 @@ describe("OneUptime AI fixes through the project's external MCP servers", () => 
       expect(reasonsOf(harness)).not.toContain(
         AutoRemediationDecisionReason.EvaluationFailed,
       );
+    });
+
+    it("starts no fix run when every change tool on the allowed MCP server is marked read-only (#11356)", async () => {
+      const fix: SpyInstance<EngineInternals["startMcpFix"]> = spyMcpFix();
+      const fingerprint: string = "a".repeat(64);
+      const mcpServer: ExternalMcpServer = new ExternalMcpServer();
+      mcpServer.id = new ObjectID(AWS_ID);
+      mcpServer.projectId = PROJECT_ID;
+      (mcpServer as unknown as { tools: unknown }).tools = [
+        { name: "get_logs", readsOnly: false, fingerprint },
+      ];
+
+      const mark: ExternalMcpToolReadOnlyMark =
+        new ExternalMcpToolReadOnlyMark();
+      mark.toolName = "get_logs";
+      mark.toolFingerprint = fingerprint;
+
+      mockEngine({
+        hasLlmProvider: true,
+        mcpServersMayFix: true,
+      });
+
+      // Let the real hasServersThatMayFix run against stubbed servers and marks.
+      (
+        ExternalMcpServerService.hasServersThatMayFix as unknown as SpyInstance
+      ).mockRestore();
+      jest
+        .spyOn(ExternalMcpServerService, "findBy")
+        .mockResolvedValue([mcpServer]);
+      const findMarksSpy: SpyInstance<
+        typeof ExternalMcpToolReadOnlyMarkService.findMarksOfServer
+      > = jest
+        .spyOn(ExternalMcpToolReadOnlyMarkService, "findMarksOfServer")
+        .mockResolvedValue([mark]);
+
+      await AutoRemediationRuleEngineService.applyRulesToIncident(incident());
+
+      expect(findMarksSpy).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        externalMcpServerId: mcpServer.id,
+      });
+      expect(fix).not.toHaveBeenCalled();
     });
   });
 
