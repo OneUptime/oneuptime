@@ -14122,13 +14122,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
       const affectedWrites: Array<AffectedRowWrite> = [];
 
-      const repository: Repository<TBaseModel> = this.getRepository();
       const canUseSetBasedUpdate: boolean =
         rowWrites.length > 1 &&
         !hasRelationUpdates &&
         !hasListEntryWrites &&
         !updateLimit &&
-        typeof repository.createQueryBuilder === "function" &&
+        typeof this.getRepository().createQueryBuilder === "function" &&
         this.haveUniformUpdatedValues(rowWrites);
 
       if (canUseSetBasedUpdate) {
@@ -14156,15 +14155,16 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         };
 
         const idDatabaseName: string =
-          repository.metadata?.findColumnWithPropertyName?.("_id")
+          this.getRepository().metadata?.findColumnWithPropertyName?.("_id")
             ?.databaseName || "_id";
         const returningDbColumns: Array<string> = Array.from(
           new Set<string>([
             idDatabaseName,
             ...returnedColumns.map((column: string): string => {
               return (
-                repository.metadata?.findColumnWithPropertyName?.(column)
-                  ?.databaseName || column
+                this.getRepository().metadata?.findColumnWithPropertyName?.(
+                  column,
+                )?.databaseName || column
               );
             }),
           ]),
@@ -14192,7 +14192,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
                 ReturnType<
                   Repository<TBaseModel>["createQueryBuilder"]
                 >["update"]
-              > = repository
+              > = this.getRepository()
                 .createQueryBuilder()
                 .update(this.modelType)
                 .set(values as QueryDeepPartialEntity<TBaseModel>)
@@ -14307,7 +14307,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
                   });
                 }
 
-                await repository.save(savedItem);
+                await this.getRepository().save(savedItem);
                 return true;
               },
             );
@@ -14334,7 +14334,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
             if (rowWriteSqlColumns.length > 0) {
               storedByWrite = this.readRowReturnedByWrite(
                 await progress.write(false, async (): Promise<UpdateResult> => {
-                  return await repository.update(
+                  return await this.getRepository().update(
                     { _id: item._id! } as any,
                     {
                       ...rowWriteSqlValues,
@@ -14443,10 +14443,10 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
                     false,
                     async (): Promise<UpdateResult> => {
                       return returnedColumns.length > 0
-                        ? await repository.update(criteria, values, {
+                        ? await this.getRepository().update(criteria, values, {
                             returning: returnedColumns,
                           })
-                        : await repository.update(criteria, values);
+                        : await this.getRepository().update(criteria, values);
                     },
                   );
 

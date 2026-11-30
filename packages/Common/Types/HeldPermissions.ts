@@ -116,6 +116,16 @@ export const ALWAYS_SELECTABLE_COLUMNS: ReadonlyArray<string> = [
   "version",
 ];
 
+interface CachedHeldPermissions {
+  length: number;
+  held: HeldPermissions;
+}
+
+const heldPermissionsByRowsCache: WeakMap<
+  ReadonlyArray<UserPermission>,
+  CachedHeldPermissions
+> = new WeakMap();
+
 export default class HeldPermissionsUtil {
   // A row takes a permission away only when it says it is a block.
   public static isBlockRow(row: UserPermission): boolean {
@@ -269,6 +279,19 @@ export default class HeldPermissionsUtil {
     rows?: ReadonlyArray<UserPermission> | null | undefined;
     globalPermissions?: ReadonlyArray<Permission> | null | undefined;
   }): HeldPermissions {
+    const hasGlobalPermissions: boolean = Boolean(
+      data.globalPermissions && data.globalPermissions.length > 0,
+    );
+
+    if (!hasGlobalPermissions && Array.isArray(data.rows)) {
+      const cached: CachedHeldPermissions | undefined =
+        heldPermissionsByRowsCache.get(data.rows);
+
+      if (cached && cached.length === data.rows.length) {
+        return cached.held;
+      }
+    }
+
     const allowedSet: Set<Permission> = new Set<Permission>();
     const allowedProjectWideSet: Set<Permission> = new Set<Permission>();
     const blockedSet: Set<Permission> = new Set<Permission>();
@@ -321,13 +344,22 @@ export default class HeldPermissionsUtil {
       }
     }
 
-    return {
+    const result: HeldPermissions = {
       allowed: Array.from(allowedSet),
       allowedProjectWide: Array.from(allowedProjectWideSet),
       blocked: Array.from(blockedSet),
       blockedForSomeLabels: Array.from(blockedForSomeLabelsSet),
       ...(hasBlockedTeamNames ? { blockedTeamNames: blockedTeamNamesMap } : {}),
     };
+
+    if (!hasGlobalPermissions && Array.isArray(data.rows)) {
+      heldPermissionsByRowsCache.set(data.rows, {
+        length: data.rows.length,
+        held: result,
+      });
+    }
+
+    return result;
   }
 
   /*

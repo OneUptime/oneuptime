@@ -5,11 +5,11 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import UpdateBy from "../Types/Database/UpdateBy";
+import CallerPermission from "../Utils/Permission/CallerPermission";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import { JSONObject } from "../../Types/JSON";
-import Permission, { UserPermission } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
 import { isTableViewSharedWithProject } from "../../Types/TableView/TableViewState";
 
 interface FindVisibilityCarryForward {
@@ -30,26 +30,11 @@ export class Service extends DatabaseService<TableView> {
       return true;
     }
 
-    const tenantId: string | undefined = props.tenantId?.toString();
-
-    if (!tenantId || !props.userTenantAccessPermission?.[tenantId]) {
-      return false;
-    }
-
-    const permissions: Array<UserPermission> =
-      props.userTenantAccessPermission[tenantId]?.permissions || [];
-
-    return permissions.some((userPerm: UserPermission): boolean => {
-      if (userPerm.isBlockPermission) {
-        return false;
-      }
-
-      return (
-        userPerm.permission === Permission.ProjectOwner ||
-        userPerm.permission === Permission.ProjectAdmin ||
-        userPerm.permission === actionPermission
-      );
-    });
+    return CallerPermission.holdsAnyOf(props, [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      actionPermission,
+    ]);
   }
 
   protected override async onBeforeFind(
@@ -167,19 +152,12 @@ export class Service extends DatabaseService<TableView> {
       );
     }
 
-    const targetViews: Array<TableView> = await this.findBy({
-      query: updateBy.query,
-      select: {
+    const targetViews: Array<TableView> =
+      await this.findRowsAndHoldUpdateToThem(updateBy, {
         _id: true,
         createdByUserId: true,
         facets: true,
-      },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
+      });
 
     const callerId: string | undefined = updateBy.props.userId?.toString();
 
@@ -216,19 +194,12 @@ export class Service extends DatabaseService<TableView> {
       Permission.DeleteTableView,
     );
 
-    const targetViews: Array<TableView> = await this.findBy({
-      query: deleteBy.query,
-      select: {
+    const targetViews: Array<TableView> =
+      await this.findRowsAndHoldDeleteToThem(deleteBy, {
         _id: true,
         createdByUserId: true,
         facets: true,
-      },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
+      });
 
     const callerId: string | undefined = deleteBy.props.userId?.toString();
 
