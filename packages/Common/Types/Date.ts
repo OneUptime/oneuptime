@@ -798,20 +798,36 @@ export default class OneUptimeDate {
   public static getDateAsLocalDayMonthHourString(date: Date | string): string {
     const instant: Date = this.fromString(date);
     const use12HourFormat: boolean = this.getChosen12HourFormatOr(false);
-    // The hour's start in the current timezone: its minutes are ":00".
-    const hourStart: Date = this.inCurrentTimezone(instant)
-      .startOf("hour")
-      .toDate();
+    /*
+     * Express the hour's start at UTC with the same calendar day and wall-clock
+     * hour so its minutes are always ":00". Calling `.startOf("hour")` in the
+     * reader's zone snaps a half-hour spring-forward boundary whose ":00" wall
+     * time does not exist (such as Lord Howe Island's 02:00 -> 02:30) forward
+     * to ":30".
+     */
+    const local: moment.Moment = this.inCurrentTimezone(instant);
+    const wallHourUtc: Date = new Date(
+      Date.UTC(local.year(), local.month(), local.date(), local.hour(), 0, 0),
+    );
 
     return writeInDateDisplayLanguage(
       (): string => {
-        return `${this.getDateAsLocalDayMonthString(instant)}, ${this.getLocalTimeString(hourStart, { use12HourFormat })}`;
+        return `${this.getDateAsLocalDayMonthString(instant)}, ${this.writeTimeOfDay(
+          {
+            date: wallHourUtc,
+            timezone: Timezone.UTC,
+            includeMinutes: true,
+            includeSeconds: false,
+            use12HourFormat,
+          },
+        )}`;
       },
       (language: string, locale: string): string | null => {
         return this.getLocalizedDateText({
-          date: hourStart,
+          date: wallHourUtc,
           language,
           locale,
+          timezones: [Timezone.UTC],
           shape: { hideYear: true, use12HourFormat },
         });
       },

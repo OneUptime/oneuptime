@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import GlobalCache from "../../Infrastructure/GlobalCache";
 import { JSONObject } from "../../../Types/JSON";
+import { writeOwnValue } from "../../../Utils/LookupTable";
 import logger from "../Logger";
 import SingleFlight from "../SingleFlight";
 
@@ -202,7 +203,11 @@ export default class SnappedWindowCache {
         if (fieldValue === undefined) {
           continue;
         }
-        sorted[key] = SnappedWindowCache.canonicalize(fieldValue, bucketMs);
+        writeOwnValue(
+          sorted,
+          key,
+          SnappedWindowCache.canonicalize(fieldValue, bucketMs),
+        );
       }
       return sorted;
     }

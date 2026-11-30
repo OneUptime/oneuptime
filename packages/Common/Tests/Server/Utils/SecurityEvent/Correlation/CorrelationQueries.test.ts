@@ -24,6 +24,7 @@ import { bindSigmaWatchlists } from "../../../../../Utils/SecurityEvent/Sigma/Si
 import SecurityEventService from "../../../../../Server/Services/SecurityEventService";
 import { SecurityEntityType } from "../../../../../Types/SecurityCase/SecurityEntity";
 import { SigmaWatchlist } from "../../../../../Types/SecurityEvent/SecurityWatchlist";
+import { readStatementValues } from "../../../../Helpers/StatementEcho";
 import { getJestSpyOn } from "../../../../Spy";
 import { describe, expect, jest, test } from "@jest/globals";
 
@@ -1008,9 +1009,9 @@ detection:
     );
 
     expect(condition.query).toContain(
-      "lowerUTF8(principalUser) IN {p0:Array(String)}",
+      "lowerUTF8(principalUser) IN (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)')))",
     );
-    expect(boundValues(condition)).toContainEqual(["alice", "bob"]);
+    expect(readStatementValues(condition)).toContainEqual(["alice", "bob"]);
   });
 
   test("a step that is not bound is refused by name", () => {

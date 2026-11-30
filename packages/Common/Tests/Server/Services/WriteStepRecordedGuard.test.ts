@@ -42,9 +42,9 @@ const DATABASE_SERVICE: ClassSource = readClassSource(
   path.join(COMMON_DIR, "Server", "Services", "DatabaseService.ts"),
 );
 
-// The repository calls that write.
+// The repository calls that write (directly or via createQueryBuilder).
 const REPOSITORY_WRITE: RegExp =
-  /\.getRepository\(\)\s*\.\s*(save|update|delete|insert|upsert|softDelete|softRemove|restore|recover|remove|increment|decrement|clear|query)\s*\(/g;
+  /\.getRepository\(\)\s*\.\s*(?:createQueryBuilder\(\)\s*\.\s*)?(save|update|delete|insert|upsert|softDelete|softRemove|restore|recover|remove|increment|decrement|clear|query)\s*\(/g;
 
 interface WritingMethod {
   method: string;

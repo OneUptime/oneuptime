@@ -9,6 +9,7 @@ import MonitorCustomField from "../../Models/DatabaseModels/MonitorCustomField";
 import OnCallDutyPolicyCustomField from "../../Models/DatabaseModels/OnCallDutyPolicyCustomField";
 import ScheduledMaintenanceCustomField from "../../Models/DatabaseModels/ScheduledMaintenanceCustomField";
 import SecurityCaseCustomField from "../../Models/DatabaseModels/SecurityCaseCustomField";
+import ServiceCustomField from "../../Models/DatabaseModels/ServiceCustomField";
 import StatusPageCustomField from "../../Models/DatabaseModels/StatusPageCustomField";
 import TeamCustomField from "../../Models/DatabaseModels/TeamCustomField";
 import TeamMemberCustomField from "../../Models/DatabaseModels/TeamMemberCustomField";
@@ -63,6 +64,7 @@ const DEFINITION_MODELS: Record<string, ModelClass> = {
   OnCallDutyPolicyCustomField: OnCallDutyPolicyCustomField,
   ScheduledMaintenanceCustomField: ScheduledMaintenanceCustomField,
   SecurityCaseCustomField: SecurityCaseCustomField,
+  ServiceCustomField: ServiceCustomField,
   StatusPageCustomField: StatusPageCustomField,
   TeamCustomField: TeamCustomField,
   TeamMemberCustomField: TeamMemberCustomField,

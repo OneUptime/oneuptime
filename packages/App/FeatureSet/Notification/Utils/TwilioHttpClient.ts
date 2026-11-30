@@ -1,5 +1,6 @@
 import logger from "Common/Server/Utils/Logger";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import ProxyTunnelRefusal from "Common/Utils/ProxyTunnelRefusal";
 import type { InternalAxiosRequestConfig } from "axios";
 import { createHash } from "crypto";
@@ -57,15 +58,11 @@ export default class TwilioHttpClient {
   // Cached CA bundle file bytes by path so fs.readFileSync runs once per path.
   private static caBundleCache: Map<string, Buffer> = new Map<string, Buffer>();
   // Shared keep-alive HTTP(S) agents keyed by route, CA bundle path, and timeout.
-  private static sharedAgents: Map<string, http.Agent> = new Map<
-    string,
-    http.Agent
-  >();
+  private static sharedAgents: OldestKeyMap<string, http.Agent> =
+    new OldestKeyMap<string, http.Agent>();
   // Bounded LRU cache of pooled Twilio clients keyed by hashed credentials.
-  private static clientPool: Map<string, Twilio.Twilio> = new Map<
-    string,
-    Twilio.Twilio
-  >();
+  private static clientPool: OldestKeyMap<string, Twilio.Twilio> =
+    new OldestKeyMap<string, Twilio.Twilio>();
   private static readonly MAX_POOLED_CLIENTS: number = 200;
   private static readonly MAX_SHARED_AGENTS: number = 64;
 
@@ -103,9 +100,8 @@ export default class TwilioHttpClient {
     if (
       TwilioHttpClient.clientPool.size >= TwilioHttpClient.MAX_POOLED_CLIENTS
     ) {
-      const oldestKey: string | undefined = TwilioHttpClient.clientPool
-        .keys()
-        .next().value;
+      const oldestKey: string | undefined =
+        TwilioHttpClient.clientPool.oldestKey();
 
       if (oldestKey !== undefined) {
         TwilioHttpClient.clientPool.delete(oldestKey);
@@ -260,9 +256,8 @@ export default class TwilioHttpClient {
       if (
         TwilioHttpClient.sharedAgents.size >= TwilioHttpClient.MAX_SHARED_AGENTS
       ) {
-        const oldestKey: string | undefined = TwilioHttpClient.sharedAgents
-          .keys()
-          .next().value;
+        const oldestKey: string | undefined =
+          TwilioHttpClient.sharedAgents.oldestKey();
 
         if (oldestKey !== undefined) {
           const evicted: http.Agent | undefined =

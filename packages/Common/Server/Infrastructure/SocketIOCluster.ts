@@ -1,4 +1,5 @@
 import Redis, { ClientType } from "./Redis";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
 import {
@@ -141,10 +142,8 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
   private isClosed: boolean = false;
   private pendingBroadcasts: Array<Record<string, unknown>> = [];
   private broadcastFlushScheduled: boolean = false;
-  private remoteSocketOwners: Map<string, RemoteSocketOwnerEntry> = new Map<
-    string,
-    RemoteSocketOwnerEntry
-  >();
+  private remoteSocketOwners: OldestKeyMap<string, RemoteSocketOwnerEntry> =
+    new OldestKeyMap<string, RemoteSocketOwnerEntry>();
   private lastIngressSyncMs: number = 0;
   private readonly handler: ClusterBusHandler = (
     channel: string,
@@ -695,9 +694,8 @@ export class SocketIOClusterAdapter extends ClusterAdapterWithHeartbeat {
         this.remoteSocketOwners.size >= MAX_TRACKED_REMOTE_SOCKET_OWNERS &&
         !this.remoteSocketOwners.has(id)
       ) {
-        const oldestKey: string | undefined = this.remoteSocketOwners
-          .keys()
-          .next().value;
+        const oldestKey: string | undefined =
+          this.remoteSocketOwners.oldestKey();
         if (oldestKey) {
           this.remoteSocketOwners.delete(oldestKey);
         }

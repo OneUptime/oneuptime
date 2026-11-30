@@ -31,7 +31,16 @@ function compileScriptOf(packageName: string): string {
     ),
   ) as { scripts?: Record<string, string> };
 
-  return manifest.scripts?.["compile"] || "";
+  const compile: string = manifest.scripts?.["compile"] || "";
+  const delegated: RegExpMatchArray | null = compile.match(
+    /^npm run ([a-z0-9-]+)(?:\s|$)/,
+  );
+
+  if (delegated?.[1]) {
+    return manifest.scripts?.[delegated[1]] || "";
+  }
+
+  return compile;
 }
 
 describe("a package's compile script", () => {

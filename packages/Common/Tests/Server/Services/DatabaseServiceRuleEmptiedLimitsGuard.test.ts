@@ -86,7 +86,10 @@ describe("DatabaseService: rules limited to deleted records", () => {
     const refused: number = body.indexOf(
       "RuleEmptiedLimits.refuseSwitchOnWhileEmptied(",
     );
-    const written: number = body.indexOf("for (const item of items)");
+    const writtenSet: number = body.indexOf("if (canUseSetBasedUpdate)");
+    const writtenRows: number = body.indexOf(
+      "for (const rowWrite of rowWrites)",
+    );
     const cleared: number = body.indexOf(
       "RuleEmptiedLimits.clearAfterSwitchOn(",
     );
@@ -101,8 +104,9 @@ describe("DatabaseService: rules limited to deleted records", () => {
     expect(body.slice(caught, sanitized)).toMatch(/\["isEnabled"\] === true/);
 
     expect(refused).toBeGreaterThan(sanitized);
-    expect(written).toBeGreaterThan(refused);
-    expect(cleared).toBeGreaterThan(written);
+    expect(writtenSet).toBeGreaterThan(refused);
+    expect(writtenRows).toBeGreaterThan(writtenSet);
+    expect(cleared).toBeGreaterThan(writtenRows);
     expect(success).toBeGreaterThan(cleared);
   });
 });

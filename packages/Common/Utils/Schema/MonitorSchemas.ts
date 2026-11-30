@@ -235,6 +235,8 @@ export function getMonitorStepSchema(): ZodSchema {
       requestBodyFormat: Zod.enum(["json", "text"]).optional(),
       doNotFollowRedirects: Zod.boolean().optional(),
       allowSelfSignedCertificates: Zod.boolean().optional(),
+      useHeadRequest: Zod.boolean().optional(),
+      checkDnssec: Zod.boolean().optional(),
       tlsClientCertificate: Zod.string().optional(),
       tlsClientKey: Zod.string().optional(),
       tlsClientKeyPassphrase: Zod.string().optional(),

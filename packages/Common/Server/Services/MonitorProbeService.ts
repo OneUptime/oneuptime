@@ -1485,20 +1485,13 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       throw new BadDataException("Probe is required.");
     }
 
-    const existingRows: Array<MonitorProbe> = await this.findBy({
-      query: updateBy.query,
-      select: {
+    const existingRows: Array<MonitorProbe> =
+      await this.findRowsAndHoldUpdateToThem(updateBy, {
         _id: true,
         monitorId: true,
         probeId: true,
         projectId: true,
-      },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
+      });
 
     const attachableByProject: Map<string, boolean> = new Map();
     const monitorsTargetingNewProbe: Set<string> = new Set();

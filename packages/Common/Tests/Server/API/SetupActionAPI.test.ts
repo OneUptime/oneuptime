@@ -228,7 +228,11 @@ describe("ProductsOfRequest.setupAction", () => {
    * project's people and how pages reach a person are always on, as their
    * own routes are (ProductCustomRoutesGuard).
    */
-  const OF_NO_PRODUCT: Array<string> = ["invite_people", "set_how_to_reach_me"];
+  const OF_NO_PRODUCT: Array<string> = [
+    "invite_people",
+    "set_how_to_reach_me",
+    "apply_setup_health_fix",
+  ];
 
   it("every other action it runs names a product", () => {
     for (const action of SETUP_ACTIONS_RUN_OUTSIDE_CHAT) {

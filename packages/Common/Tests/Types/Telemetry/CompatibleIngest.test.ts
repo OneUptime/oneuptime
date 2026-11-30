@@ -137,6 +137,12 @@ describe("isCompatibleIngestPath", () => {
 
     expect(
       startServer.match(/isCompatibleIngestPath\(req\.path\)/g) || [],
-    ).toHaveLength(2);
+    ).toHaveLength(1);
+    expect(startServer).toMatch(
+      /isCompatibleIngestPath\(req\.path\)[\s\S]*?\[BODY_PARSER_BYPASSED\]\s*=\s*true/,
+    );
+    expect(startServer).toMatch(
+      /\[BODY_PARSER_BYPASSED\]\)\s*\{\s*next\(\);\s*\}\s*else\s*\{[\s\S]*?AppBodyParsers\.readForm\(/,
+    );
   });
 });

@@ -40,6 +40,7 @@ import * as TelemetryScrubIt from "../../../../Server/Utils/DataSecurity/Telemet
 import AIConversation from "../../../../Models/DatabaseModels/AIConversation";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import AIChatPageContextType from "../../../../Types/AI/AIChatPageContext";
 import AIChatPermissionMode from "../../../../Types/AI/AIChatPermissionMode";
 import AIRunStatus from "../../../../Types/AI/AIRunStatus";
 import {
@@ -268,6 +269,9 @@ function buildRequest(overrides?: Partial<ChatTurnRequest>): ChatTurnRequest {
     assistantMessageId: ObjectID.generate(),
     aiRunId: ObjectID.generate(),
     permissionMode: AIChatPermissionMode.AskForApproval,
+    pageContext: {
+      type: AIChatPageContextType.DataSecurity,
+    },
     props: props,
     ...overrides,
   };

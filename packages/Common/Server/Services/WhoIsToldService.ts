@@ -1,3 +1,6 @@
+import ScheduledMaintenanceState from "../../Models/DatabaseModels/ScheduledMaintenanceState";
+import ScheduledMaintenanceStartUtil from "../../Utils/ScheduledMaintenanceStart";
+import ScheduledMaintenanceStateService from "./ScheduledMaintenanceStateService";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import QueryHelper from "../Types/Database/QueryHelper";
@@ -5228,6 +5231,8 @@ export class WhoIsToldService {
             startsAt: true,
             endsAt: true,
             currentScheduledMaintenanceState: {
+              _id: true,
+              order: true,
               isScheduledState: true,
               isOngoingState: true,
               isEndedState: true,
@@ -5241,16 +5246,52 @@ export class WhoIsToldService {
         });
 
       const windows: Array<WhoIsToldMaintenanceWindow> = [];
+      let projectStates: Array<ScheduledMaintenanceState> | null = null;
+      const getProjectStates: () => Promise<
+        Array<ScheduledMaintenanceState>
+      > = async (): Promise<Array<ScheduledMaintenanceState>> => {
+        if (projectStates === null) {
+          projectStates =
+            await ScheduledMaintenanceStateService.getAllScheduledMaintenanceStates(
+              {
+                projectId: data.projectId,
+                props: { isRoot: true },
+              },
+            );
+        }
+
+        return projectStates;
+      };
 
       for (const event of events) {
         const state: ScheduledMaintenance["currentScheduledMaintenanceState"] =
           event.currentScheduledMaintenanceState;
 
-        if (state?.isEndedState || state?.isResolvedState) {
+        let hasEnded: boolean | null =
+          ScheduledMaintenanceStartUtil.hasEndedByFlags(state);
+
+        if (hasEnded === null && state) {
+          hasEnded = ScheduledMaintenanceStartUtil.hasEnded({
+            states: await getProjectStates(),
+            state: state,
+          });
+        }
+
+        if (hasEnded) {
           continue;
         }
 
-        const isOngoing: boolean = Boolean(state?.isOngoingState);
+        let inProgress: boolean | null =
+          ScheduledMaintenanceStartUtil.isInProgressByFlags(state);
+
+        if (inProgress === null && state) {
+          inProgress = ScheduledMaintenanceStartUtil.isInProgress({
+            states: await getProjectStates(),
+            state: state,
+          });
+        }
+
+        const isOngoing: boolean = Boolean(inProgress);
 
         windows.push({
           id: idText(event.id),

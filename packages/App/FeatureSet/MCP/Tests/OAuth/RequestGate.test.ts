@@ -686,7 +686,7 @@ describe("RequestGate", () => {
         expect(letThrough).toEqual([]);
       });
 
-      it("requires an identity for everything except the seven public tools", () => {
+      it("requires an identity for everything except the nine public tools", () => {
         const publicTools: Array<string> = registry
           .filter((registered: McpToolInfo): boolean => {
             return (
@@ -708,6 +708,9 @@ describe("RequestGate", () => {
           "oneuptime_describe_resource",
           "oneuptime_help",
           "oneuptime_list_resources",
+          // Public documentation tools served without an authenticated project.
+          "read_docs",
+          "search_docs",
         ]);
       });
 

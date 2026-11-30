@@ -126,9 +126,12 @@ describe("the tables the services' cycle reads, after the services load", () => 
       SETUP_PLAN_ORDER.invitation,
       SETUP_PLAN_ORDER.paging,
       SETUP_PLAN_ORDER.onCallPolicyPeople,
+      SETUP_PLAN_ORDER.setupHealthFix,
       SETUP_PLAN_ORDER.howToReachMe,
       SETUP_PLAN_ORDER.websiteMonitoring,
+      SETUP_PLAN_ORDER.monitor,
       SETUP_PLAN_ORDER.serviceMonitor,
+      SETUP_PLAN_ORDER.slo,
       SETUP_PLAN_ORDER.statusPage,
       SETUP_PLAN_ORDER.statusPageMonitors,
     ]);

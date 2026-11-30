@@ -1004,19 +1004,19 @@ describe("the card WidgetBuilder stores from them", () => {
   });
 
   /*
-   * A setup plan's writes (#6829) leave a Monitor and a Status page card,
-   * so those two kinds are a write's as well as a read's.
+   * A setup plan's writes (#6829, #11669) leave a Monitor, SLO and Status page
+   * card, so those three kinds are a write's as well as a read's.
    */
-  test("a kind only a read's card has is not a write's: SLO, Team, On-call schedule", () => {
+  test("a kind only a read's card has is not a write's: Team, On-call schedule", () => {
     const readOnly: Array<string> = Object.values(AI_READ_CARD_KINDS).filter(
       (kind: string): boolean => {
         return !Object.values(AI_ACTION_CARD_KINDS).includes(kind);
       },
     );
 
-    expect(readOnly).toEqual(["SLO", "Team", "On-call schedule"]);
+    expect(readOnly).toEqual(["Team", "On-call schedule"]);
     expect(Object.values(AI_ACTION_CARD_KINDS)).toEqual(
-      expect.arrayContaining(["Monitor", "Status page"]),
+      expect.arrayContaining(["Monitor", "SLO", "Status page"]),
     );
 
     for (const kind of readOnly) {

@@ -232,14 +232,21 @@ describe("replaceValueInPlace — unresolved references", () => {
     ).toBe("hello {{local.variables.missing}}");
   });
 
-  it("does not resolve a reference padded with spaces", () => {
+  it("trims surrounding spaces inside braces, and leaves spaces inside the path unresolved", () => {
     expect(
       VMUtil.replaceValueInPlace(
         makeStorage({ v: "x" }),
         "a {{ local.variables.v }} b",
         false,
       ),
-    ).toBe("a {{ local.variables.v }} b");
+    ).toBe("a x b");
+    expect(
+      VMUtil.replaceValueInPlace(
+        makeStorage({ v: "x" }),
+        "a {{local.variables . v}} b",
+        false,
+      ),
+    ).toBe("a {{local.variables . v}} b");
   });
 });
 

@@ -226,9 +226,9 @@ describe("TableViewService visibility and ownership enforcement", () => {
   });
 
   test("onBeforeUpdate allows owner on personal view and admin on shared view, but blocks editing another user's or shared view as member", async () => {
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+    const findHeldRowsSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       service,
-      "findBy",
+      "findRowsAndHoldUpdateToThem",
     );
     const aliceProps: DatabaseCommonInteractionProps = makeProps(ALICE_ID, [
       Permission.ProjectMember,
@@ -255,7 +255,7 @@ describe("TableViewService visibility and ownership enforcement", () => {
     });
 
     // Owner editing their own personal view: allowed.
-    findBySpy.mockResolvedValueOnce([alicePersonal]);
+    findHeldRowsSpy.mockResolvedValueOnce([alicePersonal]);
     await expect(
       internalService.onBeforeUpdate({
         query: { _id: new ObjectID("v-1") },
@@ -278,7 +278,7 @@ describe("TableViewService visibility and ownership enforcement", () => {
     ).rejects.toThrow(NotAuthorizedException);
 
     // Member attempting to edit Bob's personal view: blocked.
-    findBySpy.mockResolvedValueOnce([bobPersonal]);
+    findHeldRowsSpy.mockResolvedValueOnce([bobPersonal]);
     await expect(
       internalService.onBeforeUpdate({
         query: { _id: new ObjectID("v-2") },
@@ -290,7 +290,7 @@ describe("TableViewService visibility and ownership enforcement", () => {
     ).rejects.toThrow(NotAuthorizedException);
 
     // Member attempting to edit shared view: blocked.
-    findBySpy.mockResolvedValueOnce([sharedView]);
+    findHeldRowsSpy.mockResolvedValueOnce([sharedView]);
     await expect(
       internalService.onBeforeUpdate({
         query: { _id: new ObjectID("v-3") },
@@ -302,7 +302,7 @@ describe("TableViewService visibility and ownership enforcement", () => {
     ).rejects.toThrow(NotAuthorizedException);
 
     // Admin editing shared view: allowed.
-    findBySpy.mockResolvedValueOnce([sharedView]);
+    findHeldRowsSpy.mockResolvedValueOnce([sharedView]);
     await expect(
       internalService.onBeforeUpdate({
         query: { _id: new ObjectID("v-3") },
@@ -313,13 +313,13 @@ describe("TableViewService visibility and ownership enforcement", () => {
       }),
     ).resolves.toBeDefined();
 
-    findBySpy.mockRestore();
+    findHeldRowsSpy.mockRestore();
   });
 
   test("onBeforeDelete enforces ownership for personal views and admin rights for shared views", async () => {
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+    const findHeldRowsSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       service,
-      "findBy",
+      "findRowsAndHoldDeleteToThem",
     );
     const aliceProps: DatabaseCommonInteractionProps = makeProps(ALICE_ID, [
       Permission.ProjectMember,
@@ -346,7 +346,7 @@ describe("TableViewService visibility and ownership enforcement", () => {
     });
 
     // Owner deleting own personal view: allowed.
-    findBySpy.mockResolvedValueOnce([alicePersonal]);
+    findHeldRowsSpy.mockResolvedValueOnce([alicePersonal]);
     await expect(
       internalService.onBeforeDelete({
         query: { _id: new ObjectID("v-1") },
@@ -357,7 +357,7 @@ describe("TableViewService visibility and ownership enforcement", () => {
     ).resolves.toBeDefined();
 
     // Member deleting Bob's personal view: blocked.
-    findBySpy.mockResolvedValueOnce([bobPersonal]);
+    findHeldRowsSpy.mockResolvedValueOnce([bobPersonal]);
     await expect(
       internalService.onBeforeDelete({
         query: { _id: new ObjectID("v-2") },
@@ -368,7 +368,7 @@ describe("TableViewService visibility and ownership enforcement", () => {
     ).rejects.toThrow(NotAuthorizedException);
 
     // Member deleting shared view: blocked.
-    findBySpy.mockResolvedValueOnce([sharedView]);
+    findHeldRowsSpy.mockResolvedValueOnce([sharedView]);
     await expect(
       internalService.onBeforeDelete({
         query: { _id: new ObjectID("v-3") },
@@ -379,7 +379,7 @@ describe("TableViewService visibility and ownership enforcement", () => {
     ).rejects.toThrow(NotAuthorizedException);
 
     // Owner deleting shared view: allowed.
-    findBySpy.mockResolvedValueOnce([sharedView]);
+    findHeldRowsSpy.mockResolvedValueOnce([sharedView]);
     await expect(
       internalService.onBeforeDelete({
         query: { _id: new ObjectID("v-3") },
@@ -389,6 +389,6 @@ describe("TableViewService visibility and ownership enforcement", () => {
       }),
     ).resolves.toBeDefined();
 
-    findBySpy.mockRestore();
+    findHeldRowsSpy.mockRestore();
   });
 });
