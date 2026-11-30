@@ -42,6 +42,15 @@ export function addressFamilySql(address: string): string {
 }
 
 /*
+ * One observable written the way indicators are stored (#11733): an
+ * IPv4-mapped IPv6 address as its IPv4 address, any other IPv6 address in
+ * RFC 5952 form, and anything else trimmed/lowercased via lowerUTF8.
+ */
+export function canonicalObservableSql(observable: string): string {
+  return `multiIf(isIPv6String(${observable}) AND IPv6CIDRToRange(toIPv6OrDefault(${observable}), 96).1 = ${MAPPED_NETWORK_SQL}, substring(IPv6NumToString(toIPv6OrDefault(${observable})), 8), isIPv6String(${observable}), IPv6NumToString(toIPv6OrDefault(${observable})), lowerUTF8(${observable}))`;
+}
+
+/*
  * The first address of the range of a family and length that holds an
  * address, in IPv6's 128 bits: how an address and a range are told to be
  * the same range.

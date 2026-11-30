@@ -93,6 +93,7 @@ const convertDetectedLanguage: (lng: string) => string = (
  */
 const lazyLocaleBackend: BackendModule = {
   type: "backend",
+  callbackApi: true,
   init: (): void => {
     // Nothing to configure: the locale loader keeps no state.
   },

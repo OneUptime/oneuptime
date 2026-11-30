@@ -18,6 +18,7 @@ import ThreatIntelIndicatorService, {
   getBestIndicatorByMatchedValue,
 } from "../../../Services/ThreatIntelIndicatorService";
 import { isBetterIndicatorMatch } from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
+import NetworkAddressBlockUtil from "../../../../Utils/NetworkTraffic/NetworkAddressBlock";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 
@@ -113,7 +114,10 @@ export default class ThreatIntelEnricher {
         const canonicalValues: Array<string> = [];
 
         for (const observable of event.observables || []) {
-          const canonical: string = (observable || "").trim().toLowerCase();
+          const raw: string = (observable || "").trim();
+          const canonical: string = raw
+            ? NetworkAddressBlockUtil.canonicalAddress(raw) ?? raw.toLowerCase()
+            : "";
 
           if (!canonical) {
             continue;
