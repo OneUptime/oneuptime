@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## Ce qui compte comme un échec
 
-- **Exécution manquée** : une heure planifiée est dépassée de plus que le délai de grâce et la tâche n'a rien signalé depuis. Les heures antérieures à la création du moniteur ne comptent jamais.
+- **Exécution manquée** : une heure planifiée est dépassée de plus que le délai de grâce et la tâche n'a rien signalé depuis. Les heures antérieures à la création du moniteur ne comptent jamais. Tant qu'une exécution est en cours et qu'une durée maximale est définie, aucune exécution ne compte comme manquée : une exécution bloquée est signalée comme trop longue.
 - **Exécution échouée** : la dernière exécution s'est terminée par un ping d'échec ou un code de sortie non nul.
 - **Exécution trop longue** : l'exécution en cours, ou la dernière, a dépassé la durée maximale.
 

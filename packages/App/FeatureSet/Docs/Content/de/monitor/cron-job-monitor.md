@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## Was als Fehler zählt
 
-- **Verpasster Lauf**: Eine geplante Zeit ist um mehr als die Karenzzeit verstrichen, und vom Job kam seitdem nichts an. Zeiten vor der Erstellung des Monitors zählen nie.
+- **Verpasster Lauf**: Eine geplante Zeit ist um mehr als die Karenzzeit verstrichen, und vom Job kam seitdem nichts an. Zeiten vor der Erstellung des Monitors zählen nie. Solange ein Lauf noch andauert und eine maximale Dauer festgelegt ist, gilt kein Lauf als verpasst: Ein hängender Lauf wird stattdessen als zu lang gemeldet.
 - **Fehlgeschlagener Lauf**: Der letzte Lauf endete mit einem Fehler-Ping oder einem Exit-Code ungleich null.
 - **Zu langer Lauf**: Der laufende Lauf oder der letzte hat die maximale Dauer überschritten.
 

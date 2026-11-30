@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## O que conta como falha
 
-- **Execução perdida**: um horário agendado passou por mais do que o período de tolerância e a tarefa não deu sinal desde então. Horários anteriores à criação do monitor nunca contam.
+- **Execução perdida**: um horário agendado passou por mais do que o período de tolerância e a tarefa não deu sinal desde então. Horários anteriores à criação do monitor nunca contam. Enquanto uma execução ainda está em andamento e há uma duração máxima definida, nenhuma execução conta como perdida: uma execução travada é informada como longa demais.
 - **Execução com falha**: a última execução terminou com um ping de falha ou um código de saída diferente de zero.
 - **Execução longa demais**: a execução em andamento, ou a última, passou da duração máxima.
 

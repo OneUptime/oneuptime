@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## Cosa conta come fallimento
 
-- **Esecuzione saltata**: un orario pianificato è trascorso da più del periodo di tolleranza e il job non si è più fatto sentire. Gli orari precedenti alla creazione del monitor non contano mai.
+- **Esecuzione saltata**: un orario pianificato è trascorso da più del periodo di tolleranza e il job non si è più fatto sentire. Gli orari precedenti alla creazione del monitor non contano mai. Finché un'esecuzione è ancora in corso ed è impostata una durata massima, nessuna esecuzione conta come saltata: un'esecuzione bloccata viene segnalata invece come troppo lunga.
 - **Esecuzione non riuscita**: l'ultima esecuzione è terminata con un ping di errore o con un codice di uscita diverso da zero.
 - **Esecuzione troppo lunga**: l'esecuzione in corso, o l'ultima, ha superato la durata massima.
 

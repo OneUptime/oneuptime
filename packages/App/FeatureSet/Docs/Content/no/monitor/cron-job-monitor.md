@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## Hva som teller som en feil
 
-- **Utebleven kjøring**: et planlagt tidspunkt er passert med mer enn utsettelsesperioden, og jobben har ikke meldt seg siden. Tidspunkter før monitoren ble opprettet teller aldri.
+- **Utebleven kjøring**: et planlagt tidspunkt er passert med mer enn utsettelsesperioden, og jobben har ikke meldt seg siden. Tidspunkter før monitoren ble opprettet teller aldri. Mens en kjøring fortsatt pågår og en maksimal varighet er satt, teller ingen kjøring som utebleven: en kjøring som henger, meldes i stedet som for lang.
 - **Mislykket kjøring**: den siste kjøringen endte med et feil-ping eller en exitkode som ikke er null.
 - **For lang kjøring**: den pågående kjøringen, eller den siste, overskred maksimal varighet.
 

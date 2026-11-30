@@ -26,6 +26,7 @@ async function check(
   checkOn: CheckOn,
   filterType: FilterType,
   state: CronJobRunState | undefined,
+  config: MonitorStepCronJobMonitor = CONFIG,
 ): Promise<string | null> {
   const filter: CriteriaFilter = {
     checkOn: checkOn,
@@ -39,7 +40,7 @@ async function check(
       cronJobRunState: state,
     } as any,
     criteriaFilter: filter,
-    cronJobMonitor: CONFIG,
+    cronJobMonitor: config,
     monitorCreatedAt: CREATED,
   });
 }
@@ -84,6 +85,30 @@ describe("CronJobCriteria", () => {
       expect(
         await check(CheckOn.CronJobRunMissed, FilterType.False, heard),
       ).not.toBeNull();
+    });
+
+    // Started at 10:00 and still going at noon: the 11:00 and 12:00 slots passed.
+    const running: CronJobRunState = {
+      lastStartedAt: "2026-01-01T10:00:10.000Z",
+      isRunning: true,
+    };
+
+    test("a run still going is not missed; Too Long reports it", async () => {
+      expect(
+        await check(CheckOn.CronJobRunMissed, FilterType.True, running),
+      ).toBeNull();
+      expect(
+        await check(CheckOn.CronJobRunTooLong, FilterType.True, running),
+      ).not.toBeNull();
+    });
+
+    test("without a max duration, a run still going misses the next slot", async () => {
+      expect(
+        await check(CheckOn.CronJobRunMissed, FilterType.True, running, {
+          ...CONFIG,
+          maxDurationInMinutes: undefined,
+        }),
+      ).toBe("Run expected at 2026-01-01 11:00 UTC was not received");
     });
   });
 
