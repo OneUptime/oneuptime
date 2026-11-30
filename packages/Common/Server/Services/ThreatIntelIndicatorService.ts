@@ -26,6 +26,7 @@ import {
   RANGE_OBSERVABLE_PARAMETER,
   RANGE_PREFIX_PARAMETER,
   addressFamilySql,
+  canonicalObservableSql,
   rangeNetworkSql,
   storedRangeAddressSql,
   storedRangeFamilySql,
@@ -954,7 +955,11 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
     statement.append(`) GROUP BY indicatorValue`);
 
     statement.append(
-      SQL`) AS i ON lowerUTF8(matchedObservable) = i.indicatorValue WHERE e.projectId = ${{
+      `) AS i ON ${canonicalObservableSql("matchedObservable")} = i.indicatorValue`,
+    );
+
+    statement.append(
+      SQL` WHERE e.projectId = ${{
         type: TableColumnType.ObjectID,
         value: data.projectId,
       }} AND e.time >= ${{
