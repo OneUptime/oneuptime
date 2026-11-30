@@ -1,4 +1,6 @@
 import logger from "../Utils/Logger";
+import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import Redis, { ClientType } from "./Redis";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
@@ -28,6 +30,30 @@ const SET_STRING_IF_CHANGED_SCRIPT: string =
  * TelemetryUtil), hundreds a batch.
  */
 export default abstract class GlobalCache {
+  private static recordCacheMetric(
+    outcome: "hit" | "miss" | "error",
+    count: number = 1,
+  ): void {
+    if (count <= 0) {
+      return;
+    }
+
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getCacheRequestCounter === "function"
+      ) {
+        AppMetrics.getCacheRequestCounter().add(count, {
+          "cache.tier": "redis",
+          outcome,
+        });
+      }
+    } catch {
+      // Metrics must never break cache reads.
+    }
+  }
+
   private static formatKey(namespace: string, key: string): string {
     return namespace ? `${namespace}-${key}` : key;
   }
@@ -189,15 +215,25 @@ export default abstract class GlobalCache {
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
+      this.recordCacheMetric("error");
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const value: string | null = await client?.get(`${namespace}-${key}`);
+    let value: string | null;
+
+    try {
+      value = await client?.get(`${namespace}-${key}`);
+    } catch (err) {
+      this.recordCacheMetric("error");
+      throw err;
+    }
 
     if (!value) {
+      this.recordCacheMetric("miss");
       return null;
     }
 
+    this.recordCacheMetric("hit");
     return value;
   }
 
@@ -217,19 +253,46 @@ export default abstract class GlobalCache {
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
+      this.recordCacheMetric("error", keys.length);
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const values: Array<string | null> = await client.mget(
-      keys.map((key: string) => {
-        return `${namespace}-${key}`;
-      }),
+    let values: Array<string | null>;
+
+    try {
+      values = await client.mget(
+        keys.map((key: string) => {
+          return `${namespace}-${key}`;
+        }),
+      );
+    } catch (err) {
+      this.recordCacheMetric("error", keys.length);
+      throw err;
+    }
+
+    let hits: number = 0;
+    let misses: number = 0;
+
+    const results: Array<string | null> = keys.map(
+      (_key: string, index: number) => {
+        const value: string | null | undefined = values[index];
+        if (value) {
+          hits++;
+          return value;
+        }
+        misses++;
+        return null;
+      },
     );
 
-    return keys.map((_key: string, index: number) => {
-      const value: string | null | undefined = values[index];
-      return value ? value : null;
-    });
+    if (hits > 0) {
+      this.recordCacheMetric("hit", hits);
+    }
+    if (misses > 0) {
+      this.recordCacheMetric("miss", misses);
+    }
+
+    return results;
   }
 
   public static async setJSON(

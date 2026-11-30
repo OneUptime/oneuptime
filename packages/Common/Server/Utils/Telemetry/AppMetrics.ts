@@ -1265,4 +1265,501 @@ export default class AppMetrics {
 
     return this.onCallCalendarRenderEvents;
   }
+
+  // -- Datastore clients (Postgres, ClickHouse, Redis) ------------------
+
+  private static dbOperationCounter: TelemetryCounter | null = null;
+  private static dbOperationDuration: TelemetryHistogram | null = null;
+  private static dbErrorCounter: TelemetryCounter | null = null;
+  private static dbSlowQueryCounter: TelemetryCounter | null = null;
+  private static dbLockContentionCounter: TelemetryCounter | null = null;
+  private static dbTimeoutCounter: TelemetryCounter | null = null;
+  private static postgresPoolGaugesRegistered: boolean = false;
+  private static queueJobConnectionGaugesRegistered: boolean = false;
+
+  public static readonly DB_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> = [
+    0.5, 1, 2.5, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000,
+    60000,
+  ];
+
+  public static getDbOperationCounter(): TelemetryCounter {
+    if (!this.dbOperationCounter) {
+      this.dbOperationCounter = Telemetry.getCounter({
+        name: "db.client.operation.count",
+        description:
+          "Number of datastore operations executed against OneUptime's own Postgres, ClickHouse, and Redis instances, partitioned by system, operation, pool role, and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.dbOperationCounter;
+  }
+
+  public static getDbOperationDuration(): TelemetryHistogram {
+    if (!this.dbOperationDuration) {
+      this.dbOperationDuration = Telemetry.getHistogram({
+        name: "db.client.operation.duration",
+        description:
+          "Duration of datastore operations executed against OneUptime's own Postgres, ClickHouse, and Redis instances.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.DB_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.dbOperationDuration;
+  }
+
+  public static getDbErrorCounter(): TelemetryCounter {
+    if (!this.dbErrorCounter) {
+      this.dbErrorCounter = Telemetry.getCounter({
+        name: "db.client.error.count",
+        description:
+          "Number of failed datastore operations or pool errors, partitioned by system, operation, pool role, and error type.",
+        unit: "1",
+      });
+    }
+
+    return this.dbErrorCounter;
+  }
+
+  public static getDbSlowQueryCounter(): TelemetryCounter {
+    if (!this.dbSlowQueryCounter) {
+      this.dbSlowQueryCounter = Telemetry.getCounter({
+        name: "db.client.slow_query.count",
+        description:
+          "Number of slow database queries exceeding the configured threshold, partitioned by system and cause (database or event_loop).",
+        unit: "1",
+      });
+    }
+
+    return this.dbSlowQueryCounter;
+  }
+
+  public static getDbLockContentionCounter(): TelemetryCounter {
+    if (!this.dbLockContentionCounter) {
+      this.dbLockContentionCounter = Telemetry.getCounter({
+        name: "db.client.lock_contention.count",
+        description:
+          "Number of Postgres lock_not_available (55P03) or deadlock_detected (40P01) errors encountered.",
+        unit: "1",
+      });
+    }
+
+    return this.dbLockContentionCounter;
+  }
+
+  public static getDbTimeoutCounter(): TelemetryCounter {
+    if (!this.dbTimeoutCounter) {
+      this.dbTimeoutCounter = Telemetry.getCounter({
+        name: "db.client.timeout.count",
+        description:
+          "Number of datastore query or connection-acquire timeouts, partitioned by system and reason.",
+        unit: "1",
+      });
+    }
+
+    return this.dbTimeoutCounter;
+  }
+
+  public static registerPostgresPoolGauges(
+    read: () => Array<{
+      role: "primary" | "replica";
+      total: number;
+      idle: number;
+      waiting: number;
+    }>,
+  ): void {
+    if (this.postgresPoolGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.postgresPoolGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "db.client.connection.count",
+      description:
+        "Number of Postgres pool connections by role (primary or replica) and state (used, idle, pending).",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        for (const pool of read()) {
+          const used: number = Math.max(0, pool.total - pool.idle);
+          result.observe(used, {
+            "db.system.name": "postgresql",
+            "db.pool.role": pool.role,
+            state: "used",
+          });
+          result.observe(pool.idle, {
+            "db.system.name": "postgresql",
+            "db.pool.role": pool.role,
+            state: "idle",
+          });
+          result.observe(pool.waiting, {
+            "db.system.name": "postgresql",
+            "db.pool.role": pool.role,
+            state: "pending",
+          });
+        }
+      },
+    });
+  }
+
+  public static registerQueueJobConnectionGauges(
+    read: () => { running: number; waiting: number },
+  ): void {
+    if (
+      this.queueJobConnectionGaugesRegistered ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    this.queueJobConnectionGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.db.queue_job_connections.running",
+      description:
+        "Number of Postgres connections currently held by background queue jobs under the QueueJobConnections share limit.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().running);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.db.queue_job_connections.waiting",
+      description:
+        "Number of background queue jobs currently waiting for a Postgres connection slot under QueueJobConnections.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().waiting);
+      },
+    });
+  }
+
+  // -- Redis lifecycle & caches -----------------------------------------
+
+  private static redisReconnectCounter: TelemetryCounter | null = null;
+  private static redisConnectionGaugeRegistered: boolean = false;
+  private static cacheRequestCounter: TelemetryCounter | null = null;
+  private static cacheEvictionCounter: TelemetryCounter | null = null;
+
+  public static getRedisReconnectCounter(): TelemetryCounter {
+    if (!this.redisReconnectCounter) {
+      this.redisReconnectCounter = Telemetry.getCounter({
+        name: "oneuptime.redis.reconnect.count",
+        description:
+          "Number of Valkey/Redis reconnect attempts, partitioned by client role (primary or bullmq).",
+        unit: "1",
+      });
+    }
+
+    return this.redisReconnectCounter;
+  }
+
+  public static registerRedisConnectionGauge(
+    read: () => Array<{ client: string; connected: number }>,
+  ): void {
+    if (this.redisConnectionGaugeRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.redisConnectionGaugeRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.redis.connected",
+      description:
+        "Whether the Valkey/Redis client is in the ready state (1 = connected, 0 = disconnected), partitioned by client role.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        for (const entry of read()) {
+          result.observe(entry.connected, { "redis.client": entry.client });
+        }
+      },
+    });
+  }
+
+  public static getCacheRequestCounter(): TelemetryCounter {
+    if (!this.cacheRequestCounter) {
+      this.cacheRequestCounter = Telemetry.getCounter({
+        name: "oneuptime.cache.request.count",
+        description:
+          "Number of cache lookups, partitioned by tier (redis, memory_ttl, memory_lru) and outcome (hit, miss, error).",
+        unit: "1",
+      });
+    }
+
+    return this.cacheRequestCounter;
+  }
+
+  public static getCacheEvictionCounter(): TelemetryCounter {
+    if (!this.cacheEvictionCounter) {
+      this.cacheEvictionCounter = Telemetry.getCounter({
+        name: "oneuptime.cache.eviction.count",
+        description:
+          "Number of in-memory cache evictions or rejections, partitioned by tier and reason (capacity, ttl, oversized).",
+        unit: "1",
+      });
+    }
+
+    return this.cacheEvictionCounter;
+  }
+
+  // -- BullMQ queue enqueue & worker health -----------------------------
+
+  private static queueEnqueueCounter: TelemetryCounter | null = null;
+  private static workerJobWaitDuration: TelemetryHistogram | null = null;
+  private static workerJobRetryCounter: TelemetryCounter | null = null;
+  private static workerJobStalledCounter: TelemetryCounter | null = null;
+  private static workerErrorCounter: TelemetryCounter | null = null;
+
+  public static getQueueEnqueueCounter(): TelemetryCounter {
+    if (!this.queueEnqueueCounter) {
+      this.queueEnqueueCounter = Telemetry.getCounter({
+        name: "queue.enqueue.count",
+        description:
+          "Number of jobs added to BullMQ queues, partitioned by destination queue and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.queueEnqueueCounter;
+  }
+
+  public static getWorkerJobWaitDuration(): TelemetryHistogram {
+    if (!this.workerJobWaitDuration) {
+      this.workerJobWaitDuration = Telemetry.getHistogram({
+        name: "worker.job.wait.duration",
+        description:
+          "Queue wait time from a BullMQ job becoming eligible until a worker starts executing it.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.WORKER_JOB_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.workerJobWaitDuration;
+  }
+
+  public static getWorkerJobRetryCounter(): TelemetryCounter {
+    if (!this.workerJobRetryCounter) {
+      this.workerJobRetryCounter = Telemetry.getCounter({
+        name: "worker.job.retry.count",
+        description:
+          "Number of BullMQ job retries started (attemptsMade > 0), partitioned by queue and job name.",
+        unit: "1",
+      });
+    }
+
+    return this.workerJobRetryCounter;
+  }
+
+  public static getWorkerJobStalledCounter(): TelemetryCounter {
+    if (!this.workerJobStalledCounter) {
+      this.workerJobStalledCounter = Telemetry.getCounter({
+        name: "worker.job.stalled.count",
+        description:
+          "Number of BullMQ jobs detected as stalled (lock expired before completion), partitioned by queue.",
+        unit: "1",
+      });
+    }
+
+    return this.workerJobStalledCounter;
+  }
+
+  public static getWorkerErrorCounter(): TelemetryCounter {
+    if (!this.workerErrorCounter) {
+      this.workerErrorCounter = Telemetry.getCounter({
+        name: "worker.error.count",
+        description:
+          "Number of BullMQ worker-level errors (connection or fetch-loop failures), partitioned by queue.",
+        unit: "1",
+      });
+    }
+
+    return this.workerErrorCounter;
+  }
+
+  // -- Realtime / Socket.IO ---------------------------------------------
+
+  private static realtimeGaugesRegistered: boolean = false;
+  private static realtimeJoinCounter: TelemetryCounter | null = null;
+  private static realtimeEventCounter: TelemetryCounter | null = null;
+  private static realtimeClusterRpcDuration: TelemetryHistogram | null = null;
+  private static realtimeClusterRpcTimeoutCounter: TelemetryCounter | null =
+    null;
+
+  public static readonly REALTIME_CLUSTER_RPC_BUCKETS_IN_MS: ReadonlyArray<number> =
+    [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000];
+
+  public static registerRealtimeGauges(
+    read: () => { connections: number; rooms: number; pendingEvents: number },
+  ): void {
+    if (this.realtimeGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.realtimeGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.realtime.connections.active",
+      description:
+        "Number of active Socket.IO client connections on this pod.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().connections);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.realtime.rooms.active",
+      description:
+        "Number of active Realtime model-event room scopes held on this pod.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().rooms);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.realtime.pending_events",
+      description:
+        "Number of model events currently queued waiting for Realtime delivery on this pod.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().pendingEvents);
+      },
+    });
+  }
+
+  public static getRealtimeJoinCounter(): TelemetryCounter {
+    if (!this.realtimeJoinCounter) {
+      this.realtimeJoinCounter = Telemetry.getCounter({
+        name: "oneuptime.realtime.join.count",
+        description:
+          "Number of Realtime room subscription requests handled, partitioned by outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.realtimeJoinCounter;
+  }
+
+  public static getRealtimeEventCounter(): TelemetryCounter {
+    if (!this.realtimeEventCounter) {
+      this.realtimeEventCounter = Telemetry.getCounter({
+        name: "oneuptime.realtime.event.count",
+        description:
+          "Number of Realtime model events enqueued, delivered, or dropped, partitioned by table, event type, and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.realtimeEventCounter;
+  }
+
+  public static getRealtimeClusterRpcDuration(): TelemetryHistogram {
+    if (!this.realtimeClusterRpcDuration) {
+      this.realtimeClusterRpcDuration = Telemetry.getHistogram({
+        name: "oneuptime.realtime.cluster.rpc.duration",
+        description:
+          "Duration of cross-pod Socket.IO listener-discovery cluster RPCs, partitioned by outcome.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.REALTIME_CLUSTER_RPC_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.realtimeClusterRpcDuration;
+  }
+
+  public static getRealtimeClusterRpcTimeoutCounter(): TelemetryCounter {
+    if (!this.realtimeClusterRpcTimeoutCounter) {
+      this.realtimeClusterRpcTimeoutCounter = Telemetry.getCounter({
+        name: "oneuptime.realtime.cluster.rpc.timeout.count",
+        description:
+          "Number of cross-pod Socket.IO listener-discovery cluster RPCs that timed out waiting for peer answers.",
+        unit: "1",
+      });
+    }
+
+    return this.realtimeClusterRpcTimeoutCounter;
+  }
+
+  // -- Distributed semaphores & outbound HTTP client --------------------
+
+  private static semaphoreAcquireCounter: TelemetryCounter | null = null;
+  private static semaphoreAcquireDuration: TelemetryHistogram | null = null;
+  private static semaphoreLockLostCounter: TelemetryCounter | null = null;
+  private static httpClientRequestCounter: TelemetryCounter | null = null;
+  private static httpClientRequestDuration: TelemetryHistogram | null = null;
+
+  public static readonly SEMAPHORE_ACQUIRE_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> =
+    [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
+
+  public static getSemaphoreAcquireCounter(): TelemetryCounter {
+    if (!this.semaphoreAcquireCounter) {
+      this.semaphoreAcquireCounter = Telemetry.getCounter({
+        name: "oneuptime.semaphore.acquire.count",
+        description:
+          "Number of distributed Redis lock/permit acquisition attempts, partitioned by kind, namespace, and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.semaphoreAcquireCounter;
+  }
+
+  public static getSemaphoreAcquireDuration(): TelemetryHistogram {
+    if (!this.semaphoreAcquireDuration) {
+      this.semaphoreAcquireDuration = Telemetry.getHistogram({
+        name: "oneuptime.semaphore.acquire.duration",
+        description:
+          "Duration of distributed Redis lock/permit acquisitions, partitioned by kind, namespace, and outcome.",
+        unit: "ms",
+        explicitBucketBoundaries: [
+          ...this.SEMAPHORE_ACQUIRE_DURATION_BUCKETS_IN_MS,
+        ],
+      });
+    }
+
+    return this.semaphoreAcquireDuration;
+  }
+
+  public static getSemaphoreLockLostCounter(): TelemetryCounter {
+    if (!this.semaphoreLockLostCounter) {
+      this.semaphoreLockLostCounter = Telemetry.getCounter({
+        name: "oneuptime.semaphore.lock_lost.count",
+        description:
+          "Number of held distributed locks or permits lost before release, partitioned by kind and namespace.",
+        unit: "1",
+      });
+    }
+
+    return this.semaphoreLockLostCounter;
+  }
+
+  public static getHttpClientRequestCounter(): TelemetryCounter {
+    if (!this.httpClientRequestCounter) {
+      this.httpClientRequestCounter = Telemetry.getCounter({
+        name: "http.client.request.count",
+        description:
+          "Number of outbound HTTP requests made by OneUptime server processes, partitioned by method, status code/class, target (internal or external), and client library.",
+        unit: "1",
+      });
+    }
+
+    return this.httpClientRequestCounter;
+  }
+
+  public static getHttpClientRequestDuration(): TelemetryHistogram {
+    if (!this.httpClientRequestDuration) {
+      this.httpClientRequestDuration = Telemetry.getHistogram({
+        name: "http.client.request.duration",
+        description:
+          "Duration of outbound HTTP requests made by OneUptime server processes.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.HTTP_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.httpClientRequestDuration;
+  }
 }

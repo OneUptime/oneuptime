@@ -26,6 +26,7 @@ export default class ClickhouseDatabase {
   private dataSource!: ClickhouseClient | null;
   private options: ClickHouseClientConfigOptions;
   private readonly isReadReplica: boolean;
+  private readonly poolRole: "read" | "ingest" | "migration" | undefined;
 
   /*
    * Each instance owns its own pool (App vs. Ingest), so each needs a
@@ -37,10 +38,14 @@ export default class ClickhouseDatabase {
 
   public constructor(
     options: ClickHouseClientConfigOptions = dataSourceOptions,
-    config?: { isReadReplica?: boolean | undefined },
+    config?: {
+      isReadReplica?: boolean | undefined;
+      poolRole?: "read" | "ingest" | "migration" | undefined;
+    },
   ) {
     this.options = options;
     this.isReadReplica = Boolean(config?.isReadReplica);
+    this.poolRole = config?.poolRole;
   }
 
   public isReadReplicaDatabase(): boolean {
@@ -99,6 +104,7 @@ export default class ClickhouseDatabase {
             ClickhouseQuerySpans.instrument(clickhouseClient, {
               url: dataSourceOptions.url,
               database: dataSourceOptions.database,
+              poolRole: this.poolRole,
             });
 
             this.dataSource = clickhouseClient;
@@ -222,7 +228,7 @@ export default class ClickhouseDatabase {
  */
 export const ClickhouseAppInstance: ClickhouseDatabase = new ClickhouseDatabase(
   readDataSourceOptions,
-  { isReadReplica: hasClickhouseReadReplica },
+  { isReadReplica: hasClickhouseReadReplica, poolRole: "read" },
 );
 
 /*
@@ -231,7 +237,7 @@ export const ClickhouseAppInstance: ClickhouseDatabase = new ClickhouseDatabase(
  * sockets when ingest is bursting.
  */
 export const ClickhouseIngestInstance: ClickhouseDatabase =
-  new ClickhouseDatabase(ingestDataSourceOptions);
+  new ClickhouseDatabase(ingestDataSourceOptions, { poolRole: "ingest" });
 
 /*
  * Separate pool for schema sync + data migrations. Identical to the App pool
@@ -242,4 +248,4 @@ export const ClickhouseIngestInstance: ClickhouseDatabase =
  * MigrationExecuteOptions (AnalyticsDatabaseService).
  */
 export const ClickhouseMigrationInstance: ClickhouseDatabase =
-  new ClickhouseDatabase(migrationDataSourceOptions);
+  new ClickhouseDatabase(migrationDataSourceOptions, { poolRole: "migration" });

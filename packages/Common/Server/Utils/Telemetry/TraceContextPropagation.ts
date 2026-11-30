@@ -18,6 +18,7 @@ import {
   normalizeHost,
 } from "../../../Utils/Telemetry/NetworkHost";
 import Telemetry from "../Telemetry";
+import AppMetrics from "./AppMetrics";
 
 /*
  * W3C trace-context propagation across OneUptime's own processes.
@@ -340,12 +341,68 @@ export default class TraceContextPropagation {
     );
   }
 
+  public static isInternalHost(url: string): boolean {
+    const host: string | null = hostOf(url);
+    return Boolean(host && this.getPropagationHosts().has(host));
+  }
+
   public static shouldPropagateTo(url: string): boolean {
     if (!this.isActive()) {
       return false;
     }
-    const host: string | null = hostOf(url);
-    return Boolean(host && this.getPropagationHosts().has(host));
+    return this.isInternalHost(url);
+  }
+
+  public static recordHttpClientMetrics(data: {
+    method: string;
+    statusCode: number;
+    target: "internal" | "external";
+    library: "axios" | "fetch";
+    durationMs: number;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const statusClass: string =
+        data.statusCode >= 200 && data.statusCode < 300
+          ? "2xx"
+          : data.statusCode >= 300 && data.statusCode < 400
+            ? "3xx"
+            : data.statusCode >= 400 && data.statusCode < 500
+              ? "4xx"
+              : data.statusCode >= 500 && data.statusCode < 600
+                ? "5xx"
+                : "error";
+
+      if (typeof AppMetrics.getHttpClientRequestCounter === "function") {
+        AppMetrics.getHttpClientRequestCounter().add(1, {
+          "http.request.method": data.method,
+          "http.response.status_code": String(data.statusCode),
+          "http.response.status_class": statusClass,
+          "http.client.target": data.target,
+          "http.client.library": data.library,
+        });
+      }
+
+      if (typeof AppMetrics.getHttpClientRequestDuration === "function") {
+        AppMetrics.getHttpClientRequestDuration().record(
+          Math.max(0, data.durationMs),
+          {
+            "http.request.method": data.method,
+            "http.response.status_class": statusClass,
+            "http.client.target": data.target,
+            "http.client.library": data.library,
+          },
+        );
+      }
+    } catch {
+      // Metrics must never disrupt outbound HTTP requests.
+    }
   }
 
   private static readonly outgoingRequestTracer: OutgoingRequestTracer = {
@@ -353,8 +410,53 @@ export default class TraceContextPropagation {
       request: OutgoingRequest,
       send: () => Promise<T>,
     ): Promise<T> => {
-      if (!TraceContextPropagation.shouldPropagateTo(request.url)) {
-        return send();
+      const method: string = (request.method || "GET").toUpperCase();
+      const shouldTrace: boolean = TraceContextPropagation.shouldPropagateTo(
+        request.url,
+      );
+      const shouldMeasure: boolean =
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled();
+
+      if (!shouldTrace) {
+        if (!shouldMeasure) {
+          return send();
+        }
+
+        const startNs: bigint = process.hrtime.bigint();
+        const target: "internal" | "external" =
+          TraceContextPropagation.isInternalHost(request.url)
+            ? "internal"
+            : "external";
+
+        try {
+          const result: T = await send();
+          const statusCode: number =
+            result instanceof HTTPResponse
+              ? (result as HTTPResponse<JSONObject>).statusCode || 0
+              : 0;
+          TraceContextPropagation.recordHttpClientMetrics({
+            method,
+            statusCode,
+            target,
+            library: "axios",
+            durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+          });
+          return result;
+        } catch (err) {
+          const statusCode: number =
+            typeof (err as { statusCode?: unknown })?.statusCode === "number"
+              ? ((err as { statusCode: number }).statusCode ?? 0)
+              : 0;
+          TraceContextPropagation.recordHttpClientMetrics({
+            method,
+            statusCode,
+            target,
+            library: "axios",
+            durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+          });
+          throw err;
+        }
       }
 
       let port: number | undefined = undefined;
@@ -371,7 +473,7 @@ export default class TraceContextPropagation {
         // Host was resolvable above; scheme and port are best-effort extras.
       }
       const host: string | null = hostOf(request.url);
-      const method: string = (request.method || "GET").toUpperCase();
+      const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
 
       return TraceContextPropagation.getTracer().startActiveSpan(
         method,
@@ -402,6 +504,15 @@ export default class TraceContextPropagation {
                 span.setStatus({ code: SpanStatusCode.ERROR });
               }
             }
+            if (shouldMeasure) {
+              TraceContextPropagation.recordHttpClientMetrics({
+                method,
+                statusCode: statusCode || 0,
+                target: "internal",
+                library: "axios",
+                durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+              });
+            }
             return result;
           } catch (err) {
             const errorType: string =
@@ -415,6 +526,20 @@ export default class TraceContextPropagation {
               code: SpanStatusCode.ERROR,
               message: err instanceof Error ? err.message : undefined,
             });
+            if (shouldMeasure) {
+              const statusCode: number =
+                typeof (err as { statusCode?: unknown })?.statusCode ===
+                "number"
+                  ? ((err as { statusCode: number }).statusCode ?? 0)
+                  : 0;
+              TraceContextPropagation.recordHttpClientMetrics({
+                method,
+                statusCode,
+                target: "internal",
+                library: "axios",
+                durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+              });
+            }
             throw err;
           } finally {
             span.end();

@@ -4,7 +4,9 @@ import {
   DatabaseServer,
   DatabaseSystemName,
   endDatabaseClientSpan,
+  isMeasuringDatabaseCalls,
   isTracingDatabaseCalls,
+  recordDatabaseCallMetrics,
   startDatabaseClientSpan,
 } from "./DatabaseClientSpan";
 
@@ -57,6 +59,18 @@ interface InstrumentableRedisClient {
         host?: string | undefined;
         port?: number | undefined;
         db?: number | undefined;
+        name?: string | undefined;
+        sentinels?: Array<{ host?: string; port?: number }> | undefined;
+      }
+    | undefined;
+  connector?:
+    | {
+        options?:
+          | {
+              host?: string | undefined;
+              port?: number | undefined;
+            }
+          | undefined;
       }
     | undefined;
   sendCommand: (
@@ -69,12 +83,47 @@ interface InstrumentableRedisClient {
   [INSTRUMENTED]?: boolean | undefined;
 }
 
+/*
+ * Resolve the current Valkey endpoint dynamically so Sentinel failovers and
+ * post-connect master discovery are reflected instead of a stale pre-connect
+ * localhost:6379 default.
+ */
 function serverOf(client: InstrumentableRedisClient): DatabaseServer {
+  const connectorHost: string | undefined = client.connector?.options?.host;
+  const connectorPort: number | undefined = client.connector?.options?.port;
+  const optionHost: string | undefined = client.options?.host;
+  const optionPort: number | undefined = client.options?.port;
+  const isSentinel: boolean = Boolean(
+    client.options?.sentinels && client.options.sentinels.length > 0,
+  );
+
+  const address: string | undefined =
+    connectorHost ||
+    (isSentinel && (!optionHost || optionHost === "localhost")
+      ? client.options?.name || optionHost
+      : optionHost) ||
+    undefined;
+  const port: number | undefined = connectorPort || optionPort || undefined;
+
   return {
-    address: client.options?.host || undefined,
-    port: client.options?.port || undefined,
+    address,
+    port,
     namespace: String(client.options?.db ?? 0),
   };
+}
+
+function firstPipelineError(value: unknown): unknown {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  for (const entry of value) {
+    if (Array.isArray(entry) && entry[0]) {
+      return entry[0];
+    }
+  }
+
+  return undefined;
 }
 
 function isExecutable(value: unknown): value is Executable {
@@ -103,8 +152,6 @@ export default class RedisCommandSpans {
 
     redis[INSTRUMENTED] = true;
 
-    const server: DatabaseServer = serverOf(redis);
-
     const sendCommand: InstrumentableRedisClient["sendCommand"] =
       redis.sendCommand;
 
@@ -114,34 +161,64 @@ export default class RedisCommandSpans {
       stream?: CommandStream,
       ...rest: Array<unknown>
     ): unknown {
+      const shouldTrace: boolean = isTracingDatabaseCalls();
+      const shouldMeasure: boolean = isMeasuringDatabaseCalls();
+
       if (
         !command ||
         command[TRACED_COMMAND] ||
         stream?.isPipeline ||
-        !isTracingDatabaseCalls()
+        (!shouldTrace && !shouldMeasure)
       ) {
         return sendCommand.call(this, command, stream, ...rest);
       }
 
       command[TRACED_COMMAND] = true;
 
-      const span: Span = startDatabaseClientSpan({
-        system: DatabaseSystemName.Redis,
-        server: server,
-        operation:
-          typeof command.name === "string" ? command.name.toUpperCase() : null,
-      });
+      const operation: string | null =
+        typeof command.name === "string" ? command.name.toUpperCase() : null;
+      const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
+      const span: Span | null = shouldTrace
+        ? startDatabaseClientSpan({
+            system: DatabaseSystemName.Redis,
+            server: serverOf(this),
+            operation,
+          })
+        : null;
+
+      let finished: boolean = false;
+      const finish: (error?: unknown) => void = (error?: unknown): void => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+
+        if (span) {
+          endDatabaseClientSpan(span, DatabaseSystemName.Redis, error);
+        }
+
+        if (shouldMeasure) {
+          const durationMs: number =
+            Number(process.hrtime.bigint() - startNs) / 1e6;
+          recordDatabaseCallMetrics({
+            system: DatabaseSystemName.Redis,
+            operation,
+            durationMs,
+            error,
+          });
+        }
+      };
 
       const resolve: RedisCommand["resolve"] = command.resolve;
       const reject: RedisCommand["reject"] = command.reject;
 
       command.resolve = (value: unknown): void => {
-        endDatabaseClientSpan(span, DatabaseSystemName.Redis);
+        finish();
         resolve(value);
       };
 
       command.reject = (error: Error): void => {
-        endDatabaseClientSpan(span, DatabaseSystemName.Redis, error);
+        finish(error);
         reject(error);
       };
 
@@ -149,7 +226,7 @@ export default class RedisCommandSpans {
         return sendCommand.call(this, command, stream, ...rest);
       } catch (error) {
         // ioredis settles a command it cannot send; this is only a safeguard.
-        endDatabaseClientSpan(span, DatabaseSystemName.Redis, error);
+        finish(error);
         throw error;
       }
     };
@@ -161,7 +238,9 @@ export default class RedisCommandSpans {
       ...args: Array<unknown>
     ): unknown {
       const created: unknown = pipeline.apply(this, args);
-      RedisCommandSpans.traceExec(created, "PIPELINE", server);
+      RedisCommandSpans.traceExec(created, "PIPELINE", () => {
+        return serverOf(this);
+      });
       return created;
     };
 
@@ -176,7 +255,9 @@ export default class RedisCommandSpans {
        * multi({ pipeline: false }) sends MULTI at once and answers with a
        * promise: its commands then go one by one, each a span of its own.
        */
-      RedisCommandSpans.traceExec(created, "MULTI", server);
+      RedisCommandSpans.traceExec(created, "MULTI", () => {
+        return serverOf(this);
+      });
       return created;
     };
   }
@@ -189,7 +270,7 @@ export default class RedisCommandSpans {
   private static traceExec(
     batch: unknown,
     operation: string,
-    server: DatabaseServer,
+    getServer: () => DatabaseServer,
   ): void {
     if (!isExecutable(batch)) {
       return;
@@ -198,37 +279,72 @@ export default class RedisCommandSpans {
     const exec: Executable["exec"] = batch.exec;
 
     batch.exec = function (this: Executable, ...args: Array<unknown>): unknown {
-      if (!isTracingDatabaseCalls()) {
+      const shouldTrace: boolean = isTracingDatabaseCalls();
+      const shouldMeasure: boolean = isMeasuringDatabaseCalls();
+
+      if (!shouldTrace && !shouldMeasure) {
         return exec.apply(this, args);
       }
 
-      const span: Span = startDatabaseClientSpan({
-        system: DatabaseSystemName.Redis,
-        server: server,
-        operation: operation,
-        batchSize: typeof this.length === "number" ? this.length : undefined,
-      });
+      const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
+      const span: Span | null = shouldTrace
+        ? startDatabaseClientSpan({
+            system: DatabaseSystemName.Redis,
+            server: getServer(),
+            operation: operation,
+            batchSize:
+              typeof this.length === "number" ? this.length : undefined,
+          })
+        : null;
+
+      let finished: boolean = false;
+      const finish: (error?: unknown) => void = (error?: unknown): void => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+
+        if (span) {
+          endDatabaseClientSpan(span, DatabaseSystemName.Redis, error);
+        }
+
+        if (shouldMeasure) {
+          const durationMs: number =
+            Number(process.hrtime.bigint() - startNs) / 1e6;
+          recordDatabaseCallMetrics({
+            system: DatabaseSystemName.Redis,
+            operation,
+            durationMs,
+            error,
+          });
+        }
+      };
 
       let result: unknown;
 
       try {
         result = exec.apply(this, args);
       } catch (error) {
-        endDatabaseClientSpan(span, DatabaseSystemName.Redis, error);
+        finish(error);
         throw error;
       }
 
       if (result && typeof (result as Promise<unknown>).then === "function") {
         (result as Promise<unknown>).then(
-          () => {
-            endDatabaseClientSpan(span, DatabaseSystemName.Redis);
+          (value: unknown) => {
+            /*
+             * ioredis resolves pipeline/multi exec() with Array<[err, res]>
+             * even when individual commands returned an error reply; surface
+             * the first command error on the span and error metrics.
+             */
+            finish(firstPipelineError(value));
           },
           (error: unknown) => {
-            endDatabaseClientSpan(span, DatabaseSystemName.Redis, error);
+            finish(error);
           },
         );
       } else {
-        endDatabaseClientSpan(span, DatabaseSystemName.Redis);
+        finish();
       }
 
       return result;

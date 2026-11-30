@@ -14,7 +14,11 @@ import {
   UNIT_OF_WORK_ATTRIBUTE_KEY,
   UnitOfWork,
 } from "../../Types/Telemetry/UnitOfWork";
-import Telemetry, { Span, SpanStatusCode } from "../Utils/Telemetry";
+import Telemetry, {
+  Span,
+  SpanKind,
+  SpanStatusCode,
+} from "../Utils/Telemetry";
 import Redis from "./Redis";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
@@ -183,6 +187,34 @@ export default class QueueWorker {
 
       AppMetrics.getWorkerJobsInFlight().add(1, baseAttributes);
 
+      try {
+        if (
+          typeof job.timestamp === "number" &&
+          job.timestamp > 0 &&
+          typeof AppMetrics.getWorkerJobWaitDuration === "function"
+        ) {
+          const delayMs: number =
+            typeof (job as { delay?: unknown }).delay === "number"
+              ? ((job as { delay?: number }).delay ?? 0)
+              : 0;
+          const waitMs: number = Math.max(
+            0,
+            Date.now() - (job.timestamp + delayMs),
+          );
+          AppMetrics.getWorkerJobWaitDuration().record(waitMs, baseAttributes);
+        }
+
+        if (
+          typeof job.attemptsMade === "number" &&
+          job.attemptsMade > 0 &&
+          typeof AppMetrics.getWorkerJobRetryCounter === "function"
+        ) {
+          AppMetrics.getWorkerJobRetryCounter().add(1, baseAttributes);
+        }
+      } catch {
+        // Queue wait/retry metrics must never disrupt job execution.
+      }
+
       /*
        * The span that enqueued the job, taken out of its data before the
        * handler sees it. The job's root span links to it (see
@@ -230,6 +262,18 @@ export default class QueueWorker {
               name: `worker.job ${queueName}/${job.name || "unknown"}`,
               options: {
                 root: true,
+                kind: SpanKind.CONSUMER,
+                attributes: {
+                  "messaging.system": "bullmq",
+                  "messaging.destination.name": queueName,
+                  "messaging.operation.name": job.name || "unknown",
+                  ...(job.id !== undefined
+                    ? { "messaging.message.id": String(job.id) }
+                    : {}),
+                  ...(typeof job.attemptsMade === "number"
+                    ? { "messaging.bullmq.attempts_made": job.attemptsMade }
+                    : {}),
+                },
                 ...(enqueuedBy ? { links: [enqueuedBy] } : {}),
               },
               fn: async (span: Span): Promise<void> => {
@@ -365,6 +409,37 @@ export default class QueueWorker {
         })`,
       );
       logger.error(error);
+    });
+
+    worker.on("stalled", (jobId: string, prev: string) => {
+      logger.warn(
+        `Queue job stalled: ${queueName} (job ${jobId}, previous state: ${prev})`,
+      );
+      try {
+        if (typeof AppMetrics.getWorkerJobStalledCounter === "function") {
+          AppMetrics.getWorkerJobStalledCounter().add(1, {
+            "messaging.system": "bullmq",
+            "messaging.destination.name": queueName,
+          });
+        }
+      } catch {
+        // Metrics must never break BullMQ event listeners.
+      }
+    });
+
+    worker.on("error", (error: Error) => {
+      logger.error(`Queue worker error on ${queueName}:`);
+      logger.error(error);
+      try {
+        if (typeof AppMetrics.getWorkerErrorCounter === "function") {
+          AppMetrics.getWorkerErrorCounter().add(1, {
+            "messaging.system": "bullmq",
+            "messaging.destination.name": queueName,
+          });
+        }
+      } catch {
+        // Metrics must never break BullMQ event listeners.
+      }
     });
 
     /*

@@ -29,6 +29,13 @@ import {
 import CancelOnTimeoutClient from "./CancelOnTimeoutClient";
 import PostgresQueryLogger from "./PostgresQueryLogger";
 import Migrations from "./SchemaMigrations/Index";
+import logger from "../../Utils/Logger";
+import Telemetry from "../../Utils/Telemetry";
+import AppMetrics from "../../Utils/Telemetry/AppMetrics";
+import {
+  DatabaseSystemName,
+  describeDatabaseError,
+} from "../../Utils/Telemetry/DatabaseClientSpan";
 import DatabaseType from "../../../Types/DatabaseType";
 import Entities from "../../../Models/DatabaseModels/Index";
 import { DataSourceOptions } from "typeorm";
@@ -315,6 +322,36 @@ const dataSourceOptions: DataSourceOptions = {
   logger: new PostgresQueryLogger({
     slowQueryThresholdMs: PostgresSlowQueryLogThresholdMs,
   }),
+  /*
+   * Route idle-client pg-pool errors through OneUptime's logger and error
+   * counter. TypeORM's default handler writes to `logger.log("warn", ...)`
+   * which is silently dropped when `PostgresQueryLogger` has no `options`
+   * array enabled.
+   */
+  poolErrorHandler: (error: unknown): void => {
+    logger.error("Postgres pool raised an error");
+    logger.error(error);
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getDbErrorCounter === "function"
+      ) {
+        const described: { type: string } = describeDatabaseError(
+          DatabaseSystemName.Postgres,
+          error,
+        );
+        AppMetrics.getDbErrorCounter().add(1, {
+          "db.system.name": DatabaseSystemName.Postgres,
+          "db.operation.name": "POOL",
+          "db.pool.role": "primary",
+          "error.type": described.type,
+        });
+      }
+    } catch {
+      // Metrics must never throw inside pg-pool's error listener.
+    }
+  },
   synchronize: false,
 };
 

@@ -4,6 +4,8 @@ import ProxyTunnelRefusal, {
   PROXY_TUNNEL_ERROR_CODE,
 } from "../../Utils/ProxyTunnelRefusal";
 import OutboundProxyAgents, { TargetTlsOptions } from "./OutboundProxyAgents";
+import Telemetry from "./Telemetry";
+import TraceContextPropagation from "./Telemetry/TraceContextPropagation";
 
 /*
  * THE ROUTE A SERVER REQUEST SENT WITH NODE'S FETCH GOES OUT ON (issue
@@ -419,13 +421,44 @@ export default class OutboundFetch {
     const agents: RoutingDispatcher =
       ownAgents || OutboundFetch.getSharedAgents(options);
     const outcome: RoutingOutcome = { failure: null };
+    const shouldMeasure: boolean =
+      typeof Telemetry.isMetricsEnabled === "function" &&
+      Telemetry.isMetricsEnabled();
+    const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : 0n;
+    const method: string = (init?.method || "GET").toUpperCase();
+    const urlStr: string = String(url);
 
     try {
-      return await globalThis.fetch(url, {
+      const response: Response = await globalThis.fetch(url, {
         ...init,
         dispatcher: agents.forFetch(outcome),
       } as RequestInit);
+
+      if (shouldMeasure) {
+        TraceContextPropagation.recordHttpClientMetrics({
+          method,
+          statusCode: response.status || 0,
+          target: TraceContextPropagation.isInternalHost(urlStr)
+            ? "internal"
+            : "external",
+          library: "fetch",
+          durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+        });
+      }
+
+      return response;
     } catch (error) {
+      if (shouldMeasure) {
+        TraceContextPropagation.recordHttpClientMetrics({
+          method,
+          statusCode: 0,
+          target: TraceContextPropagation.isInternalHost(urlStr)
+            ? "internal"
+            : "external",
+          library: "fetch",
+          durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+        });
+      }
       throw outcome.failure || error;
     } finally {
       if (ownAgents) {

@@ -2,7 +2,9 @@ import { ReceivesIngressTraffic } from "../EnvironmentConfig";
 import Redis, { ClientType } from "../Infrastructure/Redis";
 import IO, { Socket, SocketServer } from "../Infrastructure/SocketIO";
 import { SOCKET_IO_CLUSTER_CHANNEL } from "../Infrastructure/SocketIOCluster";
-import logger, { LogAttributes } from "./Logger";
+import logger, { EXTERNAL_FAULT, LogAttributes } from "./Logger";
+import AppMetrics from "./Telemetry/AppMetrics";
+import TelemetryContext from "./Telemetry/TelemetryContext";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseType from "../../Types/BaseDatabase/DatabaseType";
@@ -302,6 +304,28 @@ export default abstract class Realtime {
 
       this.attachActiveRoomPresenceTracking();
 
+      if (typeof AppMetrics.registerRealtimeGauges === "function") {
+        AppMetrics.registerRealtimeGauges(() => {
+          let pendingEvents: number = 0;
+          for (const pending of this.pendingEvents.values()) {
+            pendingEvents += pending.events.length;
+          }
+          const engine: { clientsCount?: number } | undefined = (
+            this.socketServer as unknown as {
+              engine?: { clientsCount?: number } | undefined;
+            }
+          )?.engine;
+          return {
+            connections:
+              typeof engine?.clientsCount === "number"
+                ? engine.clientsCount
+                : 0,
+            rooms: this.activeRoomScopeCounts.size,
+            pendingEvents,
+          };
+        });
+      }
+
       this.socketServer!.on("connection", (socket: Socket) => {
         logger.debug("New socket connection established");
 
@@ -352,12 +376,16 @@ export default abstract class Realtime {
     try {
       request = Realtime.parseListenToModelEventRequest(data);
     } catch (err) {
-      logger.error(err);
+      logger.error(err, EXTERNAL_FAULT);
+      RealtimeMetrics.recordJoin(ListenToModelEventOutcome.InvalidRequest);
       return ListenToModelEventOutcome.InvalidRequest;
     }
 
     try {
-      return await Realtime.listenToModelEvent(socket, request);
+      const outcome: ListenToModelEventOutcome =
+        await Realtime.listenToModelEvent(socket, request);
+      RealtimeMetrics.recordJoin(outcome);
+      return outcome;
     } catch (err) {
       // A permission-cache (Redis) failure, say. The room is not joined.
       const failureLogAttributes: LogAttributes = {
@@ -365,6 +393,7 @@ export default abstract class Realtime {
       };
 
       logger.error(err, failureLogAttributes);
+      RealtimeMetrics.recordJoin(ListenToModelEventOutcome.Failed);
       return ListenToModelEventOutcome.Failed;
     }
   }
@@ -383,15 +412,20 @@ export default abstract class Realtime {
       data && typeof data === "object" ? data["tenantId"] : undefined;
 
     if (typeof tenantId !== "string" || !ObjectID.isValidUUID(tenantId)) {
-      logger.error("ListenToProjectUsage tenantId is not an id");
+      logger.error("ListenToProjectUsage tenantId is not an id", EXTERNAL_FAULT);
+      RealtimeMetrics.recordJoin(ListenToModelEventOutcome.InvalidRequest);
       return ListenToModelEventOutcome.InvalidRequest;
     }
 
     try {
-      return await Realtime.listenToProjectUsage(socket, tenantId);
+      const outcome: ListenToModelEventOutcome =
+        await Realtime.listenToProjectUsage(socket, tenantId);
+      RealtimeMetrics.recordJoin(outcome);
+      return outcome;
     } catch (err) {
       // A permission-cache (Redis) failure, say. The room is not joined.
       logger.error(err, { projectId: tenantId } as LogAttributes);
+      RealtimeMetrics.recordJoin(ListenToModelEventOutcome.Failed);
       return ListenToModelEventOutcome.Failed;
     }
   }
@@ -400,11 +434,12 @@ export default abstract class Realtime {
     data: JSONObject,
   ): ListenToModelEventJSON {
     if (!data || typeof data !== "object") {
-      logger.error("ListenToModelEvent data is not an object");
+      logger.error("ListenToModelEvent data is not an object", EXTERNAL_FAULT);
       throw new BadDataException("ListenToModelEvent data is not an object");
     }
 
     const socketLogAttributes: LogAttributes = {
+      ...EXTERNAL_FAULT,
       projectId: data["tenantId"]?.toString(),
     };
 
@@ -1216,10 +1251,20 @@ export default abstract class Realtime {
         `Realtime: too many ${event.tableName} events are waiting to be delivered; this one is dropped.`,
         { projectId: event.tenantId } as LogAttributes,
       );
+      RealtimeMetrics.recordEvent({
+        tableName: event.tableName,
+        eventType: event.eventType,
+        outcome: "dropped",
+      });
       return;
     }
 
     pending.events.push({ modelId: event.modelId, ownerId: event.ownerId });
+    RealtimeMetrics.recordEvent({
+      tableName: event.tableName,
+      eventType: event.eventType,
+      outcome: "enqueued",
+    });
 
     if (pending.draining) {
       // The delivery in progress takes it with the next batch.
@@ -1228,11 +1273,14 @@ export default abstract class Realtime {
 
     pending.draining = true;
 
-    const delivery: Promise<void> = this.drainModelEvents(key, pending).finally(
-      (): void => {
-        this.deliveries.delete(delivery);
+    const delivery: Promise<void> = TelemetryContext.runWithIsolatedContext(
+      { projectId: pending.tenantId },
+      () => {
+        return this.drainModelEvents(key, pending);
       },
-    );
+    ).finally((): void => {
+      this.deliveries.delete(delivery);
+    });
 
     this.deliveries.add(delivery);
   }
@@ -1379,6 +1427,7 @@ export default abstract class Realtime {
     });
 
     // Each event, as often as it happened, to exactly those sockets.
+    let deliveredEvents: number = 0;
     for (const modelId of modelIds) {
       const recordRoomId: string = recordRoomIds.get(modelId)!;
       const normalizedId: string = normalizeRealtimeId(modelId);
@@ -1405,8 +1454,21 @@ export default abstract class Realtime {
         modelId: modelId,
       };
 
+      if (inRoom.length > 0 || inRecordRoom.length > 0) {
+        deliveredEvents++;
+      }
+
       this.sendToSockets(inRoom, roomId, payload);
       this.sendToSockets(inRecordRoom, recordRoomId, payload);
+    }
+
+    if (deliveredEvents > 0) {
+      RealtimeMetrics.recordEvent({
+        tableName: batch.tableName,
+        eventType: batch.eventType,
+        outcome: "delivered",
+        count: deliveredEvents,
+      });
     }
   }
 
@@ -1633,6 +1695,7 @@ export default abstract class Realtime {
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const rpcStartNs: bigint = process.hrtime.bigint();
 
     try {
       const answers: Array<unknown> | null = await Promise.race([
@@ -1660,15 +1723,30 @@ export default abstract class Realtime {
         }),
       ]);
 
+      const rpcDurationMs: number =
+        Number(process.hrtime.bigint() - rpcStartNs) / 1e6;
+
       if (!answers) {
+        RealtimeMetrics.recordClusterRpc({
+          outcome: "timeout",
+          durationInMs: rpcDurationMs,
+        });
         logger.warn(
           "Realtime: the other servers did not say in time who listens; their pages do not hear this change.",
         );
         return [];
       }
 
+      RealtimeMetrics.recordClusterRpc({
+        outcome: "success",
+        durationInMs: rpcDurationMs,
+      });
       return this.readRemoteListeners(answers, new Set<string>(roomIds));
     } catch (err) {
+      RealtimeMetrics.recordClusterRpc({
+        outcome: "error",
+        durationInMs: Number(process.hrtime.bigint() - rpcStartNs) / 1e6,
+      });
       logger.error(err);
       return [];
     } finally {
