@@ -64,7 +64,8 @@ const SEARCH_CASES: Array<[string, string, string]> = [
   ["syslog", "Logs", PageMap.LOGS],
   ["prometheus", "Metrics", PageMap.METRICS],
   ["error tracking", "Exceptions", PageMap.EXCEPTIONS],
-  ["genai", "AI / LLM", PageMap.LLM],
+  ["genai", "LLM Observability", PageMap.LLM],
+  ["ai / llm", "LLM Observability", PageMap.LLM],
   ["ai agents", "Code", PageMap.CODE],
   // Tasks and Code Repositories became Code, so their words lead there.
   ["tasks", "Code", PageMap.CODE],

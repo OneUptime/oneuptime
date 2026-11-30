@@ -1185,6 +1185,12 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
       },
     );
   }
+
+  public getBestIndicatorByMatchedValue(
+    indicators: ReadonlyArray<ActiveIndicator>,
+  ): Map<string, ActiveIndicator> {
+    return getBestIndicatorByMatchedValue(indicators);
+  }
 }
 
 export default new ThreatIntelIndicatorService();

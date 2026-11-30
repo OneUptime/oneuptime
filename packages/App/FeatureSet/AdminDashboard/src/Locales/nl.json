@@ -4736,5 +4736,6 @@
   "Commands": "Opdrachten",
   "to navigate": "om te navigeren",
   "to select": "om te selecteren",
-  "to close": "om te sluiten"
+  "to close": "om te sluiten",
+  "LLM Observability": "LLM-observability"
 }

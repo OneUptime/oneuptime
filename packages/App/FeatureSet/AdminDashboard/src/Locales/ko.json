@@ -4736,5 +4736,6 @@
   "Commands": "명령",
   "to navigate": "이동하려면",
   "to select": "선택하려면",
-  "to close": "닫으려면"
+  "to close": "닫으려면",
+  "LLM Observability": "LLM 관측 가능성"
 }

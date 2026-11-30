@@ -430,7 +430,7 @@ export const CreateIncidentTool: ObservabilityTool = {
 
     if (!choice) {
       throw new BadDataException(
-        "No incident severities are configured for this project. Add one in Incidents > Settings > Incident Severity first.",
+        "No incident severities are configured for this project. Add one in Incidents > Settings > States & Severities first.",
       );
     }
 

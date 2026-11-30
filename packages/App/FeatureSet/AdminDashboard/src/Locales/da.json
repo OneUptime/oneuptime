@@ -4736,5 +4736,6 @@
   "Commands": "Kommandoer",
   "to navigate": "for at navigere",
   "to select": "for at vælge",
-  "to close": "for at lukke"
+  "to close": "for at lukke",
+  "LLM Observability": "LLM-observabilitet"
 }

@@ -492,6 +492,8 @@ describe("every generated tool that could make an always-ask change refuses it",
         "SecurityPlaybook",
         // A label that says production, renamed or deleted (#11347).
         "Label",
+        // A host's AI remediation mode raised or command allowlist widened.
+        "Host",
       ]),
     );
   });
@@ -759,13 +761,12 @@ describe("what OneUptime AI asks before whatever its rules say", () => {
     ]);
 
     /*
-     * What OneUptime AI may do on a cluster, host or cloud on its own - its
+     * What OneUptime AI may do on a cluster, cloud or database on its own - its
      * access, its autonomy, whether it bypasses approval - is a setting of
      * those records, none of which has a tool here.
      */
     expectNoToolHere([
       "KubernetesCluster",
-      "Host",
       "DockerHost",
       "DockerSwarmCluster",
       "PodmanHost",
@@ -776,13 +777,33 @@ describe("what OneUptime AI asks before whatever its rules say", () => {
       "CloudAccount",
       "DatabaseServer",
     ]);
+
+    /*
+     * Host has MCP tools, so raising its aiRemediationMode or widening its
+     * aiCommandAllowlist is held in Common's list and refused on update_host;
+     * tightening or editing any other host field keeps working.
+     */
+    heldChangesExist([
+      "A host's AI remediation mode raised or allowlist widened",
+    ]);
+    expect(hasToolsHere("Host")).toBe(true);
+    expect(
+      getToolPaths(ALWAYS_ASK_CHANGES)
+        .filter((each: ToolPath): boolean => {
+          return each.record.tableName === "Host";
+        })
+        .map((each: ToolPath): string => {
+          return each.tool.name;
+        })
+        .sort(),
+    ).toEqual(["update_host"]);
   });
 
-  it("no record with tools here holds a setting of what OneUptime AI may do without asking", () => {
+  it("no record with tools here holds an unguarded setting of what OneUptime AI may do without asking", () => {
     // A column that sets OneUptime AI's access, autonomy or approval, by its name.
     const AI_SETTING: RegExp =
       /^ai[A-Z]|Autonomy|ApprovalMode|AccessMode|RemediationMode|bypassApproval/;
-    const writable: Array<string> = [];
+    const unguarded: Array<string> = [];
 
     for (const ModelClass of DatabaseModels) {
       const model: DatabaseBaseModel = new ModelClass();
@@ -790,6 +811,8 @@ describe("what OneUptime AI asks before whatever its rules say", () => {
       if (!model.enableMCP) {
         continue;
       }
+
+      const tableName: string = model.tableName || ModelClass.name;
 
       for (const [column, access] of Object.entries(
         model.getColumnAccessControlForAllColumns(),
@@ -800,17 +823,49 @@ describe("what OneUptime AI asks before whatever its rules say", () => {
             update?: Array<unknown>;
           };
 
-        if (
-          AI_SETTING.test(column) &&
-          ((control.create || []).length > 0 ||
-            (control.update || []).length > 0)
-        ) {
-          writable.push(`${model.tableName}.${column}`);
+        if (!AI_SETTING.test(column)) {
+          continue;
+        }
+
+        const writableOperations: Array<AlwaysAskWrite> = [];
+
+        if ((control.create || []).length > 0) {
+          writableOperations.push(AlwaysAskWrite.Create);
+        }
+
+        if ((control.update || []).length > 0) {
+          writableOperations.push(AlwaysAskWrite.Update);
+        }
+
+        if (writableOperations.length === 0) {
+          continue;
+        }
+
+        const isHeldForAllWrites: boolean = writableOperations.every(
+          (write: AlwaysAskWrite): boolean => {
+            return ALWAYS_ASK_CHANGES.some(
+              (change: AlwaysAskChange): boolean => {
+                return change.records.some(
+                  (record: AlwaysAskRecordWrite): boolean => {
+                    return (
+                      record.tableName === tableName &&
+                      record.writes.includes(write) &&
+                      (!record.columns || record.columns.includes(column))
+                    );
+                  },
+                );
+              },
+            );
+          },
+        );
+
+        if (!isHeldForAllWrites) {
+          unguarded.push(`${tableName}.${column}`);
         }
       }
     }
 
-    expect(writable).toEqual([]);
+    expect(unguarded).toEqual([]);
     expect(
       tools.filter((tool: McpToolInfo): boolean => {
         return (tool.apiPath || "").startsWith("/auto-remediation");

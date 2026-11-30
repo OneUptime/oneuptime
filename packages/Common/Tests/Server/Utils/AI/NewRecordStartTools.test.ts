@@ -643,7 +643,7 @@ describe("create_incident's card says the severity it takes, as create_alert's d
     await expect(
       CreateIncidentTool.execute({ title: "Checkout down" }, contextFor()),
     ).rejects.toThrow(
-      "No incident severities are configured for this project. Add one in Incidents > Settings > Incident Severity first.",
+      "No incident severities are configured for this project. Add one in Incidents > Settings > States & Severities first.",
     );
     expect(stubs.create).not.toHaveBeenCalled();
   });

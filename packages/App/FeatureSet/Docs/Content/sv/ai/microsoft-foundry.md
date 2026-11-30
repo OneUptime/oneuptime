@@ -295,7 +295,7 @@ Svaret, förkortat:
 ```
 :::
 
-OneUptimes egna begäranden innehåller mer: dess instruktioner, konversationen, de verktyg som modellen får anropa och en tokengräns. Ur svaret läser det texten, verktygsanropen, varför modellen slutade och tokenanvändningen, som **Projektinställningar** > **AI** > **AI-loggar** visar för varje begäran. Leverantörens **Ytterligare parametrar** läggs till i varje begäran.
+OneUptimes egna begäranden innehåller mer: dess instruktioner, konversationen, de verktyg som modellen får anropa och en tokengräns. Ur svaret läser det texten, verktygsanropen, varför modellen slutade och tokenanvändningen, som **Projektinställningar** > **AI** > **AI-aktivitet** visar för varje begäran. Leverantörens **Ytterligare parametrar** läggs till i varje begäran.
 
 ## Microsoft Entra ID och resurser utan nycklar
 

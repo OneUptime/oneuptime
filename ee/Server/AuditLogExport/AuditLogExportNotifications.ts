@@ -323,8 +323,8 @@ export function buildAuditLogExportFailureEmail(data: {
   details.push({ title: "Why: ", text: data.error });
 
   const longerRetention: string = data.isInstanceExport
-    ? "A longer retention in a project's Settings > Audit Logs > Settings only keeps that project's entries recorded after the change."
-    : "A longer retention (Project Settings > Audit Logs > Settings) only keeps the entries recorded after the change.";
+    ? "A longer retention in a project's Settings > Security > Audit Logs > Settings only keeps that project's entries recorded after the change."
+    : "A longer retention (Project Settings > Security > Audit Logs > Settings) only keeps the entries recorded after the change.";
 
   /*
    * Why nothing is lost yet: when the entries waiting start to be deleted,

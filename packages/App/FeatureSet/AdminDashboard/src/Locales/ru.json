@@ -4736,5 +4736,6 @@
   "Commands": "Команды",
   "to navigate": "перемещаться",
   "to select": "выбрать",
-  "to close": "закрыть"
+  "to close": "закрыть",
+  "LLM Observability": "Наблюдаемость LLM"
 }
