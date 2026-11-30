@@ -1,6 +1,11 @@
 import InstanceReceivingHeartbeat from "../../../../Server/Utils/Telemetry/InstanceReceivingHeartbeat";
 import InstanceReceivingPeriodService from "../../../../Server/Services/InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService from "../../../../Server/Services/InstanceIngestLossPeriodService";
 import ReceivingCoverage from "../../../../Server/Utils/Telemetry/ReceivingCoverage";
+import TelemetryQueueLossWatch, {
+  QueueLook,
+  TelemetryQueueLossWatch as QueueLossWatch,
+} from "../../../../Server/Utils/Telemetry/TelemetryQueueLossWatch";
 import Redis from "../../../../Server/Infrastructure/Redis";
 import { ClickhouseAppInstance } from "../../../../Server/Infrastructure/ClickhouseDatabase";
 import GracefulShutdown, {
@@ -35,6 +40,7 @@ let redisUp: SpyInstance<typeof Redis.checkConnnectionStatus>;
 let clickhouseUp: SpyInstance<
   typeof ClickhouseAppInstance.checkConnnectionStatus
 >;
+let watchQueue: SpyInstance<typeof TelemetryQueueLossWatch.check>;
 
 type HeartbeatState = {
   lastPruneAtMs: number;
@@ -66,10 +72,16 @@ beforeEach(() => {
   pruneOldPeriods = jest
     .spyOn(InstanceReceivingPeriodService, "pruneOldPeriods")
     .mockResolvedValue(0);
+  jest
+    .spyOn(InstanceIngestLossPeriodService, "pruneOldPeriods")
+    .mockResolvedValue(0);
   redisUp = jest.spyOn(Redis, "checkConnnectionStatus").mockResolvedValue(true);
   clickhouseUp = jest
     .spyOn(ClickhouseAppInstance, "checkConnnectionStatus")
     .mockResolvedValue(true);
+  watchQueue = jest
+    .spyOn(TelemetryQueueLossWatch, "check")
+    .mockResolvedValue(QueueLook.Unchanged);
   jest.spyOn(logger, "info").mockImplementation(() => {});
   jest.spyOn(logger, "error").mockImplementation(() => {});
 });
@@ -165,6 +177,87 @@ describe("InstanceReceivingHeartbeat.beat", () => {
     pruneOldPeriods.mockRejectedValue(new Error("lock timeout"));
     expect(await InstanceReceivingHeartbeat.beat()).toBe(true);
     expect(logger.error).toHaveBeenCalled();
+  });
+});
+
+/*
+ * #11820: each heartbeat also looks whether the ingest queue lost what it
+ * held since the last one (TelemetryQueueLossWatch) - a Valkey that came back
+ * empty while OneUptime kept receiving leaves no gap in the ledger.
+ */
+describe("InstanceReceivingHeartbeat and the ingest queue", () => {
+  test("each heartbeat looks whether the queue lost what it held, once the heartbeat is recorded", async () => {
+    await InstanceReceivingHeartbeat.beat();
+    await InstanceReceivingHeartbeat.beat();
+
+    expect(watchQueue).toHaveBeenCalledTimes(2);
+    expect(recordReceiving.mock.invocationCallOrder[0]!).toBeLessThan(
+      watchQueue.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("a heartbeat that finds the queue lost what it held still counts", async () => {
+    watchQueue.mockResolvedValue(QueueLook.Lost);
+
+    expect(await InstanceReceivingHeartbeat.beat()).toBe(true);
+  });
+
+  test("a process that cannot receive does not look at the queue", async () => {
+    redisUp.mockResolvedValue(false);
+
+    await InstanceReceivingHeartbeat.beat();
+
+    expect(watchQueue).not.toHaveBeenCalled();
+  });
+
+  test("a heartbeat that could not be recorded does not look either", async () => {
+    recordReceiving.mockRejectedValue(new Error("Postgres down"));
+
+    await InstanceReceivingHeartbeat.beat();
+
+    expect(watchQueue).not.toHaveBeenCalled();
+  });
+
+  test("a stopped process does not look", async () => {
+    InstanceReceivingHeartbeat.stop();
+
+    await InstanceReceivingHeartbeat.beat();
+
+    expect(watchQueue).not.toHaveBeenCalled();
+  });
+
+  test("a look that fails is logged, and never fails the heartbeat", async () => {
+    watchQueue.mockRejectedValue(new Error("not a watch that keeps its word"));
+
+    expect(await InstanceReceivingHeartbeat.beat()).toBe(true);
+    expect(logger.error).toHaveBeenCalledWith(
+      "Could not look whether the ingest queue lost what it held",
+    );
+  });
+
+  test("a slow look holds the next heartbeat's look back, never stacks a second one", async () => {
+    let release: (look: QueueLook) => void = () => {};
+    watchQueue.mockImplementation(() => {
+      return new Promise<QueueLook>((resolve: (look: QueueLook) => void) => {
+        release = resolve;
+      });
+    });
+
+    const first: Promise<boolean> = InstanceReceivingHeartbeat.beat();
+    await flush();
+    const second: Promise<boolean> = InstanceReceivingHeartbeat.beat();
+    await flush();
+
+    expect(watchQueue).toHaveBeenCalledTimes(1);
+    release(QueueLook.Unchanged);
+
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    expect(watchQueue).toHaveBeenCalledTimes(1);
+  });
+
+  test("the heartbeat looks with the watch of the real queue", () => {
+    expect(TelemetryQueueLossWatch).toBeInstanceOf(QueueLossWatch);
   });
 });
 
@@ -285,9 +378,16 @@ async function startInFreshProcess(
         }
       ).default;
 
+      const queueWatch: typeof TelemetryQueueLossWatch = (
+        jest.requireActual(
+          "../../../../Server/Utils/Telemetry/TelemetryQueueLossWatch",
+        ) as { default: typeof TelemetryQueueLossWatch }
+      ).default;
+
       jest.spyOn(redis, "checkConnnectionStatus").mockResolvedValue(true);
       jest.spyOn(clickhouse, "checkConnnectionStatus").mockResolvedValue(true);
       jest.spyOn(service, "pruneOldPeriods").mockResolvedValue(0);
+      jest.spyOn(queueWatch, "check").mockResolvedValue(QueueLook.Unchanged);
 
       started = {
         recordReceiving: jest

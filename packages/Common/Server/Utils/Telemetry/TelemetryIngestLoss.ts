@@ -14,11 +14,12 @@ import ReceivingCoverage from "./ReceivingCoverage";
  * services that were up, and the availability charts
  * showed the time unexplained.
  *
- * Now a worker that loses a batch records it here, and the loss is written to
- * the InstanceIngestLossPeriod ledger, which ReceivingCoverage reads as time
- * OneUptime was not receiving: a telemetry check whose window holds it waits,
- * a "silent for N minutes" sweep does not count it, and the charts shade it
- * "Not monitored".
+ * Now a worker that loses a batch records it here, as does a process that
+ * sees the ingest queue lose what it held (TelemetryQueueLossWatch). The loss
+ * is written to the InstanceIngestLossPeriod ledger, which ReceivingCoverage
+ * reads as time OneUptime was not receiving: a telemetry check whose window
+ * holds it waits, a "silent for N minutes" sweep does not count it, and the
+ * charts shade it "Not monitored".
  *
  * Losses come in floods - thousands of jobs a minute while ClickHouse
  * refuses - so they are gathered in the process and written as one stretch at
@@ -30,6 +31,12 @@ export enum TelemetryIngestLossReason {
   StorageRefused = "storage-refused",
   // The batch's body ran out of time in Valkey before its job ran.
   BodyExpired = "body-expired",
+  /*
+   * The ingest queue's Valkey lost what it held while batches were still
+   * queued: it restarted without its data, was flushed, or failed over to
+   * an empty replica (TelemetryQueueLossWatch, #11820).
+   */
+  QueueLost = "queue-lost",
 }
 
 export const FLUSH_INTERVAL_MS: number = 5_000;
@@ -91,6 +98,18 @@ export default class TelemetryIngestLoss {
           "telemetry.signal": "unknown",
           "telemetry.surface": "fan-in",
           reason: "storage_refused",
+        });
+      }
+
+      /*
+       * Counted once for each process that saw the queue lose what it held.
+       * How many batches the queue held is not known.
+       */
+      if (data.reason === TelemetryIngestLossReason.QueueLost) {
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": "unknown",
+          "telemetry.surface": "queue",
+          reason: "queue_lost",
         });
       }
 

@@ -156,6 +156,51 @@ describe("TelemetryIngestLoss", () => {
     });
   });
 
+  test("a queue that lost what it held is counted once, on the queue: how many batches it held is not known (#11820)", () => {
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(Date.now() - 12 * 60_000),
+      reason: TelemetryIngestLossReason.QueueLost,
+    });
+
+    expect(rejected.add).toHaveBeenCalledTimes(1);
+    expect(rejected.add).toHaveBeenCalledWith(1, {
+      "telemetry.signal": "unknown",
+      "telemetry.surface": "queue",
+      reason: "queue_lost",
+    });
+  });
+
+  test("a queue loss is gathered and written with the other losses, as one stretch from the earliest", async () => {
+    const now: number = Date.now();
+
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 3 * 60_000),
+      reason: TelemetryIngestLossReason.StorageRefused,
+    });
+    TelemetryIngestLoss.record({
+      receivedAt: new Date(now - 12 * 60_000),
+      reason: TelemetryIngestLossReason.QueueLost,
+    });
+
+    expect(TelemetryIngestLoss.getPending()).toEqual({
+      earliestReceivedAt: new Date(now - 12 * 60_000),
+      lostBatches: 2,
+    });
+
+    await TelemetryIngestLoss.flush();
+
+    expect(written).toEqual([new Date(now - 12 * 60_000)]);
+    expect(clearCache).toHaveBeenCalledTimes(1);
+  });
+
+  test("a loss is recorded for one of three reasons, each named in the log", () => {
+    expect(Object.values(TelemetryIngestLossReason).sort()).toEqual([
+      "body-expired",
+      "queue-lost",
+      "storage-refused",
+    ]);
+  });
+
   test("an arrival time that is no time, or one in the future, counts from now", () => {
     const before: number = Date.now();
 
