@@ -371,7 +371,7 @@ Die Benachrichtigungen von Vorfällen und Vorfall-Episoden – erstellt, Zustand
 - **Jeder Abonnent wird erreicht.** Die Abonnenten einer Statusseite werden zu je 10.000 gelesen, bis zum letzten, mit 20 Nachrichten gleichzeitig unterwegs. Eine Benachrichtigung beginnt 20 Minuten nach ihrem Start keine neuen Nachrichten mehr: Die Statusseiten und Abonnenten, die sie bis dahin nicht erreicht hat, werden als nicht gesendet aufgeführt, und sie wird als **Fehlgeschlagen** markiert.
 - **Die Zahlen werden pro Statusseite festgehalten.** Die Statusmeldung führt für jede Statusseite auf, wie viele Nachrichten auf jedem Kanal gesendet wurden und fehlschlugen, zum Beispiel `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` Der Eintrag **Abonnentenbenachrichtigung gesendet** im Feed des Vorfalls führt dieselben Zahlen mit dem Betreff auf, mit dem die E-Mail jeder Seite rausging. **Benachrichtigungsprotokolle** auf jeder Statusseite zeigt jede Nachricht.
 
-Benachrichtigungen zu geplanter Wartung und zu Ankündigungen werden noch nicht so gezählt. Ihre Nachrichten werden an die Sender übergeben, ohne auf eine Antwort zu warten, also heißt **Gesendete Benachrichtigungen**, dass sie übergeben wurden, und ein Versand erreicht höchstens 10.000 Abonnenten jeder Statusseite.
+Benachrichtigungen zu geplanter Wartung und zu Ankündigungen werden noch nicht so gezählt. Ihre Nachrichten werden in paginierten Stapeln an die Sender übergeben, ohne auf eine Antwort zu warten, also heißt **Gesendete Benachrichtigungen**, dass sie übergeben wurden.
 
 ### Unterbrochene Versände
 

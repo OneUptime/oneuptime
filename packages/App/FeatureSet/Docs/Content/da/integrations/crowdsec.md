@@ -200,13 +200,13 @@ Når en advarsel, som CrowdSec sender, indeholder en beslutning om en af disse a
 
 - advarslens sikkerhedsbegivenhed begynder med det, som i `CrowdSec banned your own address 203.0.113.10.`, og siger, hvad adressen er; dens attributter `oneuptime.crowdsec.own_address` nævner den;
 - en sag for sig åbnes, High, uanset forbindelsens **Åbn sager fra**, og en senere bandlysning af adressen kommer med i den, mens den er åben. En forbindelse, der ikke er aktiveret, åbner ingen;
-- dine sikkerhedsadministratorer, eller dine projektejere, hvor der ingen er, får en e-mail med et link til sagen.
+- dine Sikkerhedsadministratorer, eller dine Projektejere, hvor der ingen er, får en e-mail med et link til sagen.
 
 En privat adresse tæller kun, hvor en af dine poster nævner den, som et interval af betroede proxyer: CrowdSecs egen `crowdsecurity/whitelists` holder som standard private intervaller ude. Det, der beskytter en adresse, nævnes kun, hvor alle, der læser sagen, må se det, så navnet på en vært eller en cloudressource udelades.
 
 Sagens **Responsplan** har løsningen:
 
-1. **Ophæv CrowdSecs bandlysning** afslutter via forbindelsen hver beslutning, der er i kraft for adressen, uanset hvem der traf den: ét klik, mens **Blokér adresser med CrowdSec** er slået til, for projektejere, projektadministratorer og sikkerhedsadministratorer. Ellers giver trinnet den kommando, der skal køres på CrowdSec-værten:
+1. **Ophæv CrowdSecs bandlysning** afslutter via forbindelsen hver beslutning, der er i kraft for adressen, uanset hvem der traf den: ét klik, mens **Blokér adresser med CrowdSec** er slået til, for Projektejere, Projektadministratorer og Sikkerhedsadministratorer. Ellers giver trinnet den kommando, der skal køres på CrowdSec-værten:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

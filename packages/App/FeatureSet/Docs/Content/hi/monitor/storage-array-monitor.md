@@ -37,7 +37,7 @@ flowchart TB
 
 ## शुरू करने से पहले
 
-- **Storage Array Agent इंस्टॉल करें**, ऐसी जगह जहाँ से वह HTTPS पर ऐरे तक पहुँच सके, ऐसे उपयोगकर्ता के API टोकन के साथ जिसके पास ऐरे की **readonly** भूमिका हो। [Storage Array Agent गाइड](/docs/telemetry/storage-arrays) उपयोगकर्ता, टोकन और इंस्टॉल को कवर करती है, `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `STORAGE_ARRAY_NAME`, और ऐरे के पते और टोकन (`PURE_FA_ENDPOINT` और `PURE_FA_API_TOKEN`, या `PURE_FB_ENDPOINT` और `PURE_FB_API_TOKEN`) के ज़रिए, या ONTAP के लिए क्लस्टर के पते और एक केवल-पढ़ने वाले REST उपयोगकर्ता (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` और `NETAPP_ONTAP_PASSWORD`) के ज़रिए।
+- **Storage Array Agent इंस्टॉल करें**, ऐसी जगह जहाँ से वह HTTPS पर ऐरे तक पहुँच सके, ऐसे उपयोगकर्ता के API टोकन के साथ जिसके पास ऐरे की **readonly** भूमिका हो। [Storage Array Agent गाइड](/docs/telemetry/storage-arrays) उपयोगकर्ता, टोकन और इंस्टॉल को कवर करती है, `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME`, और ऐरे के पते और टोकन (`PURE_FA_ENDPOINT` और `PURE_FA_API_TOKEN`, या `PURE_FB_ENDPOINT` और `PURE_FB_API_TOKEN`) के ज़रिए, या ONTAP के लिए क्लस्टर के पते और एक केवल-पढ़ने वाले REST उपयोगकर्ता (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` और `NETAPP_ONTAP_PASSWORD`) के ज़रिए।
 - **जाँचें कि ऐरे पंजीकृत है।** पहली स्क्रेप के लगभग एक मिनट बाद यह एजेंट के `STORAGE_ARRAY_NAME` के नाम से **उत्पाद → बुनियादी ढांचा → स्टोरेज ऐरे → सभी स्टोरेज ऐरे** के अंतर्गत दिखता है।
 - **Dell PowerMax के लिए**, इसके बजाय उसे प्रबंधित करने वाले Unisphere for PowerMax को **उत्पाद → बुनियादी ढांचा → स्टोरेज ऐरे → कनेक्शन** के अंतर्गत कनेक्ट करें, जैसा [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) समझाता है।
 

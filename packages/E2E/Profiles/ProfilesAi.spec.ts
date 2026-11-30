@@ -132,7 +132,7 @@ async function expectAiSection(
 
   const menu: Locator = page.locator("nav").filter({ hasText: "Insights" });
 
-  for (const title of ["Insights", "Logs", "Settings"]) {
+  for (const title of ["Insights", "Activity", "Settings"]) {
     await expect(menu.getByRole("link", { name: title }).first()).toBeVisible();
   }
 }
@@ -814,7 +814,7 @@ test.describe("Profiler → AI → Logs", () => {
 
     await page.goto(`${AI}/logs?aiLogs=fail`);
     await expect(
-      page.getByText("Could not load the AI logs", { exact: false }),
+      page.getByText("Could not load the AI activity", { exact: false }),
     ).toBeVisible({ timeout: 60000 });
   });
 });

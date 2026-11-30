@@ -21,6 +21,7 @@ import React, { ReactElement } from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getListMock: MockFunction = getJestMockFunction();
+const createMock: MockFunction = getJestMockFunction();
 const modelFormModalMock: MockFunction = getJestMockFunction();
 
 jest.mock("react-i18next", () => {
@@ -46,6 +47,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     default: {
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
+      },
+      create: (...args: Array<unknown>) => {
+        return createMock(...args);
       },
     },
   };
@@ -132,7 +136,7 @@ interface HeaderCase {
   placeholderText: string;
   acknowledgeId: string;
   resolveId: string;
-  acknowledgeModalTitle: string;
+  resolveModalTitle: string;
   renderHeader: (props: HeaderProps) => ReactElement;
   buildStates: () => Array<AlertState | IncidentState>;
   buildTimelines: (
@@ -191,7 +195,7 @@ const ALERT_CASE: HeaderCase = {
   placeholderText: "Loading alert status",
   acknowledgeId: "alert-acknowledge-btn",
   resolveId: "alert-resolve-btn",
-  acknowledgeModalTitle: "Acknowledge Alert / Acknowledge",
+  resolveModalTitle: "Resolve Alert / Resolve",
   renderHeader: (props: HeaderProps): ReactElement => {
     return (
       <ChangeAlertState
@@ -234,7 +238,7 @@ const INCIDENT_CASE: HeaderCase = {
   placeholderText: "Loading incident status",
   acknowledgeId: "incident-acknowledge-btn",
   resolveId: "incident-resolve-btn",
-  acknowledgeModalTitle: "Acknowledge Incident / Acknowledge",
+  resolveModalTitle: "Resolve Incident / Resolve",
   renderHeader: (props: HeaderProps): ReactElement => {
     return (
       <ChangeIncidentState
@@ -362,6 +366,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   getListMock.mockReset();
+  createMock.mockReset();
   modelFormModalMock.mockReset();
   jest.restoreAllMocks();
 });
@@ -452,8 +457,10 @@ describe.each([
       expect(
         document.getElementById(headerCase.acknowledgeId),
       ).toBeInTheDocument();
+      expect(document.getElementById(headerCase.resolveId)).toBeInTheDocument();
 
-      fireEvent.click(document.getElementById(headerCase.acknowledgeId)!);
+      // Acknowledge is 1-click (#11674); Resolve opens the state-change modal with the template picker.
+      fireEvent.click(document.getElementById(headerCase.resolveId)!);
 
       type ModalField = {
         overrideFieldKey?: string | undefined;
@@ -582,7 +589,45 @@ describe.each([
       expect(document.getElementById(headerCase.resolveId)).toBeNull();
     });
 
-    test("opens the acknowledge modal and reports completion after a save", async () => {
+    test("acknowledges in one click and reports completion without opening a modal", async () => {
+      respondWith(headerCase, { stage: "created" });
+      createMock.mockResolvedValue({ data: {} });
+
+      const onActionComplete: MockFunction = getJestMockFunction();
+
+      render(
+        headerCase.renderHeader({
+          onActionComplete: onActionComplete as unknown as () => void,
+        }),
+      );
+
+      await waitForHeader();
+
+      const listCallsBeforeAck: number = getListMock.mock.calls.length;
+
+      await act(async () => {
+        fireEvent.click(document.getElementById(headerCase.acknowledgeId)!);
+      });
+
+      await waitFor(() => {
+        expect(onActionComplete).toHaveBeenCalledTimes(1);
+      });
+
+      expect(screen.queryByTestId("state-change-modal")).toBeNull();
+      expect(createMock).toHaveBeenCalledTimes(1);
+      // Only the timeline is read again; the header does not reload itself.
+      expect(getListMock.mock.calls.length - listCallsBeforeAck).toBe(1);
+      expect(
+        (
+          getListMock.mock.calls[getListMock.mock.calls.length - 1]![0] as {
+            modelType: unknown;
+          }
+        ).modelType,
+      ).toBe(headerCase.timelineModel);
+      expect(screen.queryByTestId(headerCase.placeholderTestId)).toBeNull();
+    });
+
+    test("opens the resolve modal and reports completion after a save", async () => {
       respondWith(headerCase, { stage: "created" });
 
       const onActionComplete: MockFunction = getJestMockFunction();
@@ -595,10 +640,10 @@ describe.each([
 
       await waitForHeader();
 
-      fireEvent.click(document.getElementById(headerCase.acknowledgeId)!);
+      fireEvent.click(document.getElementById(headerCase.resolveId)!);
 
       expect(screen.getByTestId("state-change-modal")).toHaveTextContent(
-        headerCase.acknowledgeModalTitle,
+        headerCase.resolveModalTitle,
       );
 
       const listCallsBeforeSave: number = getListMock.mock.calls.length;

@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Die Einstellungen des Audit-Protokolls öffnen
 
-Gehen Sie zu **Projekteinstellungen → Audit-Protokolle → Einstellungen**. **Audit-Protokolle** ist im Seitenmenü anfangs eingeklappt: Klicken Sie darauf, um es zu öffnen.
+Gehen Sie zu **Projekteinstellungen → Sicherheit → Audit-Protokolle** und öffnen Sie den Tab **Einstellungen**. **Sicherheit** ist im Seitenmenü anfangs eingeklappt: Klicken Sie darauf, um es zu öffnen.
 
 ### Die Einstellungen bearbeiten
 
@@ -60,7 +60,7 @@ Eine Änderung dieser Einstellungen gilt innerhalb einer Minute.
 
 ## Das Audit-Protokoll lesen
 
-**Projekteinstellungen → Audit-Protokolle → Audit-Protokolle** listet jeden Eintrag des Projekts, die neuesten zuerst:
+**Projekteinstellungen → Sicherheit → Audit-Protokolle** listet jeden Eintrag des Projekts, die neuesten zuerst:
 
 | Spalte | Was sie zeigt |
 | --- | --- |

@@ -493,12 +493,12 @@ test.describe("the lit entry is in sight in a menu taller than the window", () =
   }: {
     page: Page;
   }) => {
-    const address: string = `${STATUS_PAGE_PATH}/private-users`;
+    const address: string = `${STATUS_PAGE_PATH}/reports`;
     await open(page, address);
     const menu: Locator = desktopMenu(page);
     const list: Locator = desktopList(page);
     const lit: Locator = entry(menu, address);
-    const next: Locator = entry(menu, `${STATUS_PAGE_PATH}/sso`);
+    const next: Locator = entry(menu, `${STATUS_PAGE_PATH}/custom-fields`);
 
     await expect(lit).toHaveAttribute("aria-current", "page");
     await expect
@@ -559,7 +559,7 @@ test.describe("the lit entry is in sight in a menu taller than the window", () =
   }: {
     page: Page;
   }) => {
-    await open(page, STATUS_PAGE_PATH);
+    await open(page, `${STATUS_PAGE_PATH}/reports`);
     const card: Locator = desktopMenu(page).locator("div.sticky > div");
     const windowHeight: number = 560;
 

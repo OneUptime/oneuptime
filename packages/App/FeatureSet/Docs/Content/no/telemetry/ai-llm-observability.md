@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Åpne **Produkter → AI / LLM** under **Observerbarhet**. Produktet har sju faner:
+Åpne **Produkter → LLM-observerbarhet** under **Observerbarhet**. Produktet har sju faner:
 
 | Fane | Hva den viser |
 | --- | --- |
@@ -39,7 +39,7 @@ I trace-visningen har spannet for hvert AI-kall også en **LLM**-fane: leverand�
 
 ## Tre veier inn
 
-Alle tre ligger under **Produkter → AI / LLM → Koble til**. Bruk én, to eller alle tre: alt havner i de samme **Samtaler**, **Forbruk**, **Varsler** og **Budsjetter**.
+Alle tre ligger under **Produkter → LLM-observerbarhet → Koble til**. Bruk én, to eller alle tre: alt havner i de samme **Samtaler**, **Forbruk**, **Varsler** og **Budsjetter**.
 
 | Vei inn | Hva du får | Hvordan |
 | --- | --- | --- |

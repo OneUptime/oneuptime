@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Docker 없이 설치했다면 `systemctl status oneuptime-openstack-agent oneupt
 | 변수 | 필수 | 설명 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 예 | `https://oneuptime.com` 또는 셀프 호스팅 인스턴스 등 OneUptime URL. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키** 의 수집 키. |
+| `ONEUPTIME_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키** 의 수집 키. |
 | `OPENSTACK_CLOUD_NAME` | 예 | OneUptime에서 사용할 클라우드 이름으로, 모든 메트릭에 `openstack.cloud.name` 리소스 속성으로 붙습니다. 고정해 두세요. 바꾸면 새 클라우드가 등록됩니다. 기본값은 `openstack`입니다. |
 | `OPENSTACK_AUTH_URL` | 번들 exporter | 설치 스크립트 질문의 답으로, Keystone 인증 URL. 없으면 `/v3`이 추가됩니다. |
 | `OPENSTACK_EXPORTER_CLOUDS` | 예 | 대괄호 안의 리전(예: `[RegionOne,RegionTwo]`)이며, 각각 `clouds.yaml` 항목의 이름입니다. 기본값은 `[RegionOne]`입니다. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-인자 없이 실행하면 스크립트가 머신을 살펴보고, 알 수 없으면 묻습니다. OneUptime URL, 수집 키, 클라우드 이름(OneUptime에서 클라우드가 가진 이름과 같아야 함), 이 머신이 담당하는 리전을 묻습니다. 모든 답은 환경 변수로도 지정할 수 있어서 여러 머신에 일괄 실행할 때는 아무것도 묻지 않습니다: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME`, `OPENSTACK_LOGS_PROFILE`. 다시 실행하면 업그레이드이며 모든 답을 유지합니다.
+인자 없이 실행하면 스크립트가 머신을 살펴보고, 알 수 없으면 묻습니다. OneUptime URL, 수집 키, 클라우드 이름(OneUptime에서 클라우드가 가진 이름과 같아야 함), 이 머신이 담당하는 리전을 묻습니다. 모든 답은 환경 변수로도 지정할 수 있어서 여러 머신에 일괄 실행할 때는 아무것도 묻지 않습니다: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME`, `OPENSTACK_LOGS_PROFILE`. 다시 실행하면 업그레이드이며 모든 답을 유지합니다.
 
 | 변수 | 용도 |
 | --- | --- |

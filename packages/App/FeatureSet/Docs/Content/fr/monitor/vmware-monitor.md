@@ -32,7 +32,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- **Collectez les métriques du vCenter**, avec le [VMware Agent](/docs/telemetry/vmware) ou [sans agent](/docs/telemetry/vmware-agentless). Les deux utilisent un utilisateur vSphere ayant le rôle **Read-Only** sur l'objet vCenter de plus haut niveau, avec **Propagate to children** coché. L'agent lit `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` et `VCENTER_PASSWORD`.
+- **Collectez les métriques du vCenter**, avec le [VMware Agent](/docs/telemetry/vmware) ou [sans agent](/docs/telemetry/vmware-agentless). Les deux utilisent un utilisateur vSphere ayant le rôle **Read-Only** sur l'objet vCenter de plus haut niveau, avec **Propagate to children** coché. L'agent lit `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` et `VCENTER_PASSWORD`.
 - **Vérifiez que le vCenter est enregistré.** Il apparaît sous **Produits → Infrastructure → VMware → Tous les vCenter** : via l'agent, sous le nom de son `VMWARE_VCENTER_NAME`, après sa première collecte complète ; sans agent, dès que vous le connectez.
 
 ## Créer un moniteur VMware

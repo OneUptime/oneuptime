@@ -141,7 +141,7 @@ Lo que se registra:
 
 - El registro de la ejecución oculta las **Instrucciones del sistema**, el **Indicación**, el **Contexto** y la **Respuesta** del bloque. Los bloques posteriores pueden seguir usándolos durante la ejecución, y un bloque en el que insertes uno lo registra según sus propias reglas, así que insertarlo es una decisión de mostrarlo.
 - El proveedor, el modelo, el número de tokens, el **ID del registro de LLM** y un mensaje de error seguro siguen visibles, para la operación y la facturación. El error en bruto de un proveedor se mantiene fuera de todos los registros, porque un proveedor puede repetir en él la solicitud.
-- Cada llamada aparece en **Ajustes del proyecto → IA → Registros de IA** con su proveedor, modelo, estado, tokens, coste y facturación, sin el prompt, la respuesta ni el error en bruto.
+- Cada llamada aparece en **Ajustes del proyecto → IA → Actividad de IA** con su proveedor, modelo, estado, tokens, coste y facturación, sin el prompt, la respuesta ni el error en bruto.
 
 Lo que necesita el bloque, y lo que cuesta:
 

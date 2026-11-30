@@ -50,6 +50,8 @@ sequenceDiagram
 
 在选好的机器上，用探测器的 ID 和密钥运行它。如果你自托管 OneUptime，请把 `ONEUPTIME_URL` 设为你的安装地址，而不是 `https://oneuptime.com`。
 
+每个 OneUptime 都提供其自身发布版本的安装脚本：下面的命令从 `https://oneuptime.com` 下载它，因此在自托管的 OneUptime 上请把这个地址替换为你的 URL。安装脚本会先保存为 `install.sh`，方便你在运行前先阅读它。
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 然后用 `kubectl apply -f oneuptime-probe.yaml` 应用它。
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 主机网络（`--network host`、`network_mode: host`）让探测器使用主机自身的网络，包括 IPv6。在不使用主机网络运行之前，请先阅读 [监控 IPv6 目标](#监控-ipv6-目标)。
@@ -354,9 +364,9 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | 探测器发往 OneUptime 的每个请求的期限。 |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | 发往 OneUptime 的请求慢于此值时记录警告。 |
 | `PROBE_HOST_IP_ADDRESSES` | 无 | 不使用主机网络的探测器的主机 IP 地址，以逗号分隔：每次上报时与探测器自身的地址一起列出。参见 [运行探测器](#运行探测器)。 |
-| `PROBE_INGEST_BATCH_SIZE` | `50` | 探针在单次批量请求中发送给 OneUptime 的最大检查结果数，范围 1 到 200。 |
-| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探针发送未满批次检查结果前的最长等待时间（毫秒），范围 0 到 10000。 |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 繁忙时探针在内存中缓存的最大未发送检查结果数，范围 1 到 50000。 |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | 探测器在单次批量请求中发送给 OneUptime 的最大检查结果数，范围 1 到 200。 |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探测器发送未满批次检查结果前的最长等待时间（毫秒），范围 0 到 10000。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 繁忙时探测器在内存中缓存的最大未发送检查结果数，范围 1 到 50000。 |
 
 ### 网络发现
 

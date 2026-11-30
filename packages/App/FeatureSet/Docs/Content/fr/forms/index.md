@@ -99,11 +99,11 @@ Dans **Partager**, copiez le lien et envoyez-le aux personnes qui doivent utilis
 | **Construire** | Le nom et la description du formulaire, son **Image de marque** (logo et favicon, repliés) et l'éditeur : ses questions, la palette de questions et l'**Aperçu**. |
 | **Modèles** | Des ensembles de réponses nommés à partir desquels on peut commencer le formulaire, la façon dont chacun pose les questions, celui avec lequel il s'ouvre et le lien propre à chacun. |
 | **À la soumission** | Ce que crée chaque soumission et comment chacun de ses champs est rempli. **Modifier les paramètres** change les valeurs par défaut et ce qui s'applique toujours. |
+| **Soumissions** | Chaque soumission faite par le formulaire, la plus récente en premier, avec ses réponses et ce qu'elle a créé. |
 | **Partager** | **Accepte les soumissions**, le **Lien de partage**, **Qui peut ouvrir ce formulaire**, le message affiché après la soumission et, sous **Plus de paramètres**, la **Liste d'autorisation IP**. |
 | **Domaines personnalisés** | Les domaines propres du formulaire, comme `report.acme.com`, avec leurs enregistrements DNS et leurs certificats. Voir [Domaines personnalisés](/docs/forms/sharing-and-security#domaines-personnalisés). |
 | **Utilisateurs privés** | Les personnes qui peuvent se connecter pour ouvrir le formulaire, quand seules les personnes qui se connectent peuvent l'ouvrir. Voir [Uniquement les personnes qui se connectent](/docs/forms/sharing-and-security#uniquement-les-personnes-qui-se-connectent). |
 | **Authentification unique** | Les fournisseurs d'identité SAML et OpenID Connect qui connectent les personnes au formulaire, et **Exiger le SSO pour la connexion**. |
-| **Soumissions** | Chaque soumission faite par le formulaire, la plus récente en premier, avec ses réponses et ce qu'elle a créé. |
 | **Dupliquer le formulaire** | Sous **Avancé** : une copie du formulaire, nommée pour vous, avec ses questions, ses modèles, ses paramètres À la soumission, son image de marque, son message de remerciement et sa liste d'autorisation IP, et un lien qui lui est propre. La copie est d'abord désactivée et s'ouvre sur son éditeur. |
 | **Journaux d'audit** | Sous **Avancé** : chaque modification du formulaire, de ses domaines personnalisés et de ses soumissions, qui l'a faite et quand. |
 | **Supprimer le formulaire** | La suppression du formulaire, sous **Avancé**. Ses soumissions sont supprimées avec lui ; les incidents et événements qu'il a créés ne le sont pas. |

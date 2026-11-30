@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Abrir as configurações do registro de auditoria
 
-Acesse **Configurações do projeto → Registros de auditoria → Configurações**. **Registros de auditoria** começa recolhido no menu lateral: clique nele para abri-lo.
+Vá para **Configurações do projeto → Segurança → Registros de auditoria** e abra a aba **Configurações**. **Segurança** começa recolhida no menu lateral: clique nela para abrir.
 
 ### Editar as configurações
 
@@ -60,7 +60,7 @@ Uma mudança nessas configurações vale em até um minuto.
 
 ## Ler o registro de auditoria
 
-**Configurações do projeto → Registros de auditoria → Registros de auditoria** lista cada entrada do projeto, as mais recentes primeiro:
+**Configurações do projeto → Segurança → Registros de auditoria** lista cada entrada do projeto, das mais recentes para as mais antigas:
 
 | Coluna | O que mostra |
 | --- | --- |

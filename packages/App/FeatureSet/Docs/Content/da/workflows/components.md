@@ -63,6 +63,8 @@ Lav en HTTP-forespørgsel til enhver URL. Der er én blok pr. metode: **API-kald
 | **Anmodningsheadere** | Headere, der skal sendes med, som en API-nøgle. Under **Flere felter**. Deres værdier er skjult i kørslens log.                      |
 | **Tillad selvsignerede certifikater** | Under **Flere felter**, slået fra som standard. Når den er slået til, tager blokken ethvert certifikat, serveren viser, så et selvsigneret virker, men den kontrollerer hverken værtsnavnet eller gyldighedsdatoerne, og alle på netværksstien kan læse forespørgslen, headere inklusive, og ændre svaret. |
 | **CA-certifikat** | Under **Flere felter**, så længe **Tillad selvsignerede certifikater** er slået fra. Certifikatet, i PEM, fra den CA, der har signeret serverens certifikat, eller serverens eget, når det er selvsigneret. Blokken stoler så kun på det certifikat og kontrollerer stadig værtsnavnet og gyldighedsdatoerne. |
+| **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
+| **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
 | Udgang      | Hvornår                                                                                        |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -108,8 +110,11 @@ Post en besked i en Slack-kanal via en indgående webhook.
 
 | Indstilling                    | Hvad den gør                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Tilsluttet Slack-kanal** | Valgfri. En kanal fra dit tilsluttede Slack-arbejdsområde eller et kanalnavn eller ID. Lad feltet stå tomt for at bruge en Slack Incoming Webhook URL nedenfor. |
 | **URL til indgående webhook for Slack** | Webhooken for den kanal, der skal postes i. Den skal begynde med `https://hooks.slack.com/services/`. Slacks vejledning til at [oprette en](https://api.slack.com/messaging/webhooks) tager et par minutter. |
 | **Beskedtekst**               | Teksten, der skal sendes. Den sendes præcis, som du skriver den, så brug Slacks egen formatering: `*bold*`, `_italic_`, `~strikethrough~` og `<https://example.com|a link>`. En tekst, der er længere end én Slack-sektion (3.000 tegn), sendes som flere; ud over ti sektioner afkortes den og slutter med "… (truncated — see OneUptime for the full text)". |
+| **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
+| **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
 **Succes** udløses, når Slack tog imod beskeden, og **Fejl**, når Slack afviste den, med Slacks årsag i **Fejl**. Disse blokke poster gennem webhooken i deres indstillinger, ikke gennem dit projekts Slack-forbindelse.
 
@@ -119,8 +124,12 @@ Post en besked i en Microsoft Teams-kanal. Blokken hedder **Send besked til Team
 
 | Indstilling                    | Hvad den gør                                                                                                                                                                                                                                  |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tilsluttet Teams-team** | Valgfri. Et team fra dit tilsluttede Microsoft Teams-arbejdsområde eller et team-ID, som bruges sammen med en tilsluttet Teams-kanal. |
+| **Tilsluttet Teams-kanal** | Valgfri. En kanal fra dit tilsluttede Microsoft Teams-arbejdsområde eller et kanalnavn eller ID. Lad feltet stå tomt for at bruge en Teams Incoming Webhook URL nedenfor. |
 | **Teams-webhook-URL til indgående beskeder** | Kanalens webhook, der skal postes til, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts vejledning viser, hvordan du [opretter en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Beskedtekst**               | Teksten, der skal sendes. En besked, der er større, end en indgående webhook tager imod (cirka 12.000 tegn, målt som den sendes), afkortes og slutter med "… (truncated — see OneUptime for the full text)".                                    |
+| **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
+| **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
 ## Discord
 
@@ -130,6 +139,8 @@ Post en besked i en Discord-kanal via en indgående webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord-webhook-URL til indgående beskeder** | Kanalens webhook, en `https`-URL på `discord.com` eller `discordapp.com`.                                                                          |
 | **Beskedtekst**                 | Teksten, der skal sendes. En besked på mere end 2.000 tegn, Discords grænse, afkortes og slutter med "… (truncated — see OneUptime for the full text)". |
+| **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
+| **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
 ## Telegram
 

@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` یا نمونه خودمیزبان شما. اگر نمونه فقط HTTP دارد، از `http://` و پورتش استفاده کنید. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
 | `PROXMOX_CLUSTER_NAME` | بله | نام خوشه در OneUptime، که به‌صورت ویژگی منبع `proxmox.cluster.name` روی هر متریک مُهر زده می‌شود. ثابتش نگه دارید: تغییرش در آینده خوشه دومی ثبت می‌کند. پیش‌فرض آن `proxmox-cluster` است. |
 | `PVE_HOST` | بله | گرهی که صادرکننده خوشه را از API آن در Proxmox VE می‌خواند و عامل هوش مصنوعی از آن پرس‌وجو می‌کند، مانند `192.168.1.10`. تا وقتی API آن پاسخ نمی‌دهد، هر دو از گره بعدی در `PVE_NODES` استفاده می‌کنند که پاسخ می‌دهد. |
 | `PVE_NODES` | در یک خوشه | نشانی API خود هر گره، جداشده با ویرگول درون کروشه، مانند `[192.168.1.10,192.168.1.11,192.168.1.12]`. صادرکننده راه‌اندازی هنگام بوت، همتاسازی و اشتراک را فقط برای گرهی می‌خواند که از آن می‌پرسد، پس از هر گره به نوبت پرسیده می‌شود، و وقتی `PVE_HOST` از کار می‌افتد، عامل خوشه را از گره بعدی در این فهرست می‌خواند. پیش‌فرض فقط `PVE_HOST` است که برای یک گره تنها کافی است. |

@@ -48,7 +48,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,7 +63,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,7 +137,7 @@ Everything is ready. Begin running and processing data.
 | Variabel | Obligatorisk | Beskrivning |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, till exempel `https://oneuptime.com` eller din självhostade instans. Använd `http://` och dess port om instansen bara använder HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
 | `DOCKER_HOST_NAME` | Nej | Värdens namn i OneUptime. Standard är `docker-host`, så ge varje värd ett eget. |
 | `DOCKER_API_VERSION` | Nej | Den version av Docker Engine API som agenten talar. Tom som standard: agenten förhandlar fram den med daemonen, så varje Docker Engine från 20.10 och framåt fungerar. Sätt den bara för att låsa en version (se [Felsökning](#felsökning)). |
 | `ONEUPTIME_LOG_OPERATOR_1` till `ONEUPTIME_LOG_OPERATOR_5` | Nej | Egna collector-operatorer, en per variabel som JSON, för ett loggformat som agenten inte läser. Se [Läsa ditt eget loggformat](#läsa-ditt-eget-loggformat). |
@@ -222,7 +222,7 @@ Collectorn startar inte med en operator som den inte kan bygga, så kontrollera 
 ```bash
 docker run --rm \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   -e ONEUPTIME_LOG_OPERATOR_1 \
   oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
@@ -271,7 +271,7 @@ Värden finns kvar i OneUptime med de data den skickade. Om du inte längre beh�
 
 ## AI-agent
 
-Kommandona och Compose-filen ovan, Docker-agentens [`install.sh`](https://oneuptime.com/install/docker-agent) och [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) kör alla **Docker-AI-agenten**: en andra container, `oneuptime-docker-ai-agent` (imagen `oneuptime/resource-ai-agent:release`), som kör de skrivskyddade `docker`-kommandon som OneUptime AI ber om medan den undersöker en incident eller ett larm på den här värden — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — och, bara om du tillåter det, genomför åtgärder som att starta om en namngiven container. Den läser samma `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` och `DOCKER_HOST_NAME` som collectorn, så den betjänar exakt den här värden, och den visas på värdens sida **AI-agent** i OneUptime.
+Kommandona och Compose-filen ovan, Docker-agentens [`install.sh`](https://oneuptime.com/install/docker-agent) och [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) kör alla **Docker-AI-agenten**: en andra container, `oneuptime-docker-ai-agent` (imagen `oneuptime/resource-ai-agent:release`), som kör de skrivskyddade `docker`-kommandon som OneUptime AI ber om medan den undersöker en incident eller ett larm på den här värden — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — och, bara om du tillåter det, genomför åtgärder som att starta om en namngiven container. Den läser samma `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` och `DOCKER_HOST_NAME` som collectorn, så den betjänar exakt den här värden, och den visas på värdens sida **AI-agent** i OneUptime.
 
 - **AI-undersökningar är på som standard.** När agenten väl ansluter undersöker OneUptime AI incidenter och larm på den här värden med den, och värdens **Översikt** visar agentens status. För att stoppa sätter du `ONEUPTIME_AI_INVESTIGATION=false` där agenten körs (**Ändra** under **Vad AI får göra** på AI-agentsidan visar hur), eller utelämnar agenten.
 - Den är skrivskyddad om du inte startar den med `ONEUPTIME_AI_ALLOW_WRITES=true`; `ONEUPTIME_AI_WRITE_TARGETS` (till exempel `web-*,api-*`) begränsar vilka containrar en åtgärd får röra. Starta den också med `ONEUPTIME_AI_FIXES` för att ange hur åtgärder körs — `ask-for-approval` (en person godkänner varje åtgärd), `automatic` eller `bypass-approval` — och AI-agentsidan visar det skrivskyddat ([Vad AI får göra, inställt av agenten](/docs/ai/infrastructure-ai-agents#vad-ai-får-göra-satt-av-agenten)).
@@ -309,7 +309,7 @@ Agenten måste köras som root för att läsa `/var/run/docker.sock`. Kontroller
 :::details Värden visas som frånkopplad
 1. Kontrollera att agenten körs: `docker ps --filter name=oneuptime-docker-agent`
 2. Leta efter fel i dess loggar: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. Kontrollera `ONEUPTIME_URL` och `ONEUPTIME_SERVICE_TOKEN`: nyckeln måste vara en giltig intagningsnyckel som inte har inaktiverats.
+3. Kontrollera `ONEUPTIME_URL` och `ONEUPTIME_INGESTION_KEY`: nyckeln måste vara en giltig intagningsnyckel som inte har inaktiverats.
 4. Kontrollera att värden kan nå din OneUptime-URL över nätverket.
 :::
 

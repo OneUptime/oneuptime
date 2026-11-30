@@ -15,7 +15,7 @@ Cursor는 팀의 텔레메트리를 Cursor 자체 서버에서 내보냅니다. 
 | | 관리자 API 키 | OpenTelemetry Export |
 | --- | --- | --- |
 | Cursor 요금제 | Teams 또는 Enterprise | Enterprise |
-| 설정 위치 | OneUptime의 **제품 → AI / LLM → 연결** | Cursor 대시보드의 **Team Settings → OpenTelemetry Export** |
+| 설정 위치 | OneUptime의 **제품 → LLM 관측 가능성 → 연결** | Cursor 대시보드의 **Team Settings → OpenTelemetry Export** |
 | 들어오는 것 | 토큰, 요청, Cursor가 청구한 금액(시간, 사람, 모델별), Cursor를 쓰는 구성원 수 | 토큰, 추정 비용, 도구 호출, 요청마다 로그 이벤트 하나 |
 | 시작 시점 | 지난 30일, 이후 매시간 | 발생하는 대로, 켠 날부터 |
 | **사용량**에서 보이는 곳 | **공급자 계정** | **내 AI 호출** |
@@ -78,7 +78,7 @@ Cursor는 HTTP 위의 OTLP를 바이너리 protobuf로만 사용하며(gRPC도 J
 | 트레이스 | 아니요 |
 | 대상을 켜기 전의 모든 것 | 아니요 |
 
-따라서 OneUptime에서 Cursor는 `cursor.token.usage`와 `cursor.cost.usage`를 바탕으로 **제품 → AI / LLM** 의 **사용량** 탭에 표시되지만, 트레이스로 만들어지는 **호출** 이나 **대화** 에는 나타나지 않습니다. 요청별 세부 정보는 **로그** 탐색기의 `cursor.api.request` 이벤트입니다.
+따라서 OneUptime에서 Cursor는 `cursor.token.usage`와 `cursor.cost.usage`를 바탕으로 **제품 → LLM 관측 가능성** 의 **사용량** 탭에 표시되지만, 트레이스로 만들어지는 **호출** 이나 **대화** 에는 나타나지 않습니다. 요청별 세부 정보는 **로그** 탐색기의 `cursor.api.request` 이벤트입니다.
 
 ### 패밀리
 

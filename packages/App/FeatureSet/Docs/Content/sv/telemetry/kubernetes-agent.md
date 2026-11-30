@@ -903,7 +903,7 @@ Oavsett läge kräver en skrivning i kube-system, kube-public eller kube-node-le
 
 | Värde | Standard | Vad det gör |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Kör Kubernetes-AI-agenten med skrivskyddad RBAC (för hela klustret). `false` tar bort den. |
+| `aiAgent.enabled` | `false` | Kör Kubernetes-AI-agenten med skrivskyddad RBAC (för hela klustret). `false` tar bort den. |
 | `aiAgent.investigation` | osatt (`true`) | Om OneUptime AI kör skrivskyddad `kubectl` medan den undersöker. Klustrets AI-agentsida visar det skrivskyddat. |
 | `aiAgent.fixes` | osatt (`off`) | `off`, `ask-for-approval`, `automatic` eller `bypass-approval`. Varje nivå utom `off` ger skrivverben nedan. Klustrets AI-agentsida visar det skrivskyddat. |
 | `aiAgent.remediation.enabled` | `false` | Ersatt av `aiAgent.fixes`, och läses bara medan den är osatt. Ger också de skrivverb som OneUptime AI:s åtgärder använder: patch/update på Deployments, StatefulSets, DaemonSets, ReplicaSets (och deras scale-underresurs), Jobs, CronJobs, Pods och HPA:er; create på Jobs och HPA:er; delete bara på Pods och Jobs. Det ger aldrig Secrets, `exec`, `attach`, `port-forward`, CRD:er eller RBAC-skrivningar, så en ändring av någon annan typ — att ta bort en Deployment, märka en Service eller ConfigMap — misslyckas med `Forbidden` även när den är godkänd. |
@@ -1123,7 +1123,7 @@ Dessa är avstängda som standard eftersom de ökar belastningen. Slå bara på 
 | `ebpf.features.networkInterZoneMetrics` | Fördubblar nätverksflödesserierna |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Fler Prometheus-skrapjobb |
 
-Kostnadsobserverbarhet (`cost.enabled`) är i stället på som standard: tre små poddar, en kostnadsrad per container och timme, och en skrapning av en prisserie per nod, volym och lastbalanserare. Stäng av den med `--set cost.enabled=false` om du inte använder den.
+Kostnadsobserverbarhet (`cost.enabled`) är också av som standard: att slå på den lägger till tre små poddar, en kostnadsrad per container och timme och en skrapning av en prisserie per nod, volym och lastbalanserare. Slå på den med `--set cost.enabled=auto` (eller `--set profile=full`) när du vill använda den.
 
 ### Sampla spår i stället för att släppa dem
 

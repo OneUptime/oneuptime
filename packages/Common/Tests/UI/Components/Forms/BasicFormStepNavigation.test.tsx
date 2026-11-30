@@ -155,21 +155,15 @@ describe("BasicForm step navigation", () => {
     expect(screen.getByRole("status")).toHaveClass("lg:hidden");
   });
 
-  test("returns through a completed sidebar step or the Back button and preserves edits without submission", async () => {
+  test("returns through a completed sidebar step and preserves edits without a Back button or submission", async () => {
     const { user, handleSubmit }: RenderWizardResult = renderWizard();
     await enterName();
     await goNext(user);
     await screen.findByRole("textbox", { name: "Confirmation Text" });
 
-    expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-
-    await expectInputValue("Name", "Production");
-    expect(handleSubmit).not.toHaveBeenCalled();
-
-    // Sidebar step navigation continues to work as well.
-    await goNext(user);
-    await screen.findByRole("textbox", { name: "Confirmation Text" });
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
     await goToStep(user, "Details");
 
     await expectInputValue("Name", "Production");
@@ -313,7 +307,7 @@ describe("BasicForm step navigation", () => {
     expect(handleSubmit).not.toHaveBeenCalled();
   });
 
-  test("preserves progress and values through loading with Back disabled while loading", async () => {
+  test("preserves progress and values through loading without adding a Back button", async () => {
     const { user, rerender, view }: RenderWizardResult = renderWizard();
     await enterName();
     await goNext(user);
@@ -321,7 +315,9 @@ describe("BasicForm step navigation", () => {
     rerender(view({ isLoading: true }));
 
     expect(screen.getByRole("status")).toHaveTextContent("Step 2 of 2");
-    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
     rerender(view({ isLoading: false }));
     await goToStep(user, "Details");
     await expectInputValue("Name", "Production");
@@ -345,8 +341,10 @@ describe("BasicForm step navigation", () => {
     });
     expect(screen.getByRole("status")).toHaveTextContent("Step 3 of 3");
 
-    expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
+    await goToStep(user, "Confirmation");
     await expectInputValue("Confirmation Text", "Ready");
     expect(handleSubmit).not.toHaveBeenCalled();
   });

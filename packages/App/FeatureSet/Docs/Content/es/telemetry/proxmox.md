@@ -105,7 +105,7 @@ Crea un archivo `.env` junto a ellos. Contiene el secreto del token, así que ma
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ El script de instalación las escribe en `/opt/oneuptime-proxmox-agent/.env`; un
 | Variable | Obligatoria | Descripción |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sí | Tu URL de OneUptime, como `https://oneuptime.com` o tu instancia autoalojada. Usa `http://` y su puerto si la instancia solo admite HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
+| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
 | `PROXMOX_CLUSTER_NAME` | Sí | El nombre del clúster en OneUptime, marcado en cada métrica como el atributo de recurso `proxmox.cluster.name`. Mantenlo estable: cambiarlo más tarde registra un segundo clúster. Su valor predeterminado es `proxmox-cluster`. |
 | `PVE_HOST` | Sí | El nodo de cuya API de Proxmox VE el exportador lee el clúster y que consulta el agente de IA, como `192.168.1.10`. Mientras su API no responde, ambos usan el siguiente nodo de `PVE_NODES` que sí responde. |
 | `PVE_NODES` | En un clúster | La dirección de API propia de cada nodo, separada por comas y entre corchetes, como `[192.168.1.10,192.168.1.11,192.168.1.12]`. El exportador lee el inicio en el arranque, la replicación y la suscripción solo del nodo al que pregunta, así que se pregunta a cada nodo por turno, y el agente lee el clúster desde el siguiente de ellos cuando `PVE_HOST` cae. Por defecto es solo `PVE_HOST`, lo que basta para un único nodo. |

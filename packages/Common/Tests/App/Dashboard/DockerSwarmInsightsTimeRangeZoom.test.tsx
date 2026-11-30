@@ -158,6 +158,11 @@ function serveMetrics(): void {
       } as never);
     });
   jest
+    .spyOn(MetricUtil, "checkMetricsHaveExemplars")
+    .mockImplementation((): Promise<never> => {
+      return Promise.resolve({} as never);
+    });
+  jest
     .spyOn(MetricUtil, "fetchExemplars")
     .mockImplementation((): Promise<never> => {
       return Promise.resolve([] as never);

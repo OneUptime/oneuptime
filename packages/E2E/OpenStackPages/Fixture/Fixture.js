@@ -2320,6 +2320,16 @@ async function handleApi(method, options) {
   });
 
   if (method === "POST") {
+    if (parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")) {
+      const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+      return ok({
+        hasExemplars: Object.fromEntries(
+          names.map((name) => {
+            return [name, false];
+          }),
+        ),
+      });
+    }
     if (
       parsed.pathname.endsWith(
         `/monitor${MONITOR_RECOMMENDATION_COVERAGE_PATH}`,

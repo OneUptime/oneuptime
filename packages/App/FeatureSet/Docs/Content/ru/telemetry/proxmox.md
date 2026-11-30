@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | Ваш URL OneUptime, например `https://oneuptime.com`, или ваш собственный экземпляр. Если экземпляр работает только по HTTP, используйте `http://` и его порт. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `PROXMOX_CLUSTER_NAME` | Да | Имя кластера в OneUptime, проставляемое на каждую метрику как атрибут ресурса `proxmox.cluster.name`. Не меняйте его: изменение позже регистрирует второй кластер. По умолчанию `proxmox-cluster`. |
 | `PVE_HOST` | Да | Узел, через API Proxmox VE которого экспортёр читает кластер и к которому обращается ИИ-агент, например `192.168.1.10`. Пока его API не отвечает, оба используют следующий узел из `PVE_NODES`, который отвечает. |
 | `PVE_NODES` | В кластере | Собственный адрес API каждого узла, через запятую в квадратных скобках, например `[192.168.1.10,192.168.1.11,192.168.1.12]`. Экспортёр читает запуск при загрузке, репликацию и подписку только для узла, к которому обращается, поэтому к каждому узлу обращаются по очереди, а когда `PVE_HOST` выходит из строя, агент читает кластер через следующий из них. По умолчанию — только `PVE_HOST`, чего достаточно для одного узла. |

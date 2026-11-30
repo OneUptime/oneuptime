@@ -339,7 +339,7 @@ describe("the Exception Tracking page's section on finding and fixing new and ri
     expect(tabs).toContain('label: "AI"');
     expect(sideMenu).toContain('title: "AI"');
 
-    for (const item of ["Insights", "Logs", "Settings"]) {
+    for (const item of ["Insights", "Activity", "Settings"]) {
       expect(sideMenu).toContain(`title: "${item}"`);
       expect(section).toContain(`**Exceptions → AI → ${item}**`);
     }
@@ -430,7 +430,7 @@ describe("the Exception Tracking page's section on finding and fixing new and ri
       [...Object.values(ErrorClass)].sort(),
     );
     expect(section).toContain(
-      "- **Exceptions → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
+      "- **Exceptions → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
     );
   });
 

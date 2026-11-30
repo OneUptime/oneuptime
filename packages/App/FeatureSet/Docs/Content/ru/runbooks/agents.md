@@ -128,6 +128,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+Каждый OneUptime раздаёт скрипт установки своего релиза: команда ниже скачивает его с `https://oneuptime.com`, поэтому на самостоятельно размещённом OneUptime замените этот адрес на свой URL. Скрипт установки сначала сохраняется в файл `install.sh`, чтобы вы могли прочитать его перед запуском.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. Убедитесь, что агент подключён
 
 Вернитесь в **Сборники инструкций → Runner-ы**. В течение минуты после запуска контейнера **Статус** Runner-а должен показать **Подключено** со свежей **Последняя активность**. На собственной странице Runner-а карточка **Статус Runner-а** показывает его **Версия Runner-а** и **Хост**. Если он продолжает показывать **Никогда не подключался** или **Отключено**, см. [Устранение неполадок](#устранение-неполадок).

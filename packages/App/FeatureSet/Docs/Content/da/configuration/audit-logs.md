@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Åbn auditloggens indstillinger
 
-Gå til **Projektindstillinger → Auditlogs → Indstillinger**. **Auditlogs** er foldet sammen i sidemenuen fra start: klik på det for at åbne det.
+Gå til **Projektindstillinger → Sikkerhed → Auditlogs**, og åbn fanen **Indstillinger**. **Sikkerhed** er som udgangspunkt foldet sammen i sidemenuen: klik på den for at åbne den.
 
 ### Rediger indstillingerne
 
@@ -60,7 +60,7 @@ En ændring af disse indstillinger træder i kraft inden for et minut.
 
 ## Læs auditloggen
 
-**Projektindstillinger → Auditlogs → Auditlogs** viser hver post i projektet, de nyeste først:
+**Projektindstillinger → Sikkerhed → Auditlogs** viser hver post i projektet, nyeste først:
 
 | Kolonne | Hvad den viser |
 | --- | --- |

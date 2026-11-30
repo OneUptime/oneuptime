@@ -140,11 +140,9 @@ test("browsing lists the actions and products, not every page; a page opened fro
   let input: Locator = await openSearch(page);
 
   await expect(page.getByRole("group", { name: "Actions" })).toBeVisible();
-  // No row is the SSO page (Project Settings' description names SSO).
+  // No row is the SSO page; empty-query browsing shows Essentials (#11668).
   await expect(options(page).filter({ hasText: /^SSO/ })).toHaveCount(0);
-  await expect(
-    options(page).filter({ hasText: /^Project Settings/ }),
-  ).toHaveCount(1);
+  await expect(options(page).filter({ hasText: /^Monitors/ })).toHaveCount(1);
 
   await input.fill("sso");
   await expect(options(page).first()).toContainText("SSO");
@@ -375,7 +373,7 @@ const answerWithAcmeStatus: (page: Page) => Promise<void> = async (
   );
 };
 
-test("'status page sso' offers each status page's Single Sign-On, and choosing it opens it", async ({
+test("'status page sso' offers each status page's Access & Security, and choosing it opens it", async ({
   page,
 }: {
   page: Page;
@@ -385,16 +383,16 @@ test("'status page sso' offers each status page's Single Sign-On, and choosing i
   await input.fill("status page sso");
 
   const row: Locator = page.getByTestId(
-    `command-palette-option-record-pages-status-pages-${STATUS_PAGE_ID}-STATUS_PAGE_VIEW_SSO`,
+    `command-palette-option-record-pages-status-pages-${STATUS_PAGE_ID}-STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS`,
   );
-  await expect(row).toContainText("Single Sign-On");
+  await expect(row).toContainText("Access & Security");
   await expect(row).toContainText("Acme Status");
-  await expect(row).toContainText("Security");
+  await expect(row).toContainText("Advanced");
   await expectNoSidewaysScroll(page);
 
   await row.click();
   await expect(page.getByTestId("current-route")).toHaveText(
-    `${projectPath}/status-pages/${STATUS_PAGE_ID}/sso`,
+    `${projectPath}/status-pages/${STATUS_PAGE_ID}/authentication-settings`,
   );
 });
 
@@ -412,12 +410,12 @@ test("on a status page, 'advanced settings' and 'sso' open its own pages first",
   await expect(options(page).first()).toContainText("Acme Status");
 
   await input.fill("sso");
-  await expect(options(page).first()).toContainText("Single Sign-On");
+  await expect(options(page).first()).toContainText("Access & Security");
   await expect(options(page).first()).toContainText("Acme Status");
 
   await input.press("Enter");
   await expect(page.getByTestId("current-route")).toHaveText(
-    `${projectPath}/status-pages/${STATUS_PAGE_ID}/sso`,
+    `${projectPath}/status-pages/${STATUS_PAGE_ID}/authentication-settings`,
   );
 });
 

@@ -50,6 +50,8 @@ Projektejere og Projektadministratorer kan også klikke på sonden: kortet **Set
 
 Kør den på den valgte maskine med sondens ID og nøgle. Hvis du selv hoster OneUptime, så sæt `ONEUPTIME_URL` til din installations URL i stedet for `https://oneuptime.com`.
 
+Hver OneUptime leverer installationsscriptet fra sin egen udgivelse: kommandoen nedenfor henter det fra `https://oneuptime.com`, så på en selvhostet OneUptime erstatter du det med din egen URL. Installationsscriptet gemmes først som `install.sh`, så du kan læse det, før du kører det.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Anvend den derefter med `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Med værtsnetværk (`--network host`, `network_mode: host`) bruger sonden værtens eget netværk, IPv6 inklusive. Læs [Overvåg IPv6-destinationer](#overvåg-ipv6-destinationer), før du kører den uden værtsnetværk.
@@ -354,9 +364,9 @@ De grænser, en syntetisk monitor kører inden for (hvor mange ad gangen, deres 
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Frist for hver forespørgsel, sonden sender til OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Log en advarsel for forespørgsler til OneUptime, der er langsommere end dette. |
 | `PROBE_HOST_IP_ADDRESSES` | ingen | Værtens IP-adresser, adskilt af kommaer, for en sonde uden værtens netværk: angivet ved siden af sondens egne, hver gang den melder sig. Se [Kør sonden](#kør-sonden). |
-| `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimum antal kontrolresultater, proben samler i én batchforespørgsel til OneUptime, fra 1 til 200. |
-| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder, før proben sender en delvis batch med kontrolresultater, fra 0 til 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimum antal usendte kontrolresultater i hukommelsen på proben, mens OneUptime har travlt, fra 1 til 50000. |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimum antal kontrolresultater, sonden samler i én batchforespørgsel til OneUptime, fra 1 til 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder, før sonden sender en delvis batch med kontrolresultater, fra 0 til 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimum antal usendte kontrolresultater i hukommelsen på sonden, mens OneUptime har travlt, fra 1 til 50000. |
 
 ### Netværks-discovery
 

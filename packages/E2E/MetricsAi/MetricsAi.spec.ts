@@ -173,7 +173,7 @@ function tabsOf(page: Page): Locator {
 async function expectAiSection(
   page: Page,
   testInfo: TestInfo,
-  current: "Insights" | "Logs" | "Settings",
+  current: "Insights" | "Activity" | "Settings",
 ): Promise<void> {
   const tabs: Locator = tabsOf(page);
 
@@ -195,7 +195,7 @@ async function expectAiSection(
     name: "Pages in this section",
   });
 
-  for (const item of ["Insights", "Logs", "Settings"]) {
+  for (const item of ["Insights", "Activity", "Settings"]) {
     await expect(menu.getByRole("link", { name: item })).toBeVisible();
   }
 
@@ -1438,7 +1438,7 @@ test.describe("Metrics → AI → Logs", () => {
           automatic.getByTestId("telemetry-ai-log-verdict"),
         ).toHaveCount(0);
 
-        await expectAiSection(page, testInfo, "Logs");
+        await expectAiSection(page, testInfo, "Activity");
 
         if (isPhone(testInfo)) {
           await expectNoSidewaysScroll(page);
@@ -1490,7 +1490,7 @@ test.describe("Metrics → AI → Logs", () => {
 
     await page.goto(`${AI}/logs?aiLogs=fail`);
     await expect(
-      page.getByText("Could not load the AI logs", { exact: false }),
+      page.getByText("Could not load the AI activity", { exact: false }),
     ).toBeVisible({ timeout: 60000 });
   });
 });

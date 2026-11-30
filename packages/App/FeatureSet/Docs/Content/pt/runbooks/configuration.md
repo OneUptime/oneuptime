@@ -87,7 +87,7 @@ Para saber como funções e permissões granulares se combinam, consulte [Usuár
 
 ## Fila e worker
 
-As execuções de runbook rodam na fila BullMQ `Runbook`. Cada processo Worker roda até 25 execuções ao mesmo tempo; o número é fixo no código, não definido por uma variável de ambiente.
+As execuções de runbook rodam na fila BullMQ `Runbook`. Cada processo Worker executa até 25 execuções simultaneamente por padrão; defina `RUNBOOK_CONCURRENCY` para aumentar ou diminuir esse limite.
 
 Quando uma etapa manual é marcada pela API, a execução volta para a fila para continuar a partir da próxima etapa. Ela espera como `Scheduled` até que um Worker a retome, e uma execução na fila nunca falha por esperar.
 

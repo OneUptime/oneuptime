@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | 變數 | 必要 | 說明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自行託管執行個體。如果執行個體只支援 HTTP，請使用 `http://` 及其連接埠。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
 | `CEPH_CLUSTER_NAME` | 否 | 叢集在 OneUptime 中的名稱，會作為 `ceph.cluster.name` 資源屬性加到每個指標上。請保持不變：之後變更它會註冊另一個叢集。預設為 `ceph`。 |
 | `CEPH_MGR_ENDPOINTS` | 是 | 每個 mgr 常駐程式，寫成放在方括號中、以逗號分隔的 `host:port` 清單，例如 `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`。安裝指令碼會為你加上方括號。 |
 | `CEPH_AGENT_CONTAINER_NAME` | 否 | Collector 的容器名稱。預設為 `oneuptime-ceph-agent`。同一台機器上第二個叢集的代理程式需要自己的容器名稱：請參閱 [監控多個叢集](#監控多個叢集)。除非你自行設定，否則安裝指令碼會依新代理程式的資料夾為其容器命名，並在你再次執行指令碼時保留這些名稱。 |

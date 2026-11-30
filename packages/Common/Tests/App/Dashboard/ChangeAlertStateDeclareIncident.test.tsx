@@ -19,6 +19,7 @@ import React, { ReactElement } from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getListMock: MockFunction = getJestMockFunction();
+const createMock: MockFunction = getJestMockFunction();
 const modelFormModalMock: MockFunction = getJestMockFunction();
 
 jest.mock("react-i18next", () => {
@@ -44,6 +45,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     default: {
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
+      },
+      create: (...args: Array<unknown>) => {
+        return createMock(...args);
       },
     },
   };
@@ -407,6 +411,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   getListMock.mockReset();
+  createMock.mockReset();
   modelFormModalMock.mockReset();
   jest.restoreAllMocks();
 });
@@ -538,17 +543,17 @@ describe("ChangeAlertState Declare Incident button", () => {
       expect(screen.queryByTestId("alert-state-placeholder")).toBeNull();
     });
 
-    test("leaves Acknowledge opening its own modal", async () => {
+    test("leaves Resolve opening its own modal", async () => {
       respondForAlert();
 
       renderAlertHeader();
 
       await waitForHeader();
 
-      fireEvent.click(document.getElementById(ACKNOWLEDGE_ID)!);
+      fireEvent.click(document.getElementById(RESOLVE_ID)!);
 
       expect(screen.getByTestId("state-change-modal")).toHaveTextContent(
-        "Acknowledge Alert / Acknowledge",
+        "Resolve Alert / Resolve",
       );
       expect(navigateSpy).not.toHaveBeenCalled();
     });
@@ -556,6 +561,10 @@ describe("ChangeAlertState Declare Incident button", () => {
 
   test("stays in the row, after Resolve, once the alert is acknowledged from the header", async () => {
     respondForAlert();
+    createMock.mockImplementation(async () => {
+      alertStage = "acknowledged";
+      return { data: {} };
+    });
 
     const onActionComplete: MockFunction = getJestMockFunction();
 
@@ -565,19 +574,11 @@ describe("ChangeAlertState Declare Incident button", () => {
 
     expect(actionIds()).toEqual([ACKNOWLEDGE_ID, RESOLVE_ID, DECLARE_ID]);
 
-    fireEvent.click(document.getElementById(ACKNOWLEDGE_ID)!);
-
-    const modalProps: { onSuccess: () => Promise<void> } = modelFormModalMock
-      .mock.calls[modelFormModalMock.mock.calls.length - 1]![0] as {
-      onSuccess: () => Promise<void>;
-    };
-
-    alertStage = "acknowledged";
-
     await act(async () => {
-      await modalProps.onSuccess();
+      fireEvent.click(document.getElementById(ACKNOWLEDGE_ID)!);
     });
 
+    expect(createMock).toHaveBeenCalledTimes(1);
     expect(onActionComplete).toHaveBeenCalledTimes(1);
     expect(actionIds()).toEqual([RESOLVE_ID, DECLARE_ID]);
     expect(getDeclareButton()).toBeEnabled();

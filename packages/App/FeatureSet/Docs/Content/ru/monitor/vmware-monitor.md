@@ -32,7 +32,7 @@ flowchart TB
 
 ## Перед началом работы
 
-- **Соберите метрики vCenter** с помощью [VMware Agent](/docs/telemetry/vmware) или [без агента](/docs/telemetry/vmware-agentless). Оба способа используют пользователя vSphere с ролью **Read-Only** на объекте vCenter верхнего уровня с отмеченным флажком **Propagate to children**. Агент читает `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` и `VCENTER_PASSWORD`.
+- **Соберите метрики vCenter** с помощью [VMware Agent](/docs/telemetry/vmware) или [без агента](/docs/telemetry/vmware-agentless). Оба способа используют пользователя vSphere с ролью **Read-Only** на объекте vCenter верхнего уровня с отмеченным флажком **Propagate to children**. Агент читает `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` и `VCENTER_PASSWORD`.
 - **Убедитесь, что vCenter зарегистрирован.** Он появляется в разделе **Продукты → Инфраструктура → VMware → Все vCenter**: через агент — под именем из его `VMWARE_VCENTER_NAME` после первого полного сбора; без агента — с момента подключения.
 
 ## Создание монитора VMware

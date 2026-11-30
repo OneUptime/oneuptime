@@ -32,7 +32,7 @@ flowchart TB
 
 ## Før du begynder
 
-- **Indsaml vCenterets metrikker**, med [VMware Agent](/docs/telemetry/vmware) eller [uden en agent](/docs/telemetry/vmware-agentless). Begge bruger en vSphere-bruger med rollen **Read-Only** på det øverste vCenter-objekt, med **Propagate to children** markeret. Agenten læser `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` og `VCENTER_PASSWORD`.
+- **Indsaml vCenterets metrikker**, med [VMware Agent](/docs/telemetry/vmware) eller [uden en agent](/docs/telemetry/vmware-agentless). Begge bruger en vSphere-bruger med rollen **Read-Only** på det øverste vCenter-objekt, med **Propagate to children** markeret. Agenten læser `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` og `VCENTER_PASSWORD`.
 - **Tjek, at vCenteret er registreret.** Det vises under **Produkter → Infrastruktur → VMware → Alle vCenter**: via agenten, opkaldt efter dens `VMWARE_VCENTER_NAME`, efter dens første fulde indsamling; uden agent fra det øjeblik, du forbinder det.
 
 ## Opret en VMware-monitor

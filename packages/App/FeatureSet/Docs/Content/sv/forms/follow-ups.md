@@ -1,6 +1,6 @@
 # Följa upp en inlämning
 
-Med **Uppföljning** påslagen kan de som skickar ett formulär följa det de skickade. Var och en får en privat länk till sin förfrågan via e-post, där de ser hur det går, läser ditt teams svar, skriver tillbaka med filer och lägger till andra som bör följa den. Ditt team svarar från sidan för den incident, varning eller underhållshändelse som formuläret skapade.
+Med **Uppföljning** påslagen kan de som skickar ett formulär följa det de skickade. Var och en får en privat länk till sin förfrågan via e-post, där de ser hur det går, läser ditt teams svar, skriver tillbaka med filer och lägger till andra som bör följa den. Ditt team svarar från sidan för den incident, det larm eller den underhållshändelse som formuläret skapade.
 
 ## Slå på uppföljning
 

@@ -161,6 +161,9 @@ describe("the start view leads with what people use", () => {
       "Merge JSON",
       "Update Zabbix Problem",
       "Execute Workflow",
+      "Run Runbook",
+      "Transform Data",
+      "For Each (Loop)",
       "Sleep",
       // The pictures a record's Markdown shows, for an email to attach (#11256).
       "Get Files From Markdown",
@@ -206,14 +209,14 @@ describe("the start view leads with what people use", () => {
 
     /*
      * Everything on the start view, in all: a short list, whatever the
-     * catalog holds - some forty, the hand-written steps and the common
-     * resources (41 with the steps the simpler templates are built from).
+     * catalog holds - some forty-odd, the hand-written steps and the common
+     * resources (47 with Run Runbook, Transform Data, and For Each).
      */
     expect(
       within(screen.getByTestId("workflow-component-picker")).getAllByRole(
         "button",
       ).length,
-    ).toBeLessThan(45);
+    ).toBeLessThan(55);
   });
 
   it("describes every step it shows", () => {

@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Everything is ready. Begin running and processing data.
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你自托管的实例。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `OPENSTACK_CLOUD_NAME` | 是 | 云在 OneUptime 中的名称，作为 `openstack.cloud.name` 资源属性标记在每个指标上。请保持稳定：更改它会注册一朵新的云。默认为 `openstack`。 |
 | `OPENSTACK_AUTH_URL` | 随附的 exporter | 对安装脚本的一个回答：Keystone 认证 URL。如果缺少 `/v3`，会自动补上。 |
 | `OPENSTACK_EXPORTER_CLOUDS` | 是 | 区域，放在方括号中，例如 `[RegionOne,RegionTwo]`，每个都是一个 `clouds.yaml` 条目的名称。默认为 `[RegionOne]`。 |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-不带参数时，脚本会检查这台机器，无法判断时会询问。它会询问你的 OneUptime URL、摄取密钥、云的名称（必须是云在 OneUptime 中的名称），以及这台机器所服务的区域。每个回答也都可以作为环境变量提供，所以对整批机器运行时不会有任何提问：`ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME` 和 `OPENSTACK_LOGS_PROFILE`。再次运行它就是升级，并会保留所有回答。
+不带参数时，脚本会检查这台机器，无法判断时会询问。它会询问你的 OneUptime URL、摄取密钥、云的名称（必须是云在 OneUptime 中的名称），以及这台机器所服务的区域。每个回答也都可以作为环境变量提供，所以对整批机器运行时不会有任何提问：`ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME` 和 `OPENSTACK_LOGS_PROFILE`。再次运行它就是升级，并会保留所有回答。
 
 | 变量 | 用途 |
 | --- | --- |

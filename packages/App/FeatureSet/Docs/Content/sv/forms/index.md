@@ -99,11 +99,11 @@ Under **Dela** kopierar du länken och skickar den till dem som ska använda for
 | **Bygg** | Formulärets namn och beskrivning, dess **Varumärke** (logotyp och favicon, hopfällt) och redigeraren: dess frågor, frågepaletten och **Förhandsgranskning**. |
 | **Mallar** | Namngivna uppsättningar av svar som man kan börja formuläret från, hur var och en ställer frågorna, den som formuläret öppnas med och varje malls egen länk. |
 | **Vid inlämning** | Vad varje inlämning skapar och hur varje fält i den fylls i. **Redigera inställningar** ändrar standardvärdena och det som alltid gäller. |
+| **Inlämningar** | Varje inlämning via formuläret, den senaste först, med dess svar och det som den skapade. |
 | **Dela** | **Tar emot inlämningar**, **Delningslänk**, **Vem som kan öppna det här formuläret**, meddelandet efter inlämning och, under **Fler inställningar**, **IP-tillåtelselista**. |
 | **Anpassade domäner** | Formulärets egna domäner, som `report.acme.com`, med deras DNS-poster och certifikat. Se [Anpassade domäner](/docs/forms/sharing-and-security#anpassade-domäner). |
 | **Privata användare** | De personer som får logga in för att öppna formuläret, när bara personer som loggar in kan öppna det. Se [Bara personer som loggar in](/docs/forms/sharing-and-security#bara-personer-som-loggar-in). |
 | **Enkel inloggning** | De SAML- och OpenID Connect-identitetsleverantörer som loggar in personer i formuläret, och **Kräv SSO för inloggning**. |
-| **Inlämningar** | Varje inlämning via formuläret, den senaste först, med dess svar och det som den skapade. |
 | **Duplicera formulär** | Under **Avancerad**: en kopia av formuläret, namngiven åt dig, med dess frågor, mallar, inställningar under Vid inlämning, varumärke, tackmeddelande och IP-tillåtelselista, och en egen länk. Kopian är avstängd från början och öppnas i sin redigerare. |
 | **Granskningsloggar** | Under **Avancerad**: varje ändring av formuläret, dess anpassade domäner och dess inlämningar, vem som gjorde den och när. |
 | **Ta bort formulär** | Borttagning av formuläret, under **Avancerad**. Dess inlämningar tas bort med det; de incidenter och händelser som det skapade gör det inte. |

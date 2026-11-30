@@ -32,15 +32,14 @@ flowchart LR
 
 | Sezione | Pagine | Dove leggere di più |
 | --- | --- | --- |
-| **Base** | **Progetto**, **Prodotti**, **Etichette** | [I dettagli del progetto](#i-dettagli-del-progetto), [Nomi univoci](#nomi-univoci), [Prodotti](#prodotti), [Etichette](#etichette) |
-| **Area di lavoro** | **Slack**, **Microsoft Teams**, **Mattermost**, **Videochiamate** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videochiamate](/docs/workspace-connections/video-calls) |
-| **Telemetria e APM** | **Chiavi di acquisizione**, **Conservazione dei dati**, **Utilizzo** | [Chiavi di acquisizione](/docs/telemetry/ingestion-keys), [Conservazione dei dati](/docs/telemetry/data-retention), [Utilizzo della telemetria](/docs/telemetry/usage) |
+| **Base** | **Progetto**, **Prodotti**, **Etichette**, **Connetti sorgenti dati** | [I dettagli del progetto](#i-dettagli-del-progetto), [Nomi univoci](#nomi-univoci), [Prodotti](#prodotti), [Etichette](#etichette) |
+| **Area di lavoro** | **Slack**, **Microsoft Teams**, **Mattermost**, **Regole di notifica**, **Videochiamate** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videochiamate](/docs/workspace-connections/video-calls) |
+| **Telemetria e APM** | **Chiavi di acquisizione**, **Conservazione dei dati**, **Privacy e oscuramento**, **Utilizzo** | [Chiavi di acquisizione](/docs/telemetry/ingestion-keys), [Conservazione dei dati](/docs/telemetry/data-retention), [Filtri di scarto e regole di mascheramento](/docs/telemetry/drop-filters-and-scrub-rules), [Utilizzo della telemetria](/docs/telemetry/usage) |
 | **Notifiche** | **Canali di notifica**, **Log di notifica**, **App mobili** | [Notifiche](#notifiche) |
-| **IA** | **Funzionalità IA**, **Provider LLM**, **Server MCP esterni**, **Crediti IA**, **Risultati IA**, **Log IA**, **Server MCP** | [Provider LLM](/docs/ai/llm-provider), [Server MCP esterni](/docs/ai/external-mcp-servers), [Server MCP](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#controllo-dei-costi) |
+| **IA** | **Funzionalità IA**, **Provider LLM**, **Crediti IA**, **Server MCP**, **Server MCP esterni**, **Risultati IA**, **Attività IA** | [Provider LLM](/docs/ai/llm-provider), [Server MCP esterni](/docs/ai/external-mcp-servers), [Server MCP](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#controllo-dei-costi) |
 | **Avanzato** | **Domini**, **Chiavi API**, **Importa da un altro strumento** | [Domini personalizzati](/docs/status-pages/branding-and-domains#domini-personalizzati), [Chiavi API](/docs/permissions/index#chiavi-api), [Migrare da Opsgenie](/docs/moving-to-oneuptime/opsgenie) e le altre guide alla migrazione |
-| **Sicurezza** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **Fatturazione e fatture** | **Fatturazione**, **Fatture** | [Fatturazione e utilizzo](/docs/configuration/billing) |
-| **Log di audit** | **Log di audit**, **Impostazioni**, **Esporta** | [Log di audit](/docs/configuration/audit-logs), [Esportazione del log di audit](/docs/configuration/audit-log-export) |
+| **Sicurezza** | **SSO**, **SCIM**, **Log di audit** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [Log di audit](/docs/configuration/audit-logs), [Esportazione del log di audit](/docs/configuration/audit-log-export) |
 | **Zona pericolosa** | **Elimina progetto** | [Eliminare il progetto](#eliminare-il-progetto) |
 
 **Fatturazione e fatture** e **Crediti IA** esistono solo su OneUptime Cloud: un'installazione self-hosted non ha fatturazione.

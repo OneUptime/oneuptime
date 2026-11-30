@@ -155,7 +155,7 @@ describe("the Ask AI page says which to ask for, and what an alert rule is", () 
    * is still a monitor a person creates, as the page and the prompt both
    * say.
    */
-  test("Ask AI sets up website and API monitors and a service's recommended ones: the toolbox's monitor writers are set_up_website_monitoring and set_up_service_monitor", () => {
+  test("Ask AI sets up website and API monitors, SSL/port/ping/metric/log monitors, and a service's recommended ones", () => {
     const monitorWriters: Array<string> = AIToolbox.getTools()
       .filter((tool: ObservabilityTool): boolean => {
         return (
@@ -170,10 +170,11 @@ describe("the Ask AI page says which to ask for, and what an alert rule is", () 
       });
 
     expect(PARAGRAPH).toContain(
-      "Ask AI sets up website and API monitors, and a service's recommended monitors (see [Set things up](#set-things-up)).",
+      "Ask AI sets up website and API monitors, SSL certificate, TCP port, ping, metric, and log monitors, and a service's recommended monitors (see [Set things up](#set-things-up)).",
     );
     expect(monitorWriters).toEqual([
       "set_up_website_monitoring",
+      "set_up_monitor",
       "set_up_service_monitor",
     ]);
     expect(
@@ -183,6 +184,15 @@ describe("the Ask AI page says which to ask for, and what an alert rule is", () 
         properties: expect.objectContaining({
           address: expect.anything(),
           isApi: expect.anything(),
+        }),
+      }),
+    );
+    expect(AIToolbox.getToolByName("set_up_monitor")?.inputSchema).toEqual(
+      expect.objectContaining({
+        properties: expect.objectContaining({
+          kind: expect.objectContaining({
+            enum: ["ssl", "port", "ping", "metric", "log"],
+          }),
         }),
       }),
     );
@@ -199,10 +209,10 @@ describe("the Ask AI page says which to ask for, and what an alert rule is", () 
       }),
     );
     expect(INCIDENTS_ALERTS_AND_MONITORS_SECTION).toContain(
-      "The monitors a tool here sets up watch a website or API address (set_up_website_monitoring), and a service that sends telemetry, with the monitors its Recommendations recommend",
+      "The monitors a tool here sets up watch a website or API address (set_up_website_monitoring), an SSL certificate, TCP port, ping target, metric threshold, or log filter (set_up_monitor), and a service that sends telemetry, with the monitors its Recommendations recommend",
     );
     expect(INCIDENTS_ALERTS_AND_MONITORS_SECTION).toContain(
-      'For any other condition ("alert me when memory goes above 75%") no tool here creates one',
+      "For any other specialized monitor type (such as Synthetic, Host, Kubernetes, or DNS) no tool here creates one",
     );
   });
 
@@ -211,7 +221,7 @@ describe("the Ask AI page says which to ask for, and what an alert rule is", () 
       "Asked for another kind, it says so, checks the value now, and offers to raise an alert if it is already over.",
     );
     expect(INCIDENTS_ALERTS_AND_MONITORS_SECTION).toContain(
-      "say so plainly, read the condition now with the metric tools, and if it holds now, offer to raise an alert about it",
+      "say so plainly, read the condition now with the relevant telemetry tools, and if it holds now, offer to raise an alert about it",
     );
   });
 

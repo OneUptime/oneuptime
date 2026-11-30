@@ -82,8 +82,7 @@ Nella scheda **Metodi di pagamento**, fai clic su **Aggiungi metodo di pagamento
 Inserisci i dati di pagamento e fai clic su **Save payment method**. Il metodo che aggiungi diventa quello predefinito, e aggiungerne uno attiva l'utilizzo a consumo. Non cambia il tuo piano.
 :::
 
-- **Imposta come predefinito** rende un altro metodo dell'elenco quello su cui vengono addebitate le fatture.
-- **Re-sync Autopay**, sul metodo predefinito, corregge un rinnovo che addebita ancora una carta vecchia.
+- **Imposta come predefinito** rende un altro metodo dell'elenco quello su cui vengono addebitate le fatture e i rinnovi dell'abbonamento.
 - Il progetto tiene sempre almeno un metodo di pagamento: aggiungine un altro prima di eliminare l'ultimo.
 
 ## Indirizzo di fatturazione ed email delle fatture

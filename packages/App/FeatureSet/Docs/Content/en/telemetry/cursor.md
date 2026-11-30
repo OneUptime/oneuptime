@@ -15,7 +15,7 @@ Cursor exports its team's telemetry from Cursor's own servers. A team admin adds
 | | Admin API key | OpenTelemetry Export |
 | --- | --- | --- |
 | Cursor plan | Teams or Enterprise | Enterprise |
-| Set up | In OneUptime, under **Products → AI / LLM → Connect** | In Cursor's dashboard, under **Team Settings → OpenTelemetry Export** |
+| Set up | In OneUptime, under **Products → LLM Observability → Connect** | In Cursor's dashboard, under **Team Settings → OpenTelemetry Export** |
 | What arrives | Tokens, requests and what Cursor charged, by hour, person and model, and how many members use Cursor | Tokens, estimated cost and tool calls, and a log event per request |
 | From when | The last 30 days, then every hour | As it happens, from the day you enable it |
 | Shows in **Usage** under | **Provider accounts** | **Your AI calls** |
@@ -78,7 +78,7 @@ Cursor speaks OTLP over HTTP with binary protobuf only (no gRPC, no JSON), which
 | Traces | No |
 | Anything from before you enabled the destination | No |
 
-So in OneUptime, Cursor shows on the **Usage** tab of **Products → AI / LLM**, from `cursor.token.usage` and `cursor.cost.usage`, but never in **Calls** or **Conversations**, which are built from traces. The per-request detail is the `cursor.api.request` event in the **Logs** explorer.
+So in OneUptime, Cursor shows on the **Usage** tab of **Products → LLM Observability**, from `cursor.token.usage` and `cursor.cost.usage`, but never in **Calls** or **Conversations**, which are built from traces. The per-request detail is the `cursor.api.request` event in the **Logs** explorer.
 
 ### Families
 

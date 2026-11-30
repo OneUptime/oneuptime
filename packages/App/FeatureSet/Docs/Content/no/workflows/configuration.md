@@ -141,7 +141,7 @@ Hva som logges:
 
 - Loggen til kjøringen skjuler blokkens **Systeminstruksjoner**, **Prompt**, **Kontekst** og **Svar**. Senere blokker kan fortsatt bruke dem under kjøringen, og en blokk du setter en av dem inn i, logger den etter sine egne regler, så å sette en inn er et valg om å vise den.
 - Leverandøren, modellen, antall tokener, **LLM-logg-ID** og en trygg feilmelding forblir synlige, for drift og fakturering. Den rå feilen fra en leverandør holdes utenfor alle logger, fordi en leverandør kan gjenta forespørselen i den.
-- Hvert kall står under **Prosjektinnstillinger → KI → AI-logger** med leverandør, modell, status, tokener, kostnad og fakturering, uten prompten, svaret eller den rå feilen.
+- Hvert kall står under **Prosjektinnstillinger → KI → KI-aktivitet** med leverandør, modell, status, tokener, kostnad og fakturering, uten prompten, svaret eller den rå feilen.
 
 Hva blokken krever, og hva den koster:
 

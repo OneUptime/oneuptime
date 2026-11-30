@@ -1747,6 +1747,8 @@ test.describe("the header's actions", () => {
     await expect(menu.getByRole("menuitem")).toHaveText([
       "Resolve in next release",
       "Create monitor",
+      "Add to dashboard",
+      "Declare incident",
     ]);
     await screenshot(page, "exception-header-more");
 

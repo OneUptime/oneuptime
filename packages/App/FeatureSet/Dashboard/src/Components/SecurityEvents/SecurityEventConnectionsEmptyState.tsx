@@ -84,7 +84,7 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
   return (
     <div
       id={SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}
-      className="mx-auto w-full max-w-5xl py-2 text-left sm:px-6"
+      className="mx-auto w-full max-w-5xl py-2 text-left sm:px-4 lg:px-2"
     >
       <div className="flex flex-col items-center text-center">
         <div

@@ -521,7 +521,13 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
   it("finds the Slack, Microsoft Teams and Mattermost pages, and Video Calls, under Project Settings > Workspace, as the settings menu lists them", () => {
     expect(
       menuSectionItems(readSource("settingsSideMenu"), "Workspace"),
-    ).toEqual(["Slack", "Microsoft Teams", "Mattermost", "Video Calls"]);
+    ).toEqual([
+      "Slack",
+      "Microsoft Teams",
+      "Mattermost",
+      "Notification Rules",
+      "Video Calls",
+    ]);
 
     expect(englishPage(SLACK)).toContain(
       "**Project Settings** > **Workspace** > **Slack**",

@@ -294,6 +294,7 @@ const RECORDS = {
   Dashboard: () => [DASHBOARD],
   Label: () => [LABEL],
   StatusPageCustomField: () => [],
+  StatusPageSubscriber: () => [],
   StatusPageResource: () => (params.get("firststep") === "1" ? [] : [{}]),
   StatusPageDomain: () => {
     return [

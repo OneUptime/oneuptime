@@ -58,10 +58,10 @@ Aprite **Avvisi** dal menu **Prodotti** nella barra superiore. L'elenco degli av
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | **Avvisi**         | **Tutti gli avvisi** e **Avvisi attivi**, il cui badge rosso conta gli avvisi non ancora risolti.                          |
 | **Episodi** | **Tutti gli episodi** e **Episodi attivi**: avvisi correlati, raggruppati in un unico problema su cui lavorare. |
-| **IA**             | **Insight**, **Log** e **Impostazioni**: che cosa OneUptime AI ha imparato dai vostri avvisi, tutto ciò che ha fatto e che cosa può fare. |
+| **IA**             | **Insight**, **Attività** e **Impostazioni**: che cosa OneUptime AI ha imparato dai vostri avvisi, tutto ciò che ha fatto e che cosa può fare. |
 | **Area di lavoro** | **Slack**, **Microsoft Teams** e **Mattermost**, a seconda di ciò che il progetto ha collegato, o **Collega un'area di lavoro** quando non ne ha nessuno. |
-| **Regole**         | **Regole di raggruppamento**, **Regole di reperibilità**, **Regole degli incidenti**, **Regole del proprietario**, **Regole di runbook**, **Regole di privacy**, **Regole etichette**, **Regole dei promemoria**, **Log di audit**. |
-| **Impostazioni**   | **Stato avviso**, **Gravità avviso**, **Modelli di note**, **Campi personalizzati**, **Misurazioni**, **Appartenenza agli episodi**, **Numerazione**, **Conservazione dei dati**. |
+| **Regole** | **Tutte le regole**, **Regole di raggruppamento**, **Regole di reperibilità**, **Regole degli incidenti**, **Regole del proprietario**, **Regole di runbook**, **Regole di privacy**, **Regole etichette**, **Regole dei promemoria**, **Log di audit**. |
+| **Impostazioni** | **Stati e gravità**, **Modelli e campi**, **Numerazione**, **Conservazione dei dati**. |
 
 **Avvisi** ed **Episodi** sono aperte; **IA**, **Area di lavoro**, **Regole**, **Impostazioni** e **Sviluppatori** partono compresse, e una sezione si apre da sola quando siete su una delle sue pagine. La configurazione degli avvisi sta qui, non nelle **Impostazioni del progetto**.
 
@@ -137,7 +137,7 @@ Mentre ci lavorate, annotate ciò che scoprite come **Note private**, compilate 
 | **Panoramica** | **Panoramica** e **Cronologia stato** |
 | **Indagine** | **Descrizione**, **Causa principale**, **Rimedio**, **Runbook**, **Incidenti collegati**, **Note private** |
 | **Team** | **Esecuzioni di reperibilità** e **Proprietari**: chi è stato chiamato per l'avviso, e chi ne è proprietario |
-| **Notifiche**              | **Log di notifica** e **Log IA**: ogni messaggio inviato sull'avviso, e tutto ciò che l'IA ha fatto per esso |
+| **Notifiche**              | **Log di notifica** e **Attività IA**: ogni messaggio inviato sull'avviso, e tutto ciò che l'IA ha fatto per esso |
 | **Sviluppatori**          | **Terraform**, **Crossplane**, **API**, **CLI** e **Assistenti IA**: l'avviso gestito dal codice                            |
 | **Avanzato** | **Campi personalizzati**, **Impostazioni**, **Log di audit**, **Elimina avviso** |
 

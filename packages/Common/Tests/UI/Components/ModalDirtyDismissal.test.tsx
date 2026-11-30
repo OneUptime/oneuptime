@@ -135,7 +135,7 @@ describe("Modal dirty-state dismissal guard", () => {
     expect(onClose).toHaveBeenCalledTimes(4);
     expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
 
-    // Explicit opt-out also closes immediately even when dirty.
+    // Explicit opt-out closes immediately on backdrop click even when dirty.
     rerender(
       <Modal
         title="Clean Dialog"
@@ -148,12 +148,16 @@ describe("Modal dirty-state dismissal guard", () => {
       </Modal>,
     );
 
-    fireEvent.click(screen.getByTestId("modal-footer-close-button"));
+    const optOutBackdrop: HTMLElement = getBackdropLayer(
+      screen.getByTestId("modal"),
+    );
+    fireEvent.mouseDown(optOutBackdrop);
+    fireEvent.click(optOutBackdrop);
     expect(onClose).toHaveBeenCalledTimes(5);
     expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
   });
 
-  it("intercepts backdrop click, Escape, X, and Cancel when dirty and restores editing on Keep Editing or Escape", () => {
+  it("intercepts accidental backdrop clicks when dirty, restores editing on Keep Editing or Escape, and lets explicit Cancel, X, and Escape close immediately", () => {
     const onClose: MockFunction = getJestMockFunction();
 
     render(
@@ -167,7 +171,7 @@ describe("Modal dirty-state dismissal guard", () => {
       </Modal>,
     );
 
-    // 1. Backdrop click opens inline discard confirmation bar without closing.
+    // 1. Accidental backdrop click opens inline discard confirmation bar without closing.
     const backdrop: HTMLElement = getBackdropLayer(screen.getByTestId("modal"));
     fireEvent.mouseDown(backdrop);
     fireEvent.click(backdrop);
@@ -186,8 +190,9 @@ describe("Modal dirty-state dismissal guard", () => {
     expect(screen.getByTestId("modal-footer-submit-button")).toBeVisible();
     expect(onClose).not.toHaveBeenCalled();
 
-    // 2. Escape opens confirmation bar; a second Escape dismisses the bar without closing.
-    fireEvent.keyDown(document, { key: "Escape" });
+    // 2. Escape while the discard confirmation bar is open dismisses the bar without closing.
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
     expect(screen.getByTestId("modal-discard-confirm-bar")).toBeVisible();
     expect(onClose).not.toHaveBeenCalled();
 
@@ -195,21 +200,23 @@ describe("Modal dirty-state dismissal guard", () => {
     expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
 
-    // 3. Header X button opens confirmation bar.
-    fireEvent.click(screen.getByTestId("close-button"));
+    // 3. Clicking Discard in the confirmation bar closes the dialog.
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
     expect(screen.getByTestId("modal-discard-confirm-bar")).toBeVisible();
-    expect(onClose).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId("modal-discard-keep-editing-button"));
-    expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
-
-    // 4. Footer Cancel opens confirmation bar; clicking Discard closes the dialog.
-    fireEvent.click(screen.getByTestId("modal-footer-close-button"));
-    expect(screen.getByTestId("modal-discard-confirm-bar")).toBeVisible();
-    expect(onClose).not.toHaveBeenCalled();
-
     fireEvent.click(screen.getByTestId("modal-discard-confirm-button"));
     expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 4. Explicit Escape, header X, and footer Cancel close immediately without trapping.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByTestId("close-button"));
+    expect(onClose).toHaveBeenCalledTimes(3);
+
+    fireEvent.click(screen.getByTestId("modal-footer-close-button"));
+    expect(onClose).toHaveBeenCalledTimes(4);
+    expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
   });
 
   it("clears the confirmation bar if the modal becomes clean again", () => {
@@ -225,7 +232,9 @@ describe("Modal dirty-state dismissal guard", () => {
       </Modal>,
     );
 
-    fireEvent.click(screen.getByTestId("close-button"));
+    const backdrop: HTMLElement = getBackdropLayer(screen.getByTestId("modal"));
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
     expect(screen.getByTestId("modal-discard-confirm-bar")).toBeVisible();
 
     rerender(
@@ -244,7 +253,7 @@ describe("Modal dirty-state dismissal guard", () => {
 });
 
 describe("BasicFormModal dirty-state dismissal guard", () => {
-  it("closes immediately when untouched even with initialValues, and guards once the user edits a field", async () => {
+  it("closes immediately on backdrop click when untouched even with initialValues, and guards backdrop clicks once the user edits a field", async () => {
     const onClose: MockFunction = getJestMockFunction();
 
     render(
@@ -268,18 +277,21 @@ describe("BasicFormModal dirty-state dismissal guard", () => {
       />,
     );
 
-    // Untouched form with prefilled initialValues closes immediately.
-    fireEvent.click(screen.getByTestId("modal-footer-close-button"));
+    // Untouched form with prefilled initialValues closes immediately on backdrop click.
+    const backdrop: HTMLElement = getBackdropLayer(screen.getByTestId("modal"));
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
 
-    // User edits the input: now dismissing asks to confirm and preserves the value on Keep Editing.
+    // User edits the input: accidental backdrop click asks to confirm and preserves the value on Keep Editing.
     const input: HTMLInputElement = screen.getByTestId(
       "title-input",
     ) as HTMLInputElement;
 
     fireEvent.change(input, { target: { value: "Edited Title" } });
-    fireEvent.click(screen.getByTestId("modal-footer-close-button"));
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("modal-discard-confirm-bar")).toBeVisible();
@@ -289,7 +301,8 @@ describe("BasicFormModal dirty-state dismissal guard", () => {
     expect(input.value).toBe("Edited Title");
 
     // Confirming Discard calls onClose.
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
     expect(screen.getByTestId("modal-discard-confirm-bar")).toBeVisible();
     fireEvent.click(screen.getByTestId("modal-discard-confirm-button"));
     expect(onClose).toHaveBeenCalledTimes(2);
@@ -338,15 +351,17 @@ describe("BasicFormModal dirty-state dismissal guard", () => {
       />,
     );
 
-    // The remounted form is clean again, so Cancel closes immediately.
-    fireEvent.click(screen.getByTestId("modal-footer-close-button"));
+    // The remounted form is clean again, so backdrop click closes immediately.
+    const backdrop: HTMLElement = getBackdropLayer(screen.getByTestId("modal"));
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
   });
 });
 
 describe("ModelFormModal dirty-state dismissal guard", () => {
-  it("closes immediately on an untouched edit form and guards dismissal after a field changes", async () => {
+  it("closes immediately on an untouched edit form and guards backdrop dismissal after a field changes", async () => {
     const monitorId: ObjectID = new ObjectID(
       "11111111-1111-4111-8111-111111111111",
     );
@@ -385,12 +400,14 @@ describe("ModelFormModal dirty-state dismissal guard", () => {
       expect(screen.getByDisplayValue("Checkout API")).toBeVisible();
     });
 
-    // Loaded edit record has not been modified by the user yet -> closes directly.
-    fireEvent.click(screen.getByTestId("close-button"));
+    // Loaded edit record has not been modified by the user yet -> backdrop closes directly.
+    const backdrop: HTMLElement = getBackdropLayer(screen.getByTestId("modal"));
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("modal-discard-confirm-bar")).toBeNull();
 
-    // User modifies the name -> Escape triggers the inline discard confirmation.
+    // User modifies the name -> accidental backdrop click triggers the inline discard confirmation.
     const nameInput: HTMLInputElement = screen.getByTestId(
       "monitor-name-input",
     ) as HTMLInputElement;
@@ -399,7 +416,8 @@ describe("ModelFormModal dirty-state dismissal guard", () => {
       fireEvent.change(nameInput, { target: { value: "Checkout API v2" } });
     });
 
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("modal-discard-confirm-bar")).toBeVisible();
 

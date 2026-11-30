@@ -746,28 +746,43 @@ describe("Subscriber notification delivery docs", () => {
       }
     });
 
-    it("says scheduled maintenance and announcements are not counted yet, while they are not", () => {
+    it("says scheduled maintenance and announcements are not counted yet, while they paginate without recording delivery counts", () => {
       /*
-       * When one of these jobs starts counting its messages, the docs'
-       * "not counted this way yet" paragraph (and its 10,000-subscriber
-       * limit) is out of date: update Checking what was sent, in English and
-       * Persian, and this list.
+       * All four jobs paginate subscribers via SubscriberNotificationFanOut
+       * (ScheduledMaintenance/SendNotificationToSubscribers delegates to
+       * ScheduledMaintenanceService.notifiySubscribersOnEventScheduled),
+       * without recording per-message SubscriberNotificationDeliveryRecord
+       * rows yet. When one starts counting its messages, update Checking what
+       * was sent, in English and all translations, and this list.
        */
+      const scheduledMaintenanceService: string = readSource(
+        path.join(
+          REPO_ROOT,
+          "Common/Server/Services/ScheduledMaintenanceService.ts",
+        ),
+      );
+
       for (const job of UNCOUNTED_JOBS) {
         const source: string = readSource(path.join(WORKER_JOBS, job));
+        const fansOut: boolean =
+          job === "ScheduledMaintenance/SendNotificationToSubscribers.ts"
+            ? scheduledMaintenanceService.includes(
+                "SubscriberNotificationFanOut",
+              )
+            : source.includes("SubscriberNotificationFanOut");
 
         expect({
           job: job,
-          fansOut: source.includes("SubscriberNotificationFanOut"),
+          fansOut: fansOut,
           records: source.includes("SubscriberNotificationDeliveryRecord"),
-        }).toEqual({ job: job, fansOut: false, records: false });
+        }).toEqual({ job: job, fansOut: true, records: false });
       }
 
       expect(readPage(SUBSCRIBERS_PAGE, "en")).toContain(
-        `reaches at most ${numberText(SubscriberNotificationTiming.SUBSCRIBERS_PER_READ, "en")} subscribers of each status page`,
+        "Scheduled maintenance and announcement notifications are not counted this way yet. Their messages are handed to the senders in paginated batches without waiting for an answer, so **Notifications Sent** means they were handed over.",
       );
       expect(readPage(SUBSCRIBERS_PAGE, "fa")).toContain(
-        `حداکثر به ${numberText(SubscriberNotificationTiming.SUBSCRIBERS_PER_READ, "fa")} مشترک`,
+        "اعلان‌های تعمیر و نگهداری زمان‌بندی‌شده و اطلاعیه‌ها هنوز این‌گونه شمرده نمی‌شوند. پیام‌هایشان در دسته‌های صفحه‌بندی‌شده بی‌آنکه منتظر پاسخ بمانند به فرستنده‌ها سپرده می‌شوند",
       );
     });
   });

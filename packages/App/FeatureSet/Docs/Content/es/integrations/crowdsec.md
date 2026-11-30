@@ -200,13 +200,13 @@ Cuando una alerta que envía CrowdSec contiene una decisión sobre una de esas d
 
 - el evento de seguridad de la alerta empieza por ello, como en `CrowdSec banned your own address 203.0.113.10.`, y dice qué es la dirección; sus atributos `oneuptime.crowdsec.own_address` la nombran;
 - se abre un caso propio, High, sea cual sea el **Abrir casos desde** de la conexión, y un baneo posterior de la dirección se suma a él mientras está abierto. Una conexión que no está habilitada no abre ninguno;
-- tus administradores de seguridad, o tus propietarios del proyecto si no hay ninguno, reciben por correo un enlace al caso.
+- tus Administradores de seguridad, o tus Propietarios del proyecto si no hay ninguno, reciben por correo un enlace al caso.
 
 Una dirección privada solo cuenta donde uno de tus registros la nombra, como un rango de proxies de confianza: el propio `crowdsecurity/whitelists` de CrowdSec deja fuera los rangos privados de forma predeterminada. Lo que protege una dirección solo se nombra donde todos los que leen el caso pueden verlo, así que se omite el nombre de un host o de un recurso en la nube.
 
 El **Plan de respuesta** del caso tiene la solución:
 
-1. **Levantar el baneo de CrowdSec** termina, a través de la conexión, cada decisión en vigor sobre la dirección, la haya creado quien la haya creado: un clic mientras **Bloquear direcciones con CrowdSec** está activado, para propietarios del proyecto, administradores del proyecto y administradores de seguridad. Si no, el paso da el comando que hay que ejecutar en el host de CrowdSec:
+1. **Levantar el baneo de CrowdSec** termina, a través de la conexión, cada decisión en vigor sobre la dirección, la haya creado quien la haya creado: un clic mientras **Bloquear direcciones con CrowdSec** está activado, para Propietarios del proyecto, Administradores del proyecto y Administradores de seguridad. Si no, el paso da el comando que hay que ejecutar en el host de CrowdSec:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

@@ -2484,7 +2484,7 @@ test.describe("OneUptime AI on a cloud account", () => {
         sideMenu(page).getByRole("link", { name: "AI agent", exact: true }),
       ).toHaveAttribute("href", AI_AGENT_PATH);
       await expect(
-        sideMenu(page).getByRole("link", { name: "Logs", exact: true }),
+        sideMenu(page).getByRole("link", { name: "Activity", exact: true }),
       ).toHaveAttribute("href", AI_LOGS_PATH);
     }
 
@@ -2844,7 +2844,7 @@ test.describe("OneUptime AI on a cloud account", () => {
       );
 
       const heading: Locator = page.getByTestId("ai-logs-page-heading");
-      await expect(heading).toContainText(wordIn(locale, "AI Logs"));
+      await expect(heading).toContainText(wordIn(locale, "AI Activity"));
       // The subtitle is the language's sentence, the account named in it.
       for (const part of wordIn(
         locale,
@@ -4068,10 +4068,9 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       `/dashboard/${PROJECT_ID}/incidents/${FIXED_INCIDENT}`,
     );
     await expect(approvalOf(page, 1)).toHaveText("Approved by Maya Chen");
-    await expect(fix.getByRole("link", { name: "AI Logs" })).toHaveAttribute(
-      "href",
-      `${AI_LOGS_PATH}#fix-${AI_FIX}`,
-    );
+    await expect(
+      fix.getByRole("link", { name: "AI Activity" }),
+    ).toHaveAttribute("href", `${AI_LOGS_PATH}#fix-${AI_FIX}`);
     await expect(
       rollback.getByRole("link", {
         name: "Rollback of the fix for incident #18",
@@ -4081,7 +4080,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       `/dashboard/${PROJECT_ID}/incidents/${FIXED_INCIDENT}`,
     );
     await expect(
-      rollback.getByRole("link", { name: "AI Logs" }),
+      rollback.getByRole("link", { name: "AI Activity" }),
     ).toHaveAttribute("href", `${AI_LOGS_PATH}#fix-${AI_FIX}`);
     // The rollback arm ran it on its own: nobody approved the rollback.
     await expect(approvalOf(page, 0)).toHaveCount(0);
@@ -4120,10 +4119,10 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       await expect(actors.nth(1)).not.toContainText("oneuptime-ai-scal");
       // So the line does not say it again, and its two links share one row.
       await expect(fix.getByTestId("cloud-change-ai-mark")).toHaveCount(0);
-      await expect(fix).toHaveText("Fix for incident #18AI Logs");
+      await expect(fix).toHaveText("Fix for incident #18AI Activity");
       const [subject, logs] = await boxesInOneFrame([
         fix.getByRole("link", { name: "Fix for incident #18" }),
-        fix.getByRole("link", { name: "AI Logs" }),
+        fix.getByRole("link", { name: "AI Activity" }),
       ]);
       expect(Math.abs(subject!.y - logs!.y)).toBeLessThan(4);
       expect(logs!.x).toBeGreaterThan(subject!.x + subject!.width);
@@ -4164,7 +4163,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
     await openAccounts(page, AI_CHANGES_PATH);
 
     const [, fix] = await waitForAiLines(page);
-    await fix.getByRole("link", { name: "AI Logs" }).click();
+    await fix.getByRole("link", { name: "AI Activity" }).click();
 
     await expect(page).toHaveURL(new RegExp(`/ai/logs#fix-${AI_FIX}$`));
     const linked: Locator = page.locator(
@@ -4209,7 +4208,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       const subject: string = wordIn(locale, "Fix for incident {{number}}", {
         number: numberIn(locale, "#18"),
       });
-      const logs: string = wordIn(locale, "AI Logs");
+      const logs: string = wordIn(locale, "AI Activity");
 
       expect(subject).not.toContain("Fix for incident");
       await expect(fix.getByRole("link", { name: subject })).toBeVisible();

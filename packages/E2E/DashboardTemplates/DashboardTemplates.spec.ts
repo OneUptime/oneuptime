@@ -54,6 +54,9 @@ const RECOMMENDED: Array<string> = [
 const TEMPLATES: Array<{ type: string; name: string }> = [
   { type: "Monitor", name: "Monitor Dashboard" },
   { type: "Metrics", name: "Metrics Dashboard" },
+  { type: "Logs", name: "Logs Overview Dashboard" },
+  { type: "Traces", name: "APM & Traces Dashboard" },
+  { type: "Exceptions", name: "Exceptions & Errors Dashboard" },
   { type: "Rum", name: "Real User Monitoring Dashboard" },
   { type: "Slo", name: "SLO Dashboard" },
   { type: "Incident", name: "Incident Dashboard" },

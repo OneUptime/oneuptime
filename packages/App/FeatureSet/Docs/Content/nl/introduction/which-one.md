@@ -100,16 +100,16 @@ Een Server- / VM-monitor gebruikt de geheime sleutel van de monitor; Hosts gebru
 
 ## Website-, API-, Synthetische of Real User Monitoring?
 
-De eerste drie voeren geplande controles uit vanaf probes. De vierde meet wat echte browsers en mobiele apps werkelijk ervaren.
+De eerste drie voeren geplande controles uit vanaf sondes. De vierde meet wat echte browsers en mobiele apps werkelijk ervaren.
 
 | Keuze | Hoe het controleert | Gebruik het wanneer |
 | --- | --- | --- |
-| [Websitemonitor](/docs/monitor/website-monitor) | Laadt een URL vanaf een probe en controleert HTTP-status, responstijd, headers en paginatekst. | Je snelle uptimecontroles wilt voor een webpagina of webwinkel. |
+| [Websitemonitor](/docs/monitor/website-monitor) | Laadt een URL vanaf een sonde en controleert HTTP-status, responstijd, headers en paginatekst. | Je snelle uptimecontroles wilt voor een webpagina of webwinkel. |
 | [API-monitor](/docs/monitor/api-monitor) | Verstuurt een HTTP-verzoek met eigen methode, headers en body en controleert JSON-velden, status en latentie. | Je REST-, GraphQL- of webhook-endpoints wilt controleren. |
 | [Synthetische monitor](/docs/monitor/synthetic-monitor) | Draait een Playwright-script in een echte headless browser door meerstapsstromen zoals inloggen en afrekenen. | Je interactieve gebruikersstromen, JavaScript-rendering of schermafbeeldingen moet testen. |
 | [Real User Monitoring](/docs/rum/index) | Verzamelt paginaladingen, Core Web Vitals, netwerkaanroepen en frontendfouten uit echte bezoekerssessies. | Je wilt zien hoe echte gebruikers je app ervaren over apparaten en regio's heen. |
 
-Gebruik probes om storingen ook zonder verkeer op te sporen en Real User Monitoring voor de echte gebruikerservaring.
+Gebruik sondes om storingen ook zonder verkeer op te sporen en Real User Monitoring voor de echte gebruikerservaring.
 
 ## Drop-filter, scrubregel, logpijplijn of Scrub It?
 
@@ -158,12 +158,12 @@ Databases komen op vijf plekken in OneUptime voor omdat telemetrie, beschikbaarh
 | Product | Wat het controleert | Gebruik het wanneer |
 | --- | --- | --- |
 | [Databases](/docs/telemetry/databases) | Databasetelemetrie: querylatentie, trage queries, verbindingen, locks en doorvoer via OpenTelemetry. | Je diepe prestatie-observability wilt voor PostgreSQL, MySQL, MongoDB of Redis. |
-| [Database Health-monitor](/docs/monitor/database-health-monitor) | Controleert bereikbaarheid, replicatievertraging, poolverzadiging en enginestatus volgens schema. | Je meldingen wilt zodra een database onbereikbaar of ongezond wordt. |
+| [Databasegezondheidsmonitor](/docs/monitor/database-health-monitor) | Controleert bereikbaarheid, replicatievertraging, poolverzadiging en enginestatus volgens schema. | Je meldingen wilt zodra een database onbereikbaar of ongezond wordt. |
 | [SQL-monitor](/docs/monitor/sql-monitor) | Voert een eigen SQL-query volgens schema uit en toetst rijen of waarden aan criteria. | Je bedrijfs- of beheerregels direct op queryresultaten wilt controleren. |
 | [Data Observability](/docs/data-observability/index) | Volgt tabelactualiteit, volume, schemawijzigingen en afwijkingen in warehouses en pijplijnen. | Datateams moeten weten wanneer analysetabellen verouderen of stil stukgaan. |
 | [Data Security](/docs/data-security/index) | Ontdekt gevoelige gegevens, bewaakt risicovolle toegangspatronen en handhaaft nalevingsbeleid op gegevensopslag. | Beveiligingsteams blootgestelde PII moeten vinden en databasetoegang moeten controleren. |
 
-Begin met Databases voor prestaties, Database Health-monitor voor uptime en Data Observability voor warehouse-actualiteit.
+Begin met Databases voor prestaties, Databasegezondheidsmonitor voor uptime en Data Observability voor warehouse-actualiteit.
 
 ## Volgende stappen
 

@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Öppna granskningsloggens inställningar
 
-Gå till **Projektinställningar → Granskningsloggar → Inställningar**. **Granskningsloggar** är hopfällt i sidomenyn från början: klicka på det för att öppna det.
+Gå till **Projektinställningar → Säkerhet → Granskningsloggar** och öppna fliken **Inställningar**. **Säkerhet** är hopfällt från början i sidomenyn: klicka på det för att öppna det.
 
 ### Redigera inställningarna
 
@@ -60,7 +60,7 @@ En ändring av de här inställningarna träder i kraft inom en minut.
 
 ## Läs granskningsloggen
 
-**Projektinställningar → Granskningsloggar → Granskningsloggar** listar varje post i projektet, de senaste först:
+**Projektinställningar → Säkerhet → Granskningsloggar** listar varje post i projektet, nyast först:
 
 | Kolumn | Vad den visar |
 | --- | --- |

@@ -91,7 +91,7 @@ Fai clic su **Modifica le impostazioni dei log di audit** e attiva **Abilita log
 Imposta **Conservazione (giorni)**, da 7 (il valore predefinito) a 180, e attiva **Memorizza eventi di sistema** per registrare anche le modifiche che OneUptime fa da solo. Salva. La modifica si applica in circa un minuto.
 :::
 
-Mentre la registrazione di audit è disattivata, la pagina **Log di audit** dello SLO mostra **Registrazione di audit disattivata**, con un link per attivarla. Le voci registrate prima della disattivazione restano visibili. Il log di audit completo del progetto, per ogni risorsa, si trova in **Impostazioni del progetto** → **Log di audit** → **Log di audit**.
+Mentre la registrazione di audit è disattivata, la pagina **Log di audit** dello SLO mostra **Registrazione di audit disattivata**, con un link per attivarla. Le voci registrate prima della disattivazione restano visibili. Il log di audit completo del progetto, per ogni risorsa, si trova in **Impostazioni del progetto** → **Sicurezza** → **Log di audit**.
 
 ## Passi successivi
 

@@ -526,7 +526,7 @@ describe("Open an incident for every email", () => {
     expect(docsPage).toBe("/monitor/incoming-email-monitor");
     expect(slugify(HEADING.replace(/^#+ /, ""))).toBe(anchor);
     expect(headingSlugs(page)).toContain(anchor);
-    expect(form).toContain(
+    expect(form.replace(/\s+/g, " ")).toContain(
       "DOCS_URL.toString() + OPEN_FOR_EVERY_EMAIL_DOCS_PATH",
     );
   });
@@ -544,7 +544,7 @@ describe("Open an incident for every email", () => {
     expect(everyEmail).toContain(
       "Under **Actions**, turn on **When filters match, declare an incident.**",
     );
-    expect(form).toContain('title="Actions"');
+    expect(form).toContain('data-criteria-section-title="Actions"');
     expect(form).toContain('title="When filters match, declare an incident."');
   });
 

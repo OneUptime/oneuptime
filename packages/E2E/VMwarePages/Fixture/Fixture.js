@@ -483,6 +483,7 @@ const store = {
    * makes the row there), so every page judges by the defaults.
    */
   VMwareHealthSetting: [],
+  VMwareHealthRuleOverride: [],
   Monitor: monitors,
   RecommendationDismissal: [],
   MonitorStatus: [

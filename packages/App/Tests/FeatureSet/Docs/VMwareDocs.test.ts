@@ -838,7 +838,7 @@ describe("VMware docs", (): void => {
       expect(installScript).toContain("compose_env_quote() {");
       for (const name of [
         "ONEUPTIME_URL",
-        "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+        "ONEUPTIME_INGESTION_KEY",
         "VMWARE_VCENTER_NAME",
         "VCENTER_ENDPOINT",
         "VCENTER_USERNAME",

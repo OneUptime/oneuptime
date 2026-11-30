@@ -625,7 +625,7 @@ describe("OneUptime API Reference: a request and its answer", () => {
 
     // More matched: the count is where it stopped, and the answer says so.
     expect(getList).toContain(
-      "if (countCap !== undefined && count.toNumber() > countCap) {",
+      "if (!skipCount && countCap !== undefined && count.toNumber() > countCap) {",
     );
     expect(getList).toContain("new PositiveNumber(countCap)");
     // Beside the retired columns a request still named (#10469).

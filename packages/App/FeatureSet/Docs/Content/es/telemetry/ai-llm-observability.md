@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Abre **Productos → IA / LLM**, bajo **Observabilidad**. El producto tiene siete pestañas:
+Abre **Productos → Observabilidad de LLM**, bajo **Observabilidad**. El producto tiene siete pestañas:
 
 | Pestaña | Qué muestra |
 | --- | --- |
@@ -39,7 +39,7 @@ En el visor de trazas, el span de cada llamada de IA tiene además una pestaña 
 
 ## Tres vías de entrada
 
-Las tres están en **Productos → IA / LLM → Conectar**. Usa una, dos o todas: todo llega a las mismas **Conversaciones**, **Uso**, **Alertas** y **Presupuestos**.
+Las tres están en **Productos → Observabilidad de LLM → Conectar**. Usa una, dos o todas: todo llega a las mismas **Conversaciones**, **Uso**, **Alertas** y **Presupuestos**.
 
 | Vía de entrada | Qué obtienes | Cómo |
 | --- | --- | --- |

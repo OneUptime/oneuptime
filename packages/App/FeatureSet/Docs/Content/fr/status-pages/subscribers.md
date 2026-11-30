@@ -371,7 +371,7 @@ Les notifications des incidents et des épisodes d'incident — créé, changeme
 - **Chaque abonné est atteint.** Les abonnés d'une page de statut sont lus par 10 000 jusqu'au dernier, avec 20 messages en vol à la fois. Une notification cesse de démarrer de nouveaux messages 20 minutes après son début : les pages de statut et les abonnés qu'elle n'a pas atteints d'ici là sont listés comme non envoyés, et elle est marquée **Échec**.
 - **Les comptes sont enregistrés par page de statut.** Le message de statut liste, pour chaque page de statut, combien de messages ont été envoyés et ont échoué sur chaque canal, par exemple `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` L'entrée **Notification aux abonnés envoyée** du fil de l'incident liste les mêmes comptes avec l'objet sous lequel l'e-mail de chaque page est parti. **Journaux de notification** sur chaque page de statut montre chaque message.
 
-Les notifications de maintenance planifiée et d'annonce ne sont pas encore comptées ainsi. Leurs messages sont remis aux expéditeurs sans attendre de réponse, si bien que **Notifications envoyées** signifie qu'ils ont été remis, et un envoi atteint au plus 10 000 abonnés de chaque page de statut.
+Les notifications de maintenance planifiée et d'annonce ne sont pas encore comptées ainsi. Leurs messages sont remis aux expéditeurs par lots paginés sans attendre de réponse, si bien que **Notifications envoyées** signifie qu'ils ont été remis.
 
 ### Envois interrompus
 

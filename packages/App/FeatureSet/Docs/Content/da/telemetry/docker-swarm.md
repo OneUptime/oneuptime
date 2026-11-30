@@ -73,7 +73,7 @@ Opret en `.env`-fil ved siden af dem. Den indeholder indtagelsesnøglen, så hol
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ Installationsscriptet skriver de første fire til `/opt/oneuptime-docker-swarm-a
 | Variabel | Påkrævet | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, såsom `https://oneuptime.com` eller din selvhostede instans. Brug `http://` og dens port, hvis instansen kun bruger HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | Nej | Klyngens navn i OneUptime og den nøgle, som hver nodes data samles under: stemplet på alt som ressourceattributten `docker.swarm.cluster.name`. Hold det stabilt: at ændre det senere registrerer en anden klynge. Standard er `docker-swarm`. |
 | `DOCKER_SWARM_NODE_NAME` | Nej | Nodens navn, stemplet på dens containeres metrikker og logs som ressourceattributten `docker.swarm.node.name`, som en [Docker Swarm-monitor](/docs/monitor/docker-swarm-monitor#monitorindstillinger) filtrerer efter. Installationsscriptet sætter det til nodens værtsnavn, som `docker node ls` viser det. Tom: intet nodenavn stemples. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | Nej | Hvor ofte inventar-polleren tager et snapshot, i sekunder. Standard er `300`. |
@@ -221,7 +221,7 @@ docker compose down
 
 ## AI-agent
 
-Swarmens `docker-compose.yml` (og `install.sh`) kører også **Docker Swarm-AI-agenten**: en tredje container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent:release`), der kører de skrivebeskyttede `docker`-kommandoer, som OneUptime AI beder om, mens den undersøger en hændelse eller advarsel på denne klynge — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — og, kun hvis du tillader det, anvender rettelser som en rullende genstart af en navngiven service. Den læser de samme `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` og `DOCKER_SWARM_CLUSTER_NAME` som collectoren, så den betjener netop denne klynge, og den vises på klyngens side **AI → AI-agent** i OneUptime.
+Swarmens `docker-compose.yml` (og `install.sh`) kører også **Docker Swarm-AI-agenten**: en tredje container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent:release`), der kører de skrivebeskyttede `docker`-kommandoer, som OneUptime AI beder om, mens den undersøger en hændelse eller advarsel på denne klynge — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — og, kun hvis du tillader det, anvender rettelser som en rullende genstart af en navngiven service. Den læser de samme `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` og `DOCKER_SWARM_CLUSTER_NAME` som collectoren, så den betjener netop denne klynge, og den vises på klyngens side **AI → AI-agent** i OneUptime.
 
 - **AI-undersøgelser er slået til som standard.** Så snart agenten forbinder, undersøger OneUptime AI hændelser og advarsler på denne klynge med den, og klyngens **Oversigt** viser agentens status. For at stoppe skal du sætte `ONEUPTIME_AI_INVESTIGATION=false`, hvor agenten kører (**Skift** under **Hvad AI må gøre** på AI-agentens side viser hvordan), eller udelade agenten.
 - Ligesom inventar-polleren **skal den køre på en manager-node**: Kommandoer for noder, services og opgaver findes kun på managere. På en worker kører den intet og registrerer sig ikke for klyngen, før noden er manager (dens `/status` siger hvorfor). Kør én pr. klynge.
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details Klyngen vises aldrig
-Kør diagnosescriptet først. Ellers skal du læse collectorens logs (`docker compose logs oneuptime-docker-swarm-agent`), kontrollere, at `ONEUPTIME_SERVICE_TOKEN` og `ONEUPTIME_URL` i `.env` er korrekte, og at noden kan nå din OneUptime-URL.
+Kør diagnosescriptet først. Ellers skal du læse collectorens logs (`docker compose logs oneuptime-docker-swarm-agent`), kontrollere, at `ONEUPTIME_INGESTION_KEY` og `ONEUPTIME_URL` i `.env` er korrekte, og at noden kan nå din OneUptime-URL.
 :::
 
 :::details Der vises intet inventar

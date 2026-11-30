@@ -128,6 +128,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+हर OneUptime अपनी रिलीज़ की इंस्टॉल स्क्रिप्ट ख़ुद देता है: नीचे दिया कमांड उसे `https://oneuptime.com` से डाउनलोड करता है, इसलिए सेल्फ़-होस्टेड OneUptime पर इस पते को अपने URL से बदलें। इंस्टॉल स्क्रिप्ट पहले `install.sh` के रूप में सहेजी जाती है, ताकि आप उसे चलाने से पहले पढ़ सकें।
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. पुष्टि करें कि एजेंट कनेक्टेड है
 
 **रनबुक → Runbook एजेंट** पर वापस जाएँ। कंटेनर शुरू होने के एक मिनट के भीतर Runner की **स्थिति** **कनेक्टेड** दिखानी चाहिए, साथ में नया **अंतिम बार देखा गया**। Runner के अपने पेज पर **Runbook एजेंट स्थिति** कार्ड उसका **Runbook एजेंट संस्करण** और **होस्ट** दिखाता है। अगर यह **कभी कनेक्ट नहीं हुआ** या **डिस्कनेक्टेड** ही दिखाता रहे, तो [समस्या निवारण](#समस्या-निवारण) देखें।

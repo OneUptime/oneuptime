@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Open **Producten → AI / LLM**, onder **Observability**. Het product heeft zeven tabbladen:
+Open **Producten → LLM-observability**, onder **Observability**. Het product heeft zeven tabbladen:
 
 | Tabblad | Wat het toont |
 | --- | --- |
@@ -39,7 +39,7 @@ In de traceviewer heeft de span van elke AI-aanroep ook een tabblad **LLM**: pro
 
 ## Drie manieren erin
 
-Alle drie staan onder **Producten → AI / LLM → Koppelen**. Gebruik er een, twee of alle drie: alles komt in dezelfde **Gesprekken**, **Gebruik**, **Waarschuwingen** en **Budgetten**.
+Alle drie staan onder **Producten → LLM-observability → Koppelen**. Gebruik er een, twee of alle drie: alles komt in dezelfde **Gesprekken**, **Gebruik**, **Waarschuwingen** en **Budgetten**.
 
 | Manier erin | Wat je krijgt | Hoe |
 | --- | --- | --- |

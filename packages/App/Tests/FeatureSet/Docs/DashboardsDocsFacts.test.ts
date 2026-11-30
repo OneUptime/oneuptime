@@ -1299,7 +1299,7 @@ describe("Authoring a Dashboard, against the product", () => {
     );
 
     expect(view).toContain(
-      "// Don't auto-refresh in edit mode\n    if (dashboardMode === DashboardMode.Edit) {\n      return;\n    }",
+      "const autoRefreshIntervalMs: number | null =\n    dashboardMode === DashboardMode.Edit\n      ? null\n      : getAutoRefreshIntervalInMs(autoRefreshInterval);",
     );
     expect(
       sliceOf(view, "timeRangeZoom.resetZoom();", "};").includes(

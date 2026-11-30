@@ -903,7 +903,7 @@ Uansett modus krever en skriving i kube-system, kube-public eller kube-node-leas
 
 | Verdi | Standard | Hva den gjør |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Kjør Kubernetes-AI-agenten med skrivebeskyttet RBAC (for hele klyngen). `false` fjerner den. |
+| `aiAgent.enabled` | `false` | Kjør Kubernetes-AI-agenten med skrivebeskyttet RBAC (for hele klyngen). `false` fjerner den. |
 | `aiAgent.investigation` | usatt (`true`) | Om OneUptime AI kjører skrivebeskyttet `kubectl` mens den undersøker. Klyngens AI-agentside viser den skrivebeskyttet. |
 | `aiAgent.fixes` | usatt (`off`) | `off`, `ask-for-approval`, `automatic` eller `bypass-approval`. Hvert nivå unntatt `off` gir skriveverbene nedenfor. Klyngens AI-agentside viser den skrivebeskyttet. |
 | `aiAgent.remediation.enabled` | `false` | Avløst av `aiAgent.fixes`, og leses bare mens den er usatt. Gir også skriveverbene OneUptime AIs rettelser bruker: patch/update på Deployments, StatefulSets, DaemonSets, ReplicaSets (og deres scale-underressurs), Jobs, CronJobs, Pods og HPA-er; create på Jobs og HPA-er; delete bare på Pods og Jobs. Den gir aldri Secrets, `exec`, `attach`, `port-forward`, CRD-er eller RBAC-skriving, så en endring av en hvilken som helst annen type — sletting av en Deployment, merking av en Service eller ConfigMap — feiler med `Forbidden` selv når den er godkjent. |
@@ -1123,7 +1123,7 @@ Disse er av som standard fordi de legger til belastning. Slå en på bare når d
 | `ebpf.features.networkInterZoneMetrics` | Dobler nettverksflytseriene |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Flere Prometheus-scrapejobber |
 
-Kostnadsobserverbarhet (`cost.enabled`) er derimot på som standard: tre små poder, en kostnadsrad per time for hver container og en scrape av én prisserie per node, volum og lastbalanserer. Slå den av med `--set cost.enabled=false` hvis du ikke bruker den.
+Kostnadsobserverbarhet (`cost.enabled`) er også av som standard: å slå den på legger til tre små poder, en kostnadsrad per time for hver container og en scrape av én prisserie per node, volum og lastbalanserer. Slå den på med `--set cost.enabled=auto` (eller `--set profile=full`) når du vil ha den.
 
 ### Sample spor i stedet for å droppe dem
 

@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom";
 import { configure } from "@testing-library/react";
-import { jest } from "@jest/globals";
+import { afterEach, jest } from "@jest/globals";
 import { TextEncoder, TextDecoder } from "util";
 import { webcrypto, randomUUID } from "crypto";
 import {
@@ -63,6 +63,24 @@ configure({ asyncUtilTimeout: 5000 });
  */
 refuseRealRequests({
   census: process.env[CENSUS_ENVIRONMENT_VARIABLE] === "1",
+});
+
+/*
+ * Strip query parameters written by <Tabs> (e.g. ?tab=...) after each test so
+ * clicking a tab in one jsdom test never leaks into the next test's initial tab.
+ */
+afterEach(() => {
+  const resetters: Set<() => void> | undefined = (
+    globalThis as typeof globalThis & {
+      __oneuptimeResetTabsUrlState?: Set<() => void>;
+    }
+  ).__oneuptimeResetTabsUrlState;
+
+  if (resetters) {
+    for (const reset of resetters) {
+      reset();
+    }
+  }
 });
 
 /*

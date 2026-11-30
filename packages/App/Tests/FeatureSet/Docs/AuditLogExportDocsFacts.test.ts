@@ -690,7 +690,7 @@ describe("who may export, and where", () => {
         return segments.join(PATH_SEPARATOR);
       }),
     ).toEqual([
-      "Project Settings → Audit Logs → Export",
+      "Project Settings → Security → Audit Logs",
       "Settings → Audit Log Export",
     ]);
     expect(drawnAdminPath("en", INSTANCE_PAGE_KEYS)).toBe(

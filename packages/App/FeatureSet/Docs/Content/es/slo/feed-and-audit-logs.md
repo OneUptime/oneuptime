@@ -91,7 +91,7 @@ Haz clic en **Editar los ajustes de los registros de auditoría** y activa **Hab
 Fija **Retención (días)**, de 7 (el valor predeterminado) a 180, y activa **Almacenar eventos del sistema** para registrar también los cambios que hace el propio OneUptime. Guarda. El cambio se aplica en un minuto aproximadamente.
 :::
 
-Mientras el registro de auditoría está desactivado, la página **Registros de auditoría** del SLO muestra **Registro de auditoría desactivado**, con un enlace para activarlo. Las entradas registradas antes de desactivarlo siguen visibles. El registro de auditoría completo del proyecto, de todos los recursos, está en **Ajustes del proyecto** → **Registros de auditoría** → **Registros de auditoría**.
+Mientras el registro de auditoría está desactivado, la página **Registros de auditoría** del SLO muestra **Registro de auditoría desactivado**, con un enlace para activarlo. Las entradas registradas antes de desactivarlo siguen visibles. El registro de auditoría completo del proyecto, de todos los recursos, está en **Ajustes del proyecto** → **Seguridad** → **Registros de auditoría**.
 
 ## Próximos pasos
 

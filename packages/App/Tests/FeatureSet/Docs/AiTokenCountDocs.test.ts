@@ -142,7 +142,7 @@ describe("AI SRE: how tokens are counted", () => {
     const table: string = read(LLM_LOGS_TABLE);
     const facts: string = read(LLM_LOG_TOKENS);
 
-    expect(text).toContain("**Project Settings → AI → AI Logs**");
+    expect(text).toContain("**Project Settings → AI → AI Activity**");
     expect(table).toContain('title: "Tokens Used"');
     expect(table).toContain("AiTokenCount.getBreakdown(item)");
     expect(table).toContain("getLlmLogCacheFacts(");

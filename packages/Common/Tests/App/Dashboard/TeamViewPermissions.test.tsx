@@ -1286,7 +1286,9 @@ describe("one permission's scope", () => {
     });
     await settleForm();
 
+    // Add Permission is multi-select on create (#11685): select the replacement first so More fields stays open, then deselect CreateWorkflow.
     await pickPermission(modal, Permission.ReadWorkflowOwnerTeam);
+    await pickPermission(modal, Permission.CreateWorkflow);
 
     expect(
       await within(modal).findByRole("radio", {

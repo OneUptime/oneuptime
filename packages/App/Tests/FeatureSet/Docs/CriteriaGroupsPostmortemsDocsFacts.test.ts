@@ -1179,18 +1179,20 @@ describe("what a criteria holds", () => {
   const criteriaPage: string = english(CRITERIA_AND_STATUSES);
   const parts: string = section(criteriaPage, "## What a criteria holds");
 
-  it("is a name and three sections, each folding to a one-line summary, as the parts table lists them", () => {
+  it("is a name and three sections, with Settings folding to a one-line summary, as the parts table lists them", () => {
     expect(CRITERIA_INSTANCE_FORM).toContain('title={"Criteria Name"}');
     expect(CRITERIA_INSTANCE_FORM).toContain(
-      '? "Alert Rules"\n            : "Filters"',
+      'data-criteria-section-title={isMetricOnly ? "Alert Rules" : "Filters"}',
     );
-    expect(CRITERIA_INSTANCE_FORM).toContain('title="Actions"');
+    expect(CRITERIA_INSTANCE_FORM).toContain(
+      'data-criteria-section-title="Actions"',
+    );
     expect(CRITERIA_INSTANCE_FORM).toContain('title="Settings"');
-    // Each section shows a summary in its header, so it reads folded.
+    // Condition and Actions stay open in a 2-part flow; Settings folds with its status badge.
     expect(CRITERIA_INSTANCE_FORM.split("<CollapsibleSection").length - 1).toBe(
-      3,
+      1,
     );
-    expect(CRITERIA_INSTANCE_FORM.split("badge={").length - 1).toBe(3);
+    expect(CRITERIA_INSTANCE_FORM.split("badge={").length - 1).toBe(1);
     expect(firstColumn(parts)).toEqual([
       "**Criteria Name**",
       "**Filters**",
@@ -1262,9 +1264,21 @@ describe("what a criteria holds", () => {
     );
   });
 
-  it("calls the filters Alert Rules on Kubernetes and Metrics monitors only", () => {
+  it("calls the filters Alert Rules on metric-backed monitors such as Kubernetes and Metrics", () => {
     expect(CRITERIA_INSTANCE_FORM).toContain(
-      'props.monitorType === MonitorType.Kubernetes ||\n          props.monitorType === MonitorType.Metrics\n            ? "Alert Rules"',
+      "const isMetricOnly: boolean = CriteriaFilterUtil.isMetricOnlyMonitorType(",
+    );
+    expect(CRITERIA_INSTANCE_FORM).toContain(
+      'isMetricOnly ? "Alert Rules" : "Filters"',
+    );
+    expect(
+      MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Kubernetes),
+    ).toBe(true);
+    expect(MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Metrics)).toBe(
+      true,
+    );
+    expect(MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Website)).toBe(
+      false,
     );
     expect(parts).toContain(
       "| **Filters** | What the check must show, as one or more filters. Kubernetes and Metrics monitors call them **Alert Rules**. |",
@@ -1360,8 +1374,10 @@ describe("a criteria's filters", () => {
 
     expect(isFilterConditionNeeded(one)).toBe(false);
     expect(isFilterConditionNeeded([...one, ...one])).toBe(true);
-    expect(CRITERIA_INSTANCE_FORM).toContain(
-      "{isFilterConditionNeeded(monitorCriteriaInstance?.data?.filters) && (",
+    expect(compact(CRITERIA_INSTANCE_FORM)).toContain(
+      compact(
+        "{isFilterConditionNeeded(monitorCriteriaInstance?.data?.filters) && (",
+      ),
     );
     expect(CRITERIA_INSTANCE_FORM).toContain('title="Match Condition"');
     expect(new MonitorCriteriaInstance().data?.filterCondition).toBe(
@@ -2012,7 +2028,7 @@ describe("what an incident or alert keeps of the check", () => {
     // The monitor's logs: each check, by the name and the text rules.
     expect(MONITOR_MENU).toContain('title: "Monitoring Logs"');
     expect(MONITOR_LOG_UTIL).toContain(
-      "logBody: MonitorRecordEvidence.redactCheck({",
+      "const logBody: JSONObject = MonitorRecordEvidence.redactCheck({",
     );
 
     const logged: JSONObject = MonitorRecordEvidence.redactCheck({
@@ -2248,7 +2264,8 @@ describe("changing a monitor's criteria", () => {
     );
     expect(MONITOR_TEST_FORM).toContain("if (!isProbeable || !canRunTest) {");
     for (const label of [
-      'title="Test Monitor"',
+      'title={props.buttonTitle || "Test Monitor"}',
+      'title={"Test Monitor"}',
       'submitButtonText="Run Test"',
       'title: "Select Probe",',
       'title="Monitor Test Result"',
@@ -2836,7 +2853,9 @@ describe("a monitor group's status", () => {
 
     expect(summary).toContain("getMonitorGroupDailyUptimeAggregate(");
     expect(timelineService).toContain(
-      compact('${Service.getTimelineSourceCtes({ monitorIds: "$2::uuid[]" })}'),
+      compact(
+        '${Service.getTimelineSourceCtes({ monitorIds: "$2::uuid[]", migrationComplete: data.migrationComplete, })}',
+      ),
     );
     expect(timelineService).toContain(
       compact("public static getFirstCheckCutSql("),

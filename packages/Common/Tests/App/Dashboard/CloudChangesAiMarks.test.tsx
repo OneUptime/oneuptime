@@ -724,7 +724,7 @@ describe("the line under a change OneUptime AI made", () => {
     const logs: HTMLElement = within(line).getByTestId(
       `${CLOUD_CHANGE_AI_LINE_TEST_ID}-logs`,
     );
-    expect(logs).toHaveTextContent("AI Logs");
+    expect(logs).toHaveTextContent("AI Activity");
     expect(logs.closest("a")).toHaveAttribute(
       "href",
       `${AI_LOGS_ROUTE}#fix-${SUGGESTION_ID}`,
@@ -743,14 +743,14 @@ describe("the line under a change OneUptime AI made", () => {
     ).toBeNull();
     expect(line).not.toHaveTextContent("OneUptime AI");
     expect(line).not.toHaveTextContent("Approved by");
-    expect(rowsOf(line)).toEqual(["Fix for incident INC-42AI Logs"]);
+    expect(rowsOf(line)).toEqual(["Fix for incident INC-42AI Activity"]);
     expect(
       within(line)
         .getAllByRole("link")
         .map((link: HTMLElement): string => {
           return link.textContent || "";
         }),
-    ).toEqual(["Fix for incident INC-42", "AI Logs"]);
+    ).toEqual(["Fix for incident INC-42", "AI Activity"]);
     // No dot between links: where they wrap, none is left at a line's end.
     expect(within(line).queryByText("·")).toBeNull();
     expect(
@@ -763,7 +763,7 @@ describe("the line under a change OneUptime AI made", () => {
 
     expect(rowsOf(line)).toEqual([
       "OneUptime AI·Approved by Maya Chen",
-      "Fix for incident INC-42AI Logs",
+      "Fix for incident INC-42AI Activity",
     ]);
 
     const mark: HTMLElement = within(line).getByTestId(
@@ -816,7 +816,7 @@ describe("the line under a change OneUptime AI made", () => {
     ).toBeNull();
     expect(rowsOf(line)).toEqual([
       "OneUptime AI",
-      "Fix for an incidentAI Logs",
+      "Fix for an incidentAI Activity",
     ]);
   });
 
@@ -857,7 +857,7 @@ describe("the line under a change OneUptime AI made", () => {
       fix: null,
     });
 
-    expect(rowsOf(line)).toEqual(["OneUptime AI", "AI Logs"]);
+    expect(rowsOf(line)).toEqual(["OneUptime AI", "AI Activity"]);
     expect(
       within(line)
         .getByTestId(`${CLOUD_CHANGE_AI_LINE_TEST_ID}-logs`)
@@ -918,7 +918,7 @@ describe("the line under a change OneUptime AI made", () => {
       expect(withoutIsolateMarks(line.textContent || "")).toContain(
         own["Fix for incident {{number}}"]!.replace("{{number}}", "INC-42"),
       );
-      expect(line).toHaveTextContent(own["AI Logs"]!);
+      expect(line).toHaveTextContent(own["AI Activity"]!);
       expect(line).not.toHaveTextContent("Fix for incident");
       expect(line).not.toHaveTextContent("Approved by");
 
@@ -1240,7 +1240,7 @@ describe("an account's Changes, with OneUptime AI's change beside a person's", (
     const line: HTMLElement = within(ai).getByTestId(
       CLOUD_CHANGE_AI_LINE_TEST_ID,
     );
-    expect(line.textContent).toBe("Fix for incident INC-42AI Logs");
+    expect(line.textContent).toBe("Fix for incident INC-42AI Activity");
     expect(within(ai).queryByTestId("cloud-change-actor")).toBeNull();
 
     const person: HTMLElement = rowOf(

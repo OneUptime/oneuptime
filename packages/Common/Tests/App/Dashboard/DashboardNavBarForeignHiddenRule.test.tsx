@@ -358,6 +358,10 @@ beforeEach(() => {
       ),
     );
   });
+
+  jest.spyOn(API, "post").mockImplementation((): Promise<any> => {
+    return Promise.resolve(new HTTPResponse<JSONObject>(200, {}, {}));
+  });
 });
 
 afterEach(() => {

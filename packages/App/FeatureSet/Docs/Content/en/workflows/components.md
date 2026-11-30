@@ -63,6 +63,8 @@ Make an HTTP request to any URL. There is one block per method: **API Get (JSON)
 | **Request Headers** | Headers to send, such as an API key. Under **More fields**. Their values are hidden in the run's log.                                |
 | **Allow self-signed certificates** | Under **More fields**, off by default. If on, the block takes whatever certificate the server shows, so a self-signed one works, but it checks neither the host name nor the dates, and anyone on the network path could read the request, its headers included, and change the answer. |
 | **CA certificate** | Under **More fields**, while **Allow self-signed certificates** is off. The certificate, in PEM, of the CA that signed the server's certificate, or the server's own when it is self-signed. The block then trusts only that certificate, and still checks the host name and the dates. |
+| **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
+| **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
 | Output      | When                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------- |
@@ -108,8 +110,11 @@ Post a message to a Slack channel through an incoming webhook.
 
 | Setting                        | What it does                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Connected Slack Channel** | Optional. A channel from your connected Slack workspace, or a channel name or ID. Leave blank to use a Slack Incoming Webhook URL below. |
 | **Slack Incoming Webhook URL** | The webhook of the channel to post to. It must start with `https://hooks.slack.com/services/`. Slack's guide to [creating one](https://api.slack.com/messaging/webhooks) takes a couple of minutes.            |
 | **Message Text**               | The text to send. It's sent exactly as you type it, so use Slack's own formatting: `*bold*`, `_italic_`, `~strikethrough~` and `<https://example.com|a link>`. A text longer than one Slack section (3,000 characters) goes as several; past ten sections it is cut and ends with "… (truncated — see OneUptime for the full text)". |
+| **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
+| **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
 **Success** fires when Slack took the message and **Error** when it refused it, with Slack's reason in **Error**. These blocks post through the webhook in their settings, not through your project's Slack connection.
 
@@ -119,8 +124,12 @@ Post a message to a Microsoft Teams channel. The block is called **Send Message 
 
 | Setting                        | What it does                                                                                                                                                                                                                                 |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Connected Teams Team** | Optional. A team from your connected Microsoft Teams workspace, or a team ID, used with a connected Teams channel. |
+| **Connected Teams Channel** | Optional. A channel from your connected Microsoft Teams workspace, or a channel name or ID. Leave blank to use a Teams Incoming Webhook URL below. |
 | **Teams Incoming Webhook URL** | The channel webhook to post to, an `https` URL on `office.com`, `office365.com`, `logic.azure.com` or `environment.api.powerplatform.com`. Microsoft's guide shows how to [create one with Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Message Text**               | The text to send. A message bigger than an incoming webhook takes (about 12,000 characters, measured as it is sent) is cut and ends with "… (truncated — see OneUptime for the full text)".                                                  |
+| **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
+| **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
 ## Discord
 
@@ -130,6 +139,8 @@ Post a message to a Discord channel through an incoming webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord Incoming Webhook URL** | The channel's webhook, an `https` URL on `discord.com` or `discordapp.com`.                                                                        |
 | **Message Text**                 | The text to send. A message longer than 2,000 characters, Discord's limit, is cut and ends with "… (truncated — see OneUptime for the full text)". |
+| **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
+| **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
 ## Telegram
 

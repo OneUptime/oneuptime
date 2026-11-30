@@ -418,7 +418,7 @@ OneUptime का AI साइट रिलायबिलिटी इंजी�
 
 एक छोटी प्रोसेस जिसे आप अपने इन्फ्रास्ट्रक्चर में चलाते हैं और जो आपके रनबुक के JavaScript, Bash, SSH और kubectl कदम चलाती है। यह अपने Runner ID और कुंजी के साथ OneUptime से बाहर की ओर कनेक्ट करती है।
 
-अन्य नाम: **Runbook एजेंट**। [Runbook एजेंट](/docs/runbooks/agents) देखें।
+[Runners](/docs/runbooks/agents) देखें।
 
 ### इंजेशन कुंजी
 

@@ -162,7 +162,11 @@ async function open(
   query: string = "",
 ): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 1000 });
-  await page.goto(`${pagePath}${query ? `?${query}` : ""}`);
+  // DataAlertLineage lives on the Telemetry & AI tab of the tabbed overview.
+  const fullQuery: string = query
+    ? `${query}&tab=telemetry-ai`
+    : "tab=telemetry-ai";
+  await page.goto(`${pagePath}?${fullQuery}`);
   // The first load parses a large bundle.
   await expect(page.getByTestId("synthetic-banner")).toBeVisible({
     timeout: 60000,

@@ -2814,6 +2814,7 @@ export const DOCS_SEARCH_WORD_ENDINGS: Readonly<
         подписок: "подпис",
         подписчик: "подпис",
         приглаш: "приглас",
+        мониторинг: "монитор",
       },
     },
     shortestStem: 3,

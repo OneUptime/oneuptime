@@ -50,7 +50,6 @@ const STATUS_PAGE_SECTIONS: ReadonlyArray<string> = [
   "Rules",
   "Subscribers",
   "Branding",
-  "Security",
   "Developer",
   "Advanced",
 ];
@@ -60,7 +59,7 @@ const SLO_SECTIONS: ReadonlyArray<string> = [
   "Activity",
   "Rules",
   "Developer",
-  "Management",
+  "Advanced",
 ];
 
 // The class on <html> that the Dashboard's dark mode is drawn from.
@@ -465,7 +464,7 @@ test.describe("an SLO's side menu", () => {
     await expectOpen(menu, "Overview");
     await expectOpen(menu, "Activity");
 
-    for (const title of ["Rules", "Developer", "Management"]) {
+    for (const title of ["Rules", "Developer", "Advanced"]) {
       await expectFolded(menu, title);
     }
 
@@ -503,7 +502,7 @@ test.describe("an SLO's side menu", () => {
 
     // Opening Rules opens nothing else, and the monitors stay in sight.
     await expectFolded(menu, "Developer");
-    await expectFolded(menu, "Management");
+    await expectFolded(menu, "Advanced");
     await expect(monitors).toBeVisible();
 
     await screenshot(page, "slo-overview-rules-open");
@@ -521,7 +520,7 @@ test.describe("an SLO's side menu", () => {
     await expectOpen(menu, "Rules");
     expect(await isMarked(burnRateRules)).toBe(true);
     await expectFolded(menu, "Developer");
-    await expectFolded(menu, "Management");
+    await expectFolded(menu, "Advanced");
     await expect(link(menu, `${SLO_PATH}/settings`)).toBeHidden();
 
     await screenshot(page, "slo-burn-rate-rules");
@@ -531,7 +530,7 @@ test.describe("an SLO's side menu", () => {
     await expectStandIn(page, "One of the Monitor Rules");
     await expectOpen(menu, "Rules");
     await expect(link(menu, `${SLO_PATH}/monitor-rules`)).toBeVisible();
-    await expectFolded(menu, "Management");
+    await expectFolded(menu, "Advanced");
   });
 
   /*
@@ -628,7 +627,7 @@ test.describe("an SLO's side menu", () => {
     await expect(sectionToggle(menu, "Developer")).toBeFocused();
 
     await page.keyboard.press("Tab");
-    await expect(sectionToggle(menu, "Management")).toBeFocused();
+    await expect(sectionToggle(menu, "Advanced")).toBeFocused();
   });
 });
 
@@ -688,7 +687,7 @@ test.describe("on a phone", () => {
 
     const menu: Locator = phoneMenu(page);
     await expectOpen(menu, "Rules");
-    await expectFolded(menu, "Management");
+    await expectFolded(menu, "Advanced");
   });
 });
 

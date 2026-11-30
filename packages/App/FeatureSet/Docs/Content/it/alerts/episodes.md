@@ -180,7 +180,7 @@ Un episodio creato da voi non ha una regola di raggruppamento, quindi l'elenco m
 | Sezione del menu laterale | Pagine                                                                      |
 | ------------------------- | --------------------------------------------------------------------------- |
 | **Panoramica** | **Panoramica**, **Cronologia stato**, **Avvisi dei membri**, **Proprietari** |
-| **Indagine** | **Descrizione**, **Causa principale**, **Note di rimedio**, **Note private** |
+| **Indagine** | **Descrizione**, **Causa principale**, **Rimedio**, **Note private** |
 | **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistenti IA** |
 | **Avanzato** | **Log di audit**, **Elimina episodio** |
 

@@ -529,12 +529,12 @@ test.describe("the maintainer's screenshot: User Settings > Profile", () => {
     const card: Locator = cardTitled(page, "Basic Info");
     const fields: Array<FieldMeasure> = await measureFields(card);
 
-    expect(rowsOf(fields)).toHaveLength(4);
+    expect(rowsOf(fields)).toHaveLength(5);
     expect(
       fields.map((field: FieldMeasure): number => {
         return field.borderTop;
       }),
-    ).toEqual([0, 1, 1, 1]);
+    ).toEqual([0, 1, 1, 1, 1]);
 
     await expectAlignedRows(card, "profile at 390");
     await expectFieldsUnderTitle(card, "profile at 390");
@@ -1096,8 +1096,8 @@ test.describe("loading and failing", () => {
     await expect(skeleton).toBeVisible();
     await expect(skeleton).toHaveAttribute("role", "status");
     await expect(skeleton).toHaveAttribute("aria-label", "Loading");
-    // A cell for each of its fields: Name, Email, Timezone and Language.
-    await expect(skeleton.getByTestId("detail-skeleton-cell")).toHaveCount(4);
+    // A cell for each of its fields: Name, Email, Timezone, Time Format and Language.
+    await expect(skeleton.getByTestId("detail-skeleton-cell")).toHaveCount(5);
     await expect(card.getByTestId("bar-loader")).toHaveCount(0);
 
     const loadingHeight: number = (await box(card)).height;

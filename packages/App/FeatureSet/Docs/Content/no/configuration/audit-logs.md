@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Åpne innstillingene for revisjonsloggen
 
-Gå til **Prosjektinnstillinger → Revisjonslogger → Innstillinger**. **Revisjonslogger** er slått sammen i sidemenyen fra start: klikk på den for å åpne den.
+Gå til **Prosjektinnstillinger → Sikkerhet → Revisjonslogger** og åpne **Innstillinger**-fanen. **Sikkerhet** er som standard sammenslått i sidemenyen: klikk på den for å åpne den.
 
 ### Rediger innstillingene
 
@@ -60,7 +60,7 @@ En endring av disse innstillingene trer i kraft innen ett minutt.
 
 ## Les revisjonsloggen
 
-**Prosjektinnstillinger → Revisjonslogger → Revisjonslogger** viser hver oppføring i prosjektet, de nyeste først:
+**Prosjektinnstillinger → Sikkerhet → Revisjonslogger** viser hver oppføring i prosjektet, nyeste først:
 
 | Kolonne | Hva den viser |
 | --- | --- |

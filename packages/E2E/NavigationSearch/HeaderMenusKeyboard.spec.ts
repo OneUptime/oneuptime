@@ -48,6 +48,7 @@ interface MenuWords {
   profile: string;
   learn: Array<string>;
   profileRow: string;
+  userSettingsRow: string;
   signOut: string;
   theme: string;
   light: string;
@@ -84,9 +85,12 @@ function wordsOf(language: Language): MenuWords {
       nested("help.quickstart"),
       nested("help.howOneUptimeWorks"),
       nested("help.glossary"),
+      nested("help.whichOne"),
       nested("help.documentation"),
+      nested("help.apiReference"),
     ],
     profileRow: nested("userProfile.profile"),
+    userSettingsRow: nested("userProfile.userSettings"),
     signOut: nested("userProfile.signOut"),
     theme: flat("Theme"),
     light: flat("Light"),
@@ -345,12 +349,13 @@ for (const theme of ["light", "dark"] as Array<Theme>) {
 
     const walked: Array<string> = [];
 
-    for (let step: number = 0; step < 4; step++) {
+    for (let step: number = 0; step < 5; step++) {
       await page.keyboard.press("ArrowDown");
       walked.push(await focusedName(page));
     }
 
     expect(walked).toEqual([
+      words.userSettingsRow,
       words.light,
       words.dark,
       words.system,
@@ -411,7 +416,9 @@ for (const width of [LAPTOP, PHONE]) {
     await expect(profileMenu).toBeVisible();
     expect(await focusedName(page)).toBe(words.profileRow);
 
-    // Down still goes down, to the theme's first choice.
+    // Down still goes down, past User Settings to the theme's first choice.
+    await page.keyboard.press("ArrowDown");
+    expect(await focusedName(page)).toBe(words.userSettingsRow);
     await page.keyboard.press("ArrowDown");
     expect(await focusedName(page)).toBe(words.light);
 
@@ -427,6 +434,8 @@ for (const width of [LAPTOP, PHONE]) {
     expect(await focusedName(page)).toBe(words.dark);
     await page.keyboard.press("ArrowRight");
     expect(await focusedName(page)).toBe(words.light);
+    await page.keyboard.press("ArrowUp");
+    expect(await focusedName(page)).toBe(words.userSettingsRow);
     await page.keyboard.press("ArrowUp");
     expect(await focusedName(page)).toBe(words.profileRow);
 

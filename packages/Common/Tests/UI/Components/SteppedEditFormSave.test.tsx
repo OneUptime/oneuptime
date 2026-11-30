@@ -261,22 +261,21 @@ describe("A stepped edit form", () => {
     getItemMock.mockResolvedValue(loadedProbe());
   });
 
-  test("offers Save Changes and plain Next on its first step (with no Back button)", async () => {
+  test("offers a plain Next on its first step, and no Save Changes: nothing primary", async () => {
     await openEditDialog();
 
     expect(activeStep()).toBe("About");
-    expect(saveButton()).toHaveTextContent("Save Changes");
-    expect(saveButton().className).toContain(PRIMARY_CLASS);
+    expect(submitButtonIn(dialog())).not.toBeInTheDocument();
     expect(nextButtonIn(dialog())).toHaveTextContent("Next");
     expect(nextButtonIn(dialog())!.className).toContain(PLAIN_CLASS);
-    expect(primaryFooterButtonsIn(dialog())).toEqual([saveButton()]);
-    // First step has no Back button.
+    expect(primaryFooterButtonsIn(dialog())).toEqual([]);
+    // No Back button: that stays removed from stepped forms (b61a6b656d).
     expect(
       within(dialog()).queryByRole("button", { name: "Back" }),
     ).not.toBeInTheDocument();
   });
 
-  test("walks on with Next and back with Back, keeping Save Changes on every step", async () => {
+  test("walks on with Next, and offers Save Changes on the last step only", async () => {
     const user: UserEvent = await openEditDialog();
 
     await user.click(nextButtonIn(dialog())!);
@@ -286,13 +285,8 @@ describe("A stepped edit form", () => {
     expect(within(dialog()).getByPlaceholderText("Probe name")).toHaveValue(
       "WBHQ",
     );
-    expect(saveButton()).toHaveTextContent("Save Changes");
+    expect(submitButtonIn(dialog())).not.toBeInTheDocument();
     expect(nextButtonIn(dialog())).toBeInTheDocument();
-    const backOnMiddleStep: HTMLElement = within(dialog()).getByTestId(
-      "modal-footer-back-button",
-    );
-    expect(backOnMiddleStep).toHaveTextContent("Back");
-    expect(backOnMiddleStep.className).toContain(PLAIN_CLASS);
 
     await user.click(nextButtonIn(dialog())!);
     await waitFor(() => {
@@ -305,20 +299,10 @@ describe("A stepped edit form", () => {
     expect(saveButton()).toHaveTextContent("Save Changes");
     expect(saveButton().className).toContain(PRIMARY_CLASS);
     expect(primaryFooterButtonsIn(dialog())).toEqual([saveButton()]);
-    expect(
-      within(dialog()).getByTestId("modal-footer-back-button"),
-    ).toHaveTextContent("Back");
-    expect(createOrUpdateMock).not.toHaveBeenCalled();
-
-    // Clicking Back returns to Identity without submitting.
-    await user.click(within(dialog()).getByTestId("modal-footer-back-button"));
-    await waitFor(() => {
-      expect(activeStep()).toBe("Identity");
-    });
     expect(createOrUpdateMock).not.toHaveBeenCalled();
   });
 
-  test("a change on the first step can be saved immediately from Step 1 without walking remaining steps", async () => {
+  test("a change on the first step is saved from the last step, one click away in the step list", async () => {
     const user: UserEvent = await openEditDialog();
 
     fireEvent.change(
@@ -326,6 +310,13 @@ describe("A stepped edit form", () => {
       { target: { value: "The probe in the new rack" } },
     );
 
+    await user.click(within(progress()).getByText("Monitoring"));
+    await waitFor(() => {
+      expect(activeStep()).toBe("Monitoring");
+    });
+    await waitFor(() => {
+      expect(submitButtonIn(dialog())).toBeInTheDocument();
+    });
     await user.click(saveButton());
 
     await waitFor(
@@ -356,12 +347,9 @@ describe("A stepped edit form", () => {
     await waitFor(() => {
       expect(activeStep()).toBe("About");
     });
-    // Back on the first step: Next and Save Changes both available, no Back.
-    expect(saveButton()).toBeInTheDocument();
+    // Back on the first step: Next again, not Save.
+    expect(submitButtonIn(dialog())).not.toBeInTheDocument();
     expect(nextButtonIn(dialog())).toBeInTheDocument();
-    expect(
-      within(dialog()).queryByTestId("modal-footer-back-button"),
-    ).not.toBeInTheDocument();
   });
 
   test("saves a change made on the last step", async () => {
@@ -415,12 +403,16 @@ describe("A stepped edit form", () => {
       await within(dialog()).findByText("Name is required."),
     ).toBeVisible();
     expect(createOrUpdateMock).not.toHaveBeenCalled();
-    // Save Changes remains available right on the step with the error so the user can fix and save directly.
-    expect(saveButton()).toBeInTheDocument();
+    // The step it opened is not the last: Next, not Save.
+    expect(submitButtonIn(dialog())).not.toBeInTheDocument();
 
-    // Fixed where it was shown, Save saves immediately from Identity.
+    // Fixed where it was shown, Next walks on and Save saves.
     fireEvent.change(within(dialog()).getByPlaceholderText("Probe name"), {
       target: { value: "Server room" },
+    });
+    await user.click(nextButtonIn(dialog())!);
+    await waitFor(() => {
+      expect(activeStep()).toBe("Monitoring");
     });
     await user.click(saveButton());
 
@@ -587,12 +579,9 @@ describe("A stepped create form", () => {
     expect(primaryFooterButtonsIn(createDialog())).toEqual([
       submitButtonIn(createDialog()),
     ]);
-    // Steps 2+ on a create wizard offer a plain Back button.
-    const backButton: HTMLElement = within(createDialog()).getByTestId(
-      "modal-footer-back-button",
-    );
-    expect(backButton).toHaveTextContent("Back");
-    expect(backButton.className).toContain(PLAIN_CLASS);
+    expect(
+      within(createDialog()).queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
     expect(createOrUpdateMock).not.toHaveBeenCalled();
   });
 

@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی نمونه OneUptime شما (برای نمونه `https://oneuptime.com` یا میزبان خودمیزبان شما) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** |
 | `DATABASE_SYSTEM` | بله | موتور، که به‌صورت `db.system.name` زده می‌شود: `postgresql`، `mysql`، `mariadb`، `redis`، `valkey`، `keydb`، `dragonfly`، `mongodb`، `microsoft.sql_server`، `oracle.db`، `elasticsearch`، `opensearch` یا `memcached`. `install.sh` املاهای رایج را می‌پذیرد و پیکربندی متناظر را دانلود می‌کند |
 | `DATABASE_ENDPOINT` | بله | `host:port`ی که عامل به آن وصل می‌شود. وقتی عامل روی ماشین پایگاه داده اجرا می‌شود از `host.docker.internal:<port>` استفاده کنید (اگر رد شد، [عیب‌یابی](#رفع-اشکال) را ببینید). برای Elasticsearch / OpenSearch یک URL: `http://host:9200`، یا `https://` برای TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | میزبانِ `DATABASE_ENDPOINT` به‌تنهایی؛ گیرنده SQL Server میزبان و پورت را جدا می‌گیرد. `install.sh` آن را می‌نویسد |
@@ -483,7 +483,7 @@ sudo systemctl enable --now oneuptime-database-agent
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -511,11 +511,11 @@ spec:
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT

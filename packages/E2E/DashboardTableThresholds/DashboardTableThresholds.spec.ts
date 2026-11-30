@@ -1300,7 +1300,7 @@ test.describe("a table's thresholds in its settings", () => {
     );
     await shoot(page, testInfo, "settings-threshold-colors", choice);
 
-    await press(modal.getByRole("button", { name: "Done" }));
+    await press(modal.getByRole("button", { name: "Apply" }));
     await expect(modal).toHaveCount(0);
     await press(page.getByRole("button", { name: "Save Changes" }));
 

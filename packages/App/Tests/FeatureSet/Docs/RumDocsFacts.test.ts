@@ -173,7 +173,7 @@ const INLINE_CODE: RegExp = /`([^`]+)`/g;
 const BOLD: RegExp = /\*\*([^*\n]+?)\*\*/g;
 // A side menu's section or a link's title: `title="Basic"` or `title: "Overview"`.
 const MENU_TITLE: RegExp =
-  /<SideMenuSection title="([^"]+)">|title: "([^"]+)"/g;
+  /<SideMenuSection title="([^"]+)"[^>]*>|title: "([^"]+)"/g;
 // The Developer section, added to a view menu by a helper.
 const DEVELOPER_SECTION_CALL: string = "getDeveloperSideMenuSection(";
 // A Developer page's title in DeveloperDocsPages.ts.

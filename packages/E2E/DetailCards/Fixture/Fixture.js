@@ -374,6 +374,8 @@ const RECORDS = {
    * before its OneUptime address: this page has none.
    */
   StatusPageDomain: () => [],
+  StatusPageResource: () => [],
+  StatusPageSubscriber: () => [],
   // A team page's Custom Fields card: none defined, so it hides itself.
   TeamCustomField: () => [],
   // A team page's Owners card lists the team's owners: this team has none.

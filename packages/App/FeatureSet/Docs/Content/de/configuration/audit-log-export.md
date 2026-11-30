@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Die Exportseite öffnen
 
-Gehen Sie für ein Projekt zu **Projekteinstellungen → Audit-Protokolle → Export**. Für die ganze Instanz gehen Sie im Admin Dashboard zu **Einstellungen → Audit-Protokoll-Export**.
+Gehen Sie für ein Projekt zu **Projekteinstellungen → Sicherheit → Audit-Protokolle** und öffnen Sie den Tab **Export**. Für die ganze Instanz gehen Sie im Admin Dashboard zu **Einstellungen → Audit-Protokoll-Export**.
 
 ### Ein Ziel wählen
 

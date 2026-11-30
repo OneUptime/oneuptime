@@ -287,7 +287,9 @@ describe("Search and Help in the phone's menu", () => {
       "Quickstart",
       "How OneUptime works",
       "Glossary",
+      "Which One Do I Use?",
       "Documentation",
+      "API Reference",
     ]);
     expect(rowTitles(ask)).toEqual([
       "Support Email",

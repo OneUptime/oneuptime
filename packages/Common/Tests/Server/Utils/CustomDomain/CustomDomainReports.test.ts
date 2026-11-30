@@ -341,12 +341,43 @@ describe("#1692: 'Error connecting to server' when verifying (self-hosted)", () 
   test("the longest Check now can take stays well inside the /api location's proxy timeout", () => {
     const nginx: string = read("packages/Nginx/default.conf.template");
 
-    // Every /api location, and the shortest read timeout among them.
-    const apiLocations: Array<string> =
-      nginx.match(/ {4}location \/api \{[\s\S]*?\n {4}\}/g) || [];
-    const timeoutsInMs: Array<number> = apiLocations.map(
-      (location: string): number => {
-        const timeout: RegExpMatchArray | null = location.match(
+    /*
+     * Resolve each custom-domain verification path against nginx's location
+     * blocks (regex locations win over prefix `location /api`, matching nginx).
+     */
+    const regexLocations: Array<{ pattern: RegExp; block: string }> =
+      Array.from(
+        nginx.matchAll(/ {4}location ~ "?([^"{\s]+)"? \{([\s\S]*?)\n {4}\}/g),
+      ).map((match: RegExpMatchArray) => {
+        return {
+          pattern: new RegExp(match[1]!),
+          block: match[2]!,
+        };
+      });
+    const fallbackApiBlock: string =
+      (nginx.match(/ {4}location \/api \{([\s\S]*?)\n {4}\}/) || [])[1] || "";
+
+    const verificationPaths: Array<string> = [
+      "/api/status-page-domain/verify-cname/00000000-0000-4000-8000-000000000001",
+      "/api/status-page-domain/check-dns/00000000-0000-4000-8000-000000000001",
+      "/api/dashboard-domain/verify-cname/00000000-0000-4000-8000-000000000001",
+      "/api/dashboard-domain/check-dns/00000000-0000-4000-8000-000000000001",
+      "/api/form-domain/verify-cname/00000000-0000-4000-8000-000000000001",
+      "/api/form-domain/check-dns/00000000-0000-4000-8000-000000000001",
+    ];
+
+    const timeoutsInMs: Array<number> = verificationPaths.map(
+      (routePath: string): number => {
+        const matched: { pattern: RegExp; block: string } | undefined =
+          regexLocations.find(
+            (loc: { pattern: RegExp; block: string }): boolean => {
+              return loc.pattern.test(routePath);
+            },
+          );
+        const locationBlock: string = matched
+          ? matched.block
+          : fallbackApiBlock;
+        const timeout: RegExpMatchArray | null = locationBlock.match(
           /proxy_read_timeout (\d+)s;/,
         );
 
@@ -355,7 +386,7 @@ describe("#1692: 'Error connecting to server' when verifying (self-hosted)", () 
       },
     );
 
-    expect(timeoutsInMs.length).toBeGreaterThan(0);
+    expect(timeoutsInMs.length).toBe(verificationPaths.length);
 
     const proxyTimeoutInMs: number = Math.min(...timeoutsInMs);
 
@@ -372,7 +403,7 @@ describe("#1692: 'Error connecting to server' when verifying (self-hosted)", () 
       CustomDomainVerification.ORDER_WAIT_IN_MS;
 
     expect(longestCheckNowInMs).toBeLessThan(proxyTimeoutInMs / 2);
-    // The default nginx timeout the report ran into is not what /api has now.
+    // The default nginx timeout the report ran into is not what verification has now.
     expect(proxyTimeoutInMs).toBeGreaterThan(60000);
   });
 

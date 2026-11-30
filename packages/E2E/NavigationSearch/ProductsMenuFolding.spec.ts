@@ -37,8 +37,7 @@ const FOLDED_SECTIONS: Array<string> = [
   "Observability",
   // Security Events and Data Security, a section of their own since #5592.
   "Security",
-  "AI",
-  "Code",
+  "AI & Code",
   "Resources",
   "Infrastructure",
   // Cloud, App Platforms and Serverless: what a cloud runs for you.
@@ -596,14 +595,14 @@ test.describe("the desktop products menu", () => {
   }: {
     page: Page;
   }) => {
-    await sectionToggle(page, "Code").click();
+    await sectionToggle(page, "AI & Code").click();
     await sectionToggle(page, "Settings").click();
     await sectionToggle(page, "Settings").click();
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
 
     await openMenuAt(page, "/home");
 
-    await expect(sectionToggle(page, "Code")).toHaveAttribute(
+    await expect(sectionToggle(page, "AI & Code")).toHaveAttribute(
       "aria-expanded",
       "true",
     );
@@ -611,8 +610,8 @@ test.describe("the desktop products menu", () => {
       "aria-expanded",
       "false",
     );
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
-    // Code's one product: its repositories, their tasks and asking AI.
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
+    // Code sits in AI & Code: its repositories, their tasks and asking AI.
     await expect(page.getByRole("option").last()).toContainText("Code");
     await expect(page.getByRole("option").last()).not.toContainText("Tasks");
   });
@@ -697,13 +696,13 @@ test.describe("the desktop products menu", () => {
     await page.evaluate((key: string) => {
       window.localStorage.setItem(
         key,
-        JSON.stringify({ Essentials: false, Code: true }),
+        JSON.stringify({ Essentials: false, "AI & Code": true }),
       );
     }, FOLDS_STORAGE_KEY);
 
     await openMenuAt(page, "/home");
 
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
     for (const [index, title] of ESSENTIALS.entries()) {
       await expect(page.getByRole("option").nth(index)).toContainText(title);
     }
@@ -711,7 +710,7 @@ test.describe("the desktop products menu", () => {
       "aria-expanded",
       "true",
     );
-    await expect(sectionToggle(page, "Code")).toHaveAttribute(
+    await expect(sectionToggle(page, "AI & Code")).toHaveAttribute(
       "aria-expanded",
       "true",
     );

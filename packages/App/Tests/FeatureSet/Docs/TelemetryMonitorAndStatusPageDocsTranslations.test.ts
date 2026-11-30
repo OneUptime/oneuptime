@@ -393,6 +393,10 @@ const RECIPE_FILTER: Array<string> = ["Status", "Unset"];
  * English page uses them, which a translation words as its language needs.
  */
 const PROSE: Record<string, Array<string>> = {
+  [RESOURCES_AND_GROUPS]: [
+    // A resource's name as a customer would say it (also used as an example in the Dashboard).
+    "Checkout API",
+  ],
   [BRANDING_AND_DOMAINS]: [
     /*
      * One of the screens the Branding page replaced. The Email Footer
@@ -483,8 +487,6 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Criteria from top to bottom.",
   ],
   [RESOURCES_AND_GROUPS]: [
-    // A resource's name as a customer would say it.
-    "Checkout API",
     "Archived monitors are not shown.",
     "A monitor whose monitoring is off shows Not monitored.",
     "A monitor nothing has checked yet shows Not monitored yet.",

@@ -371,7 +371,7 @@ De meldingen van incidenten en incidentepisoden — aangemaakt, status gewijzigd
 - **Elke abonnee wordt bereikt.** De abonnees van een statuspagina worden per 10.000 gelezen tot de laatste, met 20 berichten tegelijk onderweg. Een melding start 20 minuten na haar begin geen nieuwe berichten meer: de statuspagina's en abonnees die ze tegen die tijd niet heeft bereikt, worden als niet verzonden vermeld, en ze wordt als **Mislukt** gemarkeerd.
 - **De aantallen worden per statuspagina vastgelegd.** Het statusbericht vermeldt voor elke statuspagina hoeveel berichten er per kanaal zijn verzonden en mislukt, bijvoorbeeld `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` De vermelding **Abonneemelding verzonden** in de feed van het incident toont dezelfde aantallen met het onderwerp waarmee de e-mail van elke pagina is verzonden. **Meldingslogboeken** op elke statuspagina toont elk bericht.
 
-Meldingen van gepland onderhoud en aankondigingen worden nog niet zo geteld. Hun berichten worden aan de verzenders overgedragen zonder op een antwoord te wachten, dus **Verzonden meldingen** betekent dat ze zijn overgedragen, en één verzending bereikt hooguit 10.000 abonnees van elke statuspagina.
+Meldingen van gepland onderhoud en aankondigingen worden nog niet zo geteld. Hun berichten worden in gepagineerde batches aan de verzenders overgedragen zonder op een antwoord te wachten, dus **Verzonden meldingen** betekent dat ze zijn overgedragen.
 
 ### Onderbroken verzendingen
 

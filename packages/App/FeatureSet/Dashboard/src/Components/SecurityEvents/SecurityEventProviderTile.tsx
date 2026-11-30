@@ -65,8 +65,8 @@ const SecurityEventProviderTile: FunctionComponent<ComponentProps> = (
       data-testid={`${props.idPrefix}-provider-${definition.provider}`}
       className={
         props.canConnect
-          ? "group relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-lg border border-gray-200 bg-white p-3 transition-colors duration-150 ease-out hover:border-indigo-300 lg:grid-cols-[auto_minmax(0,1fr)] lg:content-start lg:items-start lg:gap-y-3 lg:p-4"
-          : "relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 rounded-lg border border-gray-200 bg-white p-3 lg:content-start lg:items-start lg:gap-y-3 lg:p-4"
+          ? "group relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-lg border border-gray-200 bg-white p-3 transition-colors duration-150 ease-out hover:border-indigo-300 lg:grid-cols-[auto_minmax(0,1fr)] lg:content-start lg:items-start lg:gap-y-3 lg:p-3.5"
+          : "relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 rounded-lg border border-gray-200 bg-white p-3 lg:content-start lg:items-start lg:gap-y-3 lg:p-3.5"
       }
     >
       {/* The name is the button's words, so the logo is not read out. */}
@@ -99,7 +99,7 @@ const SecurityEventProviderTile: FunctionComponent<ComponentProps> = (
             {definition.title}
           </p>
         )}
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs leading-5 text-gray-500">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1 text-xs leading-5 text-gray-500">
           <span id={categoryId}>{translateString(definition.category)}</span>
           {/* A dot, not a slash: "EDR / XDR" already has one. */}
           <span aria-hidden="true">

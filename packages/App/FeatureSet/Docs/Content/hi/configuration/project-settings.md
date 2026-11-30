@@ -32,15 +32,14 @@ flowchart LR
 
 | सेक्शन | पेज | कहाँ और पढ़ें |
 | --- | --- | --- |
-| **बेसिक** | **प्रोजेक्ट**, **उत्पाद**, **लेबल** | [प्रोजेक्ट का विवरण](#प्रोजेक्ट-का-विवरण), [अलग-अलग नाम](#अलग-अलग-नाम), [उत्पाद](#उत्पाद), [लेबल](#लेबल) |
-| **वर्कस्पेस** | **Slack**, **Microsoft Teams**, **Mattermost**, **वीडियो कॉल** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [वीडियो कॉल](/docs/workspace-connections/video-calls) |
-| **टेलीमेट्री और APM** | **इंजेशन कुंजियाँ**, **डेटा प्रतिधारण**, **उपयोग** | [इंजेशन कुंजियाँ](/docs/telemetry/ingestion-keys), [डेटा प्रतिधारण](/docs/telemetry/data-retention), [टेलीमेट्री उपयोग](/docs/telemetry/usage) |
+| **बेसिक** | **प्रोजेक्ट**, **उत्पाद**, **लेबल**, **डेटा स्रोत कनेक्ट करें** | [प्रोजेक्ट का विवरण](#प्रोजेक्ट-का-विवरण), [अलग-अलग नाम](#अलग-अलग-नाम), [उत्पाद](#उत्पाद), [लेबल](#लेबल) |
+| **वर्कस्पेस** | **Slack**, **Microsoft Teams**, **Mattermost**, **सूचना नियम**, **वीडियो कॉल** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [वीडियो कॉल](/docs/workspace-connections/video-calls) |
+| **टेलीमेट्री और APM** | **इंजेशन कुंजियाँ**, **डेटा प्रतिधारण**, **गोपनीयता और स्क्रबिंग**, **उपयोग** | [इंजेशन कुंजियाँ](/docs/telemetry/ingestion-keys), [डेटा प्रतिधारण](/docs/telemetry/data-retention), [ड्रॉप फ़िल्टर और स्क्रब नियम](/docs/telemetry/drop-filters-and-scrub-rules), [टेलीमेट्री उपयोग](/docs/telemetry/usage) |
 | **सूचनाएं** | **सूचना चैनल**, **सूचना लॉग**, **मोबाइल ऐप्स** | [सूचनाएं](#सूचनाएं) |
-| **एआई** | **AI सुविधाएं**, **LLM प्रदाता**, **बाहरी MCP सर्वर**, **AI क्रेडिट**, **AI परिणाम**, **AI लॉग**, **MCP सर्वर** | [LLM प्रदाता](/docs/ai/llm-provider), [बाहरी MCP सर्वर](/docs/ai/external-mcp-servers), [MCP सर्वर](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#लागत-नियंत्रण) |
+| **एआई** | **AI सुविधाएं**, **LLM प्रदाता**, **AI क्रेडिट**, **MCP सर्वर**, **बाहरी MCP सर्वर**, **AI परिणाम**, **AI गतिविधि** | [LLM प्रदाता](/docs/ai/llm-provider), [बाहरी MCP सर्वर](/docs/ai/external-mcp-servers), [MCP सर्वर](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#लागत-नियंत्रण) |
 | **उन्नत** | **डोमेन**, **API कुंजियाँ**, **किसी दूसरे टूल से आयात करें** | [कस्टम डोमेन](/docs/status-pages/branding-and-domains#कस्टम-डोमेन), [API कुंजियाँ](/docs/permissions/index#api-कुंजियाँ), [Opsgenie से आना](/docs/moving-to-oneuptime/opsgenie) और बाकी माइग्रेशन गाइड |
-| **सुरक्षा** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **बिलिंग और चालान** | **बिलिंग**, **चालान** | [बिलिंग और उपयोग](/docs/configuration/billing) |
-| **ऑडिट लॉग** | **ऑडिट लॉग**, **सेटिंग्स**, **एक्सपोर्ट** | [ऑडिट लॉग](/docs/configuration/audit-logs), [ऑडिट लॉग एक्सपोर्ट](/docs/configuration/audit-log-export) |
+| **सुरक्षा** | **SSO**, **SCIM**, **ऑडिट लॉग** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [ऑडिट लॉग](/docs/configuration/audit-logs), [ऑडिट लॉग एक्सपोर्ट](/docs/configuration/audit-log-export) |
 | **खतरा क्षेत्र** | **प्रोजेक्ट हटाएं** | [प्रोजेक्ट हटाएं](#प्रोजेक्ट-हटाएं) |
 
 **बिलिंग और चालान** और **AI क्रेडिट** केवल OneUptime Cloud पर हैं: सेल्फ-होस्टेड इंस्टॉलेशन में कोई बिलिंग नहीं होती।

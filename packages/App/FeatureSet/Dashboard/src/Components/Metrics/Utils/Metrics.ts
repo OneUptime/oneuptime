@@ -1104,10 +1104,16 @@ export default class MetricUtil {
             return null;
           }
 
-          const map: Record<string, boolean> =
-            ((response.data as JSONObject)?.["hasExemplars"] as
-              | Record<string, boolean>
-              | undefined) || {};
+          const rawMap: unknown = (response.data as JSONObject)?.[
+            "hasExemplars"
+          ];
+          if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) {
+            return null;
+          }
+          const map: Record<string, boolean> = rawMap as Record<
+            string,
+            boolean
+          >;
 
           const expiresAt: number = Date.now() + EXEMPLAR_NEGATIVE_CACHE_TTL_MS;
           for (const name of missing) {

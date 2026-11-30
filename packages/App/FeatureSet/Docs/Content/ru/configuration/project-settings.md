@@ -32,15 +32,14 @@ flowchart LR
 
 | Раздел | Страницы | Где прочитать подробнее |
 | --- | --- | --- |
-| **Базовый** | **Проект**, **Продукты**, **Метки** | [Сведения о проекте](#сведения-о-проекте), [Уникальные названия](#уникальные-названия), [Продукты](#продукты), [Метки](#метки) |
-| **Рабочее пространство** | **Slack**, **Microsoft Teams**, **Mattermost**, **Видеозвонки** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Видеозвонки](/docs/workspace-connections/video-calls) |
-| **Телеметрия и APM** | **Ключи приёма**, **Хранение данных**, **Использование** | [Ключи приёма](/docs/telemetry/ingestion-keys), [Хранение данных](/docs/telemetry/data-retention), [Использование телеметрии](/docs/telemetry/usage) |
+| **Базовый** | **Проект**, **Продукты**, **Метки**, **Подключить источники данных** | [Сведения о проекте](#сведения-о-проекте), [Уникальные названия](#уникальные-названия), [Продукты](#продукты), [Метки](#метки) |
+| **Рабочее пространство** | **Slack**, **Microsoft Teams**, **Mattermost**, **Правила уведомлений**, **Видеозвонки** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Видеозвонки](/docs/workspace-connections/video-calls) |
+| **Телеметрия и APM** | **Ключи приёма**, **Хранение данных**, **Конфиденциальность и очистка**, **Использование** | [Ключи приёма](/docs/telemetry/ingestion-keys), [Хранение данных](/docs/telemetry/data-retention), [Фильтры отбрасывания и правила очистки](/docs/telemetry/drop-filters-and-scrub-rules), [Использование телеметрии](/docs/telemetry/usage) |
 | **Уведомления** | **Каналы уведомлений**, **Журналы уведомлений**, **Мобильные приложения** | [Уведомления](#уведомления) |
-| **ИИ** | **Функции ИИ**, **Провайдеры LLM**, **Внешние MCP-серверы**, **Кредиты ИИ**, **Результаты ИИ**, **Журналы ИИ**, **MCP-сервер** | [Провайдеры LLM](/docs/ai/llm-provider), [Внешние MCP-серверы](/docs/ai/external-mcp-servers), [Сервер MCP](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#контроль-затрат) |
+| **ИИ** | **Функции ИИ**, **Провайдеры LLM**, **Кредиты ИИ**, **MCP-сервер**, **Внешние MCP-серверы**, **Результаты ИИ**, **Активность ИИ** | [Провайдеры LLM](/docs/ai/llm-provider), [Внешние MCP-серверы](/docs/ai/external-mcp-servers), [Сервер MCP](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#контроль-затрат) |
 | **Расширенный** | **Домены**, **Ключи API**, **Импорт из другого инструмента** | [Собственные домены](/docs/status-pages/branding-and-domains#пользовательские-домены), [Ключи API](/docs/permissions/index#ключи-api), [Переход с Opsgenie](/docs/moving-to-oneuptime/opsgenie) и другие руководства по переходу |
-| **Безопасность** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **Биллинг и счета** | **Биллинг**, **Счета** | [Биллинг и использование](/docs/configuration/billing) |
-| **Журналы аудита** | **Журналы аудита**, **Настройки**, **Экспорт** | [Журналы аудита](/docs/configuration/audit-logs), [Экспорт журнала аудита](/docs/configuration/audit-log-export) |
+| **Безопасность** | **SSO**, **SCIM**, **Журналы аудита** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [Журналы аудита](/docs/configuration/audit-logs), [Экспорт журнала аудита](/docs/configuration/audit-log-export) |
 | **Опасная зона** | **Удалить проект** | [Удалить проект](#удалить-проект) |
 
 **Биллинг и счета** и **Кредиты ИИ** есть только в OneUptime Cloud: в самостоятельно размещённой установке биллинга нет.
