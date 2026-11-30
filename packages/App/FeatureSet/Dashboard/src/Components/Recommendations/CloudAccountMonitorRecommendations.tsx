@@ -1005,6 +1005,7 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
                       "Add 1 fleet-wide {{name}} monitor covering all {{type}}",
                       { name: row.name, type: group.label },
                     )}
+                    isAriaLabelTranslated={true}
                     icon={IconProp.Add}
                     buttonStyle={ButtonStyleType.OUTLINE}
                     buttonSize={ButtonSize.Small}

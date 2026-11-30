@@ -25,10 +25,13 @@ export interface TelemetryExplorerActionBarProps {
   testIdPrefix: string;
   onCreateMonitor?: (() => void) | undefined;
   createMonitorTooltip?: string | undefined;
+  isCreateMonitorTooltipTranslated?: boolean | undefined;
   onAddToDashboard?: (() => void) | undefined;
   addToDashboardTooltip?: string | undefined;
+  isAddToDashboardTooltipTranslated?: boolean | undefined;
   onDeclareIncident?: (() => void) | undefined;
   declareIncidentTooltip?: string | undefined;
+  isDeclareIncidentTooltipTranslated?: boolean | undefined;
 }
 
 const TelemetryExplorerActionBar: FunctionComponent<
@@ -52,6 +55,11 @@ const TelemetryExplorerActionBar: FunctionComponent<
             props.createMonitorTooltip ||
             "Create a monitor to get alerted from this view."
           }
+          isTextTranslated={
+            props.createMonitorTooltip
+              ? props.isCreateMonitorTooltipTranslated
+              : false
+          }
         >
           <button
             type="button"
@@ -73,6 +81,11 @@ const TelemetryExplorerActionBar: FunctionComponent<
             props.addToDashboardTooltip ||
             "Add this telemetry view as a widget on a dashboard."
           }
+          isTextTranslated={
+            props.addToDashboardTooltip
+              ? props.isAddToDashboardTooltipTranslated
+              : false
+          }
         >
           <button
             type="button"
@@ -91,6 +104,11 @@ const TelemetryExplorerActionBar: FunctionComponent<
           text={
             props.declareIncidentTooltip ||
             "Declare an incident with this view's context pre-filled."
+          }
+          isTextTranslated={
+            props.declareIncidentTooltip
+              ? props.isDeclareIncidentTooltipTranslated
+              : false
           }
         >
           <button

@@ -228,6 +228,10 @@ const SITES: Readonly<Record<string, NameSite>> = {
     asWritten:
       "A resource's own page: its type under its name, and its name when it has none (ResourceOverview draws both as they come).",
   },
+  [`${DASHBOARD}/Components/DatabaseCrossLinks/ResolveDatabaseCrossLinks.ts`]: {
+    asWritten:
+      "Reads descriptor.category only (CloudResourceCategory.Database) when cross-linking database views; never draws the resource type's name.",
+  },
 };
 
 function sourceFiles(folder: string): Array<string> {

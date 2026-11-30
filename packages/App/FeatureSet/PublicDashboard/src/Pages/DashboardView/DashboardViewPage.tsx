@@ -50,6 +50,7 @@ import PoweredByFooter from "../../Components/PoweredByFooter";
 import ThemeMenu from "../../Components/ThemeMenu";
 import LanguageSwitcher from "../../Components/LanguageSwitcher";
 import ErrorPage from "../../Components/ErrorPage";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import {
   FORBIDDEN_COPY,
   LOAD_FAILED_COPY,
@@ -453,8 +454,13 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       <ErrorPage
         code={error.statusCode ? String(error.statusCode) : "!"}
         title={LOAD_FAILED_COPY.title}
-        description={error.detail || LOAD_FAILED_COPY.description}
-        isDescriptionTranslated={Boolean(error.detail)}
+        description={
+          error.detail ? (
+            <ErrorInSentence message={error.detail} showWhereToLook={true} />
+          ) : (
+            LOAD_FAILED_COPY.description
+          )
+        }
         nextStep={LOAD_FAILED_COPY.nextStep}
         tryAgain={{
           text: LOAD_FAILED_COPY.tryAgain,

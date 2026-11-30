@@ -579,6 +579,7 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       options.push({
         label: translator.translateText("All policies") || "All policies",
         value: "",
+        isUserContent: true,
       });
     }
 
@@ -595,6 +596,7 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       options.push({
         label: label,
         value: policy.id,
+        isUserContent: true,
       });
     }
 

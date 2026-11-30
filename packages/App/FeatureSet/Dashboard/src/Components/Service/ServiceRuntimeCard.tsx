@@ -299,8 +299,7 @@ const ServiceRuntimeCard: FunctionComponent<ServiceRuntimeCardProps> = (
               )}
               className="text-sm font-medium text-indigo-600 hover:text-indigo-800"
             >
-              {translator.translateText("View inventory record") ||
-                "View inventory record"}
+              {translator.translateText("View inventory record")}
             </AppLink>
           ) : undefined
         }
@@ -397,7 +396,7 @@ const ServiceRuntimeCard: FunctionComponent<ServiceRuntimeCardProps> = (
                             to={appRoute}
                             className="shrink-0 text-xs font-medium text-indigo-600 hover:text-indigo-800"
                           >
-                            {translator.translateText("Open app") || "Open app"}
+                            {translator.translateText("Open app")}
                           </AppLink>
                         )}
                       </li>
@@ -451,7 +450,7 @@ const ServiceRuntimeCard: FunctionComponent<ServiceRuntimeCardProps> = (
                           to={targetRoute}
                           className="shrink-0 text-xs font-medium text-indigo-600 hover:text-indigo-800"
                         >
-                          {translator.translateText("Open") || "Open"}
+                          {translator.translateText("Open")}
                         </AppLink>
                       )}
                     </li>

@@ -4,6 +4,8 @@ import RuleCriteria, {
 } from "Common/Types/Rules/RuleCriteria";
 import { RuleCriteriaMatcher } from "Common/Utils/Rules/RuleCriteriaMatcher";
 import RulePatternMatchUtil from "Common/Utils/Rules/RulePatternMatchUtil";
+import { getGlobalTranslator } from "Common/UI/Utils/TranslateTemplate";
+import { formatCompactDurationInMinutes } from "../CompactDuration";
 
 export type SimulatedEventKind = "incident" | "alert";
 
@@ -174,8 +176,7 @@ export const INCIDENT_RULE_STAGES: ReadonlyArray<SimulatedStageDefinition> = [
     key: "onCall",
     order: 4,
     title: "On-Call Rules",
-    description:
-      "Attaches and pages on-call duty policies for matching incidents.",
+    description: "Attaches and pages on-call policies for matching incidents.",
     matchMode: "all-matches",
   },
   {
@@ -240,8 +241,7 @@ export const ALERT_RULE_STAGES: ReadonlyArray<SimulatedStageDefinition> = [
     key: "onCall",
     order: 4,
     title: "On-Call Rules",
-    description:
-      "Attaches and pages on-call duty policies for matching alerts.",
+    description: "Attaches and pages on-call policies for matching alerts.",
     matchMode: "all-matches",
   },
   {
@@ -593,31 +593,41 @@ function buildEffectSummary(
       return runbooks.length > 0 ? runbooks.join(", ") : "Runs runbook";
     }
     case "sla": {
+      const language: string = getGlobalTranslator().language;
       const parts: Array<string> = [];
       if (rule.responseTimeInMinutes) {
-        parts.push(`Response ${rule.responseTimeInMinutes}m`);
+        parts.push(
+          `Response ${formatCompactDurationInMinutes(rule.responseTimeInMinutes, language)}`,
+        );
       }
       if (rule.resolutionTimeInMinutes) {
-        parts.push(`Resolution ${rule.resolutionTimeInMinutes}m`);
+        parts.push(
+          `Resolution ${formatCompactDurationInMinutes(rule.resolutionTimeInMinutes, language)}`,
+        );
       }
       return parts.length > 0 ? parts.join(" · ") : "Applies SLA target";
     }
     case "alertToIncident": {
+      const language: string = getGlobalTranslator().language;
       const parts: Array<string> = [];
       if (rule.incidentSeverityName) {
         parts.push(rule.incidentSeverityName);
       }
       if (rule.declareAfterInMinutes && rule.declareAfterInMinutes > 0) {
-        parts.push(`after ${rule.declareAfterInMinutes}m`);
+        parts.push(
+          `after ${formatCompactDurationInMinutes(rule.declareAfterInMinutes, language)}`,
+        );
       } else {
         parts.push("immediately");
       }
       return `Declares incident (${parts.join(", ")})`;
     }
-    case "reminder":
+    case "reminder": {
+      const language: string = getGlobalTranslator().language;
       return rule.reminderIntervalInMinutes
-        ? `Reminds every ${rule.reminderIntervalInMinutes}m`
+        ? `Reminds every ${formatCompactDurationInMinutes(rule.reminderIntervalInMinutes, language)}`
         : "Schedules reminders";
+    }
     case "grouping":
       return rule.episodeTitleTemplate
         ? `Groups into "${rule.episodeTitleTemplate}"`

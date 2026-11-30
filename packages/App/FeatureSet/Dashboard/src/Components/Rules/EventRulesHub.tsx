@@ -5,13 +5,14 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import Input from "Common/UI/Components/Input/Input";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
@@ -229,7 +230,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
   }, [props.labels]);
 
   if (props.isLoading) {
-    return <ComponentLoader />;
+    return <CardListSkeleton count={4} lines={2} />;
   }
 
   if (props.error) {
@@ -249,14 +250,14 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
               ? tx("Incident automation pipeline")
               : tx("Alert automation pipeline")}
           </span>
-          <span className="mx-2 text-gray-500">·</span>
+          <InlineSeparator className="mx-2 text-gray-500" />
           <span className="text-gray-600">
             {translator.translateTemplate(
               "{{enabled}} enabled of {{total}} total rules across {{stages}} stages",
               {
-                enabled: String(enabledRulesCount),
-                total: String(totalRulesCount),
-                stages: String(stages.length),
+                enabled: translator.formatNumber(enabledRulesCount),
+                total: translator.formatNumber(totalRulesCount),
+                stages: translator.formatNumber(stages.length),
               },
             )}
           </span>
@@ -324,8 +325,8 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
                         text={translator.translateTemplate(
                           "{{active}}/{{total}} enabled",
                           {
-                            active: String(activeCount),
-                            total: String(rules.length),
+                            active: translator.formatNumber(activeCount),
+                            total: translator.formatNumber(rules.length),
                           },
                         )}
                         isUserContent={true}
@@ -358,7 +359,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
                         {rules.length > 5 && (
                           <span className="self-center text-xs text-gray-600">
                             {translator.translateTemplate("+{{count}} more", {
-                              count: String(rules.length - 5),
+                              count: translator.formatNumber(rules.length - 5),
                             })}
                           </span>
                         )}
@@ -367,7 +368,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
                   </div>
                 </div>
                 {stageRoute && (
-                  <div className="shrink-0">
+                  <div className="shrink-0 self-end sm:self-auto">
                     <Button
                       title="Manage"
                       buttonStyle={ButtonStyleType.OUTLINE}
@@ -566,8 +567,12 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
                 text={translator.translateTemplate(
                   "{{matched}} of {{total}} rules matched",
                   {
-                    matched: String(simulation.summary.totalRulesMatched),
-                    total: String(simulation.summary.totalRulesEvaluated),
+                    matched: translator.formatNumber(
+                      simulation.summary.totalRulesMatched,
+                    ),
+                    total: translator.formatNumber(
+                      simulation.summary.totalRulesEvaluated,
+                    ),
                   },
                 )}
                 isUserContent={true}

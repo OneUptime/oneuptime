@@ -39,6 +39,11 @@ import Dropdown, {
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
+import useResizableColumns, {
+  ResizableColumns,
+} from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -84,6 +89,17 @@ const STATUS_OPTIONS: Array<DropdownOption> = Object.values(
 
 const FleetConsoleView: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const fleetColumns: ResizableColumns = useResizableColumns({
+    tableKey: "fleet-console-table",
+    columns: [
+      { id: "resource", cellNumber: 1 },
+      { id: "type", cellNumber: 2 },
+      { id: "status", cellNumber: 3 },
+      { id: "version", cellNumber: 4 },
+      { id: "lastHeartbeat", cellNumber: 5 },
+      { id: "actions", cellNumber: 6 },
+    ],
+  });
   const products: ProjectProductsState = useProjectProducts();
   const projectIdString: string | null =
     ProjectUtil.getCurrentProjectId()?.toString() || null;
@@ -217,7 +233,7 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
               {translate(FLEET_CONSOLE_COPY.description)}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
             {items.length > 0 ? (
               <Button
                 title={FLEET_CONSOLE_COPY.refreshButton}
@@ -447,10 +463,8 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                 <div className="w-52">
                   <Dropdown
                     inputId="fleet-category-filter"
-                    ariaLabel={translate(FLEET_CONSOLE_COPY.categoryLabel)}
-                    placeholder={translate(
-                      FLEET_CONSOLE_COPY.categoryPlaceholder,
-                    )}
+                    ariaLabel={FLEET_CONSOLE_COPY.categoryLabel}
+                    placeholder={FLEET_CONSOLE_COPY.categoryPlaceholder}
                     options={CATEGORY_OPTIONS}
                     value={
                       selectedCategory
@@ -478,10 +492,8 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
                 <div className="w-40">
                   <Dropdown
                     inputId="fleet-status-filter"
-                    ariaLabel={translate(FLEET_CONSOLE_COPY.statusLabel)}
-                    placeholder={translate(
-                      FLEET_CONSOLE_COPY.statusPlaceholder,
-                    )}
+                    ariaLabel={FLEET_CONSOLE_COPY.statusLabel}
+                    placeholder={FLEET_CONSOLE_COPY.statusPlaceholder}
                     options={STATUS_OPTIONS}
                     value={
                       selectedStatus
@@ -566,48 +578,80 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
               </div>
             ) : (
               <div className="overflow-x-auto">
+                {fleetColumns.styles}
                 <table
-                  className="min-w-full divide-y divide-gray-200"
+                  className={`${fleetColumns.getTableWidthClassName("min-w-full")} divide-y divide-gray-200`}
                   data-testid="fleet-table"
+                  {...fleetColumns.tableAttributes}
                 >
                   <thead className="bg-gray-50">
                     <tr>
-                      <th
+                      <ResizableHeaderCell
                         scope="col"
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
+                        resize={fleetColumns.getResize(
+                          "resource",
+                          translate(FLEET_CONSOLE_COPY.colResource),
+                          ColumnWidthKind.Name,
+                        )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colResource)}
-                      </th>
-                      <th
+                      </ResizableHeaderCell>
+                      <ResizableHeaderCell
                         scope="col"
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
+                        resize={fleetColumns.getResize(
+                          "type",
+                          translate(FLEET_CONSOLE_COPY.colType),
+                          ColumnWidthKind.Short,
+                        )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colType)}
-                      </th>
-                      <th
+                      </ResizableHeaderCell>
+                      <ResizableHeaderCell
                         scope="col"
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
+                        resize={fleetColumns.getResize(
+                          "status",
+                          translate(FLEET_CONSOLE_COPY.colStatus),
+                          ColumnWidthKind.Short,
+                        )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colStatus)}
-                      </th>
-                      <th
+                      </ResizableHeaderCell>
+                      <ResizableHeaderCell
                         scope="col"
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
+                        resize={fleetColumns.getResize(
+                          "version",
+                          translate(FLEET_CONSOLE_COPY.colVersion),
+                          ColumnWidthKind.Short,
+                        )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colVersion)}
-                      </th>
-                      <th
+                      </ResizableHeaderCell>
+                      <ResizableHeaderCell
                         scope="col"
                         className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
+                        resize={fleetColumns.getResize(
+                          "lastHeartbeat",
+                          translate(FLEET_CONSOLE_COPY.colLastHeartbeat),
+                          ColumnWidthKind.Short,
+                        )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colLastHeartbeat)}
-                      </th>
-                      <th
+                      </ResizableHeaderCell>
+                      <ResizableHeaderCell
                         scope="col"
                         className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-gray-600"
+                        resize={fleetColumns.getResize(
+                          "actions",
+                          translate(FLEET_CONSOLE_COPY.colActions),
+                          ColumnWidthKind.Short,
+                        )}
                       >
                         {translate(FLEET_CONSOLE_COPY.colActions)}
-                      </th>
+                      </ResizableHeaderCell>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 bg-white">

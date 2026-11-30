@@ -1,6 +1,7 @@
 import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import Log from "Common/Models/AnalyticsModels/Log";
@@ -175,10 +176,13 @@ function getPeakMetricValue(points: Array<TimePoint>): number | null {
   return Number.isFinite(peak) ? peak : null;
 }
 
-function formatUtilizationReading(value: number): string {
+function formatUtilizationReading(
+  value: number,
+  translator: Translator,
+): string {
   // OTel utilization metrics are typically 0..1 ratios; values > 1 are already percentages.
   const percent: number = value <= 1 ? value * 100 : value;
-  return formatPercent(percent);
+  return formatPercent(percent, translator);
 }
 
 // The line above the trace's flame graph, by the number of its samples.
@@ -801,7 +805,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                   labelKey: translationKey("Pod CPU"),
                   metricName: "k8s.pod.cpu.utilization",
                   targetName: primaryPod,
-                  formattedValue: formatUtilizationReading(peak),
+                  formattedValue: formatUtilizationReading(peak, translator),
                   attributes: { "k8s.pod.name": primaryPod },
                 });
               }
@@ -822,7 +826,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                   labelKey: translationKey("Pod Memory"),
                   metricName: "k8s.pod.memory.usage",
                   targetName: primaryPod,
-                  formattedValue: formatBytes(peak),
+                  formattedValue: formatBytes(peak, translator),
                   attributes: { "k8s.pod.name": primaryPod },
                 });
               }
@@ -846,7 +850,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                   labelKey: translationKey("Host CPU"),
                   metricName: "system.cpu.utilization",
                   targetName: primaryHost,
-                  formattedValue: formatUtilizationReading(peak),
+                  formattedValue: formatUtilizationReading(peak, translator),
                   attributes: { "host.name": primaryHost },
                 });
               }
@@ -867,7 +871,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                   labelKey: translationKey("Host Memory"),
                   metricName: "system.memory.utilization",
                   targetName: primaryHost,
-                  formattedValue: formatUtilizationReading(peak),
+                  formattedValue: formatUtilizationReading(peak, translator),
                   attributes: { "host.name": primaryHost },
                 });
               }
@@ -898,7 +902,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                   labelKey: translationKey("Process CPU"),
                   metricName: "process.cpu.utilization",
                   targetName: targetLabel,
-                  formattedValue: formatUtilizationReading(peak),
+                  formattedValue: formatUtilizationReading(peak, translator),
                 });
               }
             }),
@@ -918,7 +922,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                   labelKey: translationKey("Process Memory"),
                   metricName: "process.memory.usage",
                   targetName: targetLabel,
-                  formattedValue: formatBytes(peak),
+                  formattedValue: formatBytes(peak, translator),
                 });
               }
             }),
@@ -1344,9 +1348,11 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                         {translator.translateText("Requests")}
                       </div>
                       <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900">
-                        {serviceRedMetrics
-                          ? formatCompact(serviceRedMetrics.total)
-                          : EMPTY_VALUE_MARK}
+                        {serviceRedMetrics ? (
+                          formatCompact(serviceRedMetrics.total, translator)
+                        ) : (
+                          <EmptyValue />
+                        )}
                       </div>
                     </div>
                     <div
@@ -1358,9 +1364,14 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                       </div>
                       <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900">
                         {serviceRedMetrics &&
-                        serviceRedMetrics.errorRatePercent !== null
-                          ? formatPercent(serviceRedMetrics.errorRatePercent)
-                          : EMPTY_VALUE_MARK}
+                        serviceRedMetrics.errorRatePercent !== null ? (
+                          formatPercent(
+                            serviceRedMetrics.errorRatePercent,
+                            translator,
+                          )
+                        ) : (
+                          <EmptyValue />
+                        )}
                       </div>
                     </div>
                     <div
@@ -1372,12 +1383,14 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                       </div>
                       <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900">
                         {serviceRedMetrics &&
-                        serviceRedMetrics.p95DurationMs !== null
-                          ? formatDurationMsInLanguage(
-                              serviceRedMetrics.p95DurationMs,
-                              translator,
-                            )
-                          : EMPTY_VALUE_MARK}
+                        serviceRedMetrics.p95DurationMs !== null ? (
+                          formatDurationMsInLanguage(
+                            serviceRedMetrics.p95DurationMs,
+                            translator,
+                          )
+                        ) : (
+                          <EmptyValue />
+                        )}
                       </div>
                     </div>
                   </div>
