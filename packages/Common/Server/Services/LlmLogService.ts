@@ -61,11 +61,23 @@ function countSummedTokens(rows: Array<SummedTokensOfAModel>): number {
   }, 0);
 }
 
+/*
+ * How long OneUptime Cloud keeps AI Logs (#10828): 30 days, long enough for
+ * an incident's or alert's AI Logs to outlive postmortems and audits while
+ * keeping Postgres bounded (the same 30-day window workflow runs, sessions
+ * and investigation recordings use). Self-hosted installations keep AI Logs
+ * indefinitely.
+ */
+export const LLM_LOG_CLOUD_RETENTION_IN_DAYS: number = 30;
+
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
-      this.hardDeleteItemsOlderThanInDays("createdAt", 3);
+      this.hardDeleteItemsOlderThanInDays(
+        "createdAt",
+        LLM_LOG_CLOUD_RETENTION_IN_DAYS,
+      );
     }
   }
 
@@ -204,8 +216,8 @@ export class Service extends DatabaseService<Model> {
    * call through the OneUptime-hosted provider, with billing on, is. A call
    * that was refused or failed wrote 0 tokens and no cost, so it counts for
    * nothing. Rows are never deleted by anyone but the retention sweep
-   * (LlmLog has no delete permission), which keeps 3 days - more than the
-   * one day this ever reads.
+   * (LlmLog has no delete permission), which keeps 30 days on Cloud - more
+   * than the one day this ever reads.
    */
   @CaptureSpan()
   public async getProjectUsageSince(data: {
@@ -265,7 +277,7 @@ export class Service extends DatabaseService<Model> {
    * One SQL aggregate over the run's LlmLog rows - executeWithLogging writes
    * exactly one row per call (success, error, or a refusal), so the count is
    * the honest call count and an errored call counts as one. A run's time
-   * limit is at most a day, inside the 3-day cloud LlmLog retention.
+   * limit is at most a day, inside the 30-day cloud LlmLog retention.
    */
   @CaptureSpan()
   public async getRunCompletionUsage(data: { aiRunId: ObjectID }): Promise<{

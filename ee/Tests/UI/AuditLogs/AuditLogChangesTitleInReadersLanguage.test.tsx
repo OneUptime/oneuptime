@@ -129,7 +129,7 @@ describe("the changes dialog's title", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
 
     const words: Record<string, string> = readDashboardLocale("es");

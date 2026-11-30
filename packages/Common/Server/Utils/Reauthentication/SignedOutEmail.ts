@@ -159,6 +159,7 @@ export default class ReauthenticationSignedOutEmail {
           clockFormat: true,
           language: true,
           password: true,
+          isPasswordGenerated: true,
         },
         props: {
           isRoot: true,
@@ -217,7 +218,10 @@ export default class ReauthenticationSignedOutEmail {
             templateType: EmailTemplateType.ReauthenticationSignedOut,
             vars: {
               signedOutAt: written.origin.requestedAt,
-              hasPassword: user.password ? "true" : "",
+              hasPassword:
+                user.password && user.isPasswordGenerated !== true
+                  ? "true"
+                  : "",
               forgotPasswordUrl: new URL(
                 httpProtocol,
                 host,

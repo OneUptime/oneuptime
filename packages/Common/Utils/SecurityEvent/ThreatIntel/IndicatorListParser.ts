@@ -1,9 +1,11 @@
 import {
   SecurityEntityType,
   inferSecurityEntityType,
-  isIpAddress,
 } from "../../../Types/SecurityCase/SecurityEntity";
 import { ThreatIntelIndicatorType } from "../../../Types/SecurityEvent/ThreatIntelConstants";
+import NetworkAddressBlockUtil, {
+  NetworkAddressBlock,
+} from "../../NetworkTraffic/NetworkAddressBlock";
 import {
   IndicatorRangeReading,
   isIndicatorRange,
@@ -98,6 +100,22 @@ function firstValueOf(line: string): string {
   return value.trim();
 }
 
+function readCanonicalSingleAddress(raw: string): ParsedIndicatorValue | null {
+  const block: NetworkAddressBlock | null = NetworkAddressBlockUtil.parse(raw);
+
+  if (!block || !NetworkAddressBlockUtil.isSingleAddress(block)) {
+    return null;
+  }
+
+  return {
+    type:
+      block.family === 4
+        ? ThreatIntelIndicatorType.Ipv4Address
+        : ThreatIntelIndicatorType.Ipv6Address,
+    value: block.text,
+  };
+}
+
 /*
  * The type of one value, and the value as it is matched, or null for a
  * value of no type OneUptime matches.
@@ -146,10 +164,9 @@ export function classifyIndicatorValue(
 
     if (
       inner.includes(":") &&
-      isIpAddress(inner) &&
       (after === "" || (after.startsWith(":") && isDigits(after.slice(1))))
     ) {
-      return { type: ThreatIntelIndicatorType.Ipv6Address, value: inner };
+      return readCanonicalSingleAddress(inner);
     }
 
     return null;
@@ -164,13 +181,11 @@ export function classifyIndicatorValue(
       ? value.slice(0, colon)
       : value;
 
-  if (isIpAddress(withoutPort)) {
-    return {
-      type: withoutPort.includes(":")
-        ? ThreatIntelIndicatorType.Ipv6Address
-        : ThreatIntelIndicatorType.Ipv4Address,
-      value: withoutPort,
-    };
+  const canonicalAddress: ParsedIndicatorValue | null =
+    readCanonicalSingleAddress(withoutPort);
+
+  if (canonicalAddress) {
+    return canonicalAddress;
   }
 
   const at: number = value.indexOf("@");

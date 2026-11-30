@@ -81,6 +81,7 @@ type BuildUserFunction = (data: {
   id: ObjectID;
   email?: string | undefined;
   password?: HashedString | undefined;
+  isPasswordGenerated?: boolean | undefined;
   isEmailVerified?: boolean | undefined;
   enableTwoFactorAuth?: boolean | undefined;
   twoFactorAuthEnabled?: boolean | undefined;
@@ -93,6 +94,7 @@ const buildUser: BuildUserFunction = (data: {
   id: ObjectID;
   email?: string | undefined;
   password?: HashedString | undefined;
+  isPasswordGenerated?: boolean | undefined;
   isEmailVerified?: boolean | undefined;
   enableTwoFactorAuth?: boolean | undefined;
   twoFactorAuthEnabled?: boolean | undefined;
@@ -114,6 +116,10 @@ const buildUser: BuildUserFunction = (data: {
    */
   if (data.password !== undefined) {
     user.password = data.password;
+  }
+
+  if (data.isPasswordGenerated !== undefined) {
+    user.isPasswordGenerated = data.isPasswordGenerated;
   }
 
   if (data.isEmailVerified !== undefined) {
@@ -330,6 +336,21 @@ describe("UserService -- master-admin authentication management", () => {
        * set. Reporting true here would send the operator down the wrong path.
        */
       resolveUser(buildUser({ id: userId }));
+
+      const status: UserAuthenticationStatus =
+        await UserService.getAuthenticationStatus(userId);
+
+      expect(status.hasPassword).toBe(false);
+    });
+
+    test("hasPassword is false when the stored password was randomly generated at provider sign-in or SCIM provisioning (#10528)", async () => {
+      resolveUser(
+        buildUser({
+          id: userId,
+          password: new HashedString("a-stored-scrypt-digest", true),
+          isPasswordGenerated: true,
+        }),
+      );
 
       const status: UserAuthenticationStatus =
         await UserService.getAuthenticationStatus(userId);
@@ -601,6 +622,7 @@ describe("UserService -- master-admin authentication management", () => {
       expect(call.select).toEqual({
         _id: true,
         password: true,
+        isPasswordGenerated: true,
         isEmailVerified: true,
         enableTwoFactorAuth: true,
         resetPasswordToken: true,

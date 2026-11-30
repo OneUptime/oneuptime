@@ -49,10 +49,7 @@ const REGISTRY_MODULE: string = "Index";
  * and why. The list only shrinks: an entry that is listed now, or no
  * longer asks, fails, so the reason cannot outlive the gap.
  */
-const NOT_LISTED: Record<string, string> = {
-  LlmLogService:
-    "Asks for 3 days where billing is on, but the AI Logs pages still read older rows as history: listing it would empty them on Cloud. Its window is to be decided first (#10828).",
-};
+const NOT_LISTED: Record<string, string> = {};
 
 // What a class asks of the purge, in its own body.
 enum PurgeAsk {
@@ -479,6 +476,13 @@ describe("the services the purge reads", () => {
         isListed: true,
       });
     }
+  });
+
+  test("LlmLogService is in it, and no service is left out of the list (#10828)", () => {
+    const listed: Set<string> = readListedModules(REGISTRY_TEXT);
+
+    expect(listed.has("LlmLogService")).toBe(true);
+    expect(Object.keys(NOT_LISTED)).toEqual([]);
   });
 
   test("the services named as left out are still left out, and still ask: the list only shrinks", () => {

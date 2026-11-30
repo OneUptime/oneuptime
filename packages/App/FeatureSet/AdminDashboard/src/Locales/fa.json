@@ -4429,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "با Vercel وارد شده‌اید، که نمی‌تواند هویت شما را تأیید کند: نمی‌توان از Vercel خواست که دوباره از شما بخواهد وارد شوید، و نمی‌گوید چه زمانی وارد شده‌اید.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "به‌جای آن «ورود از راهی دیگر» را انتخاب کنید و با پیوندی که به ایمیلتان فرستاده می‌شود وارد شوید.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "به‌جای آن با «رمز عبور را فراموش کرده‌اید؟» در صفحه ورود یک رمز عبور بگذارید و سپس با آن هویت خود را تأیید کنید.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "هرگز برای OneUptime رمز عبور نگذاشته‌اید؟ با «رمز عبور را فراموش کرده‌اید؟» در صفحه ورود یک رمز عبور بگذارید و سپس با آن هویت خود را تأیید کنید.",
   "Enter your password to delete your account.": "برای حذف حساب، رمز عبور خود را وارد کنید.",
   "Enter your password and a code from your authenticator app to delete your account.": "برای حذف حساب، رمز عبور و یک کد از اپلیکیشن احراز هویت خود را وارد کنید.",
   "Enter your password, then use your security key, to delete your account.": "برای حذف حساب، رمز عبور خود را وارد کنید و سپس از کلید امنیتی خود استفاده کنید.",
