@@ -327,14 +327,17 @@ function renderModelled(host, listens, overrides = {}) {
   const source = template
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/g,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
       "",
     )
     .replace(
-      /# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/g,
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
       "",
     )
-    .replace(/# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/g, "");
+    .replace(
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
+      "",
+    );
   const result = spawnSync(
     "envsubst",
     [

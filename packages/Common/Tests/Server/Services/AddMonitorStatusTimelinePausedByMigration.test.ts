@@ -129,11 +129,12 @@ describe(`${MIGRATION_NAME} - SQL contract`, () => {
     const position: number = SchemaMigrations.indexOf(
       AddMonitorStatusTimelinePausedBy1809188011433 as never,
     );
+    const timestampPattern: RegExp = /(\d{13})$/;
     const timestampOf: (migration: unknown) => number = (
       migration: unknown,
     ): number => {
       return Number(
-        /(\d{13})$/.exec((migration as { name: string }).name)?.[1] || "0",
+        timestampPattern.exec((migration as { name: string }).name)?.[1] || "0",
       );
     };
 
@@ -144,11 +145,9 @@ describe(`${MIGRATION_NAME} - SQL contract`, () => {
 
     // And no other file in the folder takes its number.
     expect(
-      fs
-        .readdirSync(MIGRATION_DIRECTORY)
-        .filter((file: string): boolean => {
-          return file.startsWith(`${MIGRATION_TIMESTAMP}-`);
-        }),
+      fs.readdirSync(MIGRATION_DIRECTORY).filter((file: string): boolean => {
+        return file.startsWith(`${MIGRATION_TIMESTAMP}-`);
+      }),
     ).toEqual([`${MIGRATION_TIMESTAMP}-AddMonitorStatusTimelinePausedBy.ts`]);
     expect(
       fs.existsSync(

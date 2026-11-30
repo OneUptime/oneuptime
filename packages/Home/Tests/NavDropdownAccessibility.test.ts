@@ -127,4 +127,49 @@ describe("Home navigation dropdown accessibility and Sign up hover", () => {
     expect(enterpriseMenu.hidden).toBe(true);
     expect(enterpriseBtn.getAttribute("aria-expanded")).toBe("false");
   });
+
+  test("hovering onto Enterprise or Resources before clicking keeps the menu open on the first click and closes on the second", () => {
+    const win: DOMWindow = openNav();
+    const doc: Document = win.document;
+
+    for (const pair of [
+      {
+        dropdownId: "solutions-dropdown",
+        buttonId: "solutions-menu-button",
+        menuId: "solutions-menu",
+      },
+      {
+        dropdownId: "resources-dropdown",
+        buttonId: "resources-menu-button",
+        menuId: "resources-menu",
+      },
+    ]) {
+      const dropdown: HTMLElement = doc.getElementById(
+        pair.dropdownId,
+      ) as HTMLElement;
+      const button: HTMLButtonElement = doc.getElementById(
+        pair.buttonId,
+      ) as HTMLButtonElement;
+      const menu: HTMLElement = doc.getElementById(pair.menuId) as HTMLElement;
+
+      // Real browsers and Playwright fire mouseenter/mouseover before click.
+      dropdown.dispatchEvent(new win.MouseEvent("mouseenter"));
+      button.dispatchEvent(new win.MouseEvent("mouseover", { bubbles: true }));
+      expect(menu.hidden).toBe(false);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+
+      // First click after hover must keep the menu open rather than slamming it shut.
+      button.click();
+      expect(menu.hidden).toBe(false);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+
+      // Moving inside the menu must not re-arm the hover guard.
+      menu.dispatchEvent(new win.MouseEvent("mouseover", { bubbles: true }));
+
+      // A deliberate second click closes the menu.
+      button.click();
+      expect(menu.hidden).toBe(true);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+    }
+  });
 });

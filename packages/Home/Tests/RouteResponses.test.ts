@@ -79,6 +79,12 @@ jest.mock("../Utils/Config", () => {
     StaticPath: nodePath.join(homeFolder, "Static"),
     BlogRootPath: nodePath.join(homeFolder, "no-blog-checkout"),
     InstallScriptPath: nodePath.join(homeFolder, "Scripts", "Install.sh"),
+    ComposeQuickstartPath: nodePath.join(
+      homeFolder,
+      "..",
+      "..",
+      "compose.quickstart.yml",
+    ),
   };
 });
 

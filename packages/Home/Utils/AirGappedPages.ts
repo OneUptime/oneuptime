@@ -2116,7 +2116,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         separator: ": ",
       },
       caption:
-        "These are the images a default install runs. A test renders the chart with exactly these values: every image comes from your registry.",
+        "These are the images the full profile runs. A test renders the chart with exactly these values: every image comes from your registry.",
       link: {
         label: "Install the Kubernetes agent",
         href: "/docs/monitor/kubernetes-agent",

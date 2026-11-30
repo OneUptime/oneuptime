@@ -33,8 +33,8 @@ flowchart LR
 | --- | --- | --- | --- |
 | Cluster-collector | Deployment | Clustermetrikker, Kubernetes-events og de fulde specifikationer for pods, noder og workloads, fra Kubernetes-API'et. | Ja |
 | Node-collector | DaemonSet | Pod-logs fra `/var/log/pods`, kubelet- og cAdvisor-metrikker og nodens styresystemmetrikker. | Ja |
-| eBPF-instrumentering (OBI) | DaemonSet | HTTP-, gRPC-, SQL- og Redis-spor og anmodningsmetrikker fra hver pod, og servicekortet. | Ja |
-| Kubernetes AI-agent | Deployment | Lader OneUptime AI køre skrivebeskyttet `kubectl`, mens den undersøger en hændelse eller advarsel på dette cluster. | Ja |
+| eBPF-instrumentering (OBI) | DaemonSet | HTTP-, gRPC-, SQL- og Redis-spor og anmodningsmetrikker fra hver pod, og servicekortet. | Nej |
+| Kubernetes AI-agent | Deployment | Lader OneUptime AI køre skrivebeskyttet `kubectl`, mens den undersøger en hændelse eller advarsel på dette cluster. | Nej |
 | Omkostningsmotor og poller | Deployments | Hvad hvert namespace og hver workload koster: OpenCost, den lille Prometheus, den skal bruge, og omkostningsagenten, der sender det, de beregner. | Ja, undtagen med presets `gke-autopilot` og `eks-fargate` |
 | Log-tailer | Deployment | Pod-logs gennem Kubernetes-API'et, hvor node-collectoren ikke kan læse dem. | Med presets `gke-autopilot`, `eks-fargate` og `openshift-restricted` |
 | eBPF-profiler | DaemonSet | Løbende CPU-flamegrafer for hver proces. | Nej |
@@ -318,7 +318,7 @@ ebpf:
 
 | Indstilling | Standard | Hvad den gør |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | Kører eBPF-DaemonSettet. `false` udelader det. |
+| `ebpf.enabled` | `false` | Kører eBPF-DaemonSettet. `false` udelader det. |
 | `ebpf.image.tag` | `v0.14.0` | OBI-imaget. OBI er før 1.0: lås en version, du har testet, og test igen, før du skifter den. |
 | `ebpf.autoTargetExe` | `*` | Globs for de eksekverbare filer, der skal instrumenteres, adskilt af kommaer. Indsnævr den, som i `*/python,*/java`, for at instrumentere færre runtimes. |
 | `ebpf.excludeExePaths` | Shells, clusterets infrastruktur, service mesh-sidecars, CNI-agenter, browsere, ClickHouse, collectorer og OBI selv | Globs for eksekverbare filer, der skal springes over, adskilt af kommaer. En bred glob springer også dine egne binærfiler over. |
@@ -365,14 +365,14 @@ Profilering kræver **Linux 5.10** eller nyere og en privilegeret pod med nodens
 | `csi.enabled` | fra | Metrikker fra CSI-lagerdrivere, fra pods med labelen `app=csi-driver` eller `app.kubernetes.io/component=csi-driver`: tider for at tilknytte og frakoble volumes, provisioneringsfejl, IOPS. |
 | `coreDns.enabled` | fra | CoreDNS' metrikker på `:9153/metrics`: forespørgselsrate, latens, cache-hits og fejl. |
 | `controlPlane.enabled` | fra | API-serveren på dens adresse inde i klyngen, og etcd, scheduleren og controller manageren på de endpoints, du angiver ([Slå overvågning af kontrolplanet til](/docs/telemetry/kubernetes-agent#slå-overvågning-af-kontrolplanet-til)). Kun selvadministrerede clustere: administrerede eksponerer dem ikke. |
-| `cost.enabled` | `auto` | Hvad hvert namespace og hver workload koster, med tomgangskapacitet og effektivitet, også som metrikker at advare på: slået til, undtagen med presets `gke-autopilot` og `eks-fargate`; `false` slår det fra. Se [Observability for Kubernetes-omkostninger](/docs/telemetry/kubernetes-cost). |
+| `cost.enabled` | `false` | Hvad hvert namespace og hver workload koster, med tomgangskapacitet og effektivitet, også som metrikker at advare på: slået til, undtagen med presets `gke-autopilot` og `eks-fargate`; `false` slår det fra. Se [Observability for Kubernetes-omkostninger](/docs/telemetry/kubernetes-cost). |
 
 ## Almindelige indstillinger
 
 | Indstilling | Standard | Hvad den gør |
 | --- | --- | --- |
 | `oneuptime.url` | (påkrævet) | Din OneUptime-URL. |
-| `oneuptime.apiKey` | (påkrævet) | Indtagelsesnøglen, fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. Sendes som headeren `x-oneuptime-token`; en projekt-API-nøgle virker ikke. |
+| `oneuptime.ingestionKey` | (påkrævet) | Indtagelsesnøglen, fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. Sendes som headeren `x-oneuptime-token`; en projekt-API-nøgle virker ikke. Tidligere alias: `oneuptime.apiKey`. |
 | `clusterName` | (påkrævet) | Clusterets navn, unikt i projektet. Hver post bærer det som `k8s.cluster.name`. |
 | `preset` | (tom: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` eller `openshift-restricted`. Se [Vælg et preset](#vælg-et-preset). |
 | `oneuptime.labels` | `{}` | Labels for hver post fra denne agent. Se [Mærk clusteret med labels](#mærk-clusteret-med-labels). |
@@ -385,10 +385,10 @@ Profilering kræver **Linux 5.10** eller nyere og en privilegeret pod med nodens
 | `logs.windowsPods.enabled` | `false` | Følger også pods på Windows-noder. Se [Clustere med flere styresystemer](#clustere-med-flere-styresystemer-windows-nodepuljer). |
 | `logs.api.replicas` | `1` | Log-tailer-replikaer, i tilstanden `api`. |
 | `logs.extraOperators` | `[]` | Dine egne collector-operatorer til et logformat, agenten ikke læser, i tilstanden `daemonset`. Se [Læsning af dit eget logformat](/docs/telemetry/kubernetes-agent#læsning-af-dit-eget-logformat). |
-| `ebpf.enabled` | `true` | eBPF-spor og anmodningsmetrikker. Se [Applikationsspor med eBPF](#applikationsspor-med-ebpf). |
+| `ebpf.enabled` | `false` | eBPF-spor og anmodningsmetrikker. Se [Applikationsspor med eBPF](#applikationsspor-med-ebpf). |
 | `profiling.enabled` | `false` | CPU-flamegrafer. Se [Løbende CPU-profilering](#løbende-cpu-profilering). |
 | `kubeStateMetrics.enabled` | `false` | Clustertilstand fra kube-state-metrics. |
-| `aiAgent.enabled` | `true` | Kubernetes AI-agenten. Se [Kubernetes AI-agent](/docs/telemetry/kubernetes-agent#kubernetes-ai-agent) for, hvad den må gøre. |
+| `aiAgent.enabled` | `false` | Kubernetes AI-agenten. Se [Kubernetes AI-agent](/docs/telemetry/kubernetes-agent#kubernetes-ai-agent) for, hvad den må gøre. |
 
 Chartets [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) viser og forklarer hver indstilling, og [Kubernetes-agent](/docs/telemetry/kubernetes-agent) dækker filtrering, sampling og at holde datamængden nede.
 

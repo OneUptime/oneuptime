@@ -425,7 +425,13 @@ for (const target of targets) {
       expect(result.status).toBe(0);
       const recorded = JSON.parse(fs.readFileSync(logFile, "utf8"));
       expect(recorded.tag).toBe("v18.1.0");
-      expect(recorded.commitDate).toBe(commitDate);
+      // Git 2.56+ formats %cI UTC timestamps with "Z" instead of "+00:00".
+      expect(recorded.commitDate).toMatch(
+        /^2026-11-28T12:34:56(?:\+00:00|Z)$/,
+      );
+      expect(new Date(recorded.commitDate).toISOString()).toBe(
+        new Date(commitDate).toISOString(),
+      );
       expect(recorded.targets).toEqual(["linux_amd64", "solaris_amd64"]);
       expect(recorded.args).toContain("--parallelism");
       expect(recorded.args).toContain("2");

@@ -400,7 +400,7 @@ Amazon EKS 附加元件不接受 Helm 的 `--set`，因此頁面會改為提供�
 
 ### 將擷取金鑰保存在 Secret 中
 
-`--set oneuptime.apiKey` 會將金鑰保存在發行版本的值中，而 Helm 會隨每個修訂版本儲存這些值。若不想讓金鑰出現在這些值中，請將金鑰以 `api-key` 為鍵存入代理程式所在命名空間中的一個 Secret，並改為指定該 Secret 的名稱：
+`--set oneuptime.ingestionKey` (或舊的 `--set oneuptime.apiKey`) 會將金鑰保存在發行版本的值中，而 Helm 會隨每個修訂版本儲存這些值。若不想讓金鑰出現在這些值中，請將金鑰以 `api-key` 為鍵存入代理程式所在命名空間中的一個 Secret，並改為指定該 Secret 的名稱：
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -413,7 +413,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-之後，代理程式的每個工作負載都會從該 Secret 讀取金鑰，chart 也不會建立自己的 Secret。請設定 `oneuptime.apiKey` 或 `oneuptime.existingSecretName`，而不要同時設定兩者：chart 會拒絕同時設定這兩項。該 Secret 可以來自任何能寫入 Secret 的工具，例如 External Secrets Operator。
+之後，代理程式的每個工作負載都會從該 Secret 讀取金鑰，chart 也不會建立自己的 Secret。請設定 `oneuptime.ingestionKey` (或舊的 `oneuptime.apiKey`) 或 `oneuptime.existingSecretName`，而不要同時設定兩者：chart 會拒絕同時設定這兩項。該 Secret 可以來自任何能寫入 Secret 的工具，例如 External Secrets Operator。
 
 ### 命名空間篩選
 
@@ -836,7 +836,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 當此叢集上出現事件或警示時，OneUptime AI 會進行調查。chart 中的 **Kubernetes AI 代理程式** 會為它提供一個終端機：它會像值班工程師那樣執行唯讀的 `kubectl`（describe 出問題的 Pod、讀取其事件、查看當機容器的日誌、檢查節點容量），並在事件頁面上引用它執行的每一個指令。
 
-該代理程式 **預設為開啟** 且 **唯讀**：一個小型 Deployment（`kubernetes-agent-ai-agent`，Pod 標籤 `component=ai-agent`，映像檔 `oneuptime/kubernetes-ai-agent`），其 ServiceAccount 只能讀取。它會使用與 Collector 相同的 `oneuptime.apiKey` 和 `clusterName` 自行註冊，因此不需要在儀表板中進行任何設定：叢集的 **AI 代理程式** 頁面（Kubernetes → 叢集 → 人工智慧 → 代理程式）會在一分鐘內顯示其為已連線，而該狀態旁邊 **⋯** 選單中的 **測試連線** 會透過它執行 `kubectl version` 和 `kubectl auth can-i --list`。AI 用它做過的一切都在叢集的 **AI 日誌** 頁面（人工智慧 → 日誌）上，而關於該叢集值得了解的內容——反覆出現的問題及其原因、造成其中大多數問題的節點或工作負載、AI 修正了什麼——則在 **AI 洞察** 頁面（人工智慧 → Insights）上。該代理程式內建一個固定版本的 kubectl（v1.36.7）。它不是 Runner，也永遠不會出現在 Runbooks → Runners 下：OneUptime 從不提供它認證資料，從不在它上面執行 runbook，它也永遠不會被接受為 AI 規則的指令 Runner。
+該代理程式 **預設為開啟** 且 **唯讀**：一個小型 Deployment（`kubernetes-agent-ai-agent`，Pod 標籤 `component=ai-agent`，映像檔 `oneuptime/kubernetes-ai-agent`），其 ServiceAccount 只能讀取。它會使用與 Collector 相同的 `oneuptime.ingestionKey` (或舊的 `oneuptime.apiKey`) 和 `clusterName` 自行註冊，因此不需要在儀表板中進行任何設定：叢集的 **AI 代理程式** 頁面（Kubernetes → 叢集 → 人工智慧 → 代理程式）會在一分鐘內顯示其為已連線，而該狀態旁邊 **⋯** 選單中的 **測試連線** 會透過它執行 `kubectl version` 和 `kubectl auth can-i --list`。AI 用它做過的一切都在叢集的 **AI 日誌** 頁面（人工智慧 → 日誌）上，而關於該叢集值得了解的內容——反覆出現的問題及其原因、造成其中大多數問題的節點或工作負載、AI 修正了什麼——則在 **AI 洞察** 頁面（人工智慧 → Insights）上。該代理程式內建一個固定版本的 kubectl（v1.36.7）。它不是 Runner，也永遠不會出現在 Runbooks → Runners 下：OneUptime 從不提供它認證資料，從不在它上面執行 runbook，它也永遠不會被接受為 AI 規則的指令 Runner。
 
 對於在 AI 代理程式出現之前安裝的代理程式，請先重新整理 chart 索引，然後升級（在自行託管的 OneUptime 上，請先升級 OneUptime——請參閱 [升級代理程式](#升級代理程式)）：
 

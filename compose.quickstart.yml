@@ -2,7 +2,7 @@
 # no host Node.js, and no manual secret editing required.
 #
 # Quick start:
-#   curl -fsSLO https://raw.githubusercontent.com/OneUptime/oneuptime/release/compose.quickstart.yml
+#   curl -fsSLO https://oneuptime.com/compose.quickstart.yml
 #   docker compose -f compose.quickstart.yml up -d
 #
 # Customize with a standard `.env` file beside this file (all values optional):

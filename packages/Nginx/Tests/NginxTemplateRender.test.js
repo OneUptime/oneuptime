@@ -134,21 +134,21 @@ function render(environment) {
 
   if (env.NGINX_UPSTREAM_KEEPALIVE !== "true") {
     source = source.replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/g,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
       "",
     );
   }
 
   if (env.NGINX_STATUS_PAGE_PROXY_CACHE !== "true") {
     source = source.replace(
-      /# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/g,
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
       "",
     );
   }
 
   if (env.NGINX_EDGE_RATE_LIMIT !== "true") {
     source = source.replace(
-      /# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/g,
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
       "",
     );
   }

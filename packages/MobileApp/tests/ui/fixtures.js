@@ -406,4 +406,7 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
   return { requests, mutations };
 }
 
-module.exports = { installFixtures, projects, now, caseIds };
+// Inbox tab accessibility label includes live active count when non-zero (MainTabNavigator).
+const INBOX_TAB_NAME = /^Inbox(?:, \d+ active)?$/;
+
+module.exports = { installFixtures, projects, now, caseIds, INBOX_TAB_NAME };

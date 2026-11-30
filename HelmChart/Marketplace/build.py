@@ -129,6 +129,12 @@ EKS_ADDON_VALUES: Dict[str, Any] = {
     # so the cluster's Compliance page names the add-on's configuration value
     # that drops nodes/proxy rather than a Helm --set a buyer cannot run.
     "installedAs": "aws-eks-addon",
+    # The add-on ships with eBPF, the AI agent and cost monitoring enabled by
+    # default (matching aws-eks-addon/configuration-schema.json); a buyer who
+    # wants a lighter add-on turns them off via configuration values.
+    "ebpf.enabled": True,
+    "aiAgent.enabled": True,
+    "cost.enabled": "auto",
 }
 
 
@@ -794,6 +800,53 @@ def refuse_api_version_reads(chart: Path) -> None:
             )
 
 
+# The agent chart's _ai-agent.tpl uses Helm's `lookup` to skip remediation
+# RoleBindings for namespaces that do not exist yet during a live `helm install`.
+# Amazon EKS renders an add-on offline and refuses any template that names
+# `lookup` (and the add-on does not expose remediation writes anyway).
+AI_AGENT_LOOKUP_AVAILABILITY_LINE: "re.Pattern[str]" = re.compile(
+    r'\{\{- \$clusterLookupAvailable := not \(empty \(lookup "v1" "Namespace" "" "default"\)\) -\}\}\n'
+)
+AI_AGENT_LOOKUP_BRANCH_BLOCK: "re.Pattern[str]" = re.compile(
+    r'\{\{- if and \$clusterLookupAvailable \(empty \(lookup "v1" "Namespace" "" \$namespace\)\) \}\}\n'
+    r"\{\{- \$missingWriteNamespaces = append \$missingWriteNamespaces \$namespace -\}\}\n"
+    r"\{\{- else \}\}\n"
+    r"(\{\{- \$writeNamespaces = append \$writeNamespaces \$namespace -\}\}\n)"
+    r"\{\{- end \}\}\n"
+)
+LOOKUP_WORD: "re.Pattern[str]" = re.compile(r"\blookup\b")
+
+
+def remove_cluster_lookups(chart: Path) -> None:
+    """Strip Helm `lookup` calls from _ai-agent.tpl: EKS add-ons render offline and forbid `lookup`."""
+    ai_agent_tpl: Path = chart / "templates" / "_ai-agent.tpl"
+    if not ai_agent_tpl.is_file():
+        return
+    text: str = ai_agent_tpl.read_text(encoding="utf-8")
+    if not LOOKUP_WORD.search(text):
+        return
+    text, removed_avail = AI_AGENT_LOOKUP_AVAILABILITY_LINE.subn("", text, count=1)
+    text, removed_branch = AI_AGENT_LOOKUP_BRANCH_BLOCK.subn(r"\1", text, count=1)
+    if removed_avail != 1 or removed_branch != 1:
+        raise ValueError(
+            f"{ai_agent_tpl}: could not strip the namespace lookup block for the EKS add-on. "
+            "Update AI_AGENT_LOOKUP_* patterns in build.py with the chart."
+        )
+    ai_agent_tpl.write_text(text, encoding="utf-8")
+
+
+def refuse_lookup_calls(chart: Path) -> None:
+    """Amazon EKS renders an add-on with no cluster to ask: no template may call `lookup`."""
+    for template in sorted((chart / "templates").rglob("*")):
+        if template.is_file() and LOOKUP_WORD.search(
+            template.read_text(encoding="utf-8")
+        ):
+            raise ValueError(
+                f"{template.relative_to(chart)} calls `lookup` against the cluster, "
+                "which an EKS add-on may not."
+            )
+
+
 def build_aws_eks_addon(
     out: Path, version: str, edition: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
@@ -801,6 +854,8 @@ def build_aws_eks_addon(
     copy_agent_chart(chart, version)
     remove_openshift_notes(chart)
     refuse_api_version_reads(chart)
+    remove_cluster_lookups(chart)
+    refuse_lookup_calls(chart)
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))

@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures } = require("./fixtures");
+const { installFixtures, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * Security cases on foldables, in the web rendering of the app: the inner
@@ -44,7 +44,7 @@ async function openSecurityCases(page, size) {
   await installFixtures(page, { security: true });
   await page.goto("/");
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   await page
     .getByTestId("inbox-category-security")
     .filter({ visible: true })
