@@ -686,9 +686,11 @@ Also:
   written the insert's buffer to disk, so an acknowledged batch is stored, and
   a write ClickHouse refuses is retried rather than lost. Each insert in flight
   holds a ClickHouse query slot until its buffer is written, about a second.
-  `telemetryWaitForAsyncInsert: false` acknowledges inserts as soon as they are
-  buffered instead: a write that fails then, or a ClickHouse crash before it,
-  loses that buffer.
+  Every other analytics row OneUptime creates (audit log entries, incident and
+  alert metrics, API creates) is acknowledged the same way, waiting up to
+  about 200 ms for its buffer. `telemetryWaitForAsyncInsert: false` acknowledges
+  inserts as soon as they are buffered instead: a write that fails then, or a
+  ClickHouse crash before it, loses that buffer.
 
 ## Private network access
 
