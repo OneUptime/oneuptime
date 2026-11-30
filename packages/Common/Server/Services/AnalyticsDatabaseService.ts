@@ -284,7 +284,13 @@ export function getInsertJsonRowsSettings(data: {
  * ClickHouse sees at most (pods × that) inserts waiting at once - the
  * telemetry-writer tier makes it (writer pods × that).
  *
- * TELEMETRY_WAIT_FOR_ASYNC_INSERT=false keeps the fire-and-forget acks.
+ * Every create of an analytics row follows it too (createMany, #11819):
+ * audit log entries, incident and alert metrics, the REST API's creates. A
+ * create's rows wait in the buffer at most StatementGenerator's
+ * CREATE_ASYNC_INSERT_BUSY_TIMEOUT_MS (200 ms), and then for their write.
+ *
+ * TELEMETRY_WAIT_FOR_ASYNC_INSERT=false keeps the fire-and-forget acks, for
+ * both.
  */
 export function shouldWaitForAsyncInsert(): boolean {
   const raw: string = (process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] || "")
@@ -3824,8 +3830,15 @@ export default class AnalyticsDatabaseService<
     );
 
     try {
+      /*
+       * Acknowledged once ClickHouse has stored the rows, so a create that
+       * resolves is stored and one ClickHouse refuses fails here (#11819).
+       */
       const insertStatement: string = this.statementGenerator.toCreateStatement(
-        { item: items },
+        {
+          item: items,
+          waitsForAsyncInsert: shouldWaitForAsyncInsert(),
+        },
       );
 
       await this.execute(insertStatement);

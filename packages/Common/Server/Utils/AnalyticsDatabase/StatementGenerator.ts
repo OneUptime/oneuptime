@@ -154,6 +154,53 @@ const UNSIGNED_WHOLE_NUMBER_TEXT_REGEX: RegExp = /^\d+$/;
 const DECIMAL_NUMBER_TEXT_REGEX: RegExp = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 
 /*
+ * The longest a create's rows wait in ClickHouse's async-insert buffer
+ * before they are written (#11819). A create waits for that write
+ * (getCreateInsertSettings), and someone is waiting on each create: an API
+ * request, or the change an audit log entry records. Creates are few
+ * (audit log entries, incident and alert metrics, the REST API's creates),
+ * so they get ClickHouse's own default window, not the second the server
+ * profile gives telemetry (Clickhouse/users.d/distributed-insert-tuning.xml,
+ * sized for throughput). With the adaptive busy timeout (24.2 on) this is
+ * the ceiling; a create on its own waits about the floor, 50 ms.
+ * `async_insert_busy_timeout_ms` is the name every release knows (from 24.2
+ * an alias of async_insert_busy_timeout_max_ms), as the fan-in writer sends
+ * it.
+ */
+export const CREATE_ASYNC_INSERT_BUSY_TIMEOUT_MS: number = 200;
+
+/*
+ * The settings a create's INSERT is sent with (#11819).
+ *
+ * Always an async insert. ClickHouse gathers creates that arrive together
+ * into one part. A synchronous INSERT would write a part each, and too many
+ * small parts make inserts fail with TOO_MANY_PARTS.
+ *
+ * By default the insert waits (wait_for_async_insert=1). ClickHouse
+ * acknowledges it only once the rows are written, so a create resolves once
+ * its rows are stored. A write ClickHouse refuses (TOO_MANY_PARTS,
+ * MEMORY_LIMIT_EXCEEDED) fails the create that carried it.
+ *
+ * Until then, ClickHouse acknowledged a create as soon as its rows were in
+ * the buffer. A flush that failed, or a ClickHouse restart before the flush,
+ * lost rows whose create had already succeeded. Only a line in
+ * system.asynchronous_insert_log recorded it.
+ *
+ * The caller passes the policy: AnalyticsDatabaseService's
+ * shouldWaitForAsyncInsert, set by TELEMETRY_WAIT_FOR_ASYNC_INSERT. When it
+ * is false, the create sends the fire-and-forget settings it always sent.
+ */
+export function getCreateInsertSettings(data: {
+  waitsForAsyncInsert: boolean;
+}): string {
+  if (!data.waitsForAsyncInsert) {
+    return "async_insert=1, wait_for_async_insert=0";
+  }
+
+  return `async_insert=1, wait_for_async_insert=1, async_insert_busy_timeout_ms=${CREATE_ASYNC_INSERT_BUSY_TIMEOUT_MS}`;
+}
+
+/*
  * How a create writes a value into its INSERT, for each column type: as a
  * literal of the column's type, or not at all (null), and then the create is
  * refused with a BadDataException (400) naming what the column takes. A
@@ -893,7 +940,15 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
       .join(", ");
   }
 
-  public toCreateStatement(data: { item: Array<TBaseModel> }): string {
+  public toCreateStatement(data: {
+    item: Array<TBaseModel>;
+    /*
+     * Whether ClickHouse acknowledges the INSERT only once its rows are
+     * stored (getCreateInsertSettings). The service passes its policy. If
+     * this is left out, the INSERT waits.
+     */
+    waitsForAsyncInsert?: boolean | undefined;
+  }): string {
     if (!data.item) {
       throw new BadDataException("Item cannot be null");
     }
@@ -909,17 +964,16 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
       records.push(record);
     }
 
-    /*
-     * we need async insert to be enabled for clickhouse to work.
-     * otherwise too many parts will be created.
-     */
+    const settings: string = getCreateInsertSettings({
+      waitsForAsyncInsert: data.waitsForAsyncInsert !== false,
+    });
 
     const statement: string = `INSERT INTO ${
       this.database.getDatasourceOptions().database
-    }.${this.model.tableName} 
-        ( 
+    }.${this.model.tableName}
+        (
             ${columnNames.join(", ")}
-        ) SETTINGS async_insert=1, wait_for_async_insert=0
+        ) SETTINGS ${settings}
         VALUES
         ${this.getValuesStatement(records)}
         `;

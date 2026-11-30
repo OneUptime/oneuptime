@@ -2701,7 +2701,10 @@ logLevel: INFO
 # instead of the rows being lost after their batch was answered 2xx. Each
 # insert waits about a second for its buffer and holds a ClickHouse query
 # slot meanwhile; a pod never has more than telemetryFanInMaxConcurrentInserts
-# of them. false = fire-and-forget: acks once the batch is in the buffer;
+# of them. Every other analytics row OneUptime creates (audit log entries,
+# incident and alert metrics, API creates) follows the same mode: a create
+# resolves once its rows are stored, waiting up to about 200 ms for its buffer.
+# false = fire-and-forget: acks once the batch is in the buffer;
 # a write that fails then, or a ClickHouse crash before it, loses the rows.
 telemetryWaitForAsyncInsert: true
 
