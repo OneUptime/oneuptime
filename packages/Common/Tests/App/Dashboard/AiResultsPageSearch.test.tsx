@@ -212,7 +212,7 @@ describe("Search finds AI Results", () => {
   test("'ai logs' still opens AI Logs, its neighbour, first", () => {
     const listed: Array<string> = rows("ai logs");
 
-    expect(listed[0]).toBe("AI Logs — Project Settings › AI");
+    expect(listed[0]).toBe("AI Activity — Project Settings › AI");
   });
 
   test("Enter on the first row opens …/settings/ai-results of this project", () => {
