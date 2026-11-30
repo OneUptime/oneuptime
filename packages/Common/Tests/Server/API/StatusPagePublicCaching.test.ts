@@ -223,12 +223,12 @@ function rowOf(page: PageState, select: Dictionary<unknown>): StatusPage {
 
 // What a read of a page's row was for, by what it selects.
 function purposeOf(select: Dictionary<unknown>): string {
-  if ("ipWhitelist" in select) {
-    return "access-rules";
-  }
-
   if ("enableSearchEngineIndexing" in select) {
     return "seo";
+  }
+
+  if ("ipWhitelist" in select) {
+    return "access-rules";
   }
 
   if ("logoAltText" in select) {

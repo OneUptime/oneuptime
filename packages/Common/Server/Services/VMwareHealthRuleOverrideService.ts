@@ -95,11 +95,15 @@ export class Service extends ProjectReferencesService<Model> {
       throw new BadDataException(VMWARE_HEALTH_RULE_OVERRIDE_VCENTER_ERROR);
     }
 
-    data.vmwareVCenterId = vcenterId;
+    RelationIdUtil.stamp(
+      data as unknown as Record<string, unknown>,
+      ["vmwareVCenterId", "vmwareVCenter"],
+      vcenterId,
+    );
 
     const vcenter: VMwareVCenter | null = await VMwareVCenterService.findOneBy({
       query: {
-        _id: data.vmwareVCenterId,
+        _id: vcenterId,
         projectId: projectId,
       },
       select: { _id: true },
@@ -131,7 +135,7 @@ export class Service extends ProjectReferencesService<Model> {
         {
           query: {
             projectId: projectId,
-            vmwareVCenterId: data.vmwareVCenterId,
+            vmwareVCenterId: vcenterId,
             kind: kind,
             externalId: externalId,
           },
@@ -168,7 +172,7 @@ export class Service extends ProjectReferencesService<Model> {
     const taken: Model | null = await this.findOneBy({
       query: {
         projectId: projectId,
-        vmwareVCenterId: data.vmwareVCenterId,
+        vmwareVCenterId: vcenterId,
         scope: data.scope,
         resourceExternalId: data.resourceExternalId
           ? data.resourceExternalId
