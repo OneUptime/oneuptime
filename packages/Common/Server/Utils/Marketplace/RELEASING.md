@@ -329,7 +329,7 @@ The URLs each marketplace asks for (production):
 approved OneUptime Cloud; on 11 November the decision had been not to list it):
 see the hosting rule under
 [Before you start](#before-you-start-decisions-and-facts-that-are-the-businesss).
-**Where it stands** (29 November 2026): the SaaS product `oneuptime-cloud`
+**Where it stands** (30 November 2026): the SaaS product `oneuptime-cloud`
 ("OneUptime") is in Producer Portal next to OneUptime Enterprise's
 Kubernetes app
 ([SELF_HOSTED_RELEASING.md](SELF_HOSTED_RELEASING.md#google-cloud-marketplace-kubernetes-app)),
@@ -354,9 +354,12 @@ billing works end to end. Cancelling the test order, the same day, ended
 the purchase with its final usage billed (step 9); with one plan there is
 no plan change to test. Google approved OneUptime Cloud (case 77068529)
 with an adjusted revenue share, which the maintainer accepted on the case
-on 19 November; Google's approval letter of that day sets it. **Left**: the
-technical integration's review (step 10); then **Publish** once all three
-reviews are approved (the maintainer's go-ahead).
+on 19 November; Google's approval letter of that day sets it. On 30
+November the technical integration was still in review, and the case
+asked, with the maintainer's go-ahead, whether its reviewers need anything
+more from us. **Left**: the technical integration's review (step 10); then
+**Publish** once all three reviews are approved (the maintainer's
+go-ahead).
 
 The listing, its service account, its Pub/Sub subscription and its Service
 Control service live in a Google Cloud project made for the listings,
@@ -883,6 +886,7 @@ Add a row for every submission, approval, rejection and go-live.
 | 2026-11-29 | Google Cloud | Usage report (14 units, 08:00 to 09:00 UTC) Reported at once; Cloud Billing shows "OneUptime" usage                   | Agent      |
 | 2026-11-29 | Google Cloud | Told on the case: usage billing works end to end                                                                      | Agent      |
 | 2026-11-29 | Google Cloud | Test order cancelled (go-ahead): purchase Cancelled within 2 s, its final report (5 units) Reported                   | Agent      |
+| 2026-11-30 | Google Cloud | Technical integration still in review; asked on case 77498377 whether the reviewers need anything else                | Agent      |
 
 ## Notes for agents driving the browser
 
