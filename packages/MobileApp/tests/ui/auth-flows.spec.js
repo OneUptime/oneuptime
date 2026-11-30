@@ -23,6 +23,7 @@ async function capture(page, name, testInfo) {
 async function openLogin(page, loginMode = "normal") {
   const fixture = await installFixtures(page, { signedIn: false, loginMode });
   await page.goto("/");
+  await page.getByTestId("self-hosted-change-server").click();
   await page.getByLabel("Server URL", { exact: true }).fill("http://127.0.0.1:8096");
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Welcome back", exact: true })).toBeVisible();
@@ -179,6 +180,7 @@ test("required authenticator setup explains both steps and protects recovery cod
 test("settings project access makes required SSO and provider choices clear without switching workspaces", async ({ page }, testInfo) => {
   const { requests } = await installFixtures(page, { signedIn: false, requireProjectSso: true });
   await page.goto("/");
+  await page.getByTestId("self-hosted-change-server").click();
   await page.getByLabel("Server URL", { exact: true }).fill("http://127.0.0.1:8096");
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await signInWithPassword(page);

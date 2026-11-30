@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures, projects } = require("./fixtures");
+const { installFixtures, projects, INBOX_TAB_NAME } = require("./fixtures");
 
 async function capture(page, name, testInfo) {
   await page.evaluate(() => { return document.fonts.ready; });
@@ -18,7 +18,7 @@ async function capture(page, name, testInfo) {
 
 async function tab(page, name) {
   if (name === "Incidents" || name === "Alerts") {
-    const inbox = page.getByRole("tab", { name: "Inbox", exact: true });
+    const inbox = page.getByRole("tab", { name: INBOX_TAB_NAME });
     // Reselecting an active tab pops its stack. Do not race that transition
     // with a second Back press while an outgoing detail is still mounted.
     if (await inbox.getAttribute("aria-selected") !== "true") {
@@ -67,7 +67,8 @@ test("main screens, searching, project switching and cold restoration", async ({
   await expect(page.getByRole("button", { name: "2 Active Incidents. Tap to view.", exact: true })).toBeVisible();
   await expect(page.getByText("You're on call", { exact: true })).toBeVisible();
   for (const name of ["Home", "Monitors", "Inbox", "On-Call", "Settings"]) {
-    const label = page.getByRole("tab", { name, exact: true }).getByText(name, { exact: true });
+    const tabMatcher = name === "Inbox" ? { name: INBOX_TAB_NAME } : { name, exact: true };
+    const label = page.getByRole("tab", tabMatcher).getByText(name, { exact: true });
     expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   }
   await capture(page, "home", testInfo);
@@ -166,8 +167,10 @@ test("server setup, login and password recovery remain reachable", async ({ page
   await installFixtures(page, { signedIn: false });
   await page.goto("/");
   await expect(page.getByTestId("auth-scroll")).toBeVisible();
+  await page.getByTestId("self-hosted-change-server").click();
+  await expect(page.getByLabel("Server URL", { exact: true })).toBeVisible();
   await capture(page, "server-setup", testInfo);
-  const input = page.getByRole("textbox").first();
+  const input = page.getByLabel("Server URL", { exact: true });
   await input.fill("http://127.0.0.1:8096");
   await page.getByRole("button", { name: /Continue|Connect/ }).first().click();
   await expect(page.getByPlaceholder(/email|you@/i)).toBeVisible();
