@@ -70234,5 +70234,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Denne server kan ikke sende e-mails lige nu, så medlemmernes e-mailtrin sendes ikke. Bed din serveradministrator om at sætte e-mail op.",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Denne server kan ikke sende e-mails lige nu, så medlemmernes e-mailtrin sendes ikke. Sæt e-mail op i Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "En rensningsregel skjulte brugeren i alle hændelser i denne sag.",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Hvis kontoen bag disse hændelser er kompromitteret, så find den i din identitetsudbyders eller din egen apps logge, suspendér den derefter, og afslut dens sessioner."
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "Hvis kontoen bag disse hændelser er kompromitteret, så find den i din identitetsudbyders eller din egen apps logge, suspendér den derefter, og afslut dens sessioner.",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "Du skal have tilladelse til at oprette hændelser, advarsler eller vedligeholdelseshændelser for at oprette en formular."
 }

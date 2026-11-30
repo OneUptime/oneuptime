@@ -31,7 +31,7 @@ De kaart **Wat elke inzending aanmaakt** bevat de keuze die je maakte toen je he
 - **Waarschuwing** — elke inzending maakt een waarschuwing aan, zodat haar eigenaren worden ingelicht zonder dat er een incident wordt gemeld. Gebruik het voor signalen en zaken om na te kijken.
 - **Gepland onderhoud** — elke inzending plant een onderhoudsgebeurtenis. Gebruik het voor wijzigings- en onderhoudsverzoeken.
 
-**Waarschuwing** wordt alleen aangeboden aan iemand die waarschuwingen mag aanmaken: zie [Machtigingen](/docs/forms/index#machtigingen). Een andere keuze vraagt je om bevestiging, omdat het formulier ermee verandert:
+Elke keuze wordt alleen aangeboden aan iemand die dat soort item mag aanmaken: zie [Machtigingen](/docs/forms/index#machtigingen). Een andere keuze vraagt je om bevestiging, omdat het formulier ermee verandert:
 
 - De titel, de beschrijving en de labels blijven gekoppeld: elke soort record heeft ze. Tussen een incident en een onderhoudsgebeurtenis blijven ook de monitoren gekoppeld. Een waarschuwing heeft haar eigen ernstniveaus en één monitor, dus een vraag naar ernst of monitoren houdt haar koppeling naar of vanuit een waarschuwing niet.
 - Elke andere gekoppelde vraag — een ernstniveau, een keuze van monitor of statuspagina, een aangepast veld van het oude soort — wordt een eigen vraag van het formulier, met dezelfde tekst, waarvan het antwoord in de privénotitie wordt getoond.

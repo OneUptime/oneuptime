@@ -70234,5 +70234,6 @@
   "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.",
   "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.",
   "A scrub rule hid the user from every event of this case.": "A scrub rule hid the user from every event of this case.",
-  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions."
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.": "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.",
+  "You need permission to create incidents, alerts or maintenance events to create a form.": "You need permission to create incidents, alerts or maintenance events to create a form."
 }

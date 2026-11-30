@@ -1,6 +1,7 @@
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import FormsCopy from "../FormsCopy";
+import { getFormTargetSetUpGate } from "../OnSubmit/FormTargetChoices";
 import {
   FormQuestionData,
   FormRecordOptionsBySource,
@@ -174,10 +175,19 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
   const [editorError, setEditorError] = useState<string>("");
   const [deleting, setDeleting] = useState<FormTemplate | null>(null);
 
-  const updateGate: PermissionGateResult = PermissionGate.check(
+  /*
+   * Edit Form, then what setting a form up for its target takes: changing
+   * templates takes permission to create that kind of record, as the server
+   * asks (FormService.assertMaySetUpTarget).
+   */
+  const formUpdateGate: PermissionGateResult = PermissionGate.check(
     new Form(),
     ModelAction.Update,
   );
+  const updateGate: PermissionGateResult =
+    form && formUpdateGate.isAllowed
+      ? getFormTargetSetUpGate(readFormTargetType(form.targetType))
+      : formUpdateGate;
   const isReadOnly: boolean = !updateGate.isAllowed;
 
   const load: () => Promise<void> = async (): Promise<void> => {

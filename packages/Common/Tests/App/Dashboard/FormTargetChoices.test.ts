@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import Alert from "../../../Models/DatabaseModels/Alert";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import FormTargetType, {
   FORM_TARGET_TYPES,
 } from "../../../Types/Form/FormTargetType";
@@ -13,37 +15,67 @@ import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormB
 import {
   FORM_TARGET_ICONS,
   getChangeTargetDescription,
+  getCreateFormDisabledReason,
+  getDefaultFormTargetToOffer,
   getFormTargetSetUpGate,
   getFormTargetsToOffer,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/OnSubmit/FormTargetChoices";
 
 /*
- * What a form can create, as the Dashboard offers the choice (#10760): the
- * Forms list's Create Form and the On Submit page's "What Each Submission
+ * What a form can create, as the Dashboard offers the choice (#10760, #10943):
+ * the Forms list's Create Form and the On Submit page's "What Each Submission
  * Creates".
  *
- *   - an alert form is set up only by someone who may create alerts, as the
- *     server asks (FormService.assertMaySetUpTarget): the Dashboard asks
- *     PermissionGate about creating an Alert, and offers the choice unless
- *     it knows the answer is no - a snapshot not loaded yet leaves it to the
- *     server; incident and maintenance forms take the Form permissions
- *     alone;
+ *   - every target is set up only by someone who may create that kind of
+ *     record, as the server asks (FormService.assertMaySetUpTarget): the
+ *     Dashboard asks PermissionGate about creating an Incident, an Alert or
+ *     a ScheduledMaintenance, and offers each choice unless it knows the
+ *     answer is no - a snapshot not loaded yet leaves it to the server;
+ *   - when Incident is refused, Create Form defaults to the first target
+ *     the reader may set up; when all three are refused, Create Form locks
+ *     with the reason;
  *   - the choices read as one choice of three, each with its product's own
  *     icon;
  *   - changing what a form creates says, before it is done, which questions
  *     stay linked: an alert has its own severities and one monitor.
  */
 
-const REFUSED: PermissionGateResult = {
+const REFUSED_INCIDENT: PermissionGateResult = {
+  isAllowed: false,
+  disabledReason: "You need Create Incident to do this.",
+};
+
+const REFUSED_ALERT: PermissionGateResult = {
   isAllowed: false,
   disabledReason: "You need Create Alert to do this.",
 };
 
-function gateFor(alertGate: PermissionGateResult): jest.SpyInstance {
+const REFUSED_MAINTENANCE: PermissionGateResult = {
+  isAllowed: false,
+  disabledReason: "You need Create Scheduled Maintenance to do this.",
+};
+
+function gatesFor(gates: {
+  incident?: PermissionGateResult;
+  alert?: PermissionGateResult;
+  maintenance?: PermissionGateResult;
+}): jest.SpyInstance {
   return getJestSpyOn(PermissionGate, "check").mockImplementation(((
     model: unknown,
   ): PermissionGateResult => {
-    return model instanceof Alert ? alertGate : { isAllowed: true };
+    if (model instanceof Incident) {
+      return gates.incident || { isAllowed: true };
+    }
+
+    if (model instanceof Alert) {
+      return gates.alert || { isAllowed: true };
+    }
+
+    if (model instanceof ScheduledMaintenance) {
+      return gates.maintenance || { isAllowed: true };
+    }
+
+    return { isAllowed: true };
   }) as never);
 }
 
@@ -65,31 +97,38 @@ describe("FORM_TARGET_ICONS", () => {
 });
 
 describe("getFormTargetSetUpGate", () => {
-  test("an alert form asks whether the reader may create alerts", () => {
-    const check: jest.SpyInstance = gateFor(REFUSED);
+  test.each([
+    [FormTargetType.Incident, Incident, REFUSED_INCIDENT],
+    [FormTargetType.Alert, Alert, REFUSED_ALERT],
+    [
+      FormTargetType.ScheduledMaintenance,
+      ScheduledMaintenance,
+      REFUSED_MAINTENANCE,
+    ],
+  ])(
+    "%s asks whether the reader may create one",
+    (
+      target: FormTargetType,
+      modelClass: new () => unknown,
+      refused: PermissionGateResult,
+    ) => {
+      const check: jest.SpyInstance = gatesFor({
+        incident: REFUSED_INCIDENT,
+        alert: REFUSED_ALERT,
+        maintenance: REFUSED_MAINTENANCE,
+      });
 
-    expect(getFormTargetSetUpGate(FormTargetType.Alert)).toEqual(REFUSED);
-    expect(check).toHaveBeenCalledTimes(1);
-    expect(check.mock.calls[0]![0]).toBeInstanceOf(Alert);
-    expect(check.mock.calls[0]![1]).toBe(ModelAction.Create);
-  });
-
-  test("incident and maintenance forms take the Form permissions alone: nothing more is asked", () => {
-    const check: jest.SpyInstance = gateFor(REFUSED);
-
-    expect(getFormTargetSetUpGate(FormTargetType.Incident)).toEqual({
-      isAllowed: true,
-    });
-    expect(getFormTargetSetUpGate(FormTargetType.ScheduledMaintenance)).toEqual(
-      { isAllowed: true },
-    );
-    expect(check).not.toHaveBeenCalled();
-  });
+      expect(getFormTargetSetUpGate(target)).toEqual(refused);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(check.mock.calls[0]![0]).toBeInstanceOf(modelClass);
+      expect(check.mock.calls[0]![1]).toBe(ModelAction.Create);
+    },
+  );
 });
 
 describe("getFormTargetsToOffer", () => {
-  test("offers all three, an alert beside an incident, to someone who may create alerts", () => {
-    gateFor({ isAllowed: true });
+  test("offers all three, an alert beside an incident, to someone who may create all three", () => {
+    gatesFor({});
 
     expect(getFormTargetsToOffer()).toEqual([
       FormTargetType.Incident,
@@ -98,20 +137,90 @@ describe("getFormTargetsToOffer", () => {
     ]);
   });
 
-  test("leaves Alert out for someone known to be refused", () => {
-    gateFor(REFUSED);
-
+  test("leaves out each target known to be refused", () => {
+    gatesFor({ alert: REFUSED_ALERT });
     expect(getFormTargetsToOffer()).toEqual([
       FormTargetType.Incident,
       FormTargetType.ScheduledMaintenance,
     ]);
+
+    jest.restoreAllMocks();
+    gatesFor({ incident: REFUSED_INCIDENT });
+    expect(getFormTargetsToOffer()).toEqual([
+      FormTargetType.Alert,
+      FormTargetType.ScheduledMaintenance,
+    ]);
+
+    jest.restoreAllMocks();
+    gatesFor({ maintenance: REFUSED_MAINTENANCE });
+    expect(getFormTargetsToOffer()).toEqual([
+      FormTargetType.Incident,
+      FormTargetType.Alert,
+    ]);
+
+    jest.restoreAllMocks();
+    gatesFor({ incident: REFUSED_INCIDENT, alert: REFUSED_ALERT });
+    expect(getFormTargetsToOffer()).toEqual([
+      FormTargetType.ScheduledMaintenance,
+    ]);
   });
 
-  test("offers Alert while the answer is not known yet, and leaves it to the server", () => {
-    // Not loaded yet: neither allowed nor refused with a reason.
-    gateFor({ isAllowed: false });
+  test("offers none when all three are known to be refused", () => {
+    gatesFor({
+      incident: REFUSED_INCIDENT,
+      alert: REFUSED_ALERT,
+      maintenance: REFUSED_MAINTENANCE,
+    });
 
-    expect(getFormTargetsToOffer()).toContain(FormTargetType.Alert);
+    expect(getFormTargetsToOffer()).toEqual([]);
+  });
+
+  test("offers every target while the answer is not known yet, and leaves it to the server", () => {
+    // Not loaded yet: neither allowed nor refused with a reason.
+    gatesFor({
+      incident: { isAllowed: false },
+      alert: { isAllowed: false },
+      maintenance: { isAllowed: false },
+    });
+
+    expect(getFormTargetsToOffer()).toEqual([
+      FormTargetType.Incident,
+      FormTargetType.Alert,
+      FormTargetType.ScheduledMaintenance,
+    ]);
+  });
+});
+
+describe("getDefaultFormTargetToOffer and getCreateFormDisabledReason", () => {
+  test("defaults to Incident when offered, otherwise to the first target offered", () => {
+    gatesFor({});
+    expect(getDefaultFormTargetToOffer()).toBe(FormTargetType.Incident);
+    expect(getCreateFormDisabledReason()).toBeUndefined();
+
+    jest.restoreAllMocks();
+    gatesFor({ incident: REFUSED_INCIDENT });
+    expect(getDefaultFormTargetToOffer()).toBe(FormTargetType.Alert);
+    expect(getCreateFormDisabledReason()).toBeUndefined();
+
+    jest.restoreAllMocks();
+    gatesFor({ incident: REFUSED_INCIDENT, alert: REFUSED_ALERT });
+    expect(getDefaultFormTargetToOffer()).toBe(
+      FormTargetType.ScheduledMaintenance,
+    );
+    expect(getCreateFormDisabledReason()).toBeUndefined();
+  });
+
+  test("gives no default and locks Create Form when no target may be set up", () => {
+    gatesFor({
+      incident: REFUSED_INCIDENT,
+      alert: REFUSED_ALERT,
+      maintenance: REFUSED_MAINTENANCE,
+    });
+
+    expect(getDefaultFormTargetToOffer()).toBeUndefined();
+    expect(getCreateFormDisabledReason()).toBe(
+      FormsCopy.createFormNoTargetPermission,
+    );
   });
 });
 
