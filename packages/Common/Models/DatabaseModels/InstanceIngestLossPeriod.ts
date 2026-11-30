@@ -15,7 +15,8 @@ import { Column, Entity, Index } from "typeorm";
  * The receiving ledger (InstanceReceivingPeriod) says when OneUptime was
  * down. It cannot say when OneUptime was up, answered a batch 2xx, and then
  * lost it: ClickHouse refusing a job's rows until the job ran out of tries,
- * or a body whose time in Valkey ran out before its job ran. Silence-based
+ * a body whose time in Valkey ran out before its job ran, or the queue's
+ * Valkey losing every batch it held (TelemetryQueueLossWatch). Silence-based
  * checks then held the missing data against the resources it came from -
  * heartbeat and Host monitors paged for services that were up.
  *
