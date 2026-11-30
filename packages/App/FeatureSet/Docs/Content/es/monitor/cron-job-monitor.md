@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## Qué cuenta como fallo
 
-- **Ejecución omitida**: una hora programada pasó en más del periodo de gracia y la tarea no ha informado desde entonces. Las horas anteriores a la creación del monitor nunca cuentan.
+- **Ejecución omitida**: una hora programada pasó en más del periodo de gracia y la tarea no ha informado desde entonces. Las horas anteriores a la creación del monitor nunca cuentan. Mientras una ejecución sigue en curso y hay una duración máxima configurada, ninguna ejecución cuenta como omitida: una ejecución que se queda colgada se informa como demasiado larga.
 - **Ejecución fallida**: la última ejecución terminó con un ping de fallo o un código de salida distinto de cero.
 - **Ejecución demasiado larga**: la ejecución en curso, o la última, superó la duración máxima.
 

@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## What counts as a failure
 
-- **Missed run**: a scheduled time passed by more than the grace period and the job has not been heard from since. Times before the monitor was created never count.
+- **Missed run**: a scheduled time passed by more than the grace period and the job has not been heard from since. Times before the monitor was created never count. While a run is still going and a maximum duration is set, no run counts as missed: a run that hangs is reported as too long instead.
 - **Failed run**: the last run ended with a fail ping or a non-zero exit code.
 - **Run too long**: the run in progress, or the last one, went over the maximum duration.
 

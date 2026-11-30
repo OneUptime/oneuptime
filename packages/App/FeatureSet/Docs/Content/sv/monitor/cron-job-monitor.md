@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## Vad som räknas som ett misslyckande
 
-- **Utebliven körning**: en schemalagd tid har passerat med mer än respitperioden och jobbet har inte hörts av sedan dess. Tider före monitorns skapande räknas aldrig.
+- **Utebliven körning**: en schemalagd tid har passerat med mer än respitperioden och jobbet har inte hörts av sedan dess. Tider före monitorns skapande räknas aldrig. Medan en körning fortfarande pågår och en maximal varaktighet är satt räknas ingen körning som utebliven: en körning som hänger rapporteras i stället som för lång.
 - **Misslyckad körning**: den senaste körningen slutade med en fel-ping eller en exitkod som inte är noll.
 - **För lång körning**: den pågående körningen, eller den senaste, översteg maxvaraktigheten.
 

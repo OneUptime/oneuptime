@@ -144,6 +144,52 @@ describe("CronJobSchedule", () => {
       ).toBeNull();
     });
 
+    describe("a run still going at its next scheduled time", () => {
+      // Started at 03:00 and still going at 03:06 the next day.
+      const running: { lastStartedAt: string; isRunning: true } = {
+        lastStartedAt: "2026-01-01T03:00:10.000Z",
+        isRunning: true,
+      };
+
+      test("is not missed when a max duration catches it instead", () => {
+        expect(
+          CronJobSchedule.getMissedRunAt({
+            state: running,
+            config: nightly,
+            now: at("2026-01-02T03:06:00Z"),
+            monitorCreatedAt: createdAt,
+          }),
+        ).toBeNull();
+      });
+
+      test("is missed without a max duration, the only way a hung run shows", () => {
+        expect(
+          CronJobSchedule.getMissedRunAt({
+            state: running,
+            config: { ...nightly, maxDurationInMinutes: undefined },
+            now: at("2026-01-02T03:06:00Z"),
+            monitorCreatedAt: createdAt,
+          })?.toISOString(),
+        ).toBe("2026-01-02T03:00:00.000Z");
+      });
+
+      test("a finished run is judged as before", () => {
+        expect(
+          CronJobSchedule.getMissedRunAt({
+            state: {
+              lastStartedAt: "2026-01-01T03:00:10.000Z",
+              lastFinishedAt: "2026-01-01T03:10:00.000Z",
+              lastResult: CronJobRunResult.Success,
+              isRunning: false,
+            },
+            config: nightly,
+            now: at("2026-01-02T03:06:00Z"),
+            monitorCreatedAt: createdAt,
+          })?.toISOString(),
+        ).toBe("2026-01-02T03:00:00.000Z");
+      });
+    });
+
     test("no grace period means late the moment the time passes", () => {
       expect(
         CronJobSchedule.getMissedRunAt({

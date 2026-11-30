@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## Wat telt als mislukking
 
-- **Gemiste run**: een geplande tijd is met meer dan de respijttijd verstreken en de taak heeft sindsdien niets laten horen. Tijden van vóór het aanmaken van de monitor tellen nooit.
+- **Gemiste run**: een geplande tijd is met meer dan de respijttijd verstreken en de taak heeft sindsdien niets laten horen. Tijden van vóór het aanmaken van de monitor tellen nooit. Zolang een run nog bezig is en er een maximale duur is ingesteld, telt geen run als gemist: een run die blijft hangen wordt in plaats daarvan als te lang gemeld.
 - **Mislukte run**: de laatste run eindigde met een mislukt-ping of een exitcode ongelijk aan nul.
 - **Te lange run**: de lopende run, of de laatste, overschreed de maximale duur.
 

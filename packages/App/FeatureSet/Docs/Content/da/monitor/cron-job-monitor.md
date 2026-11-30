@@ -54,7 +54,7 @@ echo "$output" | tail -c 10000 | curl -fsS --data-binary @- \
 
 ## Hvad der tæller som en fejl
 
-- **Udeblevet kørsel**: et planlagt tidspunkt er passeret med mere end udsættelsesperioden, og jobbet har ikke meldt sig siden. Tidspunkter før monitoren blev oprettet tæller aldrig.
+- **Udeblevet kørsel**: et planlagt tidspunkt er passeret med mere end udsættelsesperioden, og jobbet har ikke meldt sig siden. Tidspunkter før monitoren blev oprettet tæller aldrig. Mens en kørsel stadig er i gang, og der er sat en maksimal varighed, tæller ingen kørsel som udeblevet: en kørsel, der hænger, meldes i stedet som for lang.
 - **Mislykket kørsel**: den seneste kørsel endte med et fejl-ping eller en exitkode forskellig fra nul.
 - **For lang kørsel**: den igangværende kørsel, eller den seneste, overskred den maksimale varighed.
 
