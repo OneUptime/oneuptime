@@ -734,7 +734,39 @@ test.describe("in German, in Arabic and in the dark", () => {
     };
     await expect(pin).not.toHaveAttribute("aria-current", "page");
     await expect(home).not.toHaveAttribute("aria-current", "page");
-    expect(await colorOf(pin)).toBe(await colorOf(home));
+    /*
+     * Wait for transition-colors to settle after toggling html.dark before
+     * comparing computed colors, and confirm dark-theme light text (>= 180).
+     */
+    await expect
+      .poll(
+        async (): Promise<{
+          pin: string;
+          home: string;
+          equal: boolean;
+          isLightText: boolean;
+        }> => {
+          const [pinColor, homeColor]: [string, string] = await Promise.all([
+            colorOf(pin),
+            colorOf(home),
+          ]);
+          const channels: Array<number> = (pinColor.match(/\d+/g) || [])
+            .slice(0, 3)
+            .map(Number);
+          const isLightText: boolean =
+            channels.length === 3 &&
+            channels.every((channel: number): boolean => {
+              return channel >= 180;
+            });
+          return {
+            pin: pinColor,
+            home: homeColor,
+            equal: pinColor === homeColor,
+            isLightText: isLightText,
+          };
+        },
+      )
+      .toMatchObject({ equal: true, isLightText: true });
 
     await openProductsMenu(page, "Monitors");
     await productsMenu(page)

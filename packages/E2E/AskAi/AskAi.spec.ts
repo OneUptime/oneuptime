@@ -1008,6 +1008,13 @@ test.describe("the start", () => {
       "What would you like to know?",
     );
     await expect(page.getByTestId("ai-chat-context")).toHaveText(INCIDENT_CHIP);
+    // On an incident, the Code handoff pill sits beside the context pill (#11669).
+    await expect(
+      askAi(page).getByRole("link", {
+        name: "Ask Code to open a PR for this",
+        exact: true,
+      }),
+    ).toBeVisible();
     // What the pill says is not said again under the question.
     await expect(askAi(page).getByText(HOME_SENTENCE)).toHaveCount(0);
 
@@ -1028,10 +1035,13 @@ test.describe("the start", () => {
     expect(suggestions.y + suggestions.height).toBeLessThanOrEqual(box.y);
     expect(800 - (box.y + box.height)).toBeLessThanOrEqual(16);
 
-    // Quiet: the start is a handful of words, not eight cards and two paragraphs.
+    /*
+     * Quiet: the start is a handful of words (including the 7-word Code handoff
+     * chip beside the incident context pill), not eight cards and two paragraphs.
+     */
     const quiet: Quiet = await quietness(page);
-    expect(quiet.words).toBeLessThanOrEqual(30);
-    expect(quiet.elements).toBeLessThanOrEqual(110);
+    expect(quiet.words).toBeLessThanOrEqual(38);
+    expect(quiet.elements).toBeLessThanOrEqual(115);
   });
 
   test("the start sits in the middle of the room over the composer", async ({

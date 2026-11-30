@@ -293,7 +293,7 @@ test("a new project's Kubernetes list: the showcase's Add Kubernetes Cluster ope
     })
     .toContain('--set clusterName="my-cluster"');
   expect(await commands(guide)).toContain(
-    `--set oneuptime.apiKey="${SERVER_KEY}"`,
+    `--set oneuptime.ingestionKey="${SERVER_KEY}"`,
   );
 
   // What is typed is made safe for the command, and the field says so.
