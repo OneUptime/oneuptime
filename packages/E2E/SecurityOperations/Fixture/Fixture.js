@@ -205,6 +205,7 @@ import SecurityHuntViewPage from "../../../App/FeatureSet/Dashboard/src/Pages/Se
 import SecurityHuntLibraryPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/HuntLibrary";
 import SecurityEventsWorkspaceConnectionSlackPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/WorkspaceConnectionSlack";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import DataSecurityCustomDataType from "Common/Models/DatabaseModels/DataSecurityCustomDataType";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
@@ -3001,6 +3002,8 @@ for (const modelType of [
   SecurityBlockEnforcement,
   // The pull requests linked to a case's Fix step: none linked yet.
   SecurityCasePullRequest,
+  // A case's Data at risk card reads the project's custom data types to name any custom ones: none here.
+  DataSecurityCustomDataType,
   Team,
   TeamMember,
   // A member's page asks for the project's member fields: it has none.

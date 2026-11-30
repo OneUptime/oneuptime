@@ -149,10 +149,19 @@ async function open(
 ): Promise<void> {
   await page.setViewportSize({ width: width, height: height });
   await page.goto(address);
+  /*
+   * A page in German, Japanese or Persian awaits its locale chunk at top level
+   * in Fixture.js (after window.load) before mounting React, so wait until
+   * #root has mounted before checking fonts, skeletons, or settled rows.
+   */
+  await expect(page.locator("#root > *").first()).toBeAttached();
+  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await page.evaluate(async (): Promise<void> => {
     await document.fonts.ready;
   });
-  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
+  await expect(
+    page.locator('[data-testid="table-content"][data-settling="true"]'),
+  ).toHaveCount(0);
   await finishFirstPaintTransitions(page);
 }
 
