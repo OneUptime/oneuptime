@@ -129,6 +129,9 @@ async function open(
   await expect(page.getByTestId("what-happened")).toBeVisible({
     timeout: 30000,
   });
+  await expect(
+    page.getByTestId("what-happened").getByRole("status"),
+  ).toHaveCount(0, { timeout: 30000 });
 }
 
 function section(page: Page): Locator {
@@ -269,12 +272,23 @@ test.describe("an incident a monitor opened", () => {
     page: Page;
   }) => {
     await open(page);
+    await expect(page.getByTestId("event-owners")).toBeVisible({
+      timeout: 30000,
+    });
 
     const heading: Locator = section(page).getByRole("heading", {
       name: "Evaluation details",
     });
+    const documentTopOf: (locator: Locator) => Promise<number> = async (
+      locator: Locator,
+    ): Promise<number> => {
+      return locator.evaluate((element: Element): number => {
+        return element.getBoundingClientRect().top + window.scrollY;
+      });
+    };
     const [headingBox, toggleBox, sectionBox]: Array<FrameBox> =
       await boxesInOneFrame([heading, toggleOf(page), section(page)]);
+    const beforeDocTop: number = await documentTopOf(toggleOf(page));
 
     // On the heading's line...
     expect(
@@ -293,8 +307,31 @@ test.describe("an incident a monitor opened", () => {
 
     await openDetails(page);
 
-    const opened: FrameBox | null = await toggleOf(page).boundingBox();
-    expect(Math.abs(opened!.y - toggleBox!.y)).toBeLessThanOrEqual(1);
+    const [
+      openedHeadingBox,
+      openedToggleBox,
+      openedSectionBox,
+    ]: Array<FrameBox> = await boxesInOneFrame([
+      heading,
+      toggleOf(page),
+      section(page),
+    ]);
+    const openedDocTop: number = await documentTopOf(toggleOf(page));
+    expect(Math.abs(openedDocTop - beforeDocTop)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(
+        openedHeadingBox!.y +
+          openedHeadingBox!.height / 2 -
+          (openedToggleBox!.y + openedToggleBox!.height / 2),
+      ),
+    ).toBeLessThanOrEqual(3);
+    expect(
+      Math.abs(
+        openedSectionBox!.x +
+          openedSectionBox!.width -
+          (openedToggleBox!.x + openedToggleBox!.width),
+      ),
+    ).toBeLessThanOrEqual(8);
     await expect(toggleOf(page)).toHaveText("Hide details");
   });
 

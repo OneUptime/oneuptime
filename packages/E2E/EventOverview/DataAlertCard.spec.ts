@@ -323,7 +323,8 @@ test.describe("an alert's Data card", () => {
 
     await expect(dataCard(page)).toHaveCount(0);
     await expect(impactCard(page)).toHaveCount(0);
-    // The cards after it are drawn as ever.
+    // The rest of the overview page (Alert Feed on Overview & Timeline) is drawn as ever.
+    await page.getByRole("tab", { name: "Overview & Timeline" }).click();
     await expect(cardTitled(page, "Alert Feed")).toBeVisible();
   });
 
@@ -876,6 +877,7 @@ test.describe("an alert's Lineage card", () => {
 
     await expect(lineageCard(page)).toHaveCount(0);
     expect(await lineageReads(page, ALERT_ID)).toBe(0);
+    await page.getByRole("tab", { name: "Overview & Timeline" }).click();
     await expect(cardTitled(page, "Alert Feed")).toBeVisible();
   });
 });
