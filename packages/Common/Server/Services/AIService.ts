@@ -414,9 +414,9 @@ export const AI_IMPORT_QUERY_CONVERSION_FEATURE: string =
  * Without them, the first deploy day hands every project a second full budget.
  *
  * SAFE TO DELETE once no LlmLog row carries an old label. Retention is the
- * clock: LlmLogService hard-deletes rows older than 3 days by createdAt — but
+ * clock: LlmLogService hard-deletes rows older than 30 days by createdAt — but
  * ONLY when billing is enabled. So on OneUptime cloud these entries are dead
- * weight 3 days after the deploy; on a self-hosted instance (no billing, no
+ * weight 30 days after the deploy; on a self-hosted instance (no billing, no
  * retention sweep) LlmLog rows live forever, so they must stay until the
  * backfill migration has demonstrably rewritten every row.
  *
