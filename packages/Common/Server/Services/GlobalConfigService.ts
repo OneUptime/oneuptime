@@ -1650,6 +1650,9 @@ export class Service extends DatabaseService<Model> {
     }
 
     ProjectMiddleware.forgetMasterApiKeyConfig();
+    RealtimeAccessChanges.announce({
+      kind: RealtimeAccessChangeKind.MasterApiKeyChanged,
+    });
 
     return masterApiKey;
   }
@@ -2559,6 +2562,9 @@ export class Service extends DatabaseService<Model> {
       updatedMasterApiKeyFields.isMasterApiKeyEnabled !== undefined
     ) {
       ProjectMiddleware.forgetMasterApiKeyConfig();
+      RealtimeAccessChanges.announce({
+        kind: RealtimeAccessChangeKind.MasterApiKeyChanged,
+      });
     }
 
     if (
