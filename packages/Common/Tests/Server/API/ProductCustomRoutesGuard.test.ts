@@ -1542,7 +1542,8 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/XcpNgCollection.ts": 3,
         // The storage array connections it reads and tests (Dell PowerMax, #11004).
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/StorageArrayCollection.ts": 3,
-        "packages/Probe/API/IncomingRequestIngress.ts": 2,
+        // Its heartbeat paths, and each with a Cron Job ping's /start, /success or /fail.
+        "packages/Probe/API/IncomingRequestIngress.ts": 4,
       },
     ),
     ...decided(
