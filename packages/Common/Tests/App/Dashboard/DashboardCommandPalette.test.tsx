@@ -402,7 +402,7 @@ describe("DashboardCommandPalette navigation keyword search", () => {
    * pinned products are shown while browsing (with a browse hint), while
    * Security Events and Data Security remain searchable under Security.
    */
-  test("empty-query browse shows Essentials + hint instead of dumping all 48 products, and searching still finds Security products under Security (#11668)", () => {
+  test("empty-query browse shows Essentials + hint instead of dumping all 47 products, and searching still finds Security products under Security (#11668)", () => {
     navigationTranslations = {
       "navbar.categories.essentials": "Essentials",
       "navbar.categories.observability": "Observability",
@@ -417,7 +417,7 @@ describe("DashboardCommandPalette navigation keyword search", () => {
       screen.getByTestId("command-palette-section-essentials"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("command-palette-browse-hint")).toHaveTextContent(
-      "Type to search all 48 products, settings, and records",
+      "Type to search all 47 products, settings, and records",
     );
 
     // Non-essential unpinned products are not dumped in empty-query browse mode.
