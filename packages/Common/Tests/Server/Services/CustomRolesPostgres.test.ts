@@ -18,6 +18,7 @@ import TeamPermissionService from "../../../Server/Services/TeamPermissionServic
 import PermissionNamespace from "../../../Server/Types/Permission/PermissionNamespace";
 import CustomRoleSync from "../../../Server/Utils/CustomRole/CustomRoleSync";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import QueryDeepPartialEntity from "../../../Types/Database/PartialEntity";
@@ -400,6 +401,10 @@ describePostgres("custom roles against a migrated Postgres", () => {
       .mockImplementation(
         async (namespace: string, key: string): Promise<void> => {
           cache.delete(`${namespace}|${key}`);
+
+          if (namespace === PermissionNamespace.ProjectPermission) {
+            refreshedMembers.push(key.split(":")[0]!.toLowerCase());
+          }
         },
       );
     jest.spyOn(RealtimeAccessChanges, "announce").mockReturnValue(undefined);
@@ -424,6 +429,7 @@ describePostgres("custom roles against a migrated Postgres", () => {
   beforeEach(async () => {
     failedQueries.failures = [];
     cache.clear();
+    UserPermissionUtil.clearL1Cache();
     refreshedMembers = [];
 
     await database.query(

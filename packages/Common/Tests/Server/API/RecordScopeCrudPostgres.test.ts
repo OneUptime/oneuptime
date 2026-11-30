@@ -19,6 +19,7 @@ import {
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import Response from "../../../Server/Utils/Response";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertInternalNote from "../../../Models/DatabaseModels/AlertInternalNote";
@@ -636,6 +637,8 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
         });
       }
     }
+
+    UserPermissionUtil.clearL1Cache();
   };
 
   /*

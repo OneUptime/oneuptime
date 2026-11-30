@@ -17,6 +17,7 @@ import RealtimeAccessChanges, {
 import RealtimeSessions from "../../../Server/Utils/Realtime/RealtimeSessions";
 import DatabaseType from "../../../Types/BaseDatabase/DatabaseType";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import ProjectGoneException from "../../../Types/Exception/ProjectGoneException";
 import { JSONObject } from "../../../Types/JSON";
 import JsonWebTokenPurpose from "../../../Types/JsonWebTokenPurpose";
 import ObjectID from "../../../Types/ObjectID";
@@ -776,7 +777,7 @@ describe("Realtime (server) ListenToModelEvent", () => {
     test("an unknown project: no room, and no signal", async () => {
       memberOf([TENANT_ID]);
       projectRequiresSso.mockRejectedValue(
-        new BadDataException("Project not found"),
+        new ProjectGoneException(TENANT_ID),
       );
 
       const socket: FakeServerSocket = new FakeServerSocket(

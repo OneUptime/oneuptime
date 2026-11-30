@@ -174,6 +174,12 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
+    await DiscoveredResourceUpdate.checkMatchColumn({
+      service: this,
+      updateBy,
+      matchColumn: SERVICE_NAME_COLUMN,
+    });
+
     const values: Record<string, unknown> = (updateBy.data ||
       {}) as unknown as Record<string, unknown>;
     const hasTelemetryNameWrite: boolean = Object.prototype.hasOwnProperty.call(
@@ -264,20 +270,15 @@ export class Service extends ProjectReferencesService<Model> {
         }
       }
     }
-
-    await DiscoveredResourceUpdate.checkMatchColumn({
-      service: this,
-      updateBy,
-      matchColumn: SERVICE_NAME_COLUMN,
-    });
   }
 
   /*
-   * Both `name` and `telemetryServiceName` are held unique per project by the
-   * hooks above with plain-language refusals.
+   * `name` is held unique per project by the hook above with plain-language
+   * refusals; `telemetryServiceName` is nullable and checked separately above
+   * rather than through @UniqueColumnBy.
    */
   protected override getUniqueColumnsCheckedOnUpdate(): ReadonlyArray<string> {
-    return [SERVICE_NAME_COLUMN.column, "telemetryServiceName"];
+    return [SERVICE_NAME_COLUMN.column];
   }
 
   @CaptureSpan()

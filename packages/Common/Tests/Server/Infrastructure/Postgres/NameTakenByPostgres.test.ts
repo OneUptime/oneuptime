@@ -29,6 +29,10 @@ import User from "../../../../Models/DatabaseModels/User";
 import WorkflowVariable from "../../../../Models/DatabaseModels/WorkflowVariable";
 import DatabaseConfig from "../../../../Server/DatabaseConfig";
 import EnterpriseEdition from "../../../../Server/Enterprise/EnterpriseEdition";
+import {
+  getAllEnvVars,
+  IsBillingEnabled,
+} from "../../../../Server/EnvironmentConfig";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
 import CephClusterService from "../../../../Server/Services/CephClusterService";
 import CustomNotificationChannelService from "../../../../Server/Services/CustomNotificationChannelService";
@@ -50,6 +54,7 @@ import API from "../../../../Utils/API";
 import HTTPResponse from "../../../../Types/API/HTTPResponse";
 import URL from "../../../../Types/API/URL";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import SubscriptionPlan from "../../../../Types/Billing/SubscriptionPlan";
 import Color from "../../../../Types/Color";
 import { getErrorDetails } from "../../../../Types/Exception/BadDataExceptionWithDetails";
 import NameTakenException, {
@@ -892,7 +897,15 @@ describePostgres("every refusal of a taken name, on Postgres", () => {
       write: createOf(
         ProjectService as unknown as DatabaseService<BaseModel>,
         Project,
-        { name: "acme" },
+        {
+          name: "acme",
+          ...(IsBillingEnabled
+            ? {
+                paymentProviderPlanId:
+                  SubscriptionPlan.getSubscriptionPlans(getAllEnvVars())[0]?.getMonthlyPlanId(),
+              }
+            : {}),
+        },
       ),
       // A person's projects are theirs to read: every member reads their project.
       mayRead: (): DatabaseCommonInteractionProps => {
