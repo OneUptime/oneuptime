@@ -103,6 +103,9 @@ import Components from "Common/Server/Types/Workflow/Components/Index";
 import QueueWorkflow from "./QueueWorkflow";
 import { RunProps } from "Common/Server/Types/Workflow/Workflow";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import VMAPI from "Common/Server/Utils/VM/VMAPI";
 import RunbookVariable from "Common/Models/DatabaseModels/RunbookVariable";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
@@ -732,7 +735,121 @@ export default class RunWorkflow {
     });
   }
 
+  private static recordWorkflowRunMetric(data: {
+    outcome: "success" | "error" | "timeout" | "suspended" | "cancelled";
+    mode: "live" | "dry_run" | "test_run";
+    startNs: bigint;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const attrs: Record<string, string> = {
+        outcome: data.outcome,
+        mode: data.mode,
+      };
+      if (typeof AppMetrics.getWorkflowRunCounter === "function") {
+        AppMetrics.getWorkflowRunCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getWorkflowRunDuration === "function") {
+        AppMetrics.getWorkflowRunDuration().record(
+          Number(process.hrtime.bigint() - data.startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never break workflow execution.
+    }
+  }
+
+  private static recordWorkflowComponentMetric(data: {
+    componentId: string;
+    outcome: "success" | "error";
+    startNs: bigint;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const rawId: string = data.componentId || "unknown";
+      const componentId: string =
+        rawId.length > 64 ? rawId.slice(0, 64) : rawId;
+      const attrs: Record<string, string> = {
+        "workflow.component.id": componentId,
+        outcome: data.outcome,
+      };
+      if (typeof AppMetrics.getWorkflowComponentCounter === "function") {
+        AppMetrics.getWorkflowComponentCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getWorkflowComponentDuration === "function") {
+        AppMetrics.getWorkflowComponentDuration().record(
+          Number(process.hrtime.bigint() - data.startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never break workflow component execution.
+    }
+  }
+
   public async runWorkflow(runProps: RunProps): Promise<void> {
+    const runStartNs: bigint = process.hrtime.bigint();
+    const runMode: "live" | "dry_run" | "test_run" =
+      runProps.isDryRun === true
+        ? "dry_run"
+        : runProps.isTestRun === true
+          ? "test_run"
+          : "live";
+
+    TelemetryContext.setAttributes({
+      workflowId: runProps.workflowId?.toString(),
+      workflowLogId: runProps.workflowLogId?.toString(),
+    });
+
+    return Telemetry.startActiveSpan<Promise<void>>({
+      name: "Workflow.runWorkflow",
+      options: {
+        attributes: {
+          "workflow.mode": runMode,
+          "workflow.is_resume": Boolean(runProps.isResume),
+        },
+      },
+      fn: async (span: Span): Promise<void> => {
+        const outcome:
+          | "success"
+          | "error"
+          | "timeout"
+          | "suspended"
+          | "cancelled" = await this.executeWorkflowRun(runProps);
+
+        RunWorkflow.recordWorkflowRunMetric({
+          outcome,
+          mode: runMode,
+          startNs: runStartNs,
+        });
+
+        span.setAttribute("workflow.outcome", outcome);
+        if (outcome === "error" || outcome === "timeout") {
+          span.setStatus({ code: SpanStatusCode.ERROR });
+        } else {
+          span.setStatus({ code: SpanStatusCode.OK });
+        }
+        Telemetry.endSpan(span);
+      },
+    });
+  }
+
+  private async executeWorkflowRun(
+    runProps: RunProps,
+  ): Promise<"success" | "error" | "timeout" | "suspended" | "cancelled"> {
     // get nodes and edges.
 
     let variables: Array<WorkflowVariable> = [];
@@ -801,6 +918,12 @@ export default class RunWorkflow {
       }
 
       this.projectId = workflow.projectId || null;
+
+      if (this.projectId) {
+        TelemetryContext.setAttributes({
+          projectId: this.projectId.toString(),
+        });
+      }
 
       /*
        * Resume path: this run was previously suspended by a Sleep step. Load the
@@ -895,7 +1018,7 @@ export default class RunWorkflow {
               resumeAt: null!,
             },
           });
-          return;
+          return "cancelled";
         }
 
         /*
@@ -919,7 +1042,7 @@ export default class RunWorkflow {
               resumeAt: null!,
             },
           });
-          return;
+          return "cancelled";
         }
       }
 
@@ -931,7 +1054,7 @@ export default class RunWorkflow {
        */
       if (workflow.isArchived && !runProps.isResume) {
         await this.stopRunOfArchivedWorkflow(runProps);
-        return;
+        return "cancelled";
       }
 
       /*
@@ -946,7 +1069,7 @@ export default class RunWorkflow {
         (await ProjectService.isProjectBlocked(workflow.projectId))
       ) {
         await this.stopRunOfBlockedProject(runProps);
-        return;
+        return "cancelled";
       }
 
       let createdRunLogNow: boolean = false;
@@ -1444,7 +1567,7 @@ export default class RunWorkflow {
           });
 
           // The run will continue later via the delayed resume job.
-          return;
+          return "suspended";
         }
       }
 
@@ -1476,18 +1599,21 @@ export default class RunWorkflow {
           resumeAt: null!,
         },
       });
+      return hasUnhandledFailure ? "error" : "success";
     } catch (err: any) {
       logger.error(err, this.getLogAttributes());
       this.log(err.message || err.toString());
 
+      const isTimeout: boolean = err instanceof TimeoutException;
+
       if (!runProps.workflowLogId) {
-        return;
+        return isTimeout ? "timeout" : "error";
       }
 
       this.recordRunFailure(err);
       this.cleanLogs(variables);
 
-      if (err instanceof TimeoutException) {
+      if (isTimeout) {
         this.log("Workflow Timed out.");
 
         // update workflow log.
@@ -1502,20 +1628,22 @@ export default class RunWorkflow {
             resumeAt: null!,
           },
         });
-      } else {
-        // update workflow log.
-        await WorkflowLogService.updateColumnsByIdWithoutHooks({
-          id: runProps.workflowLogId,
-          data: {
-            workflowStatus: WorkflowStatus.Error,
-            logs: this.formatLogsForPersistence(),
-            stepTrace: this.stepTrace as any,
-            completedAt: OneUptimeDate.getCurrentDate(),
-            resumeData: null!,
-            resumeAt: null!,
-          },
-        });
+        return "timeout";
       }
+
+      // update workflow log.
+      await WorkflowLogService.updateColumnsByIdWithoutHooks({
+        id: runProps.workflowLogId,
+        data: {
+          workflowStatus: WorkflowStatus.Error,
+          logs: this.formatLogsForPersistence(),
+          stepTrace: this.stepTrace as any,
+          completedAt: OneUptimeDate.getCurrentDate(),
+          resumeData: null!,
+          resumeAt: null!,
+        },
+      });
+      return "error";
     }
   }
 
@@ -2343,6 +2471,61 @@ export default class RunWorkflow {
   }
 
   public async runComponent(
+    args: JSONObject,
+    node: NodeDataProp,
+    onError: VoidFunction,
+  ): Promise<RunReturnType> {
+    const componentId: string = node.metadata?.id || "unknown";
+    const startNs: bigint = process.hrtime.bigint();
+    let componentErrored: boolean = false;
+
+    const trackedOnError: VoidFunction = (): void => {
+      componentErrored = true;
+      onError();
+    };
+
+    return Telemetry.startActiveSpan<Promise<RunReturnType>>({
+      name: `Workflow.component ${componentId}`,
+      options: {
+        attributes: {
+          "workflow.component.id": componentId,
+        },
+      },
+      fn: async (span: Span): Promise<RunReturnType> => {
+        try {
+          const result: RunReturnType = await this.executeComponent(
+            args,
+            node,
+            trackedOnError,
+          );
+          const outcome: "success" | "error" = componentErrored
+            ? "error"
+            : "success";
+          RunWorkflow.recordWorkflowComponentMetric({
+            componentId,
+            outcome,
+            startNs,
+          });
+          span.setStatus({
+            code: componentErrored ? SpanStatusCode.ERROR : SpanStatusCode.OK,
+          });
+          return result;
+        } catch (err) {
+          RunWorkflow.recordWorkflowComponentMetric({
+            componentId,
+            outcome: "error",
+            startNs,
+          });
+          Telemetry.recordExceptionOnSpan({ span, exception: err });
+          throw err;
+        } finally {
+          Telemetry.endSpan(span);
+        }
+      },
+    });
+  }
+
+  private async executeComponent(
     args: JSONObject,
     node: NodeDataProp,
     onError: VoidFunction,

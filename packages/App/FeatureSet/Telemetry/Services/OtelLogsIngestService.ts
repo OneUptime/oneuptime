@@ -1,4 +1,6 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import { readDeploymentEnvironment } from "Common/Utils/Telemetry/DeploymentEnvironment";
 import { readSessionIdFromAttributes } from "Common/Utils/Telemetry/CorrelationIdAttributes";
@@ -1675,27 +1677,36 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                   if (logError instanceof LogStorageFlushError) {
                     throw logError;
                   }
-                  logger.error("Error processing individual log record:");
-                  logger.error(logError);
-                  logger.error(`Log record data: ${JSON.stringify(log)}`);
+                  logger.error("Error processing individual log record:", {
+                    projectId: projectId.toString(),
+                  });
+                  logger.error(logError, {
+                    projectId: projectId.toString(),
+                  });
                 }
               }
             } catch (scopeError) {
               if (scopeError instanceof LogStorageFlushError) {
                 throw scopeError;
               }
-              logger.error("Error processing scope log:");
-              logger.error(scopeError);
-              logger.error(`Scope log data: ${JSON.stringify(scopeLog)}`);
+              logger.error("Error processing scope log:", {
+                projectId: projectId.toString(),
+              });
+              logger.error(scopeError, {
+                projectId: projectId.toString(),
+              });
             }
           }
         } catch (resourceError) {
           if (resourceError instanceof LogStorageFlushError) {
             throw resourceError;
           }
-          logger.error("Error processing resource log:");
-          logger.error(resourceError);
-          logger.error(`Resource log data: ${JSON.stringify(resourceLog)}`);
+          logger.error("Error processing resource log:", {
+            projectId: projectId.toString(),
+          });
+          logger.error(resourceError, {
+            projectId: projectId.toString(),
+          });
         }
       }
 
@@ -1960,6 +1971,17 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       if (totalLogsProcessed === 0) {
         logger.warn("No valid logs were processed from the request");
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalLogsProcessed, {
+          "telemetry.signal": "logs",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalLogsProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       logger.debug(

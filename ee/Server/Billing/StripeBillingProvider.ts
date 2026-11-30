@@ -35,6 +35,8 @@ import Sleep from "Common/Types/Sleep";
 import RetryAfter from "Common/Utils/RetryAfter";
 import Stripe from "stripe";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "Common/Server/Services/PayAsYouGoBillingService";
@@ -3007,6 +3009,28 @@ export class StripeBillingProvider implements BillingProvider {
     return event;
   }
 
+  private recordBillingWebhookMetric(
+    eventType: string,
+    outcome: "processed" | "ignored" | "error",
+  ): void {
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled() ||
+      typeof AppMetrics.getBillingWebhookCounter !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      AppMetrics.getBillingWebhookCounter().add(1, {
+        "billing.event.type": eventType || "unknown",
+        outcome,
+      });
+    } catch {
+      // Ignore metrics errors.
+    }
+  }
+
   @CaptureSpan()
   public async handleWebhookEvent(event: Stripe.Event): Promise<void> {
     logger.debug(
@@ -3017,6 +3041,7 @@ export class StripeBillingProvider implements BillingProvider {
       logger.debug(
         `[Invoice Email] Billing not enabled, ignoring webhook event ${event.id}`,
       );
+      this.recordBillingWebhookMetric(event.type, "ignored");
       return;
     }
 
@@ -3043,6 +3068,7 @@ export class StripeBillingProvider implements BillingProvider {
         logger.debug(
           `[Invoice Email] No customer on invoice ${invoice.id}, skipping`,
         );
+        this.recordBillingWebhookMetric(event.type, "ignored");
         return;
       }
 
@@ -3127,7 +3153,10 @@ export class StripeBillingProvider implements BillingProvider {
             `[Invoice Email] Customer ${customerId} has invoice emails disabled (shouldSend: ${shouldSend}), skipping email for invoice ${invoice.id}`,
           );
         }
+
+        this.recordBillingWebhookMetric(event.type, "processed");
       } catch (err) {
+        this.recordBillingWebhookMetric(event.type, "error");
         logger.error(
           `[Invoice Email] Failed to send invoice by email for invoice ${invoice.id}: ${err}`,
           { customerId } as LogAttributes,
@@ -3135,6 +3164,7 @@ export class StripeBillingProvider implements BillingProvider {
         // Don't throw - webhook should still return success
       }
     } else {
+      this.recordBillingWebhookMetric(event.type, "ignored");
       logger.debug(
         `[Invoice Email] Ignoring event type ${event.type}, not invoice.finalized`,
       );

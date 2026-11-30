@@ -1,6 +1,9 @@
 import KeyedConcurrencyLimiter, {
   KeyedConcurrencyRelease,
 } from "../../Utils/KeyedConcurrencyLimiter";
+import Telemetry from "../../Utils/Telemetry";
+import AppMetrics from "../../Utils/Telemetry/AppMetrics";
+import { DatabaseSystemName } from "../../Utils/Telemetry/DatabaseClientSpan";
 import { AsyncLocalStorage } from "async_hooks";
 import { DataSource } from "typeorm";
 
@@ -145,6 +148,20 @@ export default class QueueJobConnections {
         maxWaitMs: limits.maxWaitMs,
       },
       busyError: (): Error => {
+        try {
+          if (
+            typeof Telemetry.isMetricsEnabled === "function" &&
+            Telemetry.isMetricsEnabled() &&
+            typeof AppMetrics.getDbTimeoutCounter === "function"
+          ) {
+            AppMetrics.getDbTimeoutCounter().add(1, {
+              "db.system.name": DatabaseSystemName.Postgres,
+              reason: "queue_job_pool_limit",
+            });
+          }
+        } catch {
+          // Metrics must never interfere with error creation.
+        }
         return new QueueJobConnectionTimeoutError(limits.maxConnections);
       },
       abandonedError: (): Error => {

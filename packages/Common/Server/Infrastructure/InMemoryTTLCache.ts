@@ -1,4 +1,6 @@
 import OldestKeyCursor from "../../Utils/OldestKeyCursor";
+import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 
 interface CacheEntry<T> {
   value: T;
@@ -74,6 +76,7 @@ export default class InMemoryTTLCache<T> {
       const oldest: string | undefined = this.oldestKeys.takeOldest();
       if (oldest !== undefined) {
         this.store.delete(oldest);
+        InMemoryTTLCache.recordEviction("capacity", 1);
       }
     } else {
       // A write that evicts nothing: a new key, or one written again.
@@ -94,12 +97,16 @@ export default class InMemoryTTLCache<T> {
 
     const entry: CacheEntry<T> | undefined = this.store.get(key);
     if (!entry) {
+      InMemoryTTLCache.recordRequest("miss");
       return undefined;
     }
     if (now > entry.expiresAt) {
       this.removeEntry(key);
+      InMemoryTTLCache.recordEviction("ttl", 1);
+      InMemoryTTLCache.recordRequest("miss");
       return undefined;
     }
+    InMemoryTTLCache.recordRequest("hit");
     return entry.value;
   }
 
@@ -172,17 +179,60 @@ export default class InMemoryTTLCache<T> {
     }
 
     let nextEarliest: number = Number.POSITIVE_INFINITY;
+    let expiredCount: number = 0;
 
     // Deleting the entry being visited is safe while iterating a Map.
     for (const [key, entry] of this.store) {
       if (now > entry.expiresAt) {
         this.removeEntry(key);
+        expiredCount++;
       } else if (entry.expiresAt < nextEarliest) {
         nextEarliest = entry.expiresAt;
       }
     }
 
+    if (expiredCount > 0) {
+      InMemoryTTLCache.recordEviction("ttl", expiredCount);
+    }
+
     this.earliestExpiresAt = nextEarliest;
+  }
+
+  private static recordRequest(outcome: "hit" | "miss"): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getCacheRequestCounter === "function"
+      ) {
+        AppMetrics.getCacheRequestCounter().add(1, {
+          "cache.tier": "memory_ttl",
+          outcome,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt cache operations.
+    }
+  }
+
+  private static recordEviction(
+    reason: "capacity" | "ttl",
+    count: number,
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getCacheEvictionCounter === "function"
+      ) {
+        AppMetrics.getCacheEvictionCounter().add(count, {
+          "cache.tier": "memory_ttl",
+          reason,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt cache operations.
+    }
   }
 
   // Deletes an entry other than by eviction, letting the cursor go.

@@ -11,7 +11,6 @@ import Response from "../Utils/Response";
 import Telemetry, { TelemetryCounter } from "../Utils/Telemetry";
 import Exception from "../../Types/Exception/Exception";
 import ServerException from "../../Types/Exception/ServerException";
-import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 /**
  * The checks behind the Kubernetes probes. The Helm chart points the
@@ -138,36 +137,45 @@ export default class StatusAPI {
     await inflight;
   }
 
-  @CaptureSpan()
   public static init(options: StatusAPIOptions): ExpressRouter {
     const statusCheckSuccessCounter: TelemetryCounter = Telemetry.getCounter({
       name: "status.check.success",
-      description: "Status check counter",
+      description: "Status check success counter",
+      unit: "1",
     });
 
-    // ready counter
-    const stausReadySuccess: TelemetryCounter = Telemetry.getCounter({
+    const statusReadySuccess: TelemetryCounter = Telemetry.getCounter({
       name: "status.ready.success",
-      description: "Ready check counter",
+      description: "Ready check success counter",
+      unit: "1",
     });
-    // live counter
 
-    const stausLiveSuccess: TelemetryCounter = Telemetry.getCounter({
+    const statusLiveSuccess: TelemetryCounter = Telemetry.getCounter({
       name: "status.live.success",
-      description: "Live check counter",
+      description: "Live check success counter",
+      unit: "1",
     });
 
-    // ready failed counter
-    const stausReadyFailed: TelemetryCounter = Telemetry.getCounter({
+    const statusReadyFailed: TelemetryCounter = Telemetry.getCounter({
       name: "status.ready.failed",
-      description: "Ready check counter",
+      description: "Ready check failure counter",
+      unit: "1",
     });
 
-    // live failed counter
-    const stausLiveFailed: TelemetryCounter = Telemetry.getCounter({
+    const statusLiveFailed: TelemetryCounter = Telemetry.getCounter({
       name: "status.live.failed",
-      description: "Live check counter",
+      description: "Live check failure counter",
+      unit: "1",
     });
+
+    const statusDependencyCheckCounter: TelemetryCounter = Telemetry.getCounter(
+      {
+        name: "status.dependency.check.count",
+        description:
+          "Number of datastore dependency health checks handled (/status/database, /status/analytics-database, /status/global-cache), partitioned by dependency and outcome.",
+        unit: "1",
+      },
+    );
 
     const router: ExpressRouter = Express.getRouter();
 
@@ -179,30 +187,30 @@ export default class StatusAPI {
     router.get("/status", (req: ExpressRequest, res: ExpressResponse) => {
       statusCheckSuccessCounter.add(1);
 
-      logger.info("Status check: ok", getLogAttributesFromRequest(req as any));
+      logger.debug("Status check: ok", getLogAttributesFromRequest(req as any));
 
       Response.sendJsonObjectResponse(req, res, {
         status: "ok",
       });
     });
 
-    //Healthy probe
+    // Healthy probe
     router.get("/status/ready", (req: ExpressRequest, res: ExpressResponse) => {
       return this.handleReadyCheck(
         options,
-        stausReadySuccess,
-        stausReadyFailed,
+        statusReadySuccess,
+        statusReadyFailed,
         req,
         res,
       );
     });
 
-    //Liveness probe
+    // Liveness probe
     router.get("/status/live", (req: ExpressRequest, res: ExpressResponse) => {
       return this.handleLiveCheck(
         options,
-        stausLiveSuccess,
-        stausLiveFailed,
+        statusLiveSuccess,
+        statusLiveFailed,
         req,
         res,
       );
@@ -212,7 +220,12 @@ export default class StatusAPI {
     router.get(
       "/status/global-cache",
       (req: ExpressRequest, res: ExpressResponse) => {
-        return this.handleGlobalCacheCheck(options, req, res);
+        return this.handleGlobalCacheCheck(
+          options,
+          statusDependencyCheckCounter,
+          req,
+          res,
+        );
       },
     );
 
@@ -220,7 +233,12 @@ export default class StatusAPI {
     router.get(
       "/status/analytics-database",
       (req: ExpressRequest, res: ExpressResponse) => {
-        return this.handleAnalyticsDatabaseCheck(options, req, res);
+        return this.handleAnalyticsDatabaseCheck(
+          options,
+          statusDependencyCheckCounter,
+          req,
+          res,
+        );
       },
     );
 
@@ -228,18 +246,22 @@ export default class StatusAPI {
     router.get(
       "/status/database",
       (req: ExpressRequest, res: ExpressResponse) => {
-        return this.handleDatabaseCheck(options, req, res);
+        return this.handleDatabaseCheck(
+          options,
+          statusDependencyCheckCounter,
+          req,
+          res,
+        );
       },
     );
 
     return router;
   }
 
-  @CaptureSpan()
   private static async handleReadyCheck(
     options: StatusAPIOptions,
-    stausReadySuccess: TelemetryCounter,
-    stausReadyFailed: TelemetryCounter,
+    statusReadySuccess: TelemetryCounter,
+    statusReadyFailed: TelemetryCounter,
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
@@ -249,8 +271,8 @@ export default class StatusAPI {
        * hammer the underlying check on every request.
        */
       await this.runCachedCheck("ready", options.readyCheck);
-      logger.info("Ready check: ok", getLogAttributesFromRequest(req as any));
-      stausReadySuccess.add(1);
+      logger.debug("Ready check: ok", getLogAttributesFromRequest(req as any));
+      statusReadySuccess.add(1);
 
       Response.sendJsonObjectResponse(req, res, {
         status: "ok",
@@ -262,7 +284,7 @@ export default class StatusAPI {
       );
       logger.error(e, getLogAttributesFromRequest(req as any));
 
-      stausReadyFailed.add(1);
+      statusReadyFailed.add(1);
       Response.sendErrorResponse(
         req,
         res,
@@ -271,19 +293,18 @@ export default class StatusAPI {
     }
   }
 
-  @CaptureSpan()
   private static async handleLiveCheck(
     options: StatusAPIOptions,
-    stausLiveSuccess: TelemetryCounter,
-    stausLiveFailed: TelemetryCounter,
+    statusLiveSuccess: TelemetryCounter,
+    statusLiveFailed: TelemetryCounter,
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
     try {
       // Cached for HEALTH_CHECK_CACHE_TTL_MS — see runCachedCheck for rationale.
       await this.runCachedCheck("live", options.liveCheck);
-      logger.info("Live check: ok", getLogAttributesFromRequest(req as any));
-      stausLiveSuccess.add(1);
+      logger.debug("Live check: ok", getLogAttributesFromRequest(req as any));
+      statusLiveSuccess.add(1);
 
       Response.sendJsonObjectResponse(req, res, {
         status: "ok",
@@ -294,18 +315,18 @@ export default class StatusAPI {
         getLogAttributesFromRequest(req as any),
       );
       logger.error(e, getLogAttributesFromRequest(req as any));
-      stausLiveFailed.add(1);
+      statusLiveFailed.add(1);
       Response.sendErrorResponse(
         req,
         res,
-        e instanceof Exception ? e : new ServerException("Server is not ready"),
+        e instanceof Exception ? e : new ServerException("Server is not live"),
       );
     }
   }
 
-  @CaptureSpan()
   private static async handleGlobalCacheCheck(
     options: StatusAPIOptions,
+    dependencyCheckCounter: TelemetryCounter,
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
@@ -320,15 +341,23 @@ export default class StatusAPI {
       } else {
         throw new BadRequestException("Global cache check not implemented");
       }
-      logger.info(
+      logger.debug(
         "Global cache check: ok",
         getLogAttributesFromRequest(req as any),
       );
+      dependencyCheckCounter.add(1, {
+        dependency: "global_cache",
+        outcome: "success",
+      });
 
       Response.sendJsonObjectResponse(req, res, {
         status: "ok",
       });
     } catch (e) {
+      dependencyCheckCounter.add(1, {
+        dependency: "global_cache",
+        outcome: "failure",
+      });
       Response.sendErrorResponse(
         req,
         res,
@@ -339,9 +368,9 @@ export default class StatusAPI {
     }
   }
 
-  @CaptureSpan()
   private static async handleAnalyticsDatabaseCheck(
     options: StatusAPIOptions,
+    dependencyCheckCounter: TelemetryCounter,
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
@@ -361,15 +390,23 @@ export default class StatusAPI {
           "Analytics database check not implemented",
         );
       }
-      logger.info(
+      logger.debug(
         "Analytics database check: ok",
         getLogAttributesFromRequest(req as any),
       );
+      dependencyCheckCounter.add(1, {
+        dependency: "analytics_database",
+        outcome: "success",
+      });
 
       Response.sendJsonObjectResponse(req, res, {
         status: "ok",
       });
     } catch (e) {
+      dependencyCheckCounter.add(1, {
+        dependency: "analytics_database",
+        outcome: "failure",
+      });
       Response.sendErrorResponse(
         req,
         res,
@@ -380,9 +417,9 @@ export default class StatusAPI {
     }
   }
 
-  @CaptureSpan()
   private static async handleDatabaseCheck(
     options: StatusAPIOptions,
+    dependencyCheckCounter: TelemetryCounter,
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
@@ -396,15 +433,23 @@ export default class StatusAPI {
         throw new BadRequestException("Database check not implemented");
       }
 
-      logger.info(
+      logger.debug(
         "Database check: ok",
         getLogAttributesFromRequest(req as any),
       );
+      dependencyCheckCounter.add(1, {
+        dependency: "database",
+        outcome: "success",
+      });
 
       Response.sendJsonObjectResponse(req, res, {
         status: "ok",
       });
     } catch (e) {
+      dependencyCheckCounter.add(1, {
+        dependency: "database",
+        outcome: "failure",
+      });
       Response.sendErrorResponse(
         req,
         res,

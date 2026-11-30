@@ -14,6 +14,8 @@ import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import FindOneBy from "../Types/AnalyticsDatabase/FindOneBy";
 import FindOneByID from "../Types/AnalyticsDatabase/FindOneByID";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
+import SpanUtil from "../Utils/Telemetry/SpanUtil";
 import TelemetryUsageIngestTracker, {
   TelemetryUsageRowSummary,
 } from "../Utils/TelemetryUsage/TelemetryUsageIngestTracker";
@@ -414,6 +416,16 @@ export default class AnalyticsDatabaseService<
        * a request is made, as they did in the client's encoder.
        */
       const body: Array<Buffer> = JsonEachRowBody.encode(rows);
+      let encodedBytes: number = 0;
+      for (const chunk of body) {
+        encodedBytes += chunk.byteLength;
+      }
+
+      SpanUtil.addAttributesToCurrentSpan({
+        "db.collection.name": tableName,
+        "db.clickhouse.rows": rows.length,
+        "db.clickhouse.bytes": encodedBytes,
+      });
 
       const result: ExecResult<Stream> = (await client.exec({
         query: `INSERT INTO ${tableName} FORMAT JSONEachRow`,
@@ -424,9 +436,27 @@ export default class AnalyticsDatabaseService<
       // Read to its end, so the connection goes back to the pool.
       await JsonEachRowBody.drain(result.stream);
 
+      try {
+        const persistedAttributes: Record<string, string> = {
+          "db.collection.name": tableName,
+        };
+        AppMetrics.getIngestPersistedRowsCounter().add(
+          rows.length,
+          persistedAttributes,
+        );
+        if (encodedBytes > 0) {
+          AppMetrics.getIngestPersistedBytesCounter().add(
+            encodedBytes,
+            persistedAttributes,
+          );
+        }
+      } catch {
+        // Self-observability metrics must never fail ClickHouse inserts.
+      }
+
       logger.debug(
-        `ClickHouse insert succeeded for table ${tableName} at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
-        { tableName } as LogAttributes,
+        `ClickHouse insert succeeded for table ${tableName} (${rows.length} rows, ${encodedBytes} bytes) at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
+        { tableName, rows: rows.length, bytes: encodedBytes } as LogAttributes,
       );
     } catch (error) {
       logger.error(

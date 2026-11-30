@@ -10,6 +10,7 @@ import Telemetry, {
   SpanException,
   SpanStatusCode,
 } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 /*
  * Life-critical crons (on-call paging, escalations, heartbeats, active monitor
@@ -275,6 +276,38 @@ export function buildCronJobFunction(data: {
       ownTimeLimit.unref?.();
     }
 
+    const startNs: bigint = process.hrtime.bigint();
+    let outcome: "success" | "error" | "skipped" = "success";
+
+    const recordCronMetrics: () => void = (): void => {
+      try {
+        if (
+          typeof Telemetry.isMetricsEnabled !== "function" ||
+          !Telemetry.isMetricsEnabled()
+        ) {
+          return;
+        }
+        const attrs: Record<string, string> = {
+          "cron.job": data.jobName,
+          "cron.runner": "bullmq",
+          outcome,
+        };
+        if (typeof AppMetrics.getCronRunCounter === "function") {
+          AppMetrics.getCronRunCounter().add(1, attrs);
+        }
+        if (
+          outcome !== "skipped" &&
+          typeof AppMetrics.getCronRunDuration === "function"
+        ) {
+          const durationMs: number =
+            Number(process.hrtime.bigint() - startNs) / 1e6;
+          AppMetrics.getCronRunDuration().record(durationMs, attrs);
+        }
+      } catch {
+        // Metrics must never break cron execution.
+      }
+    };
+
     try {
       if (data.options.allowOverlap) {
         await data.runFunction(runDeadline);
@@ -287,6 +320,21 @@ export function buildCronJobFunction(data: {
       });
 
       if (lock.result === CronLockTakeResult.HeldByAnotherRun) {
+        outcome = "skipped";
+        try {
+          if (
+            typeof Telemetry.isMetricsEnabled === "function" &&
+            Telemetry.isMetricsEnabled() &&
+            typeof AppMetrics.getCronSkippedCounter === "function"
+          ) {
+            AppMetrics.getCronSkippedCounter().add(1, {
+              "cron.job": data.jobName,
+              reason: "held_by_another_run",
+            });
+          }
+        } catch {
+          // Metrics must never break cron execution.
+        }
         logger.debug(
           `${data.jobName}: skipping this run, the previous run is still going.`,
           { service: "workers" },
@@ -299,7 +347,11 @@ export function buildCronJobFunction(data: {
       } finally {
         await lock.release();
       }
+    } catch (err) {
+      outcome = "error";
+      throw err;
     } finally {
+      recordCronMetrics();
       if (ownTimeLimit) {
         clearTimeout(ownTimeLimit);
       }

@@ -15,7 +15,8 @@ import logger, {
 import OtelPayloadDecoder, {
   SUPPORTED_OTLP_CONTENT_ENCODINGS,
 } from "../Utils/OtelPayloadDecoder";
-import IngestRequestMetrics from "./IngestRequestMetrics";
+import IngestRequestMetrics, { bodyBytesOf } from "./IngestRequestMetrics";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 /*
  * Byte ceiling for one OTLP ingest request, measured on the wire (so on
@@ -93,6 +94,14 @@ export default class OpenTelemetryRequestMiddleware {
         const declaredLength: number = parseInt(contentLengthHeader, 10);
 
         if (!isNaN(declaredLength) && declaredLength > MAX_OTLP_REQUEST_BYTES) {
+          IngestRequestMetrics.recordPayloadSize(req, declaredLength);
+          AppMetrics.getIngestRejectedCounter().add(1, {
+            "telemetry.signal": (
+              (req as TelemetryRequest).productType || "unknown"
+            ).toLowerCase(),
+            "telemetry.surface": "otlp",
+            reason: "payload_too_large",
+          });
           OpenTelemetryRequestMiddleware.rejectTooLarge(res, declaredLength);
           return;
         }
@@ -130,6 +139,14 @@ export default class OpenTelemetryRequestMiddleware {
                * the socket down instead would read as a network error and
                * be retried forever.
                */
+              IngestRequestMetrics.recordPayloadSize(req, receivedBytes);
+              AppMetrics.getIngestRejectedCounter().add(1, {
+                "telemetry.signal": (
+                  (req as TelemetryRequest).productType || "unknown"
+                ).toLowerCase(),
+                "telemetry.surface": "otlp",
+                reason: "payload_too_large",
+              });
               OpenTelemetryRequestMiddleware.rejectTooLarge(res, receivedBytes);
 
               chunks.length = 0;
@@ -204,10 +221,7 @@ export default class OpenTelemetryRequestMiddleware {
       if (!err) {
         const body: unknown = req.body;
 
-        IngestRequestMetrics.recordPayloadSize(
-          req,
-          body instanceof Uint8Array ? body.byteLength : 0,
-        );
+        IngestRequestMetrics.recordPayloadSize(req, bodyBytesOf(body));
       }
 
       next(err);

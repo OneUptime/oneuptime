@@ -4,7 +4,13 @@ import {
   LoggerOptions,
   QueryRunner,
 } from "typeorm";
+import { SeverityNumber } from "@opentelemetry/api-logs";
 import EventLoopStalls from "../../Utils/EventLoopStalls";
+import { redactLogString } from "../../Utils/LogRedaction";
+import Telemetry from "../../Utils/Telemetry";
+import AppMetrics from "../../Utils/Telemetry/AppMetrics";
+import { DatabaseSystemName } from "../../Utils/Telemetry/DatabaseClientSpan";
+import TelemetryContext from "../../Utils/Telemetry/TelemetryContext";
 
 /*
  * TYPEORM'S SLOW-QUERY LOG, SAYING WHAT WAS SLOW (issue #10108).
@@ -74,8 +80,21 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
       Math.max(0, Math.round(EventLoopStalls.getBlockedStretchBefore())),
     );
     const databaseAtLeastMs: number = time - blockedMs;
+    const isDatabaseSlow: boolean =
+      databaseAtLeastMs > this.slowQueryThresholdMs;
+    const cause: "database" | "event_loop" = isDatabaseSlow
+      ? "database"
+      : "event_loop";
 
-    if (databaseAtLeastMs > this.slowQueryThresholdMs) {
+    PostgresQueryLogger.recordSlowQueryObservability({
+      cause,
+      time,
+      blockedMs,
+      databaseAtLeastMs,
+      query: safeQuery,
+    });
+
+    if (isDatabaseSlow) {
       if (blockedMs === 0) {
         super.logQuerySlow(time, safeQuery, safeParameters, queryRunner);
         return;
@@ -118,6 +137,65 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
       ],
       queryRunner,
     );
+  }
+
+  /*
+   * Emit the slow-query metric and export a redacted, trace-correlated OTLP
+   * log record without duplicating TypeORM's stdout console output.
+   */
+  private static recordSlowQueryObservability(data: {
+    cause: "database" | "event_loop";
+    time: number;
+    blockedMs: number;
+    databaseAtLeastMs: number;
+    query: string;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getDbSlowQueryCounter === "function"
+      ) {
+        AppMetrics.getDbSlowQueryCounter().add(1, {
+          "db.system.name": DatabaseSystemName.Postgres,
+          cause: data.cause,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt query logging.
+    }
+
+    try {
+      if (
+        typeof Telemetry.isLogExportEnabled === "function" &&
+        Telemetry.isLogExportEnabled()
+      ) {
+        const otelLogger: ReturnType<typeof Telemetry.getLogger> =
+          Telemetry.getLogger();
+        if (otelLogger) {
+          const redactedQuery: string = redactLogString(data.query);
+          const body: string =
+            data.cause === "database"
+              ? `Postgres query is slow (${data.time} ms, event loop blocked up to ${data.blockedMs} ms, Postgres >= ${data.databaseAtLeastMs} ms): ${redactedQuery}`
+              : `Postgres query waited for the event loop (${data.time} ms, event loop blocked up to ${data.blockedMs} ms, Postgres >= ${data.databaseAtLeastMs} ms): ${redactedQuery}`;
+
+          otelLogger.emit({
+            severityNumber: SeverityNumber.WARN,
+            severityText: "WARN",
+            body,
+            attributes: {
+              ...TelemetryContext.getAttributes(),
+              "db.system.name": DatabaseSystemName.Postgres,
+              "db.slow_query.cause": data.cause,
+              "db.slow_query.duration_ms": data.time,
+              "db.slow_query.event_loop_blocked_ms": data.blockedMs,
+            },
+          });
+        }
+      }
+    } catch {
+      // OTLP log export must never disrupt query logging.
+    }
   }
 
   private static truncateQuery(query: string): string {

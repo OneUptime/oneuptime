@@ -23,6 +23,9 @@ import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 import RequestBodyParser from "Common/Server/Middleware/RequestBodyParser";
 import UnreadRequestBody from "Common/Server/Middleware/UnreadRequestBody";
 import WebhookRequestBody from "Common/Server/Middleware/WebhookRequestBody";
+import HttpMetricsMiddleware from "Common/Server/Middleware/HttpMetricsMiddleware";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import TraceContextPropagation from "Common/Server/Utils/Telemetry/TraceContextPropagation";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -354,6 +357,14 @@ router.get("/heartbeat/:secretkey", forwardToOneUptime);
  */
 export function createIngressApp(): ExpressApplication {
   const app: ExpressApplication = createExpressApp();
+  app.use(TraceContextPropagation.incomingRequestMiddleware);
+  app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    if (!Telemetry.isMetricsEnabled()) {
+      next();
+      return;
+    }
+    HttpMetricsMiddleware(req, res, next);
+  });
   app.use(UnreadRequestBody.closeConnectionInstead);
   app.use(
     RequestBodyParser.create(ExpressJson, {

@@ -1,4 +1,5 @@
 import OldestKeyMap from "Common/Utils/OldestKeyMap";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import {
   SendGridConfig,
   getEmailServerType,
@@ -1848,6 +1849,7 @@ export default class MailService {
         );
   }
 
+  @CaptureSpan()
   public static async send(
     mail: EmailMessage,
     options?:

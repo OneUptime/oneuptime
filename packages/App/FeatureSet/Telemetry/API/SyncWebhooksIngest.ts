@@ -28,6 +28,7 @@ import SyncWebhookIngest, {
 } from "Common/Server/Utils/DataObservability/SyncWebhooks";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -171,6 +172,7 @@ function readProjectId(req: ExpressRequest): ObjectID {
 router.post(
   "/fivetran/v1/webhook/:ingestionKeyId",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("webhooks", TelemetryIngestSurface.SyncWebhooks),
   verifyFivetranDelivery,
   setSyncProductType,
   // Read already, by its signature's check: passed over.
@@ -197,6 +199,7 @@ router.post(
 router.post(
   "/airbyte/v1/webhook/:ingestionKey",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("webhooks", TelemetryIngestSurface.SyncWebhooks),
   readPathIngestionKey,
   setSyncProductType,
   TelemetryIngest.forSurface(TelemetryIngestSurface.SyncWebhooks, readSyncBody),

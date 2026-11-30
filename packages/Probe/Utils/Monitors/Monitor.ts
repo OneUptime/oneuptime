@@ -68,6 +68,7 @@ import MonitorSecretValueRedaction, {
 } from "Common/Server/Utils/Monitor/MonitorSecretValueRedaction";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
 import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import {
   COMPONENT_ATTRIBUTE_KEY,
@@ -179,7 +180,32 @@ export default class MonitorUtil {
         return LogSecretValues.run(
           MonitorUtil.getSecretValuesToHide(monitorTest.monitorSteps),
           () => {
-            return this.probeMonitorTestInternal(monitorTest);
+            const monitorTypeAttr: string =
+              monitorTest.monitorType?.toString() || "unknown";
+            return Telemetry.startActiveSpan({
+              name: `probe.check.test ${monitorTypeAttr}`,
+              options: {
+                root: true,
+                attributes: {
+                  "monitor.type": monitorTypeAttr,
+                },
+              },
+              fn: async (
+                span: Span,
+              ): Promise<Array<ProbeMonitorResponse | null>> => {
+                try {
+                  const results: Array<ProbeMonitorResponse | null> =
+                    await this.probeMonitorTestInternal(monitorTest);
+                  span.setStatus({ code: SpanStatusCode.OK });
+                  return results;
+                } catch (err) {
+                  Telemetry.recordExceptionOnSpan({ span, exception: err });
+                  throw err;
+                } finally {
+                  Telemetry.endSpan(span);
+                }
+              },
+            });
           },
         );
       },
@@ -346,7 +372,28 @@ export default class MonitorUtil {
         return LogSecretValues.run(
           MonitorUtil.getSecretValuesToHide(monitor.monitorSteps),
           () => {
-            return this.probeMonitorInternal(monitor);
+            const monitorTypeAttr: string =
+              monitor.monitorType?.toString() || "unknown";
+            return Telemetry.startActiveSpan({
+              name: `probe.check ${monitorTypeAttr}`,
+              options: {
+                root: true,
+                attributes: {
+                  "monitor.type": monitorTypeAttr,
+                },
+              },
+              fn: async (span: Span): Promise<void> => {
+                try {
+                  await this.probeMonitorInternal(monitor);
+                  span.setStatus({ code: SpanStatusCode.OK });
+                } catch (err) {
+                  Telemetry.recordExceptionOnSpan({ span, exception: err });
+                  throw err;
+                } finally {
+                  Telemetry.endSpan(span);
+                }
+              },
+            });
           },
         );
       },
@@ -359,6 +406,20 @@ export default class MonitorUtil {
       monitor.monitorSteps.data?.monitorStepsInstanceArray.length === 0
     ) {
       logger.debug("No monitor steps found");
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getProbeCheckCounter === "function"
+      ) {
+        try {
+          AppMetrics.getProbeCheckCounter().add(1, {
+            "monitor.type": monitor.monitorType?.toString() || "unknown",
+            outcome: "no_step",
+          });
+        } catch {
+          // Ignore metrics errors.
+        }
+      }
       return;
     }
 
@@ -643,7 +704,9 @@ export default class MonitorUtil {
       const result: ProbeMonitorResponse | null =
         await this.probeMonitorStepInternal(data);
 
-      if (!result) {
+      if (!data.monitorStep.data) {
+        outcome = "no_step";
+      } else if (!result) {
         outcome = "skipped";
       } else if (result.isTimeout) {
         outcome = "timeout";

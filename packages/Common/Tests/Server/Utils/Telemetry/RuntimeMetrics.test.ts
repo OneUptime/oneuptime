@@ -33,6 +33,7 @@ interface FakeHistogram {
   percentile: Mock<(p: number) => number>;
   reset: Mock<() => void>;
   enable: Mock<() => boolean>;
+  disable: Mock<() => boolean>;
 }
 
 interface Observation {
@@ -47,6 +48,11 @@ const mockGetObservableGauge: Mock<(data: GaugeRegistration) => unknown> =
   jest.fn((_data: GaugeRegistration) => {
     return {};
   });
+const mockGetHistogram: Mock<(data: unknown) => { record: Mock }> = jest.fn(
+  () => {
+    return { record: jest.fn() };
+  },
+);
 const mockLoggerError: Mock<(message: unknown) => void> = jest.fn();
 
 const mockHistogram: FakeHistogram = {
@@ -59,11 +65,22 @@ const mockHistogram: FakeHistogram = {
   enable: jest.fn(() => {
     return true;
   }),
+  disable: jest.fn(() => {
+    return true;
+  }),
 };
 const mockMonitorEventLoopDelay: Mock<
   (options: { resolution: number }) => FakeHistogram
 > = jest.fn((_options: { resolution: number }) => {
   return mockHistogram;
+});
+const mockEventLoopUtilization: Mock<
+  (
+    u1?: { idle: number; active: number; utilization: number },
+    u2?: { idle: number; active: number; utilization: number },
+  ) => { idle: number; active: number; utilization: number }
+> = jest.fn(() => {
+  return { idle: 0, active: 0, utilization: 0 };
 });
 
 jest.mock("perf_hooks", () => {
@@ -71,6 +88,14 @@ jest.mock("perf_hooks", () => {
     __esModule: true,
     monitorEventLoopDelay: (options: { resolution: number }) => {
       return mockMonitorEventLoopDelay(options);
+    },
+    performance: {
+      eventLoopUtilization: (
+        u1?: { idle: number; active: number; utilization: number },
+        u2?: { idle: number; active: number; utilization: number },
+      ) => {
+        return mockEventLoopUtilization(u1, u2);
+      },
     },
   };
 });
@@ -84,6 +109,9 @@ jest.mock("../../../../Server/Utils/Telemetry", () => {
       },
       getObservableGauge: (data: GaugeRegistration) => {
         return mockGetObservableGauge(data);
+      },
+      getHistogram: (data: unknown) => {
+        return mockGetHistogram(data);
       },
     },
   };
@@ -108,8 +136,13 @@ const EXPECTED_GAUGES: Array<{ name: string; unit: string }> = [
   { name: "process.runtime.nodejs.memory.heap.total", unit: "By" },
   { name: "process.runtime.nodejs.memory.rss", unit: "By" },
   { name: "process.runtime.nodejs.memory.external", unit: "By" },
+  { name: "process.runtime.nodejs.memory.array_buffers", unit: "By" },
+  { name: "process.runtime.nodejs.memory.heap.limit", unit: "By" },
+  { name: "process.runtime.nodejs.memory.heap.utilization", unit: "1" },
   { name: "process.runtime.nodejs.cpu.utilization", unit: "1" },
   { name: "process.runtime.nodejs.eventloop.lag", unit: "ms" },
+  { name: "process.runtime.nodejs.eventloop.utilization", unit: "1" },
+  { name: "process.runtime.nodejs.active_resources", unit: "1" },
   { name: "process.runtime.nodejs.uptime", unit: "s" },
 ];
 
@@ -305,6 +338,15 @@ describe("RuntimeMetrics", () => {
       expect(observe("process.runtime.nodejs.memory.external")).toEqual([
         { value: 444, attributes: undefined },
       ]);
+      expect(observe("process.runtime.nodejs.memory.array_buffers")).toEqual([
+        { value: 555, attributes: undefined },
+      ]);
+      expect(
+        observe("process.runtime.nodejs.memory.heap.limit")[0]!.value,
+      ).toBeGreaterThan(0);
+      expect(
+        observe("process.runtime.nodejs.memory.heap.utilization")[0]!.value,
+      ).toBeGreaterThan(0);
     });
 
     test("uptime observes process.uptime() in seconds", () => {

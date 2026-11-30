@@ -14,6 +14,7 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
 import TelemetryQueueService from "../../Services/Queue/TelemetryQueueService";
+import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthorization";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import IncomingRequestSecretGate, {
@@ -257,6 +258,7 @@ const processIncomingRequest: RequestHandler = async (
 
 router.post(
   "/incoming-request/:secretkey",
+  ingestMetricsMiddleware("incoming-request", "incoming-request"),
   readTextBody,
   readSignedBody,
   async (
@@ -270,6 +272,7 @@ router.post(
 
 router.get(
   "/incoming-request/:secretkey",
+  ingestMetricsMiddleware("incoming-request", "incoming-request"),
   readTextBody,
   readSignedBody,
   async (

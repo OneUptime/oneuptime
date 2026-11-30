@@ -31,6 +31,8 @@ import logger from "../Utils/Logger";
 import Sleep from "../../Types/Sleep";
 import { Redis as RedisClient, RedisOptions } from "ioredis";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import RedisCommandSpans from "../Utils/Telemetry/RedisCommandSpans";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 
@@ -217,9 +219,40 @@ export default abstract class Redis {
         logger.error("Valkey BullMQ shared connection error:");
         logger.error(error);
       });
+      this.bullMqClient.on("reconnecting", (delay: number) => {
+        logger.warn(
+          `Reconnecting Valkey BullMQ shared connection (delay: ${delay}ms)...`,
+        );
+        this.recordReconnect("bullmq");
+      });
+      this.bullMqClient.on("ready", () => {
+        logger.info("Valkey BullMQ shared connection ready.");
+      });
+      this.bullMqClient.on("close", () => {
+        logger.warn("Valkey BullMQ shared connection closed.");
+      });
+      this.bullMqClient.on("end", () => {
+        logger.warn("Valkey BullMQ shared connection ended.");
+      });
     }
 
     return this.bullMqClient;
+  }
+
+  private static recordReconnect(clientRole: "primary" | "bullmq"): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getRedisReconnectCounter === "function"
+      ) {
+        AppMetrics.getRedisReconnectCounter().add(1, {
+          "redis.client": clientRole,
+        });
+      }
+    } catch {
+      // Metrics must never break Redis event listeners.
+    }
   }
 
   private static getTargetDescription(): string {
@@ -252,9 +285,12 @@ export default abstract class Redis {
       });
 
       // Listen to 'reconnecting' event to Redis
-      this.client.on("reconnecting", () => {
+      this.client.on("reconnecting", (delay: number) => {
+        this.recordReconnect("primary");
         if (this.client?.status === "reconnecting") {
-          logger.error("Reconnecting to Valkey Session Store...");
+          logger.warn(
+            `Reconnecting to Valkey Session Store (delay: ${delay}ms)...`,
+          );
         } else {
           logger.error("Error reconnecting to Valkey Session Store.");
         }
@@ -266,6 +302,38 @@ export default abstract class Redis {
           logger.debug("Connected to Valkey Session Store!");
         }
       });
+
+      this.client.on("ready", () => {
+        logger.debug("Valkey Session Store connection ready.");
+      });
+
+      this.client.on("close", () => {
+        logger.warn("Valkey Session Store connection closed.");
+      });
+
+      this.client.on("end", () => {
+        logger.warn("Valkey Session Store connection ended.");
+      });
+
+      if (typeof AppMetrics.registerRedisConnectionGauge === "function") {
+        AppMetrics.registerRedisConnectionGauge(() => {
+          const entries: Array<{ client: string; connected: number }> = [
+            {
+              client: "primary",
+              connected: this.client?.status === "ready" ? 1 : 0,
+            },
+          ];
+
+          if (this.bullMqClient) {
+            entries.push({
+              client: "bullmq",
+              connected: this.bullMqClient.status === "ready" ? 1 : 0,
+            });
+          }
+
+          return entries;
+        });
+      }
 
       type ConnectToDatabaseFunction = (client: RedisClient) => Promise<void>;
 

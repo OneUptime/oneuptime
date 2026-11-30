@@ -9,6 +9,7 @@ import RunDatabaseMigrations from "./FeatureSet/Workers/Utils/DataMigration";
 import RunStartupMigrations from "./FeatureSet/Workers/Utils/StartupMigration";
 import AnalyticsTableManagement from "./FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 
 /*
@@ -27,6 +28,10 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 const APP_NAME: string = "migrate";
 
 const migrate: PromiseVoidFunction = async (): Promise<void> => {
+  Telemetry.init({
+    serviceName: APP_NAME,
+  });
+
   logger.debug(
     `${APP_NAME}: connecting to Postgres (applies schema migrations)`,
   );
@@ -102,11 +107,13 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
 };
 
 migrate()
-  .then(() => {
+  .then(async () => {
+    await Telemetry.shutdown();
     return process.exit(0);
   })
-  .catch((err: Error) => {
+  .catch(async (err: Error) => {
     logger.error("Migrate failed:");
     logger.error(err);
+    await Telemetry.shutdown();
     return process.exit(1);
   });
