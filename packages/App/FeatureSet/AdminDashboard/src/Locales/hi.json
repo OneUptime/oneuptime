@@ -4429,6 +4429,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "आपने Vercel से साइन इन किया है, जो यह पुष्टि नहीं कर सकता कि यह आप ही हैं: Vercel से आपको फिर से साइन इन कराने के लिए नहीं कहा जा सकता, और वह नहीं बताता कि आपने कब साइन इन किया।",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "इसके बजाय किसी और तरीके से साइन इन करें चुनें, और ईमेल से मिले लिंक से साइन इन करें।",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "इसके बजाय साइन-इन पेज पर पासवर्ड भूल गए? से एक पासवर्ड सेट करें, फिर उससे पुष्टि करें कि यह आप ही हैं।",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "कभी OneUptime पासवर्ड सेट नहीं किया? साइन-इन पेज पर पासवर्ड भूल गए? से एक पासवर्ड सेट करें, फिर उससे पुष्टि करें कि यह आप ही हैं।",
   "Enter your password to delete your account.": "अपना खाता हटाने के लिए अपना पासवर्ड दर्ज करें।",
   "Enter your password and a code from your authenticator app to delete your account.": "अपना खाता हटाने के लिए अपना पासवर्ड और अपने ऑथेंटिकेटर ऐप का एक कोड दर्ज करें।",
   "Enter your password, then use your security key, to delete your account.": "अपना खाता हटाने के लिए अपना पासवर्ड दर्ज करें, फिर अपनी सुरक्षा कुंजी का उपयोग करें।",

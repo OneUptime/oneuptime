@@ -755,7 +755,7 @@ describe("the buttons' names, in the reader's language", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
 
     return instance;

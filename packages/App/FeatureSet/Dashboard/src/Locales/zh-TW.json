@@ -45216,6 +45216,7 @@
   "Set a first report date to schedule one.": "設定第一份報告的日期即可排程。",
   "Set a later expiry date in this key's details above, or send with another key.": "在上方此金鑰的詳細資料中設定較晚的到期日，或使用其他金鑰傳送。",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "請改為在登入頁面透過「忘記密碼？」設定密碼，然後用它確認是您本人。",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "從未設定過 OneUptime 密碼？請在登入頁面透過「忘記密碼？」設定一個密碼，然後用它確認是您本人。",
   "Set a reliability target, and know before you miss it.": "設定可靠性目標，並在未能達成之前提前得知。",
   "Set a warning or a critical value to color this column.": "設定警告閾值或嚴重閾值，為此欄著色。",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "將 appArmorProfile.type 設為 RuntimeDefault 或 Localhost，或將其移除。",

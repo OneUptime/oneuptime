@@ -1182,6 +1182,17 @@ export class Service extends DatabaseService<Model> {
 
     this.writePendingEmailLinkExpiry(updateBy);
 
+    /*
+     * Any write of `password` (setting a new password or clearing it) clears
+     * `isPasswordGenerated` in the same UPDATE (#10528): only a random
+     * password generated at provider sign-in or SCIM provisioning is marked
+     * generated, and once a person sets or clears a password it is no longer
+     * one. DatabaseService also clears it for hook-free password writes.
+     */
+    if (updateBy.data.password !== undefined) {
+      updateBy.data.isPasswordGenerated = false;
+    }
+
     if (!updateBy.data.password) {
       return;
     }
@@ -1989,6 +2000,7 @@ export class Service extends DatabaseService<Model> {
 
     // Never inherited from the caller. Decided below, or not at all.
     data.user.isMasterAdmin = false;
+    data.user.isPasswordGenerated = false;
 
     if (IsBillingEnabled) {
       /*
@@ -2185,6 +2197,12 @@ export class Service extends DatabaseService<Model> {
 
     if (data.generateRandomPassword) {
       user.password = new HashedString(Text.generateRandomText(20));
+      /*
+       * Marks that this password was randomly generated at provider sign-in or
+       * SCIM provisioning and never given to the user (#10528), so Confirm It's
+       * You offers Sign In Again instead of asking for a password nobody has.
+       */
+      user.isPasswordGenerated = true;
     }
 
     /*
@@ -2234,6 +2252,7 @@ export class Service extends DatabaseService<Model> {
       select: {
         _id: true,
         password: true,
+        isPasswordGenerated: true,
         isEmailVerified: true,
         enableTwoFactorAuth: true,
         resetPasswordToken: true,
@@ -2303,7 +2322,7 @@ export class Service extends DatabaseService<Model> {
       });
 
     return {
-      hasPassword: Boolean(user.password),
+      hasPassword: Boolean(user.password) && user.isPasswordGenerated !== true,
       isEmailVerified: Boolean(user.isEmailVerified),
       isTwoFactorAuthEnabled: isTwoFactorAuthEnabled,
       twoFactorAuthStatus: Service.deriveTwoFactorAuthStatus({

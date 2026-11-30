@@ -106,6 +106,8 @@ export function standInSessionSignIn(
 // What an account has, for the stubs to answer with.
 export interface StandInAccount {
   hasPassword: boolean;
+  // True when `password` was generated at provider sign-in or SCIM (#10528).
+  isPasswordGenerated?: boolean;
   isTwoFactorOn: boolean;
   authenticatorApps: number;
   // One entry per key: true a passkey, false a second step only, null older.
@@ -290,6 +292,10 @@ export function standInAccount(
     if (account.hasPassword) {
       user.password = new HashedString("stored-hash", true);
       user.passwordSalt = "salt";
+    }
+
+    if (account.isPasswordGenerated !== undefined) {
+      user.isPasswordGenerated = account.isPasswordGenerated;
     }
 
     return user;

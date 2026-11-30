@@ -579,6 +579,7 @@ describe("LocalSignInClearing.clearForPerson", () => {
     expect(call.data).toEqual({
       password: null,
       passwordSalt: null,
+      isPasswordGenerated: false,
       resetPasswordToken: null,
       resetPasswordExpires: null,
       magicLinkToken: null,

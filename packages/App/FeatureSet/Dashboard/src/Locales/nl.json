@@ -45216,6 +45216,7 @@
   "Set a first report date to schedule one.": "Stel een datum voor het eerste rapport in om er een te plannen.",
   "Set a later expiry date in this key's details above, or send with another key.": "Stel in de details van deze sleutel hierboven een latere vervaldatum in, of verstuur met een andere sleutel.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Stel in plaats daarvan een wachtwoord in met Wachtwoord vergeten? op de aanmeldpagina en bevestig daarmee dat u het bent.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Nog nooit een OneUptime-wachtwoord ingesteld? Stel er een in met Wachtwoord vergeten? op de aanmeldpagina en bevestig daarmee dat u het bent.",
   "Set a reliability target, and know before you miss it.": "Stel een betrouwbaarheidsdoel in en weet het voordat je het mist.",
   "Set a warning or a critical value to color this column.": "Stel een waarschuwings- of kritieke drempel in om deze kolom te kleuren.",
   "Set appArmorProfile.type to RuntimeDefault or Localhost, or remove it.": "Zet appArmorProfile.type op RuntimeDefault of Localhost, of verwijder het.",

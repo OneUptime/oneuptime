@@ -185,6 +185,7 @@ function signInOf(with_: SignedInWith, signedInAt: Date): SessionSignIn {
 // What an account has, for the stubs to answer with.
 interface Account {
   hasPassword: boolean;
+  isPasswordGenerated?: boolean;
   isTwoFactorOn: boolean;
   authenticatorApps: number;
   // One entry per key: true a passkey, false a second step only, null older.
@@ -387,6 +388,10 @@ beforeEach(() => {
       user.passwordSalt = "salt";
     }
 
+    if (account.isPasswordGenerated !== undefined) {
+      user.isPasswordGenerated = account.isPasswordGenerated;
+    }
+
     return user;
   }) as never);
 
@@ -585,6 +590,64 @@ describe("what each account confirms with", () => {
       signInAgain: true,
     } as ReauthenticationMethods);
   });
+
+  test("a generated password (Google, Microsoft, SSO, Vercel, SCIM) counts as none: Sign In Again, or passkey if set up (#10528)", async () => {
+    useAccount({
+      ...PASSWORD_ACCOUNT,
+      hasPassword: true,
+      isPasswordGenerated: true,
+    });
+
+    expect(await Reauthentication.getMethods(USER_ID)).toEqual({
+      password: false,
+      secondStep: null,
+      passkey: false,
+      signInAgain: true,
+    } as ReauthenticationMethods);
+
+    // Even if 2FA columns are somehow set, a generated password asks for no password or second step.
+    useAccount({
+      ...TWO_FACTOR_ACCOUNT,
+      hasPassword: true,
+      isPasswordGenerated: true,
+    });
+
+    expect(await Reauthentication.getMethods(USER_ID)).toEqual({
+      password: false,
+      secondStep: null,
+      passkey: false,
+      signInAgain: true,
+    } as ReauthenticationMethods);
+
+    // With a passkey set up alongside a generated password, the passkey confirms.
+    useAccount({
+      ...PASSWORD_ACCOUNT,
+      hasPassword: true,
+      isPasswordGenerated: true,
+      keys: [true],
+    });
+
+    expect(await Reauthentication.getMethods(USER_ID)).toEqual({
+      password: false,
+      secondStep: null,
+      passkey: true,
+      signInAgain: false,
+    } as ReauthenticationMethods);
+
+    // Once a real password is set (isPasswordGenerated becomes false), it confirms with that password.
+    useAccount({
+      ...PASSWORD_ACCOUNT,
+      hasPassword: true,
+      isPasswordGenerated: false,
+    });
+
+    expect(await Reauthentication.getMethods(USER_ID)).toEqual({
+      password: true,
+      secondStep: null,
+      passkey: false,
+      signInAgain: false,
+    } as ReauthenticationMethods);
+  });
 });
 
 describe("the check every change to how one signs in asks first", () => {
@@ -773,6 +836,71 @@ describe("where the session stands, for the prompt", () => {
             (REAUTHENTICATION_WINDOW_IN_MINUTES - 4) * MINUTE_IN_MS),
       ),
     ).toBeLessThan(1000);
+  });
+
+  test("generated password signed in with Vercel offers Vercel's Sign In Again notice; signed in with SSO offers Sign In Again (#10528)", async () => {
+    useAccount({
+      ...PASSWORD_ACCOUNT,
+      isPasswordGenerated: true,
+      signedInWith: "Vercel",
+      signedInMinutesAgo: 1,
+    });
+
+    const vercelStatus: ReauthenticationStatus =
+      await Reauthentication.getStatus(SESSION);
+
+    expect(vercelStatus.isConfirmed).toBe(false);
+    expect(vercelStatus.methods.password).toBe(false);
+    expect(vercelStatus.methods.signInAgain).toBe(true);
+    expect(vercelStatus.signInAgain?.provider).toBe(SignInAgainProvider.Vercel);
+    expect(vercelStatus.signedInWithProvider).toBeUndefined();
+
+    useAccount({
+      ...PASSWORD_ACCOUNT,
+      isPasswordGenerated: true,
+      signedInWith: "SignInAgain",
+      signedInMinutesAgo: 1,
+    });
+
+    const ssoStatus: ReauthenticationStatus =
+      await Reauthentication.getStatus(SESSION);
+
+    expect(ssoStatus.isConfirmed).toBe(true);
+    expect(ssoStatus.methods.signInAgain).toBe(true);
+    expect(ssoStatus.signInAgain?.provider).toBe(
+      SignInAgainProvider.SingleSignOn,
+    );
+  });
+
+  test("a password account whose session signed in through a provider reports signedInWithProvider (#10528)", async () => {
+    for (const provider of [
+      "Google",
+      "SingleSignOn",
+      "GlobalOidc",
+      "Vercel",
+    ] as Array<SignedInWith>) {
+      useAccount({
+        ...PASSWORD_ACCOUNT,
+        isPasswordGenerated: false,
+        signedInWith: provider,
+      });
+
+      const status: ReauthenticationStatus =
+        await Reauthentication.getStatus(SESSION);
+
+      expect(status.methods.password).toBe(true);
+      expect(status.signedInWithProvider).toBe(true);
+    }
+
+    useAccount({
+      ...PASSWORD_ACCOUNT,
+      isPasswordGenerated: false,
+      signedInWith: "Password",
+    });
+
+    expect(
+      (await Reauthentication.getStatus(SESSION)).signedInWithProvider,
+    ).toBeUndefined();
   });
 });
 
@@ -1039,6 +1167,29 @@ describe("a confirmation with the password", () => {
         )
       ).message,
     ).toBe(REAUTHENTICATION_MESSAGES.noPassword);
+
+    expect(verifyPassword).not.toHaveBeenCalled();
+    expect(valkey.values.get(attemptsKey())).toBeUndefined();
+  });
+
+  test("an account with a generated password is told to sign in again, without verifying the password or counting an attempt (#10528)", async () => {
+    useAccount({
+      ...PASSWORD_ACCOUNT,
+      hasPassword: true,
+      isPasswordGenerated: true,
+    });
+
+    expect(
+      (
+        await refusalOf(
+          Reauthentication.confirm({
+            session: SESSION,
+            proof: { password: RIGHT_PASSWORD },
+            clientIp: "203.0.113.9",
+          }),
+        )
+      ).message,
+    ).toBe(REAUTHENTICATION_MESSAGES.signInAgain);
 
     expect(verifyPassword).not.toHaveBeenCalled();
     expect(valkey.values.get(attemptsKey())).toBeUndefined();
