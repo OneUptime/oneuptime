@@ -70222,5 +70222,14 @@
   "Enter a valid URL.": "Skriv inn en gyldig URL.",
   "Optional display text": "Valgfri visningstekst",
   "Remove image": "Fjern bilde",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start en linje med #, -, 1., [] eller > etterfulgt av mellomrom for å formatere mens du skriver."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start en linje med #, -, 1., [] eller > etterfulgt av mellomrom for å formatere mens du skriver.",
+  "A deleted data type": "En slettet datatype",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "Denne serveren kan ikke ringe akkurat nå, så medlemmenes anropstrinn sendes ikke. Be serveradministratoren om å sette opp SMS og anrop.",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Denne serveren kan ikke ringe akkurat nå, så medlemmenes anropstrinn sendes ikke. Sett opp SMS og anrop i Admin Dashboard.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "Denne serveren kan ikke sende SMS eller ringe akkurat nå, så medlemmenes SMS- og anropstrinn sendes ikke. Be serveradministratoren om å sette opp SMS og anrop.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Denne serveren kan ikke sende SMS eller ringe akkurat nå, så medlemmenes SMS- og anropstrinn sendes ikke. Sett opp SMS og anrop i Admin Dashboard.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "Denne serveren kan ikke sende SMS akkurat nå, så medlemmenes SMS-trinn sendes ikke. Be serveradministratoren om å sette opp SMS og anrop.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Denne serveren kan ikke sende SMS akkurat nå, så medlemmenes SMS-trinn sendes ikke. Sett opp SMS og anrop i Admin Dashboard.",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Denne serveren kan ikke sende e-post akkurat nå, så medlemmenes e-posttrinn sendes ikke. Be serveradministratoren om å sette opp e-post.",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Denne serveren kan ikke sende e-post akkurat nå, så medlemmenes e-posttrinn sendes ikke. Sett opp e-post i Admin Dashboard."
 }

@@ -1,18 +1,27 @@
 import AIRun from "../../../Models/DatabaseModels/AIRun";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AutoRemediationSuggestion from "../../../Models/DatabaseModels/AutoRemediationSuggestion";
+import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import AIRunType from "../../../Types/AI/AIRunType";
+import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { FindWhereProperty } from "../../../Types/BaseDatabase/Query";
 import QueryOperator from "../../../Types/BaseDatabase/QueryOperator";
+import ObjectID from "../../../Types/ObjectID";
 import Text from "../../../Types/Text";
+import DatabaseRequestType from "../../Types/BaseDatabase/DatabaseRequestType";
+import AccessControlPermission, {
+  LabelGrant,
+} from "../../Types/Database/Permissions/AccessControlPermission";
 import PrivateRecordPermission, {
   PrivateRecordColumn,
   PrivateRecordKind,
 } from "../../Types/Database/Permissions/PrivateRecordPermission";
+import ReadPermission from "../../Types/Database/Permissions/ReadPermission";
 import QueryUtil from "../../Types/Database/QueryUtil";
+import CallerPermission from "../Permission/CallerPermission";
 import PrivateRecordReadFilter from "../Permission/PrivateRecordReadFilter";
 import {
   combineWithPrivacyClause,
@@ -140,6 +149,29 @@ export const AI_RUN_PART_KEYS: ReadonlyArray<AIRunPartKey> = [
 export const AI_RUN_TASK_KEY: string = "codeTaskId";
 
 /*
+ * Code fix tasks started for Data Security issues (#10456): a single issue
+ * (triggeredByDataSecurityIssueId), a group or telemetry-leak recipe
+ * (DATA_SECURITY_FIX_TASK_TYPES + taskContext), and any issue linking back
+ * through DataSecurityIssue.codeFixTaskId (_id). Read only by callers who
+ * may read the Data Security issues the task is for.
+ */
+export const AI_RUN_DATA_SECURITY_ISSUE_KEY: string =
+  "triggeredByDataSecurityIssueId";
+
+export const AI_RUN_CODE_FIX_TASK_TYPE_KEY: string = "codeFixTaskType";
+
+export const DATA_SECURITY_FIX_TASK_TYPES: ReadonlyArray<CodeFixTaskType> = [
+  CodeFixTaskType.FixInfrastructureCode,
+  CodeFixTaskType.FixSensitiveDataInTelemetry,
+];
+
+export const AI_RUN_DATA_SECURITY_KEYS: ReadonlyArray<string> = [
+  AI_RUN_DATA_SECURITY_ISSUE_KEY,
+  AI_RUN_CODE_FIX_TASK_TYPE_KEY,
+  "taskContext",
+];
+
+/*
  * The records a row carries without being a fix of one (#9186), by the key
  * listing them: a JSON list of ids each, as a Code task can carry several.
  * An AI run's, and a pull request record's.
@@ -193,6 +225,17 @@ interface KeyCondition {
   write: (key: string) => string;
   parameters: Record<string, unknown>;
 }
+
+type DataSecurityIssueReadScope =
+  | { kind: "all" }
+  | { kind: "none" }
+  | {
+      kind: "labelled";
+      grantedLabelIds: Array<string>;
+      blockedLabelIds: Array<string>;
+      ownedTeamIds: Array<string> | undefined;
+      userId: string | undefined;
+    };
 
 export default class AIRunOutputReadFilter {
   /*
@@ -278,36 +321,30 @@ export default class AIRunOutputReadFilter {
   /*
    * A query over the AI runs themselves (AIRunService: `/ai-run`, a find, a
    * count, a live update), kept to the runs about no private incident or
-   * alert the caller does not see: each key the rule reads
-   * (AI_RUN_ABOUT_KEYS) names none, or one they see - a record that exists
-   * and is no private one they do not see, a fix whose record they see,
-   * records carried that they see every one of, a task about what they see.
-   * The caller's own filter on each key stays beside it. Who may read which
-   * kind of run is the caller's (AIRunPrivacyFilter). As it is for those who
-   * see every private record.
+   * alert the caller does not see and no Data Security fix task whose issues
+   * the caller may not read (#9165, #10456). Each key the rule reads names
+   * none, or one they see. The caller's own filter on each key stays beside
+   * it. Who may read which kind of run is the caller's (AIRunPrivacyFilter).
+   * As it is for those who see every private record and every Data Security
+   * issue.
    */
   public static applyToRunRow<T>(
     query: T,
     props: DatabaseCommonInteractionProps,
   ): T {
-    if (shouldBypassRecordPrivacy(props)) {
+    const ownKeys: Array<{ column: string; condition: KeyCondition | null }> =
+      AIRunOutputReadFilter.getOwnKeyConditions(props);
+
+    if (
+      ownKeys.every((key: { condition: KeyCondition | null }): boolean => {
+        return !key.condition;
+      })
+    ) {
       return query;
     }
 
     const keys: Array<{ column: string; condition: KeyCondition | null }> = [
-      ...AI_RUN_RECORD_KEYS.map((key: AIRunRecordKey) => {
-        return {
-          column: key.column,
-          condition: AIRunOutputReadFilter.getRecordKeyCondition(key, props),
-        };
-      }),
-      ...AI_RUN_PART_KEYS.map((key: AIRunPartKey) => {
-        return {
-          column: key.column,
-          condition: AIRunOutputReadFilter.getPartKeyCondition(key, props),
-        };
-      }),
-      ...AIRunOutputReadFilter.getCarriedKeyConditions(props),
+      ...ownKeys,
       {
         column: AI_RUN_TASK_KEY,
         condition: AIRunOutputReadFilter.getTaskKeyCondition(props),
@@ -399,10 +436,6 @@ export default class AIRunOutputReadFilter {
     props: DatabaseCommonInteractionProps;
     parameters: Array<unknown>;
   }): string | null {
-    if (shouldBypassRecordPrivacy(data.props)) {
-      return null;
-    }
-
     const named: Record<string, unknown> = {};
     const conditions: Array<string> =
       AIRunOutputReadFilter.writeAboutConditions({
@@ -478,34 +511,45 @@ export default class AIRunOutputReadFilter {
   }
 
   /*
-   * The conditions on the run's own keys: its record, its fix and the
-   * records it carries.
+   * The conditions on the run's own keys: its record, its fix, the records
+   * it carries, and any Data Security issues a fix task is for (#10456).
    */
+  private static getOwnKeyConditions(
+    props: DatabaseCommonInteractionProps,
+  ): Array<{ column: string; condition: KeyCondition | null }> {
+    const keys: Array<{ column: string; condition: KeyCondition | null }> = [];
+
+    if (!shouldBypassRecordPrivacy(props)) {
+      keys.push(
+        ...AI_RUN_RECORD_KEYS.map((key: AIRunRecordKey) => {
+          return {
+            column: key.column,
+            condition: AIRunOutputReadFilter.getRecordKeyCondition(key, props),
+          };
+        }),
+        ...AI_RUN_PART_KEYS.map((key: AIRunPartKey) => {
+          return {
+            column: key.column,
+            condition: AIRunOutputReadFilter.getPartKeyCondition(key, props),
+          };
+        }),
+        ...AIRunOutputReadFilter.getCarriedKeyConditions(props),
+      );
+    }
+
+    keys.push(...AIRunOutputReadFilter.getDataSecurityKeyConditions(props));
+
+    return keys;
+  }
+
   private static writeOwnConditions(data: {
     run: string;
     props: DatabaseCommonInteractionProps;
     parameters: Record<string, unknown>;
   }): Array<string> {
     const conditions: Array<string> = [];
-
-    const written: Array<{ column: string; condition: KeyCondition | null }> = [
-      ...AI_RUN_RECORD_KEYS.map((key: AIRunRecordKey) => {
-        return {
-          column: key.column,
-          condition: AIRunOutputReadFilter.getRecordKeyCondition(
-            key,
-            data.props,
-          ),
-        };
-      }),
-      ...AI_RUN_PART_KEYS.map((key: AIRunPartKey) => {
-        return {
-          column: key.column,
-          condition: AIRunOutputReadFilter.getPartKeyCondition(key, data.props),
-        };
-      }),
-      ...AIRunOutputReadFilter.getCarriedKeyConditions(data.props),
-    ];
+    const written: Array<{ column: string; condition: KeyCondition | null }> =
+      AIRunOutputReadFilter.getOwnKeyConditions(data.props);
 
     for (const key of written) {
       if (!key.condition) {
@@ -517,6 +561,251 @@ export default class AIRunOutputReadFilter {
     }
 
     return conditions;
+  }
+
+  /*
+   * How much of DataSecurityIssue the caller may read (#10456): every issue
+   * in the project ("all"), none at all ("none", e.g. ProjectMember/Viewer or
+   * a team blocking ReadDataSecurityIssue), or only issues whose DataStore
+   * fits their label/owned grants and label blocks ("labelled").
+   */
+  private static getDataSecurityIssueReadScope(
+    props: DatabaseCommonInteractionProps,
+  ): DataSecurityIssueReadScope {
+    if (props.isRoot || props.isMasterAdmin) {
+      return { kind: "all" };
+    }
+
+    if (!props.tenantId || props.isMultiTenantRequest) {
+      return { kind: "none" };
+    }
+
+    const canReadTable: boolean = CallerPermission.holdsModelPermission(props, {
+      model: new DataSecurityIssue(),
+      operation: "read",
+    });
+
+    if (!canReadTable) {
+      return { kind: "none" };
+    }
+
+    const grant: LabelGrant = AccessControlPermission.getLabelGrantForModel(
+      DataSecurityIssue,
+      props,
+      DatabaseRequestType.Read,
+    );
+    const blocked: Array<ObjectID> = ReadPermission.getBlockedLabelIds(
+      DataSecurityIssue,
+      props,
+      DatabaseRequestType.Read,
+    );
+
+    const grantedLabelIds: Array<string> = grant.labelIds.map(
+      (id: ObjectID): string => {
+        return id.toString();
+      },
+    );
+    const blockedLabelIds: Array<string> = blocked.map(
+      (id: ObjectID): string => {
+        return id.toString();
+      },
+    );
+    const ownedTeamIds: Array<string> | undefined = grant.ownedTeamIds
+      ? grant.ownedTeamIds.map((id: ObjectID): string => {
+          return id.toString();
+        })
+      : undefined;
+
+    if (
+      grantedLabelIds.length === 0 &&
+      blockedLabelIds.length === 0 &&
+      ownedTeamIds === undefined
+    ) {
+      return { kind: "all" };
+    }
+
+    return {
+      kind: "labelled",
+      grantedLabelIds,
+      blockedLabelIds,
+      ownedTeamIds,
+      userId: props.userId?.toString(),
+    };
+  }
+
+  /*
+   * SQL predicate holding a DataSecurityIssue row (`alias`) to what a
+   * label- or owner-scoped Data Security reader may read.
+   */
+  private static writeReadableDataSecurityIssueSql(data: {
+    alias: string;
+    scope: Extract<DataSecurityIssueReadScope, { kind: "labelled" }>;
+    parameters: Record<string, unknown>;
+  }): string {
+    const parts: Array<string> = [`"${data.alias}"."deletedAt" IS NULL`];
+    const random: string = Text.generateRandomText(10);
+
+    if (
+      data.scope.grantedLabelIds.length > 0 ||
+      data.scope.ownedTeamIds !== undefined
+    ) {
+      const grantBranches: Array<string> = [];
+
+      if (data.scope.grantedLabelIds.length > 0) {
+        const grantParam: string = `aiRunDsGrantLabels_${random}`;
+        const grantAlias: string = `aiRunDsGrant_${random}`;
+        data.parameters[grantParam] = data.scope.grantedLabelIds;
+        grantBranches.push(
+          `EXISTS (SELECT 1 FROM "DataStoreLabel" "${grantAlias}" WHERE "${grantAlias}"."dataStoreId" = "${data.alias}"."dataStoreId" AND "${grantAlias}"."labelId" IN (:...${grantParam}))`,
+        );
+      }
+
+      if (data.scope.ownedTeamIds !== undefined) {
+        if (data.scope.userId) {
+          const userParam: string = `aiRunDsOwnerUser_${random}`;
+          const userAlias: string = `aiRunDsOwnU_${random}`;
+          data.parameters[userParam] = data.scope.userId;
+          grantBranches.push(
+            `EXISTS (SELECT 1 FROM "DataStoreOwnerUser" "${userAlias}" WHERE "${userAlias}"."dataStoreId" = "${data.alias}"."dataStoreId" AND "${userAlias}"."userId" = :${userParam} AND "${userAlias}"."deletedAt" IS NULL)`,
+          );
+        }
+
+        if (data.scope.ownedTeamIds.length > 0) {
+          const teamParam: string = `aiRunDsOwnerTeams_${random}`;
+          const teamAlias: string = `aiRunDsOwnT_${random}`;
+          data.parameters[teamParam] = data.scope.ownedTeamIds;
+          grantBranches.push(
+            `EXISTS (SELECT 1 FROM "DataStoreOwnerTeam" "${teamAlias}" WHERE "${teamAlias}"."dataStoreId" = "${data.alias}"."dataStoreId" AND "${teamAlias}"."teamId" IN (:...${teamParam}) AND "${teamAlias}"."deletedAt" IS NULL)`,
+          );
+        }
+      }
+
+      parts.push(
+        grantBranches.length > 0 ? `(${grantBranches.join(" OR ")})` : "FALSE",
+      );
+    }
+
+    if (data.scope.blockedLabelIds.length > 0) {
+      const blockParam: string = `aiRunDsBlockLabels_${random}`;
+      const blockAlias: string = `aiRunDsBlock_${random}`;
+      data.parameters[blockParam] = data.scope.blockedLabelIds;
+      parts.push(
+        `NOT EXISTS (SELECT 1 FROM "DataStoreLabel" "${blockAlias}" WHERE "${blockAlias}"."dataStoreId" = "${data.alias}"."dataStoreId" AND "${blockAlias}"."labelId" IN (:...${blockParam}))`,
+      );
+    }
+
+    return parts.join(" AND ");
+  }
+
+  private static getTableRefFromColumn(column: string): string {
+    const dot: number = column.lastIndexOf(".");
+
+    return dot > 0 ? column.slice(0, dot) : '"AIRun"';
+  }
+
+  /*
+   * Condition keeping Data Security fix tasks (single-issue Fix with AI,
+   * group infrastructure fixes, telemetry leak fixes, and any issue pointing
+   * to a task through DataSecurityIssue.codeFixTaskId) readable only by
+   * callers who may read those Data Security issues (#10456).
+   *
+   * Attached to `triggeredByDataSecurityIssueId` so callers' filters on
+   * `codeFixTaskType` or `_id` are never wrapped, while referencing sibling
+   * columns on the same AIRun alias (as AIRunPrivacyFilter and
+   * IncidentPrivacyFilter do).
+   */
+  private static getDataSecurityKeyConditions(
+    props: DatabaseCommonInteractionProps,
+  ): Array<{ column: string; condition: KeyCondition | null }> {
+    const scope: DataSecurityIssueReadScope =
+      AIRunOutputReadFilter.getDataSecurityIssueReadScope(props);
+
+    if (scope.kind === "all") {
+      return [];
+    }
+
+    if (scope.kind === "none") {
+      const typesParam: string = `aiRunDsTypes_${Text.generateRandomText(10)}`;
+      const dsAlias: string = `aiRunDsIssue_${Text.generateRandomText(10)}`;
+
+      return [
+        {
+          column: AI_RUN_DATA_SECURITY_ISSUE_KEY,
+          condition: {
+            parameters: { [typesParam]: [...DATA_SECURITY_FIX_TASK_TYPES] },
+            write: (column: string): string => {
+              const tableRef: string =
+                AIRunOutputReadFilter.getTableRefFromColumn(column);
+
+              return `(${column} IS NULL AND (${tableRef}."${AI_RUN_CODE_FIX_TASK_TYPE_KEY}" IS NULL OR ${tableRef}."${AI_RUN_CODE_FIX_TASK_TYPE_KEY}" NOT IN (:...${typesParam})) AND NOT EXISTS (SELECT 1 FROM "DataSecurityIssue" "${dsAlias}" WHERE "${dsAlias}"."codeFixTaskId" = ${tableRef}."_id" AND "${dsAlias}"."deletedAt" IS NULL))`;
+            },
+          },
+        },
+      ];
+    }
+
+    // Label- or owner-scoped Data Security reader: every issue the task is for must be readable.
+    const rand: string = Text.generateRandomText(10);
+    const issueAlias: string = `aiRunDsTrig_${rand}`;
+    const ctxEntries: string = `aiRunDsCtxE_${rand}`;
+    const ctxIds: string = `aiRunDsCtxIds_${rand}`;
+    const ctxIssue: string = `aiRunDsCtxI_${rand}`;
+    const idUnreadableAlias: string = `aiRunDsUnr_${rand}`;
+    const idReadableAlias: string = `aiRunDsR_${rand}`;
+    const typesParam: string = `aiRunDsTypes_${rand}`;
+    const parameters: Record<string, unknown> = {
+      [typesParam]: [...DATA_SECURITY_FIX_TASK_TYPES],
+    };
+
+    const readableSingle: string =
+      AIRunOutputReadFilter.writeReadableDataSecurityIssueSql({
+        alias: issueAlias,
+        scope,
+        parameters,
+      });
+    const readableCtx: string =
+      AIRunOutputReadFilter.writeReadableDataSecurityIssueSql({
+        alias: ctxIssue,
+        scope,
+        parameters,
+      });
+    const readableLinked1: string =
+      AIRunOutputReadFilter.writeReadableDataSecurityIssueSql({
+        alias: idUnreadableAlias,
+        scope,
+        parameters,
+      });
+    const readableLinked2: string =
+      AIRunOutputReadFilter.writeReadableDataSecurityIssueSql({
+        alias: idReadableAlias,
+        scope,
+        parameters,
+      });
+
+    return [
+      {
+        column: AI_RUN_DATA_SECURITY_ISSUE_KEY,
+        condition: {
+          parameters,
+          write: (column: string): string => {
+            const tableRef: string =
+              AIRunOutputReadFilter.getTableRefFromColumn(column);
+            const taskContext: string = `${tableRef}."taskContext"`;
+            const infraStores: string = `CASE WHEN jsonb_typeof(${taskContext}->'infrastructureFix'->'stores') = 'array' THEN ${taskContext}->'infrastructureFix'->'stores' ELSE CAST('[]' AS jsonb) END`;
+            const leakEntries: string = `CASE WHEN jsonb_typeof(${taskContext}->'telemetryLeakFix'->'leaks') = 'array' THEN ${taskContext}->'telemetryLeakFix'->'leaks' ELSE CAST('[]' AS jsonb) END`;
+            const leakIssues: string = `CASE WHEN jsonb_typeof(${taskContext}->'telemetryLeakFix'->'issues') = 'array' THEN ${taskContext}->'telemetryLeakFix'->'issues' ELSE CAST('[]' AS jsonb) END`;
+            const asId: string = `CASE WHEN char_length("${ctxEntries}"."v") = 36 AND "${ctxEntries}"."v" ~* '${CARRIED_ID_PATTERN}' THEN CAST("${ctxEntries}"."v" AS uuid) END`;
+
+            const singleClause: string = `(${column} IS NULL OR EXISTS (SELECT 1 FROM "DataSecurityIssue" "${issueAlias}" WHERE "${issueAlias}"."_id" = ${column} AND ${readableSingle}))`;
+            const contextClause: string = `(${taskContext} IS NULL OR NOT EXISTS (SELECT 1 FROM (SELECT ${asId} AS "id" FROM (SELECT "elem"->>'issueId' AS "v" FROM jsonb_array_elements(${infraStores}) AS "elem" UNION ALL SELECT "elem"->>'issueId' AS "v" FROM jsonb_array_elements(${leakEntries}) AS "elem" UNION ALL SELECT "elem"->>'issueId' AS "v" FROM jsonb_array_elements(${leakIssues}) AS "elem") AS "${ctxEntries}") AS "${ctxIds}" WHERE NOT ("${ctxIds}"."id" IS NOT NULL AND EXISTS (SELECT 1 FROM "DataSecurityIssue" "${ctxIssue}" WHERE "${ctxIssue}"."_id" = "${ctxIds}"."id" AND ${readableCtx}))))`;
+            const linkedClause: string = `NOT EXISTS (SELECT 1 FROM "DataSecurityIssue" "${idUnreadableAlias}" WHERE "${idUnreadableAlias}"."codeFixTaskId" = ${tableRef}."_id" AND "${idUnreadableAlias}"."deletedAt" IS NULL AND NOT (${readableLinked1}))`;
+            const recipeClause: string = `(${tableRef}."${AI_RUN_CODE_FIX_TASK_TYPE_KEY}" IS NULL OR ${tableRef}."${AI_RUN_CODE_FIX_TASK_TYPE_KEY}" NOT IN (:...${typesParam}) OR EXISTS (SELECT 1 FROM "DataSecurityIssue" "${idReadableAlias}" WHERE "${idReadableAlias}"."codeFixTaskId" = ${tableRef}."_id" AND ${readableLinked2}))`;
+
+            return `(${singleClause} AND ${contextClause} AND ${linkedClause} AND ${recipeClause})`;
+          },
+        },
+      },
+    ];
   }
 
   /*

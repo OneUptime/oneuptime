@@ -70222,5 +70222,14 @@
   "Enter a valid URL.": "Enter a valid URL.",
   "Optional display text": "Optional display text",
   "Remove image": "Remove image",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start a line with #, -, 1., [], or > followed by Space to format as you type."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start a line with #, -, 1., [], or > followed by Space to format as you type.",
+  "A deleted data type": "A deleted data type",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard."
 }

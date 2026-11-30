@@ -368,9 +368,9 @@ describe("ToolResultSerializer.redact - personal data", () => {
   test('an excluded attribute keeps its "-@", encoded or not, and an ASCII address after a dash is found from its first letter', () => {
     expect(redactionOf("-@http.route:/health")).toBe("-@http.route:/health");
     expect(redactionOf("-alice@example.com")).toBe("-[redacted-email]");
-    // A bare span id of sixteen digits, in any script, stays: the card rule asks for groups.
-    expect(redactionOf("span ４１１１１１１１１１１１１１１１")).toBe(
-      "span ４１１１１１１１１１１１１１１１",
+    // A bare span id of sixteen digits that is not a valid card, in any script, stays.
+    expect(redactionOf("span １２３４５６７８９０１２３４５６")).toBe(
+      "span １２３４５６７８９０１２３４５６",
     );
   });
 });

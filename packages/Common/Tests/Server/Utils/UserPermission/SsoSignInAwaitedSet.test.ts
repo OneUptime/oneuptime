@@ -1,5 +1,7 @@
 import DatabaseRequestType from "../../../../Server/Types/BaseDatabase/DatabaseRequestType";
+import QueryPermission from "../../../../Server/Types/Database/Permissions/QueryPermission";
 import SelectPermission from "../../../../Server/Types/Database/Permissions/SelectPermission";
+import SortValidator from "../../../../Server/Types/Database/Permissions/SortValidator";
 import TablePermission from "../../../../Server/Types/Database/Permissions/TablePermission";
 import CallerPermission from "../../../../Server/Utils/Permission/CallerPermission";
 import UserPermissionUtil from "../../../../Server/Utils/UserPermission/UserPermission";
@@ -12,6 +14,10 @@ import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/Datab
 import DatabaseCommonInteractionPropsUtil, {
   PermissionType,
 } from "../../../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
+import FilterGroups from "../../../../Types/BaseDatabase/FilterGroups";
+import MultiSearch from "../../../../Types/BaseDatabase/MultiSearch";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
+import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission, {
   UserPermission,
@@ -266,12 +272,122 @@ describe("the CRUD path weighs it alone (DatabaseCommonInteractionPropsUtil)", (
       "incidentNumberPrefix",
       "smsOrCallCurrentBalanceInUSDCents",
       "isBlocked",
+      "createdAt",
+      "updatedAt",
+      "deletedAt",
+      "version",
     ]) {
       expect({
         setting,
         read: reads(Project, { [setting]: true }, props),
       }).toEqual({ setting, read: false });
     }
+  });
+
+  test("metadata columns (createdAt, updatedAt, deletedAt, version) are refused in select, filter and sort for an SSO-awaited set (#11705), while _id and allowed columns pass", () => {
+    const awaitingProps: DatabaseCommonInteractionProps =
+      acrossProjectsIn(AWAITING);
+    const memberProps: DatabaseCommonInteractionProps =
+      acrossProjectsIn(MEMBER_OF);
+    const metadataColumns: Array<string> = [
+      "createdAt",
+      "updatedAt",
+      "deletedAt",
+      "version",
+    ];
+
+    for (const column of metadataColumns) {
+      expect(() => {
+        SelectPermission.checkSelectPermission(
+          Project,
+          { _id: true, [column]: true } as never,
+          awaitingProps,
+        );
+      }).toThrow(NotAuthorizedException);
+
+      expect(() => {
+        QueryPermission.checkQueryPermission(
+          Project,
+          { [column]: new Date() } as never,
+          awaitingProps,
+        );
+      }).toThrow(NotAuthorizedException);
+
+      expect(() => {
+        QueryPermission.checkQueryPermission(
+          Project,
+          {
+            _search: new MultiSearch({ fields: [column], value: "2026" }),
+          } as never,
+          awaitingProps,
+        );
+      }).toThrow(NotAuthorizedException);
+
+      expect(() => {
+        QueryPermission.checkQueryPermission(
+          Project,
+          {
+            filterGroups: new FilterGroups({
+              groups: [
+                {
+                  [column]: column === "version" ? 1 : "2026-01-01T00:00:00Z",
+                },
+              ],
+            }),
+          } as never,
+          awaitingProps,
+        );
+      }).toThrow(NotAuthorizedException);
+
+      expect(() => {
+        SortValidator.checkSortPermission({
+          modelType: Project,
+          query: {},
+          sort: { [column]: SortOrder.Descending },
+          props: awaitingProps,
+        });
+      }).toThrow(NotAuthorizedException);
+
+      // A project the member has signed in to still allows selecting, filtering and sorting them.
+      expect(() => {
+        SelectPermission.checkSelectPermission(
+          Project,
+          { _id: true, [column]: true } as never,
+          memberProps,
+        );
+        QueryPermission.checkQueryPermission(
+          Project,
+          { [column]: new Date() } as never,
+          memberProps,
+        );
+        SortValidator.checkSortPermission({
+          modelType: Project,
+          query: {},
+          sort: { [column]: SortOrder.Descending },
+          props: memberProps,
+        });
+      }).not.toThrow();
+    }
+
+    // _id and name remain allowed in select, filter and sort before SSO sign-in.
+    expect(() => {
+      SelectPermission.checkSelectPermission<Project>(
+        Project,
+        { _id: true, name: true },
+        awaitingProps,
+      );
+      QueryPermission.checkQueryPermission<Project>(
+        Project,
+        { _id: AWAITING, name: "Payments" },
+        awaitingProps,
+      );
+      SortValidator.checkSortPermission({
+        modelType: Project,
+        query: {},
+        sort: { _id: SortOrder.Ascending, name: SortOrder.Ascending },
+        props: awaitingProps,
+      });
+    }).not.toThrow();
   });
 
   test("and no other table: not what every signed-in user reads of their own (TeamMember), not the members' furniture (Label), not its SSO providers", () => {

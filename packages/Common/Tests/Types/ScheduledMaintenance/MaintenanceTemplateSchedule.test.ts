@@ -1256,4 +1256,16 @@ describe("the time zone a template is read in", () => {
       );
     }
   });
+
+  test("default recurring interval is every 1 week and returns a fresh instance each time", () => {
+    const first: Recurring =
+      MaintenanceTemplateSchedule.getDefaultRecurringInterval();
+    const second: Recurring =
+      MaintenanceTemplateSchedule.getDefaultRecurringInterval();
+
+    expect(first).not.toBe(second);
+    expect(first.intervalType).toBe(EventInterval.Week);
+    expect(first.intervalCount.toNumber()).toBe(1);
+    expect(first.toString()).toBe("1 Week");
+  });
 });

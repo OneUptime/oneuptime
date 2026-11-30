@@ -1,9 +1,20 @@
 import LlmCostBudget from "../../../Models/DatabaseModels/LlmCostBudget";
+import Service from "../../../Models/DatabaseModels/Service";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import LlmBudgetSpendSource from "../../../Types/LlmObservability/LlmBudgetSpendSource";
+import ObjectID from "../../../Types/ObjectID";
 import LlmCostBudgetService from "../../../Server/Services/LlmCostBudgetService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
-import { describe, expect, test } from "@jest/globals";
+import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 /*
  * The create/update hooks are protected; reach them the way the DatabaseService
@@ -100,5 +111,201 @@ describe("LlmCostBudgetService.onBeforeUpdate", () => {
       await service.onBeforeUpdate(makeUpdateBy({ name: "renamed" }));
 
     expect(result.updateBy.data["name"]).toBe("renamed");
+  });
+});
+
+describe("LlmCostBudgetService — clearing service on Provider accounts budgets (#6557)", () => {
+  const PROJECT_ID: ObjectID = ObjectID.generate();
+  const SERVICE_ID: ObjectID = ObjectID.generate();
+  const OTHER_PROJECT_SERVICE_ID: ObjectID = ObjectID.generate();
+
+  beforeEach(() => {
+    stubProjectDirectory({
+      projectId: PROJECT_ID,
+      records: {
+        Service: [SERVICE_ID.toString()],
+      },
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function makeServiceRef(id: ObjectID = SERVICE_ID): Service {
+    const svc: Service = new Service();
+    svc._id = id.toString();
+    return svc;
+  }
+
+  function makeProjectCreateBy(
+    data: Partial<LlmCostBudget>,
+  ): CreateBy<LlmCostBudget> {
+    const budget: LlmCostBudget = new LlmCostBudget();
+    budget.projectId = PROJECT_ID;
+    Object.assign(budget, data);
+
+    return {
+      data: budget,
+      props: { tenantId: PROJECT_ID },
+    } as CreateBy<LlmCostBudget>;
+  }
+
+  function makeProjectUpdateBy(
+    data: Record<string, unknown>,
+  ): UpdateBy<LlmCostBudget> {
+    return {
+      query: { projectId: PROJECT_ID },
+      data: data,
+      props: { tenantId: PROJECT_ID },
+    } as unknown as UpdateBy<LlmCostBudget>;
+  }
+
+  test("onBeforeCreate clears serviceId and service when spendSource is Providers", async () => {
+    const bothResult: { createBy: CreateBy<LlmCostBudget> } =
+      await service.onBeforeCreate(
+        makeProjectCreateBy({
+          dailyBudgetInUSD: 100,
+          spendSource: LlmBudgetSpendSource.Providers,
+          serviceId: SERVICE_ID,
+          service: makeServiceRef(),
+        }),
+      );
+
+    expect(bothResult.createBy.data.serviceId).toBeNull();
+    expect(bothResult.createBy.data.service).toBeUndefined();
+    expect("service" in bothResult.createBy.data).toBe(false);
+
+    // Dashboard forms send the relation object alone (no serviceId).
+    const relationOnlyResult: { createBy: CreateBy<LlmCostBudget> } =
+      await service.onBeforeCreate(
+        makeProjectCreateBy({
+          dailyBudgetInUSD: 100,
+          spendSource: LlmBudgetSpendSource.Providers,
+          service: makeServiceRef(),
+        }),
+      );
+
+    expect(relationOnlyResult.createBy.data.serviceId).toBeNull();
+    expect("service" in relationOnlyResult.createBy.data).toBe(false);
+
+    // API callers send serviceId alone.
+    const idOnlyResult: { createBy: CreateBy<LlmCostBudget> } =
+      await service.onBeforeCreate(
+        makeProjectCreateBy({
+          dailyBudgetInUSD: 100,
+          spendSource: LlmBudgetSpendSource.Providers,
+          serviceId: SERVICE_ID,
+        }),
+      );
+
+    expect(idOnlyResult.createBy.data.serviceId).toBeNull();
+    expect("service" in idOnlyResult.createBy.data).toBe(false);
+  });
+
+  test("onBeforeCreate keeps serviceId and service when spendSource is Calls or unset", async () => {
+    const svc: Service = makeServiceRef();
+    const callsResult: { createBy: CreateBy<LlmCostBudget> } =
+      await service.onBeforeCreate(
+        makeProjectCreateBy({
+          dailyBudgetInUSD: 100,
+          spendSource: LlmBudgetSpendSource.Calls,
+          serviceId: SERVICE_ID,
+          service: svc,
+        }),
+      );
+
+    expect(callsResult.createBy.data.serviceId).toEqual(SERVICE_ID);
+    expect(callsResult.createBy.data.service).toBe(svc);
+
+    const defaultResult: { createBy: CreateBy<LlmCostBudget> } =
+      await service.onBeforeCreate(
+        makeProjectCreateBy({
+          dailyBudgetInUSD: 100,
+          serviceId: SERVICE_ID,
+        }),
+      );
+
+    expect(defaultResult.createBy.data.serviceId).toEqual(SERVICE_ID);
+  });
+
+  test("onBeforeCreate still rejects a cross-project service before clearing", async () => {
+    await expect(
+      service.onBeforeCreate(
+        makeProjectCreateBy({
+          dailyBudgetInUSD: 100,
+          spendSource: LlmBudgetSpendSource.Providers,
+          serviceId: OTHER_PROJECT_SERVICE_ID,
+        }),
+      ),
+    ).rejects.toThrow(BadDataException);
+  });
+
+  test("onBeforeUpdate clears serviceId and drops service when switching spendSource to Providers", async () => {
+    // Switching from Calls to Providers when the form hides the service field (omitted).
+    const hiddenFieldResult: { updateBy: UpdateBy<LlmCostBudget> } =
+      await service.onBeforeUpdate(
+        makeProjectUpdateBy({
+          spendSource: LlmBudgetSpendSource.Providers,
+        }),
+      );
+
+    expect(hiddenFieldResult.updateBy.data["serviceId"]).toBeNull();
+    expect("service" in hiddenFieldResult.updateBy.data).toBe(false);
+
+    // Switching when the payload still carries both serviceId and service relation.
+    const carriedResult: { updateBy: UpdateBy<LlmCostBudget> } =
+      await service.onBeforeUpdate(
+        makeProjectUpdateBy({
+          spendSource: LlmBudgetSpendSource.Providers,
+          serviceId: SERVICE_ID,
+          service: makeServiceRef(),
+        }),
+      );
+
+    expect(carriedResult.updateBy.data["serviceId"]).toBeNull();
+    expect("service" in carriedResult.updateBy.data).toBe(false);
+
+    // Switching when the Dashboard form sends only the service relation object.
+    const relationOnlyResult: { updateBy: UpdateBy<LlmCostBudget> } =
+      await service.onBeforeUpdate(
+        makeProjectUpdateBy({
+          spendSource: LlmBudgetSpendSource.Providers,
+          service: makeServiceRef(),
+        }),
+      );
+
+    expect(relationOnlyResult.updateBy.data["serviceId"]).toBeNull();
+    expect("service" in relationOnlyResult.updateBy.data).toBe(false);
+  });
+
+  test("onBeforeUpdate keeps service when spendSource is Calls", async () => {
+    const svc: Service = makeServiceRef();
+    const result: { updateBy: UpdateBy<LlmCostBudget> } =
+      await service.onBeforeUpdate(
+        makeProjectUpdateBy({
+          spendSource: LlmBudgetSpendSource.Calls,
+          serviceId: SERVICE_ID,
+          service: svc,
+        }),
+      );
+
+    expect(result.updateBy.data["serviceId"]).toEqual(SERVICE_ID);
+    expect(result.updateBy.data["service"]).toBe(svc);
+  });
+
+  test("onBeforeUpdate leaves service alone when spendSource is not touched", async () => {
+    const renameResult: { updateBy: UpdateBy<LlmCostBudget> } =
+      await service.onBeforeUpdate(makeProjectUpdateBy({ name: "renamed" }));
+
+    expect("serviceId" in renameResult.updateBy.data).toBe(false);
+    expect("service" in renameResult.updateBy.data).toBe(false);
+
+    const serviceUpdateResult: { updateBy: UpdateBy<LlmCostBudget> } =
+      await service.onBeforeUpdate(
+        makeProjectUpdateBy({ serviceId: SERVICE_ID }),
+      );
+
+    expect(serviceUpdateResult.updateBy.data["serviceId"]).toEqual(SERVICE_ID);
   });
 });

@@ -1893,6 +1893,131 @@ export default class LLMService {
    */
   public static readonly RECOMMENDED_OLLAMA_NUM_CTX: number = 65536;
 
+  /*
+   * Patterns that indicate a provider error line quotes or echoes request
+   * content rather than stating a plain provider diagnostic (#10457).
+   *
+   * Double quotes, backticks, curly quotes, guillemets, JSON/HTML delimiters,
+   * and request-field references ("messages[1].content", "prompt:") are
+   * treated as unsafe. Single quotes are checked after removing ordinary
+   * English contractions/possessives ("don't", "model's") so plain English
+   * diagnostics survive while single-quoted prompt fragments do not.
+   */
+  private static readonly QUOTED_OR_STRUCTURED_ERROR_PATTERN: RegExp =
+    /["`“”‘’«»{}<>]/;
+
+  private static readonly REQUEST_ECHO_FIELD_PATTERN: RegExp =
+    /\b(?:messages|contents|input|prompt|system|tools)\s*(?:\[|\.\d+\b|:)/i;
+
+  private static readonly CONTRACTION_APOSTROPHE_PATTERN: RegExp =
+    /\b[A-Za-z]+'[A-Za-z]+\b/g;
+
+  private static isSafeProviderErrorFirstLine(
+    firstLine: string,
+    hasMoreLines: boolean,
+  ): boolean {
+    if (!firstLine) {
+      return false;
+    }
+
+    if (hasMoreLines && firstLine.endsWith(":")) {
+      return false;
+    }
+
+    if (this.QUOTED_OR_STRUCTURED_ERROR_PATTERN.test(firstLine)) {
+      return false;
+    }
+
+    if (this.REQUEST_ECHO_FIELD_PATTERN.test(firstLine)) {
+      return false;
+    }
+
+    const withoutContractions: string = firstLine.replace(
+      this.CONTRACTION_APOSTROPHE_PATTERN,
+      "",
+    );
+
+    if (withoutContractions.includes("'")) {
+      return false;
+    }
+
+    return true;
+  }
+
+  private static extractSafeFirstLine(text: string): string | null {
+    const lines: Array<string> = text
+      .split(/\r?\n/)
+      .map((line: string): string => {
+        return line.trim();
+      })
+      .filter((line: string): boolean => {
+        return line.length > 0;
+      });
+
+    if (lines.length === 0) {
+      return null;
+    }
+
+    const firstLine: string = lines[0]!;
+
+    if (!this.isSafeProviderErrorFirstLine(firstLine, lines.length > 1)) {
+      return null;
+    }
+
+    return firstLine;
+  }
+
+  /*
+   * Format a failed LLM call's error for AI Logs (`LlmLog.statusMessage`),
+   * which every Project Owner, Admin, Member and Viewer can read (#10457).
+   *
+   * Keeps OneUptime's own static errors (egress guard, answer-too-large,
+   * context-window overflow) and the provider's first line when it carries no
+   * quoted text, JSON/HTML or echoed request fields ("model not found",
+   * "Incorrect API key provided"). Replaces everything else with
+   * `fallbackMessage` (`LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS`).
+   */
+  public static formatProviderErrorForLog(
+    error: unknown,
+    fallbackMessage: string,
+  ): string {
+    if (
+      error instanceof EgressGuardException ||
+      error instanceof LLMProviderAnswerTooLargeException
+    ) {
+      return error.message;
+    }
+
+    if (error instanceof LLMProviderHTTPException) {
+      const safeLine: string | null = this.extractSafeFirstLine(
+        error.providerMessage,
+      );
+
+      if (!safeLine) {
+        return fallbackMessage;
+      }
+
+      const prefixMatch: RegExpMatchArray | null = error.message.match(
+        /^([^:\n]+ API error: )/,
+      );
+      const prefix: string = prefixMatch ? prefixMatch[1]! : "";
+      const hint: string = error.hint ? `${error.hint} ` : "";
+
+      return `${prefix}${hint}${safeLine}`;
+    }
+
+    const rawMessage: string =
+      error instanceof Error ? error.message : String(error);
+
+    if (rawMessage.includes(this.CONTEXT_WINDOW_OVERFLOW_ERROR)) {
+      return rawMessage;
+    }
+
+    const safeLine: string | null = this.extractSafeFirstLine(rawMessage);
+
+    return safeLine || fallbackMessage;
+  }
+
   /**
    * Handle provider HTTP failures before the decorated provider method
    * rejects. Sanitizing here is important: @CaptureSpan records the exception,

@@ -629,8 +629,42 @@ describe("an invitation to a private status page", () => {
       .mockResolvedValue("https://status.acme.com");
   });
 
-  test("one address added and removed: ten invitations in an hour, then refused before anything is written", async () => {
+  test("one address added and removed within the hour: created every time, emailed and counted once (#10259)", async () => {
     const outcomes: Array<unknown> = await addAndRemove(25);
+
+    expect(
+      outcomes.filter((outcome: unknown): boolean => {
+        return outcome === "sent";
+      }),
+    ).toHaveLength(25);
+    expect(mailsOf(EmailTemplateType.StatusPageWelcomeEmail)).toHaveLength(1);
+    expect(invitationsCountedFor(ADDRESS)).toBe(1);
+    expect(users.inserts).toHaveLength(25);
+
+    // An hour later, the window ends and the next add emails them again.
+    currentTime += 60 * 60 * 1000;
+    await add(privateUser());
+    expect(mailsOf(EmailTemplateType.StatusPageWelcomeEmail)).toHaveLength(2);
+    expect(invitationsCountedFor(ADDRESS)).toBe(1);
+  });
+
+  test("when the person signs in between adds (window ended): ten invitations in an hour, then refused before anything is written", async () => {
+    const outcomes: Array<unknown> = [];
+
+    for (let round: number = 0; round < 15; round++) {
+      try {
+        await add(privateUser());
+        outcomes.push("sent");
+      } catch (err) {
+        outcomes.push(err);
+      }
+
+      users.rows = [];
+      await InvitationEmailWindow.endForStatusPage({
+        statusPageId: new ObjectID(PAGE_ID),
+        email: ADDRESS,
+      });
+    }
 
     expect(
       outcomes.filter((outcome: unknown): boolean => {
@@ -653,7 +687,22 @@ describe("an invitation to a private status page", () => {
       });
     }
 
-    const outcomes: Array<unknown> = await addAndRemove(8);
+    const outcomes: Array<unknown> = [];
+
+    for (let round: number = 0; round < 8; round++) {
+      try {
+        await add(privateUser());
+        outcomes.push("sent");
+      } catch (err) {
+        outcomes.push(err);
+      }
+
+      users.rows = [];
+      await InvitationEmailWindow.endForStatusPage({
+        statusPageId: new ObjectID(PAGE_ID),
+        email: ADDRESS,
+      });
+    }
 
     expect(
       outcomes.filter((outcome: unknown): boolean => {
@@ -682,7 +731,7 @@ describe("an invitation to a private status page", () => {
     expect(invitationsCountedFor(ADDRESS)).toBe(0);
   });
 
-  test("an add whose INSERT fails sends nothing and gives its count back", async () => {
+  test("an add whose INSERT fails sends nothing and gives its count and window back", async () => {
     (users.repository.save as MockedFn).mockRejectedValueOnce(
       new Error("connection lost"),
     );
@@ -691,6 +740,11 @@ describe("an invitation to a private status page", () => {
 
     expect(mailsOf(EmailTemplateType.StatusPageWelcomeEmail)).toHaveLength(0);
     expect(invitationsCountedFor(ADDRESS)).toBe(0);
+
+    // Because the window was released on error, the next add emails them.
+    await add(privateUser());
+    expect(mailsOf(EmailTemplateType.StatusPageWelcomeEmail)).toHaveLength(1);
+    expect(invitationsCountedFor(ADDRESS)).toBe(1);
   });
 
   test("an address invited already to the page is refused as before, and costs it nothing", async () => {

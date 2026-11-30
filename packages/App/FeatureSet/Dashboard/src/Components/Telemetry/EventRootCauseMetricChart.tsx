@@ -6,10 +6,13 @@ import React, {
   useState,
 } from "react";
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
+import { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { ResolvedStateList } from "Common/Utils/ResolvedState";
@@ -98,6 +101,61 @@ export interface RootCauseEventReader {
   readMoments: (eventId: ObjectID) => Promise<RootCauseMoments>;
 }
 
+/*
+ * Whether the reader may read a model's rows, as far as their permissions
+ * say: without a snapshot in hand yet, the server decides (as
+ * ReadMonitorSteps does). Used for a Root Cause card's moments - its state
+ * timeline and the project's states (#10473) - so a role that reads the
+ * event but not its timeline or states is never sent a read the server
+ * will refuse.
+ */
+export function mayReadRootCauseMomentsModel(model: BaseModel): boolean {
+  return (
+    !PermissionGate.hasPermissionSnapshot() ||
+    PermissionGate.check(model, ModelAction.Read).isAllowed
+  );
+}
+
+/*
+ * Reads a moments list best effort (#10473): skips the read when the
+ * reader's permissions already forbid it, and returns empty on failure so
+ * the charts still draw anchored on when the event started.
+ */
+export async function readRootCauseMomentsListBestEffort<T extends BaseModel>(
+  model: T,
+  read: () => Promise<ListResult<T>>,
+): Promise<Array<T>> {
+  if (!mayReadRootCauseMomentsModel(model)) {
+    return [];
+  }
+
+  try {
+    const result: ListResult<T> = await read();
+    return result.data || [];
+  } catch {
+    return [];
+  }
+}
+
+/*
+ * Reads a moments item (an episode's own row) best effort (#10473), so a
+ * failure there never hides the charts either.
+ */
+export async function readRootCauseMomentsItemBestEffort<T extends BaseModel>(
+  model: T,
+  read: () => Promise<T | null>,
+): Promise<T | null> {
+  if (!mayReadRootCauseMomentsModel(model)) {
+    return null;
+  }
+
+  try {
+    return await read();
+  } catch {
+    return null;
+  }
+}
+
 export interface ComponentProps {
   eventId: ObjectID;
   reader: RootCauseEventReader;
@@ -173,10 +231,21 @@ const EventRootCauseMetricChart: FunctionComponent<ComponentProps> = (
       /*
        * The event's moments, read the way its Overview reads them: its
        * state timeline and the project's states. Only for a card there is.
+       * Best effort (#10473): a reader who may read the event but not its
+       * state timeline or the project's states - or a moments read that
+       * fails - still gets the charts anchored on when the event started,
+       * without state markers, rather than an error in their place.
        */
-      const moments: RootCauseMoments = await reader.readMoments(
-        new ObjectID(eventId),
-      );
+      let moments: RootCauseMoments;
+
+      try {
+        moments = await reader.readMoments(new ObjectID(eventId));
+      } catch {
+        moments = {
+          stateTimeline: [],
+          states: [],
+        };
+      }
 
       if (isCancelled) {
         return;

@@ -1,3 +1,4 @@
+import { DataTypeNamer, useDataTypeNamer } from "./IssueDataTypes";
 import {
   DataTypeInfo,
   getBuiltInDataType,
@@ -11,11 +12,12 @@ import React, { FunctionComponent, ReactElement } from "react";
 import { joinList } from "Common/UI/Utils/ListSeparator";
 
 /*
- * The data types found in a store, by the names the catalog gives them
- * (Types/DataSecurity/DataTypeCatalog): the first few, then how many more,
- * so a row of the Data Stores list stays one line. A project's own data
- * type is stored as "custom:<id>" and named as one here; its own page says
- * which.
+ * The data types found in a store, named through useDataTypeNamer (#10458):
+ * the catalog's name for built-in types (in the reader's language), the
+ * project's own name for custom types when the reader may read them, "A
+ * deleted data type" when a custom type was deleted, and "Custom data type"
+ * when custom types are not readable. Shows the first few, then how many
+ * more, so a row of the Data Stores list stays one line.
  */
 
 const CUSTOM_DATA_TYPE_PREFIX: string = "custom:";
@@ -39,11 +41,14 @@ export function getDataTypeName(dataTypeId: string): string | undefined {
 // The names to show for a store's data types: each once, in the store's order.
 export function getDataTypeNames(
   dataTypeIds: ReadonlyArray<string> | undefined | null,
+  namer?: DataTypeNamer | undefined,
 ): Array<string> {
   const names: Array<string> = [];
 
   for (const dataTypeId of dataTypeIds || []) {
-    const name: string = getDataTypeName(dataTypeId) || dataTypeId;
+    const name: string = namer
+      ? namer(dataTypeId)
+      : getDataTypeName(dataTypeId) || dataTypeId;
 
     if (!names.includes(name)) {
       names.push(name);
@@ -63,7 +68,8 @@ const StoreDataTypeList: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const names: Array<string> = getDataTypeNames(props.dataTypeIds);
+  const namer: DataTypeNamer = useDataTypeNamer();
+  const names: Array<string> = getDataTypeNames(props.dataTypeIds, namer);
   const maxVisible: number = props.maxVisible || 3;
 
   if (names.length === 0) {
@@ -85,11 +91,11 @@ const StoreDataTypeList: FunctionComponent<ComponentProps> = (
             key={name}
             text={name}
             /*
-             * A data type's name is OneUptime's own (the catalogue's), not
-             * one a project gave, so it is read in the reader's language,
-             * as the hidden ones in the hover title are.
+             * useDataTypeNamer already translates built-in and fallback names
+             * and keeps a project's own custom data type names as written, so
+             * Pill must not look them up a second time.
              */
-            isUserContent={false}
+            isUserContent={true}
             tone={PillTone.Neutral}
             isDotHidden={true}
           />
@@ -98,11 +104,7 @@ const StoreDataTypeList: FunctionComponent<ComponentProps> = (
       {hidden.length > 0 ? (
         <span
           className="text-xs font-medium text-gray-500"
-          title={joinList(
-            hidden.map((name: string): string => {
-              return translator.translateText(name) || name;
-            }),
-          )}
+          title={joinList(hidden)}
         >
           {translator.translateTemplate("+{{count}}", {
             count: translator.formatNumber(hidden.length),
