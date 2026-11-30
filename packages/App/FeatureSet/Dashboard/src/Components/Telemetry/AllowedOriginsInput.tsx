@@ -180,6 +180,7 @@ const AllowedOriginsInput: FunctionComponent<ComponentProps> = (
           <Input
             type={InputType.TEXT}
             value={draft}
+            ariaLabel={translator.translateText("Allowed Origins")}
             placeholder={
               props.placeholder ||
               "https://app.example.com or app://com.example.mobile"

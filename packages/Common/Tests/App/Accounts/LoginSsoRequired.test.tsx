@@ -875,10 +875,6 @@ describe("the sign-up page (/accounts/register) while the server requires SSO", 
       screen.getByTestId("password"),
       "a long enough passphrase here",
     );
-    await user.type(
-      screen.getByTestId("confirmPassword"),
-      "a long enough passphrase here",
-    );
     await act(async () => {
       await user.click(
         screen.getByRole("button", { name: english.register.submitButton }),
