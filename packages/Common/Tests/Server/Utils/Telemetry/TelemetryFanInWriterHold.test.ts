@@ -581,11 +581,15 @@ describe("reading what the writer said through a job's error", () => {
     expect(isFanInHoldInterrupted(overload)).toBe(false);
   });
 
-  test("an error chain is read through cause, causeError and AggregateError, and a cycle ends it", () => {
+  test("an error chain is read through cause, causeError and an AggregateError's errors, and a cycle ends it", () => {
     const inner: Error = new Error("inner");
     const loop: Error & { cause?: unknown } = new Error("loop");
     loop.cause = loop;
-    const aggregate: AggregateError = new AggregateError([loop, inner], "both");
+    // An AggregateError, as the chain reads it: its `errors`.
+    const aggregate: Error & { errors: Array<unknown> } = Object.assign(
+      new Error("both"),
+      { errors: [loop, inner] },
+    );
 
     expect(
       findInErrorChain(aggregate, (candidate: unknown): boolean => {

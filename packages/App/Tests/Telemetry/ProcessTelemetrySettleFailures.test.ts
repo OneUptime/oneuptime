@@ -212,9 +212,10 @@ describe("a job whose rows were held when its worker began shutting down", () =>
     const job: FakeJob = fakeJob({});
     const before: number = Date.now();
 
+    // As an ingest service rethrows it: wrapped, the writer's error its cause.
     const thrown: unknown = await settle(
       job,
-      new Error("wrapped", {
+      Object.assign(new Error("Failed to flush spans to ClickHouse"), {
         cause: new FanInHoldInterruptedError({
           tableName: "SpanItemV3",
           attempts: 9,
