@@ -210,6 +210,8 @@ const SERVICES_WITH_THEIR_OWN_CHECKS: Record<string, string> = {
     "VMwareVCenterConnection.test.ts (the collection probe: the project's own, or one of a self-hosted instance's global probes; another project's refused, a missing one not found)",
   "VMwareVCenterConnectionTestService.ts":
     "VMwareVCenterConnectionTestService.test.ts (the probe as a vCenter's collection probe; the vCenter read within the test's project, a foreign and a missing one answered alike)",
+  "VMwareHealthRuleOverrideService.ts":
+    "VMwareHealthRuleOverrideService.test.ts (the vCenter read as the caller within the override's project; a foreign, unreadable and missing one answered alike)",
   // Storage array connections a probe reads (Dell PowerMax, #11004), as a vCenter's.
   "StorageArrayConnectionService.ts":
     "StorageArrayConnectionRules.test.ts (the collection probe through assertProbeCanCollect) and StorageArrayConnectionTestService.test.ts (that check run for real: the project's own probe, or one of a self-hosted instance's global probes; another project's refused, a missing one not found)",

@@ -14,6 +14,7 @@ import StatusPageCustomField from "Common/Models/DatabaseModels/StatusPageCustom
 import TeamCustomField from "Common/Models/DatabaseModels/TeamCustomField";
 import TeamMemberCustomField from "Common/Models/DatabaseModels/TeamMemberCustomField";
 import SecurityCaseCustomField from "Common/Models/DatabaseModels/SecurityCaseCustomField";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import DatabaseModels from "Common/Models/DatabaseModels/Index";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -66,6 +67,10 @@ const CUSTOM_FIELD_MODELS: Array<CustomFieldModelUnderTest> = [
   {
     tableName: "SecurityCaseCustomField",
     modelClass: SecurityCaseCustomField,
+  },
+  {
+    tableName: "ServiceCustomField",
+    modelClass: ServiceCustomField,
   },
 ];
 

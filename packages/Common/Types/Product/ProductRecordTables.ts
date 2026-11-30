@@ -548,6 +548,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "OpenStackResource",
   ],
   [ProductKey.VMware]: [
+    "VMwareHealthRuleOverride",
     "VMwareHealthSetting",
     "VMwareResource",
     "VMwareVCenter",

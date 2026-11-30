@@ -229,6 +229,7 @@ describe("the keys presented to OneUptime, at rest", () => {
     "StatusPage.embeddedOverallStatusToken",
     "DataProduct.badgeToken",
     "StatusPageSubscriber.unsubscribeToken",
+    "FormSubmissionFollower.accessToken",
   ];
 
   const HASHED: Array<string> = [

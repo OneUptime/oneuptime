@@ -1,6 +1,9 @@
-import DatabaseService from "./DatabaseService";
+import ProjectReferencesService, {
+  ProjectReferenceWrite,
+} from "./ProjectReferencesService";
 import VMwareResourceService from "./VMwareResourceService";
 import VMwareVCenterService from "./VMwareVCenterService";
+import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import Model from "../../Models/DatabaseModels/VMwareHealthRuleOverride";
 import VMwareResource from "../../Models/DatabaseModels/VMwareResource";
 import VMwareVCenter from "../../Models/DatabaseModels/VMwareVCenter";
@@ -52,15 +55,27 @@ function isScope(value: unknown): value is VMwareHealthRuleScope {
   );
 }
 
-export class Service extends DatabaseService<Model> {
+export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
+  }
+
+  /*
+   * The vCenter is checked here as the caller may read it in this project, so
+   * another project's or an unreadable vCenter is answered alike.
+   */
+  protected override getRelationsCheckedByService(
+    _write?: ProjectReferenceWrite,
+  ): Array<string> {
+    return ["vmwareVCenter"];
   }
 
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    await super.onBeforeCreate(createBy);
+
     const data: Model = createBy.data;
 
     if (!isScope(data.scope)) {
@@ -70,9 +85,17 @@ export class Service extends DatabaseService<Model> {
     const projectId: ObjectID | undefined =
       data.projectId || createBy.props.tenantId;
 
-    if (!projectId || !data.vmwareVCenterId) {
+    const vcenterId: ObjectID | null = RelationIdUtil.readConsistent(
+      data as unknown as Record<string, unknown>,
+      ["vmwareVCenterId", "vmwareVCenter"],
+      "vCenter",
+    );
+
+    if (!projectId || !vcenterId) {
       throw new BadDataException(VMWARE_HEALTH_RULE_OVERRIDE_VCENTER_ERROR);
     }
+
+    data.vmwareVCenterId = vcenterId;
 
     const vcenter: VMwareVCenter | null = await VMwareVCenterService.findOneBy({
       query: {
@@ -177,6 +200,8 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
+    await super.onBeforeUpdate(updateBy);
+
     const data: Record<string, unknown> = updateBy.data as unknown as Record<
       string,
       unknown
