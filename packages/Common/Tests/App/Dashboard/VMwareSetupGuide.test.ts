@@ -39,7 +39,10 @@ import {
   getVMwareSetupGuide,
   resolveVMwareInstallMethod,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/Utils/DocumentationMarkdown";
-import { VMWARE_AGENT_VERSION } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
+import {
+  VMWARE_AGENT_COLLECTOR_VERSION,
+  VMWARE_AGENT_VERSION,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   SETUP_GUIDE_API_KEY_PLACEHOLDER,
   SETUP_GUIDE_URL_PLACEHOLDER,
@@ -1250,15 +1253,17 @@ describe("the install without Docker", () => {
     const image: string =
       composeFile()["services"][VMWARE_AGENT_CONTAINER]["image"];
     expect(image).toBe(
-      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_VERSION}`,
+      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_COLLECTOR_VERSION}`,
     );
     expect(VMWARE_AGENT_COLLECTOR_CONFIG).toContain(
       `      - key: oneuptime.agent.version\n        value: "${VMWARE_AGENT_VERSION}"\n`,
     );
     expect(installCommand.split("\n")).toContain(
-      `VERSION=${VMWARE_AGENT_VERSION}   # the collector release the agent pins`,
+      `VERSION=${VMWARE_AGENT_COLLECTOR_VERSION}   # the collector release the agent pins`,
     );
-    expect(install).toContain(`\`otelcol-contrib\` ${VMWARE_AGENT_VERSION}`);
+    expect(install).toContain(
+      `\`otelcol-contrib\` ${VMWARE_AGENT_COLLECTOR_VERSION}`,
+    );
     // The contrib distribution: the core otelcol build has no vcenter receiver.
     expect(installCommand).toContain(
       `${VMWARE_COLLECTOR_RELEASES_URL}/download/v\${VERSION}/otelcol-contrib_\${VERSION}_linux_\${ARCH}.tar.gz`,
@@ -1835,15 +1840,14 @@ describe("drift guards against agents/VMwareAgent", () => {
     );
   });
 
-  test("the config reports the pin the compose file runs", () => {
+  test("the config reports the pinned agent version and the compose file runs the pinned collector", () => {
     const image: string =
       composeFile()["services"]["oneuptime-vmware-agent"]["image"];
-    expect(image).toMatch(
-      /^otel\/opentelemetry-collector-contrib:\d+\.\d+\.\d+$/,
+    expect(image).toBe(
+      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_COLLECTOR_VERSION}`,
     );
-    const pin: string = image.split(":")[1] as string;
     expect(VMWARE_AGENT_COLLECTOR_CONFIG).toContain(
-      `      - key: oneuptime.agent.version\n        value: "${pin}"\n        action: upsert\n`,
+      `      - key: oneuptime.agent.version\n        value: "${VMWARE_AGENT_VERSION}"\n        action: upsert\n`,
     );
   });
 

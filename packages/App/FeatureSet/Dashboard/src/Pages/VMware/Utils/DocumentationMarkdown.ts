@@ -10,7 +10,7 @@ import {
   shellQuote,
   systemdEnvQuote,
 } from "../../../Components/SetupGuide/SetupGuide";
-import { VMWARE_AGENT_VERSION } from "../../../Components/AgentVersion/AgentKind";
+import { VMWARE_AGENT_COLLECTOR_VERSION } from "../../../Components/AgentVersion/AgentKind";
 import {
   AgentContainerNames,
   getAgentContainerNameRows,
@@ -378,7 +378,7 @@ processors:
       # a newer one is out. Keep it in step with the collector image
       # docker-compose.yml pins.
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.165.1"
         action: upsert
       # Defensive: the native vcenter receiver does not synthesize
       # service.name / service.instance.id, but OTEL_RESOURCE_ATTRIBUTES
@@ -402,7 +402,7 @@ processors:
     # disk datapoints. Splitting would zero counts and flip VMs "off".
     send_batch_size: 8192
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     # The receiver materialises the whole inventory on every collection;
     # 512 MiB leaves ample headroom for vCenters with thousands of VMs.
     limit_mib: 512
@@ -411,9 +411,20 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
       x-oneuptime-ingestion-key: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -496,7 +507,7 @@ WantedBy=multi-user.target
  */
 export function getVMwareNativeInstallCommand(oneuptimeUrl: string): string {
   return `cd "$(mktemp -d)"
-VERSION=${VMWARE_AGENT_VERSION}   # the collector release the agent pins
+VERSION=${VMWARE_AGENT_COLLECTOR_VERSION}   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \\
   ${VMWARE_COLLECTOR_RELEASES_URL}/download/v\${VERSION}/otelcol-contrib_\${VERSION}_linux_\${ARCH}.tar.gz
@@ -884,7 +895,7 @@ function getLinuxServiceStep(context: GuideContext): SetupGuideStep {
     title: "Install the agent",
     description:
       "Download the collector and its files, write the agent's settings and start it as a systemd service.",
-    markdown: `Run these on the Linux machine that will host the agent. They download \`otelcol-contrib\` ${VMWARE_AGENT_VERSION} — the release of the upstream OpenTelemetry Collector the agent pins — with the agent's \`otel-collector-config.yaml\` and its systemd unit from this OneUptime, and install them to \`${VMWARE_AGENT_INSTALL_DIR}\`:
+    markdown: `Run these on the Linux machine that will host the agent. They download \`otelcol-contrib\` ${VMWARE_AGENT_COLLECTOR_VERSION} — the release of the upstream OpenTelemetry Collector the agent pins — with the agent's \`otel-collector-config.yaml\` and its systemd unit from this OneUptime, and install them to \`${VMWARE_AGENT_INSTALL_DIR}\`:
 
 ${codeBlock("bash", getVMwareNativeInstallCommand(context.oneuptimeUrl))}
 

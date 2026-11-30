@@ -55,7 +55,7 @@ services:
       # beside an agent that reports less. Raise it with any change to this
       # file, the collector config or inventory-snapshot.sh, and set it back
       # to the collector's version when `image:` moves on.
-      - APP_VERSION=${APP_VERSION:-0.165.1}
+      - APP_VERSION=${APP_VERSION:-0.165.2}
       # Log operators of your own, for a format the agent does not read: one
       # collector (stanza) operator each, as JSON, which install.sh writes
       # into .env. Named without a value, each is passed only when set, as an

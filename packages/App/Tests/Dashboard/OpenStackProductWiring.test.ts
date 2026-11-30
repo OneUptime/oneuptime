@@ -1376,6 +1376,10 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
   test("every variable the agent reads is documented", () => {
     const names: Set<string> = new Set<string>();
     for (const match of compose.matchAll(/\$\{([A-Z_]+)[:}-]/g)) {
+      // Silent backwards-compatible fallback for ONEUPTIME_INGESTION_KEY (#11671).
+      if (match[1] === "ONEUPTIME_TELEMETRY_INGESTION_KEY") {
+        continue;
+      }
       names.add(match[1] as string);
     }
 
@@ -1483,7 +1487,7 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
     });
 
     expect(command).toContain(`ONEUPTIME_URL=${URL}`);
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
     expect(command).toContain("OPENSTACK_CLOUD_NAME=prod-eu");
     expect(command).toContain("bash install.sh");
   });
@@ -1496,7 +1500,7 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
     });
 
     expect(command).not.toContain(SETUP_GUIDE_API_KEY_PLACEHOLDER);
-    expect(command).not.toContain("ONEUPTIME_TELEMETRY_INGESTION_KEY");
+    expect(command).not.toContain("ONEUPTIME_INGESTION_KEY");
   });
 
   test("no credential is ever put on a command line", () => {

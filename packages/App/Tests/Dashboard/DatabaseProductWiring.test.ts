@@ -744,9 +744,7 @@ describe("the install guide embeds the real agent configuration", () => {
     expect(builder).toContain("DATABASE_AGENT_CONFIGS[data.engine]");
     expect(builder).toContain("DATABASE_AGENT_DOCKER_COMPOSE");
     expect(builder).toContain("ONEUPTIME_URL=${data.oneuptimeUrl}");
-    expect(builder).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}",
-    );
+    expect(builder).toContain("ONEUPTIME_INGESTION_KEY=${data.apiKey}");
     expect(builder).not.toContain("<YOUR_API_KEY>");
   });
 });
