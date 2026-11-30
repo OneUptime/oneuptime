@@ -368,5 +368,17 @@ export function createSpanExportProcessor(data: {
     ),
   };
 
-  return new BatchSpanProcessor(data.exporter, config);
+  const processor: BatchSpanProcessor = new BatchSpanProcessor(
+    data.exporter,
+    config,
+  );
+
+  const originalShutdown: () => Promise<void> =
+    processor.shutdown.bind(processor);
+  processor.shutdown = async (): Promise<void> => {
+    reporter.flush();
+    return originalShutdown();
+  };
+
+  return processor;
 }

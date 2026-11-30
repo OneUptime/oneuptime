@@ -1,5 +1,8 @@
 import { LogLevel } from "../EnvironmentConfig";
-import OneUptimeTelemetry, { TelemetryLogger } from "./Telemetry";
+import OneUptimeTelemetry, {
+  TelemetryCounter,
+  TelemetryLogger,
+} from "./Telemetry";
 import TelemetryContext from "./Telemetry/TelemetryContext";
 import ErrorClassResolver from "./Telemetry/ErrorClassResolver";
 import ErrorClass, {
@@ -97,9 +100,55 @@ export default class logger {
   private static readonly maxRecentLogs: number = 1000;
   private static readonly recentLogTrimSlack: number = 256;
   private static readonly maxRecentLogMessageLength: number = 4000;
+  private static logCountCounter: TelemetryCounter | null = null;
+
+  private static severityTextFor(severityNumber: SeverityNumber): string {
+    if (severityNumber >= SeverityNumber.FATAL) {
+      return "FATAL";
+    }
+    if (severityNumber >= SeverityNumber.ERROR) {
+      return "ERROR";
+    }
+    if (severityNumber >= SeverityNumber.WARN) {
+      return "WARN";
+    }
+    if (severityNumber >= SeverityNumber.INFO) {
+      return "INFO";
+    }
+    if (severityNumber >= SeverityNumber.DEBUG) {
+      return "DEBUG";
+    }
+    return "TRACE";
+  }
+
+  private static incrementLogCounter(severityText: string): void {
+    try {
+      if (
+        typeof OneUptimeTelemetry.isMetricsEnabled !== "function" ||
+        !OneUptimeTelemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      if (!this.logCountCounter) {
+        this.logCountCounter = OneUptimeTelemetry.getCounter({
+          name: "oneuptime.log.count",
+          description:
+            "Number of log records emitted by this service, partitioned by severity.",
+          unit: "1",
+        });
+      }
+
+      this.logCountCounter.add(1, {
+        severity: severityText.toLowerCase(),
+      });
+    } catch {
+      // Metrics must never break logging.
+    }
+  }
 
   // `body` has already been through redactBody -- see the level methods.
-  private static record(level: string, body: LogBody): string {
+  private static record(level: string, body: LogBody): string | undefined {
     try {
       const message: string = this.serializeRedactedBody(body);
 
@@ -127,7 +176,7 @@ export default class logger {
       return message;
     } catch {
       // Never let log capture break the app.
-      return "";
+      return undefined;
     }
   }
 
@@ -264,36 +313,56 @@ export default class logger {
   }
 
   private static sanitizeAttributes(
-    attributes?: LogAttributes,
+    ambient?: LogAttributes,
+    explicit?: LogAttributes,
   ): Record<string, string | number | boolean> | undefined {
-    if (!attributes) {
+    if (!ambient && !explicit) {
       return undefined;
     }
 
-    try {
-      const sanitized: Record<string, string | number | boolean> = {};
+    const sanitized: Record<string, string | number | boolean> = {};
 
-      for (const key in attributes) {
-        const value: string | number | boolean | undefined = attributes[key];
-
-        if (value === undefined || value === null) {
-          continue;
-        }
-
-        // Attributes are a log sink too, and they travel to telemetry verbatim.
-        if (isSensitiveLogKey(key, value)) {
-          sanitized[key] = REDACTED;
-        } else if (typeof value === "string") {
-          sanitized[key] = LogSecretValues.hideInText(redactLogString(value));
-        } else {
-          sanitized[key] = value;
-        }
+    const copyFrom: (source?: LogAttributes) => void = (
+      source?: LogAttributes,
+    ): void => {
+      if (!source) {
+        return;
       }
 
-      return Object.keys(sanitized).length > 0 ? sanitized : undefined;
-    } catch {
-      return undefined;
-    }
+      let keys: Array<string>;
+      try {
+        keys = Object.keys(source);
+      } catch {
+        return;
+      }
+
+      for (const key of keys) {
+        try {
+          const value: string | number | boolean | undefined = source[key];
+
+          if (value === undefined || value === null) {
+            continue;
+          }
+
+          // Attributes are a log sink too, and they travel to telemetry verbatim.
+          if (isSensitiveLogKey(key, value)) {
+            sanitized[key] = REDACTED;
+          } else if (typeof value === "string") {
+            sanitized[key] = LogSecretValues.hideInText(redactLogString(value));
+          } else {
+            sanitized[key] = value;
+          }
+        } catch {
+          // One unserializable attribute must not drop requestId/projectId/error.class.
+          sanitized[key] = REDACTED;
+        }
+      }
+    };
+
+    copyFrom(ambient);
+    copyFrom(explicit);
+
+    return Object.keys(sanitized).length > 0 ? sanitized : undefined;
   }
 
   public static info(message: LogBody, attributes?: LogAttributes): void {
@@ -305,7 +374,7 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.info(body);
 
-      const serialized: string = this.record("INFO", body);
+      const serialized: string | undefined = this.record("INFO", body);
 
       this.emitRedacted(body, SeverityNumber.INFO, attributes, serialized);
     }
@@ -369,7 +438,7 @@ export default class logger {
         // eslint-disable-next-line no-console
         console.warn(body);
 
-        const serializedWarn: string = this.record("WARN", body);
+        const serializedWarn: string | undefined = this.record("WARN", body);
 
         this.emitRedacted(
           body,
@@ -387,12 +456,35 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.error(body);
 
-      const serializedError: string = this.record("ERROR", body);
+      const serializedError: string | undefined = this.record("ERROR", body);
+
+      /*
+       * Preserve structured exception details for actionable ERROR logs when
+       * an Error/Exception object was passed directly — serializeRedactedBody
+       * keeps body concise (just the message) while OTLP log attributes retain
+       * exception.type and exception.stacktrace (redacted via sanitizeAttributes).
+       * Never attached on the demoted WARN branch above.
+       */
+      const errorDetails: LogAttributes = {};
+      if (body instanceof Error) {
+        const errorType: string =
+          body.name && body.name !== "Error"
+            ? body.name
+            : body.constructor?.name || "Error";
+        if (!attributes?.["exception.type"]) {
+          errorDetails["exception.type"] = errorType;
+        }
+        if (body.stack && !attributes?.["exception.stacktrace"]) {
+          errorDetails["exception.stacktrace"] =
+            body.stack.length > 8000 ? body.stack.substring(0, 8000) : body.stack;
+        }
+      }
 
       this.emitRedacted(
         body,
         SeverityNumber.ERROR,
         {
+          ...errorDetails,
           ...(attributes || {}),
           [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
         },
@@ -414,7 +506,7 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.warn(body);
 
-      const serialized: string = this.record("WARN", body);
+      const serialized: string | undefined = this.record("WARN", body);
 
       this.emitRedacted(body, SeverityNumber.WARN, attributes, serialized);
     }
@@ -429,7 +521,7 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.debug(body);
 
-      const serialized: string = this.record("DEBUG", body);
+      const serialized: string | undefined = this.record("DEBUG", body);
 
       this.emitRedacted(body, SeverityNumber.DEBUG, attributes, serialized);
     }
@@ -438,12 +530,15 @@ export default class logger {
   public static emit(data: {
     body: LogBody;
     severityNumber: SeverityNumber;
+    severityText?: string | undefined;
     attributes?: LogAttributes | undefined;
   }): void {
     this.emitRedacted(
       this.redactBody(data.body),
       data.severityNumber,
       data.attributes,
+      undefined,
+      data.severityText,
     );
   }
 
@@ -453,7 +548,13 @@ export default class logger {
     severityNumber: SeverityNumber,
     attributes?: LogAttributes | undefined,
     preSerializedBody?: string | undefined,
+    explicitSeverityText?: string | undefined,
   ): void {
+    const severityText: string =
+      explicitSeverityText || this.severityTextFor(severityNumber);
+
+    this.incrementLogCounter(severityText);
+
     try {
       const logger: TelemetryLogger | null = OneUptimeTelemetry.getLogger();
 
@@ -466,14 +567,12 @@ export default class logger {
        * monitorId, requestId, ...) into every log record. Attributes passed
        * explicitly to the log call take precedence over the ambient context.
        */
-      const mergedAttributes: LogAttributes = {
-        ...TelemetryContext.getAttributes(),
-        ...(attributes || {}),
-      };
-
       const sanitizedAttributes:
         | Record<string, string | number | boolean>
-        | undefined = this.sanitizeAttributes(mergedAttributes);
+        | undefined = this.sanitizeAttributes(
+        TelemetryContext.getAttributes(),
+        attributes,
+      );
 
       logger.emit({
         body:
@@ -481,6 +580,7 @@ export default class logger {
             ? preSerializedBody
             : this.serializeRedactedBody(body),
         severityNumber: severityNumber,
+        severityText: severityText,
         ...(sanitizedAttributes ? { attributes: sanitizedAttributes } : {}),
       });
     } catch {
@@ -497,9 +597,9 @@ export default class logger {
       // eslint-disable-next-line no-console
       console.trace(body);
 
-      const serialized: string = this.record("TRACE", body);
+      const serialized: string | undefined = this.record("TRACE", body);
 
-      this.emitRedacted(body, SeverityNumber.DEBUG, attributes, serialized);
+      this.emitRedacted(body, SeverityNumber.TRACE, attributes, serialized);
     }
   }
 }

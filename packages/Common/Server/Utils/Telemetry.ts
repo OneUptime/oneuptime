@@ -26,7 +26,6 @@ import { AWSXRayIdGenerator } from "@opentelemetry/id-generator-aws-xray";
 import { CompressionAlgorithm } from "@opentelemetry/otlp-exporter-base";
 import { Resource, resourceFromAttributes } from "@opentelemetry/resources";
 import {
-  BatchLogRecordProcessor,
   LoggerProvider,
   LogRecordProcessor,
   type LoggerProviderConfig,
@@ -49,6 +48,7 @@ import logger, { EXTERNAL_FAULT } from "./Logger";
 import GracefulShutdown, { ShutdownPriority } from "./GracefulShutdown";
 import ContextSpanProcessor from "./Telemetry/ContextSpanProcessor";
 import { createSpanExportProcessor } from "./Telemetry/SpanExportQueue";
+import { createLogExportProcessor } from "./Telemetry/LogExportQueue";
 import ErrorClassResolver from "./Telemetry/ErrorClassResolver";
 import { isAnsweredAsClientRefusal } from "./ClientRefusal";
 import ErrorClass, {
@@ -115,6 +115,8 @@ export default class Telemetry {
   public static sdk: opentelemetry.NodeSDK | null = null;
 
   public static logger: Logger | null = null;
+
+  private static cachedLoggerProvider: LoggerProvider | null = null;
 
   public static meter: Meter | null = null;
 
@@ -184,13 +186,14 @@ export default class Telemetry {
   }
 
   public static getOtlpEndpoint(): URL | null {
-    if (!process.env["OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT"]) {
+    const raw: string | undefined =
+      process.env["OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT"]?.trim();
+
+    if (!raw) {
       return null;
     }
 
-    return URL.fromString(
-      process.env["OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT"] || "",
-    );
+    return URL.fromString(raw);
   }
 
   public static getOltpLogsEndpoint(): URL | null {
@@ -200,7 +203,7 @@ export default class Telemetry {
       return null;
     }
 
-    return URL.fromString(oltpEndpoint.toString() + "/v1/logs");
+    return oltpEndpoint.addRoute("/v1/logs");
   }
 
   public static getOltpMetricsEndpoint(): URL | null {
@@ -210,7 +213,7 @@ export default class Telemetry {
       return null;
     }
 
-    return URL.fromString(oltpEndpoint.toString() + "/v1/metrics");
+    return oltpEndpoint.addRoute("/v1/metrics");
   }
 
   public static getOltpTracesEndpoint(): URL | null {
@@ -220,7 +223,28 @@ export default class Telemetry {
       return null;
     }
 
-    return URL.fromString(oltpEndpoint.toString() + "/v1/traces");
+    return oltpEndpoint.addRoute("/v1/traces");
+  }
+
+  private static readBoundedEnvMs(
+    envName: string,
+    defaultValue: number,
+    min: number,
+    max: number,
+  ): number {
+    const raw: string | undefined = process.env[envName]?.trim();
+
+    if (!raw) {
+      return defaultValue;
+    }
+
+    const parsed: number = Number(raw);
+
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return defaultValue;
+    }
+
+    return Math.min(max, Math.max(min, Math.floor(parsed)));
   }
 
   public static getResource(data: { serviceName: string }): Resource {
@@ -243,6 +267,7 @@ export default class Telemetry {
       [ATTR_SERVICE_NAME]: data.serviceName,
       [ATTR_SERVICE_VERSION]: AppVersion,
       ["deployment.environment"]: Env,
+      ["deployment.environment.name"]: Env,
     });
   }
 
@@ -300,15 +325,53 @@ export default class Telemetry {
           compression: CompressionAlgorithm.GZIP,
         }) as unknown as PushMetricExporter;
 
+        const exportIntervalMillis: number = this.readBoundedEnvMs(
+          "OTEL_METRIC_EXPORT_INTERVAL",
+          60_000,
+          1_000,
+          600_000,
+        );
+        const exportTimeoutMillis: number = Math.min(
+          exportIntervalMillis,
+          this.readBoundedEnvMs(
+            "OTEL_METRIC_EXPORT_TIMEOUT",
+            30_000,
+            1_000,
+            300_000,
+          ),
+        );
+
         /*
          * No aggregation-selector shim is needed anymore: the OTLP metric
          * exporter and the sdk-metrics package now come from the same release
          * line, so the exporter's default selector already matches the SDK.
+         * Raise the default per-instrument cardinality limit above the SDK's
+         * 2,000 so multi-route HTTP/DB/ingest instruments do not silently
+         * overflow into otel.metric.overflow.
          */
         this.metricReader = new PeriodicExportingMetricReader({
           exporter: metricExporter,
+          exportIntervalMillis: exportIntervalMillis,
+          exportTimeoutMillis: exportTimeoutMillis,
+          cardinalityLimits: {
+            default: 5_000,
+          },
         });
       }
+
+      /*
+       * Build the MeterProvider before the span/log export queues so both
+       * SpanExportQueue and LogExportQueue can register their self-observability
+       * drop/queue metrics on the live provider. Also clear any pre-init
+       * cached meter so instruments created after init() bind to the real
+       * MeterProvider rather than a pre-init no-op meter.
+       */
+      this.meter = null;
+      if (this.metricReader && this.meterProvider) {
+        this.meterProvider = null;
+      }
+      const meterProvider: MeterProvider = this.getMeterProvider();
+      this.getMeter();
 
       const resource: Resource = this.getResource({
         serviceName: data.serviceName,
@@ -335,23 +398,32 @@ export default class Telemetry {
         });
 
         logRecordProcessors.push(
-          new BatchLogRecordProcessor({ exporter: logExporter }),
+          createLogExportProcessor({
+            exporter: logExporter,
+            meterProvider: meterProvider,
+          }),
         );
       }
 
       if (logRecordProcessors.length > 0) {
         const loggerProviderConfig: LoggerProviderConfig & {
           processors?: Array<LogRecordProcessor>;
+          meterProvider?: MeterProvider;
         } = {
           resource: loggerProviderResource,
           processors: logRecordProcessors,
+          meterProvider: meterProvider,
         };
 
         this.loggerProvider = new LoggerProvider(loggerProviderConfig);
+        this.cachedLoggerProvider = this.loggerProvider;
+        this.logger = this.loggerProvider.getLogger("default");
 
         logs.setGlobalLoggerProvider(this.loggerProvider);
       } else {
         this.loggerProvider = null;
+        this.cachedLoggerProvider = null;
+        this.logger = null;
       }
 
       this.warnAboutUnreadableHeaders(headersRead);
@@ -381,6 +453,16 @@ export default class Telemetry {
         traceExporter || this.metricReader || logRecordProcessors.length > 0,
       );
 
+      /*
+       * Explicitly pass empty arrays for signals managed directly by
+       * Telemetry (metrics via this.meterProvider, logs via
+       * this.loggerProvider) or disabled (traces when traceExporter is
+       * undefined). Leaving metricReaders, spanProcessors or
+       * logRecordProcessors undefined causes NodeSDK to fall back to
+       * OTEL_*_EXPORTER defaults ("otlp" -> http://localhost:4318),
+       * spawning rogue background exporters and timers or a duplicate
+       * LoggerProvider over the same processor instances.
+       */
       const nodeSdkConfiguration: Partial<opentelemetry.NodeSDKConfiguration> =
         {
           idGenerator: new AWSXRayIdGenerator(),
@@ -388,64 +470,36 @@ export default class Telemetry {
           resource:
             loggerProviderResource as unknown as opentelemetry.NodeSDKConfiguration["resource"],
           autoDetectResources: hasAnyExporter,
+          metricReaders: [],
+          spanProcessors: traceExporter
+            ? [
+                new ContextSpanProcessor(),
+                createSpanExportProcessor({
+                  exporter: traceExporter,
+                  meterProvider: meterProvider,
+                }),
+              ]
+            : [],
+          logRecordProcessors: [],
         };
-
-      /*
-       * Only attach ContextSpanProcessor and the BatchSpanProcessor when a
-       * trace exporter is configured. Registering a span processor without an
-       * exporter still installs a live BasicTracerProvider with AlwaysOnSampler,
-       * allocating real spans and random IDs on every queue job and span helper
-       * even when tracing is turned off.
-       */
-      if (traceExporter) {
-        /*
-         * Not the SDK's default queue: it dropped worker jobs' spans, roots
-         * included, without a word. SpanExportQueue sets larger limits
-         * (OTEL_BSP_* override them) and counts and logs every drop.
-         */
-        nodeSdkConfiguration.spanProcessors = [
-          new ContextSpanProcessor(),
-          createSpanExportProcessor({
-            exporter: traceExporter,
-            meterProvider: this.getMeterProvider(),
-          }),
-        ];
-      }
-
-      /*
-       * We will skip this becasue we're attachng this metric reader to the meter provider later.
-       * if (this.metricReader) {
-       *   nodeSdkConfiguration.metricReader = this.metricReader;
-       * }
-       */
-
-      if (logRecordProcessors.length > 0) {
-        (
-          nodeSdkConfiguration as opentelemetry.NodeSDKConfiguration & {
-            logRecordProcessors?: Array<LogRecordProcessor>;
-          }
-        ).logRecordProcessors = logRecordProcessors;
-      }
 
       const sdk: opentelemetry.NodeSDK = new opentelemetry.NodeSDK(
         nodeSdkConfiguration,
       );
 
-      this.getMeterProvider();
-      this.getMeter();
-
       /*
-       * Flush traces / metrics / logs last (Telemetry tier) so spans and logs
-       * emitted by the rest of the shutdown still get exported. GracefulShutdown
-       * owns process.exit now — this handler must NOT call it itself, or it
-       * would race the other tiers and abandon the datastore pools (the exact
-       * bug this replaced).
+       * Flush traces / metrics / logs last (Telemetry tier) so spans, metrics
+       * and logs emitted by the rest of the shutdown still get exported.
+       * Telemetry owns meterProvider and loggerProvider directly (outside
+       * NodeSDK), so all three must be shut down here — otherwise the final
+       * metric export interval and buffered logs are lost on process exit.
+       * GracefulShutdown owns process.exit — this handler must NOT call it.
        */
       GracefulShutdown.registerHandler(
         "Telemetry",
         ShutdownPriority.Telemetry,
-        () => {
-          return sdk.shutdown();
+        async (): Promise<void> => {
+          await this.shutdown();
         },
       );
 
@@ -464,12 +518,37 @@ export default class Telemetry {
     return this.sdk;
   }
 
+  public static async shutdown(): Promise<void> {
+    RuntimeMetrics.shutdown();
+
+    const shutdownTasks: Array<Promise<void>> = [];
+
+    if (this.sdk) {
+      shutdownTasks.push(this.sdk.shutdown());
+    }
+
+    if (this.meterProvider) {
+      shutdownTasks.push(this.meterProvider.shutdown());
+    }
+
+    if (this.loggerProvider) {
+      shutdownTasks.push(this.loggerProvider.shutdown());
+    }
+
+    await Promise.allSettled(shutdownTasks);
+  }
+
   public static getLogger(): Logger | null {
     if (!this.loggerProvider) {
       return null;
     }
 
-    return this.loggerProvider.getLogger("default");
+    if (!this.logger || this.cachedLoggerProvider !== this.loggerProvider) {
+      this.cachedLoggerProvider = this.loggerProvider;
+      this.logger = this.loggerProvider.getLogger("default");
+    }
+
+    return this.logger;
   }
 
   public static getMeterProvider(): MeterProvider {

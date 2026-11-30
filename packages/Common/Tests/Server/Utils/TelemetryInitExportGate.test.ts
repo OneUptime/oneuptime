@@ -32,6 +32,9 @@ const mockExporterConfigs: {
 } = { traces: [], metrics: [], logs: [] };
 
 const mockSdkStarts: { count: number } = { count: 0 };
+const mockSdkConfigs: Array<Record<string, unknown>> = [];
+const mockSdkShutdowns: { count: number } = { count: 0 };
+const mockRuntimeShutdowns: { count: number } = { count: 0 };
 
 // What the stand-in log exporter was handed: the records OneUptime exports.
 interface ExportedLogRecord {
@@ -126,11 +129,16 @@ jest.mock("@opentelemetry/sdk-node", () => {
   return {
     ...actual,
     NodeSDK: class {
+      public constructor(config?: Record<string, unknown>) {
+        mockSdkConfigs.push(config || {});
+      }
+
       public start(): void {
         mockSdkStarts.count++;
       }
 
       public shutdown(): Promise<void> {
+        mockSdkShutdowns.count++;
         return Promise.resolve();
       }
     },
@@ -159,6 +167,9 @@ jest.mock("../../../Server/Utils/Telemetry/RuntimeMetrics", () => {
     default: {
       init: (): void => {
         return undefined;
+      },
+      shutdown: (): void => {
+        mockRuntimeShutdowns.count++;
       },
     },
   };
@@ -246,6 +257,9 @@ beforeEach(() => {
   mockExporterConfigs.metrics.length = 0;
   mockExporterConfigs.logs.length = 0;
   mockSdkStarts.count = 0;
+  mockSdkConfigs.length = 0;
+  mockSdkShutdowns.count = 0;
+  mockRuntimeShutdowns.count = 0;
   mockExportedLogs.length = 0;
 
   delete process.env[ENDPOINT];
@@ -752,5 +766,39 @@ describe("Telemetry.init with headers in the OpenTelemetry standard's own variab
         "Header 1 has no '=' between a name and a value. " +
         "Write each header as name=value, and separate headers with ';' (or ',' as in OTEL_EXPORTER_OTLP_HEADERS).",
     ]);
+  });
+});
+
+describe("Telemetry.init NodeSDK isolation and shutdown flushing", () => {
+  test("passes explicit empty arrays to NodeSDK for disabled or self-managed signals so no rogue localhost:4318 exporters spawn", () => {
+    Telemetry.init({ serviceName: "app" });
+
+    expect(mockSdkConfigs).toHaveLength(1);
+    expect(mockSdkConfigs[0]?.["metricReaders"]).toEqual([]);
+    expect(mockSdkConfigs[0]?.["spanProcessors"]).toEqual([]);
+    expect(mockSdkConfigs[0]?.["logRecordProcessors"]).toEqual([]);
+  });
+
+  test("Telemetry.shutdown flushes sdk, meterProvider, loggerProvider and stops runtime metrics", async () => {
+    process.env[ENDPOINT] = "https://collector.example.com/otlp";
+    process.env[HEADERS] = "x-oneuptime-token=key";
+
+    Telemetry.init({ serviceName: "app" });
+
+    const meterShutdownSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      internals.meterProvider!,
+      "shutdown",
+    );
+    const loggerShutdownSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      internals.loggerProvider!,
+      "shutdown",
+    );
+
+    await Telemetry.shutdown();
+
+    expect(mockSdkShutdowns.count).toBe(1);
+    expect(mockRuntimeShutdowns.count).toBe(1);
+    expect(meterShutdownSpy).toHaveBeenCalledTimes(1);
+    expect(loggerShutdownSpy).toHaveBeenCalledTimes(1);
   });
 });
