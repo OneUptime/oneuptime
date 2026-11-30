@@ -2962,10 +2962,9 @@ export default class StatusPage extends BaseModel {
 
   /*
    * The monitor statuses that count as downtime on the page: a setting, which
-   * whoever creates the page may choose (#8907), as whoever edits it may. It
-   * is OneUptime's only when the create names none: StatusPageService
-   * .onBeforeCreate then fills in every status of the project that is not
-   * operational.
+   * whoever creates or edits the page may choose (#8907, #8939). When a create
+   * names none, StatusPageService.onBeforeCreate fills in every status of the
+   * project that is not operational.
    */
   @ColumnAccessControl({
     create: [
@@ -3000,7 +2999,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.EntityArray,
     modelType: MonitorStatus,
     isDefaultValueColumn: true,
-    computed: true,
     title: "Downtime Monitor Statuses",
     description:
       'List of monitors statuses that are considered as "down" for this status page.',

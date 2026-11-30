@@ -620,9 +620,10 @@ describe("an incident template", () => {
 });
 
 /*
- * The three computed columns a creator still chooses
+ * The computed column a creator still chooses
  * (ComputedColumnsFollowTheirCreateList's CHOSEN_ON_CREATE), as the product
- * sends them: asked of what the caller sent, before any hook runs.
+ * sends it, plus the settings that dropped computed: true (#8939): asked of
+ * what the caller sent, before any hook runs.
  */
 describe("what a creator still chooses", () => {
   function sentBy(
@@ -687,7 +688,7 @@ describe("what a creator still chooses", () => {
       Permission.CreateServiceLevelObjective,
     ],
   ] as Array<[string, DatabaseBaseModelType, Permission]>)(
-    "the statuses that count as down on %s are its creator's to pick",
+    "the statuses that count as down on %s are ordinary settings its creator may pick (#8939)",
     (
       _what: string,
       modelType: DatabaseBaseModelType,
@@ -703,8 +704,20 @@ describe("what a creator still chooses", () => {
         [permission],
       );
 
-      expect(taken).toEqual(["downtimeMonitorStatuses"]);
+      // No longer computed: checkComputedColumnsSentOnCreate leaves it untouched.
+      expect(taken).toEqual([]);
       expect(record["downtimeMonitorStatuses"]).toBe(statuses);
+
+      // Ordinary column access control lets the creator write it.
+      expect(() => {
+        ColumnPermissions.checkDataColumnPermissions(
+          modelType,
+          record as unknown as BaseModel,
+          member([permission]),
+          DatabaseRequestType.Create,
+          [],
+        );
+      }).not.toThrow();
     },
   );
 });

@@ -99,7 +99,7 @@ https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
 | `application/cloudevents+json` 、またはほかの `+json` 型 | 解析された JSON。Azure Event Grid は CloudEvents をこの形で配信します。 |
 | それ以外、またはなし | 空のボディ (`{}`)。そのため `requestBody` への参照はどれも解決されず、テンプレートではそのまま残ります。 |
 
-最大 50 MB のボディを受け付け、それより大きいものは `413` で拒否されます。ボディを `Content-Encoding: gzip` で圧縮しないでください。JSON として保存されず、その中へのパスが解決されなくなります。
+最大 50 MB のボディを受け付け、それより大きいものは `413` で拒否されます。`Content-Encoding: gzip` で圧縮されたボディは（最大 50 MB まで）解凍され、非圧縮のボディと同様にコンテンツタイプに従って読み取られます。
 
 ### ハートビートを送る
 

@@ -398,6 +398,85 @@ describe("redactLogString", () => {
   });
 });
 
+describe('flattened JSON "code" members (#10391)', () => {
+  it.each([
+    "AuthorizationFailed",
+    "ResourceNotFound",
+    "SubscriptionNotFound",
+    "RequestDisallowedByPolicy",
+    "BadRequest",
+    "ServerBusy",
+    "ECONNREFUSED",
+    "A".repeat(31),
+  ])(
+    "keeps short identifier error code %s readable in JSON",
+    (code: string) => {
+      const message: string = `Azure request failed with HTTP 403: {"error":{"code":"${code}","message":"Access denied."}}`;
+
+      expect(redactLogString(message)).toBe(message);
+      expect(redactLogString(`{"Code": "${code}"}`)).toBe(
+        `{"Code": "${code}"}`,
+      );
+    },
+  );
+
+  it("keeps an empty code string unchanged", () => {
+    const message: string = '{"error":{"code":"","message":"Unknown"}}';
+
+    expect(redactLogString(message)).toBe(message);
+  });
+
+  it("redacts OAuth authorization codes, TOTPs, numeric codes and long opaque codes in JSON", () => {
+    for (const secretCode of [
+      "4/0Adeu5BW_exampleOAuthAuthorizationCodeValue",
+      "0.AAAA" + SENTINEL,
+      "123456",
+      "429",
+      "A".repeat(32),
+      "abc-def",
+      "abc_def",
+      `abc\\"def`,
+    ]) {
+      const input: string = `{"code":"${secretCode}","state":"ok"}`;
+      const output: string = redactLogString(input);
+
+      expect({ secretCode, output }).toEqual({
+        secretCode,
+        output: `{"code":"${REDACTED}","state":"ok"}`,
+      });
+    }
+  });
+
+  it.each(["pin", "otp", "totp", "PIN", "OTP", "TOTP"])(
+    "still always redacts %s in JSON even when the value looks like a short identifier",
+    (key: string) => {
+      const input: string = `{"${key}":"AuthorizationFailed","ok":true}`;
+
+      expect(redactLogString(input)).toBe(`{"${key}":"${REDACTED}","ok":true}`);
+    },
+  );
+
+  it("keeps reading hostile flattened JSON code strings in linear time", () => {
+    const length: number = 400000;
+
+    for (const text of [
+      `"code":"${"a".repeat(length)}`,
+      `"code":"AuthorizationFailed",`.repeat(Math.floor(length / 29)),
+      `"code":"123456",`.repeat(Math.floor(length / 16)),
+      `"code"${" ".repeat(length)}`,
+    ]) {
+      const timed: FastestRun<void> = fastestRun({
+        run: (): void => {
+          redactLogString(text);
+        },
+        limitInMs: 2000,
+      });
+
+      expect(timed.inMs).toBeLessThan(2000);
+    }
+  });
+});
+
 /*
  * A Cloud AI agent's own key (Types/CloudConnection/CloudAiAgentKey) names
  * itself: ouca_, its cloud account's id, then 64 hex digits. Its secret goes

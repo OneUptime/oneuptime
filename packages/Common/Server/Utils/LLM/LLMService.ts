@@ -1314,6 +1314,13 @@ export default class LLMService {
       retryOnlyOnRetryableErrors: true,
       totalTimeoutInMs: this.getRetryDeadlineInMs(data.request, timeoutInMs),
       timeout: timeoutInMs,
+      /*
+       * Hard per-attempt wall-clock deadline: axios's `timeout` becomes an
+       * idle socket timeout once headers arrive, so a provider that trickles a
+       * byte at a time would otherwise hold the request open indefinitely
+       * (#8970).
+       */
+      abortAttemptOnTimeout: true,
     };
   }
 
@@ -2087,6 +2094,14 @@ export default class LLMService {
     );
   }
 
+  private static formatTimeoutDuration(timeoutInMs: number): string {
+    const seconds: number = Math.round(timeoutInMs / 1000);
+
+    return seconds >= 1
+      ? `${seconds} second${seconds === 1 ? "" : "s"}`
+      : `${timeoutInMs} ms`;
+  }
+
   private static describeTransportFailure(
     error: unknown,
     timeoutInMs: number | undefined,
@@ -2109,13 +2124,20 @@ export default class LLMService {
         return "the LLM provider did not respond in time";
       }
 
-      const seconds: number = Math.round(timeoutInMs / 1000);
+      return `the LLM provider did not respond within ${this.formatTimeoutDuration(
+        timeoutInMs,
+      )}`;
+    }
 
-      return `the LLM provider did not respond within ${
-        seconds >= 1
-          ? `${seconds} second${seconds === 1 ? "" : "s"}`
-          : `${timeoutInMs} ms`
-      }`;
+    // Hard per-attempt abort when an answer trickles past Response Timeout (#8970).
+    if (code === "ERR_CANCELED" || message.includes("canceled")) {
+      if (!timeoutInMs) {
+        return "the LLM provider did not finish answering in time";
+      }
+
+      return `the LLM provider did not finish answering within ${this.formatTimeoutDuration(
+        timeoutInMs,
+      )}`;
     }
 
     if (code === "ETIMEDOUT" || code === "ESOCKETTIMEDOUT") {

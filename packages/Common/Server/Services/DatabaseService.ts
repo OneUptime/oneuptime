@@ -6867,7 +6867,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     props: DatabaseCommonInteractionProps,
   ): boolean {
     return Boolean(
-      this.model.enableRealtimeEventsOn?.delete &&
+      this.getModel().enableRealtimeEventsOn?.delete &&
         (props.tenantId || this.getModel().getTenantColumn()),
     );
   }
@@ -11384,23 +11384,21 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         (deleteBy.props.tenantId || this.getModel().getTenantColumn())
       ) {
         for (const item of items) {
-          if (this.getModel().enableWorkflowOn?.create) {
-            let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
+          let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
 
-            if (!tenantId && this.getModel().getTenantColumn()) {
-              tenantId = item.getValue<ObjectID>(
-                this.getModel().getTenantColumn()!,
-              );
-            }
+          if (!tenantId && this.getModel().getTenantColumn()) {
+            tenantId = item.getValue<ObjectID>(
+              this.getModel().getTenantColumn()!,
+            );
+          }
 
-            if (tenantId) {
-              // Never failing the delete, whose rows are gone. See the helper.
-              await this.triggerWorkflowAfterWrite({
-                id: item.id!,
-                projectId: tenantId,
-                triggerType: "on-delete",
-              });
-            }
+          if (tenantId) {
+            // Never failing the delete, whose rows are gone. See the helper.
+            await this.triggerWorkflowAfterWrite({
+              id: item.id!,
+              projectId: tenantId,
+              triggerType: "on-delete",
+            });
           }
         }
       }

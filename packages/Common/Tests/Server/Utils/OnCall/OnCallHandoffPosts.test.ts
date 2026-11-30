@@ -23,6 +23,10 @@ import OnCallHandoffPosts, {
   OnCallHandoffChange,
 } from "../../../../Server/Utils/OnCall/OnCallHandoffPosts";
 import MattermostUtil from "../../../../Server/Utils/Workspace/Mattermost/Mattermost";
+import MicrosoftTeamsUtil from "../../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
+import SlackUtil from "../../../../Server/Utils/Workspace/Slack/Slack";
+import BlockedProjectNotifications from "../../../../Server/Utils/Notification/BlockedProjectNotifications";
+import WorkspaceCreatedMessageFirst from "../../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import WorkspaceUtil from "../../../../Server/Utils/Workspace/Workspace";
 import WorkspaceMessageTime from "../../../../Server/Utils/Workspace/WorkspaceMessageTime";
 import URL from "../../../../Types/API/URL";
@@ -1427,6 +1431,272 @@ describe("posting a policy's handoff", () => {
 
       expect(sent()[1]!.mentioning).toBe(false);
       expect(sent()[3]!.mentioning).toBe(false);
+    });
+
+    test("REGRESSION (#9094): a log write failing after the mention posts does not repeat the line in the mention channel", async () => {
+      accounts({ [WorkspaceType.Slack]: true });
+      connect([WorkspaceType.Slack]);
+
+      // Drive the real sendWorkspaceMarkdownNotification and WorkspaceUtil.
+      jest
+        .mocked(
+          WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotification,
+        )
+        .mockRestore();
+
+      const makePolicyRule: (
+        channelName: string,
+        mention: boolean,
+      ) => WorkspaceNotificationRule = (
+        channelName: string,
+        mention: boolean,
+      ): WorkspaceNotificationRule => {
+        const workspaceRule: WorkspaceNotificationRule =
+          new WorkspaceNotificationRule();
+        workspaceRule.id = ObjectID.generate();
+        workspaceRule.projectId = PROJECT_ID;
+        workspaceRule.workspaceType = WorkspaceType.Slack;
+        workspaceRule.eventType = NotificationRuleEventType.OnCallDutyPolicy;
+        workspaceRule.name = channelName;
+        workspaceRule.notificationRule = {
+          _type: "OnCallDutyPolicyNotificationRule",
+          filterCondition: FilterCondition.All,
+          filters: [],
+          shouldPostToExistingChannel: true,
+          existingChannelNames: channelName,
+          updatesToPost: [OnCallNow],
+          ...(mention ? { shouldMentionWhoIsOnCall: true } : {}),
+        } as BaseNotificationRule;
+        return workspaceRule;
+      };
+
+      jest.spyOn(WorkspaceCreatedMessageFirst, "keep").mockResolvedValue(false);
+      jest
+        .spyOn(
+          WorkspaceNotificationRuleService as never,
+          "createChannelsForRulesThatNowMatch",
+        )
+        .mockResolvedValue(undefined as never);
+      jest
+        .spyOn(WorkspaceNotificationRuleService, "getMatchingNotificationRules")
+        .mockResolvedValue([
+          makePolicyRule("pinged", true),
+          makePolicyRule("quiet", false),
+        ]);
+      jest
+        .spyOn(
+          WorkspaceNotificationRuleService as never,
+          "getWorkspaceChannelsByNotificationFor",
+        )
+        .mockResolvedValue([] as never);
+      jest
+        .spyOn(BlockedProjectNotifications, "isBlocked")
+        .mockResolvedValue(false);
+      jest
+        .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuth")
+        .mockImplementation((async (data: { workspaceType: WorkspaceType }) => {
+          if (data.workspaceType !== WorkspaceType.Slack) {
+            return null;
+          }
+
+          const auth: WorkspaceProjectAuthToken =
+            new WorkspaceProjectAuthToken();
+          auth.workspaceType = WorkspaceType.Slack;
+          auth.authToken = "xoxb-test";
+          auth.miscData = { botUserId: "UBOT" } as never;
+          return auth;
+        }) as never);
+
+      const postedByChannel: Record<string, Array<string>> = {};
+
+      jest.spyOn(SlackUtil, "sendMessage").mockImplementation((async (data: {
+        workspaceMessagePayload: WorkspaceMessagePayload;
+      }) => {
+        const text: string = (
+          data.workspaceMessagePayload
+            .messageBlocks[0] as WorkspacePayloadMarkdown
+        ).text;
+
+        for (const channelName of data.workspaceMessagePayload.channelNames) {
+          postedByChannel[channelName] = [
+            ...(postedByChannel[channelName] || []),
+            text,
+          ];
+        }
+
+        return {
+          workspaceType: WorkspaceType.Slack,
+          threads: data.workspaceMessagePayload.channelNames.map(
+            (name: string) => {
+              return {
+                channel: {
+                  id: `C_${name}`,
+                  name: name,
+                  workspaceType: WorkspaceType.Slack,
+                },
+                threadId: "1.0",
+              };
+            },
+          ),
+        };
+      }) as never);
+
+      // Notification Logs write fails right after the message posts.
+      jest
+        .spyOn(WorkspaceNotificationLogService, "create")
+        .mockRejectedValue(new Error("log table unavailable"));
+
+      await OnCallHandoffPosts.post(handoff({ nextUserId: null }));
+
+      expect(postedByChannel["pinged"]).toHaveLength(1);
+      expect(postedByChannel["pinged"]![0]).toContain(`<@${ANA_SLACK}>`);
+      expect(postedByChannel["quiet"]).toHaveLength(1);
+      expect(postedByChannel["quiet"]![0]).toContain("@ana");
+      expect(postedByChannel["quiet"]![0]).not.toContain(ANA_SLACK);
+    });
+
+    test("REGRESSION (#9094): a token read failing on a second workspace after Slack posted does not repeat Slack's mention channel", async () => {
+      accounts({
+        [WorkspaceType.Slack]: true,
+        [WorkspaceType.MicrosoftTeams]: true,
+      });
+      connect([WorkspaceType.Slack, WorkspaceType.MicrosoftTeams]);
+
+      jest
+        .mocked(
+          WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotification,
+        )
+        .mockRestore();
+
+      const makeRule: (
+        workspaceType: WorkspaceType,
+        channelName: string,
+        mention: boolean,
+      ) => WorkspaceNotificationRule = (
+        workspaceType: WorkspaceType,
+        channelName: string,
+        mention: boolean,
+      ): WorkspaceNotificationRule => {
+        const workspaceRule: WorkspaceNotificationRule =
+          new WorkspaceNotificationRule();
+        workspaceRule.id = ObjectID.generate();
+        workspaceRule.projectId = PROJECT_ID;
+        workspaceRule.workspaceType = workspaceType;
+        workspaceRule.eventType = NotificationRuleEventType.OnCallDutyPolicy;
+        workspaceRule.name = channelName;
+        workspaceRule.notificationRule = {
+          _type: "OnCallDutyPolicyNotificationRule",
+          filterCondition: FilterCondition.All,
+          filters: [],
+          shouldPostToExistingChannel: true,
+          existingChannelNames: channelName,
+          updatesToPost: [OnCallNow],
+          ...(mention ? { shouldMentionWhoIsOnCall: true } : {}),
+        } as BaseNotificationRule;
+        return workspaceRule;
+      };
+
+      jest.spyOn(WorkspaceCreatedMessageFirst, "keep").mockResolvedValue(false);
+      jest
+        .spyOn(
+          WorkspaceNotificationRuleService as never,
+          "createChannelsForRulesThatNowMatch",
+        )
+        .mockResolvedValue(undefined as never);
+      jest
+        .spyOn(WorkspaceNotificationRuleService, "getMatchingNotificationRules")
+        .mockImplementation((async (data: { workspaceType: WorkspaceType }) => {
+          if (data.workspaceType === WorkspaceType.Slack) {
+            return [
+              makeRule(WorkspaceType.Slack, "pinged", true),
+              makeRule(WorkspaceType.Slack, "quiet", false),
+            ];
+          }
+
+          if (data.workspaceType === WorkspaceType.MicrosoftTeams) {
+            return [
+              makeRule(WorkspaceType.MicrosoftTeams, "teams-pinged", true),
+            ];
+          }
+
+          return [];
+        }) as never);
+      jest
+        .spyOn(
+          WorkspaceNotificationRuleService as never,
+          "getWorkspaceChannelsByNotificationFor",
+        )
+        .mockResolvedValue([] as never);
+      jest
+        .spyOn(BlockedProjectNotifications, "isBlocked")
+        .mockResolvedValue(false);
+      jest
+        .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuth")
+        .mockImplementation((async (data: { workspaceType: WorkspaceType }) => {
+          if (data.workspaceType === WorkspaceType.MicrosoftTeams) {
+            throw new Error("database error reading Teams auth");
+          }
+
+          if (data.workspaceType === WorkspaceType.Slack) {
+            const auth: WorkspaceProjectAuthToken =
+              new WorkspaceProjectAuthToken();
+            auth.workspaceType = WorkspaceType.Slack;
+            auth.authToken = "xoxb-test";
+            auth.miscData = { botUserId: "UBOT" } as never;
+            return auth;
+          }
+
+          return null;
+        }) as never);
+      jest
+        .spyOn(WorkspaceNotificationLogService, "create")
+        .mockResolvedValue({} as never);
+      jest.spyOn(MicrosoftTeamsUtil, "sendMessage").mockResolvedValue({
+        workspaceType: WorkspaceType.MicrosoftTeams,
+        threads: [],
+      });
+
+      const postedByChannel: Record<string, Array<string>> = {};
+
+      jest.spyOn(SlackUtil, "sendMessage").mockImplementation((async (data: {
+        workspaceMessagePayload: WorkspaceMessagePayload;
+      }) => {
+        const text: string = (
+          data.workspaceMessagePayload
+            .messageBlocks[0] as WorkspacePayloadMarkdown
+        ).text;
+
+        for (const channelName of data.workspaceMessagePayload.channelNames) {
+          postedByChannel[channelName] = [
+            ...(postedByChannel[channelName] || []),
+            text,
+          ];
+        }
+
+        return {
+          workspaceType: WorkspaceType.Slack,
+          threads: data.workspaceMessagePayload.channelNames.map(
+            (name: string) => {
+              return {
+                channel: {
+                  id: `C_${name}`,
+                  name: name,
+                  workspaceType: WorkspaceType.Slack,
+                },
+                threadId: "1.0",
+              };
+            },
+          ),
+        };
+      }) as never);
+
+      await OnCallHandoffPosts.post(handoff({ nextUserId: null }));
+
+      // Slack's mention channel heard the mention once, never repeated without it.
+      expect(postedByChannel["pinged"]).toHaveLength(1);
+      expect(postedByChannel["pinged"]![0]).toContain(`<@${ANA_SLACK}>`);
+      expect(postedByChannel["quiet"]).toHaveLength(1);
+      expect(postedByChannel["quiet"]![0]).toContain("@ana");
     });
   });
 });

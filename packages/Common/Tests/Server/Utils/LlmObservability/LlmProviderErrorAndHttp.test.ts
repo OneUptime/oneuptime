@@ -164,6 +164,23 @@ describe("LlmProviderError.redact", () => {
     expect(LlmProviderError.redact(guidance)).toBe(guidance);
   });
 
+  test("keeps Azure provider error codes readable while still redacting OAuth and TOTP codes (#10391)", () => {
+    const azureError: string =
+      'Azure cost query failed with HTTP 403:\n{"error":{"code":"AuthorizationFailed","message":"The client does not have authorization."}}';
+
+    expect(LlmProviderError.redact(azureError)).toBe(azureError);
+
+    expect(
+      LlmProviderError.redact(
+        'OAuth callback failed: {"code":"4/0Adeu5BW-secret-oauth-code","totp":"123456"}',
+      ),
+    ).toBe('OAuth callback failed: {"code":"[REDACTED]","totp":"[REDACTED]"}');
+
+    expect(LlmProviderError.redact('MFA check failed: {"code":"123456"}')).toBe(
+      'MFA check failed: {"code":"[REDACTED]"}',
+    );
+  });
+
   test("short or empty secret values never blank out ordinary words", () => {
     expect(
       LlmProviderError.redact("the key was refused", ["", "the", "e"]),

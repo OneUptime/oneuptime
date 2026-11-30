@@ -99,7 +99,7 @@ If you want to address fields inside the body — `{{requestBody.status}}` in an
 | `application/cloudevents+json`, or another `+json` type | The parsed JSON: Azure Event Grid delivers CloudEvents this way. |
 | Anything else, or none | An empty body (`{}`), so no `requestBody` reference resolves, and a template leaves it as written. |
 
-Bodies up to 50 MB are accepted; a larger one is refused with a `413`. Do not compress the body with `Content-Encoding: gzip`: it is not stored as JSON, and paths into it will not resolve.
+Bodies up to 50 MB are accepted; a larger one is refused with a `413`. Bodies compressed with `Content-Encoding: gzip` are decompressed (up to 50 MB) and read by their content type, just like uncompressed bodies.
 
 ### Sending a heartbeat
 

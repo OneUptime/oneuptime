@@ -448,14 +448,15 @@ export default class TeamMember extends BaseModel {
   public invitationAcceptedAt?: Date = undefined;
 
   /*
-   * THE NAME THE INVITER TYPED (#9823). Until the person accepts, the
+   * THE NAME THE INVITER TYPED (#9823, #10174). Until the person accepts, the
    * project sees what it invited - the address, and this name if one was
    * typed - and never the profile of an account the address may already
    * have (PendingInviteeProfiles reads it in place of the account's own
    * name). Kept on the membership, not the account: an inviter of one
    * project names nobody's account. Written by OneUptime from the invite
-   * forms' optional Name (TeamMemberService.onBeforeCreate), and from the
-   * name an identity provider sends with a SCIM user.
+   * forms' optional Name (TeamMemberService.onBeforeCreate), from the name
+   * an identity provider sends with a SCIM user, or corrected in place by
+   * whoever may invite (TeamMemberService.onBeforeUpdate).
    */
   @ColumnAccessControl({
     create: [
@@ -475,7 +476,11 @@ export default class TeamMember extends BaseModel {
       Permission.ReadProjectTeam,
       Permission.CurrentUser,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.InviteProjectTeamMembers,
+    ],
   })
   @TableColumn({
     required: false,
