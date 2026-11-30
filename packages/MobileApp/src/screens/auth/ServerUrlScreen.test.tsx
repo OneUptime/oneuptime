@@ -58,6 +58,7 @@ const mockValidateServerUrl: MockedFunction<ValidateServerUrl> =
 const mockSetNeedsServerUrl: MockedFunction<SetNeedsServerUrl> =
   jest.fn<SetNeedsServerUrl>();
 const mockNavigate: MockedFunction<Navigate> = jest.fn<Navigate>();
+let mockPopTo: MockedFunction<Navigate> | undefined;
 
 let mockSystemScheme: "light" | "dark" = "light";
 
@@ -93,7 +94,9 @@ jest.mock("../../hooks/useAuth", () => {
 jest.mock("@react-navigation/native", () => {
   return {
     useNavigation: () => {
-      return { navigate: mockNavigate };
+      return mockPopTo
+        ? { navigate: mockNavigate, popTo: mockPopTo }
+        : { navigate: mockNavigate };
     },
   };
 });
@@ -170,6 +173,7 @@ beforeEach(async (): Promise<void> => {
   mockValidateServerUrl.mockReset();
   mockSetNeedsServerUrl.mockReset();
   mockNavigate.mockReset();
+  mockPopTo = undefined;
 
   mockValidateServerUrl.mockResolvedValue(true);
 
@@ -270,6 +274,21 @@ describe("A server that answers", () => {
 
     expect(mockSetNeedsServerUrl).toHaveBeenCalledWith(false);
     expect(mockNavigate).toHaveBeenCalledWith("Login");
+  });
+
+  test("pops back to an existing Login screen when popTo is available", async () => {
+    mockPopTo = jest.fn<Navigate>();
+    await render(<ServerUrlScreen />);
+
+    await connectWith(SELF_HOSTED_URL);
+
+    await waitFor(async (): Promise<void> => {
+      expect(await getServerUrl()).toBe(SELF_HOSTED_URL);
+    });
+
+    expect(mockSetNeedsServerUrl).toHaveBeenCalledWith(false);
+    expect(mockPopTo).toHaveBeenCalledWith("Login");
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   test("the trailing slash a person types is not part of what is stored", async () => {

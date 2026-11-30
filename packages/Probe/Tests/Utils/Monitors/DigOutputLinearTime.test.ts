@@ -202,7 +202,7 @@ describe("through the monitors that run dig", () => {
             timeout: 5000,
             retries: 0,
           },
-          { isOnlineCheckRequest: true },
+          { isOnlineCheckRequest: true, checkDnssec: true },
         );
       }),
     ).toBeLessThan(2000);
@@ -223,7 +223,7 @@ describe("through the monitors that run dig", () => {
         timeout: 5000,
         retries: 0,
       },
-      { isOnlineCheckRequest: true },
+      { isOnlineCheckRequest: true, checkDnssec: true },
     );
 
     expect(response!.isDnssecValid).toBe(true);

@@ -57,6 +57,11 @@ jest.mock("../hooks/useProject", () => {
     useProject: (): ProjectContextValue => {
       return ReactModule.useContext(mockProjectContext)!;
     },
+    useSelectedProjectId: (): string | null => {
+      const ctx: ProjectContextValue | null =
+        ReactModule.useContext(mockProjectContext);
+      return ctx?.activeProject?._id ?? null;
+    },
   };
 });
 
