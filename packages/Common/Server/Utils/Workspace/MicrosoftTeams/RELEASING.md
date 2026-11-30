@@ -158,6 +158,22 @@ Admin Consent**. The card names the organization a project is connected to,
 and ⋯ > **Connect a Different Organization** moves it to the reviewer's own,
 as step 1 of the template says.
 
+**Check the test project before every submission, too.** The notes promise
+reviewers a project set up for every command, and it does not stay that way
+on its own. A master admin can check and fix it from the Admin Dashboard
+(**Projects** > the test project), without the test account's password:
+
+- **Subscription** shows the plan, the trial and the **AI Balance**. To keep
+  the project on Growth without a card, **Extend Trial** first (nothing is
+  invoiced during a trial), then **Change Plan** > **Growth**: a running trial
+  carries over. Changed without a trial, the plan is billed from the next
+  invoice, and the charges wait for a card. **Adjust Balance** > **AI** >
+  **Add** gives it AI credits; a balance of 0 USD refuses every `ask`.
+- **Customer Support Access**: turn the switch on and confirm **Let support
+  in** (without the confirmation the switch does not save). The project then
+  opens in your Dashboard, so you can disconnect it as above and set up its
+  on-call policy, schedule and monitors. Turn the switch off when done.
+
 ```text
 >>> TEST ACCOUNT: sign-in email and password for https://oneuptime.com, and the project to use <<<
 
@@ -211,6 +227,14 @@ Three of the four Must-fix items were closed. Two items were open:
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Test blocker 5: unable to validate end-to-end functionality | Signed in as the test account, opened Settings > Workspace > Microsoft Teams and connected their own test tenant with its admin: "Selected user account does not exist in tenant 'Contoso' and cannot access the application '0e5480fd-...' in that tenant" | The test project was still connected to another Microsoft 365 tenant, also called Contoso. Every Microsoft sign-in for a connected project goes to its organization (MicrosoftTeamsSignInAuthority), and Microsoft stops an account from another one on its own page (AADSTS50020) without sending it back, while the page said only "Consent is granted for your Microsoft 365 organization". Fix: admin consent keeps the organization's name and domain (MicrosoftTeamsOrganization); both cards name it; ⋯ > Connect a Different Organization moves a project; and the test project is disconnected before each submission (see the template). |
 | Must-fix 2: how to validate ask, oncall and page            | Waiting on the test blocker                                                                                                                                                                                                                                 | Nothing new to fix: the AI credits refusal and the test steps of 14.0.59's round stand. Reviewers retest once they can connect.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+
+On 30 November 2026 the test project (Test1001) was still connected to that
+other tenant (`7f888318-606f-4627-bc6e-0e348e9cb68b`), and was not what the
+notes promised: the Free plan, an AI balance of 0 USD, no monitors and no
+on-call policy. It was disconnected, moved to Growth with a trial to 30
+November 2027, and given 25 USD of AI balance, as [Check the test
+project](#notes-for-certification-template) says. It still needed an
+on-call policy with a schedule the test user is on, and a monitor or two.
 
 A 👍 or 👎 on an AI answer reaches the operator's Slack channel set with
 `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` (Helm
