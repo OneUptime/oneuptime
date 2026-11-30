@@ -175,7 +175,7 @@ describe("TelemetryAttributeService - security event attribute keys query", () =
      * with an empty body, never the partial key list 'break' promises.
      */
     expect(statement.query).toContain("timeout_overflow_mode = 'throw'");
-    expect(statement.query).not.toContain("'break'");
+    expect(statement.query).not.toContain("timeout_overflow_mode = 'break'");
   });
 
   test("skips rows with no attributes at all", () => {

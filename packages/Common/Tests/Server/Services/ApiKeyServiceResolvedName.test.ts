@@ -128,12 +128,13 @@ describe("ApiKeyService.findApiKey - the key's name, for the audit trail", () =>
 
     const call: FindOneByCall = findOneBySpy.mock.calls[0]![0] as FindOneByCall;
 
-    // And the key's expiry, so a key read from the cache stops at it (07d925ca80).
+    // And the key's expiry and enabled flag, so a key read from the cache stops at them.
     expect(call.select).toEqual({
       _id: true,
       projectId: true,
       name: true,
       expiresAt: true,
+      isEnabled: true,
     });
     expect(call.props).toEqual({ isRoot: true });
   });
@@ -146,12 +147,16 @@ describe("ApiKeyService.findApiKey - the key's name, for the audit trail", () =>
     expect(call.select).not.toHaveProperty("apiKey");
   });
 
-  test("looks the key up by its hash, never by the key, and only while it has not expired", async () => {
+  test("looks the key up by its hash, never by the key, and only while it is enabled and has not expired", async () => {
     await service.findApiKey(KEY_VALUE);
 
     const call: FindOneByCall = findOneBySpy.mock.calls[0]![0] as FindOneByCall;
 
-    expect(Object.keys(call.query).sort()).toEqual(["apiKey", "expiresAt"]);
+    expect(Object.keys(call.query).sort()).toEqual([
+      "apiKey",
+      "expiresAt",
+      "isEnabled",
+    ]);
     expect(call.query["apiKey"]).toBeInstanceOf(HashedString);
     expect((call.query["apiKey"] as HashedString).toString()).toBe(
       HashedApiKey.hash(KEY_VALUE),

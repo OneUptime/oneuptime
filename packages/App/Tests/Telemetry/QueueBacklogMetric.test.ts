@@ -148,7 +148,13 @@ describe("WorkerQueueService.getQueueBacklogSize", () => {
   test("never consults the active-inclusive queue size", async () => {
     await WorkerQueueService.getQueueBacklogSize();
     expect(getQueueSizeMock).not.toHaveBeenCalled();
-    expect(getQueueBacklogSizeMock).toHaveBeenCalledTimes(8);
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledTimes(10);
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.WorkerCritical,
+    );
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.WorkerNotifications,
+    );
   });
 });
 

@@ -96,6 +96,17 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+/*
+ * Presented-key columns added AFTER #9012 (1809182900000-PresentedKeysEncryptedColumns),
+ * created with `encrypted: true` and `text` storage from their first migration.
+ * No pre-#9012 release ever stored plaintext values in them, so PresentedKeysInPlace
+ * does not need to backfill them.
+ */
+const BORN_ENCRYPTED_AFTER_MIGRATION: ReadonlySet<string> = new Set<string>([
+  // Form submission follow-up link tokens (#11533, 1809188000000-AddFormFollowUps).
+  "FormSubmissionFollower.accessToken",
+]);
+
 describe("the targets", () => {
   test("are every key presented to OneUptime that a model declares, as the model keeps it", () => {
     const declared: Array<string> = [];
@@ -111,7 +122,14 @@ describe("the targets", () => {
           continue;
         }
 
-        declared.push(`${model.tableName}.${column}`);
+        const keyName: string = `${model.tableName}.${column}`;
+
+        if (BORN_ENCRYPTED_AFTER_MIGRATION.has(keyName)) {
+          expect(metadata.encrypted).toBe(true);
+          continue;
+        }
+
+        declared.push(keyName);
 
         const target: PresentedKeyTarget | undefined =
           PresentedKeysInPlace.getTargets().find(
@@ -124,10 +142,10 @@ describe("the targets", () => {
           );
 
         expect({
-          column: `${model.tableName}.${column}`,
+          column: keyName,
           found: Boolean(target),
         }).toEqual({
-          column: `${model.tableName}.${column}`,
+          column: keyName,
           found: true,
         });
 
