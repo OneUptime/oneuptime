@@ -1374,26 +1374,32 @@ describe("Session replay storage budget alerts docs", (): void => {
       );
 
       /*
-       * `default <chart-wide> <component>`: a component's own non-empty
-       * extraEnv wins outright - the two lists are not merged.
+       * `oneuptime.mergeExtraEnv`: merges chart-wide `extraEnv` with the
+       * component's own `extraEnv`, with a component entry winning over a
+       * chart-wide entry of the same name.
        */
       for (const component of ["app", "worker"]) {
         expect(
           readCheckout(
             `HelmChart/Public/oneuptime/templates/${component}.yaml`,
           ),
-        ).toContain(`default $.Values.extraEnv $.Values.${component}.extraEnv`);
+        ).toContain(
+          `include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.${component}.extraEnv)`,
+        );
       }
 
       /*
        * Valkey keeps nothing across a restart, on either install path:
        * neither an append-only file nor RDB snapshots.
        */
+      const valkeyService: string =
+        readCheckout("docker-compose.base.yml")
+          .split(/^ {2}valkey:\n/m)[1]
+          ?.split(/^ {2}\S[^\n]*:\n/m)[0] || "";
       const composeCommand: string =
-        readCheckout("docker-compose.base.yml").match(
-          /command: (valkey-server[^\n]*)/,
-        )?.[1] || "";
+        valkeyService.match(/^ {4}command:\s*((?:[^\n]|\n {6})*)/m)?.[1] || "";
 
+      expect(composeCommand).toContain("valkey-server");
       expect(composeCommand).toContain("--appendonly no");
       expect(composeCommand).toContain('--save ""');
 
@@ -1435,8 +1441,8 @@ describe("Session replay storage budget alerts docs", (): void => {
       for (const phrase of [
         "from its own copy of the variable",
         "On Docker Compose, set it in `config.env`: one `app` container runs both.",
-        "set it in the chart-wide `extraEnv`, and also in `app.extraEnv` or `worker.extraEnv` if you set either",
-        "replaces the chart-wide list instead of adding to it",
+        "set it in the chart-wide `extraEnv`, and keep `app.extraEnv` and `worker.extraEnv` aligned if either overrides the variable",
+        "a component's own `extraEnv` entry wins over the chart-wide entry of the same name",
         "which runs without persistence by default, so a Valkey restart resets them",
       ]) {
         expect([phrase, bullet.includes(phrase)]).toEqual([phrase, true]);

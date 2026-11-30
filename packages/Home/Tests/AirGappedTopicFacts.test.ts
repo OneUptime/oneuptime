@@ -1933,9 +1933,9 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       'assert_eq "every image of the agent comes from ${REGISTRY}"',
     ),
     fact(
-      "These are the images a default install runs",
+      "These are the images the full profile runs",
       "HelmChart/Tests/suites/air-gapped.sh",
-      'assert_eq "a stock agent chart runs the six images the values name" "6"',
+      'assert_eq "a full-profile agent chart runs the six images the values name" "6"',
     ),
   ],
   "kubernetes/faq/0": [

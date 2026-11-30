@@ -1,6 +1,6 @@
 # The Kubernetes agent's values on an air-gapped cluster, as
 # oneuptime.com/enterprise/air-gapped/kubernetes shows them: the images a
-# default install runs, each from the customer's own registry. The chart has no
+# full-profile install runs, each from the customer's own registry. The chart has no
 # one registry setting, so each image is named on its own.
 #
 # suites/air-gapped.sh renders the agent chart with this file and checks that

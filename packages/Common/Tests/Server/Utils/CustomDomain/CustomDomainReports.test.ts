@@ -224,13 +224,18 @@ describe("#1521: a right CNAME behind a proxy that answers 404 (self-hosted)", (
     );
   });
 
-  test("the Helm chart has no Kubernetes Ingress whose hosts had to list each status page domain", () => {
+  test("the Helm chart leaves Kubernetes Ingress off by default so no host list blocks custom status page domains", () => {
     const ingress: string = read(
       "HelmChart/Public/oneuptime/templates/ingress.yaml",
     );
+    const values: string = read("HelmChart/Public/oneuptime/values.yaml");
+    const ingressBlock: string =
+      values.split(/^ingress:\n/m)[1]?.split(/^\S/m)[0] || "";
 
-    expect(ingress).not.toMatch(/kind:\s*Ingress/);
-    expect(ingress).not.toContain("hosts");
+    expect(ingressBlock).toMatch(/^ {2}enabled: false$/m);
+    expect(ingress).toMatch(
+      /^\{\{- if and \(\.Values\.ingress\)\.enabled \(not \.Values\.deployment\.disableDeployments\) \}\}/,
+    );
   });
 
   test("OneUptime's own ingress answers every hostname, and passes the verification path on", () => {
