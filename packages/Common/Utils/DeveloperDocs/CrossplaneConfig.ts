@@ -128,13 +128,15 @@ const DEVELOPMENT_VERSION: string = "1.0.0";
 const MAX_OBJECT_NAME_LENGTH: number = 63;
 
 /*
- * A monitor's secret keys, which OneUptime makes for one type of monitor
- * each: written to its connection Secret, so a monitor of another type
- * needs none.
+ * A monitor's secret keys, which OneUptime makes for the types of monitor
+ * that use them (a Cron Job pings the heartbeat URL an Incoming Request
+ * monitor is sent to, with the same key): written to its connection Secret,
+ * so a monitor of another type needs none.
  */
 const MONITOR_SECRET_KEYS: Readonly<Record<string, string>> = {
   [MonitorType.Server]: "attribute.server_monitor_secret_key",
   [MonitorType.IncomingRequest]: "attribute.incoming_request_secret_key",
+  [MonitorType.CronJob]: "attribute.incoming_request_secret_key",
   [MonitorType.IncomingEmail]: "attribute.incoming_email_secret_key",
 };
 
