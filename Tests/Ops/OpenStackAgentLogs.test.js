@@ -155,7 +155,7 @@ function install(
 
 const ANSWERS = {
   ONEUPTIME_URL: URL,
-  ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+  ONEUPTIME_INGESTION_KEY: KEY,
   OPENSTACK_CLOUD_NAME: "production",
   OPENSTACK_NODE_NAME: "compute-01",
 };
@@ -754,9 +754,7 @@ describe("installing the files profile", () => {
     expect(result.status).toBe(0);
     expect(result.output).not.toContain(KEY);
     expect(result.envFile).toContain(`ONEUPTIME_URL='${URL}'`);
-    expect(result.envFile).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY='${KEY}'`,
-    );
+    expect(result.envFile).toContain(`ONEUPTIME_INGESTION_KEY='${KEY}'`);
     expect(result.envFile).toContain("OPENSTACK_CLOUD_NAME='production'");
     expect(result.envFile).toContain("OPENSTACK_REGION_NAME='RegionOne'");
     expect(result.envFile).toContain("OPENSTACK_NODE_NAME='compute-01'");
@@ -796,9 +794,7 @@ describe("installing the files profile", () => {
 
     expect(again.status).toBe(0);
     expect(again.output).toContain("reusing it");
-    expect(again.envFile).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY='${KEY}'`,
-    );
+    expect(again.envFile).toContain(`ONEUPTIME_INGESTION_KEY='${KEY}'`);
     expect(again.envFile).toContain("OPENSTACK_NODE_NAME='compute-01'");
     expect(again.docker.match(/ up -d/g)).toHaveLength(2);
   });
@@ -919,9 +915,7 @@ describe("installing the journal profile", () => {
 
     expect(result.status).toBe(0);
     expect(result.output).not.toContain(KEY);
-    expect(result.envFile).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY="${KEY}"`,
-    );
+    expect(result.envFile).toContain(`ONEUPTIME_INGESTION_KEY="${KEY}"`);
     expect(
       fs.statSync(path.join(result.installDir, ".env")).mode & 0o777,
     ).toBe(0o600);
@@ -994,7 +988,19 @@ describe("installing the journal profile", () => {
 
     expect(again.status).toBe(0);
     expect(again.systemctl.match(/restart/g)).toHaveLength(2);
-    expect(again.envFile).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY="${KEY}"`);
+    expect(again.envFile).toContain(`ONEUPTIME_INGESTION_KEY="${KEY}"`);
+  });
+
+  test("still accepts the legacy ONEUPTIME_TELEMETRY_INGESTION_KEY env var and writes ONEUPTIME_INGESTION_KEY", () => {
+    const dir = scratch();
+    const { ONEUPTIME_INGESTION_KEY: _canonical, ...rest } = ANSWERS;
+    const result = install(dir, {
+      env: { ...rest, ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY },
+      args: ["files"],
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.envFile).toContain(`ONEUPTIME_INGESTION_KEY='${KEY}'`);
   });
 
   test("refuses without root, naming the command", () => {

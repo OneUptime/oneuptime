@@ -156,8 +156,11 @@ describe("the collector's config", () => {
       "${env:ONEUPTIME_URL}/otlp",
     );
     expect(CONFIG.exporters.otlphttp.headers["x-oneuptime-token"]).toBe(
-      "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+      "${env:ONEUPTIME_INGESTION_KEY}",
     );
+    expect(
+      CONFIG.exporters.otlphttp.headers["x-oneuptime-ingestion-key"],
+    ).toBe("${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}");
   });
 
   test("the OTLP address is not a default anyone could widen by accident", () => {
@@ -205,11 +208,23 @@ describe("with Docker", () => {
     const given = COLLECTOR.environment.map((line) => {
       return line.split("=")[0];
     });
+    const keyLine = COLLECTOR.environment.find((line) => {
+      return line.startsWith("ONEUPTIME_INGESTION_KEY=");
+    });
+
+    // Docker Compose folds legacy ONEUPTIME_TELEMETRY_INGESTION_KEY into ONEUPTIME_INGESTION_KEY.
+    expect(keyLine).toBe(
+      "ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
+    );
 
     for (const name of agentFile("otel-collector-traces.yaml").match(
       /\$\{env:([A-Z_]+)\}/g,
     )) {
-      expect(given).toContain(name.slice("${env:".length, -1));
+      const envVar = name.slice("${env:".length, -1);
+      if (envVar === "ONEUPTIME_TELEMETRY_INGESTION_KEY") {
+        continue;
+      }
+      expect(given).toContain(envVar);
     }
   });
 });
@@ -494,7 +509,7 @@ esac`,
 
 const ANSWERED = {
   ONEUPTIME_URL: URL,
-  ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+  ONEUPTIME_INGESTION_KEY: KEY,
   OPENSTACK_CLOUD_NAME: "prod-east",
   OPENSTACK_REGION_NAME: "RegionTwo",
 };
@@ -526,7 +541,7 @@ describe("install-traces.sh with Docker", () => {
     const run = machine.run({ env: ANSWERED });
 
     expect(run.envFile).toContain(`ONEUPTIME_URL='${URL}'`);
-    expect(run.envFile).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY='${KEY}'`);
+    expect(run.envFile).toContain(`ONEUPTIME_INGESTION_KEY='${KEY}'`);
     expect(run.envFile).toContain("OPENSTACK_CLOUD_NAME='prod-east'");
     expect(run.envFile).toContain("OPENSTACK_REGION_NAME='RegionTwo'");
     expect(run.envFile).toContain("OPENSTACK_NODE_NAME='compute-01'");
@@ -551,8 +566,19 @@ describe("install-traces.sh with Docker", () => {
     });
 
     expect(run.status).toBe(0);
-    expect(run.envFile).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY='${KEY}'`);
+    expect(run.envFile).toContain(`ONEUPTIME_INGESTION_KEY='${KEY}'`);
     expect(run.output).not.toContain(KEY);
+  });
+
+  test("still accepts the legacy ONEUPTIME_TELEMETRY_INGESTION_KEY env var and writes ONEUPTIME_INGESTION_KEY", () => {
+    const machine = setup();
+    const { ONEUPTIME_INGESTION_KEY: _canonical, ...rest } = ANSWERED;
+    const run = machine.run({
+      env: { ...rest, ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.envFile).toContain(`ONEUPTIME_INGESTION_KEY='${KEY}'`);
   });
 
   test("a cloud and a region nobody named take the defaults", () => {
@@ -740,7 +766,7 @@ describe("install-traces.sh without Docker", () => {
     });
 
     expect(run.envFile).toContain('OPENSTACK_CLOUD_NAME="say \\"east\\""');
-    expect(run.envFile).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY="${KEY}"`);
+    expect(run.envFile).toContain(`ONEUPTIME_INGESTION_KEY="${KEY}"`);
   });
 
   test("an address for services in containers of their own is kept, and said", () => {

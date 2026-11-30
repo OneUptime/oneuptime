@@ -224,10 +224,8 @@ describe("replacing a shipped DATABASE_PASSWORD in config.env", () => {
         after: `DATABASE_PASSWORD=${NEW_PASSWORD}`,
       }),
     ]);
-    // The backup settings that point at it are left for the operator.
-    expect(result.contents).toContain(
-      "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
-    );
+    // The backup password stays empty so backups fall back to DATABASE_PASSWORD.
+    expect(result.contents).toContain("DATABASE_BACKUP_PASSWORD=\n");
     // Every other secret keeps its placeholder: this step owns one setting.
     expect(result.contents).toContain(`ENCRYPTION_SECRET=${PLACEHOLDER}`);
     expect(result.contents).toContain(`CLICKHOUSE_PASSWORD=${PLACEHOLDER}`);
