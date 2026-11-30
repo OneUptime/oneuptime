@@ -586,7 +586,7 @@ export function PageOnCallSheet({
     <CaseSheet
       visible={visible}
       title="Page On-Call Policy"
-      description={`Bring in another responder team by triggering an on-call duty policy for this ${kind}.`}
+      description={`Bring in another responder team by triggering an on-call policy for this ${kind}.`}
       icon="megaphone-outline"
       iconColor={theme.colors.actionPrimary}
       dismissible={!paging}
@@ -661,7 +661,7 @@ export function PageOnCallSheet({
             paddingVertical: spacing.md,
           }}
         >
-          No active on-call duty policies found in this project.
+          No active on-call policies found in this project.
         </Text>
       ) : (
         <View>
