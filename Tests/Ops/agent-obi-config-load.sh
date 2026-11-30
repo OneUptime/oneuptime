@@ -76,6 +76,7 @@ render() {
     --set clusterName=obi-config-load \
     --set oneuptime.url=https://oneuptime.example.com \
     --set oneuptime.apiKey=obi-config-load \
+    --set ebpf.enabled=true \
     "$@" >"${dir}/rendered.yaml"
 }
 
