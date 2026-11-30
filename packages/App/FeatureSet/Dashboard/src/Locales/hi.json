@@ -70208,5 +70208,11 @@
   "Creates new channel": "नया चैनल बनाता है",
   "Posts to {{count}} chats": "{{count}} चैट में पोस्ट करता है",
   "Posts to {{count}} chats_one": "{{count}} चैट में पोस्ट करता है",
-  "Open in Product": "उत्पाद में खोलें"
+  "Open in Product": "उत्पाद में खोलें",
+  "Click any image in the visual editor to resize it.": "आकार बदलने के लिए विज़ुअल एडिटर में किसी भी छवि पर क्लिक करें।",
+  "Drag to resize. Double-click to reset.": "आकार बदलने के लिए खींचें। रीसेट करने के लिए डबल-क्लिक करें।",
+  "Image size": "छवि का आकार",
+  "Original size": "मूल आकार",
+  "Reset to original size": "मूल आकार पर रीसेट करें",
+  "Resize image": "छवि का आकार बदलें"
 }

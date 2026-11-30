@@ -70208,5 +70208,11 @@
   "Creates new channel": "새 채널 생성",
   "Posts to {{count}} chats": "채팅 {{count}}개에 게시",
   "Posts to {{count}} chats_one": "채팅 {{count}}개에 게시",
-  "Open in Product": "제품에서 열기"
+  "Open in Product": "제품에서 열기",
+  "Click any image in the visual editor to resize it.": "시각적 편집기에서 이미지를 클릭하여 크기를 조절하세요.",
+  "Drag to resize. Double-click to reset.": "드래그하여 크기를 변경합니다. 두 번 클릭하면 재설정됩니다.",
+  "Image size": "이미지 크기",
+  "Original size": "원본 크기",
+  "Reset to original size": "원본 크기로 재설정",
+  "Resize image": "이미지 크기 조절"
 }

@@ -70208,5 +70208,11 @@
   "Creates new channel": "Oppretter ny kanal",
   "Posts to {{count}} chats": "Publiserer i {{count}} chatter",
   "Posts to {{count}} chats_one": "Publiserer i {{count}} chat",
-  "Open in Product": "Åpne i produkt"
+  "Open in Product": "Åpne i produkt",
+  "Click any image in the visual editor to resize it.": "Klikk på et bilde i den visuelle redigeringen for å endre størrelsen.",
+  "Drag to resize. Double-click to reset.": "Dra for å endre størrelsen. Dobbeltklikk for å tilbakestille.",
+  "Image size": "Bildestørrelse",
+  "Original size": "Opprinnelig størrelse",
+  "Reset to original size": "Tilbakestill til opprinnelig størrelse",
+  "Resize image": "Endre bildestørrelse"
 }

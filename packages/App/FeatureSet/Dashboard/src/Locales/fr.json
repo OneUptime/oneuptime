@@ -70208,5 +70208,11 @@
   "Creates new channel": "Crée un nouveau canal",
   "Posts to {{count}} chats": "Publie dans {{count}} discussions",
   "Posts to {{count}} chats_one": "Publie dans {{count}} discussion",
-  "Open in Product": "Ouvrir dans le produit"
+  "Open in Product": "Ouvrir dans le produit",
+  "Click any image in the visual editor to resize it.": "Cliquez sur une image dans l'éditeur visuel pour la redimensionner.",
+  "Drag to resize. Double-click to reset.": "Glisser pour redimensionner. Double-cliquer pour réinitialiser.",
+  "Image size": "Taille de l'image",
+  "Original size": "Taille d'origine",
+  "Reset to original size": "Réinitialiser à la taille d'origine",
+  "Resize image": "Redimensionner l'image"
 }

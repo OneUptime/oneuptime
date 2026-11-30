@@ -70208,5 +70208,11 @@
   "Creates new channel": "ينشئ قناة جديدة",
   "Posts to {{count}} chats": "ينشر في {{count}} من المحادثات",
   "Posts to {{count}} chats_one": "ينشر في محادثة واحدة ({{count}})",
-  "Open in Product": "فتح في المنتج"
+  "Open in Product": "فتح في المنتج",
+  "Click any image in the visual editor to resize it.": "انقر على أي صورة في المحرر المرئي لتغيير حجمها.",
+  "Drag to resize. Double-click to reset.": "اسحب لتغيير الحجم. انقر نقرًا مزدوجًا لإعادة التعيين.",
+  "Image size": "حجم الصورة",
+  "Original size": "الحجم الأصلي",
+  "Reset to original size": "إعادة التعيين إلى الحجم الأصلي",
+  "Resize image": "تغيير حجم الصورة"
 }

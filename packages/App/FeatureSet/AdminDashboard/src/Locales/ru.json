@@ -4737,5 +4737,11 @@
   "to navigate": "перемещаться",
   "to select": "выбрать",
   "to close": "закрыть",
-  "LLM Observability": "Наблюдаемость LLM"
+  "LLM Observability": "Наблюдаемость LLM",
+  "Click any image in the visual editor to resize it.": "Нажмите на любое изображение в визуальном редакторе, чтобы изменить его размер.",
+  "Drag to resize. Double-click to reset.": "Перетащите, чтобы изменить размер. Дважды щёлкните, чтобы сбросить.",
+  "Image size": "Размер изображения",
+  "Original size": "Исходный размер",
+  "Reset to original size": "Сбросить до исходного размера",
+  "Resize image": "Изменить размер изображения"
 }

@@ -4737,5 +4737,11 @@
   "to navigate": "to navigate",
   "to select": "to select",
   "to close": "to close",
-  "LLM Observability": "LLM Observability"
+  "LLM Observability": "LLM Observability",
+  "Click any image in the visual editor to resize it.": "Click any image in the visual editor to resize it.",
+  "Drag to resize. Double-click to reset.": "Drag to resize. Double-click to reset.",
+  "Image size": "Image size",
+  "Original size": "Original size",
+  "Reset to original size": "Reset to original size",
+  "Resize image": "Resize image"
 }

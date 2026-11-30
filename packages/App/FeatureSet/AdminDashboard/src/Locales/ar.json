@@ -4737,5 +4737,11 @@
   "to navigate": "للتنقل",
   "to select": "للتحديد",
   "to close": "للإغلاق",
-  "LLM Observability": "قابلية ملاحظة LLM"
+  "LLM Observability": "قابلية ملاحظة LLM",
+  "Click any image in the visual editor to resize it.": "انقر على أي صورة في المحرر المرئي لتغيير حجمها.",
+  "Drag to resize. Double-click to reset.": "اسحب لتغيير الحجم. انقر نقرًا مزدوجًا لإعادة التعيين.",
+  "Image size": "حجم الصورة",
+  "Original size": "الحجم الأصلي",
+  "Reset to original size": "إعادة التعيين إلى الحجم الأصلي",
+  "Resize image": "تغيير حجم الصورة"
 }

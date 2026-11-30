@@ -34,6 +34,12 @@ import MimeType from "../../../Types/File/MimeType";
 import FileModel from "../../../Models/DatabaseModels/File";
 import DOMPurify from "dompurify";
 import { htmlToMarkdown, markdownToHtml } from "./MarkdownConverters";
+import MarkdownImageResizer from "./MarkdownImageResizer";
+import {
+  getSingleSelectedImage,
+  isUploadingImagePlaceholder,
+} from "./MarkdownImageResizeMath";
+import { MARKDOWN_IMAGE_WIDTH_ATTR } from "../../../Utils/Markdown/MarkdownImageSize";
 import { withoutTrailingRun } from "../../../Utils/TrailingRuns";
 import {
   indentMarkdownLines,
@@ -533,8 +539,25 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     useRef<HTMLTextAreaElement>(null);
   const editableRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
+  const editorAreaRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
   const fileInputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
+  const [selectedImage, setSelectedImage] = useState<HTMLImageElement | null>(
+    null,
+  );
+  const imageResizerToolbarRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+  /*
+   * Mirrors the latest markdown pulled out of the visual editor DOM so the
+   * markdown -> contenteditable sync effect skips rewriting innerHTML (and
+   * dropping the selected image or undo history) for changes that came from
+   * the visual editor itself (including image resizing when focus sits on a
+   * handle or size preset button).
+   */
+  const lastEditableMarkdownRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
   /*
    * textRef mirrors `text` synchronously so async upload completion
    * handlers (paste / drop) can swap their placeholders against the
@@ -603,6 +626,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       props.initialValue !== undefined &&
       props.initialValue !== textRef.current
     ) {
+      lastEditableMarkdownRef.current = null;
+      setSelectedImage(null);
       setText(props.initialValue);
       textRef.current = props.initialValue;
     }
@@ -611,6 +636,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   // A new editable in each mode: records about the old one's nodes are no use.
   useEffect(() => {
     history.clear();
+    lastEditableMarkdownRef.current = null;
+    setSelectedImage(null);
     // Nor is a list opened for the other view's cursor, or its cursor.
     setEditableTrigger(null);
     setEditableActiveOptionId(undefined);
@@ -621,8 +648,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   /*
    * Sync markdown -> contenteditable when entering WYSIWYG, when text
    * changes from outside, or after async image-upload swaps. Skip when
-   * the editor is focused so we don't disrupt the user's cursor while
-   * they're typing.
+   * the editor is focused or when this value already came from the editable
+   * DOM so we don't disrupt the user's cursor, selected image, or undo stack.
    */
   useEffect(() => {
     if (mode !== "wysiwyg") {
@@ -630,6 +657,9 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     }
     const editable: HTMLDivElement | null = editableRef.current;
     if (!editable) {
+      return;
+    }
+    if (lastEditableMarkdownRef.current === text) {
       return;
     }
     if (
@@ -642,7 +672,9 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     if (editable.innerHTML !== html) {
       editable.innerHTML = html;
       history.clear();
+      setSelectedImage(null);
     }
+    lastEditableMarkdownRef.current = text;
   }, [mode, text]);
 
   const handleChange: (value: string) => void = (value: string): void => {
@@ -660,6 +692,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return;
     }
     const md: string = htmlToMarkdown(editable.innerHTML);
+    lastEditableMarkdownRef.current = md;
     if (md !== textRef.current) {
       handleChange(md);
     }
@@ -718,9 +751,85 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     if (inputType !== "historyUndo" && inputType !== "historyRedo") {
       history.clearRedo();
     }
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (
+      selectedImage &&
+      (!editable ||
+        !selectedImage.isConnected ||
+        !editable.contains(selectedImage))
+    ) {
+      setSelectedImage(null);
+    }
     syncFromEditable();
     updateEditableTrigger(true);
     rememberEditableSelection();
+  };
+
+  /*
+   * Applies a resized image width inside the contentEditable DOM as one
+   * recorded history edit so Ctrl+Z undoes the whole drag or preset click in
+   * a single step, then syncs the `#width=<px>` fragment back to Markdown.
+   */
+  const handleCommitImageWidth: (
+    image: HTMLImageElement,
+    previousWidth: number | null,
+    nextWidth: number | null,
+  ) => void = (
+    image: HTMLImageElement,
+    previousWidth: number | null,
+    nextWidth: number | null,
+  ): void => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable || !editable.contains(image) || previousWidth === nextWidth) {
+      return;
+    }
+    const changed: boolean = editEditableByHand((): boolean => {
+      if (nextWidth === null) {
+        image.removeAttribute(MARKDOWN_IMAGE_WIDTH_ATTR);
+        image.style.removeProperty("width");
+        if (!image.getAttribute("style")?.trim()) {
+          image.removeAttribute("style");
+        }
+      } else {
+        image.setAttribute(MARKDOWN_IMAGE_WIDTH_ATTR, String(nextWidth));
+        image.style.width = `${nextWidth}px`;
+      }
+      return true;
+    });
+    if (changed) {
+      syncFromEditable();
+    }
+  };
+
+  // Selects an image clicked in the visual editor so its resize handles appear.
+  const handleEditableClick: (
+    event: React.MouseEvent<HTMLDivElement>,
+  ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    const target: EventTarget | null = event.target;
+    if (
+      editable &&
+      target instanceof HTMLImageElement &&
+      editable.contains(target) &&
+      !isUploadingImagePlaceholder(target)
+    ) {
+      setSelectedImage(target);
+      const selection: Selection | null = window.getSelection();
+      if (selection) {
+        try {
+          const range: Range = document.createRange();
+          range.selectNode(target);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        } catch {
+          // Leave selection untouched if the node cannot be selected.
+        }
+      }
+      return;
+    }
+    if (selectedImage !== null) {
+      setSelectedImage(null);
+    }
   };
 
   /*
@@ -1452,6 +1561,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
    * Remember the visual editor's cursor wherever it moves, by keys or
    * clicks: a variable picked from a list, or a button picked from the More
    * formatting menu, goes where it was - both take the focus first.
+   * Also mirrors single-image DOM selections (e.g. Shift+Arrow over an image)
+   * onto the image resizer so keyboard users can select and resize images.
    */
   useEffect(() => {
     if (mode !== "wysiwyg") {
@@ -1459,12 +1570,62 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     }
     const listener: () => void = (): void => {
       rememberEditableSelection();
+      const editable: HTMLDivElement | null = editableRef.current;
+      const selection: Selection | null =
+        typeof window !== "undefined" ? window.getSelection() : null;
+      if (!editable || !selection || selection.rangeCount === 0) {
+        return;
+      }
+      const range: Range = selection.getRangeAt(0);
+      if (
+        !editable.contains(range.startContainer) ||
+        !editable.contains(range.endContainer)
+      ) {
+        return;
+      }
+      const img: HTMLImageElement | null = getSingleSelectedImage(
+        editable,
+        selection,
+      );
+      if (img) {
+        setSelectedImage(img);
+      } else {
+        setSelectedImage((current: HTMLImageElement | null) => {
+          return current !== null ? null : current;
+        });
+      }
     };
     document.addEventListener("selectionchange", listener);
     return () => {
       document.removeEventListener("selectionchange", listener);
     };
   }, [mode]);
+
+  // Clear image selection when pressing outside both the editor area and the portaled size bar.
+  useEffect(() => {
+    if (!selectedImage) {
+      return undefined;
+    }
+    const handleOutsidePointerDown: (event: PointerEvent) => void = (
+      event: PointerEvent,
+    ): void => {
+      const target: Node | null = event.target as Node | null;
+      if (!target) {
+        return;
+      }
+      if (
+        editorAreaRef.current?.contains(target) ||
+        imageResizerToolbarRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setSelectedImage(null);
+    };
+    document.addEventListener("pointerdown", handleOutsidePointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointerDown);
+    };
+  }, [selectedImage]);
 
   /*
    * Visual mode. The browser's own paste would bring the source's markup in
@@ -2583,6 +2744,29 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       }
     }
     /*
+     * Escape while an image is selected clears the selection and leaves the
+     * caret right after the image without closing a surrounding dialog.
+     */
+    if (selectedImage && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      const image: HTMLImageElement = selectedImage;
+      setSelectedImage(null);
+      const selection: Selection | null = window.getSelection();
+      if (selection && image.isConnected) {
+        try {
+          const after: Range = document.createRange();
+          after.setStartAfter(image);
+          after.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(after);
+        } catch {
+          // Keep current selection if positioning after the image fails.
+        }
+      }
+      return;
+    }
+    /*
      * Ctrl+Z right after an edit the editor made itself -- a list move, an
      * insert made by hand -- takes that edit back, and Ctrl+Shift+Z makes
      * it again. Otherwise the key is the browser's, as always.
@@ -2674,7 +2858,9 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
         .oneuptime-wysiwyg table { border-collapse: collapse; margin: 0.5rem 0; }
         .oneuptime-wysiwyg th, .oneuptime-wysiwyg td { border: 1px solid var(--ou-border-default, #e5e7eb); padding: 0.25rem 0.5rem; }
         .oneuptime-wysiwyg th { background: var(--ou-surface-secondary, #f9fafb); font-weight: 600; }
-        .oneuptime-wysiwyg img { max-width: 100%; height: auto; }
+        .oneuptime-wysiwyg img { max-width: 100%; height: auto; border-radius: 0.375rem; }
+        .oneuptime-wysiwyg img:not([src^="oneuptime-uploading-"]) { cursor: pointer; }
+        .oneuptime-wysiwyg img:not([src^="oneuptime-uploading-"]):hover { outline: 2px solid rgba(99, 102, 241, 0.35); outline-offset: 1px; }
         .oneuptime-wysiwyg:empty::before { content: attr(data-placeholder); color: var(--ou-text-subtle, #9ca3af); pointer-events: none; }
         ${MARKDOWN_EDITOR_BLOCKS_READ_THEIR_OWN_WAY_CSS}
       `}</style>
@@ -2797,7 +2983,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
        * Editor Area. Its direction is the text's own, so the text, its
        * padding and the error icon at the end of its line all agree.
        */}
-      <div className="relative" dir={textDirection}>
+      <div ref={editorAreaRef} className="relative" dir={textDirection}>
         {allowImageUpload && (
           <input
             ref={fileInputRef}
@@ -2831,6 +3017,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               data-placeholder={visualPlaceholder}
               tabIndex={props.tabIndex}
               className={wysiwygClassName}
+              onClick={handleEditableClick}
               onInput={handleEditableInput}
               onPaste={handleEditablePaste}
               onDragOver={handleDragOver}
@@ -2862,6 +3049,24 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
                 }
               }}
             />
+            {selectedImage ? (
+              <MarkdownImageResizer
+                image={selectedImage}
+                editableRef={editableRef}
+                containerRef={editorAreaRef}
+                toolbarRef={imageResizerToolbarRef}
+                onCommitWidth={handleCommitImageWidth}
+                onUndo={() => {
+                  return stepEditableHistory("undo");
+                }}
+                onRedo={() => {
+                  return stepEditableHistory("redo");
+                }}
+                onDeselect={() => {
+                  setSelectedImage(null);
+                }}
+              />
+            ) : null}
             {isDraggingOver && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-b-md bg-indigo-50/70">
                 <span className="rounded-full bg-white px-3 py-1 text-sm font-medium text-indigo-700 shadow-sm">
@@ -3091,6 +3296,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               )}
             </div>
           )}
+          <div>{tx("Click any image in the visual editor to resize it.")}</div>
         </>
       </TinyFormDocumentation>
     </div>

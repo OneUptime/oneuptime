@@ -4737,5 +4737,11 @@
   "to navigate": "移动",
   "to select": "选择",
   "to close": "关闭",
-  "LLM Observability": "LLM 可观测性"
+  "LLM Observability": "LLM 可观测性",
+  "Click any image in the visual editor to resize it.": "在可视化编辑器中点击任意图片以调整其大小。",
+  "Drag to resize. Double-click to reset.": "拖动以调整大小。双击以重置。",
+  "Image size": "图片尺寸",
+  "Original size": "原始尺寸",
+  "Reset to original size": "重置为原始尺寸",
+  "Resize image": "调整图片大小"
 }

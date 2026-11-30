@@ -4737,5 +4737,11 @@
   "to navigate": "이동하려면",
   "to select": "선택하려면",
   "to close": "닫으려면",
-  "LLM Observability": "LLM 관측 가능성"
+  "LLM Observability": "LLM 관측 가능성",
+  "Click any image in the visual editor to resize it.": "시각적 편집기에서 이미지를 클릭하여 크기를 조절하세요.",
+  "Drag to resize. Double-click to reset.": "드래그하여 크기를 변경합니다. 두 번 클릭하면 재설정됩니다.",
+  "Image size": "이미지 크기",
+  "Original size": "원본 크기",
+  "Reset to original size": "원본 크기로 재설정",
+  "Resize image": "이미지 크기 조절"
 }

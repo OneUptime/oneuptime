@@ -70208,5 +70208,11 @@
   "Creates new channel": "新しいチャンネルを作成",
   "Posts to {{count}} chats": "{{count}} 件のチャットに投稿",
   "Posts to {{count}} chats_one": "{{count}} 件のチャットに投稿",
-  "Open in Product": "製品で開く"
+  "Open in Product": "製品で開く",
+  "Click any image in the visual editor to resize it.": "ビジュアルエディターで画像をクリックするとサイズを変更できます。",
+  "Drag to resize. Double-click to reset.": "ドラッグしてサイズを変更します。ダブルクリックでリセットします。",
+  "Image size": "画像サイズ",
+  "Original size": "元のサイズ",
+  "Reset to original size": "元のサイズにリセット",
+  "Resize image": "画像のサイズを変更"
 }

@@ -33,6 +33,10 @@ import {
   TEXT_BULLET_GLYPHS,
 } from "./MarkdownListEditing";
 import { isWhiteSpaceCode } from "../../../Utils/RegExpCharacterClasses";
+import {
+  MARKDOWN_IMAGE_WIDTH_ATTR,
+  parseMarkdownImageWidth,
+} from "../../../Utils/Markdown/MarkdownImageSize";
 import { withoutTrailingRun } from "../../../Utils/TrailingRuns";
 
 // What the paste handlers read from a ClipboardEvent's DataTransfer.
@@ -963,6 +967,14 @@ const sanitizeLinksAndImages: (body: HTMLElement) => void = (
       (image.getAttribute("alt") || "").replace(/[[\]\s]+/g, " ").trim(),
     );
     image.removeAttribute("title");
+    const pastedWidth: number | null = parseMarkdownImageWidth(
+      image.getAttribute(MARKDOWN_IMAGE_WIDTH_ATTR),
+    );
+    if (pastedWidth !== null) {
+      image.setAttribute(MARKDOWN_IMAGE_WIDTH_ATTR, String(pastedWidth));
+    } else {
+      image.removeAttribute(MARKDOWN_IMAGE_WIDTH_ATTR);
+    }
   }
   /*
    * A link left with nothing to read -- the permalink icon GitHub puts
