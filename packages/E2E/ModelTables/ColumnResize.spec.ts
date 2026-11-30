@@ -111,11 +111,15 @@ async function open(
 ): Promise<void> {
   await page.setViewportSize({ width: width, height: height });
   await page.goto(address);
+  await expect(page.locator("#root > *").first()).toBeAttached();
+  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await page.evaluate(async (): Promise<void> => {
     await document.fonts.ready;
   });
-  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await expect(page.locator("table tbody tr").first()).toBeVisible();
+  await expect(
+    page.locator('[data-testid="table-content"][data-settling="true"]'),
+  ).toHaveCount(0);
   /*
    * Every finite transition of the first paint has run (the fixture's
    * Tailwind is written as elements appear).
