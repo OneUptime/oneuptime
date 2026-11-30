@@ -2874,7 +2874,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "at an https address",
       THREAT_INTEL,
-      "For a list, an `https` address that downloads a text file with one indicator a line.",
+      "For a list, an `https` address that downloads a text file with one indicator a line, freely or with a username and password.",
     ),
     fact(
       "Public lists",
