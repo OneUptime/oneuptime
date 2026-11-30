@@ -155,6 +155,10 @@ const SHARED_READS: ReadonlyArray<[string, string]> = [
     "A body read once its caller's key is checked: a probe's collection, a forwarding pod's rows, and the uploads - a Pyroscope profile (multipart or raw), source maps, dSYMs (#10673).",
   ],
   [
+    "packages/Common/Server/Middleware/WebhookRequestBody.ts: ExpressJson",
+    "A webhook's gzip-compressed JSON body, parsed from the bytes StartServer inflated (#8947).",
+  ],
+  [
     "packages/Common/Server/Middleware/WebhookRequestBody.ts: ExpressRaw",
     "A relayed webhook's text and +json bytes, as they came (the probe's listener).",
   ],
@@ -165,6 +169,10 @@ const SHARED_READS: ReadonlyArray<[string, string]> = [
   [
     "packages/Common/Server/Middleware/WebhookRequestBody.ts: ExpressText",
     "A webhook's text/plain and +json bodies (Amazon SNS, CloudEvents).",
+  ],
+  [
+    "packages/Common/Server/Middleware/WebhookRequestBody.ts: ExpressUrlEncoded",
+    "A webhook's gzip-compressed form body, parsed from the bytes StartServer inflated (#8947).",
   ],
   [
     "packages/Probe/API/IncomingRequestIngress.ts: ExpressJson",

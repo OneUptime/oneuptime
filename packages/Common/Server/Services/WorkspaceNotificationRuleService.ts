@@ -2323,13 +2323,26 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       );
     }
 
-    await this.logSendResponses({
-      projectId: data.projectId,
-      notificationFor: data.notificationFor,
-      responses: responses,
-      messageBlocksByWorkspaceTypes: messageBlocksByWorkspaceTypes,
-      authorUserId: data.workspaceNotification.authorUserId,
-    });
+    /*
+     * Logged after the post: best effort - the message is already posted
+     * whether or not its Notification Logs row could be written (#9094).
+     */
+    try {
+      await this.logSendResponses({
+        projectId: data.projectId,
+        notificationFor: data.notificationFor,
+        responses: responses,
+        messageBlocksByWorkspaceTypes: messageBlocksByWorkspaceTypes,
+        authorUserId: data.workspaceNotification.authorUserId,
+      });
+    } catch (err) {
+      logger.error("Could not log workspace notification send responses.", {
+        projectId: data.projectId?.toString(),
+      } as LogAttributes);
+      logger.error(err, {
+        projectId: data.projectId?.toString(),
+      } as LogAttributes);
+    }
 
     /*
      * Kept where they were posted, so a later change edits them there:

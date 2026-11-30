@@ -140,6 +140,9 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package-lock.json'
       - uses: actions/setup-go@v5
+        with:
+          go-version-file: agents/InfrastructureAgent/go.mod
+          cache-dependency-path: agents/InfrastructureAgent/go.sum
       - name: Install Common dependencies
         uses: ./.github/actions/npm-install
         with:

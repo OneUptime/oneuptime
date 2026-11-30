@@ -99,7 +99,7 @@ Om du vill använda fält i kroppen — `{{requestBody.status}}` i en incidentti
 | `application/cloudevents+json`, eller en annan `+json`-typ | Den tolkade JSON:en: så levererar Azure Event Grid CloudEvents. |
 | Allt annat, eller ingen | En tom kropp (`{}`), så ingen hänvisning till `requestBody` löses upp, och en mall skriver ut den ordagrant. |
 
-Kroppar på upp till 50 MB godtas; en större avvisas med en `413`. Komprimera inte kroppen med `Content-Encoding: gzip`: då lagras den inte som JSON, och sökvägar in i den löses inte upp.
+Kroppar på upp till 50 MB godtas; en större avvisas med en `413`. Kroppar som komprimerats med `Content-Encoding: gzip` dekomprimeras (upp till 50 MB) och läses enligt sin innehållstyp, precis som okomprimerade kroppar.
 
 ### Skicka ett heartbeat
 

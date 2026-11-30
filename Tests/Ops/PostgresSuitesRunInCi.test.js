@@ -221,7 +221,7 @@ describe("the helpers this suite reads the tests and workflows with", () => {
     const usageIndex = suiteEndingWith("LlmLogDailyUsageIndexPostgres.test.ts");
 
     expect(whereEachRuns(usageIndex)).toEqual([
-      `${WORKFLOWS_DIR}/postgres-schema-drift.yaml: postgres-schema-drift: Test the AI daily usage index on migrated Postgres`,
+      `${WORKFLOWS_DIR}/postgres-schema-drift.yaml: postgres-schema-drift: Run shard 7 Common Postgres suites`,
     ]);
 
     // The same file without its flag set runs nowhere.

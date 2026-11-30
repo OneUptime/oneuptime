@@ -5827,14 +5827,11 @@ export default class StatusPageAPI extends BaseAPI<
     const historyDays: Date = OneUptimeDate.getSomeDaysAgo(historyInDays);
 
     /*
-     * Get incidents that have monitors on this status page
-     * Note: We don't filter by incident.isVisibleOnStatusPage here because
-     * episode visibility is independent of incident visibility.
-     * An episode should show if episode.isVisibleOnStatusPage is true,
-     * regardless of whether its member incidents are visible. A private
-     * incident is another matter: it never takes its episode to a status
-     * page (includeHiddenIncidents reads hidden incidents, never private
-     * ones), and a private episode is never shown (shownEpisodes).
+     * Get incidents that have monitors on this status page and are shown by
+     * it (visible on status pages, not private, and in scope). An episode
+     * none of whose incidents this page shows is not listed on the overview
+     * or the Incidents tab (#10987), though a direct link by episodeId below
+     * still opens it.
      */
     const incidentQuery: Query<Incident> = {
       monitors: monitorsOnStatusPage as any,
@@ -5847,10 +5844,11 @@ export default class StatusPageAPI extends BaseAPI<
     if (monitorsOnStatusPage.length > 0) {
       /*
        * An episode is listed through the incidents in it that this page
-       * shows, so an incident limited to other status pages (or an unlimited
-       * one, on a page that only shows incidents limited to it) does not
-       * bring its episode here. Newest first, so that when LIMIT_PER_PROJECT
-       * cuts the list it keeps the recent episodes.
+       * shows, so an incident hidden from status pages, limited to other
+       * status pages (or an unlimited one, on a page that only shows
+       * incidents limited to it) does not bring its episode here. Newest
+       * first, so that when LIMIT_PER_PROJECT cuts the list it keeps the
+       * recent episodes.
        */
       incidents = await IncidentStatusPageScope.findIncidentsForStatusPage({
         statusPage: statusPage,
@@ -5866,7 +5864,6 @@ export default class StatusPageAPI extends BaseAPI<
         props: {
           isRoot: true,
         },
-        includeHiddenIncidents: true,
       });
     }
 
@@ -6105,14 +6102,12 @@ export default class StatusPageAPI extends BaseAPI<
     });
 
     /*
-     * Grouped, the list leaves out an episode none of whose incidents the
-     * page shows: its card would list nothing. Its own link still opens it,
-     * as a subscriber told of it may follow one.
+     * The list leaves out an episode none of whose incidents the page shows,
+     * in every mode (#10987), so the Incidents tab agrees with the
+     * overview's active episodes. Its own link still opens it, as a
+     * subscriber told of it may follow one.
      */
-    if (
-      !episodeId &&
-      StatusPageIncidentGrouping.isGroupedByEpisode(incidentListMode)
-    ) {
+    if (!episodeId) {
       episodes = episodes.filter((episode: IncidentEpisode): boolean => {
         return (
           (incidentsByEpisode.get(episode.id!.toString().toLowerCase()) || [])
@@ -7254,9 +7249,9 @@ export default class StatusPageAPI extends BaseAPI<
 
         /*
          * What each active episode's card says of its incidents, as on the
-         * episode list (StatusPageEpisodeIncidents). Grouped by episode, an
-         * active episode none of whose incidents the page shows is not
-         * drawn: its card would list nothing.
+         * episode list (StatusPageEpisodeIncidents). An active episode none
+         * of whose incidents the page shows is not drawn in any mode
+         * (#10987), matching the Incidents tab.
          */
         if (activeEpisodes.length > 0) {
           const incidentsByEpisode: Map<
@@ -7277,19 +7272,17 @@ export default class StatusPageAPI extends BaseAPI<
                 : undefined,
           });
 
-          if (StatusPageIncidentGrouping.isGroupedByEpisode(incidentListMode)) {
-            activeEpisodes = activeEpisodes.filter(
-              (episode: IncidentEpisode): boolean => {
-                return (
-                  (
-                    incidentsByEpisode.get(
-                      episode.id!.toString().toLowerCase(),
-                    ) || []
-                  ).length > 0
-                );
-              },
-            );
-          }
+          activeEpisodes = activeEpisodes.filter(
+            (episode: IncidentEpisode): boolean => {
+              return (
+                (
+                  incidentsByEpisode.get(
+                    episode.id!.toString().toLowerCase(),
+                  ) || []
+                ).length > 0
+              );
+            },
+          );
 
           activeEpisodesJson = this.serializeEpisodesForStatusPage({
             episodes: activeEpisodes,

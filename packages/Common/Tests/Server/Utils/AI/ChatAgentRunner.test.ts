@@ -41,6 +41,7 @@ import {
   AIChatWidgetType,
 } from "../../../../Types/AI/AIChatTypes";
 import { JSONObject } from "../../../../Types/JSON";
+import LLMService from "../../../../Server/Utils/LLM/LLMService";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
 import OnCallTestPageService from "../../../../Server/Services/OnCallTestPageService";
@@ -390,11 +391,16 @@ function buildRun(status: AIRunStatus): AIRun {
   return run;
 }
 
-function chatResponse(content: string, stopReason?: string): AILogResponse {
+function chatResponse(
+  content: string,
+  stopReason?: string,
+  reasoning?: { startedInsideReasoning: boolean },
+): AILogResponse {
   return {
     content: content,
     toolCalls: undefined,
     stopReason: stopReason,
+    ...(reasoning ? { reasoning } : {}),
     llmLog: { totalTokens: 10, costInUSDCents: 1 },
   } as unknown as AILogResponse;
 }
@@ -1147,6 +1153,73 @@ describe("ChatAgentRunner.runTurn — conversation titles", () => {
     await flushAsync();
 
     expect(spies.executeWithLogging).toHaveBeenCalledTimes(2);
+    expect(
+      findCallWithDataKey(spies.conversationUpdateOneById, "title"),
+    ).toBeUndefined();
+  });
+
+  test("a title reply cut off while reasoning is retried once with room to think (#11446)", async () => {
+    const firstUserMessage: AIConversationMessage = buildHistoryMessage({
+      role: AIChatMessageRole.User,
+      content: "Why is checkout failing?",
+    });
+
+    const spies: RunnerSpies = installRunnerSpies({
+      history: [firstUserMessage],
+      historyCount: 2,
+      titleCount: 2,
+    });
+
+    spies.messageFindOneBy.mockResolvedValue(firstUserMessage as never);
+    spies.executeWithLogging
+      .mockResolvedValueOnce(chatResponse("Checkout is failing.") as never)
+      .mockResolvedValueOnce(
+        chatResponse("", "length", { startedInsideReasoning: false }) as never,
+      )
+      .mockResolvedValueOnce(
+        chatResponse("Checkout Failure Investigation", "stop", {
+          startedInsideReasoning: false,
+        }) as never,
+      );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    expect(spies.executeWithLogging).toHaveBeenCalledTimes(3);
+    const retryCall: JSONObject = spies.executeWithLogging.mock
+      .calls[2]![0] as JSONObject;
+    expect(retryCall["maxTokens"]).toBe(100 + LLMService.THINKING_ROOM_TOKENS);
+    expect(
+      findCallWithDataKey(spies.conversationUpdateOneById, "title")?.["title"],
+    ).toBe("Checkout Failure Investigation");
+  });
+
+  test("a title retry that still hits the output limit is dropped (#11446)", async () => {
+    const firstUserMessage: AIConversationMessage = buildHistoryMessage({
+      role: AIChatMessageRole.User,
+      content: "Why is checkout failing?",
+    });
+
+    const spies: RunnerSpies = installRunnerSpies({
+      history: [firstUserMessage],
+      historyCount: 2,
+      titleCount: 2,
+    });
+
+    spies.messageFindOneBy.mockResolvedValue(firstUserMessage as never);
+    spies.executeWithLogging
+      .mockResolvedValueOnce(chatResponse("Checkout is failing.") as never)
+      .mockResolvedValueOnce(
+        chatResponse("", "length", { startedInsideReasoning: false }) as never,
+      )
+      .mockResolvedValueOnce(
+        chatResponse("", "length", { startedInsideReasoning: false }) as never,
+      );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    expect(spies.executeWithLogging).toHaveBeenCalledTimes(3);
     expect(
       findCallWithDataKey(spies.conversationUpdateOneById, "title"),
     ).toBeUndefined();

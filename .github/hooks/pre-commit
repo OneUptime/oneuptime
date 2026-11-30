@@ -10,6 +10,18 @@ set -e
 # deleted lockfile is not one of them: the hook never stages a deletion.
 lockfiles_dirty_before=$(git diff --name-only --diff-filter=M -- '*package-lock.json' ':(exclude)**/node_modules/**')
 
+# Package manifests that already have unstaged changes before the sync runs,
+# recorded with each file's blob hash. After the sync, only a package.json
+# that was clean before or whose contents the sync actually changed is staged,
+# so unrelated unstaged edits are never pulled into the commit (#9049).
+package_hashes_before=$(
+  git diff --name-only --diff-filter=M -- '*package.json' ':(exclude)**/node_modules/**' |
+    while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      printf '%s\t%s\n' "$(git hash-object -- "$file")" "$file"
+    done
+)
+
 # Keep every internal package.json's "version" field, and the package's own
 # version in the package-lock.json beside it, in sync with the VERSION file.
 # Vulnerability scanners read package.json from source and flag stale "1.0.0"
@@ -29,7 +41,12 @@ node ./Scripts/Install/SyncPackageVersions.js
 # deletions too, and the hook once staged one into an unrelated commit
 # (#7686).
 git diff --name-only --diff-filter=M -- '*package.json' ':(exclude)**/node_modules/**' | while IFS= read -r changed; do
-  [ -n "$changed" ] && git add -- "$changed"
+  [ -n "$changed" ] || continue
+  hash_after=$(git hash-object -- "$changed")
+  if [ -n "$package_hashes_before" ] && printf '%s\n' "$package_hashes_before" | grep -Fxq -- "$(printf '%s\t%s' "$hash_after" "$changed")"; then
+    continue
+  fi
+  git add -- "$changed"
 done
 
 # And every lockfile the sync rewrote, so the commit that bumps VERSION

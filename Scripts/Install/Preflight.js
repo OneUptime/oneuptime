@@ -603,6 +603,7 @@ const hostFindings = (settings, interfaces) => {
   const findings = [];
   const host = String(settings.get("HOST") || "").trim();
   const protocol = String(settings.get("HTTP_PROTOCOL") || "").trim();
+  const provisionSslValue = String(settings.get("PROVISION_SSL") || "").trim();
   const provisionSsl = provisionsSsl(settings);
   const example = exampleAddress(interfaces);
   const exampleHost = example || "oneuptime.example.com";
@@ -659,6 +660,17 @@ const hostFindings = (settings, interfaces) => {
     findings.push({
       level: "warn",
       message: `HTTP_PROTOCOL in config.env is ${protocol || "empty"}, which OneUptime reads as http. It takes http or https, in lowercase: set HTTP_PROTOCOL=https once people reach OneUptime over HTTPS, and HTTP_PROTOCOL=http until then.`,
+    });
+  }
+
+  if (
+    provisionSslValue &&
+    provisionSslValue !== "true" &&
+    provisionSslValue !== "false"
+  ) {
+    findings.push({
+      level: "warn",
+      message: `PROVISION_SSL in config.env is ${provisionSslValue}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
     });
   }
 

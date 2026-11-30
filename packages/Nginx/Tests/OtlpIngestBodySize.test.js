@@ -56,6 +56,7 @@ const {
   resolveLocation,
   stripComments,
 } = require("./NginxConfigParser");
+const { reservePorts } = require("./ReservePorts");
 /*
  * The shared escape. Its module imports nothing, so the Node.js these tests
  * run on (26, on the runner and in the image) reads its TypeScript as it is,
@@ -1363,15 +1364,6 @@ function listenOnLoopback(server) {
   });
 }
 
-async function freePort() {
-  const probe = net.createServer();
-  const port = await listenOnLoopback(probe);
-  await new Promise((resolve) => {
-    probe.close(resolve);
-  });
-  return port;
-}
-
 function closeServer(server) {
   return new Promise((resolve) => {
     if (typeof server.closeAllConnections === "function") {
@@ -1779,8 +1771,7 @@ async function startIngress({
   fs.mkdirSync(path.join(prefix, "conf.d"));
   fs.mkdirSync(path.join(prefix, "logs"));
 
-  const httpPort = await freePort();
-  const tlsPort = await freePort();
+  const [httpPort, tlsPort] = await reservePorts(2);
 
   const environment = baseEnvironment({
     ...upstreamMode.environment,

@@ -2,6 +2,10 @@ import {
   CompatibleIngestEndpoint,
   getFluentBitHostAndPort,
 } from "./CompatibleIngestGuide";
+import {
+  DEFAULT_EXAMPLE_SERVICE_NAME,
+  canCarryServiceName,
+} from "./ServiceNameSnippet";
 
 /*
  * THE LOG SHIPPERS' FILES: Fluent Bit's and Fluentd's, as the logs guide
@@ -311,7 +315,12 @@ export const FLUENTD_RETRYABLE_RESPONSE_CODES: Array<number> = [
 export function getFluentdConfig(
   endpoint: CompatibleIngestEndpoint,
   runsIn: FluentdRunsIn,
+  serviceName?: string,
 ): string {
+  const resolvedServiceName: string = canCarryServiceName(serviceName)
+    ? serviceName!.trim()
+    : DEFAULT_EXAMPLE_SERVICE_NAME;
+
   return `# fluentd.conf
 <source>
   @type forward
@@ -360,7 +369,7 @@ export function getFluentdConfig(
 <match **>
   @type http
   endpoint ${endpoint.protocol}://${endpoint.host}${FLUENTD_LOGS_PATH}
-  headers {"x-oneuptime-token":"${endpoint.key}"}
+  headers {"x-oneuptime-token":"${endpoint.key}","x-oneuptime-service-name":"${resolvedServiceName}"}
   json_array true
   # Send a batch again when OneUptime is busy (429) or restarting (502, 503, 504)
   retryable_response_codes ${FLUENTD_RETRYABLE_RESPONSE_CODES.join(",")}

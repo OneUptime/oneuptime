@@ -99,7 +99,7 @@ Self-hosted होने पर `https://oneuptime.com` को अपने OneU
 | `application/cloudevents+json`, या कोई दूसरा `+json` type | Parse किया गया JSON: Azure Event Grid CloudEvents इसी तरह पहुँचाता है। |
 | कुछ और, या कुछ नहीं | खाली body (`{}`), इसलिए `requestBody` का कोई संदर्भ हल नहीं होता, और टेम्पलेट उसे जैसा का तैसा छोड़ देता है। |
 
-50 MB तक की bodies स्वीकार की जाती हैं; इससे बड़ी `413` के साथ अस्वीकार होती है। Body को `Content-Encoding: gzip` से compress न करें: तब वह JSON के रूप में संग्रहीत नहीं होती, और उसके अंदर के पथ हल नहीं होंगे।
+50 MB तक की bodies स्वीकार की जाती हैं; इससे बड़ी `413` के साथ अस्वीकार होती है। `Content-Encoding: gzip` से compress की गई bodies को (50 MB तक) decompress किया जाता है और उनके content type के अनुसार बिल्कुल uncompressed bodies की तरह पढ़ा जाता है।
 
 ### Heartbeat भेजें
 

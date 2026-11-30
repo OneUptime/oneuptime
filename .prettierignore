@@ -49,3 +49,6 @@ marketing/*/*
 licenses/*
 certifications/*
 JavaScriptSDK/src/cli/server-monitor/out/scripts/prettify/*
+
+# Docs pages: Prettier's Markdown breaks their callouts, containers and code samples.
+packages/App/FeatureSet/Docs/Content/**/*.md
