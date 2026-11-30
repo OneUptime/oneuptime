@@ -11,8 +11,8 @@ Go to **Monitors** and click **Create Monitor**. Under **Monitor Type**, pick **
 Under **More fields** you can also set:
 
 - **Timezone**: The timezone the schedule is read in. Defaults to UTC.
-- **Grace period (minutes)**: How long after its scheduled time a run may still report in before it counts as missed.
-- **Max duration (minutes)**: How long a run may take, from its start ping to its finish. Leave empty for no limit.
+- **Grace Period (minutes)**: How long after its scheduled time a run may still report in before it counts as missed.
+- **Max Duration (minutes)**: How long a run may take, from its start ping to its finish. Leave empty for no limit.
 
 ## The ping URLs
 
