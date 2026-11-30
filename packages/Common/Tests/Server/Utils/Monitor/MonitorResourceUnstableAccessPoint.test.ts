@@ -434,9 +434,15 @@ describe("A flapping access point is unstable, and one that is down is an outage
         }
       });
     const readRowsInMemory: (
-      read: Parameters<typeof MetricService.readMonitorWindowRows>[0],
+      read: Omit<
+        Parameters<typeof MetricService.readMonitorWindowRows>[0],
+        "limit"
+      >,
     ) => Array<Metric> = (
-      read: Parameters<typeof MetricService.readMonitorWindowRows>[0],
+      read: Omit<
+        Parameters<typeof MetricService.readMonitorWindowRows>[0],
+        "limit"
+      >,
     ): Array<Metric> => {
       const attributes: Record<string, string | Array<string>> =
         read.attributes || {};

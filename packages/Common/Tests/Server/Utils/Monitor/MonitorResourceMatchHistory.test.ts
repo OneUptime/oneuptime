@@ -305,9 +305,15 @@ describe("MonitorResourceUtil.monitorResource: a Response Body check that waits 
         }
       });
     const readRowsInMemory: (
-      read: Parameters<typeof MetricService.readMonitorWindowRows>[0],
+      read: Omit<
+        Parameters<typeof MetricService.readMonitorWindowRows>[0],
+        "limit"
+      >,
     ) => Array<Metric> = (
-      read: Parameters<typeof MetricService.readMonitorWindowRows>[0],
+      read: Omit<
+        Parameters<typeof MetricService.readMonitorWindowRows>[0],
+        "limit"
+      >,
     ): Array<Metric> => {
       if (read.metricName !== CRITERIA_FILTER_MATCH_METRIC_NAME) {
         return [];
