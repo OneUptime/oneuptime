@@ -219,7 +219,7 @@ describe("the checks themselves", () => {
       }),
     ).toEqual({
       title: BASIC,
-      items: ["Project", "Products", "Labels"],
+      items: ["Project", "Products", "Labels", "Connect Data Sources"],
       folded: false,
     });
   });

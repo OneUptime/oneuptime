@@ -63,6 +63,8 @@ Eine HTTP-Anfrage an jede URL senden. Es gibt einen Baustein pro Methode: **API-
 | **Anfrage-Header** | Header, die gesendet werden, etwa ein API-Schlüssel. Unter **Weitere Felder**. Ihre Werte sind im Protokoll der Ausführung verborgen. |
 | **Selbstsignierte Zertifikate zulassen** | Unter **Weitere Felder**, standardmäßig aus. Ist der Schalter an, nimmt der Baustein jedes Zertifikat, das der Server zeigt, sodass ein selbstsigniertes funktioniert, prüft dann aber weder den Hostnamen noch den Gültigkeitszeitraum, und jeder auf dem Netzwerkpfad könnte die Anfrage samt ihren Headern lesen und die Antwort ändern. |
 | **CA-Zertifikat** | Unter **Weitere Felder**, solange **Selbstsignierte Zertifikate zulassen** aus ist. Das Zertifikat im PEM-Format der CA, die das Zertifikat des Servers signiert hat, oder das eigene des Servers, wenn es selbstsigniert ist. Der Baustein vertraut dann nur diesem Zertifikat und prüft weiterhin den Hostnamen und den Gültigkeitszeitraum. |
+| **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
+| **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
 
 | Ausgang     | Wann                                                                                                |
 | ----------- | --------------------------------------------------------------------------------------------------- |
@@ -108,8 +110,11 @@ Eine Nachricht über einen Incoming Webhook in einem Slack-Kanal posten.
 
 | Einstellung                    | Was sie tut                                                                                                                                                                                                                       |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Verbundener Slack-Kanal** | Optional. Ein Kanal aus Ihrem verbundenen Slack-Workspace oder ein Kanalname bzw. eine ID. Leer lassen, um unten eine Slack-Incoming-Webhook-URL zu verwenden. |
 | **Slack Eingehende Webhook-URL** | Der Webhook des Kanals, in dem gepostet wird. Er muss mit `https://hooks.slack.com/services/` beginnen. Slacks Anleitung zum [Anlegen eines Webhooks](https://api.slack.com/messaging/webhooks) dauert ein paar Minuten.           |
 | **Nachrichtentext**               | Der Text, der gesendet wird. Er wird genau so gesendet, wie Sie ihn tippen, verwenden Sie also Slacks eigene Formatierung: `*bold*`, `_italic_`, `~strikethrough~` und `<https://example.com|a link>`. Ein Text, der länger als ein Slack-Abschnitt (3.000 Zeichen) ist, geht als mehrere; nach zehn Abschnitten wird er abgeschnitten und endet mit "… (truncated — see OneUptime for the full text)". |
+| **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
+| **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
 
 **Erfolg** löst aus, wenn Slack die Nachricht angenommen hat, und **Fehler**, wenn Slack sie abgelehnt hat, mit Slacks Grund in **Fehler**. Diese Bausteine posten über den Webhook in ihren Einstellungen, nicht über die Slack-Verbindung Ihres Projekts.
 
@@ -119,8 +124,12 @@ Eine Nachricht in einem Microsoft-Teams-Kanal posten. Der Baustein heißt **Nach
 
 | Einstellung                    | Was sie tut                                                                                                                                                                                                                                                |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Verbundenes Teams-Team** | Optional. Ein Team aus Ihrem verbundenen Microsoft-Teams-Workspace oder eine Team-ID für die Verwendung mit einem verbundenen Teams-Kanal. |
+| **Verbundener Teams-Kanal** | Optional. Ein Kanal aus Ihrem verbundenen Microsoft-Teams-Workspace oder ein Kanalname bzw. eine ID. Leer lassen, um unten eine Teams-Incoming-Webhook-URL zu verwenden. |
 | **Teams-Webhook-URL für eingehende Nachrichten** | Der Kanal-Webhook, in dem gepostet wird, eine `https`-URL auf `office.com`, `office365.com`, `logic.azure.com` oder `environment.api.powerplatform.com`. Die Anleitung von Microsoft zeigt, wie Sie [einen mit Teams Workflows anlegen](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Nachrichtentext**               | Der Text, der gesendet wird. Eine Nachricht, die größer ist, als ein Incoming Webhook annimmt (etwa 12.000 Zeichen, gemessen beim Senden), wird abgeschnitten und endet mit "… (truncated — see OneUptime for the full text)".                              |
+| **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
+| **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
 
 ## Discord
 
@@ -130,6 +139,8 @@ Eine Nachricht über einen Incoming Webhook in einem Discord-Kanal posten.
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord-Webhook-URL für eingehende Nachrichten** | Der Webhook des Kanals, eine `https`-URL auf `discord.com` oder `discordapp.com`.                                                                                   |
 | **Nachrichtentext**                 | Der Text, der gesendet wird. Eine Nachricht, die länger als 2.000 Zeichen ist, das Limit von Discord, wird abgeschnitten und endet mit "… (truncated — see OneUptime for the full text)". |
+| **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
+| **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
 
 ## Telegram
 

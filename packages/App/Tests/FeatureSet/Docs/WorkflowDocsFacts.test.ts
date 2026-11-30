@@ -550,6 +550,8 @@ describe("the overview", () => {
       "Request Headers",
       "Allow self-signed certificates",
       "CA certificate",
+      "Retry Attempts",
+      "Retry Delay (ms)",
     ]);
     expect(outputTitles(post)).toEqual(["Success", "Error"]);
     expect(example).toContain(
@@ -887,8 +889,8 @@ describe("the components page", () => {
       const block: ComponentMetadata = component(id);
 
       expect(api).toContain(`**${block.title}**`);
-      expect(settingNames(block)).toEqual(tableRowLabels(api).slice(0, 5));
-      expect(outputTitles(block)).toEqual(tableRowLabels(api).slice(5));
+      expect(settingNames(block)).toEqual(tableRowLabels(api).slice(0, 7));
+      expect(outputTitles(block)).toEqual(tableRowLabels(api).slice(7));
       expect([...returnValueNames(block)].sort()).toEqual(
         [
           "Error",
@@ -1409,8 +1411,8 @@ describe("the runs page", () => {
   });
 
   it("fails a run no runner picked up within 5 minutes", () => {
-    expect(TIMEOUT_JOBS).toContain(
-      "createdAt: QueryHelper.lessThan(OneUptimeDate.getSomeMinutesAgo(5)),\n          workflowStatus: WorkflowStatus.Scheduled,",
+    expect(TIMEOUT_JOBS.replace(/\s+/g, " ")).toContain(
+      "createdAt: QueryHelper.lessThan(OneUptimeDate.getSomeMinutesAgo(5)), workflowStatus: WorkflowStatus.Scheduled,",
     );
     expect(section(RUNS, "## Run statuses")).toContain(
       "A run still scheduled after 5 minutes fails: nothing picked it up.",
@@ -1572,7 +1574,12 @@ describe("the configuration and safety page", () => {
     it("finds the AI settings where the Project Settings menu has them", () => {
       const titles: Array<string> = menuTitles(SETTINGS_MENU);
 
-      for (const title of ["AI", "AI Features", "LLM Providers", "AI Logs"]) {
+      for (const title of [
+        "AI",
+        "AI Features",
+        "LLM Providers",
+        "AI Activity",
+      ]) {
         expect(titles).toContain(title);
       }
 
@@ -1583,7 +1590,7 @@ describe("the configuration and safety page", () => {
         "**Enable AI** must be on, under **Project Settings → AI → AI Features**.",
       );
       expect(page).toContain("**Project Settings → AI → LLM Providers**");
-      expect(page).toContain("**Project Settings → AI → AI Logs**");
+      expect(page).toContain("**Project Settings → AI → AI Activity**");
     });
 
     it("asks for Growth and a paid subscription, as the step's check does", () => {

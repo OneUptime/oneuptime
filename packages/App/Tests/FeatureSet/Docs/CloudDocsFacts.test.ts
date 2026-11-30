@@ -656,7 +656,7 @@ describe("a cloud account's own pages", () => {
     // What AI did first, its agent last, as every resource's AI section.
     expect(sections).toContainEqual({
       title: "AI",
-      items: ["Logs", "AI agent"],
+      items: ["Activity", "AI agent"],
     });
     expect(sections).toContainEqual({
       title: "Activity",

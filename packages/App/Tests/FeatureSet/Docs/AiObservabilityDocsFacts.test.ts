@@ -418,10 +418,12 @@ describe("the AI / LLM Observability page", () => {
     );
   });
 
-  it("opens the product from Products → AI / LLM, which the Products menu lists under Observability", () => {
+  it("opens the product from Products → LLM Observability, which the Products menu lists under Observability", () => {
     const items: string = source("navigationItems");
     const entry: string = items.slice(
-      items.indexOf('t("navbar.items.llmObservabilityTitle", "AI / LLM")'),
+      items.indexOf(
+        't("navbar.items.llmObservabilityTitle", "LLM Observability")',
+      ),
     );
 
     expect(entry.length).toBeLessThan(items.length);
@@ -429,7 +431,7 @@ describe("the AI / LLM Observability page", () => {
       "category: observabilityCategory",
     );
     expect(page).toContain(
-      "Open **Products → AI / LLM**, under **Observability**.",
+      "Open **Products → LLM Observability**, under **Observability**.",
     );
   });
 
@@ -612,7 +614,7 @@ describe("the AI / LLM Observability page", () => {
       "**Your company's AI tools**",
     ]);
     expect(page).toContain(
-      "All three are under **Products → AI / LLM → Connect**.",
+      "All three are under **Products → LLM Observability → Connect**.",
     );
     expect(connect).toContain(
       'description="Three ways to bring AI in. Use one, two or all three: everything lands in the same Conversations, Usage, Alerts and Budgets."',
@@ -2602,7 +2604,7 @@ describe("the Cursor page", () => {
       "cursor.tool.calls",
     );
     expect(page).toContain(
-      "So in OneUptime, Cursor shows on the **Usage** tab of **Products → AI / LLM**, from `cursor.token.usage` and `cursor.cost.usage`",
+      "So in OneUptime, Cursor shows on the **Usage** tab of **Products → LLM Observability**, from `cursor.token.usage` and `cursor.cost.usage`",
     );
   });
 

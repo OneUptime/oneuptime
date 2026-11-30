@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Öppna exportsidan
 
-För ett projekt går du till **Projektinställningar → Granskningsloggar → Export**. För hela instansen går du till **Inställningar → Export av granskningslogg** i Admin Dashboard.
+För ett projekt går du till **Projektinställningar → Säkerhet → Granskningsloggar** och öppna fliken **Export**. För hela instansen går du till **Inställningar → Export av granskningslogg** i Admin Dashboard.
 
 ### Välj ett mål
 

@@ -3269,11 +3269,11 @@ describe("the Public API page", () => {
     expect(readCheck).toBeGreaterThan(0);
     expect(cacheRead).toBeGreaterThan(readCheck);
     expect(summary).toContain(
-      "StatusPageSummaryUtil.toJSON( StatusPageSummaryBuilder.fromOverview(overview), )",
+      "StatusPageSummaryUtil.toJSON( StatusPageSummaryBuilder.fromOverview(overviewBase.response), )",
     );
     // the overview handler: the same cache, its history cut in the visitor's zone.
     expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
-      "const response: JSONObject = await this.getCachedOverviewResponse( statusPageId, { timezone:",
+      "const encoded: PreEncodedJsonPayload = await this.getCachedEncodedOverviewResponse(statusPageId, { timezone:",
     );
     expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
       "const base: StatusPageOverviewBase = await this.getCachedOverviewBase(statusPageId);",
@@ -3841,18 +3841,13 @@ describe("the Public API page", () => {
       "const mcpUrl: string = `${HTTP_PROTOCOL}${HOST}/mcp`;",
     );
     /*
-     * MCP is the first entry of Advanced: its one-entry "AI" section went
-     * (#9216).
+     * MCP lives as a tab under Advanced -> Sharing & Reports (consolidated
+     * with Email Reports and Embedded Status).
      */
     const menuEntries: Array<string> = statusPageSideMenuEntries();
 
-    expect(menuEntries).toContain(`Advanced${PATH_SEPARATOR}MCP`);
+    expect(menuEntries).toContain(`Advanced${PATH_SEPARATOR}Sharing & Reports`);
     expect(menuEntries).not.toContain(`AI${PATH_SEPARATOR}MCP`);
-    expect(
-      menuEntries.find((entry: string): boolean => {
-        return entry.startsWith(`Advanced${PATH_SEPARATOR}`);
-      }),
-    ).toBe(`Advanced${PATH_SEPARATOR}MCP`);
     expect(tools).toContain('required: ["statusPageIdOrDomain"]');
     expect(tools).toContain(
       "await StatusPageService.isMcpServerEnabled(statusPageIdOrDomain);",
@@ -3861,7 +3856,7 @@ describe("the Public API page", () => {
       "if (isPublicStatusPageTool(name)) { logger.debug(`Executing public status page tool: ${name}`); const responseText: string = await handlePublicStatusPageTool(name, args);",
     );
     expect(englishPage(PUBLIC_API)).toContain(
-      "AI agents can read the page through OneUptime's MCP server at `https://oneuptime.com/mcp`, with no API key, by passing the page's ID or domain as `statusPageIdOrDomain`. It is on by default; turn it off with **Enable MCP Server** under **Advanced → MCP** in the page's side menu.",
+      "AI agents can read the page through OneUptime's MCP server at `https://oneuptime.com/mcp`, with no API key, by passing the page's ID or domain as `statusPageIdOrDomain`. It is on by default; turn it off with **Enable MCP Server** under **Advanced → Sharing & Reports** (on the **MCP** tab) in the page's side menu.",
     );
   });
 

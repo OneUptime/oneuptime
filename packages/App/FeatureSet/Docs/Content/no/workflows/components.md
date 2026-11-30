@@ -63,6 +63,8 @@ Gjør en HTTP-forespørsel til en hvilken som helst URL. Det finnes én blokk pe
 | **Forespørselshoder** | Headere som skal sendes med, som en API-nøkkel. Under **Flere felt**. Verdiene deres er skjult i kjøringens logg.                    |
 | **Tillat selvsignerte sertifikater** | Under **Flere felt**, av som standard. Når den er på, tar blokken ethvert sertifikat serveren viser, så et selvsignert fungerer, men den kontrollerer verken vertsnavnet eller gyldighetsdatoene, og alle på nettverksstien kan lese forespørselen, headere inkludert, og endre svaret. |
 | **CA-sertifikat** | Under **Flere felt**, så lenge **Tillat selvsignerte sertifikater** er av. Sertifikatet, i PEM, til CA-en som signerte serverens sertifikat, eller serverens eget når det er selvsignert. Blokken stoler da bare på det sertifikatet, og kontrollerer fortsatt vertsnavnet og gyldighetsdatoene. |
+| **Nye forsøk** | Under **Flere felt**, valgfritt. Antall nye forsøk hvis forespørselen feiler med en midlertidig feil (0 til 5). Standard er 0. |
+| **Forsinkelse ved nytt forsøk (ms)** | Under **Flere felt**, valgfritt. Innledende forsinkelse i millisekunder før første nye forsøk (dobles for hvert forsøk). Standard er 1000. |
 
 | Utgang      | Når                                                                                            |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -108,8 +110,11 @@ Post en melding i en Slack-kanal via en innkommende webhook.
 
 | Innstilling                    | Hva den gjør                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Tilkoblet Slack-kanal** | Valgfritt. En kanal fra det tilkoblede Slack-arbeidsområdet ditt, eller et kanalnavn eller ID. La stå tomt for å bruke en Slack Incoming Webhook URL nedenfor. |
 | **URL for innkommende webhook for Slack** | Webhooken for kanalen det skal postes i. Den må begynne med `https://hooks.slack.com/services/`. Slacks veiledning for å [opprette en](https://api.slack.com/messaging/webhooks) tar noen minutter.          |
 | **Meldingstekst**               | Teksten som skal sendes. Den sendes nøyaktig slik du skriver den, så bruk Slacks egen formatering: `*bold*`, `_italic_`, `~strikethrough~` og `<https://example.com|a link>`. En tekst som er lengre enn én Slack-seksjon (3000 tegn), sendes som flere; utover ti seksjoner kuttes den og slutter med "… (truncated — see OneUptime for the full text)". |
+| **Nye forsøk** | Under **Flere felt**, valgfritt. Antall nye forsøk hvis forespørselen feiler med en midlertidig feil (0 til 5). Standard er 0. |
+| **Forsinkelse ved nytt forsøk (ms)** | Under **Flere felt**, valgfritt. Innledende forsinkelse i millisekunder før første nye forsøk (dobles for hvert forsøk). Standard er 1000. |
 
 **Suksess** utløses når Slack tok imot meldingen, og **Feil** når Slack avviste den, med Slacks årsak i **Feil**. Disse blokkene poster gjennom webhooken i innstillingene sine, ikke gjennom prosjektets Slack-tilkobling.
 
@@ -119,8 +124,12 @@ Post en melding i en Microsoft Teams-kanal. Blokken heter **Send melding til Tea
 
 | Innstilling                    | Hva den gjør                                                                                                                                                                                                                                  |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tilkoblet Teams-team** | Valgfritt. Et team fra det tilkoblede Microsoft Teams-arbeidsområdet ditt, eller en team-ID, brukt med en tilkoblet Teams-kanal. |
+| **Tilkoblet Teams-kanal** | Valgfritt. En kanal fra det tilkoblede Microsoft Teams-arbeidsområdet ditt, eller et kanalnavn eller ID. La stå tomt for å bruke en Teams Incoming Webhook URL nedenfor. |
 | **Teams-webhook-URL for innkommende meldinger** | Webhooken for kanalen det skal postes til, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts veiledning viser hvordan du [oppretter en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Meldingstekst**               | Teksten som skal sendes. En melding som er større enn det en innkommende webhook tar imot (omtrent 12 000 tegn, målt slik den sendes), kuttes og slutter med "… (truncated — see OneUptime for the full text)".                                |
+| **Nye forsøk** | Under **Flere felt**, valgfritt. Antall nye forsøk hvis forespørselen feiler med en midlertidig feil (0 til 5). Standard er 0. |
+| **Forsinkelse ved nytt forsøk (ms)** | Under **Flere felt**, valgfritt. Innledende forsinkelse i millisekunder før første nye forsøk (dobles for hvert forsøk). Standard er 1000. |
 
 ## Discord
 
@@ -130,6 +139,8 @@ Post en melding i en Discord-kanal via en innkommende webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord-webhook-URL for innkommende meldinger** | Webhooken for kanalen, en `https`-URL på `discord.com` eller `discordapp.com`.                                                                     |
 | **Meldingstekst**                 | Teksten som skal sendes. En melding på mer enn 2000 tegn, Discords grense, kuttes og slutter med "… (truncated — see OneUptime for the full text)". |
+| **Nye forsøk** | Under **Flere felt**, valgfritt. Antall nye forsøk hvis forespørselen feiler med en midlertidig feil (0 til 5). Standard er 0. |
+| **Forsinkelse ved nytt forsøk (ms)** | Under **Flere felt**, valgfritt. Innledende forsinkelse i millisekunder før første nye forsøk (dobles for hvert forsøk). Standard er 1000. |
 
 ## Telegram
 

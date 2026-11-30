@@ -1874,18 +1874,45 @@ describe("Docker Compose, against the compose files and scripts", () => {
   it("the Nginx example keeps the limits of OneUptime's own ingress, and keeps MCP streams open", () => {
     const ingress: string = readSource("ingressConfig");
     const api: string = blockFrom(ingress, "location /api {", "\n    }\n");
+    const aiApi: string = blockFrom(
+      ingress,
+      'location ~ "^/api/(ai-chat/',
+      "\n    }\n",
+    );
+    const customDomainApi: string = blockFrom(
+      ingress,
+      'location ~ "^/api/(status-page-domain|',
+      "\n    }\n",
+    );
     const mcp: string = blockFrom(ingress, "location /mcp {", "\n    }\n");
     const example: string = fencedBlocks(
       page,
       'nginx title="/etc/nginx/conf.d/oneuptime.conf"',
     )[0] as string;
 
+    expect({
+      limit: "client_max_body_size 50M;",
+      ingress: api.includes("client_max_body_size 50M;"),
+    }).toEqual({
+      limit: "client_max_body_size 50M;",
+      ingress: true,
+    });
+    expect({
+      limit: "client_max_body_size 50M;",
+      example: example.includes("client_max_body_size 50M;"),
+    }).toEqual({
+      limit: "client_max_body_size 50M;",
+      example: true,
+    });
+
     for (const limit of [
-      "client_max_body_size 50M;",
       "proxy_read_timeout 300s;",
       "proxy_send_timeout 300s;",
     ]) {
-      expect({ limit, ingress: api.includes(limit) }).toEqual({
+      expect({
+        limit,
+        ingress: aiApi.includes(limit) && customDomainApi.includes(limit),
+      }).toEqual({
         limit,
         ingress: true,
       });
@@ -1897,8 +1924,8 @@ describe("Docker Compose, against the compose files and scripts", () => {
 
     for (const stream of [
       "proxy_buffering off;",
-      "proxy_read_timeout 86400s;",
-      "proxy_send_timeout 86400s;",
+      "proxy_read_timeout 120s;",
+      "proxy_send_timeout 120s;",
     ]) {
       expect(mcp).toContain(stream);
       expect(blockFrom(example, "location /mcp {", "}")).toContain(stream);
@@ -3641,7 +3668,13 @@ describe("Twilio Integration, against the notification server and the forms", ()
       [SOURCES["twilioHttpClient"]!, SOURCES["twilioMigration"]!].sort(),
     );
     expect(
-      readSource("twilioHttpClient").match(/process\.env\["TWILIO_[A-Z_]+"\]/g),
+      Array.from(
+        new Set(
+          readSource("twilioHttpClient").match(
+            /process\.env\["TWILIO_[A-Z_]+"\]/g,
+          ),
+        ),
+      ),
     ).toEqual(['process.env["TWILIO_CA_BUNDLE"]']);
 
     for (const variable of [

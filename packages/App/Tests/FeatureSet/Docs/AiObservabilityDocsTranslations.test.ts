@@ -834,8 +834,8 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 
 describe("the helpers, on these pages' shapes", () => {
   it("draw a Products menu item from the menu's key, which can differ from the flat key", () => {
-    expect(drawnMenuItem("en", "AI / LLM")).toBe("AI / LLM");
-    expect(drawnMenuItem("it", "AI / LLM")).toBe(
+    expect(drawnMenuItem("en", "LLM Observability")).toBe("LLM Observability");
+    expect(drawnMenuItem("it", "LLM Observability")).toBe(
       nestedValue(dashboardLocale("it"), "navbar.items.llmObservabilityTitle"),
     );
     expect(() => {
@@ -844,13 +844,15 @@ describe("the helpers, on these pages' shapes", () => {
   });
 
   it("draw a path in one bold span, a menu item where the Products menu opens it, and a span per segment in Persian", () => {
-    const segments: Array<string> = ["Products", "AI / LLM", "Usage"];
+    const segments: Array<string> = ["Products", "LLM Observability", "Usage"];
 
-    expect(drawnPath("en", segments)).toBe("**Products → AI / LLM → Usage**");
+    expect(drawnPath("en", segments)).toBe(
+      "**Products → LLM Observability → Usage**",
+    );
     expect(drawnPath("de", segments)).toBe(
       `**${[
         drawnDashboardLabel("de", "Products"),
-        drawnMenuItem("de", "AI / LLM"),
+        drawnMenuItem("de", "LLM Observability"),
         drawnDashboardLabel("de", "Usage"),
       ].join(PATH_SEPARATOR)}**`,
     );

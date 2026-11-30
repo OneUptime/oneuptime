@@ -143,7 +143,7 @@ To ting, du skal vide, før du læser tallene:
 
 ## Fanen Forbrug
 
-Åbn **Produkter → AI / LLM**, og gå til **Forbrug**. Den rangerer **Medarbejder**, **Team**, **Model**, **Udbyder** og **Applikation / Tjeneste** efter forbrug, over de seneste 7 dage, medmindre du vælger et andet tidsrum. Kald, der ikke nævner nogen, tælles under **Ikke tildelt**: en stor række **Ikke tildelt** fortæller dig, hvilket værktøj der stadig mangler sin identitet.
+Åbn **Produkter → LLM-observabilitet**, og gå til **Forbrug**. Den rangerer **Medarbejder**, **Team**, **Model**, **Udbyder** og **Applikation / Tjeneste** efter forbrug, over de seneste 7 dage, medmindre du vælger et andet tidsrum. Kald, der ikke nævner nogen, tælles under **Ikke tildelt**: en stor række **Ikke tildelt** fortæller dig, hvilket værktøj der stadig mangler sin identitet.
 
 ### Kodeassistentmetrikker tælles ved siden af dine apps' kald
 

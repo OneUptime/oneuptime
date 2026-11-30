@@ -2440,7 +2440,10 @@ describe("notification settings", () => {
       tabSections("monitoring").find((card: SettingsSection): boolean => {
         return card.title === "Services and Infrastructure";
       })?.eventTypes,
-    ).toEqual(["SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION"]);
+    ).toEqual([
+      "SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION",
+      "SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION",
+    ]);
     expect(settings).toContain(
       "**Added as service or infrastructure owner**, on the **Services and Infrastructure** card, is one switch for every service, RUM application, database, queue, host, cluster, cloud resource and other piece of infrastructure you are made an owner of.",
     );

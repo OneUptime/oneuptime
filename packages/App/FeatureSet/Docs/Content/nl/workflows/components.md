@@ -63,6 +63,8 @@ Doe een HTTP-verzoek naar elke URL. Er is één blok per methode: **API-aanroep 
 | **Aanvraagheaders** | Headers om mee te sturen, zoals een API-sleutel. Onder **Meer velden**. Hun waarden zijn verborgen in het logboek van de uitvoering. |
 | **Zelfondertekende certificaten toestaan** | Onder **Meer velden**, standaard uit. Staat deze aan, dan neemt het blok elk certificaat dat de server toont, zodat een zelfondertekend certificaat werkt, maar controleert het noch de hostnaam noch de geldigheidsdatums, en kan iedereen op het netwerkpad het verzoek, headers inbegrepen, lezen en het antwoord wijzigen. |
 | **CA-certificaat** | Onder **Meer velden**, zolang **Zelfondertekende certificaten toestaan** uit staat. Het certificaat, in PEM, van de CA die het certificaat van de server heeft ondertekend, of dat van de server zelf als het zelfondertekend is. Het blok vertrouwt dan alleen dat certificaat, en controleert nog steeds de hostnaam en de geldigheidsdatums. |
+| **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
+| **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
 | Uitgang     | Wanneer                                                                                        |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -108,8 +110,11 @@ Post een bericht in een Slack-kanaal via een inkomende webhook.
 
 | Instelling                     | Wat het doet                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Gekoppeld Slack-kanaal** | Optioneel. Een kanaal uit je gekoppelde Slack-werkruimte, of een kanaalnaam of ID. Laat leeg om hieronder een Slack Incoming Webhook URL te gebruiken. |
 | **URL van inkomende Slack-webhook** | De webhook van het kanaal waarin je wilt posten. Die moet beginnen met `https://hooks.slack.com/services/`. De handleiding van Slack om [er een te maken](https://api.slack.com/messaging/webhooks) kost een paar minuten. |
 | **Berichttekst**               | De tekst om te versturen. Die wordt verstuurd precies zoals je hem typt, dus gebruik de eigen opmaak van Slack: `*bold*`, `_italic_`, `~strikethrough~` en `<https://example.com|a link>`. Een tekst die langer is dan één Slack-sectie (3.000 tekens) gaat als meerdere secties; na tien secties wordt hij afgekapt en eindigt hij met "… (truncated — see OneUptime for the full text)". |
+| **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
+| **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
 **Succes** gaat af als Slack het bericht aannam en **Fout** als Slack het weigerde, met de reden van Slack in **Fout**. Deze blokken posten via de webhook in hun instellingen, niet via de Slack-verbinding van je project.
 
@@ -119,8 +124,12 @@ Post een bericht in een Microsoft Teams-kanaal. Het blok heet **Bericht naar Tea
 
 | Instelling                     | Wat het doet                                                                                                                                                                                                                                  |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Gekoppeld Teams-team** | Optioneel. Een team uit je gekoppelde Microsoft Teams-werkruimte, of een team-ID, gebruikt bij een gekoppeld Teams-kanaal. |
+| **Gekoppeld Teams-kanaal** | Optioneel. Een kanaal uit je gekoppelde Microsoft Teams-werkruimte, of een kanaalnaam of ID. Laat leeg om hieronder een Teams Incoming Webhook URL te gebruiken. |
 | **Teams-webhook-URL voor inkomende berichten** | De kanaalwebhook om in te posten, een `https`-URL op `office.com`, `office365.com`, `logic.azure.com` of `environment.api.powerplatform.com`. De handleiding van Microsoft laat zien hoe je [er een maakt met Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Berichttekst**               | De tekst om te versturen. Een bericht dat groter is dan een inkomende webhook aanneemt (ongeveer 12.000 tekens, gemeten zoals het wordt verstuurd) wordt afgekapt en eindigt met "… (truncated — see OneUptime for the full text)".             |
+| **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
+| **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
 ## Discord
 
@@ -130,6 +139,8 @@ Post een bericht in een Discord-kanaal via een inkomende webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord-webhook-URL voor inkomende berichten** | De webhook van het kanaal, een `https`-URL op `discord.com` of `discordapp.com`.                                                                   |
 | **Berichttekst**                 | De tekst om te versturen. Een bericht van meer dan 2.000 tekens, de limiet van Discord, wordt afgekapt en eindigt met "… (truncated — see OneUptime for the full text)". |
+| **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
+| **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
 ## Telegram
 

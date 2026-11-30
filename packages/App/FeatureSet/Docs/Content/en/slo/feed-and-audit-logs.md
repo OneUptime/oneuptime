@@ -91,7 +91,7 @@ Click **Edit Audit Log Settings** and turn on **Enable Audit Logs**.
 Set **Retention (days)**, from 7 (the default) to 180, and turn on **Store System Events** to also record the changes OneUptime makes itself. Save. The change applies within about a minute.
 :::
 
-While audit logging is off, the SLO's **Audit Logs** page says **Audit logging is off**, with a link to turn it on. Entries recorded before it was turned off stay visible. The project's whole audit log, across every resource, is under **Project Settings** → **Audit Logs** → **Audit Logs**.
+While audit logging is off, the SLO's **Audit Logs** page says **Audit logging is off**, with a link to turn it on. Entries recorded before it was turned off stay visible. The project's whole audit log, across every resource, is under **Project Settings** → **Security** → **Audit Logs**.
 
 ## Next steps
 

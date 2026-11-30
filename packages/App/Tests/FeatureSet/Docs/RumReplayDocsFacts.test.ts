@@ -1528,7 +1528,7 @@ describe("Session Replay: installing it", () => {
     const applicationMenu: string = source("applicationSideMenu");
     const replaySection: string =
       applicationMenu
-        .split('<SideMenuSection title="Session Replay">')[1]
+        .split(/<SideMenuSection title="Session Replay"[^>]*>/)[1]
         ?.split("</SideMenuSection>")[0] || "";
 
     expect(documentationPage).toContain("<SessionReplaySetupGuide");

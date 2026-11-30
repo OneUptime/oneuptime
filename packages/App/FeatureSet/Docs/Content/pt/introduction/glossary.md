@@ -380,7 +380,7 @@ Também chamado: **AI SRE**. Veja [AI SRE](/docs/ai/ai-sre).
 
 Um chat sobre os dados do seu projeto. Ele consulta seus logs, traces, métricas, incidentes, monitores e muito mais, e responde com uma citação para cada afirmação.
 
-Também chamado: **Chat**. Veja [Pergunte à IA](/docs/ai/ask-ai).
+Também chamado: **Mensagens**. Veja [Pergunte à IA](/docs/ai/ask-ai).
 
 ### Código
 
@@ -418,7 +418,7 @@ Também chamado: **Coletor**. Veja [Hosts](/docs/telemetry/hosts) e [Coletor Ope
 
 Um pequeno processo que você executa na sua própria infraestrutura e que executa as etapas JavaScript, Bash, SSH e kubectl dos seus runbooks. Ele se conecta ao OneUptime de dentro para fora, com o próprio ID de Runner e a própria chave.
 
-Também chamado: **Agentes de runbook**. Veja [Agentes de runbook](/docs/runbooks/agents).
+Veja [Runners](/docs/runbooks/agents).
 
 ### Chave de ingestão
 
