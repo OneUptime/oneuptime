@@ -144,7 +144,7 @@ Crea un file `.env` accanto a essi. Contiene il token API, quindi tienilo privat
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 STORAGE_ARRAY_NAME=my-storage-array
 STORAGE_SYSTEM=purestorage.flasharray
 STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml
@@ -184,7 +184,7 @@ e usa questo `.env`. Tieni la password tra virgolette singole, come qui: così D
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 STORAGE_ARRAY_NAME=ontap-prod-01
 STORAGE_SYSTEM=netapp.ontap
 STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.netapp-ontap.yaml
@@ -238,7 +238,7 @@ Lo script di installazione le scrive in `/opt/oneuptime-storage-array-agent/.env
 | Variabile | Obbligatoria | Descrizione |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sì | Il tuo URL di OneUptime, come `https://oneuptime.com` o la tua istanza self-hosted. Usa `http://` e la sua porta se l'istanza usa solo HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sì | La chiave di acquisizione da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. |
+| `ONEUPTIME_INGESTION_KEY` | Sì | La chiave di acquisizione da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. |
 | `STORAGE_ARRAY_NAME` | Sì | Il nome con cui l'array si registra in OneUptime, applicato a ogni metrica come attributo di risorsa `storage.array.name`. Mantienilo stabile: cambiarlo in seguito registra un secondo array. Senza di esso il collector rifiuta di avviarsi. |
 | `STORAGE_SYSTEM` | No | La piattaforma, applicata come attributo di risorsa `storage.system`: `purestorage.flasharray`, `purestorage.flashblade` o `netapp.ontap`. Il valore predefinito è `purestorage.flasharray`. |
 | `STORAGE_ARRAY_COLLECTOR_CONFIG` | No | Quale configurazione fornita del collector viene eseguita: `otel-collector-config.yaml` (FlashArray, nativa: quella predefinita), `otel-collector-config.flasharray-exporter.yaml` (FlashArray precedente), `otel-collector-config.flashblade.yaml` (FlashBlade) o `otel-collector-config.netapp-ontap.yaml` (ONTAP). |

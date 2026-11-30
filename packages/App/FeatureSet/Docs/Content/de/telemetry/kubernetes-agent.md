@@ -903,7 +903,7 @@ Unabhängig vom Modus braucht ein Schreibvorgang in kube-system, kube-public ode
 
 | Wert | Standard | Was er bewirkt |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Führt den Kubernetes-KI-Agent mit lesender RBAC aus (clusterweit). `false` entfernt ihn. |
+| `aiAgent.enabled` | `false` | Führt den Kubernetes-KI-Agent mit lesender RBAC aus (clusterweit). `false` entfernt ihn. |
 | `aiAgent.investigation` | nicht gesetzt (`true`) | Ob OneUptime AI lesendes `kubectl` ausführt, während sie untersucht. Die Seite des KI-Agents des Clusters zeigt es schreibgeschützt an. |
 | `aiAgent.fixes` | nicht gesetzt (`off`) | `off`, `ask-for-approval`, `automatic` oder `bypass-approval`. Jede Stufe außer `off` gewährt die unten genannten Schreibverben. Die Seite des KI-Agents des Clusters zeigt es schreibgeschützt an. |
 | `aiAgent.remediation.enabled` | `false` | Durch `aiAgent.fixes` abgelöst und nur gelesen, solange dieses nicht gesetzt ist. Gewährt zusätzlich die Schreibverben, die die Korrekturen von OneUptime AI verwenden: patch/update auf Deployments, StatefulSets, DaemonSets, ReplicaSets (und deren Subresource scale), Jobs, CronJobs, Pods und HPAs; create auf Jobs und HPAs; delete nur auf Pods und Jobs. Es gewährt nie Secrets, `exec`, `attach`, `port-forward`, CRDs oder RBAC-Schreibrechte, daher scheitert eine Änderung an jeder anderen Art — das Löschen eines Deployments, das Labeln eines Service oder einer ConfigMap — mit `Forbidden`, selbst wenn sie genehmigt wurde. |
@@ -1123,7 +1123,7 @@ Diese sind standardmäßig aus, weil sie Last hinzufügen. Schalten Sie eine nur
 | `ebpf.features.networkInterZoneMetrics` | Verdoppelt die Netzwerkflussserien |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Weitere Prometheus-Scrape-Jobs |
 
-Die Kosten-Observability (`cost.enabled`) ist dagegen standardmäßig eingeschaltet: drei kleine Pods, eine stündliche Kostenzeile pro Container und ein Scrape einer Preisserie pro Knoten, Volume und Load Balancer. Schalten Sie sie mit `--set cost.enabled=false` aus, wenn Sie sie nicht nutzen.
+Die Kosten-Observability (`cost.enabled`) ist ebenfalls standardmäßig ausgeschaltet: Das Einschalten fügt drei kleine Pods, eine stündliche Kostenzeile pro Container und ein Scrape einer Preisserie pro Knoten, Volume und Load Balancer hinzu. Aktivieren Sie sie mit `--set cost.enabled=auto` (oder `--set profile=full`), wenn Sie sie nutzen möchten.
 
 ### Traces sampeln statt verwerfen
 

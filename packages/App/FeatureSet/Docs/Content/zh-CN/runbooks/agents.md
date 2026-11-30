@@ -128,6 +128,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+每个 OneUptime 都提供其自身发布版本的安装脚本：下面的命令从 `https://oneuptime.com` 下载它，因此在自托管的 OneUptime 上请把这个地址替换为你的 URL。安装脚本会先保存为 `install.sh`，方便你在运行前先阅读它。
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. 确认代理已连接
 
 回到 **运行手册 → Runbook 代理** 。容器启动后一分钟内，Runner 的 **状态** 应显示为 **已连接** ，并有新的 **最后一次出现** 时间。在 Runner 自身的页面上， **Runbook 代理状态** 卡片会显示它的 **Runbook 代理版本** 和 **主机** 。如果一直显示 **从未连接** 或 **已断开** ，请参见 [故障排除](#故障排除)。

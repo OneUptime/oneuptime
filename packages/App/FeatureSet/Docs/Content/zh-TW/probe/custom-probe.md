@@ -50,6 +50,8 @@ sequenceDiagram
 
 在選好的機器上，用探測器的 ID 和金鑰執行它。如果你自行託管 OneUptime，請把 `ONEUPTIME_URL` 設為你的安裝網址，而不是 `https://oneuptime.com`。
 
+每個 OneUptime 都提供其自身發行版本的安裝指令碼：下面的命令從 `https://oneuptime.com` 下載它，因此在自行架設的 OneUptime 上請把這個位址換成你的 URL。安裝指令碼會先儲存為 `install.sh`，讓你可以在執行前先閱讀它。
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 接著用 `kubectl apply -f oneuptime-probe.yaml` 套用它。
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 主機網路（`--network host`、`network_mode: host`）讓探測器使用主機本身的網路，包括 IPv6。在不使用主機網路執行之前，請先閱讀 [監控 IPv6 目標](#監控-ipv6-目標)。

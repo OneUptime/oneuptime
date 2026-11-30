@@ -48,7 +48,7 @@ podman run -d \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -v /var/lib/containers/storage:/var/lib/containers/storage:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/podman-agent:release
 ```
@@ -63,7 +63,7 @@ podman run -d \
   --read-only --tmpfs /tmp \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
 ```
@@ -137,7 +137,7 @@ Everything is ready. Begin running and processing data.
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_SERVICE_TOKEN` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `PODMAN_HOST_NAME` | 否 | 主机在 OneUptime 中的名称。默认为 `podman-host`，因此请为每台主机设置自己的名称。 |
 | `DOCKER_API_VERSION` | 否 | 代理与 Podman 套接字通信时使用的 Docker API 版本。默认为空：代理会与套接字协商版本。仅在需要固定某个版本时才设置它（见 [故障排查](#故障排查)）。 |
 | `ONEUPTIME_LOG_OPERATOR_1` 到 `ONEUPTIME_LOG_OPERATOR_5` | 否 | 你自己的 Collector operators，每个都以 JSON 形式提供，用于代理读取不了的日志格式。请参阅 [读取自定义日志格式](#读取自定义日志格式)。 |
@@ -221,7 +221,7 @@ Collector 遇到无法构建的 operator 时不会启动，因此请在代理运
 ```bash
 podman run --rm \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   -e ONEUPTIME_LOG_OPERATOR_1 \
   oneuptime/podman-agent:release validate --config=/etc/otelcol-contrib/config.yaml
@@ -270,7 +270,7 @@ podman compose down
 
 ## AI 代理
 
-上面的命令和 Compose 文件、Podman 代理的 [`install.sh`](https://oneuptime.com/install/podman-agent)，以及其 [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml)，都会运行 **Podman AI 代理**：第二个容器 `oneuptime-podman-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），它在 OneUptime AI 调查此主机上的事件或警报时，运行 OneUptime AI 要求的只读命令——通过 Podman 兼容 Docker 的 API，使用 `docker` CLI：`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`——并且只有在你允许时才会应用修复，例如重启指定的容器。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_SERVICE_TOKEN` 和 `PODMAN_HOST_NAME`，因此它服务的正是这台主机，并会出现在 OneUptime 中该主机的 **AI 代理** 页面上。
+上面的命令和 Compose 文件、Podman 代理的 [`install.sh`](https://oneuptime.com/install/podman-agent)，以及其 [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml)，都会运行 **Podman AI 代理**：第二个容器 `oneuptime-podman-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），它在 OneUptime AI 调查此主机上的事件或警报时，运行 OneUptime AI 要求的只读命令——通过 Podman 兼容 Docker 的 API，使用 `docker` CLI：`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`——并且只有在你允许时才会应用修复，例如重启指定的容器。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `PODMAN_HOST_NAME`，因此它服务的正是这台主机，并会出现在 OneUptime 中该主机的 **AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该主机上的事件和警报，主机的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - 除非你以 `ONEUPTIME_AI_ALLOW_WRITES=true` 启动它，否则它是只读的；`ONEUPTIME_AI_WRITE_TARGETS`（例如 `web-*,api-*`）限制修复可以触及哪些容器。启动时还要带上 `ONEUPTIME_AI_FIXES`，以指定修复的运行方式——`ask-for-approval`（由人逐一批准）、`automatic` 或 `bypass-approval`——AI 代理页面会以只读方式显示它（[由代理设置的 AI 可以执行的操作](/docs/ai/infrastructure-ai-agents#ai-可以做什么由代理设置)）。
@@ -308,7 +308,7 @@ curl -s -o /dev/null -D - --unix-socket /run/podman/podman.sock http://localhost
 :::details 主机显示为已断开
 1. 检查代理是否在运行：`podman ps --filter name=oneuptime-podman-agent`
 2. 在它的日志中查找错误：`podman logs oneuptime-podman-agent 2>&1 | grep -i error`
-3. 检查 `ONEUPTIME_URL` 和 `ONEUPTIME_SERVICE_TOKEN`：密钥必须是有效且未被禁用的摄取密钥。
+3. 检查 `ONEUPTIME_URL` 和 `ONEUPTIME_INGESTION_KEY`：密钥必须是有效且未被禁用的摄取密钥。
 4. 检查主机能否通过网络访问你的 OneUptime URL。
 :::
 

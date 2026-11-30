@@ -94,7 +94,7 @@ Skapa en `.env`-fil bredvid dem. Den innehåller ett lösenord, så håll den pr
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -143,7 +143,7 @@ Skriv in detta:
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -197,7 +197,7 @@ Docker Compose läser dessa från `.env` bredvid `docker-compose.yml`; systemd-i
 | Variabel | Obligatorisk | Beskrivning |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, till exempel `https://oneuptime.com` eller din självhostade instans. Använd `http://` och dess port om instansen bara använder HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
 | `VMWARE_VCENTER_NAME` | Nej | vCenters namn i OneUptime, stämplat på varje mätvärde som resursattributet `vmware.vcenter.name`. Håll det stabilt: att ändra det senare registrerar ett andra vCenter. Standard är `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Ja | Schemat och värden för vCenter Server eller en fristående ESXi-värd, **utan** `/sdk`, till exempel `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Ja | vSphere-användaren med rollen Read-Only, till exempel `oneuptime@vsphere.local` (eller `DOMAIN\user` för en Active Directory-identitetskälla). |

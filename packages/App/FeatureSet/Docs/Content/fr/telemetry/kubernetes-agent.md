@@ -903,7 +903,7 @@ Quel que soit le mode, une écriture dans kube-system, kube-public ou kube-node-
 
 | Valeur | Par défaut | Effet |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Exécute l'agent IA Kubernetes avec un RBAC en lecture seule (sur tout le cluster). `false` le retire. |
+| `aiAgent.enabled` | `false` | Exécute l'agent IA Kubernetes avec un RBAC en lecture seule (sur tout le cluster). `false` le retire. |
 | `aiAgent.investigation` | non défini (`true`) | Indique si OneUptime AI exécute `kubectl` en lecture seule pendant qu'elle enquête. La page de l'agent IA du cluster l'affiche en lecture seule. |
 | `aiAgent.fixes` | non défini (`off`) | `off`, `ask-for-approval`, `automatic` ou `bypass-approval`. Chaque niveau sauf `off` accorde les verbes d'écriture ci-dessous. La page de l'agent IA du cluster l'affiche en lecture seule. |
 | `aiAgent.remediation.enabled` | `false` | Remplacé par `aiAgent.fixes`, et lu uniquement tant que celui-ci n'est pas défini. Accorde en plus les verbes d'écriture qu'utilisent les corrections de OneUptime AI : patch/update sur les Deployments, StatefulSets, DaemonSets, ReplicaSets (et leur sous-ressource scale), Jobs, CronJobs, Pods et HPA ; create sur les Jobs et les HPA ; delete sur les Pods et les Jobs uniquement. Il n'accorde jamais les Secrets, `exec`, `attach`, `port-forward`, les CRD ni les écritures RBAC : une modification de tout autre type — supprimer un Deployment, étiqueter un Service ou un ConfigMap — échoue donc avec `Forbidden`, même approuvée. |
@@ -1123,7 +1123,7 @@ Elles sont désactivées par défaut, car elles ajoutent de la charge. N'en acti
 | `ebpf.features.networkInterZoneMetrics` | Double les séries de flux réseau |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Davantage de jobs de collecte Prometheus |
 
-L'observabilité des coûts (`cost.enabled`) est en revanche activée par défaut : trois petits pods, une ligne de coûts horaire par conteneur et une collecte d'une série de prix par nœud, volume et load balancer. Désactivez-la avec `--set cost.enabled=false` si vous ne l'utilisez pas.
+L'observabilité des coûts (`cost.enabled`) est également désactivée par défaut : l'activer ajoute trois petits pods, une ligne de coûts horaire par conteneur et une collecte d'une série de prix par nœud, volume et load balancer. Activez-la avec `--set cost.enabled=auto` (ou `--set profile=full`) lorsque vous la souhaitez.
 
 ### Échantillonner les traces plutôt que les supprimer
 

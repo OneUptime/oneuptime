@@ -50,6 +50,8 @@ Prosjekteiere og Prosjektadministratorer kan også klikke på sonden: kortet **S
 
 Kjør den på maskinen du valgte, med sondens ID og nøkkel. Hvis du hoster OneUptime selv, setter du `ONEUPTIME_URL` til URL-en til installasjonen din i stedet for `https://oneuptime.com`.
 
+Hver OneUptime leverer installasjonsskriptet fra sin egen utgivelse: Kommandoen nedenfor laster det ned fra `https://oneuptime.com`, så på en selvdriftet OneUptime erstatter du den adressen med URL-en din. Installasjonsskriptet lagres først som `install.sh`, slik at du kan lese det før du kjører det.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Bruk den deretter med `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Med vertsnettverk (`--network host`, `network_mode: host`) bruker sonden vertens eget nettverk, IPv6 inkludert. Les [Overvåk IPv6-mål](#overvåk-ipv6-mål) før du kjører den uten vertsnettverk.

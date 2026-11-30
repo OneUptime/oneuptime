@@ -73,7 +73,7 @@ chmod +x inventory-snapshot.sh
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ docker compose logs --tail 50 oneuptime-docker-swarm-agent oneuptime-docker-swar
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | Ваш URL OneUptime, например `https://oneuptime.com`, или ваш собственный экземпляр. Если экземпляр работает только по HTTP, используйте `http://` и его порт. |
-| `ONEUPTIME_SERVICE_TOKEN` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | Нет | Имя кластера в OneUptime и ключ, по которому объединяются данные всех узлов: проставляется на всё как атрибут ресурса `docker.swarm.cluster.name`. Не меняйте его: изменение позже регистрирует второй кластер. По умолчанию `docker-swarm`. |
 | `DOCKER_SWARM_NODE_NAME` | Нет | Имя узла, которое проставляется на метрики и логи его контейнеров как атрибут ресурса `docker.swarm.node.name`, по которому фильтрует [монитор Docker Swarm](/docs/monitor/docker-swarm-monitor#настройки-монитора). Скрипт установки записывает в эту переменную имя хоста узла, как его показывает `docker node ls`. Пустое значение: имя узла не проставляется. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | Нет | Как часто опросчик инвентаря делает снимок, в секундах. По умолчанию `300`. |
@@ -221,7 +221,7 @@ docker compose down
 
 ## ИИ-агент
 
-`docker-compose.yml` для swarm (и `install.sh`) также запускает **ИИ-агент Docker Swarm** — третий контейнер, `oneuptime-docker-swarm-ai-agent` (образ `oneuptime/resource-ai-agent:release`), который выполняет команды `docker` только для чтения, запрошенные OneUptime AI, пока она расследует инцидент или оповещение в этом кластере, — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web`, — и, только если вы это разрешите, применяет исправления, например поочерёдный перезапуск указанного сервиса. Он читает те же `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` и `DOCKER_SWARM_CLUSTER_NAME`, что и коллектор, поэтому обслуживает именно этот кластер, и появляется в OneUptime на странице **ИИ → ИИ-агент** кластера.
+`docker-compose.yml` для swarm (и `install.sh`) также запускает **ИИ-агент Docker Swarm** — третий контейнер, `oneuptime-docker-swarm-ai-agent` (образ `oneuptime/resource-ai-agent:release`), который выполняет команды `docker` только для чтения, запрошенные OneUptime AI, пока она расследует инцидент или оповещение в этом кластере, — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web`, — и, только если вы это разрешите, применяет исправления, например поочерёдный перезапуск указанного сервиса. Он читает те же `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` и `DOCKER_SWARM_CLUSTER_NAME`, что и коллектор, поэтому обслуживает именно этот кластер, и появляется в OneUptime на странице **ИИ → ИИ-агент** кластера.
 
 - **ИИ-расследования включены по умолчанию.** Как только агент подключается, OneUptime AI расследует с его помощью инциденты и оповещения в этом кластере, а страница **Обзор** кластера показывает статус агента. Чтобы отключить это, задайте `ONEUPTIME_AI_INVESTIGATION=false` там, где работает агент (как это сделать, показывает **Изменить** в разделе **Что может делать ИИ** на странице ИИ-агента), или не устанавливайте агента.
 - Как и опросчик инвентаря, он **должен работать на узле-менеджере**: команды для узлов, сервисов и задач есть только у менеджеров. На рабочем узле он ничего не выполняет и не регистрируется для кластера, пока узел не станет менеджером (его `/status` объясняет почему). Запускайте по одному на кластер.
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details Кластер так и не появляется
-Сначала запустите диагностический скрипт. Иначе прочитайте логи коллектора (`docker compose logs oneuptime-docker-swarm-agent`), проверьте, что `ONEUPTIME_SERVICE_TOKEN` и `ONEUPTIME_URL` в `.env` верны и что узел достигает вашего URL OneUptime.
+Сначала запустите диагностический скрипт. Иначе прочитайте логи коллектора (`docker compose logs oneuptime-docker-swarm-agent`), проверьте, что `ONEUPTIME_INGESTION_KEY` и `ONEUPTIME_URL` в `.env` верны и что узел достигает вашего URL OneUptime.
 :::
 
 :::details Инвентарь не появляется

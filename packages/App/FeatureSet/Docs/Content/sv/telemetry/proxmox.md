@@ -105,7 +105,7 @@ Skapa en `.env`-fil bredvid dem. Den innehåller tokenhemligheten, så håll den
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Installationsskriptet skriver dessa till `/opt/oneuptime-proxmox-agent/.env`; en
 | Variabel | Obligatorisk | Beskrivning |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, till exempel `https://oneuptime.com` eller din självhostade instans. Använd `http://` och dess port om instansen bara använder HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. |
 | `PROXMOX_CLUSTER_NAME` | Ja | Klustrets namn i OneUptime, stämplat på varje mätvärde som resursattributet `proxmox.cluster.name`. Håll det stabilt: att ändra det senare registrerar ett andra kluster. Standard är `proxmox-cluster`. |
 | `PVE_HOST` | Ja | Noden vars Proxmox VE-API exportören läser klustret från och AI-agenten frågar, till exempel `192.168.1.10`. Medan dess API inte svarar använder båda nästa nod i `PVE_NODES` som svarar. |
 | `PVE_NODES` | I ett kluster | Varje nods egen API-adress, kommaseparerad inom hakparenteser, till exempel `[192.168.1.10,192.168.1.11,192.168.1.12]`. Exportören läser start vid uppstart, replikering och prenumerationen bara för den nod den frågar, så varje nod frågas i tur och ordning, och agenten läser klustret från nästa av dem när `PVE_HOST` går ned. Standard är `PVE_HOST` ensam, vilket räcker för en enda nod. |

@@ -288,7 +288,7 @@ Deretter en `.env`-fil:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Installasjonsskriptet skriver disse til `/opt/oneuptime-openstack-agent/.env`; e
 | Variabel | Påkrevd | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, for eksempel `https://oneuptime.com` eller din selvhostede instans. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
 | `OPENSTACK_CLOUD_NAME` | Ja | Skyens navn i OneUptime, stemplet på hver måling som ressursattributtet `openstack.cloud.name`. Hold det stabilt: å endre det registrerer en ny sky. Standard er `openstack`. |
 | `OPENSTACK_AUTH_URL` | Medfølgende exporter | Et svar til installasjonsskriptet: Keystones auth-URL. `/v3` legges til hvis den mangler. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Ja | Regionene, i hakeparenteser, for eksempel `[RegionOne,RegionTwo]`, hver navnet på en `clouds.yaml`-oppføring. Standard er `[RegionOne]`. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Uten argument ser skriptet på maskinen, og spør hvis det ikke kan avgjøre det. Det spør etter OneUptime-URL-en din, inntaksnøkkelen, skyens navn, som må være navnet skyen har i OneUptime, og regionen denne maskinen betjener. Hvert svar fungerer også som en miljøvariabel, så en kjøring over en hel flåte spør ikke om noe: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` og `OPENSTACK_LOGS_PROFILE`. Å kjøre det igjen er oppgraderingen, og beholder hvert svar.
+Uten argument ser skriptet på maskinen, og spør hvis det ikke kan avgjøre det. Det spør etter OneUptime-URL-en din, inntaksnøkkelen, skyens navn, som må være navnet skyen har i OneUptime, og regionen denne maskinen betjener. Hvert svar fungerer også som en miljøvariabel, så en kjøring over en hel flåte spør ikke om noe: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` og `OPENSTACK_LOGS_PROFILE`. Å kjøre det igjen er oppgraderingen, og beholder hvert svar.
 
 | Variabel | Hva den er til for |
 | --- | --- |

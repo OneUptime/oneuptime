@@ -73,7 +73,7 @@ Create a `.env` file next to them. It holds the ingestion key, so keep it privat
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ The install script writes the first four to `/opt/oneuptime-docker-swarm-agent/.
 | Variable | Required | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Yes | Your OneUptime URL, such as `https://oneuptime.com` or your self-hosted instance. Use `http://` and its port if the instance is HTTP-only. |
-| `ONEUPTIME_SERVICE_TOKEN` | Yes | The ingestion key from **Project Settings → Telemetry & APM → Ingestion Keys**. |
+| `ONEUPTIME_INGESTION_KEY` | Yes | The ingestion key from **Project Settings → Telemetry & APM → Ingestion Keys**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | No | The cluster's name in OneUptime, and the key every node's data joins by: stamped on everything as the `docker.swarm.cluster.name` resource attribute. Keep it stable: changing it later registers a second cluster. Defaults to `docker-swarm`. |
 | `DOCKER_SWARM_NODE_NAME` | No | The node's name, stamped on its containers' metrics and logs as the `docker.swarm.node.name` resource attribute, which a [Docker Swarm monitor](/docs/monitor/docker-swarm-monitor#monitor-settings) filters by. The install script sets it to the node's hostname, as `docker node ls` shows it. Empty: no node name is stamped. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | No | How often the inventory poller takes a snapshot, in seconds. Defaults to `300`. |
@@ -221,7 +221,7 @@ docker compose down
 
 ## AI agent
 
-The swarm's `docker-compose.yml` (and `install.sh`) also runs the **Docker Swarm AI agent**: a third container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent:release`), that runs the read-only `docker` commands OneUptime AI asks for while it investigates an incident or alert on this cluster — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — and, only if you allow it, applies fixes such as a rolling restart of a named service. It reads the same `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` and `DOCKER_SWARM_CLUSTER_NAME` as the collector, so it serves exactly this cluster, and it shows up on the cluster's **AI → AI agent** page in OneUptime.
+The swarm's `docker-compose.yml` (and `install.sh`) also runs the **Docker Swarm AI agent**: a third container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent:release`), that runs the read-only `docker` commands OneUptime AI asks for while it investigates an incident or alert on this cluster — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — and, only if you allow it, applies fixes such as a rolling restart of a named service. It reads the same `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` and `DOCKER_SWARM_CLUSTER_NAME` as the collector, so it serves exactly this cluster, and it shows up on the cluster's **AI → AI agent** page in OneUptime.
 
 - **AI investigations are on by default.** Once the agent connects, OneUptime AI investigates incidents and alerts on this cluster with it, and the cluster's **Overview** shows the agent's status. To stop, set `ONEUPTIME_AI_INVESTIGATION=false` where the agent runs (**Change** under **What AI may do** on the AI agent page shows how), or leave the agent out.
 - Like the inventory poller it **must run on a manager node**: node, service and task commands are manager-only. On a worker it runs nothing and does not register for the cluster until the node is a manager (its `/status` says why). Run one per cluster.
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details The cluster never appears
-Run the diagnostic script first. Otherwise read the collector's logs (`docker compose logs oneuptime-docker-swarm-agent`), check that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in `.env` are right, and that the node can reach your OneUptime URL.
+Run the diagnostic script first. Otherwise read the collector's logs (`docker compose logs oneuptime-docker-swarm-agent`), check that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in `.env` are right, and that the node can reach your OneUptime URL.
 :::
 
 :::details No inventory appears

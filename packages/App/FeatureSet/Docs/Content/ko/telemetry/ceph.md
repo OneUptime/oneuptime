@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | 변수 | 필수 | 설명 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 예 | OneUptime URL(예: `https://oneuptime.com` 또는 자체 호스팅 인스턴스). 인스턴스가 HTTP 전용이면 `http://`와 해당 포트를 사용하세요. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
+| `ONEUPTIME_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
 | `CEPH_CLUSTER_NAME` | 아니요 | OneUptime에서의 클러스터 이름으로, 모든 메트릭에 `ceph.cluster.name` 리소스 속성으로 붙습니다. 바꾸지 마세요. 나중에 바꾸면 별도의 클러스터가 등록됩니다. 기본값은 `ceph`입니다. |
 | `CEPH_MGR_ENDPOINTS` | 예 | 모든 mgr 데몬을 대괄호로 감싼 쉼표 구분 `host:port` 목록으로 지정합니다. 예: `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. 대괄호는 설치 스크립트가 붙여 줍니다. |
 | `CEPH_AGENT_CONTAINER_NAME` | 아니요 | Collector의 컨테이너 이름입니다. 기본값은 `oneuptime-ceph-agent`입니다. 같은 머신에 있는 두 번째 클러스터의 에이전트에는 고유한 이름이 필요합니다. [여러 클러스터 모니터링](#여러-클러스터-모니터링)을 참고하세요. 설치 스크립트는 이 값을 설정하지 않으면 새 에이전트의 컨테이너 이름을 폴더 이름을 따서 짓고, 스크립트를 다시 실행해도 그 이름을 유지합니다. |

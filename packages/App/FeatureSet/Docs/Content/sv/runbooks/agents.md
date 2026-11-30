@@ -128,6 +128,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+Varje OneUptime tillhandahåller installationsskriptet från sin egen version: Kommandot nedan laddar ned det från `https://oneuptime.com`, så på en egenvärdad OneUptime ersätter du den adressen med din URL. Installationsskriptet sparas först som `install.sh`, så att du kan läsa det innan du kör det.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. Kontrollera att agenten är ansluten
 
 Gå tillbaka till **Runbooks → Runbook-agenter**. Inom en minut efter att containern har startat bör Runnerns **Status** visa **Ansluten** med en färsk **Senast sedd**. På Runnerns egen sida visar kortet **Status för Runbook-agent** dess **Version av Runbook-agent** och **Värd**. Om den fortsätter att visa **Aldrig ansluten** eller **Frånkopplad**, se [Felsökning](#felsökning).

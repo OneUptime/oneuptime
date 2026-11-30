@@ -50,6 +50,8 @@ sequenceDiagram
 
 آن را روی ماشینی که برگزیده‌اید، با شناسه و کلید پراب اجرا کنید. اگر OneUptime را خودتان میزبانی می‌کنید، `ONEUPTIME_URL` را به‌جای `https://oneuptime.com` روی نشانی نصب خود بگذارید.
 
+هر نمونهٔ OneUptime اسکریپت نصب نسخهٔ خودش را ارائه می‌دهد: فرمان زیر آن را از `https://oneuptime.com` دانلود می‌کند، بنابراین در OneUptime خودمیزبان آن را با نشانی خودتان جایگزین کنید. اسکریپت نصب اول با نام `install.sh` ذخیره می‌شود تا بتوانید پیش از اجرا آن را بخوانید.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 سپس آن را با `kubectl apply -f oneuptime-probe.yaml` اعمال کنید.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 شبکهٔ میزبان (`--network host`، `network_mode: host`) به پراب امکان می‌دهد از شبکهٔ خود میزبان، از جمله IPv6، استفاده کند. پیش از اجرای آن بدون شبکهٔ میزبان، [پایش مقصدهای IPv6](#پایش-مقصدهای-ipv6) را بخوانید.

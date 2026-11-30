@@ -903,7 +903,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | मान | डिफ़ॉल्ट | यह क्या करता है |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | केवल-पढ़ने वाले RBAC (पूरे क्लस्टर पर) के साथ Kubernetes AI एजेंट चलाता है। `false` इसे हटा देता है। |
+| `aiAgent.enabled` | `false` | केवल-पढ़ने वाले RBAC (पूरे क्लस्टर पर) के साथ Kubernetes AI एजेंट चलाता है। `false` इसे हटा देता है। |
 | `aiAgent.investigation` | सेट नहीं (`true`) | जाँच के दौरान OneUptime AI केवल-पढ़ने वाला `kubectl` चलाए या नहीं। क्लस्टर का AI एजेंट पेज इसे केवल-पढ़ने के रूप में दिखाता है। |
 | `aiAgent.fixes` | सेट नहीं (`off`) | `off`, `ask-for-approval`, `automatic` या `bypass-approval`। `off` को छोड़कर हर स्तर नीचे के लिखने वाले वर्ब देता है। क्लस्टर का AI एजेंट पेज इसे केवल-पढ़ने के रूप में दिखाता है। |
 | `aiAgent.remediation.enabled` | `false` | `aiAgent.fixes` से अप्रचलित, और सिर्फ़ तब पढ़ा जाता है जब वह सेट न हो। OneUptime AI के सुधार जिन लिखने वाले वर्ब का उपयोग करते हैं वे भी देता है: Deployments, StatefulSets, DaemonSets, ReplicaSets (और उनके scale सबरिसोर्स), Jobs, CronJobs, Pods और HPA पर patch/update; Jobs और HPA पर create; सिर्फ़ Pods और Jobs पर delete। यह कभी Secrets, `exec`, `attach`, `port-forward`, CRD या RBAC लिखने की पहुँच नहीं देता, इसलिए किसी दूसरे प्रकार का बदलाव — किसी Deployment को हटाना, किसी Service या ConfigMap को लेबल करना — मंज़ूरी के बाद भी `Forbidden` के साथ विफल होता है। |
@@ -1123,7 +1123,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | नेटवर्क फ़्लो सीरीज़ दोगुनी करता है |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | ज़्यादा Prometheus स्क्रैप जॉब |
 
-इसके उलट, लागत ऑब्ज़र्वेबिलिटी (`cost.enabled`) डिफ़ॉल्ट रूप से चालू है: तीन छोटे पॉड, हर कंटेनर की प्रति घंटा एक लागत पंक्ति, और हर नोड, वॉल्यूम और लोड बैलेंसर की एक मूल्य सीरीज़ का स्क्रैप। अगर आप इसका उपयोग नहीं करते, तो इसे `--set cost.enabled=false` से बंद करें।
+लागत ऑब्ज़र्वेबिलिटी (`cost.enabled`) भी डिफ़ॉल्ट रूप से बंद है: इसे चालू करने पर तीन छोटे पॉड, हर कंटेनर की प्रति घंटा एक लागत पंक्ति, और हर नोड, वॉल्यूम और लोड बैलेंसर की एक मूल्य सीरीज़ का स्क्रैप जुड़ जाता है। जब आपको यह चाहिए, तो `--set cost.enabled=auto` (या `--set profile=full`) से चालू करें।
 
 ### ट्रेस हटाने के बजाय उन्हें सैंपल करें
 

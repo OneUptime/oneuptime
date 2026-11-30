@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Everything is ready. Begin running and processing data.
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | URL вашего OneUptime, например `https://oneuptime.com` или ваш собственный экземпляр. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `OPENSTACK_CLOUD_NAME` | Да | Имя облака в OneUptime, которое ставится на каждую метрику как атрибут ресурса `openstack.cloud.name`. Держите его неизменным: после смены регистрируется новое облако. По умолчанию `openstack`. |
 | `OPENSTACK_AUTH_URL` | Встроенный экспортер | Ответ на вопрос скрипта установки: URL аутентификации Keystone. `/v3` добавляется, если его нет. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Да | Регионы в квадратных скобках, например `[RegionOne,RegionTwo]`, каждый — имя записи в `clouds.yaml`. По умолчанию `[RegionOne]`. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Без аргумента скрипт осматривает машину и спрашивает, если не может определить. Он спрашивает URL вашего OneUptime, ключ приёма, имя облака, которое должно быть именем, под которым облако известно в OneUptime, и регион, который обслуживает эта машина. Каждый ответ можно задать и переменной окружения, поэтому запуск по всему парку ничего не спрашивает: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` и `OPENSTACK_LOGS_PROFILE`. Повторный запуск — это обновление, и он сохраняет все ответы.
+Без аргумента скрипт осматривает машину и спрашивает, если не может определить. Он спрашивает URL вашего OneUptime, ключ приёма, имя облака, которое должно быть именем, под которым облако известно в OneUptime, и регион, который обслуживает эта машина. Каждый ответ можно задать и переменной окружения, поэтому запуск по всему парку ничего не спрашивает: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` и `OPENSTACK_LOGS_PROFILE`. Повторный запуск — это обновление, и он сохраняет все ответы.
 
 | Переменная | Для чего она |
 | --- | --- |

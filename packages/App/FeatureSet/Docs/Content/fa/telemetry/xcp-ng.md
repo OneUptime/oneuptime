@@ -103,7 +103,7 @@ curl -fsSLO https://oneuptime.com/install/xcp-ng-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 XO_SCHEME=https
 XO_ADDRESS=xo.example.com
 XO_OPENMETRICS_SECRET='your-plugin-secret'
@@ -189,7 +189,7 @@ key = '/etc/ssl/xo/key.pem'
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` یا نمونه خودمیزبان شما. اگر نمونه فقط HTTP دارد، از `http://` و پورتش استفاده کنید. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه ← تله‌متری و APM ← کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه ← تله‌متری و APM ← کلیدهای دریافت داده**. |
 | `XO_URL` | اسکریپت نصب | نشانی Xen Orchestra به همان شکلی که آن را در مرورگر باز می‌کنید، مانند `https://xo.example.com` یا `https://10.0.0.5:8443`. اسکریپت نصب `XO_SCHEME` و `XO_ADDRESS` را از آن به دست می‌آورد. |
 | `XO_SCHEME` | خیر | `https`، پیش‌فرض. `http` فقط در آزمایشگاه: آن‌گاه راز بدون رمزگذاری از شبکه می‌گذرد. |
 | `XO_ADDRESS` | بله | همان `host` یا `host:port` در Xen Orchestra، بدون طرح نشانی. |

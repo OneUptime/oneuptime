@@ -903,7 +903,7 @@ Qualunque sia la modalità, una scrittura in kube-system, kube-public o kube-nod
 
 | Valore | Predefinito | Cosa fa |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Esegue l'agente IA Kubernetes con RBAC in sola lettura (su tutto il cluster). `false` lo rimuove. |
+| `aiAgent.enabled` | `false` | Esegue l'agente IA Kubernetes con RBAC in sola lettura (su tutto il cluster). `false` lo rimuove. |
 | `aiAgent.investigation` | non impostato (`true`) | Se OneUptime AI esegue `kubectl` in sola lettura mentre indaga. La pagina dell'agente IA del cluster lo mostra in sola lettura. |
 | `aiAgent.fixes` | non impostato (`off`) | `off`, `ask-for-approval`, `automatic` o `bypass-approval`. Ogni livello tranne `off` concede i verbi di scrittura indicati sotto. La pagina dell'agente IA del cluster lo mostra in sola lettura. |
 | `aiAgent.remediation.enabled` | `false` | Sostituito da `aiAgent.fixes`, e letto solo finché quest'ultimo non è impostato. Concede inoltre i verbi di scrittura usati dalle correzioni di OneUptime AI: patch/update su Deployment, StatefulSet, DaemonSet, ReplicaSet (e la loro sottorisorsa scale), Job, CronJob, Pod e HPA; create su Job e HPA; delete solo su Pod e Job. Non concede mai Secret, `exec`, `attach`, `port-forward`, CRD né scritture RBAC, quindi una modifica a qualsiasi altro tipo — eliminare un Deployment, etichettare un Service o una ConfigMap — fallisce con `Forbidden` anche se approvata. |
@@ -1123,7 +1123,7 @@ Sono disattivate per impostazione predefinita perché aggiungono carico. Attivan
 | `ebpf.features.networkInterZoneMetrics` | Raddoppia le serie dei flussi di rete |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Altri job di raccolta Prometheus |
 
-L'osservabilità dei costi (`cost.enabled`) è invece attiva per impostazione predefinita: tre piccoli pod, una riga di costo oraria per container e una raccolta di una serie di prezzi per nodo, volume e load balancer. Disattivala con `--set cost.enabled=false` se non la usi.
+Anche l'osservabilità dei costi (`cost.enabled`) è disattiva per impostazione predefinita: attivarla aggiunge tre piccoli pod, una riga di costo oraria per container e una raccolta di una serie di prezzi per nodo, volume e load balancer. Attivala con `--set cost.enabled=auto` (o `--set profile=full`) quando ti serve.
 
 ### Campiona le tracce invece di scartarle
 

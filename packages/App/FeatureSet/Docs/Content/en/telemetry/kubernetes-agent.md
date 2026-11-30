@@ -903,7 +903,7 @@ Whatever the mode, a write in kube-system, kube-public or kube-node-lease always
 
 | Value | Default | What it does |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Run the Kubernetes AI agent with read-only RBAC (cluster-wide). `false` removes it. |
+| `aiAgent.enabled` | `false` | Run the Kubernetes AI agent with read-only RBAC (cluster-wide). `false` removes it. |
 | `aiAgent.investigation` | unset (`true`) | Whether OneUptime AI runs read-only `kubectl` while it investigates. The cluster's AI agent page shows it read-only. |
 | `aiAgent.fixes` | unset (`off`) | `off`, `ask-for-approval`, `automatic` or `bypass-approval`. Every level but `off` grants the write verbs below. The cluster's AI agent page shows it read-only. |
 | `aiAgent.remediation.enabled` | `false` | Deprecated by `aiAgent.fixes`, and read only while that is unset. Also grant the write verbs OneUptime AI's fixes use: patch/update on Deployments, StatefulSets, DaemonSets, ReplicaSets (and their scale subresource), Jobs, CronJobs, Pods and HPAs; create on Jobs and HPAs; delete on Pods and Jobs only. It never grants Secrets, `exec`, `attach`, `port-forward`, CRDs or RBAC writes, so a change to any other kind — deleting a Deployment, labelling a Service or ConfigMap — fails with `Forbidden` even when approved. |
@@ -1123,7 +1123,7 @@ These are off by default because they add load. Turn one on only when you use wh
 | `ebpf.features.networkInterZoneMetrics` | Doubles the network flow series |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | More Prometheus scrape jobs |
 
-Cost observability (`cost.enabled`) is on by default instead: three small pods, an hourly cost row per container, and a scrape of one price series per node, volume and load balancer. Turn it off with `--set cost.enabled=false` if you do not use it.
+Cost observability (`cost.enabled`) is off by default as well: turning it on adds three small pods, an hourly cost row per container, and a scrape of one price series per node, volume and load balancer. Enable it with `--set cost.enabled=auto` (or `--set profile=full`) when you want it.
 
 ### Sample traces instead of dropping them
 
