@@ -1,6 +1,8 @@
 import OneUptimeDate from "../Date";
+import EventInterval from "../Events/EventInterval";
 import Recurring from "../Events/Recurring";
 import { JSONObject } from "../JSON";
+import PositiveNumber from "../PositiveNumber";
 import Timezone from "../Timezone";
 import TimezoneAlias from "../TimezoneAlias";
 import { toMaintenanceDate } from "./MaintenanceWindow";
@@ -115,6 +117,18 @@ export default class MaintenanceTemplateSchedule {
    * template was stepped on before templates had one.
    */
   public static readonly DEFAULT_TIMEZONE: Timezone = Timezone.UTC;
+
+  // What a recurring maintenance template starts on in the form: every 1 week (#10082).
+  public static readonly DEFAULT_INTERVAL_TYPE: EventInterval =
+    EventInterval.Week;
+  public static readonly DEFAULT_INTERVAL_COUNT: number = 1;
+
+  public static getDefaultRecurringInterval(): Recurring {
+    const recurring: Recurring = new Recurring();
+    recurring.intervalType = this.DEFAULT_INTERVAL_TYPE;
+    recurring.intervalCount = new PositiveNumber(this.DEFAULT_INTERVAL_COUNT);
+    return recurring;
+  }
 
   /*
    * The time zone a value names, as the bundled tz database spells it, or
