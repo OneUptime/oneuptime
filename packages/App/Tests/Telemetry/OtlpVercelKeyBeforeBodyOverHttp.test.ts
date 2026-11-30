@@ -1144,6 +1144,17 @@ describe.each(ROUTES)("$name", (route: IngestRoute) => {
       });
     }
 
+    /*
+     * #10826: once the streaming body passes the 50 MiB cap, the server stops
+     * reading and closes the connection instead of draining the remaining
+     * 14 MiB off the socket, while the client still receives the 413 cleanly.
+     */
+    expect(chunked.answer.clientError).toBeNull();
+    expect(chunked.answer.connection).toBe("close");
+    expect(await server.readInAll(chunked.tag)).toBeLessThanOrEqual(
+      50 * MIB + READ_OR_TWO,
+    );
+
     expectNothingTaken();
   });
 
@@ -1163,6 +1174,52 @@ describe.each(ROUTES)("$name", (route: IngestRoute) => {
 
     expect(after.status).toBe(415);
     expect(outcomeOf(after)).toEqual(outcomeOf(before));
+
+    /*
+     * #10826: a large body with an unsupported encoding is refused 415 with
+     * Connection: close and its body left unread instead of drained, both
+     * when Content-Length is declared and when chunked.
+     */
+    for (const chunked of [false, true]) {
+      const refused: SentRequest = await sendOverHttp(server, {
+        path: route.path,
+        headers: {
+          "content-type": route.contentType,
+          "content-encoding": "br",
+          ...TOKEN,
+        },
+        chunked: chunked,
+        bytes: UNKEYED,
+        fill: 0x61,
+      });
+
+      expect(refused.answer.clientError).toBeNull();
+      expect(refused.answer.status).toBe(415);
+      expect(refused.answer.connection).toBe("close");
+      expect(refused.answer.json).toMatchObject({
+        error: "unsupported-content-encoding",
+      });
+      expect(await server.readInAll(refused.tag)).toBeLessThanOrEqual(
+        READ_OR_TWO,
+      );
+    }
+
+    // And a fetch client reads the 415 cleanly when the connection closes.
+    const fetched: SentRequest = await sendWithFetch(server, {
+      path: route.path,
+      headers: {
+        "content-type": route.contentType,
+        "content-encoding": "br",
+        ...TOKEN,
+      },
+      bytes: UNKEYED,
+    });
+
+    expect(fetched.answer.clientError).toBeNull();
+    expect(fetched.answer.status).toBe(415);
+    expect(await server.readInAll(fetched.tag)).toBeLessThanOrEqual(
+      READ_OR_TWO,
+    );
   });
 
   test("with no key, a coding the worker cannot undo is refused 401 now, its key first: main refused it 415", async () => {
