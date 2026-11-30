@@ -82,8 +82,7 @@ Sur la carte **Moyens de paiement**, cliquez sur **Ajouter un mode de paiement**
 Saisissez les informations de paiement et cliquez sur **Save payment method**. Le moyen que vous ajoutez devient celui par défaut, et en ajouter un active la facturation à l'usage. Cela ne change pas votre forfait.
 :::
 
-- **Définir par défaut** fait d'un autre moyen de la liste celui sur lequel les factures sont prélevées.
-- **Re-sync Autopay**, sur le moyen par défaut, corrige un renouvellement qui prélève encore une ancienne carte.
+- **Définir par défaut** fait d'une autre méthode de la liste celle sur laquelle les factures et les renouvellements d'abonnement sont débités.
 - Le projet garde au moins un moyen de paiement : ajoutez-en un autre avant de supprimer le dernier.
 
 ## Adresse de facturation et e-mail des factures

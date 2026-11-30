@@ -82,8 +82,7 @@ Klicka på **Lägg till betalningsmetod** på kortet **Betalningsmetoder**.
 Ange betalningsuppgifterna och klicka på **Save payment method**. Metoden du lägger till blir standard, och när du lägger till en slås betalning efter användning på. Det ändrar inte din plan.
 :::
 
-- **Ange som standard** gör en annan metod i listan till den som fakturor debiteras.
-- **Re-sync Autopay**, på standardmetoden, rättar en förnyelse som fortfarande debiterar ett äldre kort.
+- **Ange som standard** gör en annan metod i listan till den som fakturor och prenumerationsförnyelser debiteras på.
 - Projektet behåller minst en betalningsmetod: lägg till en annan innan du tar bort den sista.
 
 ## Faktureringsadress och faktura-e-post

@@ -364,9 +364,9 @@ Grensene en syntetisk overvåker kjører innenfor (hvor mange samtidig, minnet o
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Frist for hver forespørsel sonden sender til OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Logg en advarsel for forespørsler til OneUptime som er tregere enn dette. |
 | `PROBE_HOST_IP_ADDRESSES` | ingen | Vertens IP-adresser, atskilt med komma, for en sonde uten vertens nettverk: listet ved siden av sondens egne hver gang den sender livstegn. Se [Kjør sonden](#kjør-sonden). |
-| `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimalt antall kontrollresultater proben samler i én batchforespørsel til OneUptime, fra 1 til 200. |
-| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder før proben sender en delvis batch med kontrollresultater, fra 0 til 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimalt antall usendte kontrollresultater lagret i minnet på proben mens OneUptime er opptatt, fra 1 til 50000. |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimalt antall kontrollresultater sonden samler i én batchforespørsel til OneUptime, fra 1 til 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder før sonden sender en delvis batch med kontrollresultater, fra 0 til 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimalt antall usendte kontrollresultater lagret i minnet på sonden mens OneUptime er opptatt, fra 1 til 50000. |
 
 ### Nettverks-discovery
 

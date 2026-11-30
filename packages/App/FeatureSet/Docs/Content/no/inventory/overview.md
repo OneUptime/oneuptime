@@ -62,7 +62,7 @@ En relasjon OneUptime har oppdaget, fjernes når den ikke er sett igjen på 30 d
 | --- | --- |
 | **Oversikt** | Hvor mange elementer du har, hva de er, hvor mange som har blitt stille, og hva som sist ble lagt til. |
 | **Alle elementer** | Alle elementer. Søk etter navn, beskrivelse eller identitetsnøkkel, avgrens listen etter type, kilde, status, hvor et element befinner seg, eller egendefinert felt, og legg til et element manuelt. |
-| **Flåte** | Hver tilkoblet agent, collector, egendefinert probe, Runner og sky-, sikkerhets- eller datatilkobling i én visning, med helse, versjonsstatus og rask veiledning for oppgradering eller feilsøking. |
+| **Flåte** | Hver tilkoblet agent, collector, egendefinert sonde, Runner og sky-, sikkerhets- eller datatilkobling i én visning, med helse, versjonsstatus og rask veiledning for oppgradering eller feilsøking. |
 | **Administrerte enheter** | MDM-tilkoblingene dine – Esper, Microsoft Intune, Workspace ONE UEM og SOTI MobiControl – og alle enhetene de importerer, med status, gruppe, modell og operativsystem. |
 | **Topologi** | Hvordan elementene henger sammen: tjenester, hva de kaller, og vertene, podene og enhetene de kjører på. |
 | **Blitt stille** | Elementene det ikke er hørt fra på mer enn et døgn: oppdagede elementer som ikke har sendt telemetri, og enheter som har sluttet å sjekke inn hos MDM-en sin. |

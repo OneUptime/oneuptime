@@ -173,7 +173,6 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "The timeline",
     "A list row",
     "Bulk change",
-    "Chat",
     "The API",
     "Its monitors stop being checked",
     "Its status pages list it as in progress",
@@ -201,6 +200,17 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "A new rule has to add something",
   ],
   [MAINTENANCE_CALENDAR]: ["What it holds.", "A private page.", "One event."],
+};
+
+/*
+ * Bold words that are Dashboard labels by coincidence, but are prose where
+ * the English page uses them, so each translation words them freely.
+ */
+export const PROSE_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  [MAINTENANCE_STATES]: [
+    // Slack and Microsoft Teams chat buttons, not the Dashboard's Chat label.
+    "Chat",
+  ],
 };
 
 /*

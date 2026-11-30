@@ -180,7 +180,7 @@ Een episode die je zelf aanmaakt, heeft geen groeperingsregel, dus toont de lijs
 | Sectie in het zijmenu | Pagina's                                                                    |
 | --------------------- | --------------------------------------------------------------------------- |
 | **Overzicht** | **Overzicht**, **Statustijdlijn**, **Lidwaarschuwingen**, **Eigenaren** |
-| **Onderzoek** | **Beschrijving**, **Hoofdoorzaak**, **Herstelnotities**, **Privénotities** |
+| **Onderzoek** | **Beschrijving**, **Hoofdoorzaak**, **Herstel**, **Privénotities** |
 | **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenten** |
 | **Geavanceerd** | **Auditlogboeken**, **Episode verwijderen** |
 

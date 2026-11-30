@@ -364,9 +364,9 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | 探測器送往 OneUptime 的每個請求的期限。 |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | 送往 OneUptime 的請求慢於此值時記錄警告。 |
 | `PROBE_HOST_IP_ADDRESSES` | 無 | 不使用主機網路的探測器的主機 IP 位址，以逗號分隔：每次回報時與探測器自身的位址一起列出。請參閱 [執行探測器](#執行探測器)。 |
-| `PROBE_INGEST_BATCH_SIZE` | `50` | 探針在單次批次請求中傳送給 OneUptime 的最大檢查結果數，範圍 1 到 200。 |
-| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探針傳送未滿批次檢查結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 忙碌時探針在記憶體中暫存的最大未傳送檢查結果數，範圍 1 到 50000。 |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | 探測器在單次批次請求中傳送給 OneUptime 的最大檢查結果數，範圍 1 到 200。 |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探測器傳送未滿批次檢查結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送檢查結果數，範圍 1 到 50000。 |
 
 ### 網路探索
 

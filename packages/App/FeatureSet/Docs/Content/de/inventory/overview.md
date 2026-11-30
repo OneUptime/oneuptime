@@ -62,7 +62,7 @@ Eine Beziehung, die OneUptime erkannt hat, wird entfernt, sobald sie 30 Tage lan
 | --- | --- |
 | **Übersicht** | Wie viele Elemente Sie haben, was sie sind, wie viele verstummt sind und was zuletzt hinzugekommen ist. |
 | **Alle Elemente** | Jedes Element. Suchen Sie nach Name, Beschreibung oder Identitätsschlüssel, grenzen Sie die Liste nach Typ, Quelle, Status, Platzierung oder benutzerdefiniertem Feld ein und fügen Sie ein Element von Hand hinzu. |
-| **Flotte** | Jeder verbundene Agent, Collector, benutzerdefinierte Probe, Runner sowie jede Cloud-, Sicherheits- oder Datenverbindung in einer Ansicht, mit Zustand, Versionsstatus und schneller Upgrade- oder Fehlerbehebungshilfe. |
+| **Flotte** | Jeder verbundene Agent, Collector, benutzerdefinierte Sonde, Runner sowie jede Cloud-, Sicherheits- oder Datenverbindung in einer Ansicht, mit Zustand, Versionsstatus und schneller Upgrade- oder Fehlerbehebungshilfe. |
 | **Verwaltete Geräte** | Ihre Verbindungen zu Geräteverwaltungen – Esper, Microsoft Intune, Workspace ONE UEM und SOTI MobiControl – und jedes Gerät, das sie importieren, mit Status, Gruppe, Modell und Betriebssystem. |
 | **Topologie** | Wie die Elemente verbunden sind: Dienste, was sie aufrufen, und die Hosts, Pods und Geräte, auf denen sie laufen. |
 | **Verstummt** | Die Elemente, von denen seit mehr als einem Tag nichts zu hören war: erkannte Elemente, die keine Telemetrie gesendet haben, und Geräte, die sich nicht mehr bei ihrer Geräteverwaltung melden. |

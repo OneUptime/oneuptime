@@ -180,7 +180,7 @@ Eine Episode, die Sie erstellen, hat keine Gruppierungsregel, deshalb zeigt die 
 | Bereich im Seitenmenü | Seiten                                                                         |
 | --------------------- | ------------------------------------------------------------------------------ |
 | **Übersicht** | **Übersicht**, **Zustands-Zeitachse**, **Mitglieder-Warnungen**, **Eigentümer** |
-| **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebungs-Notizen**, **Private Notizen** |
+| **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebung**, **Private Notizen** |
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI**, **KI-Assistenten** |
 | **Erweitert** | **Audit-Protokolle**, **Episode löschen** |
 

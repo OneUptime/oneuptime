@@ -100,16 +100,16 @@ En Server- / VM-monitor använder monitorns hemliga nyckel; Värdar använder en
 
 ## Webbplats, API, Syntetisk eller Real User Monitoring?
 
-De tre första kör schemalagda kontroller från prober. Den fjärde mäter vad riktiga webbläsare och mobilappar faktiskt upplever.
+De tre första kör schemalagda kontroller från sonder. Den fjärde mäter vad riktiga webbläsare och mobilappar faktiskt upplever.
 
 | Val | Hur den kontrollerar | Använd när |
 | --- | --- | --- |
-| [Webbplatsmonitor](/docs/monitor/website-monitor) | Laddar en URL från en prob och kontrollerar HTTP-status, svarstid, rubriker och sidtext. | Du vill ha snabba drifttidskontroller för en webbsida eller butik. |
+| [Webbplatsmonitor](/docs/monitor/website-monitor) | Laddar en URL från en sond och kontrollerar HTTP-status, svarstid, rubriker och sidtext. | Du vill ha snabba drifttidskontroller för en webbsida eller butik. |
 | [API-monitor](/docs/monitor/api-monitor) | Skickar en HTTP-begäran med egen metod, rubriker och kropp samt kontrollerar JSON-fält, status och latens. | Du vill verifiera REST-, GraphQL- eller webhook-slutpunkter. |
 | [Syntetisk monitor](/docs/monitor/synthetic-monitor) | Kör ett Playwright-skript i en riktig huvudlös webbläsare genom flerstegsflöden som inloggning och kassa. | Du behöver testa interaktiva användarresor, JavaScript-rendering eller skärmbilder. |
 | [Real User Monitoring](/docs/rum/index) | Samlar in sidladdningar, Core Web Vitals, nätverksanrop och frontendfel från riktiga besökssessioner. | Du vill se hur riktiga användare upplever din app på olika enheter och i olika regioner. |
 
-Använd prober för att upptäcka avbrott även utan trafik och Real User Monitoring för den verkliga användarupplevelsen.
+Använd sonder för att upptäcka avbrott även utan trafik och Real User Monitoring för den verkliga användarupplevelsen.
 
 ## Bortfallsfilter, maskeringsregel, loggpipeline eller Scrub It?
 

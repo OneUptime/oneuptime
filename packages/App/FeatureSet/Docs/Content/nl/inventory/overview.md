@@ -62,7 +62,7 @@ Open **Producten → Bronnen → Inventaris**. Het zijmenu heeft deze pagina's. 
 | --- | --- |
 | **Overzicht** | Hoeveel items je hebt, wat ze zijn, hoeveel er stil zijn geworden en wat het laatst is toegevoegd. |
 | **Alle items** | Elk item. Zoek op naam, beschrijving of identiteitssleutel, beperk de lijst op type, bron, status, plek of aangepast veld, en voeg handmatig een item toe. |
-| **Vloot** | Elke verbonden agent, collector, aangepaste probe, Runner en cloud-, beveiligings- of gegevensverbinding in één overzicht, met gezondheid, versiestatus en snelle hulp bij upgraden of problemen oplossen. |
+| **Vloot** | Elke verbonden agent, collector, aangepaste sonde, Runner en cloud-, beveiligings- of gegevensverbinding in één overzicht, met gezondheid, versiestatus en snelle hulp bij upgraden of problemen oplossen. |
 | **Beheerde apparaten** | Je MDM-koppelingen – Esper, Microsoft Intune, Workspace ONE UEM en SOTI MobiControl – en elk apparaat dat ze importeren, met zijn status, groep, model en besturingssysteem. |
 | **Topologie** | Hoe de items met elkaar verbonden zijn: services, wat ze aanroepen, en de hosts, pods en apparaten waarop ze draaien. |
 | **Stilgevallen** | De items waarvan al meer dan een dag niets is vernomen: ontdekte items die geen telemetrie hebben gestuurd, en apparaten die niet meer bij hun MDM inchecken. |

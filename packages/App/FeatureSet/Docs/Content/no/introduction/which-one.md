@@ -100,16 +100,16 @@ En Server- / VM-monitor bruker monitorens hemmelige nøkkel; Verter bruker en in
 
 ## Nettside, API, Syntetisk eller Real User Monitoring?
 
-De tre første kjører planlagte kontroller fra prober. Den fjerde måler hva ekte nettlesere og mobilapper faktisk opplever.
+De tre første kjører planlagte kontroller fra sonder. Den fjerde måler hva ekte nettlesere og mobilapper faktisk opplever.
 
 | Valg | Hvordan den sjekker | Bruk det når |
 | --- | --- | --- |
-| [Nettsidemonitor](/docs/monitor/website-monitor) | Laster en URL fra en probe og sjekker HTTP-status, responstid, headere og sidetekst. | Du vil ha raske oppetidssjekker for en nettside eller nettbutikk. |
+| [Nettsidemonitor](/docs/monitor/website-monitor) | Laster en URL fra en sonde og sjekker HTTP-status, responstid, headere og sidetekst. | Du vil ha raske oppetidssjekker for en nettside eller nettbutikk. |
 | [API-monitor](/docs/monitor/api-monitor) | Sender en HTTP-forespørsel med egen metode, headere og kropp, og vurderer JSON-felt, status og forsinkelse. | Du vil verifisere REST-, GraphQL- eller webhook-endepunkter. |
 | [Syntetisk monitor](/docs/monitor/synthetic-monitor) | Kjører et Playwright-skript i en ekte hodeløs nettleser gjennom flertrinnsflyter som innlogging og betaling. | Du må teste interaktive brukerreiser, JavaScript-rendring eller skjermbilder. |
 | [Real User Monitoring](/docs/rum/index) | Samler sideinnlastinger, Core Web Vitals, nettverkskall og frontendfeil fra ekte brukerøkter. | Du vil se hvordan ekte brukere opplever appen din på tvers av enheter og regioner. |
 
-Bruk prober for å fange nedetid selv uten trafikk, og Real User Monitoring for å se opplevelsen til ekte brukere.
+Bruk sonder for å fange nedetid selv uten trafikk, og Real User Monitoring for å se opplevelsen til ekte brukere.
 
 ## Droppfilter, skrubberegel, loggpipeline eller Scrub It?
 

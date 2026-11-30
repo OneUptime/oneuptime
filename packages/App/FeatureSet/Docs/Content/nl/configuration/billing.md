@@ -82,8 +82,7 @@ Klik op de kaart **Betaalmethoden** op **Betaalmethode toevoegen**.
 Vul de betaalgegevens in en klik op **Save payment method**. De methode die u toevoegt, wordt de standaard, en het toevoegen ervan zet betalen naar gebruik aan. Uw abonnement verandert er niet door.
 :::
 
-- **Instellen als standaard** maakt een andere methode uit de lijst de methode waarvan facturen worden afgeschreven.
-- **Re-sync Autopay**, bij de standaardmethode, herstelt een verlenging die nog een oudere kaart belast.
+- **Instellen als standaard** maakt een andere methode uit de lijst degene waarop facturen en abonnementsverlengingen worden belast.
 - Het project houdt minstens één betaalmethode: voeg een andere toe voordat u de laatste verwijdert.
 
 ## Factuuradres en factuurmail
