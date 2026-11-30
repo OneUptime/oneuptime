@@ -2,6 +2,7 @@ import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefus
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import Response from "Common/Server/Utils/Response";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
@@ -332,7 +333,7 @@ describe("POST /probe/response/ingest", () => {
     expect(deserializeSpy).not.toHaveBeenCalled();
   });
 
-  test("responds BEFORE enqueueing, so probe latency never waits on Redis", async () => {
+  test("enqueues BEFORE responding, so queue saturation triggers 503 backpressure instead of silently dropping results", async () => {
     await callEndpoint(
       path,
       makeRequest({
@@ -344,21 +345,23 @@ describe("POST /probe/response/ingest", () => {
       responseUtil.sendJsonObjectResponse.mock.invocationCallOrder[0]!;
     const enqueueOrder: number =
       queueService.addProbeIngestJob.mock.invocationCallOrder[0]!;
-    expect(respondOrder).toBeLessThan(enqueueOrder);
+    expect(enqueueOrder).toBeLessThan(respondOrder);
   });
 
-  test("passes queue failures to the error handler", async () => {
+  test("answers queue failures with 503 ServiceUnavailableException for probe retry", async () => {
     const boom: Error = new Error("redis down");
     queueService.addProbeIngestJob.mockRejectedValueOnce(boom as never);
 
-    const { next } = await callEndpoint(
-      path,
-      makeRequest({
-        body: { probeMonitorResponse: makeProbeMonitorResponsePayload() },
-      }),
-    );
+    const req: ExpressRequest = makeRequest({
+      body: { probeMonitorResponse: makeProbeMonitorResponsePayload() },
+    });
+    const { next } = await callEndpoint(path, req);
 
-    expect(next).toHaveBeenCalledWith(boom);
+    expect(next).not.toHaveBeenCalled();
+    expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
+    expect(responseUtil.sendErrorResponse).toHaveBeenCalledTimes(1);
+    const errArg: unknown = responseUtil.sendErrorResponse.mock.calls[0]![2];
+    expect(errArg).toBeInstanceOf(ServiceUnavailableException);
   });
 });
 
@@ -458,7 +461,7 @@ describe("POST /probe/response/monitor-test-ingest/:testId", () => {
     expect(deserializeSpy).not.toHaveBeenCalled();
   });
 
-  test("responds BEFORE enqueueing, so probe latency never waits on Redis", async () => {
+  test("enqueues BEFORE responding, so queue errors return 503 instead of dropping test results", async () => {
     await callEndpoint(
       path,
       makeRequest({
@@ -471,6 +474,6 @@ describe("POST /probe/response/monitor-test-ingest/:testId", () => {
       responseUtil.sendEmptySuccessResponse.mock.invocationCallOrder[0]!;
     const enqueueOrder: number =
       queueService.addProbeIngestJob.mock.invocationCallOrder[0]!;
-    expect(respondOrder).toBeLessThan(enqueueOrder);
+    expect(enqueueOrder).toBeLessThan(respondOrder);
   });
 });

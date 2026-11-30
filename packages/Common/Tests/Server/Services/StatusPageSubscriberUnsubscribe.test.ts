@@ -1199,6 +1199,8 @@ describe("opening a manage link reads the subscription only with its token", () 
       "subscriberEmail",
       "subscriberPhone",
       "slackWorkspaceName",
+      "microsoftTeamsWorkspaceName",
+      "subscriberWebhook",
       "statusPageResources",
       "isSubscribedToAllResources",
       "statusPageEventTypes",
@@ -1207,10 +1209,9 @@ describe("opening a manage link reads the subscription only with its token", () 
       expect([column, read.select[column]]).toEqual([column, true]);
     }
 
-    // Never a webhook URL: the manage page does not show one.
+    // Never a Slack or Microsoft Teams incoming webhook URL: the manage page does not show those.
     expect(read.select["slackIncomingWebhookUrl"]).toBeUndefined();
     expect(read.select["microsoftTeamsIncomingWebhookUrl"]).toBeUndefined();
-    expect(read.select["subscriberWebhook"]).toBeUndefined();
   });
 
   test("the subscriber id alone, a wrong token, a deleted subscriber and another page's link all read nothing", async () => {

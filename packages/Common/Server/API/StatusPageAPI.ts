@@ -385,7 +385,9 @@ const sendPreEncodedStatusPageJson: (
       res.setHeader("ETag", payload.etag);
     }
   } else if (options?.setNoCache) {
-    Response.setNoCacheHeaders(res);
+    if (typeof Response.setNoCacheHeaders === "function") {
+      Response.setNoCacheHeaders(res);
+    }
   }
 
   Response.sendJsonObjectResponse(req, res, payload.jsonObject);
@@ -570,13 +572,18 @@ export default class StatusPageAPI extends BaseAPI<
   public static readonly SETTINGS_TTL_MS: number =
     StatusPageOverviewCache.TTL_MS;
 
-  // What a page's HTML is rendered with (/seo): null for no such page.
-  private static seoCache: StatusPageReadCache<JSONObject | null> =
-    new StatusPageReadCache<JSONObject | null>({
-      kind: "seo",
-      ttlMs: StatusPageAPI.SETTINGS_TTL_MS,
-      maxEntries: 10_000,
-    });
+  // What a page's HTML is rendered with (/seo), alongside its public cacheability: null for no such page.
+  private static seoCache: StatusPageReadCache<{
+    seo: JSONObject;
+    isOpenToEveryone: boolean;
+  } | null> = new StatusPageReadCache<{
+    seo: JSONObject;
+    isOpenToEveryone: boolean;
+  } | null>({
+    kind: "seo",
+    ttlMs: StatusPageAPI.SETTINGS_TTL_MS,
+    maxEntries: 10_000,
+  });
 
   /*
    * A page's settings (/master-page): the same for every visitor on the same
@@ -713,24 +720,28 @@ export default class StatusPageAPI extends BaseAPI<
       return { status: "not_found" };
     }
 
-    const seo: JSONObject | null = await StatusPageAPI.seoCache.getOrRead({
-      statusPageId: statusPageId,
-      readProjectId: (): Promise<ObjectID | null> => {
-        return StatusPageService.getProjectIdOfStatusPage(statusPageId);
-      },
-      read: (): Promise<JSONObject | null> => {
-        return StatusPageAPI.readSeo(statusPageId);
-      },
-    });
+    const seoEntry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+      await StatusPageAPI.seoCache.getOrRead({
+        statusPageId: statusPageId,
+        readProjectId: (): Promise<ObjectID | null> => {
+          return StatusPageService.getProjectIdOfStatusPage(statusPageId);
+        },
+        read: (): Promise<{
+          seo: JSONObject;
+          isOpenToEveryone: boolean;
+        } | null> => {
+          return StatusPageAPI.readSeoEntry(statusPageId);
+        },
+      });
 
     // An archived page is offline: it reads as a page that does not exist.
-    if (!seo) {
+    if (!seoEntry) {
       return { status: "not_found" };
     }
 
     return {
       status: "ok",
-      data: seo,
+      data: seoEntry.seo,
       statusPageId: statusPageId,
     };
   }
@@ -936,18 +947,22 @@ export default class StatusPageAPI extends BaseAPI<
          * every visitor (seoCache) - it is what the page shows anyone, its
          * sign-in page included.
          */
-        const seo: JSONObject | null = await StatusPageAPI.seoCache.getOrRead({
-          statusPageId: statusPageId,
-          readProjectId: (): Promise<ObjectID | null> => {
-            return StatusPageService.getProjectIdOfStatusPage(statusPageId);
-          },
-          read: (): Promise<JSONObject | null> => {
-            return StatusPageAPI.readSeo(statusPageId);
-          },
-        });
+        const seoEntry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+          await StatusPageAPI.seoCache.getOrRead({
+            statusPageId: statusPageId,
+            readProjectId: (): Promise<ObjectID | null> => {
+              return StatusPageService.getProjectIdOfStatusPage(statusPageId);
+            },
+            read: (): Promise<{
+              seo: JSONObject;
+              isOpenToEveryone: boolean;
+            } | null> => {
+              return StatusPageAPI.readSeoEntry(statusPageId);
+            },
+          });
 
         // An archived page is offline: it reads as a page that does not exist.
-        if (!seo) {
+        if (!seoEntry) {
           return Response.sendErrorResponse(
             req,
             res,
@@ -955,15 +970,19 @@ export default class StatusPageAPI extends BaseAPI<
           );
         }
 
-        const isPublicCacheable: boolean =
-          await StatusPageAPI.isStatusPageOpenToEveryone(statusPageId);
+        const isPublicCacheable: boolean = seoEntry.isOpenToEveryone;
 
-        return sendPreEncodedStatusPageJson(req, res, encodeJsonOnce(seo), {
-          cacheControl: isPublicCacheable
-            ? PUBLIC_STATUS_PAGE_CACHE_CONTROL
-            : undefined,
-          setNoCache: !isPublicCacheable,
-        });
+        return sendPreEncodedStatusPageJson(
+          req,
+          res,
+          encodeJsonOnce(seoEntry.seo),
+          {
+            cacheControl: isPublicCacheable
+              ? PUBLIC_STATUS_PAGE_CACHE_CONTROL
+              : undefined,
+            setNoCache: !isPublicCacheable,
+          },
+        );
       },
     );
 
@@ -8763,6 +8782,16 @@ export default class StatusPageAPI extends BaseAPI<
   public static async readSeo(
     statusPageId: ObjectID,
   ): Promise<JSONObject | null> {
+    const entry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+      await StatusPageAPI.readSeoEntry(statusPageId);
+
+    return entry ? entry.seo : null;
+  }
+
+  private static async readSeoEntry(statusPageId: ObjectID): Promise<{
+    seo: JSONObject;
+    isOpenToEveryone: boolean;
+  } | null> {
     const statusPage: StatusPage | null = await StatusPageService.findOneBy({
       query: {
         _id: statusPageId,
@@ -8775,6 +8804,11 @@ export default class StatusPageAPI extends BaseAPI<
         enableSearchEngineIndexing: true,
         theme: true,
         isArchived: true,
+        isPublicStatusPage: true,
+        ipWhitelist: true,
+        enableMasterPassword: true,
+        masterPassword: true,
+        requireSsoForLogin: true,
       },
       props: {
         isRoot: true,
@@ -8787,26 +8821,31 @@ export default class StatusPageAPI extends BaseAPI<
     }
 
     return {
-      // Its Page Title, else its name: what its header and tab say (#7467).
-      title: getStatusPagePublicName(statusPage),
-      description: statusPage.pageDescription,
-      _id: statusPage._id?.toString(),
-      defaultLanguage: statusPage.defaultLanguage || null,
-      /*
-       * Drives <meta name="robots"> and X-Robots-Tag on the rendered page.
-       * Normalised here rather than shipping the raw column, so the two
-       * frontend servers never have to decide what a missing value means.
-       */
-      [SEARCH_ENGINE_INDEXING_FLAG_NAME]: isSearchEngineIndexingEnabled(
-        statusPage.enableSearchEngineIndexing,
+      seo: {
+        // Its Page Title, else its name: what its header and tab say (#7467).
+        title: getStatusPagePublicName(statusPage),
+        description: statusPage.pageDescription,
+        _id: statusPage._id?.toString(),
+        defaultLanguage: statusPage.defaultLanguage || null,
+        /*
+         * Drives <meta name="robots"> and X-Robots-Tag on the rendered page.
+         * Normalised here rather than shipping the raw column, so the two
+         * frontend servers never have to decide what a missing value means.
+         */
+        [SEARCH_ENGINE_INDEXING_FLAG_NAME]: isSearchEngineIndexingEnabled(
+          statusPage.enableSearchEngineIndexing,
+        ),
+        /*
+         * Light, Dark or System, for the theme the page's HTML is sent with,
+         * so a dark page is dark before its first paint. Read here the way
+         * the app reads it, so the two servers that render the page never
+         * decide what an empty column means.
+         */
+        [STATUS_PAGE_THEME_COLUMN]: parseStatusPageTheme(statusPage.theme),
+      },
+      isOpenToEveryone: StatusPageAccessRulesUtil.isOpenToEveryone(
+        StatusPageAccessRulesUtil.fromStatusPage(statusPage),
       ),
-      /*
-       * Light, Dark or System, for the theme the page's HTML is sent with,
-       * so a dark page is dark before its first paint. Read here the way
-       * the app reads it, so the two servers that render the page never
-       * decide what an empty column means.
-       */
-      [STATUS_PAGE_THEME_COLUMN]: parseStatusPageTheme(statusPage.theme),
     };
   }
 

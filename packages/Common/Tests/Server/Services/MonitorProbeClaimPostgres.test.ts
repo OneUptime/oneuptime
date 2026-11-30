@@ -742,7 +742,7 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
       sql: string,
       params?: Array<unknown>,
     ) => Promise<unknown> = database.manager.query.bind(database.manager);
-    let statements: number = 0;
+    const executedSql: Array<string> = [];
 
     jest.spyOn(MonitorProbeService, "getRepository").mockReturnValue({
       manager: {
@@ -750,14 +750,21 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
           sql: string,
           params?: Array<unknown>,
         ): Promise<unknown> => {
-          statements++;
+          executedSql.push(sql);
           return await realQuery(sql, params);
         },
       },
     } as never);
 
     expect(await claim()).toEqual(sorted([second]));
-    expect(statements).toBe(1);
+    // 1 claim UPDATE (which wrote the known schedule inline) + 1 lock-free monitorSteps SELECT; zero extra UPDATE statements.
+    expect(executedSql).toHaveLength(2);
+    expect(
+      executedSql.filter((sql: string): boolean => {
+        return sql.includes('UPDATE "MonitorProbe"');
+      }),
+    ).toHaveLength(1);
+    expect(executedSql[1]).toContain('m."monitorSteps"');
     jest.restoreAllMocks();
 
     const { nextPingAt } = await scheduleOf(second);
@@ -846,14 +853,15 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
 
     const claimedAt: number = Date.now();
 
-    expect(await claim(1)).toEqual([probeable.toString()]);
+    // Partial batch (claimed 1 of limit 2) runs set-aside on what it stepped over, leaving pausedBehind alone.
+    expect(await claim(2)).toEqual([probeable.toString()]);
     expectSetAside((await scheduleOf(pausedAhead)).nextPingAt, claimedAt);
     expect((await scheduleOf(pausedBehind)).nextPingAt!.toISOString()).toBe(
       behindAt,
     );
 
     // Nothing left to hand out: everything due was stepped over.
-    expect(await claim(1)).toEqual([]);
+    expect(await claim(2)).toEqual([]);
     expectSetAside((await scheduleOf(pausedBehind)).nextPingAt, claimedAt);
   });
 
