@@ -238,7 +238,10 @@ describe("LLMService — reasoning model detection by name", () => {
       const body: JSONObject = bodyOf(spy, 0);
 
       if (expectsMaxCompletionTokens) {
-        expect(body["max_completion_tokens"]).toBe(16);
+        // Known reasoning models reserve room for thinking on top of maxTokens (#11446).
+        expect(body["max_completion_tokens"]).toBe(
+          16 + LLMService.THINKING_ROOM_TOKENS,
+        );
         expect(body["max_tokens"]).toBeUndefined();
       } else {
         expect(body["max_tokens"]).toBe(16);
@@ -263,7 +266,9 @@ describe("LLMService — legacy models that reject max_completion_tokens", () =>
     });
 
     expect(response.content).toBe("OK");
-    expect(bodyOf(spy, 0)["max_completion_tokens"]).toBe(16);
+    expect(bodyOf(spy, 0)["max_completion_tokens"]).toBe(
+      16 + LLMService.THINKING_ROOM_TOKENS,
+    );
     expect(bodyOf(spy, 1)["max_tokens"]).toBe(16);
     expect(bodyOf(spy, 1)["max_completion_tokens"]).toBeUndefined();
   });
