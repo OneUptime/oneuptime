@@ -38,8 +38,8 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
     );
   });
 
-  it("covers all 40 monitor types", () => {
-    expect(ALL_TYPES).toHaveLength(40);
+  it("covers all 41 monitor types", () => {
+    expect(ALL_TYPES).toHaveLength(41);
   });
 
   it("ProbeCheck matches isProbableMonitor exactly", () => {
@@ -77,7 +77,7 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
     );
   });
 
-  it("family sizes are 15/2/1/7/12/1/1/1", () => {
+  it("family sizes are 15/3/1/7/12/1/1/1", () => {
     expect({
       probeCheck: typesInFamily(MonitorOverviewFamily.ProbeCheck).length,
       heartbeat: typesInFamily(MonitorOverviewFamily.Heartbeat).length,
@@ -90,7 +90,7 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
       manual: typesInFamily(MonitorOverviewFamily.Manual).length,
     }).toEqual({
       probeCheck: 15,
-      heartbeat: 2,
+      heartbeat: 3,
       agent: 1,
       telemetry: 7,
       infrastructure: 12,
@@ -120,7 +120,11 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
 
   it("puts the push types, the agent and network devices in their own families", () => {
     expect(typesInFamily(MonitorOverviewFamily.Heartbeat).sort()).toEqual(
-      [MonitorType.IncomingEmail, MonitorType.IncomingRequest].sort(),
+      [
+        MonitorType.IncomingEmail,
+        MonitorType.IncomingRequest,
+        MonitorType.CronJob,
+      ].sort(),
     );
     expect(typesInFamily(MonitorOverviewFamily.Agent)).toEqual([
       MonitorType.Server,

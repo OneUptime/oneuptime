@@ -162,7 +162,9 @@ import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import {
@@ -526,13 +528,18 @@ describe("which requests a monitor's job evaluates", () => {
 
     expect(findOneById).not.toHaveBeenCalled();
     expect(findOneBy).toHaveBeenCalled();
+    /*
+     * Any monitor type a heartbeat URL is sent to (QueryHelper.any, a Raw
+     * operator whose parameter is named afresh each query).
+     */
+    const monitorTypeQuery: {
+      objectLiteralParameters?: Record<string, unknown>;
+    } = (findOneBy.mock.calls[0]![0] as { query: JSONObject }).query[
+      "monitorType"
+    ] as unknown as { objectLiteralParameters?: Record<string, unknown> };
     expect(
-      (findOneBy.mock.calls[0]![0] as { query: JSONObject }).query,
-    ).toEqual(
-      expect.objectContaining({
-        monitorType: MonitorType.IncomingRequest,
-      }),
-    );
+      Object.values(monitorTypeQuery.objectLiteralParameters || {}),
+    ).toEqual([MonitorTypeHelper.getIncomingRequestKeyMonitorTypes()]);
     expect(evaluatedSequences()).toEqual([1, 2]);
   });
 
