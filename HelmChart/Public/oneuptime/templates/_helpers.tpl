@@ -4287,8 +4287,18 @@ spec:
     name: {{ printf "%s-%s" .Release.Name .ServiceName }}
   minReplicaCount: {{ .MetricsConfig.minReplicas }}
   maxReplicaCount: {{ .MetricsConfig.maxReplicas }}
+  {{- /*
+    KEDA reads pollingInterval and cooldownPeriod only to take a tier to and
+    from zero replicas. Above zero the HPA asks KEDA for the metric itself and
+    behavior.scaleDown below paces scaling down, so KEDA ignores both fields,
+    and its admission webhook warns about them on every upgrade. Write them
+    only when the tier can scale to zero. An unset minReplicas leaves
+    minReplicaCount to KEDA's default, which is zero.
+  */}}
+  {{- if eq (int .MetricsConfig.minReplicas) 0 }}
   pollingInterval: {{ .MetricsConfig.pollingInterval }}
   cooldownPeriod: {{ .MetricsConfig.cooldownPeriod }}
+  {{- end }}
   {{- if and .MetricsConfig.fallback (gt (int .MetricsConfig.fallback.replicas) 0) }}
   fallback:
     failureThreshold: {{ .MetricsConfig.fallback.failureThreshold | default 3 }}
