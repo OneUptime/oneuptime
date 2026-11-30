@@ -70208,5 +70208,19 @@
   "Creates new channel": "کانال جدید ایجاد می‌کند",
   "Posts to {{count}} chats": "ارسال به {{count}} گفتگو",
   "Posts to {{count}} chats_one": "ارسال به {{count}} گفتگو",
-  "Open in Product": "باز کردن در محصول"
+  "Open in Product": "باز کردن در محصول",
+  "Click any image in the visual editor to resize it.": "برای تغییر اندازهٔ هر تصویر، در ویرایشگر دیداری روی آن کلیک کنید.",
+  "Drag to resize. Double-click to reset.": "برای تغییر اندازه بکشید. برای بازنشانی دوبار کلیک کنید.",
+  "Image size": "اندازهٔ تصویر",
+  "Original size": "اندازهٔ اصلی",
+  "Reset to original size": "بازنشانی به اندازهٔ اصلی",
+  "Resize image": "تغییر اندازهٔ تصویر",
+  "Insert link": "درج پیوند",
+  "Edit link": "ویرایش پیوند",
+  "Remove link": "حذف پیوند",
+  "Open link": "باز کردن پیوند",
+  "Enter a valid URL.": "یک نشانی معتبر وارد کنید.",
+  "Optional display text": "متن نمایشی اختیاری",
+  "Remove image": "حذف تصویر",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "خط را با #، -، 1.، [] یا > و سپس فاصله شروع کنید تا هنگام تایپ قالب‌بندی شود."
 }

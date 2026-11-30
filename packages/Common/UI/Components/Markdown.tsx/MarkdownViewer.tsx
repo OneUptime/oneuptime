@@ -91,6 +91,11 @@ SyntaxHighlighter.registerLanguage("terraform", hcl);
 SyntaxHighlighter.registerLanguage("tf", hcl);
 import SessionAwareImage from "./SessionAwareImage";
 import {
+  MARKDOWN_IMAGE_WIDTH_ATTR,
+  ParsedMarkdownImageSize,
+  parseMarkdownImageSize,
+} from "../../../Utils/Markdown/MarkdownImageSize";
+import {
   HeldBackViewerText,
   MAX_HIGHLIGHTED_CODE_LENGTH,
   holdBackForViewer,
@@ -960,7 +965,7 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
          */
         return <MarkdownLink {...props}>{children}</MarkdownLink>;
       },
-      img: ({ alt, ...props }: any) => {
+      img: ({ alt, src, style, ...props }: any) => {
         if (safeMode) {
           /*
            * Never emit an <img> for untrusted content — the browser would
@@ -973,12 +978,29 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
             </span>
           ) : null;
         }
+        const parsedSize: ParsedMarkdownImageSize | null =
+          typeof src === "string" ? parseMarkdownImageSize(src) : null;
+        const resolvedSrc: unknown = parsedSize ? parsedSize.url : src;
+        const resolvedWidth: number | null = parsedSize
+          ? parsedSize.width
+          : null;
+        const imageStyle: React.CSSProperties | undefined =
+          resolvedWidth !== null
+            ? { ...(style || {}), width: `${resolvedWidth}px` }
+            : style;
+        const widthAttr: Record<string, string> =
+          resolvedWidth !== null
+            ? { [MARKDOWN_IMAGE_WIDTH_ATTR]: String(resolvedWidth) }
+            : {};
         return (
           <SessionAwareImage
             className="max-w-full h-auto rounded-md border border-gray-200 my-3"
             loading="lazy"
             alt={alt}
-            {...props}
+            src={resolvedSrc as string | undefined}
+            style={imageStyle}
+            {...widthAttr}
+            {...withoutTreeNode(props)}
           />
         );
       },

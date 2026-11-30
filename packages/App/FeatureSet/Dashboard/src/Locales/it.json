@@ -70208,5 +70208,19 @@
   "Creates new channel": "Crea un nuovo canale",
   "Posts to {{count}} chats": "Pubblica in {{count}} chat",
   "Posts to {{count}} chats_one": "Pubblica in {{count}} chat",
-  "Open in Product": "Apri nel prodotto"
+  "Open in Product": "Apri nel prodotto",
+  "Click any image in the visual editor to resize it.": "Fai clic su qualsiasi immagine nell'editor visuale per ridimensionarla.",
+  "Drag to resize. Double-click to reset.": "Trascina per ridimensionare. Doppio clic per reimpostare.",
+  "Image size": "Dimensioni immagine",
+  "Original size": "Dimensioni originali",
+  "Reset to original size": "Reimposta alle dimensioni originali",
+  "Resize image": "Ridimensiona immagine",
+  "Insert link": "Inserisci collegamento",
+  "Edit link": "Modifica collegamento",
+  "Remove link": "Rimuovi collegamento",
+  "Open link": "Apri collegamento",
+  "Enter a valid URL.": "Inserisci un URL valido.",
+  "Optional display text": "Testo visualizzato facoltativo",
+  "Remove image": "Rimuovi immagine",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Inizia una riga con #, -, 1., [] o > seguito da Spazio per formattare mentre scrivi."
 }

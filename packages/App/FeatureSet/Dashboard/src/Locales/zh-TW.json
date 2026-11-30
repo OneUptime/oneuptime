@@ -70208,5 +70208,19 @@
   "Creates new channel": "建立新頻道",
   "Posts to {{count}} chats": "發佈至 {{count}} 個聊天",
   "Posts to {{count}} chats_one": "發佈至 {{count}} 個聊天",
-  "Open in Product": "在產品中開啟"
+  "Open in Product": "在產品中開啟",
+  "Click any image in the visual editor to resize it.": "在視覺化編輯器中點擊任意圖片以調整其大小。",
+  "Drag to resize. Double-click to reset.": "拖曳以調整大小。按兩下以重設。",
+  "Image size": "圖片尺寸",
+  "Original size": "原始尺寸",
+  "Reset to original size": "重設為原始尺寸",
+  "Resize image": "調整圖片大小",
+  "Insert link": "插入連結",
+  "Edit link": "編輯連結",
+  "Remove link": "移除連結",
+  "Open link": "開啟連結",
+  "Enter a valid URL.": "請輸入有效的 URL。",
+  "Optional display text": "選填顯示文字",
+  "Remove image": "移除圖片",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首輸入 #、-、1.、[] 或 > 後按空白鍵，即可邊輸入邊格式化。"
 }

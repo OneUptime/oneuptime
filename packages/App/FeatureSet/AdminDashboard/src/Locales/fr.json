@@ -4737,5 +4737,19 @@
   "to navigate": "pour naviguer",
   "to select": "pour sélectionner",
   "to close": "pour fermer",
-  "LLM Observability": "Observabilité LLM"
+  "LLM Observability": "Observabilité LLM",
+  "Click any image in the visual editor to resize it.": "Cliquez sur une image dans l'éditeur visuel pour la redimensionner.",
+  "Drag to resize. Double-click to reset.": "Glisser pour redimensionner. Double-cliquer pour réinitialiser.",
+  "Image size": "Taille de l'image",
+  "Original size": "Taille d'origine",
+  "Reset to original size": "Réinitialiser à la taille d'origine",
+  "Resize image": "Redimensionner l'image",
+  "Insert link": "Insérer un lien",
+  "Edit link": "Modifier le lien",
+  "Remove link": "Supprimer le lien",
+  "Open link": "Ouvrir le lien",
+  "Enter a valid URL.": "Saisissez une URL valide.",
+  "Optional display text": "Texte d’affichage facultatif",
+  "Remove image": "Supprimer l’image",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Commencez une ligne par #, -, 1., [] ou > suivi d’une espace pour mettre en forme pendant la saisie."
 }

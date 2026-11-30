@@ -1966,8 +1966,11 @@ describe("MarkdownEditor Link button with nothing selected", () => {
   const LINK: string = "https://x.test/";
 
   const clickLink: () => void = (): void => {
-    jest.spyOn(window, "prompt").mockReturnValue(LINK);
     fireEvent.click(screen.getByTitle("Link"));
+    fireEvent.change(screen.getByTestId("markdown-link-url-input"), {
+      target: { value: LINK },
+    });
+    fireEvent.click(screen.getByTestId("markdown-link-apply-button"));
   };
 
   test("puts the link into the middle of a paragraph", () => {

@@ -4737,5 +4737,19 @@
   "to navigate": "för att navigera",
   "to select": "för att välja",
   "to close": "för att stänga",
-  "LLM Observability": "LLM-observerbarhet"
+  "LLM Observability": "LLM-observerbarhet",
+  "Click any image in the visual editor to resize it.": "Klicka på en bild i den visuella redigeraren för att ändra storlek.",
+  "Drag to resize. Double-click to reset.": "Dra för att ändra storlek. Dubbelklicka för att återställa.",
+  "Image size": "Bildstorlek",
+  "Original size": "Ursprunglig storlek",
+  "Reset to original size": "Återställ till ursprunglig storlek",
+  "Resize image": "Ändra bildstorlek",
+  "Insert link": "Infoga länk",
+  "Edit link": "Redigera länk",
+  "Remove link": "Ta bort länk",
+  "Open link": "Öppna länk",
+  "Enter a valid URL.": "Ange en giltig URL.",
+  "Optional display text": "Valfri visningstext",
+  "Remove image": "Ta bort bild",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Börja en rad med #, -, 1., [] eller > följt av mellanslag för att formatera medan du skriver."
 }

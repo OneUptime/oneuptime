@@ -70208,5 +70208,19 @@
   "Creates new channel": "Maakt nieuw kanaal aan",
   "Posts to {{count}} chats": "Plaatst in {{count}} chats",
   "Posts to {{count}} chats_one": "Plaatst in {{count}} chat",
-  "Open in Product": "Openen in product"
+  "Open in Product": "Openen in product",
+  "Click any image in the visual editor to resize it.": "Klik op een afbeelding in de visuele editor om het formaat te wijzigen.",
+  "Drag to resize. Double-click to reset.": "Sleep om het formaat te wijzigen. Dubbelklik om opnieuw in te stellen.",
+  "Image size": "Afbeeldingsgrootte",
+  "Original size": "Oorspronkelijke grootte",
+  "Reset to original size": "Opnieuw instellen op oorspronkelijke grootte",
+  "Resize image": "Formaat van afbeelding wijzigen",
+  "Insert link": "Link invoegen",
+  "Edit link": "Link bewerken",
+  "Remove link": "Link verwijderen",
+  "Open link": "Link openen",
+  "Enter a valid URL.": "Voer een geldige URL in.",
+  "Optional display text": "Optionele weergavetekst",
+  "Remove image": "Afbeelding verwijderen",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Begin een regel met #, -, 1., [] of > gevolgd door een spatie om tijdens het typen op te maken."
 }

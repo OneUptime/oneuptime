@@ -70208,5 +70208,19 @@
   "Creates new channel": "新しいチャンネルを作成",
   "Posts to {{count}} chats": "{{count}} 件のチャットに投稿",
   "Posts to {{count}} chats_one": "{{count}} 件のチャットに投稿",
-  "Open in Product": "製品で開く"
+  "Open in Product": "製品で開く",
+  "Click any image in the visual editor to resize it.": "ビジュアルエディターで画像をクリックするとサイズを変更できます。",
+  "Drag to resize. Double-click to reset.": "ドラッグしてサイズを変更します。ダブルクリックでリセットします。",
+  "Image size": "画像サイズ",
+  "Original size": "元のサイズ",
+  "Reset to original size": "元のサイズにリセット",
+  "Resize image": "画像のサイズを変更",
+  "Insert link": "リンクを挿入",
+  "Edit link": "リンクを編集",
+  "Remove link": "リンクを削除",
+  "Open link": "リンクを開く",
+  "Enter a valid URL.": "有効な URL を入力してください。",
+  "Optional display text": "表示テキスト（任意）",
+  "Remove image": "画像を削除",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。"
 }

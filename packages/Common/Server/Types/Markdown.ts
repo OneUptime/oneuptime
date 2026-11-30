@@ -29,6 +29,10 @@ import {
   parseInlineImageDataUri,
 } from "../../Utils/Markdown/InlineImageDataUri";
 import {
+  ParsedMarkdownImageSize,
+  parseMarkdownImageSize,
+} from "../../Utils/Markdown/MarkdownImageSize";
+import {
   Base64Run,
   getBase64Runs,
   holdBackBase64Data,
@@ -2654,12 +2658,14 @@ export default class Markdown {
       mayBeInlineImage: true,
       // As getEmailImageSource keeps it.
       judge: (href: string): CopyVerdict => {
-        if (parseInlineImageDataUri(href) !== null) {
-          return { isScreenshot: true, cost: href.length };
+        const cleanHref: string = parseMarkdownImageSize(href).url;
+
+        if (parseInlineImageDataUri(cleanHref) !== null) {
+          return { isScreenshot: true, cost: cleanHref.length };
         }
 
         const url: string | null = Markdown.getEmailUrl(
-          href,
+          cleanHref,
           EMAIL_IMAGE_SCHEMES,
         );
 
@@ -3268,15 +3274,20 @@ export default class Markdown {
       title: string | null,
       text: string,
     ): string {
-      const url: string | null = Markdown.getEmailImageSource(href);
+      const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(href);
+      const url: string | null = Markdown.getEmailImageSource(parsedSize.url);
 
       if (url === null) {
         return text;
       }
 
       const titleAttribute: string = title ? ` title="${title}"` : "";
+      const styleValue: string =
+        parsedSize.width !== null
+          ? `width:${parsedSize.width}px;${EMAIL_IMAGE_STYLE}`
+          : EMAIL_IMAGE_STYLE;
 
-      return `<img src="${url}" alt="${text}"${titleAttribute} style="${EMAIL_IMAGE_STYLE}">`;
+      return `<img src="${url}" alt="${text}"${titleAttribute} style="${styleValue}">`;
     };
 
     this.emailRenderer = renderer;
@@ -3524,8 +3535,9 @@ export default class Markdown {
      * text, not as a link.
      */
     renderer.image = function (href, title, text) {
-      const src: string | null = href
-        ? docsSafeUrl(href, { isImage: true })
+      const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(href);
+      const src: string | null = parsedSize.url
+        ? docsSafeUrl(parsedSize.url, { isImage: true })
         : null;
 
       if (src === null) {
@@ -3535,7 +3547,11 @@ export default class Markdown {
       const titleAttr: string = title
         ? ` title="${Markdown.escapeHtml(title)}"`
         : "";
-      return `<img src="${src}" alt="${text || ""}"${titleAttr} class="docs-image" loading="lazy" decoding="async" />`;
+      const styleAttr: string =
+        parsedSize.width !== null
+          ? ` style="width:${parsedSize.width}px;max-width:100%;height:auto;"`
+          : "";
+      return `<img src="${src}" alt="${text || ""}"${titleAttr}${styleAttr} class="docs-image" loading="lazy" decoding="async" />`;
     };
 
     renderer.link = function (href, title, text) {
@@ -3758,7 +3774,12 @@ export default class Markdown {
 
     // Images
     renderer.image = function (href, _title, text) {
-      return `<figure class="my-8"><img src="${href}" alt="${text}" class="rounded-xl shadow-sm border border-gray-200" loading="lazy"/><figcaption class="mt-2 text-center text-sm text-gray-500">${text || ""}</figcaption></figure>`;
+      const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(href);
+      const styleAttr: string =
+        parsedSize.width !== null
+          ? ` style="width:${parsedSize.width}px;max-width:100%;height:auto;"`
+          : "";
+      return `<figure class="my-8"><img src="${parsedSize.url}" alt="${text}"${styleAttr} class="rounded-xl shadow-sm border border-gray-200" loading="lazy"/><figcaption class="mt-2 text-center text-sm text-gray-500">${text || ""}</figcaption></figure>`;
     };
 
     /*
