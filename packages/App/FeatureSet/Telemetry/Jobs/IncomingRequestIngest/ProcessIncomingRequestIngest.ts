@@ -791,7 +791,7 @@ export async function processIncomingRequestFromQueue(
    * A Cron Job ping is folded into its run state first, at the time it
    * arrived, so the criteria judge the run it ended or began.
    */
-  if ((await getMonitorTypeOfKey(monitorOfKey)) === MonitorType.CronJob) {
+  if (getMonitorTypeOfKey(monitorOfKey) === MonitorType.CronJob) {
     const cronJobEvent: CronJobPingEvent =
       jobData.cronJobEvent || CronJobPingEvent.Success;
 
@@ -864,27 +864,13 @@ export function isNotCheckedRefusal(error: unknown): boolean {
 }
 
 /*
- * The type of the monitor a key belongs to. Kept with the key in the cache;
- * an entry kept before the type was (for at most its minute) is looked up.
+ * The type of the monitor a key belongs to, kept with the key in the cache.
+ * An entry kept without one (for at most its minute) was written by a server
+ * that only looked up Incoming Request monitors' keys, so it is one: reading
+ * the monitor again would cost every heartbeat a query.
  */
-async function getMonitorTypeOfKey(
-  monitorOfKey: MonitorOfSecretKey,
-): Promise<MonitorType | undefined> {
-  if (monitorOfKey.monitorType) {
-    return monitorOfKey.monitorType;
-  }
-
-  const monitor: Monitor | null = await MonitorService.findOneById({
-    id: monitorOfKey.monitorId,
-    select: {
-      monitorType: true,
-    },
-    props: {
-      isRoot: true,
-    },
-  });
-
-  return monitor?.monitorType;
+function getMonitorTypeOfKey(monitorOfKey: MonitorOfSecretKey): MonitorType {
+  return monitorOfKey.monitorType || MonitorType.IncomingRequest;
 }
 
 /*
