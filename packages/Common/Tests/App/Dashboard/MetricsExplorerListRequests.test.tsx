@@ -188,6 +188,21 @@ function sparklineReads(): number {
   return aggregateMock.mock.calls.length;
 }
 
+function sparklineMetricReads(): number {
+  let total: number = 0;
+  for (const call of aggregateMock.mock.calls) {
+    const queryName: unknown = (
+      call[0] as { aggregateBy?: { query?: { name?: unknown } } }
+    )?.aggregateBy?.query?.name;
+    if (queryName instanceof Includes) {
+      total += queryName.values.length;
+    } else if (typeof queryName === "string" && queryName.length > 0) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
 function facetReads(): number {
   return postMock.mock.calls.filter((call: Array<unknown>): boolean => {
     return String((call[0] as { url: unknown }).url).endsWith(
@@ -312,7 +327,8 @@ describe("a page load reads the list and each sparkline once (#4709)", () => {
     await openAt("?range=Past%201%20Day");
 
     expect(listReads()).toHaveLength(1);
-    expect(sparklineReads()).toBe(METRIC_NAMES.length);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineMetricReads()).toBe(METRIC_NAMES.length);
     const before: string = readCounts();
 
     await act(async () => {
@@ -328,7 +344,8 @@ describe("a page load reads the list and each sparkline once (#4709)", () => {
     await openAt("");
 
     expect(listReads()).toHaveLength(1);
-    expect(sparklineReads()).toBe(METRIC_NAMES.length);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineMetricReads()).toBe(METRIC_NAMES.length);
     expect(facetReads()).toBe(1);
     expect(nameMatchReads()).toBe(0);
   });
@@ -352,7 +369,8 @@ describe("a page load reads the list and each sparkline once (#4709)", () => {
     expect(listReads()[0]!.query["services"]).toEqual(
       new Includes([new ObjectID(SERVICE_ID)]),
     );
-    expect(sparklineReads()).toBe(METRIC_NAMES.length);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineMetricReads()).toBe(METRIC_NAMES.length);
   });
 
   test("a `service:` token that names no service reads the list once, for nothing", async () => {
@@ -531,7 +549,8 @@ describe("a real change reads once", () => {
 
     // The metric list is not windowed; the sparklines are.
     expect(listReads()).toHaveLength(listBefore);
-    expect(sparklineReads()).toBe(2 * METRIC_NAMES.length);
+    expect(sparklineReads()).toBe(2);
+    expect(sparklineMetricReads()).toBe(2 * METRIC_NAMES.length);
     expect(facetReads()).toBe(2);
   });
 
@@ -549,7 +568,8 @@ describe("a real change reads once", () => {
      * The mocked page 2 holds the same names: an equal list draws the
      * sparklines it already has rather than aggregating them again.
      */
-    expect(sparklineReads()).toBe(METRIC_NAMES.length);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineMetricReads()).toBe(METRIC_NAMES.length);
   });
 });
 

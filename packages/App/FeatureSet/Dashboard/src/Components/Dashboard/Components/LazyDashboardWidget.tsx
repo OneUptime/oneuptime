@@ -5,23 +5,7 @@ import {
   LazyLibraryLoad,
   useLazyLibraryLoad,
 } from "Common/UI/Utils/LazyLibrary";
-import React, {
-  ComponentType,
-  FunctionComponent,
-  ReactElement,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-
-/*
- * Preload widgets once they scroll within 200px of the viewport so boards
- * with dozens of off-screen widgets do not fire every ClickHouse query on
- * initial page mount, while still arriving smoothly before the user reaches
- * them. Environments without IntersectionObserver (SSR / JSDOM) load
- * immediately.
- */
-const LAZY_WIDGET_ROOT_MARGIN: string = "200px";
+import React, { ComponentType, FunctionComponent, ReactElement } from "react";
 
 /*
  * A WIDGET THE BOARD LOADS THE FIRST TIME IT DRAWS ONE.
@@ -59,64 +43,20 @@ export interface LazyDashboardWidgetOptions<Props> {
   shape: LazyDashboardWidgetShape;
 }
 
-export type LazyDashboardWidgetComponent<Props> = FunctionComponent<Props> & {
-  preload: () => Promise<ComponentType<Props>>;
-};
-
 export function lazyDashboardWidget<Props>(
   options: LazyDashboardWidgetOptions<Props>,
-): LazyDashboardWidgetComponent<Props> {
+): FunctionComponent<Props> {
   // Loaded once however many of the widget a board draws; a failed load is retried.
   const widget: LazyLibrary<ComponentType<Props>> = new LazyLibrary<
     ComponentType<Props>
   >(options.loadWidget);
 
-  const LazyDashboardWidget: LazyDashboardWidgetComponent<Props> = ((
+  const LazyDashboardWidget: FunctionComponent<Props> = (
     props: Props,
   ): ReactElement => {
-    const supportsIntersectionObserver: boolean =
-      typeof window !== "undefined" &&
-      typeof window.IntersectionObserver === "function";
-
-    const [hasEnteredViewport, setHasEnteredViewport] = useState<boolean>(
-      !supportsIntersectionObserver,
-    );
-    const containerRef: React.RefObject<HTMLDivElement> =
-      useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-      if (hasEnteredViewport || !supportsIntersectionObserver) {
-        return;
-      }
-
-      const node: HTMLDivElement | null = containerRef.current;
-      if (!node) {
-        return;
-      }
-
-      const observer: IntersectionObserver = new window.IntersectionObserver(
-        (entries: Array<IntersectionObserverEntry>) => {
-          for (const entry of entries) {
-            if (entry.isIntersecting) {
-              setHasEnteredViewport(true);
-              observer.disconnect();
-              break;
-            }
-          }
-        },
-        { rootMargin: LAZY_WIDGET_ROOT_MARGIN },
-      );
-
-      observer.observe(node);
-
-      return () => {
-        observer.disconnect();
-      };
-    }, [hasEnteredViewport, supportsIntersectionObserver]);
-
     const load: LazyLibraryLoad<ComponentType<Props>> = useLazyLibraryLoad(
       widget,
-      hasEnteredViewport,
+      true,
     );
 
     if (load.error) {
@@ -130,12 +70,9 @@ export function lazyDashboardWidget<Props>(
       throw load.error;
     }
 
-    if (!hasEnteredViewport || !load.library) {
+    if (!load.library) {
       return (
-        <div
-          ref={containerRef}
-          className="flex h-full items-center justify-center"
-        >
+        <div className="flex h-full items-center justify-center">
           {options.shape === LazyDashboardWidgetShape.Table ? (
             <TableSkeleton rows={5} />
           ) : (
@@ -156,10 +93,6 @@ export function lazyDashboardWidget<Props>(
       React.JSX.IntrinsicAttributes;
 
     return <Widget {...widgetProps} />;
-  }) as LazyDashboardWidgetComponent<Props>;
-
-  LazyDashboardWidget.preload = (): Promise<ComponentType<Props>> => {
-    return widget.load();
   };
 
   return LazyDashboardWidget;

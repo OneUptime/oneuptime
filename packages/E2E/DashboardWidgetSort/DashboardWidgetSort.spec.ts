@@ -1472,10 +1472,10 @@ test.describe("the toolbar says when a board being edited has unsaved changes (#
     await expect(chip).toHaveAttribute("role", "status");
 
     if (!test.info().project.use.isMobile) {
-      // A widget's settings closed with Done and nothing changed: still Editing.
+      // A widget's settings closed with Apply and nothing changed: still Editing.
       await selectWidget(page, "Monitors");
       await press(
-        page.getByTestId("modal").getByRole("button", { name: "Done" }),
+        page.getByTestId("modal").getByRole("button", { name: "Apply" }),
       );
       await expect(page.getByTestId("modal")).toHaveCount(0);
       await expect(chip).toHaveText("Editing");
@@ -1700,7 +1700,7 @@ test.describe("the order everyone sees", () => {
 
     await shoot(page, testInfo, "sort-setting", modal);
 
-    await press(modal.getByRole("button", { name: "Done" }));
+    await press(modal.getByRole("button", { name: "Apply" }));
     await expect(modal).toHaveCount(0);
     await press(toolbarButton(page, "Save Changes"));
 
@@ -1821,7 +1821,7 @@ const addTextWidget: (page: Page) => Promise<void> = async (
 
   const settings: Locator = page.getByTestId("modal");
 
-  await press(settings.getByRole("button", { name: "Done" }));
+  await press(settings.getByRole("button", { name: "Apply" }));
   await expect(settings).toHaveCount(0);
   await expect(addedTextWidget(page)).toBeVisible();
 };
@@ -2164,7 +2164,7 @@ test.describe("a widget's Live Preview never leaves the page (#7174)", () => {
       await expect(modal).toBeVisible();
       await expect(elsewhere(page)).toHaveCount(0);
 
-      await press(modal.getByRole("button", { name: "Done" }));
+      await press(modal.getByRole("button", { name: "Apply" }));
       await expect(modal).toHaveCount(0);
     }
 

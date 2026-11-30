@@ -742,6 +742,7 @@ const store = {
    * makes the row there), so the host's page judges by the defaults.
    */
   VMwareHealthSetting: [],
+  VMwareHealthRuleOverride: [],
 };
 
 /*
@@ -952,6 +953,21 @@ async function handleApi(method, options) {
     url: parsed.pathname,
     body: serialize(body),
   });
+
+  // Batched exemplar availability check (#11778): VMware metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
 
   // The vCenter side menu's counts.
   if (

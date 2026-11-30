@@ -777,7 +777,7 @@ test.describe("full screen, everything still works", () => {
 
     const settings: Locator = page.getByTestId("modal");
 
-    await press(settings.getByRole("button", { name: "Done" }));
+    await press(settings.getByRole("button", { name: "Apply" }));
     await expect(settings).toHaveCount(0);
     await expect(
       view(page).getByText("Hello, World!", { exact: true }),
@@ -811,7 +811,7 @@ test.describe("full screen, everything still works", () => {
     await press(page.getByTitle("Add Widget").first());
     await press(page.getByTestId("widget-card-Text"));
     await press(
-      page.getByTestId("modal").getByRole("button", { name: "Done" }),
+      page.getByTestId("modal").getByRole("button", { name: "Apply" }),
     );
 
     await press(page.getByRole("button", { name: "Save Changes" }));
@@ -858,7 +858,7 @@ test.describe("full screen, everything still works", () => {
     await press(page.getByTitle("Add Widget").first());
     await press(page.getByTestId("widget-card-Text"));
     await press(
-      page.getByTestId("modal").getByRole("button", { name: "Done" }),
+      page.getByTestId("modal").getByRole("button", { name: "Apply" }),
     );
     await expect(
       view(page).getByText("Unsaved changes", { exact: true }),

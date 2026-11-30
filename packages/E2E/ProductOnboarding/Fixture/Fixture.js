@@ -1072,6 +1072,13 @@ async function handleApi(method, options) {
     );
   }
 
+  if (
+    method === "GET" &&
+    url.endsWith("/monitor-template-change/project/active")
+  ) {
+    return new HTTPResponse(200, { changes: [] }, {});
+  }
+
   /*
    * Which monitors share a name (#11021): the Monitors list asks with every
    * read of its rows, to mark them (ModelTable's TwinMarks), answered as

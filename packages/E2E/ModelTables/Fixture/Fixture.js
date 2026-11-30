@@ -1899,6 +1899,11 @@ API.get = async (options) => {
     return { data: twins };
   }
 
+  // Project-level active monitor template changes banner (#11454): none running.
+  if (address.endsWith("/monitor-template-change/project/active")) {
+    return { data: { changes: [] } };
+  }
+
   window.__fixture.unmodelled.push(`API.get ${address}`);
   return { data: { data: [], count: 0 } };
 };

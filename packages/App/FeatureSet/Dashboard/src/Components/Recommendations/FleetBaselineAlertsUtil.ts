@@ -151,20 +151,14 @@ export async function loadFleetBaselineStatus(data: {
     return null;
   }
 
-  let setup: MonitorRecommendationProjectSetup | null = null;
-  try {
-    setup = await loadMonitorRecommendationProjectSetup(data.translator);
-  } catch {
-    if (!data.allowFallbackWithoutSetup) {
-      return null;
-    }
-
-    return computeFleetBaselineStatus({
-      recommendations,
-      coveredMonitorIds: new Map<string, ObjectID>(),
-      setup: null,
-    });
-  }
+  /*
+   * Fingerprints for coverage matching do not depend on project status or
+   * severity ids (same pattern as ResourcePartAlertCoverage), so list pages
+   * and connect modals do not need to load MonitorStatus, IncidentSeverity,
+   * AlertSeverity, or OnCallDutyPolicy until the user actually opens the
+   * create flow.
+   */
+  const placeholderId: ObjectID = ObjectID.getZeroObjectID();
 
   let coveredMonitorIds: Map<string, ObjectID> = new Map<string, ObjectID>();
   try {
@@ -173,10 +167,10 @@ export async function loadFleetBaselineStatus(data: {
         {
           recommendations,
           args: {
-            onlineMonitorStatusId: setup.defaults.onlineMonitorStatusId,
-            offlineMonitorStatusId: setup.defaults.offlineMonitorStatusId,
-            defaultIncidentSeverityId: setup.defaults.defaultIncidentSeverityId,
-            defaultAlertSeverityId: setup.defaults.defaultAlertSeverityId,
+            onlineMonitorStatusId: placeholderId,
+            offlineMonitorStatusId: placeholderId,
+            defaultIncidentSeverityId: placeholderId,
+            defaultAlertSeverityId: placeholderId,
           },
           scopeAttributes: data.scopeAttributes,
         },
@@ -190,7 +184,7 @@ export async function loadFleetBaselineStatus(data: {
   return computeFleetBaselineStatus({
     recommendations,
     coveredMonitorIds,
-    setup,
+    setup: null,
   });
 }
 

@@ -479,6 +479,7 @@ async function pickRange(label: string): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.history.replaceState({}, "", "/");
   window.localStorage.clear();
   logsInWindow = 712345;
@@ -553,6 +554,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   jest.useRealTimers();
   window.history.replaceState({}, "", "/");
 });
