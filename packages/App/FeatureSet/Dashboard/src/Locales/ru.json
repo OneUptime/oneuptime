@@ -70223,5 +70223,13 @@
   "Optional display text": "Необязательный текст ссылки",
   "Remove image": "Удалить изображение",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Начните строку с #, -, 1., [] или > и нажмите пробел для форматирования при вводе.",
-  "A deleted data type": "Удалённый тип данных"
+  "A deleted data type": "Удалённый тип данных",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "Этот сервер сейчас не может звонить, поэтому шаги звонков участников не выполняются. Попросите администратора сервера настроить SMS и звонки.",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Этот сервер сейчас не может звонить, поэтому шаги звонков участников не выполняются. Настройте SMS и звонки в Admin Dashboard.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "Этот сервер сейчас не может ни отправлять SMS, ни звонить, поэтому шаги SMS и звонков участников не выполняются. Попросите администратора сервера настроить SMS и звонки.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Этот сервер сейчас не может ни отправлять SMS, ни звонить, поэтому шаги SMS и звонков участников не выполняются. Настройте SMS и звонки в Admin Dashboard.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "Этот сервер сейчас не может отправлять SMS, поэтому шаги SMS участников не отправляются. Попросите администратора сервера настроить SMS и звонки.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Этот сервер сейчас не может отправлять SMS, поэтому шаги SMS участников не отправляются. Настройте SMS и звонки в Admin Dashboard.",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Этот сервер сейчас не может отправлять почту, поэтому шаги почты участников не отправляются. Попросите администратора сервера настроить почту.",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Этот сервер сейчас не может отправлять почту, поэтому шаги почты участников не отправляются. Настройте почту в Admin Dashboard."
 }

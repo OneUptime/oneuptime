@@ -10,6 +10,7 @@ import {
   describeDefaultStartLeftOut,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/PagingLadderWords";
 import {
+  DEFAULT_LADDER_NOT_SENT_COPY,
   NOT_SENT_RIGHT_NOW,
   SMS_AND_CALLS_NOT_SENT_COPY,
   StepsNotSentNowLine,
@@ -210,6 +211,14 @@ describe("which steps this server can't send right now (#9446)", () => {
     for (const sentence of [
       SMS_AND_CALLS_NOT_SENT_COPY.member,
       SMS_AND_CALLS_NOT_SENT_COPY.admin,
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Email].member,
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Email].admin,
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.SMS].member,
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.SMS].admin,
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Call].member,
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Call].admin,
+      DEFAULT_LADDER_NOT_SENT_COPY["sms-and-call"].member,
+      DEFAULT_LADDER_NOT_SENT_COPY["sms-and-call"].admin,
       PHONE_CODE_NOT_SENT_COPY.member,
       PHONE_CODE_NOT_SENT_COPY.admin,
       NOT_SENT_RIGHT_NOW,
@@ -219,11 +228,36 @@ describe("which steps this server can't send right now (#9446)", () => {
 
     for (const words of [
       SMS_AND_CALLS_NOT_SENT_COPY,
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Email],
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.SMS],
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Call],
+      DEFAULT_LADDER_NOT_SENT_COPY["sms-and-call"],
       PHONE_CODE_NOT_SENT_COPY,
     ]) {
       expect(words.member).toContain("Ask your server's admin");
       expect(words.admin).toContain("Admin Dashboard");
     }
+  });
+
+  test("Default Ladder for New Members uses channel-oriented sentences rather than these numbers/addresses (#9473)", () => {
+    const emailLines: Array<StepsNotSentNowLine> = getStepsNotSentNowLines(
+      [OnCallPageChannel.Email],
+      true,
+    );
+    expect(emailLines).toHaveLength(1);
+    expect(emailLines[0]!.words).toEqual(
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Email],
+    );
+
+    const smsAndCallLines: Array<StepsNotSentNowLine> = getStepsNotSentNowLines(
+      [OnCallPageChannel.SMS, OnCallPageChannel.Call],
+      true,
+    );
+    expect(smsAndCallLines).toHaveLength(1);
+    expect(smsAndCallLines[0]!.key).toBe("sms-and-call");
+    expect(smsAndCallLines[0]!.words).toEqual(
+      DEFAULT_LADDER_NOT_SENT_COPY["sms-and-call"],
+    );
   });
 
   test("Add your phone says what Notification Methods says of SMS, with the code in the middle, and nothing of what else reaches you", () => {
@@ -339,6 +373,14 @@ describe("the new words, in every Dashboard language", () => {
     NOT_SENT_RIGHT_NOW,
     SMS_AND_CALLS_NOT_SENT_COPY.member,
     SMS_AND_CALLS_NOT_SENT_COPY.admin,
+    DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Email].member,
+    DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Email].admin,
+    DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.SMS].member,
+    DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.SMS].admin,
+    DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Call].member,
+    DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Call].admin,
+    DEFAULT_LADDER_NOT_SENT_COPY["sms-and-call"].member,
+    DEFAULT_LADDER_NOT_SENT_COPY["sms-and-call"].admin,
     PHONE_CODE_NOT_SENT_COPY.member,
     PHONE_CODE_NOT_SENT_COPY.admin,
   ];

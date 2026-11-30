@@ -70223,5 +70223,13 @@
   "Optional display text": "Texte d’affichage facultatif",
   "Remove image": "Supprimer l’image",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Commencez une ligne par #, -, 1., [] ou > suivi d’une espace pour mettre en forme pendant la saisie.",
-  "A deleted data type": "Un type de données supprimé"
+  "A deleted data type": "Un type de données supprimé",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "Ce serveur ne peut pas passer d'appels pour le moment : les étapes d'appel des membres ne sont pas envoyées. Demandez à l'administrateur de votre serveur de configurer les SMS et les appels.",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Ce serveur ne peut pas passer d'appels pour le moment : les étapes d'appel des membres ne sont pas envoyées. Configurez les SMS et les appels dans l'Admin Dashboard.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "Ce serveur ne peut ni envoyer de SMS ni passer d'appels pour le moment : les étapes SMS et appel des membres ne sont pas envoyées. Demandez à l'administrateur de votre serveur de configurer les SMS et les appels.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Ce serveur ne peut ni envoyer de SMS ni passer d'appels pour le moment : les étapes SMS et appel des membres ne sont pas envoyées. Configurez les SMS et les appels dans l'Admin Dashboard.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "Ce serveur ne peut pas envoyer de SMS pour le moment : les étapes SMS des membres ne sont pas envoyées. Demandez à l'administrateur de votre serveur de configurer les SMS et les appels.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "Ce serveur ne peut pas envoyer de SMS pour le moment : les étapes SMS des membres ne sont pas envoyées. Configurez les SMS et les appels dans l'Admin Dashboard.",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "Ce serveur ne peut pas envoyer d'e-mails pour le moment : les étapes e-mail des membres ne sont pas envoyées. Demandez à l'administrateur de votre serveur de configurer l'e-mail.",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "Ce serveur ne peut pas envoyer d'e-mails pour le moment : les étapes e-mail des membres ne sont pas envoyées. Configurez l'e-mail dans l'Admin Dashboard."
 }

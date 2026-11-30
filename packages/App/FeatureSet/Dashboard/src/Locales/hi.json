@@ -70223,5 +70223,13 @@
   "Optional display text": "वैकल्पिक प्रदर्शन टेक्स्ट",
   "Remove image": "चित्र हटाएं",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "टाइप करते समय फ़ॉर्मेट करने के लिए पंक्ति की शुरुआत #, -, 1., [] या > के बाद स्पेस से करें।",
-  "A deleted data type": "हटाया गया डेटा प्रकार"
+  "A deleted data type": "हटाया गया डेटा प्रकार",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "यह सर्वर अभी कॉल नहीं कर सकता, इसलिए सदस्यों के कॉल चरण नहीं भेजे जाते। अपने सर्वर एडमिन से SMS और कॉल सेट करने के लिए कहें।",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "यह सर्वर अभी कॉल नहीं कर सकता, इसलिए सदस्यों के कॉल चरण नहीं भेजे जाते। Admin Dashboard में SMS और कॉल सेट करें।",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "यह सर्वर अभी न SMS भेज सकता है न कॉल कर सकता है, इसलिए सदस्यों के SMS और कॉल चरण नहीं भेजे जाते। अपने सर्वर एडमिन से SMS और कॉल सेट करने के लिए कहें।",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "यह सर्वर अभी न SMS भेज सकता है न कॉल कर सकता है, इसलिए सदस्यों के SMS और कॉल चरण नहीं भेजे जाते। Admin Dashboard में SMS और कॉल सेट करें।",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "यह सर्वर अभी SMS नहीं भेज सकता, इसलिए सदस्यों के SMS चरण नहीं भेजे जाते। अपने सर्वर एडमिन से SMS और कॉल सेट करने के लिए कहें।",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "यह सर्वर अभी SMS नहीं भेज सकता, इसलिए सदस्यों के SMS चरण नहीं भेजे जाते। Admin Dashboard में SMS और कॉल सेट करें।",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए सदस्यों के ईमेल चरण नहीं भेजे जाते। अपने सर्वर एडमिन से ईमेल सेट अप करने के लिए कहें।",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए सदस्यों के ईमेल चरण नहीं भेजे जाते। Admin Dashboard में ईमेल सेट अप करें।"
 }

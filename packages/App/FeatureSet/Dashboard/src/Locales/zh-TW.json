@@ -70223,5 +70223,13 @@
   "Optional display text": "選填顯示文字",
   "Remove image": "移除圖片",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首輸入 #、-、1.、[] 或 > 後按空白鍵，即可邊輸入邊格式化。",
-  "A deleted data type": "已刪除的資料類型"
+  "A deleted data type": "已刪除的資料類型",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "此伺服器目前無法撥打電話，因此成員的電話步驟不會被傳送。請聯絡伺服器管理員設定簡訊和電話。",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "此伺服器目前無法撥打電話，因此成員的電話步驟不會被傳送。請在 Admin Dashboard 中設定簡訊和電話。",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "此伺服器目前無法傳送簡訊或撥打電話，因此成員的簡訊和電話步驟不會被傳送。請聯絡伺服器管理員設定簡訊和電話。",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "此伺服器目前無法傳送簡訊或撥打電話，因此成員的簡訊和電話步驟不會被傳送。請在 Admin Dashboard 中設定簡訊和電話。",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "此伺服器目前無法傳送簡訊，因此成員的簡訊步驟不會被傳送。請聯絡伺服器管理員設定簡訊和電話。",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "此伺服器目前無法傳送簡訊，因此成員的簡訊步驟不會被傳送。請在 Admin Dashboard 中設定簡訊和電話。",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "此伺服器目前無法傳送電子郵件，因此成員的電子郵件步驟不會被傳送。請聯絡伺服器管理員設定電子郵件。",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "此伺服器目前無法傳送電子郵件，因此成員的電子郵件步驟不會被傳送。請在 Admin Dashboard 中設定電子郵件。"
 }

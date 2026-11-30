@@ -70223,5 +70223,13 @@
   "Optional display text": "نص العرض الاختياري",
   "Remove image": "إزالة الصورة",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "ابدأ السطر بـ # أو - أو 1. أو [] أو > متبوعًا بمسافة للتنسيق أثناء الكتابة.",
-  "A deleted data type": "نوع بيانات محذوف"
+  "A deleted data type": "نوع بيانات محذوف",
+  "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.": "لا يستطيع هذا الخادم إجراء المكالمات الآن، لذا لا تُرسَل خطوات المكالمات للأعضاء. اطلب من مسؤول الخادم إعداد الرسائل النصية والمكالمات.",
+  "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "لا يستطيع هذا الخادم إجراء المكالمات الآن، لذا لا تُرسَل خطوات المكالمات للأعضاء. أعِدّ الرسائل النصية والمكالمات في Admin Dashboard.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.": "لا يستطيع هذا الخادم إرسال الرسائل النصية أو إجراء المكالمات الآن، لذا لا تُرسَل خطوات الرسائل النصية والمكالمات للأعضاء. اطلب من مسؤول الخادم إعداد الرسائل النصية والمكالمات.",
+  "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.": "لا يستطيع هذا الخادم إرسال الرسائل النصية أو إجراء المكالمات الآن، لذا لا تُرسَل خطوات الرسائل النصية والمكالمات للأعضاء. أعِدّ الرسائل النصية والمكالمات في Admin Dashboard.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.": "لا يستطيع هذا الخادم إرسال الرسائل النصية الآن، لذا لا تُرسَل خطوات الرسائل النصية للأعضاء. اطلب من مسؤول الخادم إعداد الرسائل النصية والمكالمات.",
+  "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.": "لا يستطيع هذا الخادم إرسال الرسائل النصية الآن، لذا لا تُرسَل خطوات الرسائل النصية للأعضاء. أعِدّ الرسائل النصية والمكالمات في Admin Dashboard.",
+  "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني الآن، لذا لا تُرسَل خطوات البريد الإلكتروني للأعضاء. اطلب من مسؤول الخادم إعداد البريد الإلكتروني.",
+  "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني الآن، لذا لا تُرسَل خطوات البريد الإلكتروني للأعضاء. أعِدّ البريد الإلكتروني في Admin Dashboard."
 }
