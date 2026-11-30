@@ -5,7 +5,9 @@ import {
   FoldedSectionItem,
   foldedSectionItem,
 } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
-import MonitorStepCronJobMonitor from "Common/Types/Monitor/MonitorStepCronJobMonitor";
+import MonitorStepCronJobMonitor, {
+  CRON_JOB_MONITOR_DEFAULT_GRACE_PERIOD_IN_MINUTES,
+} from "Common/Types/Monitor/MonitorStepCronJobMonitor";
 import Timezone from "Common/Types/Timezone";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
 import Dropdown, {
@@ -21,11 +23,10 @@ export interface ComponentProps {
   onChange: (value: MonitorStepCronJobMonitor) => void;
 }
 
-const DEFAULT_GRACE_PERIOD_IN_MINUTES: number = 5;
-
 /*
- * Reads a minutes field: a whole number of minutes, or undefined when it is
- * empty or not a number (so a typed 0 is kept, and "abc" is not).
+ * Reads a minutes field: the number typed, or undefined when it is empty or
+ * not a number (so a typed 0 is kept, and "abc" is not). Whether it is in
+ * range is the step's validation's to say (MonitorStepCronJobMonitorUtil).
  */
 const parseMinutes: (value: string) => number | undefined = (
   value: string,
@@ -55,12 +56,14 @@ const CronJobMonitorStepForm: FunctionComponent<ComponentProps> = (
       isSet: config.timezone !== Timezone.UTC,
       value: config.timezone,
     }),
-    foldedSectionItem("Grace period (minutes)", {
+    foldedSectionItem("Grace Period (minutes)", {
       key: "gracePeriodInMinutes",
-      isSet: config.gracePeriodInMinutes !== DEFAULT_GRACE_PERIOD_IN_MINUTES,
+      isSet:
+        config.gracePeriodInMinutes !==
+        CRON_JOB_MONITOR_DEFAULT_GRACE_PERIOD_IN_MINUTES,
       value: String(config.gracePeriodInMinutes),
     }),
-    foldedSectionItem("Max duration (minutes)", {
+    foldedSectionItem("Max Duration (minutes)", {
       key: "maxDurationInMinutes",
       isSet: config.maxDurationInMinutes !== undefined,
       value: String(config.maxDurationInMinutes),
@@ -113,19 +116,20 @@ const CronJobMonitorStepForm: FunctionComponent<ComponentProps> = (
 
           <div>
             <FieldLabelElement
-              title="Grace period (minutes)"
+              title="Grace Period (minutes)"
               description="How long after its scheduled time a run may still report in before it counts as missed."
               required={false}
             />
             <Input
               initialValue={config.gracePeriodInMinutes.toString()}
-              placeholder={DEFAULT_GRACE_PERIOD_IN_MINUTES.toString()}
+              placeholder={CRON_JOB_MONITOR_DEFAULT_GRACE_PERIOD_IN_MINUTES.toString()}
               type={InputType.NUMBER}
               onChange={(value: string) => {
                 props.onChange({
                   ...config,
                   gracePeriodInMinutes:
-                    parseMinutes(value) ?? DEFAULT_GRACE_PERIOD_IN_MINUTES,
+                    parseMinutes(value) ??
+                    CRON_JOB_MONITOR_DEFAULT_GRACE_PERIOD_IN_MINUTES,
                 });
               }}
             />
@@ -133,7 +137,7 @@ const CronJobMonitorStepForm: FunctionComponent<ComponentProps> = (
 
           <div>
             <FieldLabelElement
-              title="Max duration (minutes)"
+              title="Max Duration (minutes)"
               description="How long a run may take, from its start ping to its finish. Leave empty for no limit."
               required={false}
             />
