@@ -190,7 +190,27 @@ spec:
     spec:
       accessModes:
         - ReadWriteOnce
-      {{- if $valkey.master.persistence.storageClass }}
+      {{- /*
+        volumeClaimTemplates cannot be changed on a live StatefulSet, so an
+        install that already has this StatefulSet keeps the storage class its
+        data volume was created with -- including none at all. Without this,
+        an install created before the global.storageClass fallback below
+        existed fails every upgrade with "updates to statefulset spec ... are
+        forbidden". lookup returns nothing under `helm template`, so fresh
+        installs and rendering take the normal path.
+      */}}
+      {{- $existingStatefulSet := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-valkey" .Release.Name) }}
+      {{- $existingClaim := dict }}
+      {{- range (dig "spec" "volumeClaimTemplates" list $existingStatefulSet) }}
+      {{- if eq (dig "metadata" "name" "" .) "data" }}
+      {{- $existingClaim = . }}
+      {{- end }}
+      {{- end }}
+      {{- if $existingClaim }}
+      {{- if hasKey ($existingClaim.spec | default dict) "storageClassName" }}
+      storageClassName: {{ $existingClaim.spec.storageClassName | quote }}
+      {{- end }}
+      {{- else if $valkey.master.persistence.storageClass }}
       {{- if (eq "-" $valkey.master.persistence.storageClass) }}
       storageClassName: ""
       {{- else }}
