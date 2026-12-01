@@ -633,6 +633,22 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "setup guide",
             ],
           },
+          {
+            page: PageMap.SETTINGS_MEMBER_ONBOARDING,
+            title: "Member Onboarding",
+            icon: IconProp.UserPlus,
+            keywords: [
+              "guided onboarding",
+              "new member",
+              "onboarding flow",
+              "welcome instructions",
+            ],
+            settings: [
+              "Automatic Member Onboarding",
+              "Onboarding Steps",
+              "Team Welcome Instructions",
+            ],
+          },
         ],
       },
       {
@@ -5062,6 +5078,12 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
       {
         title: "Get Started",
         pages: [
+          {
+            page: PageMap.USER_SETTINGS_ONBOARDING,
+            title: "Guided Onboarding",
+            icon: IconProp.RocketLaunch,
+            keywords: ["get started", "member onboarding", "new member setup"],
+          },
           {
             page: PageMap.USER_SETTINGS_SETUP,
             title: "Setup Checklist",

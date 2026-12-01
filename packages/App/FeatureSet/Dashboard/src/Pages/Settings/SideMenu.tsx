@@ -73,6 +73,19 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.Link,
         },
+        /*
+         * Guided member onboarding (#11797): automatic onboarding switch,
+         * per-step modes (Required / Optional / Off), and team instructions.
+         */
+        {
+          link: {
+            title: "Member Onboarding",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_MEMBER_ONBOARDING] as Route,
+            ),
+          },
+          icon: IconProp.UserPlus,
+        },
       ],
     },
     {

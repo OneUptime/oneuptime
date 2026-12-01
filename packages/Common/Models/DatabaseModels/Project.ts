@@ -7037,6 +7037,36 @@ export default class Project extends TenantModel {
   public productSettings?: JSONObject = undefined;
 
   /*
+   * Guided member onboarding configuration (issue #11797,
+   * Types/MemberOnboarding/MemberOnboarding): whether newly joined members are
+   * taken straight to guided onboarding on first entry, whether each step
+   * (phone, chat workspace, test page, custom team instructions) is required,
+   * optional or off, and the project's custom onboarding instructions.
+   *
+   * Internal: read and written through MemberOnboardingAPI, which enforces
+   * project permissions and validates markdown & link schemes.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.JSON,
+    title: "Member Onboarding Config",
+    description:
+      "Project settings for guided member onboarding: step requirements, automatic open on join, and custom team instructions. Managed through MemberOnboardingAPI.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public memberOnboardingConfig?: JSONObject = undefined;
+
+  /*
    * KEPT FOR THE RELEASE BEFORE, AND READ BY NOTHING HERE.
    *
    * Whether this was a sample project (issue #6808), when OneUptime still

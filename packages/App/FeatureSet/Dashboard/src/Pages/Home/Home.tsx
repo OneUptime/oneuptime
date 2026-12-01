@@ -32,10 +32,12 @@ import useHomeOverview, {
   UseHomeOverviewResult,
 } from "../../Components/Home/UseHomeOverview";
 import { PaletteCreateActionGates } from "../../Components/CommandPalette/DashboardCommandPaletteHelpers";
+import MemberOnboardingApi from "../../Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi";
 import PageMap from "../../Utils/PageMap";
-import RouteMap from "../../Utils/RouteMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
+import { MemberOnboardingAnswer } from "Common/Types/MemberOnboarding/MemberOnboarding";
 import ObjectID from "Common/Types/ObjectID";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import UiAnalytics from "Common/UI/Utils/Analytics";
@@ -280,6 +282,42 @@ const Home: FunctionComponent<ComponentProps> = (
       projectId: ProjectUtil.getCurrentProjectId()!,
     });
   }, [props.projects]);
+
+  /*
+   * When a Project Admin has turned on Automatic Member Onboarding (#11797),
+   * route newly joined members directly into the guided onboarding flow once
+   * on first entry. Project creators, existing members from before the setting
+   * was turned on, and anyone who already finished or deferred stay on Home.
+   */
+  useEffect(() => {
+    if (
+      !currentProjectIdString ||
+      props.isLoadingProjects ||
+      props.projects.length === 0
+    ) {
+      return;
+    }
+
+    let isActive: boolean = true;
+
+    MemberOnboardingApi.getAnswer()
+      .then((answer: MemberOnboardingAnswer): void => {
+        if (isActive && answer.shouldAutoOpen) {
+          Navigation.navigate(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.USER_SETTINGS_ONBOARDING] as Route,
+            ),
+          );
+        }
+      })
+      .catch((): void => {
+        // Non-blocking: Home renders normally if onboarding status cannot be read.
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [currentProjectIdString, props.isLoadingProjects, props.projects.length]);
 
   const mode: HomeMode = getHomeMode(welcome);
 

@@ -86,6 +86,12 @@ const SettingsConnect: React.LazyExoticComponent<
   return import("../Pages/Settings/Connect");
 });
 
+const SettingsMemberOnboarding: React.LazyExoticComponent<
+  typeof import("../Pages/Settings/MemberOnboarding").default
+> = lazy(() => {
+  return import("../Pages/Settings/MemberOnboarding");
+});
+
 /*
  * Lazy: an import is run once or twice in a project's life, so its page
  * and its components load only when it is opened.
@@ -584,6 +590,16 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             <SettingsConnect
               {...props}
               pageRoute={RouteMap[PageMap.SETTINGS_CONNECT] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_MEMBER_ONBOARDING)}
+          element={
+            <SettingsMemberOnboarding
+              {...props}
+              pageRoute={RouteMap[PageMap.SETTINGS_MEMBER_ONBOARDING] as Route}
             />
           }
         />

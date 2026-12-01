@@ -1,5 +1,10 @@
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/ProjectUserPreference";
+import {
+  MemberOnboardingUserState,
+  parseMemberOnboardingUserState,
+  toMemberOnboardingUserStateJSON,
+} from "../../Types/MemberOnboarding/MemberOnboarding";
 import ObjectID from "../../Types/ObjectID";
 import ProductKey from "../../Types/Product/ProductKey";
 import { parsePinnedProducts } from "../../Types/Product/ProductPins";
@@ -54,6 +59,46 @@ export class Service extends DatabaseService<Model> {
         data.projectId.toString(),
         data.userId.toString(),
         JSON.stringify([...data.pinned]),
+      ],
+    );
+  }
+
+  // When this person completed or deferred guided member onboarding in this project.
+  public async getMemberOnboardingState(data: {
+    projectId: ObjectID;
+    userId: ObjectID;
+  }): Promise<MemberOnboardingUserState> {
+    const row: Model | null = await this.findOneBy({
+      query: {
+        projectId: data.projectId,
+        userId: data.userId,
+      },
+      select: {
+        memberOnboardingState: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return parseMemberOnboardingUserState(row?.memberOnboardingState);
+  }
+
+  /*
+   * Keeps the person's guided member onboarding state without disturbing their
+   * pinned products: one row per project and person, written in one upsert.
+   */
+  public async setMemberOnboardingState(data: {
+    projectId: ObjectID;
+    userId: ObjectID;
+    state: MemberOnboardingUserState;
+  }): Promise<void> {
+    await this.getRepository().manager.query(
+      `INSERT INTO "ProjectUserPreference" ("projectId", "userId", "memberOnboardingState", "version") VALUES ($1, $2, $3, 1) ON CONFLICT ("projectId", "userId") DO UPDATE SET "memberOnboardingState" = EXCLUDED."memberOnboardingState", "updatedAt" = now(), "version" = "ProjectUserPreference"."version" + 1`,
+      [
+        data.projectId.toString(),
+        data.userId.toString(),
+        JSON.stringify(toMemberOnboardingUserStateJSON(data.state)),
       ],
     );
   }

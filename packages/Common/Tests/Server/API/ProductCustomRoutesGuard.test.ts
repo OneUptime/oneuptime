@@ -1392,6 +1392,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          */
         "packages/Common/Server/API/UserAPI.ts": 10,
         "packages/Common/Server/API/WelcomeChecklistAPI.ts": 4,
+        "packages/Common/Server/API/MemberOnboardingAPI.ts": 3,
       },
     ),
     ...decided(

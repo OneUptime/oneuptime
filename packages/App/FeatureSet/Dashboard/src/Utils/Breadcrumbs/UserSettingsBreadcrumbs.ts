@@ -20,6 +20,11 @@ export function getUserSettingsBreadcrumbs(
       "User Settings",
       "Setup Checklist",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS_ONBOARDING, [
+      "Project",
+      "User Settings",
+      "Guided Onboarding",
+    ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
       ["Project", "User Settings", "Notification Methods"],
