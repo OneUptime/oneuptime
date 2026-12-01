@@ -82,7 +82,7 @@ const HPE_NIMBLE_ALERT_TEMPLATES: Array<StorageArrayAlertTemplateSpec> = [
     id: "hpenimble-controller-unhealthy",
     name: "Controller Unhealthy",
     summary:
-      "A controller reports a degraded or failed state, power, fan, thermal or NVDIMM condition.",
+      "A controller reports a degraded, failed, power, fan, thermal or NVDIMM fault.",
     description:
       "Alert when any controller on the HPE Alletra 6000 or Nimble Storage array is unhealthy (hpenimble_controller_unhealthy). One incident per controller.",
     category: "Hardware",

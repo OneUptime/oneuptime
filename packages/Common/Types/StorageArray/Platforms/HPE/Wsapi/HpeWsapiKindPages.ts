@@ -311,7 +311,7 @@ const HPE_WSAPI_KIND_PAGES: Partial<Record<string, StorageArrayKindPage>> = {
       labels: [{ label: L.host, from: "externalId" }],
       charts: [{ metricId: IDS.hostActivePaths }],
       metricsDescription: translationKey(
-        "Active Fibre Channel and iSCSI paths logged in for this host.",
+        "Active Fibre Channel and iSCSI paths connected for this host.",
       ),
       detailsDescription: translationKey(
         "Host persona, active paths, domain and exported VLUN count.",

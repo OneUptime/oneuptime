@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock } from "jest-mock";
 import { cleanup, render, screen } from "@testing-library/react";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
@@ -327,7 +328,9 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
   );
 
   test("StatusPageNavBar scrolls the active tab into view for narrow horizontal strips", () => {
-    const scrollIntoViewMock: jest.Mock = jest.fn();
+    const scrollIntoViewMock: Mock<
+      typeof HTMLElement.prototype.scrollIntoView
+    > = jest.fn<typeof HTMLElement.prototype.scrollIntoView>();
     const originalScrollIntoView: typeof HTMLElement.prototype.scrollIntoView =
       HTMLElement.prototype.scrollIntoView;
     HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;

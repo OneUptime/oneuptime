@@ -6,6 +6,7 @@ import { PENDING_MONITOR_PROBE_COUNT_CAP } from "../../../Server/Services/Monito
 import { SubscriptionStatusUtil } from "../../../Types/Billing/SubscriptionStatus";
 import ObjectID from "../../../Types/ObjectID";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { Mock } from "jest-mock";
 
 /*
  * Behavioral and SQL-contract tests for NetworkDeviceService.countDevicesDueForPolling
@@ -17,9 +18,7 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
  * using the existing (probeId, nextPollAt) index range scan bounded by LIMIT.
  */
 
-type QuerySpy = jest.Mock<
-  (sql: string, params: Array<unknown>) => Promise<unknown>
->;
+type QuerySpy = Mock<(sql: string, params: Array<unknown>) => Promise<unknown>>;
 
 function mockRepositoryQuery(
   service: NetworkDeviceServiceClass,

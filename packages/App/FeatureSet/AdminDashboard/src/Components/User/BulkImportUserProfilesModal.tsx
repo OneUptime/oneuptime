@@ -17,8 +17,10 @@ import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import Toast from "Common/UI/Utils/Toast";
@@ -199,7 +201,19 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
               result.failed.length > 0 ? AlertType.WARNING : AlertType.SUCCESS
             }
             strongTitle="Import summary"
-            title={`${result.updatedCount} updated, ${result.createdCount} created, ${result.skippedCount} skipped, ${result.failed.length} failed.`}
+            title={
+              <span>
+                {translator.translateTemplate(
+                  "{{updated}} updated, {{created}} created, {{skipped}} skipped, {{failed}} failed.",
+                  {
+                    updated: translator.formatNumber(result.updatedCount),
+                    created: translator.formatNumber(result.createdCount),
+                    skipped: translator.formatNumber(result.skippedCount),
+                    failed: translator.formatNumber(result.failed.length),
+                  },
+                )}
+              </span>
+            }
           />
         ) : null}
 
@@ -208,8 +222,19 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
             {result.failed.map((failure: BulkImportFailure, index: number) => {
               return (
                 <div key={`${failure.rowNumber}-${index}`}>
-                  Row {failure.rowNumber}
-                  {failure.email ? ` (${failure.email})` : ""}: {failure.error}
+                  {failure.email
+                    ? translator.translateTemplate(
+                        "Row {{row}} ({{email}}): {{error}}",
+                        {
+                          row: translator.formatNumber(failure.rowNumber),
+                          email: failure.email,
+                          error: failure.error,
+                        },
+                      )
+                    : translator.translateTemplate("Row {{row}}: {{error}}", {
+                        row: translator.formatNumber(failure.rowNumber),
+                        error: failure.error,
+                      })}
                 </div>
               );
             })}
@@ -218,9 +243,18 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-gray-600">
-            Columns: <code>email</code> (required), <code>name</code> (or{" "}
-            <code>firstName</code>, <code>lastName</code>), <code>phone</code>,{" "}
-            <code>timezone</code>, <code>language</code>.
+            <TranslatedSentence
+              template="Columns: {{email}} (required), {{name}} (or {{firstName}}, {{lastName}}), {{phone}}, {{timezone}}, {{language}}."
+              slots={{
+                email: <code>{"email"}</code>,
+                name: <code>{"name"}</code>,
+                firstName: <code>{"firstName"}</code>,
+                lastName: <code>{"lastName"}</code>,
+                phone: <code>{"phone"}</code>,
+                timezone: <code>{"timezone"}</code>,
+                language: <code>{"language"}</code>,
+              }}
+            />
           </div>
           <div className="flex items-center gap-2">
             <input
@@ -286,7 +320,13 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
               <Pill
-                text={`${parsed.rows.length} ready`}
+                text={translator.translatePlural(
+                  {
+                    one: "{{count}} row ready",
+                    other: "{{count}} rows ready",
+                  },
+                  parsed.rows.length,
+                )}
                 isUserContent={true}
                 tone={
                   parsed.rows.length > 0 ? PillTone.Success : PillTone.Neutral
@@ -294,14 +334,21 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
               />
               {parsed.errors.length > 0 ? (
                 <Pill
-                  text={`${parsed.errors.length} row errors`}
+                  text={translator.translatePlural(
+                    {
+                      one: "{{count}} row error",
+                      other: "{{count}} row errors",
+                    },
+                    parsed.errors.length,
+                  )}
                   isUserContent={true}
                   tone={PillTone.Warning}
                 />
               ) : null}
               <span>
-                Phone numbers added here are labeled unverified until the user
-                verifies them.
+                {translator.translateText(
+                  "Phone numbers added here are labeled unverified until the user verifies them.",
+                )}
               </span>
             </div>
 
@@ -310,11 +357,21 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
                 <table className="min-w-full divide-y divide-gray-200 text-xs">
                   <thead className="bg-gray-50 text-left text-gray-600">
                     <tr>
-                      <th className="px-3 py-2 font-medium">Email</th>
-                      <th className="px-3 py-2 font-medium">Name</th>
-                      <th className="px-3 py-2 font-medium">Phone</th>
-                      <th className="px-3 py-2 font-medium">Timezone</th>
-                      <th className="px-3 py-2 font-medium">Language</th>
+                      <th className="px-3 py-2 font-medium">
+                        {translator.translateText("Email")}
+                      </th>
+                      <th className="px-3 py-2 font-medium">
+                        {translator.translateText("Name")}
+                      </th>
+                      <th className="px-3 py-2 font-medium">
+                        {translator.translateText("Phone")}
+                      </th>
+                      <th className="px-3 py-2 font-medium">
+                        {translator.translateText("Timezone")}
+                      </th>
+                      <th className="px-3 py-2 font-medium">
+                        {translator.translateText("Language")}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 bg-white">
@@ -325,20 +382,20 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
                             {row.email}
                           </td>
                           <td className="px-3 py-1.5 text-gray-700">
-                            {row.name || "-"}
+                            {row.name || <TableEmptyValue />}
                           </td>
                           <td className="px-3 py-1.5 text-gray-700">
                             {row.phone ? (
                               <PhoneNumberText phoneNumber={row.phone} />
                             ) : (
-                              "-"
+                              <TableEmptyValue />
                             )}
                           </td>
                           <td className="px-3 py-1.5 text-gray-700">
-                            {row.timezone || "-"}
+                            {row.timezone || <TableEmptyValue />}
                           </td>
                           <td className="px-3 py-1.5 text-gray-700">
-                            {row.language || "-"}
+                            {row.language || <TableEmptyValue />}
                           </td>
                         </tr>
                       );

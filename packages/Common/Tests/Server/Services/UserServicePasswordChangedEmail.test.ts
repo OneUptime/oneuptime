@@ -512,10 +512,11 @@ describe("from the read before the write to the email after it", () => {
 describe("the accounts a password write changes are read with their time zone and language", () => {
   /*
    * Exactly these columns, no more: the address and time zone the Password
-   * Changed email needs, whether there was a password to change, and the
+   * Changed email needs, whether there was a password to change, the
    * language each account's emails are written in - the email to the
    * address an account had once it changes (#9907) and the link to a new
-   * one (#10157) are read from the same rows.
+   * one (#10157) are read from the same rows - plus name and company phone
+   * number so admin profile edits can list what changed (#11911).
    */
   test("onBeforeUpdate reads each one's address, time zone, language and whether it had a password", async () => {
     const findRows: jest.SpyInstance = jest
@@ -533,6 +534,8 @@ describe("the accounts a password write changes are read with their time zone an
     expect(findRows.mock.calls[0]![1]).toEqual({
       _id: true,
       email: true,
+      name: true,
+      companyPhoneNumber: true,
       timezone: true,
       clockFormat: true,
       language: true,
@@ -567,6 +570,8 @@ describe("the accounts a password write changes are read with their time zone an
     expect(findRows.mock.calls[0]![1]).toEqual({
       _id: true,
       email: true,
+      name: true,
+      companyPhoneNumber: true,
       timezone: true,
       clockFormat: true,
       language: true,

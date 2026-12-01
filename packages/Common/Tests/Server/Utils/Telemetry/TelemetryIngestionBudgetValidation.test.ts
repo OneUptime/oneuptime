@@ -128,7 +128,7 @@ describe("applyBudgetColumnRules", () => {
         { allowZero: false },
       );
     }).toThrow(
-      "Security events rate limit: A rate limit must be more than 0\u00A0MB per second. Leave it empty for no limit.",
+      "Security events rate limit is invalid. A rate limit must be more than 0\u00A0MB per second. Leave it empty for no limit.",
     );
     expect(() => {
       TelemetryIngestionBudgetValidation.applyBudgetColumnRules(
@@ -136,7 +136,7 @@ describe("applyBudgetColumnRules", () => {
         { allowZero: true },
       );
     }).toThrow(
-      "Traces daily budget: A daily budget must be a number of GB per day.",
+      "Traces daily budget is invalid. A daily budget must be a number of GB per day.",
     );
   });
 

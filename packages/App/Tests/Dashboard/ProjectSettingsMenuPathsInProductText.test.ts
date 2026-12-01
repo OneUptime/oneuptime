@@ -167,8 +167,17 @@ describe("the menu the paths are held to, read from its source", () => {
   });
 
   test.each([
-    // Products: the products the project shows (#6814); Connect Data Sources (#11670).
-    ["Basic", ["Project", "Products", "Labels", "Connect Data Sources"]],
+    // Products (#6814), Connect Data Sources (#11670) and Member Onboarding (#11879).
+    [
+      "Basic",
+      [
+        "Project",
+        "Products",
+        "Labels",
+        "Connect Data Sources",
+        "Member Onboarding",
+      ],
+    ],
     [
       "Workspace",
       [

@@ -55,7 +55,7 @@ export const TELEMETRY_INGESTION_BUDGET_SOURCE_LABELS: Record<
   ),
   // A project admin's per-signal share of the project's daily budget (#11838).
   [TelemetryIngestionBudgetLimitSource.ProjectShare]: translationKey(
-    "Set by project admin",
+    "Set by Project Admin",
   ),
   [TelemetryIngestionBudgetLimitSource.IngestionKey]:
     translationKey("This key's own"),

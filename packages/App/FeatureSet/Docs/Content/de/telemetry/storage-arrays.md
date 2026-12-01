@@ -504,11 +504,11 @@ createuser -c <password> oneuptime all browse
 
 Gehen Sie zu **Produkte → Infrastruktur → Speicher-Arrays → Verbindungen** und klicken Sie auf **HPE-Array verbinden**. Geben Sie die Verwaltungsadresse des Arrays ein (`https://alletra.example.com` für Primera oder Alletra 9000 auf Port 443, oder `https://3par.example.com:8080` für 3PAR StoreServ), dazu Benutzername und Passwort, und wählen Sie die Sonde.
 
-### Die Verbindung testen
+### Die WSAPI-Verbindung testen
 
 **Verbindung testen** lässt die Sonde sich bei `/api/v1/credentials` anmelden, die Systemdetails, das Inventar und den Zugriff auf System Reporter prüfen und sich wieder abmelden. Arrays liefern standardmäßig ein selbstsigniertes Zertifikat aus: Der Test zeigt es, und **Diesem Zertifikat vertrauen** trägt seinen SHA-256-Fingerabdruck in das Formular ein. Gleichen Sie den Fingerabdruck zuerst mit dem Array ab, mit `showcert` oder `openssl s_client -connect <array>:443` (oder `:8080` bei 3PAR).
 
-### Benennen und verbinden
+### Das HPE-Array benennen und verbinden
 
 Geben Sie der Verbindung einen Namen oder behalten Sie den Hostnamen, und klicken Sie auf **Verbinden**. Ihre Seite zeigt innerhalb weniger Minuten die erste Erfassung und verlinkt direkt auf das Array unter **Speicher-Arrays**.
 :::
@@ -535,7 +535,7 @@ Die Sonde liest die dokumentierten WSAPI-v1-Endpunkte (`/api/v1/system`, `/api/v
 **HPE Alletra 6000**, **HPE Alletra 5000** und **HPE Nimble Storage** (AF-, HF- und CS-Serie mit Nimble OS 5.0 oder neuer) brauchen keinen Agent oder Sidecar-Exporter: Eine OneUptime-Sonde meldet sich direkt an der nativen Nimble OS REST-API v1 der Array-Gruppe (`/v1` auf HTTPS-Port **5392**) mit einem `guest`-Konto mit Lesezugriff an, erfasst Kapazität, Inventar, 5-Minuten-Volume-Leistung, Hardware-Zustand, Replikationspartner und aktive Alarme und löscht ihr Sitzungstoken nach Abschluss.
 
 :::steps
-### Einen Benutzer mit Lesezugriff anlegen
+### Einen Nimble-Benutzer mit Lesezugriff anlegen
 
 Melden Sie sich per SSH als Administrator an der Gruppen-Management-IP von Nimble an (oder öffnen Sie **Administration → Security → Users** in der Nimble-Oberfläche) und legen Sie einen eigenen Benutzer mit der integrierten Rolle `guest` (oder `operator`) an:
 
@@ -547,11 +547,11 @@ useradmin --add oneuptime --role guest --password
 
 Gehen Sie zu **Produkte → Infrastruktur → Speicher-Arrays → Verbindungen** und klicken Sie auf **HPE Nimble verbinden**. Geben Sie die Gruppen-Management-Adresse ein (`https://alletra6000.example.com:5392`; Port `5392` wird automatisch ergänzt, wenn er weggelassen wird), dazu Benutzername und Passwort, und wählen Sie die Sonde.
 
-### Die Verbindung testen
+### Die Nimble-Verbindung testen
 
 **Verbindung testen** lässt die Sonde sich über `/v1/tokens` anmelden, die Gruppe, Mitglieds-Arrays, Pools und Volumes lesen und ihr Sitzungstoken wieder löschen. Arrays liefern standardmäßig ein selbstsigniertes Zertifikat aus: Der Test zeigt es, und **Diesem Zertifikat vertrauen** trägt seinen SHA-256-Fingerabdruck in das Formular ein. Gleichen Sie den Fingerabdruck zuerst mit dem Array ab, mit `cert --list` oder `openssl s_client -connect <array>:5392`.
 
-### Benennen und verbinden
+### Die Nimble-Gruppe benennen und verbinden
 
 Geben Sie der Verbindung einen Namen oder behalten Sie den Hostnamen, und klicken Sie auf **Verbinden**. Ihre Seite zeigt innerhalb weniger Minuten die erste Erfassung und verlinkt direkt auf die Array-Gruppe unter **Speicher-Arrays**.
 :::

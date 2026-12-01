@@ -380,6 +380,7 @@ Un playbook disabilitato non viene eseguito né da solo né a mano.
 | Contenimento | End the user's Okta sessions | Disconnette da Okta l'utente di cui tratta il caso e ne revoca i token |
 | Contenimento | Contain the host in CrowdStrike | Applica il contenimento di rete all'host di cui tratta il caso con CrowdStrike Falcon |
 | Contenimento | Isolate the device in Microsoft Defender | Isola l'host di cui tratta il caso con Microsoft Defender for Endpoint |
+| Contenimento | Quarantine the container in NeuVector | Mette in quarantena in NeuVector il container o il pod Kubernetes di cui tratta il caso, bloccando tutto il traffico di rete |
 | Contenimento | Disable the user in Microsoft Entra ID | Disabilita in Microsoft Entra ID l'account dell'utente di cui tratta il caso |
 | Contenimento | Sign the user out of Microsoft Entra ID | Disconnette ovunque da Microsoft Entra ID l'utente di cui tratta il caso e ne revoca i token di aggiornamento |
 | Contenimento | Suspend the user in Google Workspace | Sospende in Google Workspace l'utente di cui tratta il caso |
@@ -387,6 +388,7 @@ Un playbook disabilitato non viene eseguito né da solo né a mano.
 | Contenimento | Unsuspend the user in Okta | Revoca in Okta la sospensione dell'utente di cui tratta il caso |
 | Contenimento | Lift containment in CrowdStrike | Rimuove il contenimento di rete di CrowdStrike Falcon dall'host di cui tratta il caso |
 | Contenimento | Release the device in Microsoft Defender | Rilascia dall'isolamento in Microsoft Defender for Endpoint l'host di cui tratta il caso |
+| Contenimento | Release the container in NeuVector | Rilascia dalla quarantena di NeuVector il container o il pod Kubernetes di cui tratta il caso |
 | Contenimento | Enable the user in Microsoft Entra ID | Riabilita in Microsoft Entra ID l'account dell'utente di cui tratta il caso |
 | Contenimento | Unsuspend the user in Google Workspace | Riattiva in Google Workspace l'utente di cui tratta il caso |
 | Contenimento | Blocca l'accesso pubblico agli archivi dati | Blocca l'accesso pubblico a ogni bucket o account di archiviazione di cui tratta il caso, tramite la sua connessione cloud |
@@ -401,7 +403,7 @@ Un playbook disabilitato non viene eseguito né da solo né a mano.
 
 Un playbook ha al massimo 25 passi. Vengono eseguiti in ordine, ciascuno quando il precedente è terminato. Ogni passo può anche:
 
-- **Richiede approvazione**: fermare l'esecuzione prima del passo finché qualcuno non lo approva sul caso. I nove passi che tagliano fuori qualcuno si fermano sempre, a meno che un Amministratore della sicurezza non lo disattivi. **Run a runbook**, **Post a status page announcement** e i due passi degli archivi dati partono con l'approvazione attiva, perché eseguono comandi sui tuoi sistemi, parlano ai tuoi clienti o cambiano le impostazioni di un cloud; chi aggiunge il passo può disattivarla.
+- **Richiede approvazione**: fermare l'esecuzione prima del passo finché qualcuno non lo approva sul caso. I dieci passi che tagliano fuori qualcuno si fermano sempre, a meno che un Amministratore della sicurezza non lo disattivi. **Run a runbook**, **Post a status page announcement** e i due passi degli archivi dati partono con l'approvazione attiva, perché eseguono comandi sui tuoi sistemi, parlano ai tuoi clienti o cambiano le impostazioni di un cloud; chi aggiunge il passo può disattivarla.
 - **Esegui questo passaggio**: **Sempre**, o solo dopo risultati di passi precedenti, come **Controlla le entità nella threat intel** che trova un'entità nota come dannosa; vedi [Diramare in base al risultato di un passo](#diramare-in-base-al-risultato-di-un-passo).
 - **Continua se fallisce**: eseguire il passo successivo anche se questo non riesce. Se è disattivato, un passo non riuscito ferma l'esecuzione. Si trova in **Altri campi**, insieme a **Esegui questo passaggio**.
 
@@ -445,6 +447,7 @@ I passi di contenimento agiscono tramite una connessione che deve avere più del
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Un token API autorizzato a gestire gli utenti |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Un client API con lo scope Hosts in scrittura |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Un'app con il permesso Machine.Isolate |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Un URL del controller e una chiave API o un account utente con permessi per visualizzare e mettere in quarantena i workload |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Un'app con le autorizzazioni dell'applicazione User.Read.All, User.EnableDisableAccount.All e User.RevokeSessions.All |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Una delega a livello di dominio con gli ambiti admin.directory.user e admin.directory.user.security, per un amministratore che gestisce l'utente |
 | Blocca l'accesso pubblico agli archivi dati, Revoca la condivisione degli archivi dati | La connessione cloud dell'archivio | **Risposta di sicurezza dei dati** attivata, e il suo comando di configurazione eseguito di nuovo |
@@ -462,11 +465,11 @@ I due passi degli archivi dati agiscono sugli archivi dati di cui tratta il caso
 
 #### Entità protette
 
-**Entità protette**, sotto **Playbook** nel menu, elenca gli utenti, gli host, gli indirizzi IP, i domini e i file a cui nessun playbook applica il contenimento e che la blocklist non blocca mai, come gli account di accesso di emergenza, i controller di dominio, i gateway VPN, gli indirizzi degli uffici, i tuoi domini e le tue build. Un valore corrisponde a prescindere da maiuscole e minuscole, e `*` sta per qualsiasi sequenza di caratteri: `svc-*` protegge ogni account di servizio. Una voce di indirizzo è un indirizzo o un intervallo, come `203.0.113.0/24`, che protegge ogni indirizzo al suo interno. Una voce di dominio, come `status.acme.com`, non viene mai bloccata, né lo è un dominio sopra di essa, il cui blocco bloccherebbe anche lei; scrivi `*.` prima di un dominio, come `*.acme.com`, per proteggere anche ogni nome sotto di esso. Una voce di hash di file, MD5, SHA-1 o SHA-256, protegge quel file: elenca gli hash del software che distribuisci. Un passo segnala un utente o un host protetto come protetto e non lo tocca. Sono gli Amministratori della sicurezza a gestire l'elenco.
+**Entità protette**, sotto **Playbook** nel menu, elenca gli utenti, gli host, i container, gli indirizzi IP, i domini e i file a cui nessun playbook applica il contenimento e che la blocklist non blocca mai, come gli account di accesso di emergenza, i controller di dominio, i gateway VPN, gli indirizzi degli uffici, i tuoi domini e le tue build. Un valore corrisponde a prescindere da maiuscole e minuscole, e `*` sta per qualsiasi sequenza di caratteri: `svc-*` protegge ogni account di servizio. Una voce di indirizzo è un indirizzo o un intervallo, come `203.0.113.0/24`, che protegge ogni indirizzo al suo interno. Una voce di dominio, come `status.acme.com`, non viene mai bloccata, né lo è un dominio sopra di essa, il cui blocco bloccherebbe anche lei; scrivi `*.` prima di un dominio, come `*.acme.com`, per proteggere anche ogni nome sotto di esso. Una voce di hash di file, MD5, SHA-1 o SHA-256, protegge quel file: elenca gli hash del software che distribuisci. Un passo segnala un utente o un host protetto come protetto e non lo tocca. Sono gli Amministratori della sicurezza a gestire l'elenco.
 
 #### Approvazione
 
-I nove passi che tagliano fuori qualcuno attendono un'approvazione. Solo un Amministratore della sicurezza può disattivare **Richiede approvazione** per uno di essi, e OneUptime registra chi l'ha fatto. L'approvazione elenca sotto **Agisci su** gli utenti o gli host su cui agirebbe il passo, tutti selezionati: deseleziona quelli che deve lasciare intatti. Quelli protetti non vengono proposti. Chi ha avviato un'esecuzione non può approvarne i passi: lo fa qualcun altro, anche se può comunque rifiutarli.
+I dieci passi che tagliano fuori qualcuno attendono un'approvazione. Solo un Amministratore della sicurezza può disattivare **Richiede approvazione** per uno di essi, e OneUptime registra chi l'ha fatto. L'approvazione elenca sotto **Agisci su** gli utenti o gli host su cui agirebbe il passo, tutti selezionati: deseleziona quelli che deve lasciare intatti. Quelli protetti non vengono proposti. Chi ha avviato un'esecuzione non può approvarne i passi: lo fa qualcun altro, anche se può comunque rifiutarli.
 
 #### Approvare da Slack e Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost riceve l'approvazione come testo, senza pulsanti.
 
 #### Annullamento
 
-I passi di annullamento agiscono sugli utenti o sugli host di cui tratta il caso, come i passi che annullano. Una volta che l'esecuzione si è fermata, un utente o un host contenuto ha anche un proprio pulsante sul suo passo: **Riattiva**, **Rimuovi il contenimento**, **Rilascia**, **Attiva** o **Revoca**. Una disconnessione non si può annullare. Ogni annullamento resta nella cronologia del caso e nel log di audit del progetto. Nell'app OneUptime On-Call, il caso elenca ciò che i suoi playbook hanno contenuto, e ciascuno si può annullare da lì.
+I passi di annullamento agiscono sugli utenti o sugli host di cui tratta il caso, come i passi che annullano. Una volta che l'esecuzione si è fermata, un utente, un host o un container contenuto ha anche un proprio pulsante sul suo passo: **Riattiva**, **Rimuovi il contenimento**, **Rilascia**, **Attiva** o **Revoca**. Una disconnessione non si può annullare. Ogni annullamento resta nella cronologia del caso e nel log di audit del progetto. Nell'app OneUptime On-Call, il caso elenca ciò che i suoi playbook hanno contenuto, e ciascuno si può annullare da lì.
 
 ### Blocklist
 

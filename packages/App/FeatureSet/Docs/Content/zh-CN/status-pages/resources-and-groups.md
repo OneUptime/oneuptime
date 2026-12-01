@@ -159,6 +159,7 @@ flowchart TB
   - **分组描述**（`description`）：可选的 markdown，显示在标题下方。其中的图片会显示给每位访客。
   - **默认在状态页上展开**（`isExpandedByDefault`）：默认开启；决定该区块对访客是展开还是折叠。
   - **显示当前分组状态**（`showCurrentStatus`）：默认开启。在分组标题旁显示状态。
+  - **状态聚合**（`statusAggregation`）：默认为 **最差状态**；决定分组如何汇总其资源的状态（ **最差状态**、**部分中断**、**离线阈值** 或 **最佳状态** ），选择 **离线阈值** 后会出现 **Offline Threshold (%)** （`offlineThresholdPercent`）。
   - **显示正常运行时间百分比**（`showUptimePercent`）：默认关闭，开启后出现 **选择正常运行时间精度**。
 
 要修改分组，请使用窗格标题栏中的 **编辑分组**，或导航器行菜单中的 **Edit group**：**编辑状态页分组** 会打开，并带有 **保存更改** 按钮。窗格标题栏会以标签显示已开启的设置（**网格**、**默认折叠**、**可用率 %** ），让您不打开表单也能看出分组的设置。
@@ -277,6 +278,8 @@ flowchart TB
 | `rowAxisValues` | 网格分组的行值。 |
 | `columnAxisLabel` | 网格分组的列维度名称。 |
 | `columnAxisValues` | 网格分组的列值。 |
+| `statusAggregation` | `Worst Status`、`Partial Outage`、`Threshold` 或 `Best Status`。 |
+| `offlineThresholdPercent` | 当 `statusAggregation` 为 `Threshold` 时的离线百分比（1 到 100）。 |
 
 导入创建的是分组，而不是资源：之后请用 **添加监视器**、**批量添加** 或监视器规则添加监视器。
 

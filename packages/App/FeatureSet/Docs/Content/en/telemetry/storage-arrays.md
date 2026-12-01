@@ -504,11 +504,11 @@ createuser -c <password> oneuptime all browse
 
 Go to **Products → Infrastructure → Storage Arrays → Connections** and click **Connect HPE Array**. Enter the array's management address (`https://alletra.example.com` for Primera or Alletra 9000 on port 443, or `https://3par.example.com:8080` for 3PAR StoreServ), the user name and password, and pick the probe.
 
-### Test the connection
+### Test the WSAPI connection
 
 **Test connection** has the probe log in to `/api/v1/credentials`, inspect the array's system details, inventory and System Reporter access, and log out. Arrays present a self-signed certificate by default: the test shows it, and **Trust this certificate** puts its SHA-256 fingerprint on the form. Check the fingerprint against the array first with `showcert` or `openssl s_client -connect <array>:443` (or `:8080` on 3PAR).
 
-### Name it and connect
+### Name and connect the HPE array
 
 Name the connection, or keep the host name, and click **Connect**. Its page shows the first collection within a few minutes and links directly to the array in **Storage Arrays**.
 :::
@@ -535,7 +535,7 @@ The probe reads the documented WSAPI v1 endpoints (`/api/v1/system`, `/api/v1/ca
 **HPE Alletra 6000**, **HPE Alletra 5000** and **HPE Nimble Storage** (AF, HF and CS series running Nimble OS 5.0 or later) need no agent or sidecar exporter: a OneUptime probe logs in directly to the array group's native Nimble OS REST API v1 (`/v1` on HTTPS port **5392**) with a read-only `guest` account, collects capacity, inventory, 5-minute volume performance, hardware health, replication partners and active alarms, and deletes its session token when finished.
 
 :::steps
-### Create a read-only user
+### Create a read-only Nimble user
 
 SSH to the Nimble group management IP as an administrator (or open **Administration → Security → Users** in the Nimble UI) and create a dedicated user with the built-in `guest` role (or `operator`):
 
@@ -547,11 +547,11 @@ useradmin --add oneuptime --role guest --password
 
 Go to **Products → Infrastructure → Storage Arrays → Connections** and click **Connect HPE Nimble**. Enter the group management address (`https://alletra6000.example.com:5392`; port `5392` is added automatically if omitted), the user name and password, and pick the probe.
 
-### Test the connection
+### Test the Nimble connection
 
 **Test connection** has the probe log in via `/v1/tokens`, read the group, member arrays, pools and volumes, and delete its session token. Arrays present a self-signed certificate by default: the test shows it, and **Trust this certificate** puts its SHA-256 fingerprint on the form. Check the fingerprint against the array first with `cert --list` or `openssl s_client -connect <array>:5392`.
 
-### Name it and connect
+### Name and connect the Nimble group
 
 Name the connection, or keep the host name, and click **Connect**. Its page shows the first collection within a few minutes and links directly to the array group in **Storage Arrays**.
 :::

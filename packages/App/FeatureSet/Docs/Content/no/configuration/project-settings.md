@@ -32,7 +32,7 @@ flowchart LR
 
 | Seksjon | Sider | Hvor du leser mer |
 | --- | --- | --- |
-| **Grunnleggende** | **Prosjekt**, **Produkter**, **Etiketter**, **Koble til datakilder** | [Prosjektets detaljer](#prosjektets-detaljer), [Unike navn](#unike-navn), [Produkter](#produkter), [Etiketter](#etiketter) |
+| **Grunnleggende** | **Prosjekt**, **Produkter**, **Etiketter**, **Koble til datakilder**, **Onboarding av medlemmer** | [Prosjektets detaljer](#prosjektets-detaljer), [Unike navn](#unike-navn), [Produkter](#produkter), [Etiketter](#etiketter) |
 | **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost**, **Varsling Regler**, **Videosamtaler** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videosamtaler](/docs/workspace-connections/video-calls) |
 | **Telemetri og APM** | **Inntaksnøkler**, **Dataoppbevaring**, **Personvern og vasking**, **Forbruk** | [Inntaksnøkler](/docs/telemetry/ingestion-keys), [Dataoppbevaring](/docs/telemetry/data-retention), [Drop-filtre og scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetriforbruk](/docs/telemetry/usage) |
 | **Varslinger** | **Varslingskanaler**, **Varslingslogger**, **Mobilapper** | [Varslinger](#varslinger) |

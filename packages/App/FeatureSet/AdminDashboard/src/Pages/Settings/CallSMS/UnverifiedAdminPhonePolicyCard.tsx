@@ -38,7 +38,7 @@ export const UNVERIFIED_ADMIN_PHONE_POLICY_COPY: {
     "Allow paging unverified admin-added phone numbers?",
   ),
   confirmDescription: translationKey(
-    "SMS and Call numbers entered by administrators will be allowed to receive on-call notifications immediately, even while unverified. Users are always emailed when an admin adds or changes their number, and unverified numbers stay clearly labeled.",
+    "Admin-added SMS and Call numbers receive on-call notifications while unverified. Users are emailed on changes, and numbers stay labeled unverified.",
   ),
   confirmWarning: translationKey(
     "Mistyped phone numbers may receive on-call alerts until the user verifies or removes them.",

@@ -213,14 +213,36 @@ async function resolved(page: string): Promise<Array<ResolvedInstruction>> {
 }
 
 /*
+ * JSON snippets in integration pages that happen to have the shape of a
+ * Workflow record-trigger field list (nested objects of `true`s) but are
+ * third-party REST API request payloads rather than OneUptime field lists.
+ */
+const EXTERNAL_API_JSON_BY_PAGE: Record<string, ReadonlyArray<string>> = {
+  "integrations/neuvector": [
+    /*
+     * NeuVector REST API body for `PATCH /v1/workload/{id}` (paired with
+     * `{"config": {"quarantine": false}}` on the following line).
+     */
+    '{"config": {"quarantine": true}}',
+  ],
+};
+
+/*
  * The field lists a page writes as JSON with nothing before them saying
  * Edit as JSON, as the page's language draws it: "line: JSON".
  */
 function jsonWithoutEditAsJson(language: string, page: string): Array<string> {
+  const allowed: ReadonlyArray<string> = EXTERNAL_API_JSON_BY_PAGE[page] || [];
+
   return fieldListJsonBeforeEditAsJson(
     readPage(language, page),
     drawnActionLabel(language, EDIT_AS_JSON),
-  );
+  ).filter((entry: string): boolean => {
+    const colon: number = entry.indexOf(": ");
+    const json: string = colon >= 0 ? entry.slice(colon + 2) : entry;
+
+    return !allowed.includes(json);
+  });
 }
 
 describe("the field lists, as the guides name them", () => {
@@ -336,6 +358,19 @@ describe("the field lists, as the guides name them", () => {
         "integrations/irc",
       ]),
     );
+  });
+  it("keeps every external API JSON exemption pinned to a real snippet on its English page", () => {
+    for (const [page, allowed] of Object.entries(EXTERNAL_API_JSON_BY_PAGE)) {
+      const found: Array<string> = fieldListJsonOn(englishPage(page)).map(
+        (entry: FieldListJson): string => {
+          return entry.json;
+        },
+      );
+
+      for (const snippet of allowed) {
+        expect(found).toContain(snippet);
+      }
+    }
   });
 });
 

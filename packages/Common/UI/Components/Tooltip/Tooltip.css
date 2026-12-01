@@ -25,11 +25,15 @@
  * Animate the portalled child rather than `.layered-popover` itself so Popper's
  * inline `transform: translate3d(...)` positioning is untouched, and omit
  * `forwards` so no transform lingers once the 140ms entrance settles.
+ * Keep the entrance purely vertical (`translateY`) so horizontal width and
+ * trigger-aligned left/right edges stay exact from frame 0 (important for
+ * right-aligned panels like the time range picker and width-matched combobox
+ * suggestion lists).
  */
 @keyframes ou-popover-enter-down {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.985);
+    transform: translateY(-4px);
   }
 
   to {
@@ -41,7 +45,7 @@
 @keyframes ou-popover-enter-up {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.985);
+    transform: translateY(4px);
   }
 
   to {

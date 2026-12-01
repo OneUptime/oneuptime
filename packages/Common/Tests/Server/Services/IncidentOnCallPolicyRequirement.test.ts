@@ -251,7 +251,7 @@ describe("IncidentService.onBeforeCreate with requireOnCallPolicyWhenDeclaringIn
     template.onCallDutyPolicies = [makePolicy(POLICY_1)];
 
     const incident: Incident = newIncident();
-    incident.createdIncidentTemplateId = new ObjectID(TEMPLATE_ID);
+    incident.createdIncidentTemplateId = TEMPLATE_ID;
 
     const result: { incident: Incident; startingStage: StartingStage } =
       await declare(incident, BY_HAND);
@@ -283,7 +283,7 @@ describe("IncidentService.onBeforeCreate with requireOnCallPolicyWhenDeclaringIn
     template.initialIncidentStateId = new ObjectID(RESOLVED_STATE);
 
     const incident: Incident = newIncident();
-    incident.createdIncidentTemplateId = new ObjectID(TEMPLATE_ID);
+    incident.createdIncidentTemplateId = TEMPLATE_ID;
 
     const result: { incident: Incident; startingStage: StartingStage } =
       await declare(incident, BY_HAND);
@@ -333,6 +333,8 @@ describe("ProjectService.onBeforeUpdate guard for requireOnCallPolicyWhenDeclari
     ).onBeforeUpdate({
       query: { _id: PROJECT_ID },
       data: data as never,
+      limit: 1,
+      skip: 0,
       props: { isRoot: true },
     });
   };
@@ -405,6 +407,8 @@ describe("OnCallDutyPolicyService guards while requireOnCallPolicyWhenDeclaringI
         }
       ).onBeforeDelete({
         query: { _id: new ObjectID(POLICY_1) },
+        limit: 1,
+        skip: 0,
         props: { isRoot: true },
       }),
     ).rejects.toThrow(
@@ -447,6 +451,8 @@ describe("OnCallDutyPolicyService guards while requireOnCallPolicyWhenDeclaringI
         }
       ).onBeforeDelete({
         query: { _id: new ObjectID(POLICY_1) },
+        limit: 1,
+        skip: 0,
         props: { isRoot: true },
       }),
     ).resolves.toBeDefined();
@@ -485,6 +491,8 @@ describe("OnCallDutyPolicyService guards while requireOnCallPolicyWhenDeclaringI
         }
       ).onBeforeDelete({
         query: { _id: new ObjectID(POLICY_1) },
+        limit: 1,
+        skip: 0,
         props: { isRoot: true },
       }),
     ).resolves.toBeDefined();
@@ -515,6 +523,8 @@ describe("OnCallDutyPolicyService guards while requireOnCallPolicyWhenDeclaringI
         }
       ).onBeforeDelete({
         query: { projectId: PROJECT_ID },
+        limit: 10,
+        skip: 0,
         props: { isRoot: true },
       }),
     ).rejects.toThrow(
@@ -546,6 +556,8 @@ describe("OnCallDutyPolicyService guards while requireOnCallPolicyWhenDeclaringI
       ).onBeforeUpdate({
         query: { _id: new ObjectID(POLICY_1) },
         data: { isArchived: true },
+        limit: 1,
+        skip: 0,
         props: { isRoot: true },
       }),
     ).rejects.toThrow(
@@ -580,6 +592,8 @@ describe("OnCallDutyPolicyService guards while requireOnCallPolicyWhenDeclaringI
       ).onBeforeUpdate({
         query: { _id: new ObjectID(POLICY_1) },
         data: { isArchived: true },
+        limit: 1,
+        skip: 0,
         props: { isRoot: true },
       }),
     ).resolves.toBeDefined();
@@ -595,6 +609,8 @@ describe("OnCallDutyPolicyService guards while requireOnCallPolicyWhenDeclaringI
       ).onBeforeUpdate({
         query: { _id: new ObjectID(POLICY_1) },
         data: { isArchived: true },
+        limit: 1,
+        skip: 0,
         props: { isRoot: true },
       }),
     ).resolves.toBeDefined();

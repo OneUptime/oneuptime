@@ -51,7 +51,7 @@ export const WORKSPACE_DECLARED_BY_HAND_TEXT: {
     "Leave empty and the incident starts acknowledged, so no one is paged.",
   startedAcknowledged: "Acknowledged as it was declared, so no one was paged.",
   noAccessibleOnCallPolicies:
-    "This project requires an on-call policy when declaring an incident, and there are no active on-call policies you can select. Ask a project admin for access or declare the incident in OneUptime.",
+    "This project requires an on-call policy when declaring an incident, and there are no active on-call policies you can select. Ask a Project Owner or Project Admin for access or declare the incident in OneUptime.",
   onCallPolicyRequiredError: "Select at least one on-call policy.",
 };
 

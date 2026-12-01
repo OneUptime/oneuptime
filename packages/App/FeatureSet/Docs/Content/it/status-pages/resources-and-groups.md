@@ -159,6 +159,7 @@ I due campi sono **Nome gruppo** (`name`) e **Gruppo padre** (`parentStatusPageG
   - **Descrizione gruppo** (`description`): Markdown facoltativo, mostrato sotto l'intestazione. Un'immagine al suo interno viene mostrata a ogni visitatore.
   - **Espandi sulla pagina di stato per impostazione predefinita** (`isExpandedByDefault`): attivo per impostazione predefinita; indica se la sezione parte aperta o chiusa per i visitatori.
   - **Mostra stato attuale del gruppo** (`showCurrentStatus`): attivo per impostazione predefinita. Mostra uno stato accanto all'intestazione del gruppo.
+  - **Aggregazione dello stato** (`statusAggregation`): **Stato peggiore** per impostazione predefinita; indica come il gruppo aggrega gli stati delle sue risorse (**Stato peggiore**, **Interruzione parziale**, **Soglia offline** o **Stato migliore**), con **Offline Threshold (%)** (`offlineThresholdPercent`) quando si sceglie **Soglia offline**.
   - **Mostra % di uptime** (`showUptimePercent`): disattivo per impostazione predefinita, con **Seleziona precisione del tempo di attività** quando è attivo.
 
 Per modificare un gruppo, usate **Modifica gruppo** nell'intestazione del riquadro, oppure **Edit group** nel menu della riga del navigatore: si apre **Modifica gruppo della pagina di stato**, con un pulsante **Salva modifiche**. L'intestazione del riquadro mostra dei chip per le impostazioni attive (**Griglia**, **Compresso per impostazione predefinita**, **Uptime %**), così vedete come è configurato un gruppo senza aprire il modulo.
@@ -277,6 +278,8 @@ Avviate l'importazione. Una tabella **Risultati dell'importazione** elenca ogni 
 | `rowAxisValues` | I valori delle righe, per un gruppo a griglia. |
 | `columnAxisLabel` | Il nome della dimensione delle colonne, per un gruppo a griglia. |
 | `columnAxisValues` | I valori delle colonne, per un gruppo a griglia. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` o `Best Status`. |
+| `offlineThresholdPercent` | Percentuale offline (da 1 a 100), quando `statusAggregation` è `Threshold`. |
 
 L'importazione crea gruppi, non risorse: aggiungete poi i monitor con **Aggiungi monitor**, **Aggiungi più elementi** o una regola dei monitor.
 

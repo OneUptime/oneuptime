@@ -33,7 +33,7 @@ import {
   getServiceInfo,
 } from "../../../Utils/TraceDetailPresentation";
 import { getReaderNumberLocale } from "Common/Types/DateLanguage";
-import { getTraceServiceRoute } from "../../../Utils/TelemetryEntityRoute";
+import { getTraceServiceRoute } from "../../../Utils/InventoryItemRoute";
 
 export interface ComponentProps {
   traceId: string;

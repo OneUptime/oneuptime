@@ -152,6 +152,10 @@ import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import ActivationMilestone from "Common/Types/Analytics/ActivationMilestone";
+import {
+  getEmptyMemberOnboardingAnswer,
+  toMemberOnboardingAnswerJSON,
+} from "Common/Types/MemberOnboarding/MemberOnboarding";
 import { parseProjectGoals } from "Common/Types/WelcomeChecklist/ProjectGoal";
 import {
   WELCOME_GAP_INVITATION_NOT_ACCEPTED,
@@ -1606,6 +1610,14 @@ function handleMember(method, url) {
   // No calendar link yet, as an older API answers: the row is left out.
   if (path.endsWith("/on-call-calendar/feed/current")) {
     return fail(404, "Not found");
+  }
+
+  /*
+   * Guided member onboarding check (#11797): automatic onboarding is off in
+   * the fixture so Home renders normally without redirecting away.
+   */
+  if (path.endsWith("/member-onboarding")) {
+    return ok(toMemberOnboardingAnswerJSON(getEmptyMemberOnboardingAnswer()));
   }
 
   return null;

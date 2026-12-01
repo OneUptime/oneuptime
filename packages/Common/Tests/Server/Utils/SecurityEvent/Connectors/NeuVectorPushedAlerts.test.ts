@@ -154,7 +154,12 @@ function mixedNeuVectorBatch(): Array<NormalizedSecurityEvent> {
   ];
 
   return raw.map((item: JSONObject): NormalizedSecurityEvent => {
-    return NeuVectorNormalizer.normalize(item);
+    const normalized: NormalizedSecurityEvent | null =
+      NeuVectorNormalizer.normalize(item);
+    if (!normalized) {
+      throw new Error("Expected NeuVector test event to normalize");
+    }
+    return normalized;
   });
 }
 

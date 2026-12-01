@@ -663,7 +663,6 @@ const Users: FunctionComponent = (): ReactElement => {
               },
               title: "Phone",
               type: FieldType.Phone,
-              noValueMessage: "-",
               hideOnMobile: true,
             },
             {

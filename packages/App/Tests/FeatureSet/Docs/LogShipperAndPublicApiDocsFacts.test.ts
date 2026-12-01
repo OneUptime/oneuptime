@@ -3647,7 +3647,7 @@ describe("the Public API page", () => {
 
     // The fields the overview reads of each monitor status.
     expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
-      "const monitorStatuses: Array<MonitorStatus> = await MonitorStatusService.findBy({ query: { projectId: statusPage.projectId!, }, select: { name: true, color: true, priority: true, isOperationalState: true, }, sort: { priority: SortOrder.Ascending, },",
+      "const monitorStatuses: Array<MonitorStatus> = await MonitorStatusService.findBy({ query: { projectId: statusPage.projectId!, }, select: { name: true, color: true, priority: true, isOperationalState: true, isOfflineState: true, isArchived: true, }, sort: { priority: SortOrder.Ascending, },",
     );
   });
 

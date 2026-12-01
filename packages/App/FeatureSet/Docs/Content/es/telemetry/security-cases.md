@@ -380,6 +380,7 @@ Un playbook deshabilitado no se ejecuta ni por sí solo ni a mano.
 | Contención | End the user's Okta sessions | Cierra la sesión en Okta del usuario del que trata el caso y revoca sus tokens |
 | Contención | Contain the host in CrowdStrike | Aplica la contención de red al host del que trata el caso con CrowdStrike Falcon |
 | Contención | Isolate the device in Microsoft Defender | Aísla el host del que trata el caso con Microsoft Defender for Endpoint |
+| Contención | Quarantine the container in NeuVector | Pone en cuarentena en NeuVector el contenedor o pod de Kubernetes del que trata el caso, bloqueando todo el tráfico de red |
 | Contención | Disable the user in Microsoft Entra ID | Deshabilita en Microsoft Entra ID la cuenta del usuario del que trata el caso |
 | Contención | Sign the user out of Microsoft Entra ID | Cierra en todas partes la sesión de Microsoft Entra ID del usuario del que trata el caso y revoca sus tokens de actualización |
 | Contención | Suspend the user in Google Workspace | Suspende en Google Workspace al usuario del que trata el caso |
@@ -387,6 +388,7 @@ Un playbook deshabilitado no se ejecuta ni por sí solo ni a mano.
 | Contención | Unsuspend the user in Okta | Levanta en Okta la suspensión del usuario del que trata el caso |
 | Contención | Lift containment in CrowdStrike | Levanta la contención de red que CrowdStrike Falcon aplica al host del que trata el caso |
 | Contención | Release the device in Microsoft Defender | Libera del aislamiento en Microsoft Defender for Endpoint al host del que trata el caso |
+| Contención | Release the container in NeuVector | Libera de la cuarentena en NeuVector al contenedor o pod de Kubernetes del que trata el caso |
 | Contención | Enable the user in Microsoft Entra ID | Vuelve a habilitar en Microsoft Entra ID la cuenta del usuario del que trata el caso |
 | Contención | Unsuspend the user in Google Workspace | Reactiva en Google Workspace al usuario del que trata el caso |
 | Contención | Bloquear el acceso público a los almacenes de datos | Bloquea el acceso público a cada bucket o cuenta de almacenamiento del que trata el caso, a través de su conexión a la nube |
@@ -401,7 +403,7 @@ Un playbook deshabilitado no se ejecuta ni por sí solo ni a mano.
 
 Un playbook tiene como máximo 25 pasos. Se ejecutan en orden, cada uno cuando ha terminado el anterior. Además, cada paso puede:
 
-- **Requiere aprobación**: detener la ejecución antes del paso hasta que alguien lo apruebe en el caso. Los nueve pasos que dejan a alguien sin acceso siempre se detienen, salvo que un Administrador de seguridad lo desactive. **Run a runbook**, **Post a status page announcement** y los dos pasos de almacenes de datos empiezan con la aprobación activada, porque ejecutan comandos en tus sistemas, hablan con tus clientes o cambian los ajustes de una nube; quien añade el paso puede desactivarla.
+- **Requiere aprobación**: detener la ejecución antes del paso hasta que alguien lo apruebe en el caso. Los diez pasos que dejan a alguien sin acceso siempre se detienen, salvo que un Administrador de seguridad lo desactive. **Run a runbook**, **Post a status page announcement** y los dos pasos de almacenes de datos empiezan con la aprobación activada, porque ejecutan comandos en tus sistemas, hablan con tus clientes o cambian los ajustes de una nube; quien añade el paso puede desactivarla.
 - **Ejecutar este paso**: **Siempre**, o solo después de resultados de pasos anteriores, como que **Comprobar las entidades con la inteligencia de amenazas** encuentre una entidad maliciosa conocida; consulta [Ramificar según el resultado de un paso](#ramificar-según-el-resultado-de-un-paso).
 - **Continuar si falla**: ejecutar el paso siguiente aunque este falle. Si está desactivado, un paso fallido detiene la ejecución. Está en **Más campos**, junto con **Ejecutar este paso**.
 
@@ -445,6 +447,7 @@ Los pasos de contención actúan a través de una conexión que necesita algo m�
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Un token de API con permiso para gestionar usuarios |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Un cliente de API con permiso de escritura en el ámbito Hosts |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Una aplicación con el permiso Machine.Isolate |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Una URL del controlador y una clave de API o cuenta de usuario con permiso para ver y poner cargas de trabajo en cuarentena |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Una aplicación con los permisos de aplicación User.Read.All, User.EnableDisableAccount.All y User.RevokeSessions.All |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Delegación de todo el dominio con los ámbitos admin.directory.user y admin.directory.user.security, para un administrador que gestione al usuario |
 | Bloquear el acceso público a los almacenes de datos, Revocar el uso compartido de almacenes de datos | La conexión a la nube del almacén | **Respuesta de seguridad de datos** activada, y su comando de configuración ejecutado de nuevo |
@@ -462,11 +465,11 @@ Los dos pasos de almacenes de datos actúan sobre los almacenes de datos de los 
 
 #### Entidades protegidas
 
-**Entidades protegidas**, en **Playbooks** en el menú, lista los usuarios, hosts, direcciones IP, dominios y archivos a los que ningún playbook aplica contención y que la lista de bloqueo nunca bloquea, como las cuentas de acceso de emergencia, los controladores de dominio, las puertas de enlace VPN, las direcciones de oficina, tus dominios y tus compilaciones. Un valor coincide sin distinguir mayúsculas de minúsculas, y `*` representa cualquier secuencia de caracteres: `svc-*` protege todas las cuentas de servicio. Una entrada de dirección es una dirección o un rango, como `203.0.113.0/24`, que protege todas las direcciones que contiene. Una entrada de dominio, como `status.acme.com`, nunca se bloquea, ni tampoco un dominio por encima de ella, cuyo bloqueo la bloquearía también; escribe `*.` delante de un dominio, como `*.acme.com`, para proteger también cada nombre que cuelga de él. Una entrada de hash de archivo, MD5, SHA-1 o SHA-256, protege ese archivo: añade los hashes del software que distribuyes. Un paso informa de un usuario o host protegido como protegido y no lo toca. La lista la mantienen los Administradores de seguridad.
+**Entidades protegidas**, en **Playbooks** en el menú, lista los usuarios, hosts, contenedores, direcciones IP, dominios y archivos a los que ningún playbook aplica contención y que la lista de bloqueo nunca bloquea, como las cuentas de acceso de emergencia, los controladores de dominio, las puertas de enlace VPN, las direcciones de oficina, tus dominios y tus compilaciones. Un valor coincide sin distinguir mayúsculas de minúsculas, y `*` representa cualquier secuencia de caracteres: `svc-*` protege todas las cuentas de servicio. Una entrada de dirección es una dirección o un rango, como `203.0.113.0/24`, que protege todas las direcciones que contiene. Una entrada de dominio, como `status.acme.com`, nunca se bloquea, ni tampoco un dominio por encima de ella, cuyo bloqueo la bloquearía también; escribe `*.` delante de un dominio, como `*.acme.com`, para proteger también cada nombre que cuelga de él. Una entrada de hash de archivo, MD5, SHA-1 o SHA-256, protege ese archivo: añade los hashes del software que distribuyes. Un paso informa de un usuario o host protegido como protegido y no lo toca. La lista la mantienen los Administradores de seguridad.
 
 #### Aprobación
 
-Los nueve pasos que dejan a alguien sin acceso esperan aprobación. Solo un Administrador de seguridad puede desactivar **Requiere aprobación** en uno de ellos, y OneUptime registra quién lo hizo. La aprobación lista en **Actuar sobre** los usuarios o hosts sobre los que actuaría el paso, todos marcados: desmarca los que deba dejar intactos. Los protegidos no se ofrecen. Quien inició una ejecución no puede aprobar sus pasos: lo hace otra persona, aunque sí puede rechazarlos.
+Los diez pasos que dejan a alguien sin acceso esperan aprobación. Solo un Administrador de seguridad puede desactivar **Requiere aprobación** en uno de ellos, y OneUptime registra quién lo hizo. La aprobación lista en **Actuar sobre** los usuarios o hosts sobre los que actuaría el paso, todos marcados: desmarca los que deba dejar intactos. Los protegidos no se ofrecen. Quien inició una ejecución no puede aprobar sus pasos: lo hace otra persona, aunque sí puede rechazarlos.
 
 #### Aprobar desde Slack y Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost recibe la aprobación como texto, sin botones.
 
 #### Deshacer
 
-Los pasos para deshacer actúan sobre los usuarios o hosts de los que trata el caso, igual que los pasos que deshacen. Cuando la ejecución se ha detenido, un usuario o host contenido tiene además un botón propio en su paso: **Reactivar**, **Levantar la contención**, **Liberar**, **Activar** o **Levantar**. Un cierre de sesión no se puede deshacer. Cada reversión se guarda en la cronología del caso y en el registro de auditoría del proyecto. En la app OneUptime On-Call, el caso muestra lo que contuvieron sus playbooks, y cada uno se puede deshacer desde allí.
+Los pasos para deshacer actúan sobre los usuarios o hosts de los que trata el caso, igual que los pasos que deshacen. Cuando la ejecución se ha detenido, un usuario, host o contenedor contenido tiene además un botón propio en su paso: **Reactivar**, **Levantar la contención**, **Liberar**, **Activar** o **Levantar**. Un cierre de sesión no se puede deshacer. Cada reversión se guarda en la cronología del caso y en el registro de auditoría del proyecto. En la app OneUptime On-Call, el caso muestra lo que contuvieron sus playbooks, y cada uno se puede deshacer desde allí.
 
 ### Lista de bloqueo
 

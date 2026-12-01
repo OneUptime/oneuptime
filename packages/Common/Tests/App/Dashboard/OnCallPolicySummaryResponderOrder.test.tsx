@@ -239,7 +239,7 @@ describe("sortEscalationRulesInOrder", () => {
   });
 
   test("keeps rules without an integer order at the end in relative order", () => {
-    const sorted: Array<{ id: string; order?: number | null }> =
+    const sorted: Array<{ id: string; order?: number | null | undefined }> =
       sortEscalationRulesInOrder([
         { id: "no-order-1", order: null },
         { id: "r-2", order: 2 },

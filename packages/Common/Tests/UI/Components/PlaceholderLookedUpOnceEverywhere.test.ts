@@ -320,6 +320,11 @@ describe("the controls that look up a nav title, a menu's words, an aria label o
       "NavBarMobileMenu",
       "recentLabel",
     ],
+    [
+      "Common/UI/Components/Navbar/NavBarOfItems.tsx",
+      "NavBarOfItems",
+      "ariaLabel",
+    ],
     ["Common/UI/Components/Link/Link.tsx", "Link", "title"],
     ["Common/UI/Components/Button/Button.tsx", "Button", "ariaLabel"],
     ["Common/UI/Components/Dropdown/Dropdown.tsx", "Dropdown", "ariaLabel"],
@@ -420,7 +425,11 @@ describe("every nav title, menu word, aria label and empty value's words written
         .length,
     ).toBeGreaterThanOrEqual(10);
 
-    // A status page's own words for its pages.
+    /*
+     * A status page's own words for its pages: one responsive tab strip since
+     * #11854 replaced the three separate desktop and mobile nav renders, with
+     * its landmark aria-label said translated too.
+     */
     expect(
       sitesIn("App/FeatureSet/StatusPage/src/Components/NavBar/NavBar.tsx")
         .filter((site: PlaceholderSite): boolean => {
@@ -429,7 +438,16 @@ describe("every nav title, menu word, aria label and empty value's words written
         .map((site: PlaceholderSite): boolean => {
           return site.isSaidTranslated;
         }),
-    ).toEqual([true, true, true]);
+    ).toEqual([true]);
+    expect(
+      sitesIn("App/FeatureSet/StatusPage/src/Components/NavBar/NavBar.tsx")
+        .filter((site: PlaceholderSite): boolean => {
+          return site.handedTo === "<NavBarOfItems ariaLabel>";
+        })
+        .map((site: PlaceholderSite) => {
+          return [site.isLookedUp, site.isSaidTranslated];
+        }),
+    ).toEqual([[true, true]]);
   });
 
   test("is found: the aria labels, the links' titles and the detail cards' words for an empty value", () => {
@@ -1404,7 +1422,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
     expect(states(keyed)).toEqual(allLookedUpAndSaid(keyed));
   });
 
-  test("finds the Admin Dashboard's and the status page's keyed side menus, every title said to be translated", () => {
+  test("finds the Admin Dashboard's keyed side menus, every title said to be translated", () => {
     const keyed: Array<PlaceholderSite> = [
       ...handedIn(ADMIN, [MENU_LINK_TITLE]),
       ...handedIn(ADMIN, ["<SideMenuSection title>"]),
@@ -1431,7 +1449,9 @@ describe("every page heading, side menu title, tooltip and metric card title wri
 
     /*
      * Settings' menu: its 15 entries (Push Notifications too, #9134, and
-     * Help and Support, #10887). The Subscribe menu: its five.
+     * Help and Support, #10887). StatusPage's Subscribe menu no longer uses
+     * SideMenuItem since #11859 replaced it with a responsive channel nav of
+     * UILink items drawing <span>{item.title}</span> directly.
      */
     expect(
       sitesIn(
@@ -1440,20 +1460,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
         return site.handedTo === MENU_LINK_TITLE && site.isSaidTranslated;
       }).length,
     ).toBe(15);
-    expect(
-      sitesIn("App/FeatureSet/StatusPage/src/Pages/Subscribe/SideMenu.tsx").map(
-        (site: PlaceholderSite) => {
-          return [site.handedTo, site.isLookedUp, site.isSaidTranslated];
-        },
-      ),
-    ).toEqual([
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-    ]);
+    expect(handedIn(STATUS_PAGE, [MENU_LINK_TITLE])).toEqual([]);
   });
 
   test("finds every tooltip's text: a hundred, the 26 worded where they are written said translated, Button's own among them", () => {

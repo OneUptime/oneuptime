@@ -324,7 +324,7 @@ describe("the menus follow Monitor Groups without a reload", () => {
       'import useSelectedProjectSwitches from "./Utils/UseSelectedProjectSwitches";',
     );
     expect(app).toContain(
-      "useSelectedProjectSwitches({ selectedProject: selectedProject, onProjectUpdated: (updated: Project): void => { setSelectedProject(updated);",
+      "useSelectedProjectSwitches({ selectedProject: effectiveSelectedProject, onProjectUpdated: (updated: Project): void => { setSelectedProject(updated);",
     );
     expect(app).toContain("ProjectUtil.setCurrentProject(updated);");
     expect(app).toContain(

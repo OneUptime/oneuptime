@@ -380,6 +380,7 @@ A disabled playbook runs neither by itself nor by hand.
 | Contain | End the user's Okta sessions | Signs the user the case is about out of Okta and revokes their tokens |
 | Contain | Contain the host in CrowdStrike | Network-contains the host the case is about with CrowdStrike Falcon |
 | Contain | Isolate the device in Microsoft Defender | Isolates the host the case is about with Microsoft Defender for Endpoint |
+| Contain | Quarantine the container in NeuVector | Quarantines the container or Kubernetes pod the case is about in NeuVector, blocking all network traffic |
 | Contain | Disable the user in Microsoft Entra ID | Disables the account of the user the case is about in Microsoft Entra ID |
 | Contain | Sign the user out of Microsoft Entra ID | Signs the user the case is about out of Microsoft Entra ID everywhere and revokes their refresh tokens |
 | Contain | Suspend the user in Google Workspace | Suspends the user the case is about in Google Workspace |
@@ -387,6 +388,7 @@ A disabled playbook runs neither by itself nor by hand.
 | Contain | Unsuspend the user in Okta | Unsuspends the user the case is about in Okta |
 | Contain | Lift containment in CrowdStrike | Lifts CrowdStrike Falcon's network containment from the host the case is about |
 | Contain | Release the device in Microsoft Defender | Releases the host the case is about from isolation in Microsoft Defender for Endpoint |
+| Contain | Release the container in NeuVector | Releases the container or Kubernetes pod the case is about from NeuVector quarantine |
 | Contain | Enable the user in Microsoft Entra ID | Enables the account of the user the case is about in Microsoft Entra ID again |
 | Contain | Unsuspend the user in Google Workspace | Unsuspends the user the case is about in Google Workspace |
 | Contain | Block public access to data stores | Blocks public access to each bucket or storage account the case is about, through its cloud connection |
@@ -401,7 +403,7 @@ A disabled playbook runs neither by itself nor by hand.
 
 A playbook has at most 25 steps. They run in order, each once the one before it is done. Every step can also:
 
-- **Needs Approval**: stop the run before the step until someone approves it on the case. The nine steps that cut someone off always do, unless a Security Admin turns it off. **Run a runbook**, **Post a status page announcement** and the two data store steps start with it on, since they run commands on your systems, speak to your customers or change a cloud's settings; whoever adds the step can turn it off.
+- **Needs Approval**: stop the run before the step until someone approves it on the case. The ten steps that cut someone off always do, unless a Security Admin turns it off. **Run a runbook**, **Post a status page announcement** and the two data store steps start with it on, since they run commands on your systems, speak to your customers or change a cloud's settings; whoever adds the step can turn it off.
 - **Run This Step**: **Always**, or only after results of steps before it, such as **Check entities against threat intel** finding a known-bad entity; see [Branch on a step's result](#branch-on-a-steps-result).
 - **Carry On If It Fails**: run the next step even if this one fails. Off, a failed step stops the run. It waits under **More fields**, with **Run This Step**.
 
@@ -445,6 +447,7 @@ The Contain steps act through a connection that needs more than read access: a [
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | An API token allowed to manage users |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | An API client with the Hosts write scope |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | An app with the Machine.Isolate permission |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | A Controller URL and an API key or user account allowed to view and quarantine workloads |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | An app with the User.Read.All, User.EnableDisableAccount.All and User.RevokeSessions.All application permissions |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domain-wide delegation with the admin.directory.user and admin.directory.user.security scopes, for an administrator who manages the user |
 | Block public access to data stores, Revoke data store sharing | The store's cloud connection | **Data security response** turned on, and its setup command run again |
@@ -462,11 +465,11 @@ The two data store steps act on the data stores the case is about, at most 10: t
 
 #### Protected entities
 
-**Protected Entities**, under **Playbooks** in the menu, lists the users, hosts, IP addresses, domains and files no playbook contains and the blocklist never blocks, such as break-glass accounts, domain controllers, VPN gateways, office addresses, your domains and your builds. A value matches whatever its case, and `*` stands for any run of characters: `svc-*` protects every service account. An address entry is an address or a range, such as `203.0.113.0/24`, which protects every address in it. A domain entry, such as `status.acme.com`, is never blocked, nor is a domain above it, whose block would block it too; write `*.` before a domain, such as `*.acme.com`, to protect every name under it as well. A file hash entry, MD5, SHA-1 or SHA-256, protects that file: list the hashes of the software you ship. A step reports a protected user or host as protected and leaves it alone. Security Admins keep the list.
+**Protected Entities**, under **Playbooks** in the menu, lists the users, hosts, containers, IP addresses, domains and files no playbook contains and the blocklist never blocks, such as break-glass accounts, domain controllers, VPN gateways, office addresses, your domains and your builds. A value matches whatever its case, and `*` stands for any run of characters: `svc-*` protects every service account. An address entry is an address or a range, such as `203.0.113.0/24`, which protects every address in it. A domain entry, such as `status.acme.com`, is never blocked, nor is a domain above it, whose block would block it too; write `*.` before a domain, such as `*.acme.com`, to protect every name under it as well. A file hash entry, MD5, SHA-1 or SHA-256, protects that file: list the hashes of the software you ship. A step reports a protected user or host as protected and leaves it alone. Security Admins keep the list.
 
 #### Approval
 
-The nine steps that cut someone off wait for approval. Only a Security Admin can turn **Needs Approval** off for one, and OneUptime records who did. The approval lists the users or hosts the step would act on under **Act On**, every one ticked: untick any it should leave alone. Protected ones are not offered. Whoever started a run cannot approve its steps: someone else does, though they can still reject it.
+The ten steps that cut someone off wait for approval. Only a Security Admin can turn **Needs Approval** off for one, and OneUptime records who did. The approval lists the users or hosts the step would act on under **Act On**, every one ticked: untick any it should leave alone. Protected ones are not offered. Whoever started a run cannot approve its steps: someone else does, though they can still reject it.
 
 #### Approve from Slack and Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost gets the approval as text, without buttons.
 
 #### Undo
 
-The undo steps act on the users or hosts the case is about, like the steps they undo. Once the run has stopped, a contained user or host also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release**, **Enable** or **Lift**. A sign-out cannot be undone. Every undo is kept on the case's timeline and in the project's audit log. In the OneUptime On-Call app, the case lists what its playbooks contained, each of which can be undone from there.
+The undo steps act on the users or hosts the case is about, like the steps they undo. Once the run has stopped, a contained user, host or container also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release**, **Enable** or **Lift**. A sign-out cannot be undone. Every undo is kept on the case's timeline and in the project's audit log. In the OneUptime On-Call app, the case lists what its playbooks contained, each of which can be undone from there.
 
 ### Blocklist
 

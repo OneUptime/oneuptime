@@ -32,7 +32,7 @@ flowchart LR
 
 | Sectie | Pagina's | Waar u meer leest |
 | --- | --- | --- |
-| **Basis** | **Project**, **Producten**, **Labels**, **Gegevensbronnen verbinden** | [De details van het project](#de-details-van-het-project), [Unieke namen](#unieke-namen), [Producten](#producten), [Labels](#labels) |
+| **Basis** | **Project**, **Producten**, **Labels**, **Gegevensbronnen verbinden**, **Onboarding van leden** | [De details van het project](#de-details-van-het-project), [Unieke namen](#unieke-namen), [Producten](#producten), [Labels](#labels) |
 | **Werkruimte** | **Slack**, **Microsoft Teams**, **Mattermost**, **Meldingsregels**, **Videogesprekken** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videogesprekken](/docs/workspace-connections/video-calls) |
 | **Telemetrie & APM** | **Ingestiesleutels**, **Gegevensbewaring**, **Privacy & opschoning**, **Gebruik** | [Ingestiesleutels](/docs/telemetry/ingestion-keys), [Gegevensbewaring](/docs/telemetry/data-retention), [Drop-filters en scrub-regels](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetriegebruik](/docs/telemetry/usage) |
 | **Meldingen** | **Meldingskanalen**, **Meldingslogboeken**, **Mobiele apps** | [Meldingen](#meldingen) |

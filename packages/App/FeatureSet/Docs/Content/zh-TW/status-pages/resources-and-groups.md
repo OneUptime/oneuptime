@@ -159,6 +159,7 @@ flowchart TB
   - **群組描述**（`description`）：選用的 markdown，顯示在標題下方。其中的圖片會顯示給每位訪客。
   - **預設在狀態頁面上展開**（`isExpandedByDefault`）：預設開啟；決定該區塊對訪客是展開還是摺疊。
   - **顯示目前群組狀態**（`showCurrentStatus`）：預設開啟。在群組標題旁顯示狀態。
+  - **狀態彙總**（`statusAggregation`）：預設為 **最差狀態**；決定群組如何彙總其資源的狀態（ **最差狀態**、**部分中斷**、**離線門檻** 或 **最佳狀態** ），選擇 **離線門檻** 後會出現 **Offline Threshold (%)** （`offlineThresholdPercent`）。
   - **顯示正常運作時間 %**（`showUptimePercent`）：預設關閉，開啟後會出現 **選擇運作時間精確度**。
 
 要修改群組，請使用窗格標題列中的 **編輯群組**，或導覽器列選單中的 **Edit group**：**編輯狀態頁面群組** 會開啟，並帶有 **儲存變更** 按鈕。窗格標題列會以標籤顯示已開啟的設定（**網格**、**預設收合**、**可用率 %** ），讓您不必開啟表單也能看出群組的設定。
@@ -277,6 +278,8 @@ flowchart TB
 | `rowAxisValues` | 格狀群組的列值。 |
 | `columnAxisLabel` | 格狀群組的欄維度名稱。 |
 | `columnAxisValues` | 格狀群組的欄值。 |
+| `statusAggregation` | `Worst Status`、`Partial Outage`、`Threshold` 或 `Best Status`。 |
+| `offlineThresholdPercent` | 當 `statusAggregation` 為 `Threshold` 時的離線百分比（1 到 100）。 |
 
 匯入建立的是群組，而不是資源：之後請用 **新增監測器**、**批次新增** 或監測器規則新增監測器。
 

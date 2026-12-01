@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/common",
-  "version": "18.1.0",
+  "version": "18.2.0",
   "description": "",
   "repository": {
     "type": "git",
@@ -207,6 +207,9 @@
     },
     "react-big-calendar": {
       "moment-timezone": "$moment-timezone"
+    },
+    "engine.io-client": {
+      "ws": "^8.23.0"
     }
   }
 }

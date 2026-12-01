@@ -1513,6 +1513,7 @@ describe("Settings > Data Retention", () => {
     expect(cards).toEqual([
       `${RESOLVED_RECORD_RETENTION_LIMITS_CARD_TEST_ID}-incident`,
       `${RESOLVED_RECORD_RETENTION_LIMITS_CARD_TEST_ID}-alert`,
+      "Telemetry Data Retention Limits",
       "Monitor Log Retention Settings",
       "Monitor Metric Retention Settings",
       "Telemetry Usage Retention Settings",

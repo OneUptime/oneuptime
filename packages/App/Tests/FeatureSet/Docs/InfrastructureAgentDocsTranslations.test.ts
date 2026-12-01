@@ -343,6 +343,8 @@ const OTHER_CONSOLES: Record<string, Array<string>> = {
     "Real Time",
     "Settings → Users and Groups",
     "Settings → Performance → System Registrations",
+    // HPE Nimble UI's menu path for creating a read-only user (#11867).
+    "Administration → Security → Users",
   ],
   [SERVERLESS]: ["Key Vault Secrets User"],
   // A CloudWatch Metric Stream's output formats, and Azure's and Google Cloud's roles.
@@ -400,6 +402,16 @@ const NAMES: Record<string, Array<string>> = {
     "Dell PowerStore",
     "Dell PowerMax",
     "Dell PowerScale",
+    // HPE 3PAR / Primera / Alletra and Nimble platforms and their WSAPI / REST ports (#11857, #11867).
+    "HPE 3PAR / Primera / Alletra",
+    "HPE Alletra 6000 / Nimble",
+    "HPE Alletra 6000",
+    "HPE Alletra 5000",
+    "HPE Nimble Storage",
+    "HPE Alletra 6000 / 5000",
+    "443",
+    "8080",
+    "5392",
   ],
   [DATABASES]: [
     "PostgreSQL",
@@ -723,6 +735,15 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "The cluster's own objects are read once, through the first node:",
     "Readings OneFS gives as text or in other units",
     "OneFS's events and its storage pools.",
+    // HPE 3PAR / Primera / Alletra (#11857) and HPE Alletra 6000 / Nimble (#11867).
+    "HPE 3PAR OS 3.2.2 or later, HPE Primera OS 4.x, or HPE Alletra 9000 OS 9.x",
+    "HPE Alletra 6000 and 5000",
+    "A probe that reaches the array's WSAPI port",
+    "A read-only user with the `browse` role",
+    "Every 5 or 10 minutes",
+    "Older 3PAR OS releases",
+    "Scale-out groups",
+    "group management IP",
   ],
   /*
    * (yes is a Dashboard label since #6369, a recorder decision's value on

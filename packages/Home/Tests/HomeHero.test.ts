@@ -592,7 +592,7 @@ describe("the incident on the hero's Dashboard", () => {
   test("ripples out of the banner's disc as on the real Home page, and only when motion is welcome", () => {
     const document: Document = new JSDOM(heroHtml).window.document;
     const rings: Array<Element> = Array.from(
-      document.querySelectorAll("#hero-section [class*='animate-ping']"),
+      document.querySelectorAll("#hero-section [class*='ou-status-ring']"),
     );
 
     expect(rings).toHaveLength(1);
@@ -612,13 +612,44 @@ describe("the incident on the hero's Dashboard", () => {
 
     const realRing: RegExpMatchArray | null = fs
       .readFileSync(path.join(REPO_ROOT, PROJECT_HEALTH_CARD), "utf8")
-      .match(/className="([^"]*animate-ping[^"]*)"/);
+      .match(/className="([^"]*ou-status-ring[^"]*)"/);
 
     expect(realRing).not.toBeNull();
     expect(classesOf(ring.getAttribute("class") || "")).toEqual(
       classesOf(realRing![1]!),
     );
-    expect(ring.classList.contains("motion-safe:animate-ping")).toBe(true);
+    expect(ring.classList.contains("ou-status-ring")).toBe(true);
+    expect(ring.classList.contains("opacity-0")).toBe(true);
     expect(ring.classList.contains("animate-ping")).toBe(false);
+
+    // The ring only animates inside @media (prefers-reduced-motion: no-preference).
+    const styleText: string =
+      document.querySelector("style")?.textContent || "";
+    const cssRoot: Root = postcss.parse(styleText);
+    const ringRules: Array<{ rule: Rule; mediaParams: string | null }> = [];
+    cssRoot.walkRules((rule: Rule) => {
+      if (rule.selector.includes(".ou-status-ring")) {
+        const parent: AtRule | null =
+          rule.parent?.type === "atrule" ? (rule.parent as AtRule) : null;
+        ringRules.push({
+          rule,
+          mediaParams: parent && parent.name === "media" ? parent.params : null,
+        });
+      }
+    });
+
+    expect(ringRules).toHaveLength(1);
+    expect(ringRules[0]!.mediaParams).toContain(
+      "prefers-reduced-motion: no-preference",
+    );
+    const animations: Array<string> = [];
+    ringRules[0]!.rule.walkDecls("animation", (decl: Declaration) => {
+      animations.push(decl.value);
+    });
+    expect(
+      animations.some((v: string) => {
+        return v.includes("ou-status-ring");
+      }),
+    ).toBe(true);
   });
 });

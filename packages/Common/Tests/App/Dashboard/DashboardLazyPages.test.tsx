@@ -362,6 +362,9 @@ jest.mock("../../../UI/Utils/Project", () => {
     __esModule: true,
     default: {
       setCurrentProject: jest.fn(),
+      getProjectIdFromUrl: jest.fn(() => {
+        return null;
+      }),
       getCurrentProjectId: (): string | null => {
         return currentPath.match(/^\/dashboard\/([^/]+)\//)?.[1] || null;
       },

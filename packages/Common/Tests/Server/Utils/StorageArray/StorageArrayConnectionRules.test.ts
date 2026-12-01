@@ -250,7 +250,7 @@ describe("connecting a new Unisphere", () => {
         password: "pw",
         collectionProbeId: PROBE,
       },
-      "Storage platform must be one of dell.powermax.",
+      "Storage platform must be one of dell.powermax, hpe.3par, hpe.nimble.",
     ],
     [
       "a user name too long",

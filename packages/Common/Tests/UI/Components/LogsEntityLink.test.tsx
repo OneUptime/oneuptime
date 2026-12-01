@@ -1,12 +1,14 @@
 import "@testing-library/jest-dom";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { Mock } from "jest-mock";
 import React from "react";
 import Log from "../../../Models/AnalyticsModels/Log";
 import Host from "../../../Models/DatabaseModels/Host";
 import Service from "../../../Models/DatabaseModels/Service";
 import Route from "../../../Types/API/Route";
 import Color from "../../../Types/Color";
+import LogSeverity from "../../../Types/Log/LogSeverity";
 import ObjectID from "../../../Types/ObjectID";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
 import LogDetailsPanel from "../../../UI/Components/LogsViewer/components/LogDetailsPanel";
@@ -37,13 +39,13 @@ function makeLog(data: {
   primaryEntityType?: ServiceType;
 }): Log {
   const log: Log = new Log();
-  log._id = "44444444-4444-4444-8444-444444444444";
+  log._id = new ObjectID("44444444-4444-4444-8444-444444444444");
   log.primaryEntityId = new ObjectID(data.primaryEntityId);
   if (data.primaryEntityType) {
     log.primaryEntityType = data.primaryEntityType;
   }
   log.body = "Order payment completed";
-  log.severityText = "Information";
+  log.severityText = LogSeverity.Information;
   return log;
 }
 
@@ -109,15 +111,18 @@ describe("getLogEntityType (#11891)", () => {
 
 describe("Clickable entity links in LogsTable and LogDetailsPanel (#11891)", () => {
   test("LogsTable links the emitting entity and stops row expansion when clicked", () => {
-    const onRowClick: jest.Mock = jest.fn();
-    const getEntityRoute: jest.Mock<
+    const onRowClick: Mock<(log: Log, rowId: string) => void> =
+      jest.fn<(log: Log, rowId: string) => void>();
+    const getEntityRoute: Mock<
       (log: Log, resolvedEntityType?: ServiceType) => Route | undefined
-    > = jest.fn((log: Log, resolvedEntityType?: ServiceType) => {
-      if (resolvedEntityType === ServiceType.OpenTelemetry) {
-        return new Route(`/dashboard/p1/services/${log.primaryEntityId}`);
-      }
-      return undefined;
-    });
+    > = jest.fn(
+      (log: Log, resolvedEntityType?: ServiceType): Route | undefined => {
+        if (resolvedEntityType === ServiceType.OpenTelemetry) {
+          return new Route(`/dashboard/p1/services/${log.primaryEntityId}`);
+        }
+        return undefined;
+      },
+    );
 
     const log: Log = makeLog({ primaryEntityId: SERVICE_ID });
 

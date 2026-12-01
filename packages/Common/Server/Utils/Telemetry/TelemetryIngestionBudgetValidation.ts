@@ -155,7 +155,7 @@ export default class TelemetryIngestionBudgetValidation {
       });
 
       if (problem) {
-        throw new BadDataException(`${label}: ${problem}`);
+        throw new BadDataException(`${label} is invalid. ${problem}`);
       }
 
       data[column] = normalizeTelemetryIngestionBudgetValue(data[column]);
@@ -360,7 +360,7 @@ export default class TelemetryIngestionBudgetValidation {
     problem: string,
   ): never {
     throw new BadDataException(
-      `${this.describeColumn(signal, kind)}: ${problem}`,
+      `${this.describeColumn(signal, kind)} is invalid. ${problem}`,
     );
   }
 

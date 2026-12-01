@@ -504,11 +504,11 @@ createuser -c <password> oneuptime all browse
 
 Allez dans **Produits → Infrastructure → Baies de stockage → Connexions** et cliquez sur **Connecter une baie HPE**. Saisissez l'adresse d'administration de la baie (`https://alletra.example.com` pour Primera ou Alletra 9000 sur le port 443, ou `https://3par.example.com:8080` pour 3PAR StoreServ), le nom d'utilisateur et le mot de passe, puis choisissez la sonde.
 
-### Tester la connexion
+### Tester la connexion WSAPI
 
 **Tester la connexion** fait se connecter la sonde à `/api/v1/credentials`, inspecter les informations système de la baie, son inventaire et l'accès à System Reporter, puis se déconnecter. Par défaut, les baies présentent un certificat auto-signé : le test l'affiche, et **Approuver ce certificat** reporte son empreinte SHA-256 dans le formulaire. Comparez d'abord l'empreinte à celle de la baie avec `showcert` ou `openssl s_client -connect <array>:443` (ou `:8080` sur 3PAR).
 
-### Nommer et connecter
+### Nommer et connecter la baie HPE
 
 Nommez la connexion, ou gardez le nom d'hôte, et cliquez sur **Connecter**. Sa page affiche la première collecte en quelques minutes et renvoie directement vers la baie dans **Baies de stockage**.
 :::
@@ -535,7 +535,7 @@ La sonde lit les endpoints WSAPI v1 documentés (`/api/v1/system`, `/api/v1/capa
 **HPE Alletra 6000**, **HPE Alletra 5000** et **HPE Nimble Storage** (séries AF, HF et CS exécutant Nimble OS 5.0 ou ultérieur) n'ont besoin d'aucun agent ni d'exportateur sidecar : une sonde OneUptime se connecte directement à l'API REST v1 native de Nimble OS du groupe de baies (`/v1` sur le port HTTPS **5392**) avec un compte `guest` en lecture seule, collecte la capacité, l'inventaire, les performances des volumes sur 5 minutes, la santé matérielle, les partenaires de réplication et les alarmes actives, puis supprime son jeton de session une fois terminé.
 
 :::steps
-### Créer un utilisateur en lecture seule
+### Créer un utilisateur Nimble en lecture seule
 
 Connectez-vous en SSH à l'IP d'administration du groupe Nimble en tant qu'administrateur (ou ouvrez **Administration → Security → Users** dans l'interface Nimble) et créez un utilisateur dédié doté du rôle intégré `guest` (ou `operator`) :
 
@@ -547,11 +547,11 @@ useradmin --add oneuptime --role guest --password
 
 Allez dans **Produits → Infrastructure → Baies de stockage → Connexions** et cliquez sur **Connecter HPE Nimble**. Saisissez l'adresse d'administration du groupe (`https://alletra6000.example.com:5392` ; le port `5392` est ajouté automatiquement s'il est omis), le nom d'utilisateur et le mot de passe, puis choisissez la sonde.
 
-### Tester la connexion
+### Tester la connexion Nimble
 
 **Tester la connexion** fait se connecter la sonde via `/v1/tokens`, lire le groupe, les baies membres, les pools et les volumes, puis supprimer son jeton de session. Par défaut, les baies présentent un certificat auto-signé : le test l'affiche, et **Approuver ce certificat** reporte son empreinte SHA-256 dans le formulaire. Comparez d'abord l'empreinte à celle de la baie avec `cert --list` ou `openssl s_client -connect <array>:5392`.
 
-### Nommer et connecter
+### Nommer et connecter le groupe Nimble
 
 Nommez la connexion, ou gardez le nom d'hôte, et cliquez sur **Connecter**. Sa page affiche la première collecte en quelques minutes et renvoie directement vers le groupe de baies dans **Baies de stockage**.
 :::

@@ -53,7 +53,7 @@ describe("the words", () => {
       [TelemetryIngestionBudgetLimitSource.Instance]: "Instance default",
       [TelemetryIngestionBudgetLimitSource.Project]: "Set for this project",
       [TelemetryIngestionBudgetLimitSource.ProjectShare]:
-        "Set by project admin",
+        "Set by Project Admin",
       [TelemetryIngestionBudgetLimitSource.IngestionKey]: "This key's own",
       // A team's or a label's own budget (#6386).
       [TelemetryIngestionBudgetLimitSource.Team]: "This team's own",

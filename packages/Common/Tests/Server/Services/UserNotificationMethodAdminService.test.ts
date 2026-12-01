@@ -1270,7 +1270,7 @@ describe("admin provenance, self-hosted opt-in policy, and method replacement", 
     const methods: Array<AdminNotificationMethodView> =
       await UserNotificationMethodAdminService.listMethodsForUser({
         projectId: projectId,
-        targetUserId: targetUserId,
+        userId: targetUserId,
       });
 
     const smsViews: Array<AdminNotificationMethodView> = methods.filter(

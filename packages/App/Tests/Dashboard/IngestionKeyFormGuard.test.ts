@@ -271,6 +271,8 @@ describe("Telemetry ingestion key create form", () => {
           "Components/DataObservability/ConnectSyncToolModal.tsx",
           // The notification CrowdSec sends its alerts with (#11158).
           "Components/SecurityEvents/CrowdSec/CrowdSecSendAlertsModal.tsx",
+          // The webhook NeuVector sends its alerts with (#11913).
+          "Components/SecurityEvents/NeuVector/NeuVectorSendAlertsModal.tsx",
           "Components/SecurityEvents/SecurityEventsSetupGuide.tsx",
           "Components/SetupGuide/SetupGuideCard.tsx",
           "Components/Telemetry/Documentation.tsx",

@@ -86,6 +86,18 @@ function respond(statusCode: number, body: unknown): DataSourceHttpResponse {
   return { statusCode, bodyText: JSON.stringify(body ?? ""), bodyJson: body };
 }
 
+function parseRequestBody<T>(body: DataSourceHttpRequest["body"]): T {
+  if (typeof body === "string") {
+    return JSON.parse(body || "{}") as T;
+  }
+
+  if (Buffer.isBuffer(body)) {
+    return JSON.parse(body.toString("utf8") || "{}") as T;
+  }
+
+  return (body || {}) as unknown as T;
+}
+
 function fakeNeuVectorTransport(pods: Array<FakePod>): {
   requests: Array<DataSourceHttpRequest>;
   transport: (
@@ -131,9 +143,9 @@ function fakeNeuVectorTransport(pods: Array<FakePod>): {
         }
 
         if (request.method === "PATCH") {
-          const body: { config?: { quarantine?: boolean } } = JSON.parse(
-            request.body || "{}",
-          );
+          const body: { config?: { quarantine?: boolean } } = parseRequestBody<{
+            config?: { quarantine?: boolean };
+          }>(request.body);
 
           if (!pod.cap_quarantine) {
             return respond(400, {
@@ -262,7 +274,7 @@ describe("NeuVector container containment in SecurityPlaybookContainment", () =>
     expect(patches[0]!.url).toBe(
       "https://neuvector.internal:10443/v1/workload/pod-pay-1",
     );
-    expect(JSON.parse(patches[0]!.body || "{}")).toEqual({
+    expect(parseRequestBody(patches[0]!.body)).toEqual({
       config: { quarantine: true },
     });
     expect(pods[0]!.state).toBe("quarantined");
@@ -320,7 +332,7 @@ describe("NeuVector container containment in SecurityPlaybookContainment", () =>
       },
     );
     expect(patches).toHaveLength(1);
-    expect(JSON.parse(patches[0]!.body || "{}")).toEqual({
+    expect(parseRequestBody(patches[0]!.body)).toEqual({
       config: { quarantine: false },
     });
     expect(pods[0]!.state).toBe("running");
@@ -578,6 +590,7 @@ describe("NeuVector entity grouping, target selection and CVE Entity Risk", () =
 
     const findings: Array<SecurityRiskFinding> = riskFindingsForImportedAlerts({
       connection: conn,
+      productName: "NeuVector",
       events: [cveScanEvent, complianceEvent, quarantineInfoEvent],
     });
 

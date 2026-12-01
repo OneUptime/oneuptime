@@ -228,15 +228,21 @@ const Users: FunctionComponent<PageComponentProps> = (
       return getAdvancedFormSection<TeamMember>();
     }, []);
 
+  const holdsStageOnCallPhonePermission: boolean = PermissionGate.holdsAnyOf([
+    Permission.ProjectOwner,
+    Permission.ProjectAdmin,
+    Permission.ManageProjectUserNotificationMethod,
+  ]);
+  const shouldCheckProjectChannels: boolean =
+    showInviteUserModal &&
+    !isPushGroupsManaged &&
+    holdsStageOnCallPhonePermission;
+
   const projectChannels: ProjectNotificationChannels =
-    useProjectNotificationChannels();
+    useProjectNotificationChannels(shouldCheckProjectChannels);
 
   const canStageOnCallPhoneAtInvite: boolean =
-    PermissionGate.holdsAnyOf([
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectUserNotificationMethod,
-    ]) &&
+    shouldCheckProjectChannels &&
     (getProjectChannelState(projectChannels, ProjectNotificationChannel.SMS) !==
       ProjectChannelState.Off ||
       getProjectChannelState(

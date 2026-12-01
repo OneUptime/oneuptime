@@ -259,7 +259,7 @@ describe("TelemetryIngestionBudgetStatusCard and Banner with total budget", () =
     const logsRow: HTMLElement = screen.getByTestId(
       `telemetry-ingestion-budget-row-project-${ProductType.Logs}`,
     );
-    expect(logsRow).toHaveTextContent("Set by project admin");
+    expect(logsRow).toHaveTextContent("Set by Project Admin");
   });
 
   test("Banner displays total exhaustion/warning notices and respects hideProjectTotal", async () => {

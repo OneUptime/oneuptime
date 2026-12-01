@@ -159,6 +159,7 @@ Os dois campos são **Nome do Grupo** (`name`) e **Grupo pai** (`parentStatusPag
   - **Descrição do Grupo** (`description`): markdown opcional, mostrado abaixo do cabeçalho. Uma imagem nele é mostrada a todos os visitantes.
   - **Expandir na Página de status por padrão** (`isExpandedByDefault`): ativado por padrão; define se a seção começa aberta ou recolhida para os visitantes.
   - **Mostrar status atual do grupo** (`showCurrentStatus`): ativado por padrão. Mostra um status ao lado do cabeçalho do grupo.
+  - **Agregação de status** (`statusAggregation`): **Pior status** por padrão; define como o grupo resume o status de seus recursos (**Pior status**, **Interrupção parcial**, **Limite de offline** ou **Melhor status**), com **Offline Threshold (%)** (`offlineThresholdPercent`) quando **Limite de offline** é selecionado.
   - **Mostrar % de tempo de atividade** (`showUptimePercent`): desativado por padrão, com **Selecionar Precisão de Disponibilidade** quando está ativado.
 
 Para alterar um grupo, use **Editar grupo** no cabeçalho do painel, ou **Edit group** no menu da linha do navegador: **Editar grupo da página de status** se abre, com um botão **Salvar alterações**. O cabeçalho do painel mostra etiquetas para as configurações ativadas (**Grade**, **Recolhido por padrão**, **Disponibilidade %**), para você ver como um grupo está configurado sem abrir o formulário.
@@ -277,6 +278,8 @@ Execute a importação. Uma tabela **Resultados da importação** lista cada lin
 | `rowAxisValues` | Os valores das linhas, para um grupo em grade. |
 | `columnAxisLabel` | O nome da dimensão das colunas, para um grupo em grade. |
 | `columnAxisValues` | Os valores das colunas, para um grupo em grade. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` ou `Best Status`. |
+| `offlineThresholdPercent` | Porcentagem offline (1 a 100), quando `statusAggregation` é `Threshold`. |
 
 A importação cria grupos, não recursos: depois, adicione os monitores com **Adicionar monitor**, **Adicionar vários** ou uma regra de monitores.
 

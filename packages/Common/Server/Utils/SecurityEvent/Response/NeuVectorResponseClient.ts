@@ -408,7 +408,7 @@ export default class NeuVectorResponseClient {
 
     return withRequestErrorCause(
       new APIException(
-        `${step} failed: ${ResponseHttp.scrub(error instanceof Error ? error.message : String(error), this.secrets())}`,
+        `${step} failed because the NeuVector controller could not be reached (${ResponseHttp.scrub(error instanceof Error ? error.message : String(error), this.secrets())}). Check the Controller URL and network connectivity, then try again.`,
       ),
       error,
     );

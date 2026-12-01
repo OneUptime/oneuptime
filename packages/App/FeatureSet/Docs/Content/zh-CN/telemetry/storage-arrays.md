@@ -504,11 +504,11 @@ createuser -c <password> oneuptime all browse
 
 前往 **产品 → 基础设施 → 存储阵列 → 连接**，然后点击 **连接 HPE 阵列**。输入阵列的管理地址（Primera 或 Alletra 9000 在 443 端口上使用 `https://alletra.example.com`，3PAR StoreServ 使用 `https://3par.example.com:8080`）、用户名和密码，然后选择探测器。
 
-### 测试连接
+### 测试 WSAPI 连接
 
 **测试连接** 会让探测器登录到 `/api/v1/credentials`，检查阵列的系统详情、清单和 System Reporter 访问权限，然后退出登录。阵列默认出示自签名证书：测试会显示该证书，**信任此证书** 会把它的 SHA-256 指纹填入表单。请先在阵列上核对该指纹，例如使用 `showcert` 或 `openssl s_client -connect <array>:443`（3PAR 上为 `:8080`）。
 
-### 命名并连接
+### 命名并连接 HPE 阵列
 
 为连接命名，或保留主机名，然后点击 **连接**。几分钟内，它的页面会显示第一次采集，并直接链接到 **存储阵列** 中的该阵列。
 :::
@@ -535,7 +535,7 @@ createuser -c <password> oneuptime all browse
 **HPE Alletra 6000**、**HPE Alletra 5000** 和 **HPE Nimble Storage**（运行 Nimble OS 5.0 或更高版本的 AF、HF 和 CS 系列）无需代理或 sidecar 导出器：OneUptime 探测器直接登录阵列组原生的 Nimble OS REST API v1（`/v1`，位于 HTTPS 端口 **5392**），使用只读的 `guest` 帐户，采集容量、清单、5 分钟卷性能、硬件健康状况、复制伙伴和活动警报，完成后删除其会话令牌。
 
 :::steps
-### 创建只读用户
+### 创建 Nimble 只读用户
 
 以管理员身份 SSH 登录 Nimble 组管理 IP（或在 Nimble UI 中打开 **Administration → Security → Users**），并创建一个具有内置 `guest` 角色（或 `operator`）的专用用户：
 
@@ -547,11 +547,11 @@ useradmin --add oneuptime --role guest --password
 
 前往 **产品 → 基础设施 → 存储阵列 → 连接**，然后点击 **连接 HPE Nimble**。输入组管理地址（`https://alletra6000.example.com:5392`；如省略端口，会自动添加 `5392`）、用户名和密码，然后选择探测器。
 
-### 测试连接
+### 测试 Nimble 连接
 
 **测试连接** 会让探测器通过 `/v1/tokens` 登录，读取组、成员阵列、存储池和卷，然后删除其会话令牌。阵列默认出示自签名证书：测试会显示该证书，**信任此证书** 会把它的 SHA-256 指纹填入表单。请先在阵列上核对该指纹，例如使用 `cert --list` 或 `openssl s_client -connect <array>:5392`。
 
-### 命名并连接
+### 命名并连接 Nimble 组
 
 为连接命名，或保留主机名，然后点击 **连接**。几分钟内，它的页面会显示第一次采集，并直接链接到 **存储阵列** 中的该阵列组。
 :::

@@ -473,7 +473,7 @@ spec:
         oneuptime.com/pod-logs: "false"
 ```
 
-Node-collectoren forkaster podens poster før de forlater noden, og logg-taileren åpner ingen strøm for den. Bare verdien `"false"` teller. Podens eBPF-spor, metrikkene dens og Kubernetes-hendelsene om den påvirkes ikke.
+Node-collectoren forkaster podens poster før de forlater noden, og logg-taileren åpner ingen strøm for den. Bare verdien `"false"` teller. Podens eBPF-spor, målingene dens og Kubernetes-hendelsene om den påvirkes ikke.
 
 OneUptimes Helm-chart annoterer sine egne poder slik mens `openTelemetryExporter` sender loggene deres; sett `openTelemetryExporter.skipAgentPodLogs` til `false` for å beholde agentens kopi. Utdata som podens egen logger aldri ser, for eksempel krasjmeldingen fra en kjøretid, finnes da bare i `kubectl logs`; agenten rapporterer fortsatt omstarten og årsaken.
 

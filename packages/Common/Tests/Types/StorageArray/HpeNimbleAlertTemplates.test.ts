@@ -52,10 +52,11 @@ describe("HPE Alletra 6000 / Nimble alert templates", () => {
       expect(step.data?.storageArrayMonitor?.storageSystem).toBe(
         StorageSystem.HpeNimble,
       );
-      const metricName: string | undefined =
+      const metricName: unknown =
         step.data?.storageArrayMonitor?.metricViewConfig?.queryConfigs?.[0]
           ?.metricQueryData?.filterData?.metricName;
-      expect(metricName?.startsWith("hpenimble_")).toBe(true);
+      expect(typeof metricName).toBe("string");
+      expect((metricName as string).startsWith("hpenimble_")).toBe(true);
     }
   });
 

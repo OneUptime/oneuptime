@@ -235,6 +235,30 @@ describe("LayeredPopover and Tooltip motion in Tooltip.css", () => {
     );
   });
 
+  test("popover entrance keyframes keep horizontal width and aligned edges invariant from frame 0", () => {
+    for (const [keyframeName, expectedFromTransform] of [
+      ["ou-popover-enter-down", "translateY(-4px)"],
+      ["ou-popover-enter-up", "translateY(4px)"],
+    ] as const) {
+      const frames: Array<string> = blocksOpenedBy(
+        TOOLTIP_CSS,
+        `@keyframes ${keyframeName}`,
+      ).map(collapse);
+
+      expect(frames).toHaveLength(1);
+      expect(frames[0]).toContain(
+        `from { opacity: 0; transform: ${expectedFromTransform}; }`,
+      );
+      expect(frames[0]).toContain("to { opacity: 1; transform: none; }");
+      /*
+       * Horizontal scaling or X-translation shifts right-aligned popovers inward
+       * and shrinks trigger-width-matched suggestion lists on frame 0.
+       */
+      expect(frames[0]).not.toMatch(/\bscale(?:X|3d)?\s*\(/i);
+      expect(frames[0]).not.toMatch(/\btranslate(?:X|3d)?\s*\(/i);
+    }
+  });
+
   test("disables Tippy box transitions under prefers-reduced-motion: reduce", () => {
     const reducedBlocks: string = blocksOpenedBy(
       TOOLTIP_CSS,

@@ -95,7 +95,7 @@ import SpanPodExceptions from "./SpanPodExceptions";
 import SpanPodLogs from "./SpanPodLogs";
 import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
-import { getTraceServiceRoute } from "../../../Utils/TelemetryEntityRoute";
+import { getTraceServiceRoute } from "../../../Utils/InventoryItemRoute";
 
 export interface ComponentProps {
   traceId: string;

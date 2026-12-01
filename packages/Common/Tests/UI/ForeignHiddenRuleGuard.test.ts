@@ -1945,7 +1945,11 @@ describe("ForeignHiddenRuleGuard over the real source tree", () => {
       NAVBAR_FILE,
       "packages/App/FeatureSet/Dashboard/src/Components/Header/Header.tsx",
       "packages/App/FeatureSet/AdminDashboard/src/Components/Header/Header.tsx",
-      "packages/App/FeatureSet/StatusPage/src/Components/NavBar/NavBar.tsx",
+      /*
+       * StatusPage/NavBar.tsx moved to a single scrollable tab strip with no hidden class;
+       * StatusPage/Header.tsx carries the app's max-md:hidden responsive pattern.
+       */
+      "packages/App/FeatureSet/StatusPage/src/Components/Header/Header.tsx",
       "packages/Common/UI/Components/SideMenu/SideMenu.tsx",
       "packages/Common/UI/Components/Card/Card.tsx",
       "packages/Common/UI/Components/Pagination/Pagination.tsx",

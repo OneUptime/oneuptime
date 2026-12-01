@@ -208,7 +208,8 @@ describe("the checks themselves", () => {
 
     /*
      * Basic starts open, and holds the project itself, the products it
-     * shows (#6814) and its labels only.
+     * shows (#6814), its labels, Connect Data Sources (#11670) and Member
+     * Onboarding (#11879).
      */
     expect(foldedPages).not.toContain("Project");
     expect(foldedPages).not.toContain("Products");
@@ -219,7 +220,13 @@ describe("the checks themselves", () => {
       }),
     ).toEqual({
       title: BASIC,
-      items: ["Project", "Products", "Labels", "Connect Data Sources"],
+      items: [
+        "Project",
+        "Products",
+        "Labels",
+        "Connect Data Sources",
+        "Member Onboarding",
+      ],
       folded: false,
     });
   });

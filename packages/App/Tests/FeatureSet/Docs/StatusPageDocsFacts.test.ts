@@ -716,7 +716,8 @@ describe("the Status Pages Overview: what visitors see", () => {
 
   it("shows Overview always, a list's item while its switch is on, Subscribe with a channel, and Sign Out on a private page", () => {
     const nav: string = readSource(VISITOR_NAV);
-    const items: string = nav.slice(nav.indexOf("const navItems"));
+    const showGuard: string = "if (props.show) {";
+    const items: string = nav.slice(nav.indexOf(showGuard) + showGuard.length);
     const always: string = items.slice(
       0,
       items.indexOf('id: "overview-nav-bar-item"'),

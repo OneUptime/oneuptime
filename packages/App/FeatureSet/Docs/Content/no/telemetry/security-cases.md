@@ -380,6 +380,7 @@ En deaktivert playbook kjører verken av seg selv eller manuelt.
 | Contain | End the user's Okta sessions | Logger brukeren saken gjelder, ut av Okta og tilbakekaller tokenene deres |
 | Contain | Contain the host in CrowdStrike | Isolerer verten saken gjelder, fra nettverket med CrowdStrike Falcon |
 | Contain | Isolate the device in Microsoft Defender | Isolerer verten saken gjelder, med Microsoft Defender for Endpoint |
+| Contain | Quarantine the container in NeuVector | Setter containeren eller Kubernetes-poden saken gjelder, i karantene i NeuVector og blokkerer all nettverkstrafikk |
 | Contain | Disable the user in Microsoft Entra ID | Deaktiverer i Microsoft Entra ID kontoen til brukeren saken gjelder |
 | Contain | Sign the user out of Microsoft Entra ID | Logger brukeren saken gjelder ut av Microsoft Entra ID overalt og tilbakekaller oppdateringstokenene |
 | Contain | Suspend the user in Google Workspace | Suspenderer i Google Workspace brukeren saken gjelder |
@@ -387,6 +388,7 @@ En deaktivert playbook kjører verken av seg selv eller manuelt.
 | Contain | Unsuspend the user in Okta | Opphever suspenderingen av brukeren saken gjelder, i Okta |
 | Contain | Lift containment in CrowdStrike | Opphever nettverksisoleringen i CrowdStrike Falcon for verten saken gjelder |
 | Contain | Release the device in Microsoft Defender | Frigir verten saken gjelder, fra isoleringen i Microsoft Defender for Endpoint |
+| Contain | Release the container in NeuVector | Frigir containeren eller Kubernetes-poden saken gjelder, fra karantene i NeuVector |
 | Contain | Enable the user in Microsoft Entra ID | Aktiverer igjen i Microsoft Entra ID kontoen til brukeren saken gjelder |
 | Contain | Unsuspend the user in Google Workspace | Opphever i Google Workspace suspensjonen av brukeren saken gjelder |
 | Contain | Blokker offentlig tilgang til datalagre | Blokkerer offentlig tilgang til hver bucket eller lagringskonto saken gjelder, gjennom skytilkoblingen |
@@ -401,7 +403,7 @@ En deaktivert playbook kjører verken av seg selv eller manuelt.
 
 En playbook har høyst 25 steg. De kjører i rekkefølge, hvert steg når det forrige er ferdig. Hvert steg kan også:
 
-- **Krever godkjenning**: stoppe kjøringen før steget til noen godkjenner det på saken. De ni stegene som stenger noen ute, stopper alltid kjøringen, med mindre en Sikkerhetsadministrator slår det av. **Run a runbook**, **Post a status page announcement** og de to stegene for datalagre starter med godkjenning slått på, fordi de kjører kommandoer på systemene deres, snakker til kundene deres eller endrer innstillingene i en sky; den som legger til steget, kan slå det av.
+- **Krever godkjenning**: stoppe kjøringen før steget til noen godkjenner det på saken. De ti stegene som stenger noen ute, stopper alltid kjøringen, med mindre en Sikkerhetsadministrator slår det av. **Run a runbook**, **Post a status page announcement** og de to stegene for datalagre starter med godkjenning slått på, fordi de kjører kommandoer på systemene deres, snakker til kundene deres eller endrer innstillingene i en sky; den som legger til steget, kan slå det av.
 - **Kjør dette trinnet**: **Alltid**, eller bare etter resultater av steg før det, for eksempel at **Sjekk entiteter mot trusselsinformasjon** finner en kjent ondsinnet entitet; se [Forgrein etter resultatet av et steg](#forgrein-etter-resultatet-av-et-steg).
 - **Fortsett hvis det mislykkes**: kjøre neste steg selv om dette feiler. Er det av, stopper et mislykket steg kjøringen. Den ligger under **Flere felt**, sammen med **Kjør dette trinnet**.
 
@@ -445,6 +447,7 @@ Contain-stegene handler gjennom en tilkobling som trenger mer enn lesetilgang: e
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Et API-token som har lov til å administrere brukere |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | En API-klient med skrivetilgang til scopet Hosts |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | En app med tillatelsen Machine.Isolate |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | En kontroller-URL og en API-nøkkel eller brukerkonto med tillatelse til å se og sette arbeidsbelastninger i karantene |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | En app med programtillatelsene User.Read.All, User.EnableDisableAccount.All og User.RevokeSessions.All |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domeneomfattende delegering med omfangene admin.directory.user og admin.directory.user.security, for en administrator som administrerer brukeren |
 | Blokker offentlig tilgang til datalagre, Tilbakekall deling av datalager | Skytilkoblingen til datalageret | **Datasikkerhetsrespons** slått på, og oppsettkommandoen kjørt på nytt |
@@ -462,11 +465,11 @@ De to stegene for datalagre handler på datalagrene saken gjelder, høyst 10: da
 
 #### Beskyttede entiteter
 
-**Beskyttede entiteter**, under **Playbooks** i menyen, viser brukerne, vertene, IP-adressene, domenene og filene som ingen playbook demmer inn og blokkeringslisten aldri blokkerer, for eksempel nødtilgangskontoer, domenekontrollere, VPN-gatewayer, kontoradresser, domenene dine og byggene dine. En verdi treffer uten forskjell på store og små bokstaver, og `*` står for en hvilken som helst rekke tegn: `svc-*` beskytter alle tjenestekontoer. En adresseoppføring er en adresse eller et område, for eksempel `203.0.113.0/24`, som beskytter hver adresse i det. En domeneoppføring, for eksempel `status.acme.com`, blokkeres aldri, og heller ikke et domene over den, siden blokkeringen av det også ville blokkert den; skriv `*.` foran et domene, for eksempel `*.acme.com`, for også å beskytte hvert navn under det. En filhash-oppføring, MD5, SHA-1 eller SHA-256, beskytter den filen: Før opp hashene til programvaren du leverer. Et steg melder en beskyttet bruker eller vert som beskyttet og lar den være i fred. Sikkerhetsadministratorer vedlikeholder listen.
+**Beskyttede entiteter**, under **Playbooks** i menyen, viser brukerne, vertene, containerne, IP-adressene, domenene og filene som ingen playbook demmer inn og blokkeringslisten aldri blokkerer, for eksempel nødtilgangskontoer, domenekontrollere, VPN-gatewayer, kontoradresser, domenene dine og byggene dine. En verdi treffer uten forskjell på store og små bokstaver, og `*` står for en hvilken som helst rekke tegn: `svc-*` beskytter alle tjenestekontoer. En adresseoppføring er en adresse eller et område, for eksempel `203.0.113.0/24`, som beskytter hver adresse i det. En domeneoppføring, for eksempel `status.acme.com`, blokkeres aldri, og heller ikke et domene over den, siden blokkeringen av det også ville blokkert den; skriv `*.` foran et domene, for eksempel `*.acme.com`, for også å beskytte hvert navn under det. En filhash-oppføring, MD5, SHA-1 eller SHA-256, beskytter den filen: Før opp hashene til programvaren du leverer. Et steg melder en beskyttet bruker eller vert som beskyttet og lar den være i fred. Sikkerhetsadministratorer vedlikeholder listen.
 
 #### Godkjenning
 
-De ni stegene som stenger noen ute, venter på godkjenning. Bare en Sikkerhetsadministrator kan slå av **Krever godkjenning** for ett av dem, og OneUptime registrerer hvem som gjorde det. Godkjenningen viser under **Handle på** brukerne eller vertene steget ville handlet på, alle avkrysset: fjern krysset for dem det skal la være i fred. Beskyttede brukere og verter tilbys ikke. Den som startet en kjøring, kan ikke godkjenne stegene i den: det gjør noen andre, men vedkommende kan fortsatt avvise det.
+De ti stegene som stenger noen ute, venter på godkjenning. Bare en Sikkerhetsadministrator kan slå av **Krever godkjenning** for ett av dem, og OneUptime registrerer hvem som gjorde det. Godkjenningen viser under **Handle på** brukerne eller vertene steget ville handlet på, alle avkrysset: fjern krysset for dem det skal la være i fred. Beskyttede brukere og verter tilbys ikke. Den som startet en kjøring, kan ikke godkjenne stegene i den: det gjør noen andre, men vedkommende kan fortsatt avvise det.
 
 #### Godkjenn fra Slack og Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost får godkjenningen som tekst, uten knapper.
 
 #### Angre
 
-Angrestegene handler på brukerne eller vertene saken gjelder, akkurat som stegene de angrer. Når kjøringen har stoppet, har en inndemmet bruker eller vert også en egen knapp på steget sitt: **Opphev suspensjon**, **Opphev begrensning**, **Frigi**, **Aktiver** eller **Opphev**. En utlogging kan ikke angres. Alt som angres, lagres på tidslinjen til saken og i revisjonsloggen til prosjektet. I OneUptime On-Call-appen viser saken hva playbookene dens har inndemmet, og hver av dem kan angres derfra.
+Angrestegene handler på brukerne eller vertene saken gjelder, akkurat som stegene de angrer. Når kjøringen har stoppet, har en inndemmet bruker, vert eller container også en egen knapp på steget sitt: **Opphev suspensjon**, **Opphev begrensning**, **Frigi**, **Aktiver** eller **Opphev**. En utlogging kan ikke angres. Alt som angres, lagres på tidslinjen til saken og i revisjonsloggen til prosjektet. I OneUptime On-Call-appen viser saken hva playbookene dens har inndemmet, og hver av dem kan angres derfra.
 
 ### Blokkeringsliste
 

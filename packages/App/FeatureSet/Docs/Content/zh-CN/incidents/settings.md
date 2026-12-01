@@ -596,7 +596,7 @@ Time to Mitigate 需要一个默认不存在的状态。在 **事件 → 设置 
 
 ## 值班策略
 
-声明事件时选择值班策略默认为可选项。**事件 → 设置 → 字段与工作流 → 值班策略**（`/dashboard/{projectId}/incidents/settings/on-call-policy`）中有一个开关 **Require an on-call policy when declaring an incident**：开启后，任何在控制台、Slack 或 Microsoft Teams 中手动声明未处理事件的人都必须至少选择一个值班策略，或使用已配置值班策略的事件模板。该开关默认关闭，切换后立即保存。只有项目所有者和项目管理员可以更改；对其他成员会显示锁定状态及所需权限。开启此设置要求项目中至少存在一个启用的值班策略，且开启期间无法删除或归档最后一个启用的策略。记录初始即为已确认或已解决状态的事件时仍保持可选，且由监控器、规则、工作流、表单或 API 创建的事件不受影响。开启期间，由于每个手动声明的未处理事件都会呼叫值班策略，**Start incidents declared by hand acknowledged** 不再生效。在 API 中，该开关对应项目的 `requireOnCallPolicyWhenDeclaringIncident` 字段。
+声明事件时选择值班策略默认为可选项。**事件 → 设置 → 字段与工作流 → 值班策略**（`/dashboard/{projectId}/incidents/settings/on-call-policy`）中有一个开关 **Require an on-call policy when declaring an incident**：开启后，任何在控制台、Slack 或 Microsoft Teams 中手动声明未处理事件的人都必须至少选择一个值班策略，或使用已配置值班策略的事件模板。该开关默认关闭，切换后立即保存。只有项目所有者和项目管理员可以更改；对其他成员会显示锁定状态及所需权限。开启此设置要求项目中至少存在一个启用的值班策略，且开启期间无法删除或归档最后一个启用的策略。记录初始即为已确认或已解决状态的事件时仍保持可选，且由监视器、规则、工作流、表单或 API 创建的事件不受影响。开启期间，由于每个手动声明的未处理事件都会呼叫值班策略，**Start incidents declared by hand acknowledged** 不再生效。在 API 中，该开关对应项目的 `requireOnCallPolicyWhenDeclaringIncident` 字段。
 
 ## 数据保留
 

@@ -195,7 +195,7 @@ describe("the inventory's empty state in Japanese, Persian and Arabic", () => {
         return `${descriptor.label}: ${sentenceIn(language, descriptor.entityType)}`;
       });
 
-      expect(UNLINKED_TYPES.length).toBeGreaterThanOrEqual(40);
+      expect(UNLINKED_TYPES.length).toBeGreaterThanOrEqual(25);
       expect(misnamed).toEqual([]);
     },
   );

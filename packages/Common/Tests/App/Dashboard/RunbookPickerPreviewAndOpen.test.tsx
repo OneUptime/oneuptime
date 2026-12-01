@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock, SpyInstance } from "jest-mock";
 import {
   cleanup,
   fireEvent,
@@ -99,10 +100,9 @@ describe("RunbookPicker step preview and live execution navigation", () => {
       limit: 50,
     } as ListResult<Runbook>);
 
-    const postSpy: jest.SpiedFunction<typeof API.post> = jest.spyOn(
-      API,
-      "post",
-    );
+    const postSpy: SpyInstance<
+      (...args: Parameters<typeof API.post>) => ReturnType<typeof API.post>
+    > = jest.spyOn(API, "post");
 
     render(
       <I18nextProvider i18n={instance}>
@@ -174,11 +174,11 @@ describe("RunbookPicker step preview and live execution navigation", () => {
         ),
       );
 
-    const navigateSpy: jest.SpiedFunction<typeof Navigation.navigate> = jest
+    const navigateSpy: SpyInstance<typeof Navigation.navigate> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation((): void => {});
-    const onClose: jest.Mock = jest.fn();
-    const onStarted: jest.Mock = jest.fn();
+    const onClose: Mock<() => void> = jest.fn<() => void>();
+    const onStarted: Mock<() => void> = jest.fn<() => void>();
 
     render(
       <I18nextProvider i18n={instance}>

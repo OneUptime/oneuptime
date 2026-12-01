@@ -120,7 +120,7 @@ describe("Dashboard Home motion polish", () => {
           counts={counts}
           isLoading={false}
           isRefreshing={false}
-          error={null}
+          error={""}
           loadedAt={NOW}
           now={NOW}
           onRefresh={noop}
@@ -242,6 +242,7 @@ describe("Custom dashboard widget motion", () => {
 
     const { container, rerender } = render(
       <DashboardBaseComponentElement
+        key={widget.componentId.toString()}
         componentId={widget.componentId}
         isEditMode={true}
         isSelected={false}
@@ -270,6 +271,7 @@ describe("Custom dashboard widget motion", () => {
 
     rerender(
       <DashboardBaseComponentElement
+        key={widget.componentId.toString()}
         componentId={widget.componentId}
         isEditMode={true}
         isSelected={true}

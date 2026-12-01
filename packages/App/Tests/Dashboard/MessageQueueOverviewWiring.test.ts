@@ -269,9 +269,9 @@ describe("the queue's Traces and Metrics tabs", () => {
         "const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);",
       );
       expect(source).toContain("useMessageQueueTelemetryScope(modelId)");
-      expect(source).toContain(
-        `<${viewer} entityKeysFilter={keys} entityKeyDisplays={entityKeyDisplays}`,
-      );
+      const element: string = between(source, `<${viewer} `, "/>");
+      expect(element).toContain("entityKeysFilter={keys}");
+      expect(element).toContain("entityKeyDisplays={entityKeyDisplays}");
       // The unscoped guard comes before the viewer, which renders once.
       expect(source.indexOf("if (!isMessageQueueScoped(keys)) {")).toBeLessThan(
         source.indexOf(`<${viewer} `),

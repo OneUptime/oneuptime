@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -120,6 +121,7 @@ import ProjectNotificationChannelsStore, {
   ProjectChannelState,
   ProjectNotificationChannels,
   ProjectNotificationChannelsAccess,
+  useProjectNotificationChannels,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/ProjectNotificationChannels";
 import ProjectNotificationChannelsCard, {
   PROJECT_NOTIFICATION_CHANNELS_CARD_TEST_ID,
@@ -728,6 +730,44 @@ describe("one answer for everything on screen", () => {
     expect(
       ProjectNotificationChannelsStore.getChannels(PROJECT_ID).enabled,
     ).toBeNull();
+  });
+
+  test("useProjectNotificationChannels(false) does not fetch until enabled becomes true", async () => {
+    const fetcher: Mock<() => Promise<EnabledProjectChannels>> = jest.fn(
+      async (): Promise<EnabledProjectChannels> => {
+        return ALL_ON;
+      },
+    );
+    ProjectNotificationChannelsStore.setFetcher(fetcher as never);
+
+    const Probe: React.FunctionComponent<{ enabled: boolean }> = (props: {
+      enabled: boolean;
+    }): React.ReactElement => {
+      const channels: ProjectNotificationChannels =
+        useProjectNotificationChannels(props.enabled);
+      return (
+        <div data-testid="channel-state">
+          {getProjectChannelState(channels, ProjectNotificationChannel.SMS)}
+        </div>
+      );
+    };
+
+    const { rerender } = render(<Probe enabled={false} />);
+    await flush();
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(screen.getByTestId("channel-state")).toHaveTextContent(
+      ProjectChannelState.Loading,
+    );
+
+    rerender(<Probe enabled={true} />);
+
+    await waitFor(() => {
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("channel-state")).toHaveTextContent(
+        ProjectChannelState.On,
+      );
+    });
   });
 });
 

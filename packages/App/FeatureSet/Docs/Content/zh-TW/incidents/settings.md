@@ -596,7 +596,7 @@ Time to Mitigate 需要一個預設不存在的狀態。在 **事件 → 設定 
 
 ## 待命策略
 
-宣告事件時選擇待命策略預設為選填。**事件 → 設定 → 欄位與工作流程 → 待命策略**（`/dashboard/{projectId}/incidents/settings/on-call-policy`）中有一個開關 **Require an on-call policy when declaring an incident**：開啟後，任何在主控台、Slack 或 Microsoft Teams 中手動宣告未處理事件的人都必須至少選擇一個待命策略，或使用已設定待命策略的事件範本。此開關預設關閉，切換後立即儲存。只有專案擁有者與專案管理員可以變更；對其他成員會顯示鎖定狀態與所需權限。開啟此設定需要專案中至少有一個啟用中的待命策略，且開啟期間無法刪除或封存最後一個啟用中的策略。記錄起始即為已確認或已解決狀態的事件時仍維持選填，且由監控器、規則、工作流程、表單或 API 建立的事件不受影響。開啟期間，由於每個手動宣告的未處理事件都會呼叫待命策略，**Start incidents declared by hand acknowledged** 不再生效。在 API 中，該開關對應專案的 `requireOnCallPolicyWhenDeclaringIncident` 欄位。
+宣告事件時選擇待命策略預設為選填。**事件 → 設定 → 欄位與工作流程 → 待命策略**（`/dashboard/{projectId}/incidents/settings/on-call-policy`）中有一個開關 **Require an on-call policy when declaring an incident**：開啟後，任何在主控台、Slack 或 Microsoft Teams 中手動宣告未處理事件的人都必須至少選擇一個待命策略，或使用已設定待命策略的事件範本。此開關預設關閉，切換後立即儲存。只有專案擁有者與專案管理員可以變更；對其他成員會顯示鎖定狀態與所需權限。開啟此設定需要專案中至少有一個啟用中的待命策略，且開啟期間無法刪除或封存最後一個啟用中的策略。記錄起始即為已確認或已解決狀態的事件時仍維持選填，且由監測器、規則、工作流程、表單或 API 建立的事件不受影響。開啟期間，由於每個手動宣告的未處理事件都會呼叫待命策略，**Start incidents declared by hand acknowledged** 不再生效。在 API 中，該開關對應專案的 `requireOnCallPolicyWhenDeclaringIncident` 欄位。
 
 ## 資料保留
 

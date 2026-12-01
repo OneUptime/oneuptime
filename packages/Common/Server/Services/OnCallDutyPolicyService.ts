@@ -1297,9 +1297,7 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<OnCallDutyPolicy>,
   ): Promise<OnUpdate<OnCallDutyPolicy>> {
-    const result: OnUpdate<OnCallDutyPolicy> = await super.onBeforeUpdate(
-      updateBy,
-    );
+    await super.onBeforeUpdate(updateBy);
 
     if (updateBy.data.isArchived === true) {
       const updating: Array<OnCallDutyPolicy> =
@@ -1312,7 +1310,7 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       await Service.assertActivePoliciesRemainForRemoval(updating);
     }
 
-    return result;
+    return { updateBy, carryForward: null };
   }
 
   @CaptureSpan()

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import { Mock, SpyInstance } from "jest-mock";
 import CommonAPI from "../../../Server/API/CommonAPI";
 import MemberOnboardingRouter from "../../../Server/API/MemberOnboardingAPI";
 import MemberOnboardingService from "../../../Server/Services/MemberOnboardingService";
@@ -113,12 +114,12 @@ describe("MemberOnboardingAPI", () => {
       .spyOn(CommonAPI, "assertAuthenticatedProjectMember")
       .mockReturnValue(PROJECT_ID);
     jest.spyOn(MemberOnboardingService, "getAnswer").mockResolvedValue(answer);
-    const sendSpy: jest.SpiedFunction<typeof Response.sendJsonObjectResponse> =
-      jest
-        .spyOn(Response, "sendJsonObjectResponse")
-        .mockImplementation(() => {});
+    const sendSpy: SpyInstance<typeof Response.sendJsonObjectResponse> = jest
+      .spyOn(Response, "sendJsonObjectResponse")
+      .mockImplementation(() => {});
 
-    const next: jest.Mock = jest.fn();
+    const next: Mock<(err?: unknown) => void> =
+      jest.fn<(err?: unknown) => void>();
     await getRouteHandler("get", MEMBER_ONBOARDING_ROUTE)(
       createRequest(),
       {} as ExpressResponse,
@@ -143,7 +144,8 @@ describe("MemberOnboardingAPI", () => {
         throw new NotAuthorizedException("Not signed in");
       });
 
-    const next: jest.Mock = jest.fn();
+    const next: Mock<(err?: unknown) => void> =
+      jest.fn<(err?: unknown) => void>();
     await getRouteHandler("get", MEMBER_ONBOARDING_ROUTE)(
       createRequest(),
       {} as ExpressResponse,
@@ -169,23 +171,22 @@ describe("MemberOnboardingAPI", () => {
     jest
       .spyOn(CommonAPI, "assertPermittedInProject")
       .mockImplementation(() => {});
-    const updateSpy: jest.SpiedFunction<
-      typeof MemberOnboardingService.updateConfig
-    > = jest
-      .spyOn(MemberOnboardingService, "updateConfig")
-      .mockResolvedValue(updatedConfig);
+    const updateSpy: SpyInstance<typeof MemberOnboardingService.updateConfig> =
+      jest
+        .spyOn(MemberOnboardingService, "updateConfig")
+        .mockResolvedValue(updatedConfig);
     jest.spyOn(MemberOnboardingService, "getAnswer").mockResolvedValue({
       ...getEmptyMemberOnboardingAnswer(),
       config: updatedConfig,
       effectivePhoneStepMode: MemberOnboardingStepMode.Required,
       canEditConfig: true,
     });
-    const sendSpy: jest.SpiedFunction<typeof Response.sendJsonObjectResponse> =
-      jest
-        .spyOn(Response, "sendJsonObjectResponse")
-        .mockImplementation(() => {});
+    const sendSpy: SpyInstance<typeof Response.sendJsonObjectResponse> = jest
+      .spyOn(Response, "sendJsonObjectResponse")
+      .mockImplementation(() => {});
 
-    const next: jest.Mock = jest.fn();
+    const next: Mock<(err?: unknown) => void> =
+      jest.fn<(err?: unknown) => void>();
     await getRouteHandler("post", MEMBER_ONBOARDING_CONFIG_ROUTE)(
       createRequest({ openForNewMembersOnJoin: true }),
       {} as ExpressResponse,
@@ -214,7 +215,8 @@ describe("MemberOnboardingAPI", () => {
       .spyOn(MemberOnboardingService, "updateConfig")
       .mockRejectedValue(new BadDataException("Invalid config"));
 
-    const next: jest.Mock = jest.fn();
+    const next: Mock<(err?: unknown) => void> =
+      jest.fn<(err?: unknown) => void>();
     await getRouteHandler("post", MEMBER_ONBOARDING_CONFIG_ROUTE)(
       createRequest({}),
       {} as ExpressResponse,
@@ -232,16 +234,15 @@ describe("MemberOnboardingAPI", () => {
       .spyOn(CommonAPI, "assertAuthenticatedProjectMember")
       .mockReturnValue(PROJECT_ID);
 
-    const completeSpy: jest.SpiedFunction<
+    const completeSpy: SpyInstance<
       typeof MemberOnboardingService.markCompleted
     > = jest
       .spyOn(MemberOnboardingService, "markCompleted")
       .mockResolvedValue(undefined);
-    const deferSpy: jest.SpiedFunction<
-      typeof MemberOnboardingService.markDeferred
-    > = jest
-      .spyOn(MemberOnboardingService, "markDeferred")
-      .mockResolvedValue(undefined);
+    const deferSpy: SpyInstance<typeof MemberOnboardingService.markDeferred> =
+      jest
+        .spyOn(MemberOnboardingService, "markDeferred")
+        .mockResolvedValue(undefined);
     jest
       .spyOn(MemberOnboardingService, "getAnswer")
       .mockResolvedValueOnce({
@@ -259,12 +260,12 @@ describe("MemberOnboardingAPI", () => {
         },
       });
 
-    const sendSpy: jest.SpiedFunction<typeof Response.sendJsonObjectResponse> =
-      jest
-        .spyOn(Response, "sendJsonObjectResponse")
-        .mockImplementation(() => {});
+    const sendSpy: SpyInstance<typeof Response.sendJsonObjectResponse> = jest
+      .spyOn(Response, "sendJsonObjectResponse")
+      .mockImplementation(() => {});
 
-    const next: jest.Mock = jest.fn();
+    const next: Mock<(err?: unknown) => void> =
+      jest.fn<(err?: unknown) => void>();
 
     await getRouteHandler("post", MEMBER_ONBOARDING_COMPLETE_ROUTE)(
       createRequest(),

@@ -12,6 +12,7 @@ import NotificationSettings, {
   getShownChannelKeys,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/UserSettings/NotificationSettings";
 import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
+import UserOnCallShiftReminder from "../../../Models/DatabaseModels/UserOnCallShiftReminder";
 import Route from "../../../Types/API/Route";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -121,6 +122,13 @@ describe("user settings > notification settings", () => {
       .spyOn(ModelAPI, "getList")
       .mockImplementation(
         async (data: Parameters<typeof ModelAPI.getList>[0]): Promise<any> => {
+          if (data.modelType === UserOnCallShiftReminder) {
+            return {
+              data: [],
+              count: 0,
+            };
+          }
+
           const query: Query<UserNotificationSetting> = data.query;
           const eventTypes: Array<string> = (query.eventType as Includes)
             .values as Array<string>;
@@ -297,11 +305,14 @@ describe("user settings > notification settings", () => {
           await screen.findByText("Added as AI agent owner");
         }
       }
-      const eventReads: Array<any> = getList.mock.calls.map(
+      const allReads: Array<any> = getList.mock.calls.map(
         (call: Array<any>): any => {
           return call[0];
         },
       );
+      const eventReads: Array<any> = allReads.filter((call: any): boolean => {
+        return call.modelType === UserNotificationSetting;
+      });
       const queriedTypes: Array<string> = eventReads.flatMap(
         (call: any): Array<string> => {
           return call.query.eventType.values;
@@ -310,7 +321,7 @@ describe("user settings > notification settings", () => {
       expect(queriedTypes.sort()).toEqual(
         Object.values(NotificationSettingEventType).sort(),
       );
-      for (const call of eventReads) {
+      for (const call of allReads) {
         expect(call.query.projectId).toEqual(PROJECT_ID);
         expect(call.query.userId).toEqual(USER_ID);
       }

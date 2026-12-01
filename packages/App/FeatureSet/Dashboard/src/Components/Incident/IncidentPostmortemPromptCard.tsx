@@ -86,7 +86,7 @@ const IncidentPostmortemPromptCard: FunctionComponent<ComponentProps> = (
           <p className="mt-0.5 text-sm text-gray-600">{description}</p>
         </div>
       </div>
-      <div className="shrink-0">
+      <div className="shrink-0 self-end sm:self-auto">
         <Button
           title={buttonTitle}
           icon={IconProp.ArrowRight}

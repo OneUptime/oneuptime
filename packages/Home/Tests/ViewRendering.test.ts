@@ -1035,6 +1035,7 @@ describe("security-events.ejs", () => {
       "ten",
       "eleven",
       "twelve",
+      "thirteen",
     ];
 
     expect(html).toContain(`${DETECTION_RULE_LIBRARY.length} ready-made rules`);
@@ -1165,6 +1166,7 @@ describe("security-events.ejs", () => {
         SecurityEventConnectorProvider.GoogleWorkspace,
         SecurityEventConnectorProvider.CrowdStrikeFalcon,
         SecurityEventConnectorProvider.MicrosoftDefenderXdr,
+        SecurityEventConnectorProvider.NeuVector,
       ]),
     );
 
@@ -1210,7 +1212,7 @@ describe("security-events.ejs", () => {
 
     expect(html).toContain("with approval on by default");
     expect(html).toContain(
-      "Containment beyond Okta, Microsoft Entra ID, Google Workspace, CrowdStrike, Microsoft Defender and the destinations of your blocklist",
+      "Containment beyond Okta, Microsoft Entra ID, Google Workspace, CrowdStrike, Microsoft Defender, NeuVector and the destinations of your blocklist",
     );
   });
 });

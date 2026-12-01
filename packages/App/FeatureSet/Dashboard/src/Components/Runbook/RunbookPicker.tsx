@@ -403,7 +403,9 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
                   (step: RunbookStep, index: number): ReactElement => {
                     const stepTitle: string =
                       step.title?.trim() ||
-                      `${translator.translateText("Step") || "Step"} ${index + 1}`;
+                      translator.translateTemplate("Step {{number}}", {
+                        number: index + 1,
+                      });
                     const requiresApproval: boolean =
                       stepRequiresApprovalBeforeRunning(step);
 

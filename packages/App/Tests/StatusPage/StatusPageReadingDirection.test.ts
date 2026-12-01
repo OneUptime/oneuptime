@@ -304,6 +304,7 @@ describe("the status page's <html> tag", () => {
   ): string => {
     return ejs.render(htmlTag, {
       themeHead: { htmlClassName: "", setting: "light" },
+      styleHead: "modern",
       ...variables,
     });
   };

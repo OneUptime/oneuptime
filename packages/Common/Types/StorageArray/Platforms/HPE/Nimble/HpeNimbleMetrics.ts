@@ -240,7 +240,7 @@ const HPE_NIMBLE_METRIC_DEFINITIONS: Array<StorageArrayMetricDefinition> = [
     id: IDS.poolUsedPercent,
     friendlyName: translationKey("Pool Used %"),
     description: translationKey(
-      "Share of each storage pool's usable capacity currently consumed, in percent, by its `pool` label.",
+      "Share of each storage pool's usable capacity currently consumed, in percent, by its pool label.",
     ),
     metricName: M.poolUsedPercent,
     category: "Capacity",
@@ -252,7 +252,7 @@ const HPE_NIMBLE_METRIC_DEFINITIONS: Array<StorageArrayMetricDefinition> = [
     id: IDS.poolTotal,
     friendlyName: translationKey("Pool Capacity"),
     description: translationKey(
-      "Total usable capacity of each storage pool, in bytes, by its `pool` label.",
+      "Total usable capacity of each storage pool, in bytes, by its pool label.",
     ),
     metricName: M.poolTotalBytes,
     category: "Capacity",
@@ -264,7 +264,7 @@ const HPE_NIMBLE_METRIC_DEFINITIONS: Array<StorageArrayMetricDefinition> = [
     id: IDS.poolUsed,
     friendlyName: translationKey("Pool Used Space"),
     description: translationKey(
-      "Physical capacity consumed in each storage pool, in bytes, by its `pool` label.",
+      "Physical capacity consumed in each storage pool, in bytes, by its pool label.",
     ),
     metricName: M.poolUsedBytes,
     category: "Capacity",

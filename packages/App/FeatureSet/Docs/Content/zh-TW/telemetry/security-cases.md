@@ -380,6 +380,7 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 | 圍堵 | End the user's Okta sessions | 將案件涉及的使用者登出 Okta，並撤銷其權杖 |
 | 圍堵 | Contain the host in CrowdStrike | 透過 CrowdStrike Falcon 對案件涉及的主機進行網路圍堵 |
 | 圍堵 | Isolate the device in Microsoft Defender | 透過 Microsoft Defender for Endpoint 隔離案件涉及的主機 |
+| 圍堵 | Quarantine the container in NeuVector | 在 NeuVector 中隔離案件涉及的容器或 Kubernetes Pod，封鎖所有網路流量 |
 | 圍堵 | Disable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中停用案件涉及的使用者的帳戶 |
 | 圍堵 | Sign the user out of Microsoft Entra ID | 將案件涉及的使用者從所有位置登出 Microsoft Entra ID，並撤銷其重新整理權杖 |
 | 圍堵 | Suspend the user in Google Workspace | 在 Google Workspace 中停用案件涉及的使用者 |
@@ -387,6 +388,7 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 | 圍堵 | Unsuspend the user in Okta | 在 Okta 中取消暫停案件涉及的使用者 |
 | 圍堵 | Lift containment in CrowdStrike | 解除 CrowdStrike Falcon 對案件涉及的主機施加的網路圍堵 |
 | 圍堵 | Release the device in Microsoft Defender | 在 Microsoft Defender for Endpoint 中將案件涉及的主機解除隔離 |
+| 圍堵 | Release the container in NeuVector | 在 NeuVector 中解除案件涉及的容器或 Kubernetes Pod 的隔離 |
 | 圍堵 | Enable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中重新啟用案件涉及的使用者的帳戶 |
 | 圍堵 | Unsuspend the user in Google Workspace | 在 Google Workspace 中解除停用案件涉及的使用者 |
 | 圍堵 | 封鎖資料儲存區的公開存取 | 透過雲端連線，封鎖案件涉及的每個儲存貯體或儲存體帳戶的公開存取 |
@@ -401,7 +403,7 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 
 一個劇本最多有 25 個步驟。它們會依序執行，每個步驟在前一個完成後才開始。每個步驟還可以設定：
 
-- **需要核准**：在執行到此步驟之前暫停，直到有人在案件上核准它。切斷某人存取的九個步驟一律如此，除非安全性管理員將其關閉。**Run a runbook**、**Post a status page announcement** 和兩個資料儲存區步驟預設開啟核准，因為它們會在你的系統上執行命令、向你的客戶發布內容，或變更雲端的設定；新增該步驟的人可以將其關閉。
+- **需要核准**：在執行到此步驟之前暫停，直到有人在案件上核准它。切斷某人存取的十個步驟一律如此，除非安全性管理員將其關閉。**Run a runbook**、**Post a status page announcement** 和兩個資料儲存區步驟預設開啟核准，因為它們會在你的系統上執行命令、向你的客戶發布內容，或變更雲端的設定；新增該步驟的人可以將其關閉。
 - **執行此步驟**：**一律** 執行，或僅在前面的步驟得出結果後執行，例如 **用威脅情報檢查實體** 發現已知惡意實體時；請參閱 [依步驟的結果分支](#依步驟的結果分支)。
 - **失敗時繼續**：即使此步驟失敗，也繼續執行下一個步驟。關閉此項時，失敗的步驟會停止本次執行。它和 **執行此步驟** 一起位於 **更多欄位** 中。
 
@@ -445,6 +447,7 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 | Suspend the user in Okta、End the user's Okta sessions、Unsuspend the user in Okta | Okta System Log | 一個有權管理使用者的 API 權杖 |
 | Contain the host in CrowdStrike、Lift containment in CrowdStrike | CrowdStrike Falcon | 一個具有 Hosts 寫入範圍的 API 用戶端 |
 | Isolate the device in Microsoft Defender、Release the device in Microsoft Defender | Microsoft Defender XDR | 一個具有 Machine.Isolate 權限的應用程式 |
+| Quarantine the container in NeuVector、Release the container in NeuVector | NeuVector | 控制器 URL 以及具備檢視與隔離工作負載權限的 API 金鑰或使用者帳號 |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 應用程式權限的應用程式 |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 範圍的全網域委派，以管理該使用者的管理員身分執行 |
 | 封鎖資料儲存區的公開存取、撤銷資料儲存區共用 | 資料儲存區的雲端連線 | 已開啟 **資料安全回應**，並重新執行其設定命令 |
@@ -462,11 +465,11 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 
 #### 受保護的實體
 
-選單中 **劇本** 下的 **受保護的實體** 列出任何劇本都不會圍堵、封鎖清單也永遠不會封鎖的使用者、主機、IP 位址、網域和檔案，例如緊急存取帳戶、網域控制站、VPN 閘道、辦公室位址、你的網域和你的建置。比對值時不區分大小寫，`*` 代表任意字元序列：`svc-*` 會保護所有服務帳戶。位址項目是一個位址或範圍，例如 `203.0.113.0/24`，它會保護其中的每個位址。網域項目（例如 `status.acme.com`）永遠不會被封鎖，其上層網域也不會，因為封鎖上層網域也會封鎖它；在網域前寫上 `*.`（例如 `*.acme.com`），即可同時保護其下的每個名稱。檔案雜湊項目（MD5、SHA-1 或 SHA-256）會保護該檔案：請列出你發布的軟體的雜湊。步驟會將受保護的使用者或主機回報為受保護，並且不會動到它。這份清單由安全性管理員維護。
+選單中 **劇本** 下的 **受保護的實體** 列出任何劇本都不會圍堵、封鎖清單也永遠不會封鎖的使用者、主機、容器、IP 位址、網域和檔案，例如緊急存取帳戶、網域控制站、VPN 閘道、辦公室位址、你的網域和你的建置。比對值時不區分大小寫，`*` 代表任意字元序列：`svc-*` 會保護所有服務帳戶。位址項目是一個位址或範圍，例如 `203.0.113.0/24`，它會保護其中的每個位址。網域項目（例如 `status.acme.com`）永遠不會被封鎖，其上層網域也不會，因為封鎖上層網域也會封鎖它；在網域前寫上 `*.`（例如 `*.acme.com`），即可同時保護其下的每個名稱。檔案雜湊項目（MD5、SHA-1 或 SHA-256）會保護該檔案：請列出你發布的軟體的雜湊。步驟會將受保護的使用者或主機回報為受保護，並且不會動到它。這份清單由安全性管理員維護。
 
 #### 核准
 
-切斷某人存取的九個步驟會等待核准。只有安全性管理員可以為其中某個步驟關閉 **需要核准**，OneUptime 會記錄是誰關閉的。核准時會在 **作用對象** 下列出該步驟將作用的使用者或主機，每一個都已勾選：取消勾選該步驟不該動到的那些。受保護的使用者或主機不會列為選項。啟動執行的人無法核准它的步驟：要由其他人核准，不過啟動者仍可拒絕該步驟。
+切斷某人存取的十個步驟會等待核准。只有安全性管理員可以為其中某個步驟關閉 **需要核准**，OneUptime 會記錄是誰關閉的。核准時會在 **作用對象** 下列出該步驟將作用的使用者或主機，每一個都已勾選：取消勾選該步驟不該動到的那些。受保護的使用者或主機不會列為選項。啟動執行的人無法核准它的步驟：要由其他人核准，不過啟動者仍可拒絕該步驟。
 
 #### 在 Slack 和 Microsoft Teams 中核准
 
@@ -481,7 +484,7 @@ Mattermost 收到的核准是不帶按鈕的文字。
 
 #### 復原
 
-復原類步驟和它們所復原的步驟一樣，作用於案件涉及的使用者或主機。執行停止後，被圍堵的使用者或主機在其步驟上還會有一個專屬按鈕：**解除停用**、**解除遏制**、**釋出**、**啟用** 或 **解除**。登出無法復原。每次復原都會記錄在案件的時間軸上和專案的稽核日誌中。在 OneUptime On-Call 應用程式中，案件會列出其劇本圍堵的對象，每個都可以在那裡復原。
+復原類步驟和它們所復原的步驟一樣，作用於案件涉及的使用者或主機。執行停止後，被圍堵的使用者、主機或容器在其步驟上還會有一個專屬按鈕：**解除停用**、**解除遏制**、**釋出**、**啟用** 或 **解除**。登出無法復原。每次復原都會記錄在案件的時間軸上和專案的稽核日誌中。在 OneUptime On-Call 應用程式中，案件會列出其劇本圍堵的對象，每個都可以在那裡復原。
 
 ### 封鎖清單
 

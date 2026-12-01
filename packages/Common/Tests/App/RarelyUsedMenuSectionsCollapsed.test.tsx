@@ -782,7 +782,6 @@ describe("the sweep finds the product's menus", () => {
     "Dashboard/src/Pages/Settings/SideMenu.tsx",
     "Dashboard/src/Pages/StatusPages/View/SideMenu.tsx",
     "Dashboard/src/Pages/UserSettings/SideMenu.tsx",
-    "StatusPage/src/Pages/Subscribe/SideMenu.tsx",
   ];
 
   test("finds every app's menus", () => {

@@ -596,7 +596,7 @@ Responder, Communications Lead, Scribe 등 팀이 쓰는 다른 역할은 **인�
 
 ## 온콜 정책
 
-인시던트를 선언할 때 온콜 정책 선택은 기본적으로 선택 사항입니다. **인시던트 → 설정 → 필드 및 워크플로 → 온콜 정책**(`/dashboard/{projectId}/incidents/settings/on-call-policy`)에는 하나의 스위치 **Require an on-call policy when declaring an incident**가 있습니다. 이 스위치가 켜져 있으면 대시보드, Slack 또는 Microsoft Teams에서 열린 인시던트를 수동으로 선언할 때 최소 하나의 온콜 정책을 선택하거나 이미 정책이 설정된 인시던트 템플릿을 사용해야 합니다. 켜기 전까지는 꺼져 있으며 전환 즉시 저장됩니다. 프로젝트 소유자와 관리자만 변경할 수 있으며, 그 외 사용자에게는 잠겨 있고 필요한 권한이 표시됩니다. 켜려면 프로젝트에 활성 온콜 정책이 하나 이상 있어야 하며, 켜져 있는 동안 마지막 활성 정책은 삭제하거나 보관할 수 없습니다. 이미 확인됨 또는 해결됨 상태로 시작하는 인시던트를 기록할 때는 여전히 선택 사항이며, 모니터, 규칙, 워크플로, 양식 또는 API가 연 인시던트는 영향을 받지 않습니다. 켜져 있는 동안 수동으로 선언된 모든 열린 인시던트가 온콜 정책을 호출하므로 **Start incidents declared by hand acknowledged** 설정은 적용되지 않습니다. API에서는 프로젝트의 `requireOnCallPolicyWhenDeclaringIncident` 필드입니다.
+인시던트를 선언할 때 온콜 정책 선택은 기본적으로 선택 사항입니다. **인시던트 → 설정 → 필드 및 워크플로 → 온콜 정책**(`/dashboard/{projectId}/incidents/settings/on-call-policy`)에는 하나의 스위치 **Require an on-call policy when declaring an incident**가 있습니다. 이 스위치가 켜져 있으면 대시보드, Slack 또는 Microsoft Teams에서 열린 인시던트를 수동으로 선언할 때 최소 하나의 온콜 정책을 선택하거나 이미 정책이 설정된 인시던트 템플릿을 사용해야 합니다. 켜기 전까지는 꺼져 있으며 전환 즉시 저장됩니다. 프로젝트 소유자와 프로젝트 관리자만 변경할 수 있으며, 그 외 사용자에게는 잠겨 있고 필요한 권한이 표시됩니다. 켜려면 프로젝트에 활성 온콜 정책이 하나 이상 있어야 하며, 켜져 있는 동안 마지막 활성 정책은 삭제하거나 보관할 수 없습니다. 이미 확인됨 또는 해결됨 상태로 시작하는 인시던트를 기록할 때는 여전히 선택 사항이며, 모니터, 규칙, 워크플로, 양식 또는 API가 연 인시던트는 영향을 받지 않습니다. 켜져 있는 동안 수동으로 선언된 모든 열린 인시던트가 온콜 정책을 호출하므로 **Start incidents declared by hand acknowledged** 설정은 적용되지 않습니다. API에서는 프로젝트의 `requireOnCallPolicyWhenDeclaringIncident` 필드입니다.
 
 ## 데이터 보존
 

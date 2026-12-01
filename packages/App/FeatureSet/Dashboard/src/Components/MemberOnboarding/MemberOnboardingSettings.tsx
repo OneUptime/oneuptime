@@ -26,6 +26,7 @@ import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Input from "Common/UI/Components/Input/Input";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
@@ -572,7 +573,7 @@ const MemberOnboardingSettings: FunctionComponent = (): ReactElement => {
               className="text-sm text-red-600"
               data-testid="member-onboarding-auto-error"
             >
-              {autoError}
+              <ErrorInSentence message={autoError} showWhereToLook={true} />
             </p>
           ) : (
             <></>
@@ -758,7 +759,10 @@ const MemberOnboardingSettings: FunctionComponent = (): ReactElement => {
               className="text-sm text-red-600"
               data-testid="member-onboarding-instructions-error"
             >
-              {instructionsError}
+              <ErrorInSentence
+                message={instructionsError}
+                showWhereToLook={true}
+              />
             </p>
           ) : (
             <></>

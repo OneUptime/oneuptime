@@ -74,6 +74,8 @@ const READS_EVERY_VALUE: Record<string, string> = {
     "a dashboard variable filters what charts show: records keep archived labels, and stay findable by them",
   "Components/Incident/IncidentRootCauseMetricChart.tsx":
     "works out an incident's times and moments from its state timeline, for the ranges and marks of its metrics",
+  "Components/Incident/useIncidentStatesForOnCallPolicyRequirement.ts":
+    "looks up whether a picked or template-supplied initial incident state is already acknowledged or resolved, never offering states as a picker",
   "Components/IncidentEpisode/IncidentEpisodeRootCauseMetricChart.tsx":
     "works out an incident episode's times and moments from its state timeline, for the ranges and marks of its metrics",
   "Components/IncidentRole/FetchIncidentRoleAssignments.tsx":
