@@ -143,6 +143,14 @@ export interface AddressSeen<T> {
 export type { DeviceFleetScan, DeviceFleetSummary };
 
 /*
+ * The most due network devices a probe's pending count reports
+ * (countDevicesDueForPolling). Mirrors PENDING_MONITOR_PROBE_COUNT_CAP on
+ * MonitorProbeService so KEDA probe autoscaling sees network-device backlogs
+ * without ever scanning unbounded rows (#11921).
+ */
+export const PENDING_NETWORK_DEVICE_POLL_COUNT_CAP: number = 10000;
+
+/*
  * Columns a NetworkSiteAssignmentRule's hostname pattern is matched against.
  * A write to any of them can change which rule wins for the device, so
  * onUpdateSuccess re-evaluates the rules. `sysName` matters most in practice:
@@ -3904,6 +3912,61 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return claimed;
+  }
+
+  /*
+   * How many network devices are waiting for this probe at `dueAt`, by
+   * claimDevicesForPolling's own rule (getPollableSql), capped at `limit`
+   * (up to PENDING_NETWORK_DEVICE_POLL_COUNT_CAP). Uses the existing
+   * (probeId, nextPollAt) index range scan and feeds KEDA probe autoscaling
+   * alongside MonitorProbeService.countMonitorProbesDueForProbing (#11921).
+   */
+  @CaptureSpan()
+  public async countDevicesDueForPolling(data: {
+    probeId: ObjectID;
+    dueAt: Date;
+    limit?: number | undefined;
+  }): Promise<number> {
+    const requestedCap: number =
+      data.limit !== undefined
+        ? Math.floor(data.limit)
+        : PENDING_NETWORK_DEVICE_POLL_COUNT_CAP;
+
+    const cap: number = Math.max(
+      0,
+      Math.min(requestedCap, PENDING_NETWORK_DEVICE_POLL_COUNT_CAP),
+    );
+
+    if (cap === 0) {
+      return 0;
+    }
+
+    const countQuery: string = `
+      SELECT COUNT(*)::int AS "count"
+      FROM (
+        SELECT 1
+        FROM "NetworkDevice" nd
+        INNER JOIN "Project" p ON nd."projectId" = p."_id"
+        INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+        WHERE nd."probeId" = $1
+          AND nd."nextPollAt" <= $2
+          AND ${Service.getPollableSql("$4")}
+        LIMIT $3
+      ) AS "pending"
+    `;
+
+    const rows: unknown = await this.getRepository().manager.query(countQuery, [
+      data.probeId.toString(),
+      data.dueAt,
+      cap,
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+    ]);
+
+    const count: unknown = Array.isArray(rows)
+      ? (rows[0] as { count?: unknown } | undefined)?.count
+      : undefined;
+
+    return Number(count) || 0;
   }
 
   /*
