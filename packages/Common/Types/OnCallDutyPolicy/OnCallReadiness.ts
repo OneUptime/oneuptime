@@ -88,6 +88,15 @@ export interface ReadinessMethod {
    */
   maskedIdentifier: string;
   isVerified: boolean;
+  /**
+   * Whether this method was added by an administrator rather than the user.
+   */
+  isAddedByAdmin?: boolean | undefined;
+  /**
+   * Whether this unverified admin-added SMS/Call number can currently receive
+   * on-call pages under the installation's self-hosted verification policy.
+   */
+  isUsableUnverified?: boolean | undefined;
 }
 
 export interface ReadinessCoverageCell {
