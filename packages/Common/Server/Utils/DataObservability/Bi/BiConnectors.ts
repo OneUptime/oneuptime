@@ -1,5 +1,7 @@
 import {
   DataBiDatasetFacts,
+  DataBiSource,
+  DataDashboardDataset,
   DataDashboardUpstream,
 } from "../../../../Types/DataObservability/DataBiLineage";
 import { DataBiDatasetRead } from "../../../../Types/DataObservability/DataBiRefreshAlert";
@@ -12,7 +14,13 @@ import DataSourceHttpFetch, {
   DataSourceHttpResponse,
 } from "../../DataSource/HttpFetch";
 import BiRequestError from "./BiRequestError";
-import { BiSourceRead, BiSourceReader, collectBiSources } from "./BiSources";
+import {
+  BiSourceRead,
+  BiSourceReader,
+  buildBiDashboardUpstream,
+  collectBiSources,
+  getNamedBiTableSource,
+} from "./BiSources";
 import {
   BiTableRef,
   MAX_BI_NAME_LENGTH,
@@ -124,8 +132,9 @@ export interface BiDashboardRead {
    */
   refresh?: DataDashboardRefreshHistory | null | undefined;
   /*
-   * What it is built on, where its tool says (Power BI): its datasets, and
-   * where their data comes from. Left out where the tool does not say.
+   * What it is built on, where its tool says: its datasets, explores or
+   * models, and where their data comes from. Left out where the tool does
+   * not say.
    */
   upstream?: DataDashboardUpstream | undefined;
 }
@@ -421,6 +430,7 @@ export class MetabaseConnector {
         await get(`/api/dashboard/${encodeURIComponent(id)}`),
       );
       const refs: Array<BiTableRef> = [];
+      const cardSources: Array<DataBiSource> = [];
 
       for (const dashcard of [
         ...readArray(dashboard["dashcards"]),
@@ -436,23 +446,44 @@ export class MetabaseConnector {
           refs.push(table);
         }
 
+        const queryDatabase:
+          | {
+              database: string | null;
+              engine: string | null;
+              host: string | null;
+            }
+          | undefined = databases.get(readText(query["database"]));
+
+        if (queryDatabase) {
+          const source: DataBiSource | null = getNamedBiTableSource({
+            database: queryDatabase.database,
+            schema: null,
+            table: "",
+            engine: queryDatabase.engine,
+            host: queryDatabase.host,
+          });
+
+          if (source) {
+            cardSources.push(source);
+          }
+        }
+
         const native: string = readText(
           readObject(query["native"])["query"],
           100_000,
         );
 
         if (native) {
-          const database:
-            | {
-                database: string | null;
-                engine: string | null;
-                host: string | null;
-              }
-            | undefined = databases.get(readText(query["database"]));
-
-          refs.push(...readSqlTables(native, database || {}));
+          refs.push(...readSqlTables(native, queryDatabase || {}));
         }
       }
+
+      const uniqueRefs: Array<BiTableRef> = uniqueTables(refs);
+      const upstream: DataDashboardUpstream | undefined =
+        buildBiDashboardUpstream({
+          tables: uniqueRefs,
+          sources: cardSources,
+        });
 
       dashboards.push({
         externalId: id,
@@ -468,7 +499,8 @@ export class MetabaseConnector {
           readText(readObject(summary["creator"])["common_name"]) ||
           null,
         changedAt: readDate(dashboard["updated_at"] ?? summary["updated_at"]),
-        tables: uniqueTables(refs),
+        tables: uniqueRefs,
+        ...(upstream ? { upstream } : {}),
       });
     }
 
@@ -533,6 +565,8 @@ export class SupersetConnector {
           }),
         );
         const refs: Array<BiTableRef> = [];
+        const upstreamDatasets: Array<DataDashboardDataset> = [];
+        const seenDatasets: Set<string> = new Set();
 
         for (const datasetValue of readArray(datasets["result"])) {
           const dataset: JSONObject = readObject(datasetValue);
@@ -541,17 +575,58 @@ export class SupersetConnector {
             database: readText(database["database_name"]) || null,
             engine: readText(database["backend"]) || null,
           };
+          const datasetTables: Array<BiTableRef> = [];
           const sql: string = readText(dataset["sql"], 100_000);
+          const tableName: string = readText(dataset["table_name"]);
+          const schemaName: string | null = readText(dataset["schema"]) || null;
 
           if (sql) {
-            refs.push(...readSqlTables(sql, defaults));
-          } else if (readText(dataset["table_name"])) {
-            refs.push({
+            datasetTables.push(...readSqlTables(sql, defaults));
+          } else if (tableName) {
+            datasetTables.push({
               ...defaults,
-              schema: readText(dataset["schema"]) || null,
-              table: readText(dataset["table_name"]),
+              schema: schemaName,
+              table: tableName,
               host: null,
             });
+          }
+
+          refs.push(...datasetTables);
+
+          if (tableName) {
+            const datasetId: string = readText(dataset["id"]);
+            const workspace: string | null = schemaName || defaults.database;
+            const key: string = datasetId
+              ? `superset:${datasetId.toLowerCase()}`
+              : `${(workspace || "").toLowerCase()}|${tableName.toLowerCase()}`;
+
+            if (!seenDatasets.has(key)) {
+              seenDatasets.add(key);
+              const baseSource: DataBiSource | null = getNamedBiTableSource({
+                database: defaults.database,
+                schema: null,
+                table: "",
+                engine: defaults.engine,
+                host: null,
+              });
+              const datasetSources: Array<DataBiSource> = [
+                ...(baseSource ? [baseSource] : []),
+                ...datasetTables
+                  .map(getNamedBiTableSource)
+                  .filter(
+                    (source: DataBiSource | null): source is DataBiSource => {
+                      return source !== null;
+                    },
+                  ),
+              ];
+
+              upstreamDatasets.push({
+                id: datasetId ? `superset:${datasetId.toLowerCase()}` : null,
+                name: tableName,
+                workspace,
+                sources: datasetSources,
+              });
+            }
           }
         }
 
@@ -563,6 +638,12 @@ export class SupersetConnector {
           },
         );
         const path: string = readText(dashboard["url"], 1_000);
+        const uniqueRefs: Array<BiTableRef> = uniqueTables(refs);
+        const upstream: DataDashboardUpstream | undefined =
+          buildBiDashboardUpstream({
+            datasets: upstreamDatasets,
+            tables: uniqueRefs,
+          });
 
         dashboards.push({
           externalId: id,
@@ -573,7 +654,8 @@ export class SupersetConnector {
           folder: null,
           owner: owners.filter(Boolean)[0] || null,
           changedAt: readDate(dashboard["changed_on_utc"]),
-          tables: uniqueTables(refs),
+          tables: uniqueRefs,
+          ...(upstream ? { upstream } : {}),
         });
       }
 
@@ -678,6 +760,30 @@ export class TableauConnector {
           continue;
         }
 
+        const uniqueRefs: Array<BiTableRef> = uniqueTables(
+          readArray(dashboard["upstreamTables"])
+            .map((tableValue: unknown): BiTableRef | null => {
+              const table: JSONObject = readObject(tableValue);
+              const database: JSONObject = readObject(table["database"]);
+              const name: string = readText(table["name"]);
+
+              return name
+                ? {
+                    database: readText(database["name"]) || null,
+                    schema: readText(table["schema"]) || null,
+                    table: name,
+                    engine: readText(database["connectionType"]) || null,
+                    host: null,
+                  }
+                : null;
+            })
+            .filter((ref: BiTableRef | null): ref is BiTableRef => {
+              return ref !== null;
+            }),
+        );
+        const upstream: DataDashboardUpstream | undefined =
+          buildBiDashboardUpstream({ tables: uniqueRefs });
+
         dashboards.push({
           externalId: id,
           name: readText(dashboard["name"]) || id,
@@ -687,27 +793,8 @@ export class TableauConnector {
           folder: readText(workbook["projectName"]) || null,
           owner: readText(readObject(workbook["owner"])["name"]) || null,
           changedAt: readDate(dashboard["updatedAt"]),
-          tables: uniqueTables(
-            readArray(dashboard["upstreamTables"])
-              .map((tableValue: unknown): BiTableRef | null => {
-                const table: JSONObject = readObject(tableValue);
-                const database: JSONObject = readObject(table["database"]);
-                const name: string = readText(table["name"]);
-
-                return name
-                  ? {
-                      database: readText(database["name"]) || null,
-                      schema: readText(table["schema"]) || null,
-                      table: name,
-                      engine: readText(database["connectionType"]) || null,
-                      host: null,
-                    }
-                  : null;
-              })
-              .filter((ref: BiTableRef | null): ref is BiTableRef => {
-                return ref !== null;
-              }),
-          ),
+          tables: uniqueRefs,
+          ...(upstream ? { upstream } : {}),
         });
       }
 
@@ -805,6 +892,7 @@ export class LookerConnector {
         ),
       );
       const refs: Array<BiTableRef> = [];
+      const seenExplores: Map<string, DataDashboardDataset> = new Map();
 
       for (const elementValue of readArray(dashboard["dashboard_elements"])) {
         const element: JSONObject = readObject(elementValue);
@@ -823,9 +911,31 @@ export class LookerConnector {
             if (ref) {
               refs.push(ref);
             }
+
+            const exploreKey: string = `${model.toLowerCase()}\u0000${explore.toLowerCase()}`;
+
+            if (!seenExplores.has(exploreKey)) {
+              const source: DataBiSource | null = ref
+                ? getNamedBiTableSource(ref)
+                : null;
+
+              seenExplores.set(exploreKey, {
+                id: `looker:${model.toLowerCase()}/${explore.toLowerCase()}`,
+                name: explore,
+                workspace: model,
+                sources: source ? [source] : [],
+              });
+            }
           }
         }
       }
+
+      const uniqueRefs: Array<BiTableRef> = uniqueTables(refs);
+      const upstream: DataDashboardUpstream | undefined =
+        buildBiDashboardUpstream({
+          datasets: Array.from(seenExplores.values()),
+          tables: uniqueRefs,
+        });
 
       dashboards.push({
         externalId: id,
@@ -834,7 +944,8 @@ export class LookerConnector {
         folder: readText(readObject(dashboard["folder"])["name"]) || null,
         owner: readText(dashboard["user_name"]) || null,
         changedAt: readDate(dashboard["updated_at"]),
-        tables: uniqueTables(refs),
+        tables: uniqueRefs,
+        ...(upstream ? { upstream } : {}),
       });
     }
 
@@ -1320,8 +1431,32 @@ export class HightouchConnector {
         models.get(readText(sync["modelId"])) || ({} as JSONObject);
       const destination: JSONObject =
         destinations.get(readText(sync["destinationId"])) || ({} as JSONObject);
-      const from: string = readText(model["name"]) || readText(sync["slug"]);
+      const modelName: string = readText(model["name"]);
+      const modelId: string = readText(model["id"]);
+      const from: string = modelName || readText(sync["slug"]);
       const to: string = readText(destination["name"]);
+      const uniqueRefs: Array<BiTableRef> = uniqueTables(
+        readHightouchModelTables(model),
+      );
+      const modelSources: Array<DataBiSource> = uniqueRefs
+        .map(getNamedBiTableSource)
+        .filter((source: DataBiSource | null): source is DataBiSource => {
+          return source !== null;
+        });
+      const upstream: DataDashboardUpstream | undefined =
+        buildBiDashboardUpstream({
+          datasets: modelName
+            ? [
+                {
+                  id: modelId ? `hightouch:${modelId.toLowerCase()}` : null,
+                  name: modelName,
+                  workspace: null,
+                  sources: modelSources,
+                },
+              ]
+            : [],
+          tables: uniqueRefs,
+        });
 
       return {
         externalId: readText(sync["id"]),
@@ -1330,7 +1465,8 @@ export class HightouchConnector {
         folder: REVERSE_ETL_FOLDER,
         owner: null,
         changedAt: readDate(sync["lastRunAt"]),
-        tables: uniqueTables(readHightouchModelTables(model)),
+        tables: uniqueRefs,
+        ...(upstream ? { upstream } : {}),
       };
     });
   }
@@ -1398,6 +1534,26 @@ export function readCensusSync(sync: JSONObject): BiDashboardRead {
   const to: string = readText(
     readObject(sync["destination_attributes"])["object"],
   );
+  const tables: Array<BiTableRef> = table
+    ? [
+        {
+          database: readText(source["table_catalog"]) || null,
+          schema: readText(source["table_schema"]) || null,
+          table,
+          engine: null,
+          host: null,
+        },
+      ]
+    : [];
+  const sourceType: string = readText(source["type"]).toLowerCase();
+  const modelName: string =
+    !table && sourceType === "model" ? readText(source["name"]) : "";
+  const upstream: DataDashboardUpstream | undefined = buildBiDashboardUpstream({
+    datasets: modelName
+      ? [{ id: null, name: modelName, workspace: null, sources: [] }]
+      : [],
+    tables,
+  });
 
   return {
     externalId: readText(sync["id"]),
@@ -1406,17 +1562,8 @@ export function readCensusSync(sync: JSONObject): BiDashboardRead {
     folder: REVERSE_ETL_FOLDER,
     owner: null,
     changedAt: readDate(sync["updated_at"]),
-    tables: table
-      ? [
-          {
-            database: readText(source["table_catalog"]) || null,
-            schema: readText(source["table_schema"]) || null,
-            table,
-            engine: null,
-            host: null,
-          },
-        ]
-      : [],
+    tables,
+    ...(upstream ? { upstream } : {}),
   };
 }
 

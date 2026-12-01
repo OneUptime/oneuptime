@@ -78,6 +78,17 @@ describe("Hightouch", () => {
     expect(sync?.tables[0]?.schema).toBe("public");
     expect(sync?.tables[0]?.table).toBe("orders");
     expect(sync?.changedAt).toEqual(new Date("2026-11-04T11:00:00Z"));
+    expect(sync?.upstream).toEqual({
+      datasets: [
+        {
+          id: "hightouch:1",
+          name: "Orders",
+          workspace: null,
+          sources: [],
+        },
+      ],
+      sources: [],
+    });
     expect(asked[0]?.headers?.["Authorization"]).toBe("Bearer key");
   });
 
@@ -157,26 +168,51 @@ describe("Census", () => {
         host: null,
       },
     ]);
+    expect(sync.upstream).toEqual({
+      datasets: [],
+      sources: [
+        {
+          type: "Database",
+          engine: null,
+          server: null,
+          database: "data_mart",
+          location: null,
+        },
+      ],
+    });
   });
 
   test("with no label, it says where the rows go", () => {
-    expect(
-      readCensusSync({
-        id: 1,
-        source_attributes: { object: { type: "table", table_name: "events" } },
-        destination_attributes: { object: "lead" },
-      } as unknown as JSONObject).name,
-    ).toBe("events to lead");
+    const sync: BiDashboardRead = readCensusSync({
+      id: 1,
+      source_attributes: { object: { type: "table", table_name: "events" } },
+      destination_attributes: { object: "lead" },
+    } as unknown as JSONObject);
+
+    expect(sync.name).toBe("events to lead");
+    // No catalog/engine/host: never emit a bare unnamed "Database" source.
+    expect(sync.upstream).toBeUndefined();
   });
 
-  test("a source that is not a table names none", () => {
-    expect(
-      readCensusSync({
-        id: 1,
-        label: "A model",
-        source_attributes: { object: { type: "model", name: "signups" } },
-      } as unknown as JSONObject).tables,
-    ).toEqual([]);
+  test("a source that is not a table names none, but records its model upstream", () => {
+    const sync: BiDashboardRead = readCensusSync({
+      id: 1,
+      label: "A model",
+      source_attributes: { object: { type: "model", name: "signups" } },
+    } as unknown as JSONObject);
+
+    expect(sync.tables).toEqual([]);
+    expect(sync.upstream).toEqual({
+      datasets: [
+        {
+          id: null,
+          name: "signups",
+          workspace: null,
+          sources: [],
+        },
+      ],
+      sources: [],
+    });
   });
 
   test("it pages by next_page, in the region it is told", async () => {
