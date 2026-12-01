@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "インスタンス取り込み欠損期間一覧",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "このインスタンスが保存できなかったテレメトリを受信した期間の内部記録です。",
   "Is Password Generated": "生成されたパスワードか",
-  "Last Lost At": "最終欠損日時"
+  "Last Lost At": "最終欠損日時",
+  "I have checked this tool and know it only reads.": "このツールを確認し、読み取りのみを行うことを把握しています。",
+  "It runs whatever its {{word}} argument says.": "引数 {{word}} で指定されたものを何でも実行します。",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "引数 {{argument}} で「{{word}}」を指示できます。",
+  "Its {{word}} argument can make it change things.": "引数 {{word}} によって変更を加える可能性があります。",
+  "This tool looks like it may change things": "このツールは何かを変更する可能性があります",
+  "“{{word}}” in its name suggests it may change things.": "名前に含まれる「{{word}}」は、何かを変更する可能性を示しています。"
 }

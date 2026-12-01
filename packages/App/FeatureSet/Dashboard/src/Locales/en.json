@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "Instance Ingest Loss Periods",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Internal record of the stretches of time this instance received telemetry it could not store.",
   "Is Password Generated": "Is Password Generated",
-  "Last Lost At": "Last Lost At"
+  "Last Lost At": "Last Lost At",
+  "I have checked this tool and know it only reads.": "I have checked this tool and know it only reads.",
+  "It runs whatever its {{word}} argument says.": "It runs whatever its {{word}} argument says.",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "Its {{argument}} argument can ask it to “{{word}}”.",
+  "Its {{word}} argument can make it change things.": "Its {{word}} argument can make it change things.",
+  "This tool looks like it may change things": "This tool looks like it may change things",
+  "“{{word}}” in its name suggests it may change things.": "“{{word}}” in its name suggests it may change things."
 }

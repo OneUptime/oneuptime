@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "实例摄取丢失时间段列表",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "记录此实例接收到但无法存储的遥测数据的时间段的内部记录。",
   "Is Password Generated": "是否为生成的密码",
-  "Last Lost At": "最后丢失时间"
+  "Last Lost At": "最后丢失时间",
+  "I have checked this tool and know it only reads.": "我已检查此工具，确定它只进行读取。",
+  "It runs whatever its {{word}} argument says.": "它会执行其 {{word}} 参数指定的任何内容。",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "其 {{argument}} 参数可以要求它执行“{{word}}”。",
+  "Its {{word}} argument can make it change things.": "其 {{word}} 参数可能使它做出更改。",
+  "This tool looks like it may change things": "此工具似乎可能会更改内容",
+  "“{{word}}” in its name suggests it may change things.": "其名称中的“{{word}}”表明它可能会做出更改。"
 }

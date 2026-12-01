@@ -169,11 +169,12 @@ const SERVER_IDS = {
 };
 
 /*
- * kAgent's tool server as Test connection stores it (#11081): its tools say
- * nothing about themselves, so each counts as one that may change
+ * kAgent's tool server as Test connection stores it (#11081, #11841): its
+ * tools say nothing about themselves, so each counts as one that may change
  * something until a Project Admin marks it read-only. Each keeps the
- * fingerprint of its definition and its arguments; k8s_delete_resource can
- * never be marked, as its name says it deletes.
+ * fingerprint of its definition and its arguments; invoke_agent and
+ * k8s_delete_resource carry a caution, so the dialog warns and asks for
+ * explicit confirmation before marking.
  */
 const KAGENT_TOOLS = [
   {
@@ -205,11 +206,19 @@ const KAGENT_TOOLS = [
     argumentNames: ["namespace"],
   },
   {
+    name: "invoke_agent",
+    description: "Invoke a kAgent agent with a task.",
+    readsOnly: false,
+    fingerprint: "5".repeat(64),
+    markCaution: { kind: "NameSaysItChanges", word: "invoke" },
+    argumentNames: ["agent", "task", "session_id"],
+  },
+  {
     name: "k8s_delete_resource",
     description: "Delete a Kubernetes resource",
     readsOnly: false,
     fingerprint: "4".repeat(64),
-    markRefusal: { kind: "NameSaysItChanges", word: "delete" },
+    markCaution: { kind: "NameSaysItChanges", word: "delete" },
     argumentNames: ["resource_type", "resource_name", "namespace"],
   },
 ];

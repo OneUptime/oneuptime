@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "인스턴스 수집 손실 기간 목록",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "이 인스턴스가 저장할 수 없는 텔레메트리를 수신한 시간 구간의 내부 기록입니다.",
   "Is Password Generated": "생성된 비밀번호 여부",
-  "Last Lost At": "마지막 손실 시각"
+  "Last Lost At": "마지막 손실 시각",
+  "I have checked this tool and know it only reads.": "이 도구를 확인했으며 읽기만 수행한다는 것을 알고 있습니다.",
+  "It runs whatever its {{word}} argument says.": "{{word}} 인수가 지정하는 것은 무엇이든 실행합니다.",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "{{argument}} 인수로 “{{word}}”을(를) 요청할 수 있습니다.",
+  "Its {{word}} argument can make it change things.": "{{word}} 인수로 인해 무언가를 변경할 수 있습니다.",
+  "This tool looks like it may change things": "이 도구는 무언가를 변경할 수 있어 보입니다",
+  "“{{word}}” in its name suggests it may change things.": "이름의 “{{word}}”은(는) 무언가를 변경할 수 있음을 시사합니다."
 }
