@@ -99,6 +99,9 @@ const KEYS: ReadonlyArray<string> = [
   "{{count}} groups unavailable_one",
   // SNMP and a server.
   "OID Responses",
+  "ICMP Reachability",
+  "ICMP Response Time",
+  "Ping Error",
   "Network Interfaces ({{count}})",
   "Errors/s",
   "Interface walk failed:",
@@ -494,7 +497,7 @@ const GROUPS: Array<SummaryGroup> = [
     labels: ["Rows Truncated", "Yes (result capped)", "Execution Time"],
   },
   {
-    name: "an SNMP device's OIDs",
+    name: "an SNMP device's OIDs and ICMP ping",
     draw: (): React.ReactElement => {
       return (
         <SnmpMonitorView
@@ -506,11 +509,24 @@ const GROUPS: Array<SummaryGroup> = [
                 { oid: "1.3.6.1.2.1.1.5.0", value: "core-switch-1" },
               ],
             } as never,
+            pingResponse: {
+              packetsSent: 0,
+              packetsReceived: 0,
+              packetLossPercent: 100,
+              isReachable: false,
+              failureCause: "No ICMP echo reply from 10.249.62.11 (2 sent)",
+            },
           })}
         />
       );
     },
-    labels: ["OID Responses"],
+    labels: [
+      "OID Responses",
+      "ICMP Reachability",
+      "ICMP Response Time",
+      "Packet Loss",
+      "Ping Error",
+    ],
   },
   {
     name: "an SNMP device's interfaces",
