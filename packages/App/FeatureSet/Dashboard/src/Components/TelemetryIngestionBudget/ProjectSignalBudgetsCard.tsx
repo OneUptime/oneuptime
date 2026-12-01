@@ -35,7 +35,6 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
-  Fragment,
   FunctionComponent,
   ReactElement,
   useCallback,
@@ -504,7 +503,7 @@ export const ProjectSignalBudgetsModal: FunctionComponent<
                         })}
                       </span>
                     ) : (
-                      <span className="text-xs text-gray-400 tabular-nums">
+                      <span className="text-xs text-gray-500 tabular-nums">
                         {translator.translateTemplate("Max {{limit}}", {
                           limit: `${TELEMETRY_INGESTION_BUDGET_MAX_DAILY_GB.toLocaleString("en-US")}\u00A0GB`,
                         })}
@@ -652,105 +651,101 @@ const ProjectSignalBudgetsCard: FunctionComponent<ComponentProps> = (
     : [];
 
   return (
-    <Fragment>
-      <div data-testid={PROJECT_SIGNAL_BUDGETS_TEST_ID}>
-        <Card
-          title={PROJECT_SIGNAL_BUDGETS_CARD_TITLE}
-          description={PROJECT_SIGNAL_BUDGETS_CARD_DESCRIPTION}
-          buttons={buttons}
-        >
-          {isLoading ? (
-            <DetailListSkeleton fields={5} />
-          ) : loadError ? (
-            <ErrorMessage
-              message={loadError}
-              onRefreshClick={() => {
-                void loadValues();
-              }}
-            />
-          ) : (
-            <div className="space-y-4">
-              {totalDailyBytes !== null ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-sm">
-                  <div className="font-medium text-gray-900 tabular-nums">
-                    {translator.translateTemplate(
-                      "Project total daily budget: {{total}}",
-                      {
-                        total: formatTelemetryIngestionBudgetBytes(
-                          totalDailyBytes,
-                          translator,
-                        ),
-                      },
-                    )}
-                  </div>
-                  <div className="text-gray-600 tabular-nums">
-                    {savedAllocatedGB > 0
-                      ? translator.translateTemplate(
-                          "{{allocated}} allocated across signals",
-                          {
-                            allocated: formatTelemetryIngestionBudgetBytes(
-                              telemetryIngestionBudgetGBToBytes(
-                                savedAllocatedGB,
-                              ),
-                              translator,
-                            ),
-                          },
-                        )
-                      : translator.translateText(
-                          "All signals share the project total",
-                        )}
-                  </div>
+    <div data-testid={PROJECT_SIGNAL_BUDGETS_TEST_ID}>
+      <Card
+        title={PROJECT_SIGNAL_BUDGETS_CARD_TITLE}
+        description={PROJECT_SIGNAL_BUDGETS_CARD_DESCRIPTION}
+        buttons={buttons}
+      >
+        {isLoading ? (
+          <DetailListSkeleton fields={5} />
+        ) : loadError ? (
+          <ErrorMessage
+            message={loadError}
+            onRefreshClick={() => {
+              void loadValues();
+            }}
+          />
+        ) : (
+          <div className="space-y-4">
+            {totalDailyBytes !== null ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-sm">
+                <div className="font-medium text-gray-900 tabular-nums">
+                  {translator.translateTemplate(
+                    "Project total daily budget: {{total}}",
+                    {
+                      total: formatTelemetryIngestionBudgetBytes(
+                        totalDailyBytes,
+                        translator,
+                      ),
+                    },
+                  )}
                 </div>
-              ) : (
-                <></>
+                <div className="text-gray-600 tabular-nums">
+                  {savedAllocatedGB > 0
+                    ? translator.translateTemplate(
+                        "{{allocated}} allocated across signals",
+                        {
+                          allocated: formatTelemetryIngestionBudgetBytes(
+                            telemetryIngestionBudgetGBToBytes(savedAllocatedGB),
+                            translator,
+                          ),
+                        },
+                      )
+                    : translator.translateText(
+                        "All signals share the project total",
+                      )}
+                </div>
+              </div>
+            ) : (
+              <></>
+            )}
+
+            <dl className="divide-y divide-gray-100">
+              {TELEMETRY_INGESTION_BUDGET_SIGNALS.map(
+                (signal: TelemetryIngestionBudgetSignal): ReactElement => {
+                  const valueGB: number | null = values[signal];
+                  const ceiling: SignalBudgetCeiling =
+                    ceilings.bySignal[signal];
+
+                  return (
+                    <div
+                      key={signal}
+                      data-testid={`project-signal-budget-row-${signal}`}
+                      className="flex items-center justify-between gap-4 py-2.5 text-sm"
+                    >
+                      <dt className="font-medium text-gray-900">
+                        {getTelemetryUsageSignalTitle(signal, translator)}
+                      </dt>
+                      <dd className="text-right tabular-nums">
+                        {valueGB !== null ? (
+                          <span className="font-medium text-gray-900">
+                            {translator.translateTemplate(
+                              "{{amount}} per day",
+                              {
+                                amount: formatTelemetryIngestionBudgetBytes(
+                                  telemetryIngestionBudgetGBToBytes(valueGB),
+                                  translator,
+                                ),
+                              },
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-gray-500">
+                            {ceiling.maxBytes !== null
+                              ? translator.translateText("Shared pool")
+                              : translator.translateText("No separate limit")}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                  );
+                },
               )}
-
-              <dl className="divide-y divide-gray-100">
-                {TELEMETRY_INGESTION_BUDGET_SIGNALS.map(
-                  (signal: TelemetryIngestionBudgetSignal): ReactElement => {
-                    const valueGB: number | null = values[signal];
-                    const ceiling: SignalBudgetCeiling =
-                      ceilings.bySignal[signal];
-
-                    return (
-                      <div
-                        key={signal}
-                        data-testid={`project-signal-budget-row-${signal}`}
-                        className="flex items-center justify-between gap-4 py-2.5 text-sm"
-                      >
-                        <dt className="font-medium text-gray-900">
-                          {getTelemetryUsageSignalTitle(signal, translator)}
-                        </dt>
-                        <dd className="text-right tabular-nums">
-                          {valueGB !== null ? (
-                            <span className="font-medium text-gray-900">
-                              {translator.translateTemplate(
-                                "{{amount}} per day",
-                                {
-                                  amount: formatTelemetryIngestionBudgetBytes(
-                                    telemetryIngestionBudgetGBToBytes(valueGB),
-                                    translator,
-                                  ),
-                                },
-                              )}
-                            </span>
-                          ) : (
-                            <span className="text-gray-400">
-                              {ceiling.maxBytes !== null
-                                ? translator.translateText("Shared pool")
-                                : translator.translateText("No separate limit")}
-                            </span>
-                          )}
-                        </dd>
-                      </div>
-                    );
-                  },
-                )}
-              </dl>
-            </div>
-          )}
-        </Card>
-      </div>
+            </dl>
+          </div>
+        )}
+      </Card>
 
       {isLocalModalOpen && projectId ? (
         <ProjectSignalBudgetsModal
@@ -771,7 +766,7 @@ const ProjectSignalBudgetsCard: FunctionComponent<ComponentProps> = (
       ) : (
         <></>
       )}
-    </Fragment>
+    </div>
   );
 };
 
