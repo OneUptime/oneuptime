@@ -207,6 +207,9 @@
     },
     "react-big-calendar": {
       "moment-timezone": "$moment-timezone"
+    },
+    "engine.io-client": {
+      "ws": "^8.23.0"
     }
   }
 }
