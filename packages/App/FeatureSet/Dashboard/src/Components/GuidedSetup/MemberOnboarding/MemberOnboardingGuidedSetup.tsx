@@ -1167,7 +1167,7 @@ const MemberOnboardingGuidedSetup: FunctionComponent = (): ReactElement => {
             className="text-sm text-red-600"
             data-testid="member-onboarding-phone-error"
           >
-            {stepError}
+            <ErrorInSentence message={stepError} showWhereToLook={true} />
           </p>
         ) : (
           <></>
@@ -1337,7 +1337,7 @@ const MemberOnboardingGuidedSetup: FunctionComponent = (): ReactElement => {
             className="text-sm text-red-600"
             data-testid="member-onboarding-workspace-error"
           >
-            {stepError}
+            <ErrorInSentence message={stepError} showWhereToLook={true} />
           </p>
         ) : (
           <></>
