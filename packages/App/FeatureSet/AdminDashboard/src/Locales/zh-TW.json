@@ -342,8 +342,14 @@
         "dailyEditButton": "編輯每日預算",
         "rateCardTitle": "此專案的速率限制",
         "rateCardDescription": "選填。此專案自己的每個訊號的速率限制，用來取代執行個體預設值。訊號留空則使用執行個體預設值，輸入 0 則表示無限制。",
-        "rateEditButton": "編輯速率限制"
-      }
+        "rateEditButton": "編輯速率限制",
+        "totalCardTitle": "此專案的總預算",
+        "totalCardDescription": "此專案所有遙測訊號的統一總預算，取代執行個體預設值。留空則使用執行個體預設值，輸入 0 表示不限制。",
+        "totalEditButton": "編輯總預算"
+      },
+      "telemetryRetentionCardTitle": "遙測資料保留限制",
+      "telemetryRetentionCardDescription": "選填的專案層級例外，用於覆蓋伺服器層級的最大遙測保留天數。留空則繼承伺服器上限，輸入 0 表示不限制。",
+      "telemetryRetentionEditButton": "編輯保留限制"
     },
     "projectSubscription": {
       "title": "專案訂閱",
@@ -675,7 +681,10 @@
         "metricEditButton": "編輯設定",
         "usageCardTitle": "遙測使用量保留",
         "usageCardDescription": "每個專案的每日遙測使用量保留多長時間，無論是否啟用計費。",
-        "usageEditButton": "編輯遙測使用量保留"
+        "usageEditButton": "編輯遙測使用量保留",
+        "telemetryCardTitle": "遙測",
+        "telemetryCardDescription": "設定伺服器層級的最大遙測保留天數與新專案的預設保留天數。適用於日誌、追蹤、指標、效能分析與安全事件。",
+        "telemetryEditButton": "編輯遙測保留限制"
       },
       "llmProviders": {
         "bannerTitle": "需要協助設定 LLM 供應商嗎?",
@@ -693,7 +702,10 @@
         "resetEditButton": "編輯警告與重設",
         "rateCardTitle": "預設速率限制",
         "rateCardDescription": "選填。每個專案傳送每個訊號的最快速度，這樣一次突發流量就無法在幾分鐘內用完一天的預算。超過此速率的請求會收到 429 回應並被重試。訊號留空則表示無限制。",
-        "rateEditButton": "編輯預設速率限制"
+        "rateEditButton": "編輯預設速率限制",
+        "totalCardTitle": "預設總預算",
+        "totalCardDescription": "選填。為每個專案的所有遙測訊號設定統一的每日總預算與速率限制。專案自身設定優先。留空表示不限制。",
+        "totalEditButton": "編輯預設總預算"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "請輸入有效的 URL。",
   "Optional display text": "選填顯示文字",
   "Remove image": "移除圖片",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首輸入 #、-、1.、[] 或 > 後按空白鍵，即可邊輸入邊格式化。"
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首輸入 #、-、1.、[] 或 > 後按空白鍵，即可邊輸入邊格式化。",
+  "All Signals": "所有訊號",
+  "Set by project admin": "由專案管理員設定",
+  "All Signals (GB per day)": "所有訊號（GB/天）",
+  "All Signals (MB per second)": "所有訊號（MB/秒）",
+  "Maximum Telemetry Retention (Days)": "最大遙測保留天數",
+  "Default Telemetry Retention (Days)": "預設遙測保留天數",
+  "Server maximum": "伺服器上限",
+  "15 (default)": "15（預設）",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "任何專案保留日誌、追蹤、指標、效能分析與安全事件的最長天數。留空表示不限制。",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "新專案的初始保留天數，不能超過最大值。留空表示 15 天。",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "留空以繼承伺服器上限，或輸入 0 表示此專案不受限制。"
 }

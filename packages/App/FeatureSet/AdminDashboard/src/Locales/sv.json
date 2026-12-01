@@ -342,8 +342,14 @@
         "dailyEditButton": "Redigera dagliga budgetar",
         "rateCardTitle": "Hastighetsgränser för det här projektet",
         "rateCardDescription": "Valfritt. Det här projektets egen hastighetsgräns för varje signal, i stället för instansens standard. Lämna en signal tom för instansens standard, eller ange 0 för ingen gräns.",
-        "rateEditButton": "Redigera hastighetsgränser"
-      }
+        "rateEditButton": "Redigera hastighetsgränser",
+        "totalCardTitle": "Totalbudget för det här projektet",
+        "totalCardDescription": "Det här projektets egen samlade budget för alla telemetrisignaler i stället för instansens standard. Lämna tomt för instansstandard eller ange 0 för ingen gräns.",
+        "totalEditButton": "Redigera totalbudget"
+      },
+      "telemetryRetentionCardTitle": "Gräns för lagring av telemetridata",
+      "telemetryRetentionCardDescription": "Valfritt undantag för det här projektet från serverns maximala telemetrilagring. Lämna tomt för serverns maxgräns eller ange 0 för ingen gräns.",
+      "telemetryRetentionEditButton": "Redigera lagringsgräns"
     },
     "projectSubscription": {
       "title": "Projektprenumeration",
@@ -675,7 +681,10 @@
         "metricEditButton": "Redigera inställningar",
         "usageCardTitle": "Bevarande av telemetrianvändning",
         "usageCardDescription": "Hur länge varje projekts dagliga telemetrianvändning bevaras, med fakturering på eller av.",
-        "usageEditButton": "Redigera bevarande av telemetrianvändning"
+        "usageEditButton": "Redigera bevarande av telemetrianvändning",
+        "telemetryCardTitle": "Telemetri",
+        "telemetryCardDescription": "Ange en serveromfattande maximal lagringstid för telemetri och standardlagring för nya projekt. Gäller loggar, spår, mätvärden, profiler och säkerhetshändelser.",
+        "telemetryEditButton": "Redigera lagringsgränser för telemetri"
       },
       "llmProviders": {
         "bannerTitle": "Behöver du hjälp med att konfigurera LLM-leverantörer?",
@@ -693,7 +702,10 @@
         "resetEditButton": "Redigera varning och återställning",
         "rateCardTitle": "Standardhastighetsgränser",
         "rateCardDescription": "Valfritt. Det snabbaste varje projekt får skicka varje signal, så att en enda topp inte kan förbruka en dags budget på några minuter. Snabbare begäranden besvaras med 429 och skickas igen. Lämna en signal tom för ingen gräns.",
-        "rateEditButton": "Redigera standardhastighetsgränser"
+        "rateEditButton": "Redigera standardhastighetsgränser",
+        "totalCardTitle": "Standard totalbudget",
+        "totalCardDescription": "Valfritt. En gemensam dagsbudget och hastighetsgräns för alla telemetrisignaler i varje projekt. Projektets egen inställning gäller först. Lämna tomt för ingen gräns.",
+        "totalEditButton": "Redigera standard totalbudget"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "Ange en giltig URL.",
   "Optional display text": "Valfri visningstext",
   "Remove image": "Ta bort bild",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Börja en rad med #, -, 1., [] eller > följt av mellanslag för att formatera medan du skriver."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Börja en rad med #, -, 1., [] eller > följt av mellanslag för att formatera medan du skriver.",
+  "All Signals": "Alla signaler",
+  "Set by project admin": "Angivet av projektadministratör",
+  "All Signals (GB per day)": "Alla signaler (GB per dag)",
+  "All Signals (MB per second)": "Alla signaler (MB per sekund)",
+  "Maximum Telemetry Retention (Days)": "Maximal telemetrilagring (dagar)",
+  "Default Telemetry Retention (Days)": "Standard telemetrilagring (dagar)",
+  "Server maximum": "Serverns maxgräns",
+  "15 (default)": "15 (standard)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "Längsta tid ett projekt får behålla loggar, spår, mätvärden, profiler och säkerhetshändelser. Lämna tomt för ingen gräns.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "Vad nya projekt startar med. Kan inte överstiga maxgränsen. Lämna tomt för 15 dagar.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "Lämna tomt för att ärva serverns maxgräns, eller ange 0 för ingen gräns i det här projektet."
 }

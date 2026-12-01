@@ -342,8 +342,14 @@
         "dailyEditButton": "Editar presupuestos diarios",
         "rateCardTitle": "Límites de frecuencia de este proyecto",
         "rateCardDescription": "Opcional. El límite de frecuencia propio de este proyecto para cada señal, en lugar del predeterminado de la instancia. Deje una señal vacía para usar el predeterminado de la instancia, o escriba 0 para no tener límite.",
-        "rateEditButton": "Editar límites de frecuencia"
-      }
+        "rateEditButton": "Editar límites de frecuencia",
+        "totalCardTitle": "Presupuesto total para este proyecto",
+        "totalCardDescription": "El presupuesto combinado propio de este proyecto para todas las señales de telemetría, en lugar del valor predeterminado de la instancia. Déjelo vacío para el predeterminado o escriba 0 para sin límite.",
+        "totalEditButton": "Editar presupuesto total"
+      },
+      "telemetryRetentionCardTitle": "Límite de retención de datos de telemetría",
+      "telemetryRetentionCardDescription": "Excepción opcional por proyecto al máximo de retención de telemetría del servidor. Déjelo vacío para usar el máximo del servidor o escriba 0 para sin límite.",
+      "telemetryRetentionEditButton": "Editar límite de retención"
     },
     "projectSubscription": {
       "title": "Suscripción del proyecto",
@@ -675,7 +681,10 @@
         "metricEditButton": "Editar ajustes",
         "usageCardTitle": "Retención del uso de telemetría",
         "usageCardDescription": "Cuánto tiempo se conserva el uso diario de telemetría de cada proyecto, con la facturación activada o desactivada.",
-        "usageEditButton": "Editar retención del uso de telemetría"
+        "usageEditButton": "Editar retención del uso de telemetría",
+        "telemetryCardTitle": "Telemetría",
+        "telemetryCardDescription": "Establezca una retención máxima de telemetría para todo el servidor y la retención predeterminada para nuevos proyectos. Se aplica a registros, trazas, métricas, perfiles y eventos de seguridad.",
+        "telemetryEditButton": "Editar límites de retención de telemetría"
       },
       "llmProviders": {
         "bannerTitle": "¿Necesita ayuda para configurar los proveedores LLM?",
@@ -693,7 +702,10 @@
         "resetEditButton": "Editar advertencia y restablecimiento",
         "rateCardTitle": "Límites de frecuencia predeterminados",
         "rateCardDescription": "Opcional. La velocidad máxima a la que cada proyecto puede enviar cada señal, para que una ráfaga no pueda agotar en minutos el presupuesto de un día. Las solicitudes más rápidas reciben un 429 y se reintentan. Deje una señal vacía para no tener límite.",
-        "rateEditButton": "Editar límites de frecuencia predeterminados"
+        "rateEditButton": "Editar límites de frecuencia predeterminados",
+        "totalCardTitle": "Presupuesto total predeterminado",
+        "totalCardDescription": "Opcional. Un presupuesto diario y un límite de tasa combinados para todas las señales de telemetría de cada proyecto. La configuración propia del proyecto prevalece. Déjelo vacío para no aplicar límite.",
+        "totalEditButton": "Editar presupuesto total predeterminado"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "Introduce una URL válida.",
   "Optional display text": "Texto visible opcional",
   "Remove image": "Eliminar imagen",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Empieza una línea con #, -, 1., [] o > seguido de Espacio para dar formato mientras escribes."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Empieza una línea con #, -, 1., [] o > seguido de Espacio para dar formato mientras escribes.",
+  "All Signals": "Todas las señales",
+  "Set by project admin": "Fijado por el administrador del proyecto",
+  "All Signals (GB per day)": "Todas las señales (GB por día)",
+  "All Signals (MB per second)": "Todas las señales (MB por segundo)",
+  "Maximum Telemetry Retention (Days)": "Retención máxima de telemetría (días)",
+  "Default Telemetry Retention (Days)": "Retención predeterminada de telemetría (días)",
+  "Server maximum": "Máximo del servidor",
+  "15 (default)": "15 (predeterminado)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "El máximo de tiempo que cualquier proyecto puede conservar registros, trazas, métricas, perfiles y eventos de seguridad. Déjelo vacío para sin límite.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "Valor inicial de los nuevos proyectos. No puede superar el máximo. Déjelo vacío para 15 días.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "Déjelo vacío para heredar el máximo del servidor o escriba 0 para no aplicar límite a este proyecto."
 }

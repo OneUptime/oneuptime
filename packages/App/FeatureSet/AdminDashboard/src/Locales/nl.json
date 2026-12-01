@@ -342,8 +342,14 @@
         "dailyEditButton": "Dagbudgetten bewerken",
         "rateCardTitle": "Snelheidslimieten voor dit project",
         "rateCardDescription": "Optioneel. De eigen snelheidslimiet van dit project voor elk signaal, in plaats van de instantiestandaard. Laat een signaal leeg voor de instantiestandaard, of vul 0 in voor geen limiet.",
-        "rateEditButton": "Snelheidslimieten bewerken"
-      }
+        "rateEditButton": "Snelheidslimieten bewerken",
+        "totalCardTitle": "Totaalbudget voor dit project",
+        "totalCardDescription": "Het eigen gecombineerde budget van dit project voor alle telemetriesignalen, in plaats van de standaard van de instantie. Laat leeg voor de standaard, of vul 0 in voor geen limiet.",
+        "totalEditButton": "Totaalbudget bewerken"
+      },
+      "telemetryRetentionCardTitle": "Limiet voor telemetriedatabewaring",
+      "telemetryRetentionCardDescription": "Optionele uitzondering per project op het serverbrede maximum voor telemetriebewaring. Laat leeg voor het servermaximum of vul 0 in voor geen limiet.",
+      "telemetryRetentionEditButton": "Bewaartermijnlimiet bewerken"
     },
     "projectSubscription": {
       "title": "Abonnement van het project",
@@ -675,7 +681,10 @@
         "metricEditButton": "Instellingen bewerken",
         "usageCardTitle": "Bewaring van telemetriegebruik",
         "usageCardDescription": "Hoe lang het dagelijkse telemetriegebruik van elk project wordt bewaard, met facturering aan of uit.",
-        "usageEditButton": "Bewaring van telemetriegebruik bewerken"
+        "usageEditButton": "Bewaring van telemetriegebruik bewerken",
+        "telemetryCardTitle": "Telemetrie",
+        "telemetryCardDescription": "Stel een serverbrede maximale telemetriebewaartermijn en de standaard voor nieuwe projecten in. Geldt voor logs, traces, metrieken, profielen en beveiligingsgebeurtenissen.",
+        "telemetryEditButton": "Beperkingen voor telemetriebewaring bewerken"
       },
       "llmProviders": {
         "bannerTitle": "Hulp nodig bij het instellen van LLM-providers?",
@@ -693,7 +702,10 @@
         "resetEditButton": "Waarschuwing en reset bewerken",
         "rateCardTitle": "Standaard snelheidslimieten",
         "rateCardDescription": "Optioneel. Hoe snel elk project elk signaal hooguit mag versturen, zodat één piek niet in enkele minuten het budget van een dag kan opmaken. Snellere verzoeken krijgen 429 als antwoord en worden opnieuw geprobeerd. Laat een signaal leeg voor geen limiet.",
-        "rateEditButton": "Standaard snelheidslimieten bewerken"
+        "rateEditButton": "Standaard snelheidslimieten bewerken",
+        "totalCardTitle": "Standaard totaalbudget",
+        "totalCardDescription": "Optioneel. Eén gecombineerd dagbudget en snelheidslimiet voor alle telemetriesignalen van elk project. De eigen instelling van een project gaat voor. Laat leeg voor geen limiet.",
+        "totalEditButton": "Standaard totaalbudget bewerken"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "Voer een geldige URL in.",
   "Optional display text": "Optionele weergavetekst",
   "Remove image": "Afbeelding verwijderen",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Begin een regel met #, -, 1., [] of > gevolgd door een spatie om tijdens het typen op te maken."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Begin een regel met #, -, 1., [] of > gevolgd door een spatie om tijdens het typen op te maken.",
+  "All Signals": "Alle signalen",
+  "Set by project admin": "Ingesteld door projectbeheerder",
+  "All Signals (GB per day)": "Alle signalen (GB per dag)",
+  "All Signals (MB per second)": "Alle signalen (MB per seconde)",
+  "Maximum Telemetry Retention (Days)": "Maximale telemetriebewaring (dagen)",
+  "Default Telemetry Retention (Days)": "Standaard telemetriebewaring (dagen)",
+  "Server maximum": "Servermaximum",
+  "15 (default)": "15 (standaard)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "De maximale duur dat een project logs, traces, metrieken, profielen en beveiligingsgebeurtenissen mag bewaren. Laat leeg voor geen limiet.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "Waarmee nieuwe projecten starten. Mag het maximum niet overschrijden. Laat leeg voor 15 dagen.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "Laat leeg om het servermaximum over te nemen, of vul 0 in voor geen limiet op dit project."
 }

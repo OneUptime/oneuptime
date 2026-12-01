@@ -342,8 +342,14 @@
         "dailyEditButton": "1 日の予算を編集",
         "rateCardTitle": "このプロジェクトのレート制限",
         "rateCardDescription": "任意。インスタンスのデフォルトに代わる、このプロジェクト独自のシグナルごとのレート制限です。インスタンスのデフォルトを使うシグナルは空欄のままにし、制限しない場合は 0 を入力します。",
-        "rateEditButton": "レート制限を編集"
-      }
+        "rateEditButton": "レート制限を編集",
+        "totalCardTitle": "このプロジェクトの合計予算",
+        "totalCardDescription": "インスタンスのデフォルトに代わる、このプロジェクト固有の全テレメトリシグナル合計予算です。インスタンスのデフォルトを使うには空のまま、制限なしにするには 0 を入力してください。",
+        "totalEditButton": "合計予算を編集"
+      },
+      "telemetryRetentionCardTitle": "テレメトリデータ保持期間の上限",
+      "telemetryRetentionCardDescription": "サーバー全体のテレメトリ最大保持期間に対する任意のプロジェクト例外です。サーバー上限を継承するには空のまま、制限なしにするには 0 を入力してください。",
+      "telemetryRetentionEditButton": "保持期間の上限を編集"
     },
     "projectSubscription": {
       "title": "プロジェクトのサブスクリプション",
@@ -675,7 +681,10 @@
         "metricEditButton": "設定を編集",
         "usageCardTitle": "テレメトリ使用量保持",
         "usageCardDescription": "課金のオン・オフにかかわらず、各プロジェクトの日ごとのテレメトリ使用量を保持する期間です。",
-        "usageEditButton": "テレメトリ使用量保持を編集"
+        "usageEditButton": "テレメトリ使用量保持を編集",
+        "telemetryCardTitle": "テレメトリ",
+        "telemetryCardDescription": "サーバー全体のテレメトリ最大保持期間と新規プロジェクトのデフォルト保持期間を設定します。ログ、トレース、メトリクス、プロファイル、セキュリティイベントに適用されます。",
+        "telemetryEditButton": "テレメトリ保持制限を編集"
       },
       "llmProviders": {
         "bannerTitle": "LLMプロバイダーの設定にサポートが必要ですか？",
@@ -693,7 +702,10 @@
         "resetEditButton": "警告とリセットを編集",
         "rateCardTitle": "デフォルトのレート制限",
         "rateCardDescription": "任意。各プロジェクトが各シグナルを送信できる最大の速度で、1 回のバーストで 1 日の予算が数分で使い切られないようにします。これより速いリクエストには 429 が返され、再試行されます。制限しないシグナルは空欄のままにします。",
-        "rateEditButton": "デフォルトのレート制限を編集"
+        "rateEditButton": "デフォルトのレート制限を編集",
+        "totalCardTitle": "デフォルトの合計予算",
+        "totalCardDescription": "任意。すべてのプロジェクトの全テレメトリシグナル共通の 1 日の合計予算とレート制限です。プロジェクト独自の設定が優先されます。制限なしにするには空のままにしてください。",
+        "totalEditButton": "デフォルトの合計予算を編集"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "有効な URL を入力してください。",
   "Optional display text": "表示テキスト（任意）",
   "Remove image": "画像を削除",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。"
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。",
+  "All Signals": "すべてのシグナル",
+  "Set by project admin": "プロジェクト管理者による設定",
+  "All Signals (GB per day)": "すべてのシグナル（GB/日）",
+  "All Signals (MB per second)": "すべてのシグナル（MB/秒）",
+  "Maximum Telemetry Retention (Days)": "テレメトリの最大保持期間（日）",
+  "Default Telemetry Retention (Days)": "デフォルトのテレメトリ保持期間（日）",
+  "Server maximum": "サーバー上限",
+  "15 (default)": "15（デフォルト）",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "プロジェクトがログ、トレース、メトリクス、プロファイル、セキュリティイベントを保持できる最長日数です。制限なしにするには空のままにしてください。",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "新規プロジェクトの初期値です。最大値を超えることはできません。15 日にするには空のままにしてください。",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "サーバー上限を継承するには空のまま、このプロジェクトを無制限にするには 0 を入力してください。"
 }

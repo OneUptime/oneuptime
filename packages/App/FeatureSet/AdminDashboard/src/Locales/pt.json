@@ -342,8 +342,14 @@
         "dailyEditButton": "Editar orçamentos diários",
         "rateCardTitle": "Limites de taxa deste projeto",
         "rateCardDescription": "Opcional. O limite de taxa próprio deste projeto para cada sinal, no lugar do padrão da instância. Deixe um sinal vazio para usar o padrão da instância, ou informe 0 para não ter limite.",
-        "rateEditButton": "Editar limites de taxa"
-      }
+        "rateEditButton": "Editar limites de taxa",
+        "totalCardTitle": "Orçamento total para este projeto",
+        "totalCardDescription": "O orçamento combinado próprio deste projeto para todos os sinais de telemetria, no lugar do padrão da instância. Deixe vazio para o padrão ou digite 0 para sem limite.",
+        "totalEditButton": "Editar orçamento total"
+      },
+      "telemetryRetentionCardTitle": "Limite de retenção de dados de telemetria",
+      "telemetryRetentionCardDescription": "Exceção opcional por projeto ao máximo de retenção de telemetria do servidor. Deixe vazio para o máximo do servidor ou digite 0 para sem limite.",
+      "telemetryRetentionEditButton": "Editar limite de retenção"
     },
     "projectSubscription": {
       "title": "Assinatura do projeto",
@@ -675,7 +681,10 @@
         "metricEditButton": "Editar configurações",
         "usageCardTitle": "Retenção do uso de telemetria",
         "usageCardDescription": "Por quanto tempo o uso diário de telemetria de cada projeto é mantido, com a cobrança ativada ou desativada.",
-        "usageEditButton": "Editar retenção do uso de telemetria"
+        "usageEditButton": "Editar retenção do uso de telemetria",
+        "telemetryCardTitle": "Telemetria",
+        "telemetryCardDescription": "Defina uma retenção máxima de telemetria para todo o servidor e a retenção padrão para novos projetos. Aplica-se a logs, rastreamentos, métricas, perfis e eventos de segurança.",
+        "telemetryEditButton": "Editar limites de retenção de telemetria"
       },
       "llmProviders": {
         "bannerTitle": "Precisa de ajuda para configurar provedores de LLM?",
@@ -693,7 +702,10 @@
         "resetEditButton": "Editar aviso e redefinição",
         "rateCardTitle": "Limites de taxa padrão",
         "rateCardDescription": "Opcional. A maior velocidade com que cada projeto pode enviar cada sinal, para que um único pico não esgote em minutos o orçamento de um dia. Requisições mais rápidas recebem 429 e são tentadas de novo. Deixe um sinal vazio para não ter limite.",
-        "rateEditButton": "Editar limites de taxa padrão"
+        "rateEditButton": "Editar limites de taxa padrão",
+        "totalCardTitle": "Orçamento total padrão",
+        "totalCardDescription": "Opcional. Um orçamento diário e um limite de taxa combinados para todos os sinais de telemetria de cada projeto. A configuração própria do projeto prevalece. Deixe vazio para sem limite.",
+        "totalEditButton": "Editar orçamento total padrão"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "Insira uma URL válida.",
   "Optional display text": "Texto de exibição opcional",
   "Remove image": "Remover imagem",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Inicie uma linha com #, -, 1., [] ou > seguido de Espaço para formatar enquanto digita."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Inicie uma linha com #, -, 1., [] ou > seguido de Espaço para formatar enquanto digita.",
+  "All Signals": "Todos os sinais",
+  "Set by project admin": "Definido pelo administrador do projeto",
+  "All Signals (GB per day)": "Todos os sinais (GB por dia)",
+  "All Signals (MB per second)": "Todos os sinais (MB por segundo)",
+  "Maximum Telemetry Retention (Days)": "Retenção máxima de telemetria (dias)",
+  "Default Telemetry Retention (Days)": "Retenção padrão de telemetria (dias)",
+  "Server maximum": "Máximo do servidor",
+  "15 (default)": "15 (padrão)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "Tempo máximo que qualquer projeto pode manter logs, rastreamentos, métricas, perfis e eventos de segurança. Deixe vazio para sem limite.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "Valor inicial para novos projetos. Não pode exceder o máximo. Deixe vazio para 15 dias.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "Deixe vazio para herdar o máximo do servidor ou digite 0 para sem limite neste projeto."
 }

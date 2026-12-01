@@ -342,8 +342,14 @@
         "dailyEditButton": "일일 예산 편집",
         "rateCardTitle": "이 프로젝트의 속도 제한",
         "rateCardDescription": "선택 사항입니다. 인스턴스 기본값 대신 적용되는 이 프로젝트 자체의 신호별 속도 제한입니다. 인스턴스 기본값을 쓰려면 신호를 비워 두고, 제한하지 않으려면 0을 입력하세요.",
-        "rateEditButton": "속도 제한 편집"
-      }
+        "rateEditButton": "속도 제한 편집",
+        "totalCardTitle": "이 프로젝트의 총 예산",
+        "totalCardDescription": "인스턴스 기본값 대신 이 프로젝트의 모든 텔레메트리 시그널에 적용되는 통합 예산입니다. 인스턴스 기본값을 사용하려면 비워 두고, 제한을 없애려면 0을 입력하세요.",
+        "totalEditButton": "총 예산 편집"
+      },
+      "telemetryRetentionCardTitle": "텔레메트리 데이터 보존 제한",
+      "telemetryRetentionCardDescription": "서버 전체 최대 텔레메트리 보존 기간에 대한 프로젝트별 선택적 예외입니다. 서버 최대값을 상속하려면 비워 두고, 제한을 없애려면 0을 입력하세요.",
+      "telemetryRetentionEditButton": "보존 제한 편집"
     },
     "projectSubscription": {
       "title": "프로젝트 구독",
@@ -675,7 +681,10 @@
         "metricEditButton": "설정 편집",
         "usageCardTitle": "텔레메트리 사용량 보존",
         "usageCardDescription": "결제가 켜져 있든 꺼져 있든, 각 프로젝트의 일별 텔레메트리 사용량이 보존되는 기간입니다.",
-        "usageEditButton": "텔레메트리 사용량 보존 편집"
+        "usageEditButton": "텔레메트리 사용량 보존 편집",
+        "telemetryCardTitle": "텔레메트리",
+        "telemetryCardDescription": "서버 전체의 최대 텔레메트리 보존 기간과 새 프로젝트의 기본 보존 기간을 설정합니다. 로그, 트레이스, 메트릭, 프로파일 및 보안 이벤트에 적용됩니다.",
+        "telemetryEditButton": "텔레메트리 보존 제한 편집"
       },
       "llmProviders": {
         "bannerTitle": "LLM 공급자 설정에 도움이 필요하신가요?",
@@ -693,7 +702,10 @@
         "resetEditButton": "경고 및 초기화 편집",
         "rateCardTitle": "기본 속도 제한",
         "rateCardDescription": "선택 사항입니다. 모든 프로젝트가 각 신호를 보낼 수 있는 최대 속도로, 한 번의 버스트가 몇 분 만에 하루 예산을 소진하지 못하게 합니다. 이보다 빠른 요청에는 429가 반환되며, 요청은 다시 시도됩니다. 제한하지 않으려면 신호를 비워 두세요.",
-        "rateEditButton": "기본 속도 제한 편집"
+        "rateEditButton": "기본 속도 제한 편집",
+        "totalCardTitle": "기본 총 예산",
+        "totalCardDescription": "선택 사항입니다. 모든 프로젝트의 전체 텔레메트리 시그널에 적용되는 통합 일일 예산과 속도 제한입니다. 프로젝트 자체 설정이 우선합니다. 제한하지 않으려면 비워 두세요.",
+        "totalEditButton": "기본 총 예산 편집"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "유효한 URL을 입력하세요.",
   "Optional display text": "선택 표시 텍스트",
   "Remove image": "이미지 제거",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "줄 시작에 #, -, 1., [] 또는 > 를 입력하고 스페이스를 누르면 입력하면서 서식이 적용됩니다."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "줄 시작에 #, -, 1., [] 또는 > 를 입력하고 스페이스를 누르면 입력하면서 서식이 적용됩니다.",
+  "All Signals": "모든 시그널",
+  "Set by project admin": "프로젝트 관리자가 설정",
+  "All Signals (GB per day)": "모든 시그널(일일 GB)",
+  "All Signals (MB per second)": "모든 시그널(초당 MB)",
+  "Maximum Telemetry Retention (Days)": "최대 텔레메트리 보존 기간(일)",
+  "Default Telemetry Retention (Days)": "기본 텔레메트리 보존 기간(일)",
+  "Server maximum": "서버 최대값",
+  "15 (default)": "15(기본값)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "프로젝트가 로그, 트레이스, 메트릭, 프로파일 및 보안 이벤트를 보관할 수 있는 최대 기간입니다. 제한하지 않으려면 비워 두세요.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "새 프로젝트의 초기 설정값입니다. 최대값을 초과할 수 없습니다. 15일을 사용하려면 비워 두세요.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "서버 최대값을 상속하려면 비워 두고, 이 프로젝트의 제한을 없애려면 0을 입력하세요."
 }

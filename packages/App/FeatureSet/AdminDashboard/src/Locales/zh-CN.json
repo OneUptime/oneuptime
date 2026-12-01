@@ -342,8 +342,14 @@
         "dailyEditButton": "编辑每日预算",
         "rateCardTitle": "此项目的速率限制",
         "rateCardDescription": "可选。此项目自己的每个信号的速率限制，用于替代实例默认值。信号留空则使用实例默认值，输入 0 则表示无限制。",
-        "rateEditButton": "编辑速率限制"
-      }
+        "rateEditButton": "编辑速率限制",
+        "totalCardTitle": "此项目的总预算",
+        "totalCardDescription": "此项目所有遥测信号的统一总预算，替代实例默认值。留空则使用实例默认值，输入 0 表示不限制。",
+        "totalEditButton": "编辑总预算"
+      },
+      "telemetryRetentionCardTitle": "遥测数据保留限制",
+      "telemetryRetentionCardDescription": "可选的项目级例外，用于覆盖服务器级最大遥测保留天数。留空则继承服务器上限，输入 0 表示不限制。",
+      "telemetryRetentionEditButton": "编辑保留限制"
     },
     "projectSubscription": {
       "title": "项目订阅",
@@ -675,7 +681,10 @@
         "metricEditButton": "编辑设置",
         "usageCardTitle": "遥测用量保留",
         "usageCardDescription": "每个项目的每日遥测用量保留多长时间，无论是否启用计费。",
-        "usageEditButton": "编辑遥测用量保留"
+        "usageEditButton": "编辑遥测用量保留",
+        "telemetryCardTitle": "遥测",
+        "telemetryCardDescription": "设置服务器级最大遥测保留天数和新项目的默认保留天数。适用于日志、链路追踪、指标、性能剖析和安全事件。",
+        "telemetryEditButton": "编辑遥测保留限制"
       },
       "llmProviders": {
         "bannerTitle": "需要帮助设置 LLM 提供商吗?",
@@ -693,7 +702,10 @@
         "resetEditButton": "编辑警告与重置",
         "rateCardTitle": "默认速率限制",
         "rateCardDescription": "可选。每个项目发送每个信号的最快速度，这样一次突发流量就无法在几分钟内用完一天的预算。超过此速率的请求会收到 429 应答并被重试。信号留空则表示无限制。",
-        "rateEditButton": "编辑默认速率限制"
+        "rateEditButton": "编辑默认速率限制",
+        "totalCardTitle": "默认总预算",
+        "totalCardDescription": "可选。为每个项目的所有遥测信号设置统一的每日总预算和速率限制。项目自身设置优先。留空表示不限制。",
+        "totalEditButton": "编辑默认总预算"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "请输入有效的 URL。",
   "Optional display text": "可选显示文本",
   "Remove image": "移除图片",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。"
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。",
+  "All Signals": "所有信号",
+  "Set by project admin": "由项目管理员设置",
+  "All Signals (GB per day)": "所有信号（GB/天）",
+  "All Signals (MB per second)": "所有信号（MB/秒）",
+  "Maximum Telemetry Retention (Days)": "最大遥测保留天数",
+  "Default Telemetry Retention (Days)": "默认遥测保留天数",
+  "Server maximum": "服务器上限",
+  "15 (default)": "15（默认）",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "任何项目保留日志、链路追踪、指标、性能剖析和安全事件的最长天数。留空表示不限制。",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "新项目的初始保留天数，不能超过最大值。留空表示 15 天。",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "留空以继承服务器上限，或输入 0 表示此项目不受限制。"
 }
