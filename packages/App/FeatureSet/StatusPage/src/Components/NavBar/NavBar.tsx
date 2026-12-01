@@ -130,6 +130,12 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
     title: string;
     icon: IconProp;
     route: Route;
+    /*
+     * True for section list routes whose detail pages live beneath them
+     * (/incidents/:id, /announcements/:id, /scheduled-events/:id) so the
+     * section tab stays active while reading a detail page.
+     */
+    matchPrefix?: boolean | undefined;
   }) => void;
 
   /*
@@ -143,10 +149,19 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
     title: string;
     icon: IconProp;
     route: Route;
+    matchPrefix?: boolean | undefined;
   }): void => {
+    const isActive: boolean = item.matchPrefix
+      ? Navigation.isOnThisPage(item.route) ||
+        Navigation.isStartWith(item.route)
+      : Navigation.isOnThisPage(item.route);
+
     navItems.push({
-      ...item,
-      isActive: Navigation.isOnThisPage(item.route),
+      id: item.id,
+      title: item.title,
+      icon: item.icon,
+      route: item.route,
+      isActive,
     });
   };
 
@@ -163,6 +178,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
       title: t("nav.incidents"),
       icon: IconProp.Alert,
       route: getRoute(PageMap.INCIDENT_LIST, PageMap.PREVIEW_INCIDENT_LIST),
+      matchPrefix: true,
     });
   }
 
@@ -175,6 +191,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
         PageMap.ANNOUNCEMENT_LIST,
         PageMap.PREVIEW_ANNOUNCEMENT_LIST,
       ),
+      matchPrefix: true,
     });
   }
 
@@ -187,6 +204,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
         PageMap.SCHEDULED_EVENT_LIST,
         PageMap.PREVIEW_SCHEDULED_EVENT_LIST,
       ),
+      matchPrefix: true,
     });
   }
 
@@ -277,6 +295,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
               icon={activeItem.icon}
               exact={true}
               route={undefined}
+              isNeutral={true}
               onClick={() => {
                 return setIsMobileMenuOpen(!isMobileMenuOpen);
               }}
@@ -310,6 +329,8 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
                       isTitleTranslated={true}
                       icon={item.icon}
                       exact={true}
+                      isActive={item.isActive}
+                      isNeutral={true}
                       route={item.route}
                       onClick={() => {
                         return setIsMobileMenuOpen(false);
@@ -334,6 +355,8 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
               isTitleTranslated={true}
               icon={item.icon}
               exact={true}
+              isActive={item.isActive}
+              isNeutral={true}
               route={item.route}
             />
           );
