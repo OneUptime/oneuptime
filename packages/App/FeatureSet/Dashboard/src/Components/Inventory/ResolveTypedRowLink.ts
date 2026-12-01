@@ -1,7 +1,17 @@
 import EntityType from "Common/Types/Telemetry/EntityType";
+import CephCluster from "Common/Models/DatabaseModels/CephCluster";
 import DatabaseServerEndpoint from "Common/Models/DatabaseModels/DatabaseServerEndpoint";
+import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
 import Host from "Common/Models/DatabaseModels/Host";
+import IoTDevice from "Common/Models/DatabaseModels/IoTDevice";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
+import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import StartsWith from "Common/Types/BaseDatabase/StartsWith";
 import {
@@ -516,6 +526,83 @@ export const resolveDatabaseServerLink: ResolveTypedRowLinkFunction = async (
   }
 };
 
+const MIRRORED_RESOURCE_LINKS: Readonly<
+  Record<string, { page: PageMap; label: string }>
+> = {
+  Service: {
+    page: PageMap.SERVICE_VIEW,
+    label: "Open service dashboard",
+  },
+  Host: {
+    page: PageMap.HOST_VIEW,
+    label: "Open host dashboard",
+  },
+  KubernetesCluster: {
+    page: PageMap.KUBERNETES_CLUSTER_VIEW,
+    label: "Open cluster dashboard",
+  },
+  DatabaseServer: {
+    page: PageMap.DATABASE_SERVER_VIEW,
+    label: OPEN_DATABASE_LABEL,
+  },
+  NetworkDevice: {
+    page: PageMap.NETWORK_DEVICE_VIEW,
+    label: "Open Network Device",
+  },
+  CloudResource: {
+    page: PageMap.CLOUD_RESOURCE_VIEW,
+    label: "Open cloud resource",
+  },
+  ServerlessFunction: {
+    page: PageMap.SERVERLESS_FUNCTION_VIEW,
+    label: "Open resource",
+  },
+  RumApplication: {
+    page: PageMap.RUM_APPLICATION_VIEW,
+    label: "Open resource",
+  },
+  DockerHost: {
+    page: PageMap.DOCKER_HOST_VIEW,
+    label: "Open Docker Host",
+  },
+  PodmanHost: {
+    page: PageMap.PODMAN_HOST_VIEW,
+    label: "Open Host",
+  },
+  ProxmoxCluster: {
+    page: PageMap.PROXMOX_CLUSTER_VIEW,
+    label: "Open Cluster",
+  },
+  OpenStackCloud: {
+    page: PageMap.OPENSTACK_CLOUD_VIEW,
+    label: "Open resource",
+  },
+  VMwareVCenter: {
+    page: PageMap.VMWARE_VCENTER_VIEW,
+    label: "Open resource",
+  },
+  CephCluster: {
+    page: PageMap.CEPH_CLUSTER_VIEW,
+    label: "Open Cluster",
+  },
+  StorageArray: {
+    page: PageMap.STORAGE_ARRAY_VIEW,
+    label: "Open resource",
+  },
+  XcpNgPool: {
+    page: PageMap.XCP_NG_POOL_VIEW,
+    label: "Open resource",
+  },
+  DockerSwarmCluster: {
+    page: PageMap.DOCKER_SWARM_CLUSTER_VIEW,
+    label: "Open Cluster",
+  },
+  MessageQueue: {
+    page: PageMap.MESSAGE_QUEUE_VIEW,
+    label: "Open queue",
+  },
+};
+
 export const resolveTypedRowLink: ResolveTypedRowLinkFunction = async (
   entity: InventoryItem,
 ): Promise<TypedRowLink | null> => {
@@ -529,13 +616,42 @@ export const resolveTypedRowLink: ResolveTypedRowLinkFunction = async (
     {}) as JSONObject;
 
   try {
-    if (entity.resourceType === "Service" && entity.resourceId) {
-      return {
-        route: RouteUtil.populateRouteParams(RouteMap[PageMap.SERVICE_VIEW]!, {
-          modelId: new ObjectID(entity.resourceId.toString()),
-        }),
-        label: "Open service dashboard",
-      };
+    if (entity.resourceType && entity.resourceId) {
+      const mirroredLink: { page: PageMap; label: string } | undefined =
+        MIRRORED_RESOURCE_LINKS[entity.resourceType];
+
+      if (mirroredLink && RouteMap[mirroredLink.page]) {
+        return {
+          route: RouteUtil.populateRouteParams(RouteMap[mirroredLink.page]!, {
+            modelId: new ObjectID(entity.resourceId.toString()),
+          }),
+          label: mirroredLink.label,
+        };
+      }
+
+      if (entity.resourceType === "IoTDevice") {
+        const deviceId: ObjectID = new ObjectID(entity.resourceId.toString());
+        const device: IoTDevice | null = await ModelAPI.getItem<IoTDevice>({
+          modelType: IoTDevice,
+          id: deviceId,
+          select: { iotFleetId: true },
+        });
+
+        if (device?.iotFleetId) {
+          return {
+            route: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.IOT_FLEET_VIEW_DEVICE_DETAIL]!,
+              {
+                modelId: new ObjectID(device.iotFleetId.toString()),
+                subModelId: deviceId,
+              },
+            ),
+            label: "Open device",
+          };
+        }
+
+        return null;
+      }
     }
 
     if (entity.entityType === EntityType.Service) {
@@ -645,6 +761,311 @@ export const resolveTypedRowLink: ResolveTypedRowLinkFunction = async (
           { modelId: new ObjectID(id) },
         ),
         label: "Open cluster dashboard",
+      };
+    }
+
+    if (entity.entityType === EntityType.DockerHost) {
+      const hostIdentifier: string | undefined =
+        (identifying["host.name"] as string | undefined) || entity.displayName;
+
+      if (!hostIdentifier) {
+        return null;
+      }
+
+      const result: ListResult<DockerHost> = await ModelAPI.getList<DockerHost>(
+        {
+          modelType: DockerHost,
+          query: { projectId, hostIdentifier },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        },
+      );
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.DOCKER_HOST_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open Docker Host",
+      };
+    }
+
+    if (entity.entityType === EntityType.PodmanHost) {
+      const hostIdentifier: string | undefined =
+        (identifying["host.name"] as string | undefined) || entity.displayName;
+
+      if (!hostIdentifier) {
+        return null;
+      }
+
+      const result: ListResult<PodmanHost> = await ModelAPI.getList<PodmanHost>(
+        {
+          modelType: PodmanHost,
+          query: { projectId, hostIdentifier },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        },
+      );
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.PODMAN_HOST_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open Host",
+      };
+    }
+
+    if (entity.entityType === EntityType.ProxmoxCluster) {
+      const name: string | undefined =
+        (identifying["proxmox.cluster.name"] as string | undefined) ||
+        entity.displayName;
+
+      if (!name) {
+        return null;
+      }
+
+      const result: ListResult<ProxmoxCluster> =
+        await ModelAPI.getList<ProxmoxCluster>({
+          modelType: ProxmoxCluster,
+          query: { projectId, name },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        });
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.PROXMOX_CLUSTER_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open Cluster",
+      };
+    }
+
+    if (entity.entityType === EntityType.OpenStackCloud) {
+      const name: string | undefined =
+        (identifying["openstack.cloud.name"] as string | undefined) ||
+        entity.displayName;
+
+      if (!name) {
+        return null;
+      }
+
+      const result: ListResult<OpenStackCloud> =
+        await ModelAPI.getList<OpenStackCloud>({
+          modelType: OpenStackCloud,
+          query: { projectId, name },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        });
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.OPENSTACK_CLOUD_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open resource",
+      };
+    }
+
+    if (entity.entityType === EntityType.VMwareVCenter) {
+      const name: string | undefined =
+        (identifying["vmware.vcenter.name"] as string | undefined) ||
+        entity.displayName;
+
+      if (!name) {
+        return null;
+      }
+
+      const result: ListResult<VMwareVCenter> =
+        await ModelAPI.getList<VMwareVCenter>({
+          modelType: VMwareVCenter,
+          query: { projectId, name },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        });
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.VMWARE_VCENTER_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open resource",
+      };
+    }
+
+    if (entity.entityType === EntityType.CephCluster) {
+      const name: string | undefined =
+        (identifying["ceph.cluster.name"] as string | undefined) ||
+        entity.displayName;
+
+      if (!name) {
+        return null;
+      }
+
+      const result: ListResult<CephCluster> =
+        await ModelAPI.getList<CephCluster>({
+          modelType: CephCluster,
+          query: { projectId, name },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        });
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.CEPH_CLUSTER_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open Cluster",
+      };
+    }
+
+    if (entity.entityType === EntityType.StorageArray) {
+      const name: string | undefined =
+        (identifying["storage.array.name"] as string | undefined) ||
+        entity.displayName;
+
+      if (!name) {
+        return null;
+      }
+
+      const result: ListResult<StorageArray> =
+        await ModelAPI.getList<StorageArray>({
+          modelType: StorageArray,
+          query: { projectId, name },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        });
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.STORAGE_ARRAY_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open resource",
+      };
+    }
+
+    if (entity.entityType === EntityType.XcpNgPool) {
+      const poolIdentifier: string | undefined =
+        (identifying["xcp_ng.pool.id"] as string | undefined) ||
+        entity.displayName;
+
+      if (!poolIdentifier) {
+        return null;
+      }
+
+      const result: ListResult<XcpNgPool> = await ModelAPI.getList<XcpNgPool>({
+        modelType: XcpNgPool,
+        query: { projectId, poolIdentifier },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.XCP_NG_POOL_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open resource",
+      };
+    }
+
+    if (entity.entityType === EntityType.DockerSwarmCluster) {
+      const name: string | undefined =
+        (identifying["docker.swarm.cluster.name"] as string | undefined) ||
+        entity.displayName;
+
+      if (!name) {
+        return null;
+      }
+
+      const result: ListResult<DockerSwarmCluster> =
+        await ModelAPI.getList<DockerSwarmCluster>({
+          modelType: DockerSwarmCluster,
+          query: { projectId, name },
+          select: { _id: true },
+          sort: {},
+          skip: 0,
+          limit: 1,
+        });
+
+      const id: string | undefined = result.data[0]?._id;
+
+      if (!id) {
+        return null;
+      }
+
+      return {
+        route: RouteUtil.populateRouteParams(
+          RouteMap[PageMap.DOCKER_SWARM_CLUSTER_VIEW]!,
+          { modelId: new ObjectID(id) },
+        ),
+        label: "Open Cluster",
       };
     }
 
