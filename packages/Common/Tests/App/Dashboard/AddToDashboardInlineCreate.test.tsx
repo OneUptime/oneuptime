@@ -15,6 +15,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock } from "jest-mock";
 import React from "react";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import Toast, { ToastItem } from "../../../UI/Utils/Toast";
@@ -142,7 +143,7 @@ describe("MetricExplorer AddToDashboardModal inline New Dashboard (#11891)", () 
       },
     });
 
-    const onClose: jest.Mock = jest.fn();
+    const onClose: Mock<() => void> = jest.fn<() => void>();
     render(<AddToDashboardModal metricViewData={VIEW} onClose={onClose} />);
 
     // Switch to New Dashboard mode
@@ -171,7 +172,7 @@ describe("MetricExplorer AddToDashboardModal inline New Dashboard (#11891)", () 
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    const toasts: Array<ToastItem> = Toast.getToasts();
+    const toasts: ReadonlyArray<ToastItem> = Toast.getToasts();
     expect(toasts.length).toBe(1);
     expect(toasts[0]?.title).toBe("Chart Added");
     expect(toasts[0]?.action?.title).toBe("Open Dashboard");

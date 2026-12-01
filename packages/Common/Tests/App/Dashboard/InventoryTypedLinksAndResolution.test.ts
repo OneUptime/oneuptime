@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import {
   TypedRowLink,
@@ -135,8 +136,11 @@ describe("resolveTypedRowLink for mirrored and discovered infrastructure resourc
       resourceType: string,
       expectedSuffix: string,
     ) => {
-      const getListSpy: jest.SpiedFunction<typeof ModelAPI.getList> =
-        jest.spyOn(ModelAPI, "getList");
+      const getListSpy: SpyInstance<
+        (
+          ...args: Parameters<typeof ModelAPI.getList>
+        ) => ReturnType<typeof ModelAPI.getList>
+      > = jest.spyOn(ModelAPI, "getList");
 
       const link: TypedRowLink | null = await resolveTypedRowLink(
         makeItem({

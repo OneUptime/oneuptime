@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import { Mock, SpyInstance } from "jest-mock";
 import MemberOnboardingService, {
   MemberOnboardingCaller,
 } from "../../../Server/Services/MemberOnboardingService";
@@ -151,8 +152,10 @@ describe("MemberOnboardingService", () => {
         deferredAt: null,
       });
 
-    const findBySpy: jest.SpiedFunction<typeof TeamMemberService.findBy> =
-      jest.spyOn(TeamMemberService, "findBy");
+    const findBySpy: SpyInstance<typeof TeamMemberService.findBy> = jest.spyOn(
+      TeamMemberService,
+      "findBy",
+    );
 
     const answer: MemberOnboardingAnswer =
       await MemberOnboardingService.getAnswer(
@@ -179,7 +182,9 @@ describe("MemberOnboardingService", () => {
       memberOnboardingConfig: null,
     } as never);
 
-    const querySpy: jest.Mock = jest.fn().mockResolvedValue(undefined as never);
+    const querySpy: Mock<(...args: Array<unknown>) => Promise<unknown>> = jest
+      .fn<(...args: Array<unknown>) => Promise<unknown>>()
+      .mockResolvedValue(undefined);
     jest.spyOn(ProjectService, "getRepository").mockReturnValue({
       manager: {
         query: querySpy,
@@ -226,7 +231,7 @@ describe("MemberOnboardingService", () => {
         deferredAt: null,
       });
 
-    const setSpy: jest.SpiedFunction<
+    const setSpy: SpyInstance<
       typeof ProjectUserPreferenceService.setMemberOnboardingState
     > = jest
       .spyOn(ProjectUserPreferenceService, "setMemberOnboardingState")

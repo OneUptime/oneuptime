@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -69,9 +70,6 @@ beforeEach(() => {
 
   const allowed: PermissionGateResult = {
     isAllowed: true,
-    isBlockedByPermission: false,
-    isBlockedByBilling: false,
-    missingPermissions: [],
   };
 
   getJestSpyOn(PermissionGate, "checkColumnUpdate").mockReturnValue(allowed);
@@ -86,7 +84,8 @@ describe("StatusPageVisualThemeCard", () => {
   test("loads the current visual theme and saves immediately on selection", async () => {
     getItemMock.mockResolvedValue(makePage(StatusPageVisualTheme.Modern));
     updateByIdMock.mockResolvedValue(undefined);
-    const onSaved: jest.Mock = jest.fn();
+    const onSaved: Mock<(visualTheme: StatusPageVisualTheme) => void> =
+      jest.fn<(visualTheme: StatusPageVisualTheme) => void>();
 
     render(
       <StatusPageVisualThemeCard

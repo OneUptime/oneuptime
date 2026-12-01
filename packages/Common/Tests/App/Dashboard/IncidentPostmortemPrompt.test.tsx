@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import React from "react";
@@ -46,7 +47,7 @@ afterEach(() => {
 
 describe("IncidentPostmortemPromptCard", () => {
   test("prompts to write a postmortem when none exists yet and navigates to the postmortem page", () => {
-    const navigateSpy: jest.SpiedFunction<typeof Navigation.navigate> = jest
+    const navigateSpy: SpyInstance<typeof Navigation.navigate> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation((): void => {});
 
@@ -95,7 +96,7 @@ describe("IncidentPostmortemPromptCard", () => {
   });
 
   test("shows Open Postmortem and status pill when a postmortem note already exists", () => {
-    const navigateSpy: jest.SpiedFunction<typeof Navigation.navigate> = jest
+    const navigateSpy: SpyInstance<typeof Navigation.navigate> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation((): void => {});
 

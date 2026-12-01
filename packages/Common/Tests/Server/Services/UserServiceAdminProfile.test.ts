@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 import UserService, {
   BulkUserProfileImportResult,
 } from "../../../Server/Services/UserService";
@@ -30,7 +31,7 @@ describe("UserService.bulkUpdateOrCreateProfiles", () => {
     alice.email = new Email("alice@example.com");
     alice.name = new Name("Alice Old");
 
-    const findOneBySpy: jest.SpiedFunction<typeof UserService.findOneBy> = jest
+    const findOneBySpy: SpyInstance<typeof UserService.findOneBy> = jest
       .spyOn(UserService, "findOneBy")
       .mockImplementation(async (args: any): Promise<User | null> => {
         const emailStr: string = args?.query?.email?.toString?.() || "";
@@ -40,26 +41,24 @@ describe("UserService.bulkUpdateOrCreateProfiles", () => {
         return null;
       });
 
-    const updateOneByIdSpy: jest.SpiedFunction<
-      typeof UserService.updateOneById
-    > = jest
+    const updateOneByIdSpy: SpyInstance<typeof UserService.updateOneById> = jest
       .spyOn(UserService, "updateOneById")
       .mockResolvedValue(undefined as never);
 
-    const findOneByIdSpy: jest.SpiedFunction<typeof UserService.findOneById> =
-      jest.spyOn(UserService, "findOneById").mockResolvedValue({
+    const findOneByIdSpy: SpyInstance<typeof UserService.findOneById> = jest
+      .spyOn(UserService, "findOneById")
+      .mockResolvedValue({
         id: actorId,
         name: new Name("Admin Person"),
         email: new Email("admin@example.com"),
       } as User);
 
-    const dashboardUrlSpy: jest.SpiedFunction<
-      typeof DatabaseConfig.getDashboardUrl
-    > = jest
-      .spyOn(DatabaseConfig, "getDashboardUrl")
-      .mockResolvedValue(URL.fromString("https://oneuptime.example.com"));
+    const dashboardUrlSpy: SpyInstance<typeof DatabaseConfig.getDashboardUrl> =
+      jest
+        .spyOn(DatabaseConfig, "getDashboardUrl")
+        .mockResolvedValue(URL.fromString("https://oneuptime.example.com"));
 
-    const sendMailSpy: jest.SpiedFunction<typeof MailService.sendMail> = jest
+    const sendMailSpy: SpyInstance<typeof MailService.sendMail> = jest
       .spyOn(MailService, "sendMail")
       .mockResolvedValue(undefined as never);
 
@@ -112,9 +111,7 @@ describe("UserService.bulkUpdateOrCreateProfiles", () => {
 
     jest.spyOn(UserService, "findOneBy").mockResolvedValue(null);
 
-    const createByEmailSpy: jest.SpiedFunction<
-      typeof UserService.createByEmail
-    > = jest
+    const createByEmailSpy: SpyInstance<typeof UserService.createByEmail> = jest
       .spyOn(UserService, "createByEmail")
       .mockResolvedValue(new User() as never);
 
@@ -169,9 +166,9 @@ describe("GlobalConfigService unverified admin phone verification policy", () =>
     const config: GlobalConfig = new GlobalConfig();
     config.allowUnverifiedAdminPhoneNotifications = true;
 
-    const findOneBySpy: jest.SpiedFunction<
-      typeof GlobalConfigService.findOneBy
-    > = jest.spyOn(GlobalConfigService, "findOneBy").mockResolvedValue(config);
+    const findOneBySpy: SpyInstance<typeof GlobalConfigService.findOneBy> = jest
+      .spyOn(GlobalConfigService, "findOneBy")
+      .mockResolvedValue(config);
 
     // On OneUptime Cloud (billing enabled), always false without querying GlobalConfig.
     expect(
