@@ -21,6 +21,7 @@ import PingMonitor, {
 } from "../../../Utils/Monitors/MonitorTypes/PingMonitor";
 import SnmpMonitor from "../../../Utils/Monitors/MonitorTypes/SnmpMonitor";
 import ServerBusy from "../../../Utils/ServerBusy";
+import NetworkDeviceResponseBatcher from "../../../Utils/NetworkDevice/NetworkDeviceResponseBatcher";
 import { PROBE_NETWORK_DEVICE_POLL_CONCURRENCY } from "../../../Config";
 import InitJob, {
   DEVICE_POLLS_AT_ONCE,
@@ -252,6 +253,8 @@ function heldPoll(): { promise: Promise<void>; finish: () => void } {
 
 beforeEach(() => {
   resetDevicePollRunInProgress();
+  NetworkDeviceResponseBatcher.resetForTesting();
+  NetworkDeviceResponseBatcher.configure({ flushIntervalMs: 0, maxRetries: 0 });
   ServerBusy.reset();
   mockCapturedCronJobs.length = 0;
   server = new FakeServer();
@@ -274,7 +277,13 @@ beforeEach(() => {
       return server.answer(options);
     }
 
-    reported.push(String(options.data?.["networkDeviceId"]));
+    if (Array.isArray(options.data?.["responses"])) {
+      for (const item of options.data["responses"] as Array<JSONObject>) {
+        reported.push(String(item["networkDeviceId"]));
+      }
+    } else {
+      reported.push(String(options.data?.["networkDeviceId"]));
+    }
     return Promise.resolve({ data: { result: "ok" } });
   }) as never);
 
@@ -338,6 +347,7 @@ afterEach(async () => {
   });
   await whenDevicePollsSettle();
   resetDevicePollRunInProgress();
+  NetworkDeviceResponseBatcher.resetForTesting();
   jest.restoreAllMocks();
 });
 

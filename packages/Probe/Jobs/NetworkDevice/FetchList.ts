@@ -8,6 +8,9 @@ import ProbeCronJitter, {
 } from "../../Utils/ProbeCronJitter";
 import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
 import ServerBusy from "../../Utils/ServerBusy";
+import NetworkDeviceResponseBatcher, {
+  NetworkDevicePollReport,
+} from "../../Utils/NetworkDevice/NetworkDeviceResponseBatcher";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import MonitorCheckSlots from "../../Utils/Monitors/MonitorCheckSlots";
 import PingMonitor, {
@@ -765,33 +768,25 @@ export async function pollDevice(device: DevicePollConfig): Promise<void> {
   const isOnline: boolean =
     pingResponse.isOnline || (snmpResponse?.isOnline ?? false);
 
-  const ingestUrl: URL = URL.fromString(PROBE_INGEST_URL.toString()).addRoute(
-    "/probe/network-device/response/ingest",
-  );
+  const report: NetworkDevicePollReport = {
+    networkDeviceId: device.networkDeviceId,
+    isOnline: isOnline,
+    pollMode: pollMode,
+    pingResponse: pingResponse as unknown as JSONObject,
+    /*
+     * Only when a walk ran (success or failure). The server reads its
+     * absence as "no walk was attempted" (isSnmpReachable NULL), so it
+     * must never be synthesized for a ping-only poll.
+     */
+    ...(snmpResponse
+      ? { snmpResponse: snmpResponse as unknown as JSONObject }
+      : {}),
+    monitoredAt: new Date().toISOString(),
+  };
 
   try {
-    await API.fetch<JSONObject>({
-      method: HTTPMethod.POST,
-      url: ingestUrl,
-      data: {
-        ...ProbeAPIRequest.getDefaultRequestBody(),
-        networkDeviceId: device.networkDeviceId,
-        isOnline: isOnline,
-        pollMode: pollMode,
-        pingResponse: pingResponse as unknown as JSONObject,
-        /*
-         * Only when a walk ran (success or failure). The server reads its
-         * absence as "no walk was attempted" (isSnmpReachable NULL), so it
-         * must never be synthesized for a ping-only poll.
-         */
-        ...(snmpResponse
-          ? { snmpResponse: snmpResponse as unknown as JSONObject }
-          : {}),
-        monitoredAt: new Date().toISOString(),
-      },
-      headers: {},
-      options: ProbeAPIRequest.getDefaultRequestOptions(ingestUrl),
-    });
+    // Batch device poll results into POST /probe/network-device/response/ingest-batch (#11922).
+    await NetworkDeviceResponseBatcher.enqueue({ report });
   } catch (err) {
     logger.error(
       `Failed to report poll for device ${device.networkDeviceId}: ${err}`,
