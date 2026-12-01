@@ -10,6 +10,7 @@ import Logger from "./Logger";
 import NamespaceFilter from "./NamespaceFilter";
 import NodeOsFilter from "./NodeOsFilter";
 import OTLPBatcher from "./OTLPBatcher";
+import { isPodLogsOptedOut } from "./PodLogsOptOut";
 import { LogStream, PodContext, StreamKey, makeStreamKey } from "./LogStream";
 
 /*
@@ -252,6 +253,15 @@ export class PodWatcher {
     }
     if (matchesAgentSelector(pod)) {
       // Don't tail our own pods — would create a feedback loop.
+      return;
+    }
+    if (isPodLogsOptedOut(pod)) {
+      /*
+       * The pod sends its own logs (oneuptime.com/pod-logs: "false"). An
+       * update that adds the annotation to a pod already being tailed stops
+       * its streams, as a delete does.
+       */
+      this.handleDelete(pod);
       return;
     }
 

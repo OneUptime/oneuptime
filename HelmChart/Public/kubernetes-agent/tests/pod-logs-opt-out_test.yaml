@@ -1,0 +1,99 @@
+# A pod opts out of pod log collection with oneuptime.com/pod-logs: "false".
+#
+# A pod that sends its own logs over OTLP (OneUptime's own pods while
+# openTelemetryExporter is on, which the OneUptime chart annotates) writes
+# every line to stdout too, so the node collector used to send each line a
+# second time: without its trace ID, at a severity guessed from the stream
+# (stderr becomes ERROR), and under the workload's name rather than its
+# service's. OneUptime then made a second exception from every error with a
+# stack trace.
+#
+# The k8s attributes processor reads the annotation into
+# oneuptime.k8s.pod_logs, filter/pod-logs-opt-out drops those records right
+# after it, before batch, so they never leave the node, and transform removes
+# the attribute from every log and metric it is left on. The API log tailer
+# skips the same pods (agents/KubernetesLogTailer/Tests/PodLogsOptOut.test.js).
+suite: pod logs opt out per pod with an annotation
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.apiKey: key-123
+tests:
+  - it: reads the annotation from the pod with the k8s attributes processor
+    templates:
+      - templates/configmap-daemonset.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  k8s_attributes:\\n    auth_type: serviceAccount\\n(?:    [^\\n]*\\n)*?    extract:\\n(?:      [^\\n]*\\n)*?      annotations:\\n        - tag_name: oneuptime\\.k8s\\.pod_logs\\n          key: oneuptime\\.com/pod-logs\\n          from: pod\\n    pod_association:\\n"
+
+  - it: drops the records of a pod annotated "false", and nothing else
+    templates:
+      - templates/configmap-daemonset.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  filter/pod-logs-opt-out:\\n    error_mode: ignore\\n    logs:\\n      log_record:\\n        - 'resource\\.attributes\\[\"oneuptime\\.k8s\\.pod_logs\"\\] == \"false\"'\\n\\n"
+
+  - it: runs the filter in the logs pipeline right after the k8s attributes processor, before batch
+    templates:
+      - templates/configmap-daemonset.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n    logs:\\n      receivers:\\n(?:        [^\\n]*\\n)+      processors:\\n        - memory_limiter\\n        - k8s_attributes\\n(?:        #[^\\n]*\\n)*        - filter/pod-logs-opt-out\\n(?:        [^\\n]*\\n)*?        - batch\\n"
+
+  - it: does not filter metrics
+    templates:
+      - templates/configmap-daemonset.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n    metrics:\\n      receivers:\\n(?:        [^\\n]*\\n)+      processors:\\n(?:        [^\\n]*\\n)*?        - filter/pod-logs-opt-out\\n"
+
+  - it: removes the attribute from the logs it keeps and from metrics
+    templates:
+      - templates/configmap-daemonset.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  transform:\\n    log_statements:\\n      - context: resource\\n        statements:\\n(?:          - [^\\n]*\\n)*          - delete_key\\(attributes, \"oneuptime\\.k8s\\.pod_logs\"\\)\\n    metric_statements:\\n      - context: resource\\n        statements:\\n(?:          - [^\\n]*\\n)*          - delete_key\\(attributes, \"oneuptime\\.k8s\\.pod_logs\"\\)\\n"
+
+  - it: keeps the filter with the telemetry filters on, ahead of them
+    templates:
+      - templates/configmap-daemonset.yaml
+    set:
+      filters.logs.minSeverity: WARN
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n      processors:\\n        - memory_limiter\\n        - k8s_attributes\\n(?:        #[^\\n]*\\n)*        - filter/pod-logs-opt-out\\n(?:        #[^\\n]*\\n)*        - filter/telemetry\\n"
+
+  - it: renders none of it when the node collector reads no pod logs
+    templates:
+      - templates/configmap-daemonset.yaml
+    set:
+      logs.mode: api
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "pod-logs-opt-out|oneuptime\\.k8s\\.pod_logs|oneuptime\\.com/pod-logs"
+
+  - it: runs the filter after k8sattributes on the 0.96.0 a --reuse-values upgrade keeps
+    templates:
+      - templates/configmap-daemonset.yaml
+    values:
+      - values/reuse-values-14.0.10.yaml
+    set:
+      logs.enabled: true
+      logs.mode: daemonset
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  k8sattributes:\\n    auth_type: serviceAccount\\n(?:    [^\\n]*\\n)*?    extract:\\n(?:      [^\\n]*\\n)*?      annotations:\\n        - tag_name: oneuptime\\.k8s\\.pod_logs\\n"
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n      processors:\\n        - memory_limiter\\n        - k8sattributes\\n(?:        #[^\\n]*\\n)*        - filter/pod-logs-opt-out\\n"
