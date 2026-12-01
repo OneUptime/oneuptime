@@ -7,6 +7,7 @@ import TelemetryIngestionBudgetCounter, {
 } from "./TelemetryIngestionBudgetCounter";
 import TelemetryIngestionBudgetSettings, {
   TelemetryIngestionBudgetInstanceSettings,
+  TelemetryIngestionBudgetProjectOverrides,
 } from "./TelemetryIngestionBudgetSettings";
 import { TelemetryIngestBodySize } from "./TelemetryIngestBodySize";
 import ObjectID from "../../../Types/ObjectID";
@@ -20,6 +21,7 @@ import {
   getTelemetryIngestionBudgetWarningBytes,
   isTelemetryIngestionBudgetLimited,
   resolveTelemetryIngestionBudget,
+  TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG,
   TelemetryIngestionBudgetDay,
   TelemetryIngestionBudgetRefusal,
   TelemetryIngestionBudgetRefusalKind,
@@ -27,7 +29,6 @@ import {
   TelemetryIngestionBudgetResolvedScope,
   TelemetryIngestionBudgetScope,
   TelemetryIngestionBudgetSignal,
-  TelemetryIngestionBudgetStoredSettings,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
 import moment from "moment-timezone";
 
@@ -92,6 +93,8 @@ export interface TelemetryIngestionBudgetJobCharge {
   scopes: Array<{
     scope: TelemetryIngestionBudgetScope;
     scopeId: string;
+    // Set when this scope uses a slug other than the job's signal (e.g. "total", #11838).
+    signalSlug?: string | undefined;
     warningBytes: number | null;
   }>;
   /*
@@ -163,7 +166,7 @@ export default class TelemetryIngestionBudget {
 
       const instance: TelemetryIngestionBudgetInstanceSettings =
         await TelemetryIngestionBudgetSettings.getInstanceSettings();
-      const projectOverrides: TelemetryIngestionBudgetStoredSettings | null =
+      const projectOverrides: TelemetryIngestionBudgetProjectOverrides | null =
         await TelemetryIngestionBudgetSettings.getProjectOverrides(
           data.projectId,
         );
@@ -174,6 +177,9 @@ export default class TelemetryIngestionBudget {
           instance: instance.budgets,
           project: projectOverrides,
           ingestionKey: data.ingestionKeyPolicy?.ingestionBudgets ?? null,
+          instanceTotal: instance.total ?? null,
+          projectTotal: projectOverrides?.total ?? null,
+          projectSignalShares: projectOverrides?.projectSignalShares ?? null,
         });
 
       if (!isTelemetryIngestionBudgetLimited(resolved)) {
@@ -293,6 +299,7 @@ export default class TelemetryIngestionBudget {
           return {
             scope: scope.scope,
             scopeId: scope.scopeId,
+            ...(scope.signalSlug ? { signalSlug: scope.signalSlug } : {}),
             warningBytes: scope.warningBytes,
           };
         },
@@ -351,6 +358,7 @@ export default class TelemetryIngestionBudget {
     kind: TelemetryIngestionBudgetRefusalKind;
     scope: TelemetryIngestionBudgetScope;
     signal: TelemetryIngestionBudgetSignal;
+    isTotal?: boolean | undefined;
     limitBytes: number;
     resetsAt: Date;
     retryAfterSeconds: number | null;
@@ -365,10 +373,27 @@ export default class TelemetryIngestionBudget {
     kind: TelemetryIngestionBudgetRefusalKind;
     scope: TelemetryIngestionBudgetScope;
     signal: TelemetryIngestionBudgetSignal;
+    isTotal?: boolean | undefined;
     limitBytes: number;
     resetsAt: Date;
     retryAfterSeconds: number | null;
   }): string {
+    if (data.isTotal) {
+      if (data.kind === TelemetryIngestionBudgetRefusalKind.RateLimited) {
+        const seconds: number = Math.max(1, data.retryAfterSeconds ?? 1);
+
+        return `This project is sending telemetry faster than its total ingestion rate limit of ${formatTelemetryIngestionBudgetMBPerSecond(
+          data.limitBytes,
+        )}. Retry in ${seconds} second${seconds === 1 ? "" : "s"}.`;
+      }
+
+      return `This project's total daily ingestion budget of ${formatTelemetryIngestionBudgetGB(
+        data.limitBytes,
+      )} is used up, so OneUptime is not storing telemetry from this project until the budget resets at ${formatTelemetryIngestionBudgetResetsAt(
+        data.resetsAt,
+      )}.`;
+    }
+
     const words: string = getTelemetryIngestionBudgetSignalWords(data.signal);
     const isKey: boolean =
       data.scope === TelemetryIngestionBudgetScope.IngestionKey;
@@ -400,14 +425,17 @@ export default class TelemetryIngestionBudget {
       scope: TelemetryIngestionBudgetScope,
       scopeId: string,
       limits: TelemetryIngestionBudgetResolvedScope,
+      signalSlug?: string | undefined,
     ) => TelemetryIngestionBudgetCounterScope = (
       scope: TelemetryIngestionBudgetScope,
       scopeId: string,
       limits: TelemetryIngestionBudgetResolvedScope,
+      signalSlug?: string | undefined,
     ): TelemetryIngestionBudgetCounterScope => {
       return {
         scope: scope,
         scopeId: scopeId,
+        ...(signalSlug ? { signalSlug: signalSlug } : {}),
         dailyBudgetBytes: limits.dailyBudget.bytes,
         warningBytes:
           limits.dailyBudget.bytes === null
@@ -420,18 +448,43 @@ export default class TelemetryIngestionBudget {
       };
     };
 
+    const scopes: Array<TelemetryIngestionBudgetCounterScope> = [];
+
     /*
-     * The project is always counted while anything is limited, even when
-     * only the key has a budget: the project's day total is what its members
-     * see and what the metrics publish.
+     * When the project has a total budget or total rate across all signals
+     * (#11838), check and charge it first in the same single Valkey script
+     * call: if the whole project's total is used up, the sender is told that.
      */
-    const scopes: Array<TelemetryIngestionBudgetCounterScope> = [
+    const total: TelemetryIngestionBudgetResolvedScope | undefined =
+      data.resolved.projectTotal;
+
+    if (
+      total &&
+      (total.dailyBudget.bytes !== null || total.rateLimit.bytes !== null)
+    ) {
+      scopes.push(
+        toScope(
+          TelemetryIngestionBudgetScope.Project,
+          data.projectId.toString(),
+          total,
+          TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG,
+        ),
+      );
+    }
+
+    /*
+     * The project's per-signal counter is always counted while anything is
+     * limited, even when only the total or key has a budget: it powers the
+     * per-signal breakdown and ensures mid-day signal splits already reflect
+     * today's usage.
+     */
+    scopes.push(
       toScope(
         TelemetryIngestionBudgetScope.Project,
         data.projectId.toString(),
         data.resolved.project,
       ),
-    ];
+    );
 
     if (data.resolved.ingestionKey && data.ingestionKeyPolicy) {
       scopes.push(
@@ -467,10 +520,17 @@ export default class TelemetryIngestionBudget {
           data.charge.scopes[index];
 
         if (scope) {
+          const isTotal: boolean =
+            scope.signalSlug === TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG;
+
           logger.info(
-            `TelemetryIngestionBudget: ${this.describeScope(scope, data.charge)} crossed the warning threshold of its daily ${getTelemetryIngestionBudgetSignalWords(
-              data.charge.signal,
-            )} budget.`,
+            `TelemetryIngestionBudget: ${this.describeScope(scope, data.charge)} crossed the warning threshold of its ${
+              isTotal
+                ? "total daily"
+                : `daily ${getTelemetryIngestionBudgetSignalWords(
+                    data.charge.signal,
+                  )}`
+            } budget.`,
           );
         }
       }
@@ -485,6 +545,8 @@ export default class TelemetryIngestionBudget {
       return ADMITTED_UNCOUNTED;
     }
 
+    const isTotal: boolean =
+      scope.signalSlug === TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG;
     const isRate: boolean =
       decision.outcome === TelemetryIngestionBudgetCounterOutcome.RateLimited;
     const kind: TelemetryIngestionBudgetRefusalKind = isRate
@@ -503,9 +565,13 @@ export default class TelemetryIngestionBudget {
      */
     if (!isRate && decision.isFirstExhaustion) {
       logger.warn(
-        `TelemetryIngestionBudget: ${this.describeScope(scope, data.charge)} used up its daily ${getTelemetryIngestionBudgetSignalWords(
-          data.charge.signal,
-        )} budget of ${formatTelemetryIngestionBudgetGB(limitBytes)}; ${
+        `TelemetryIngestionBudget: ${this.describeScope(scope, data.charge)} used up its ${
+          isTotal
+            ? "total daily"
+            : `daily ${getTelemetryIngestionBudgetSignalWords(
+                data.charge.signal,
+              )}`
+        } budget of ${formatTelemetryIngestionBudgetGB(limitBytes)}; ${
           data.mode === TelemetryIngestionBudgetAdmissionMode.Drop
             ? "dropping"
             : "refusing"
@@ -518,10 +584,12 @@ export default class TelemetryIngestionBudget {
         kind: kind,
         scope: scope.scope,
         signal: data.charge.signal,
+        ...(isTotal ? { isTotal: true } : {}),
         message: this.getRefusalMessage({
           kind: kind,
           scope: scope.scope,
           signal: data.charge.signal,
+          isTotal: isTotal,
           limitBytes: limitBytes,
           resetsAt: data.day.resetsAt,
           retryAfterSeconds: retryAfterSeconds,

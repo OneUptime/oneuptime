@@ -16,6 +16,7 @@ import TelemetryIngestionBudgetCounter, {
 } from "./TelemetryIngestionBudgetCounter";
 import TelemetryIngestionBudgetSettings, {
   TelemetryIngestionBudgetInstanceSettings,
+  TelemetryIngestionBudgetProjectOverrides,
 } from "./TelemetryIngestionBudgetSettings";
 import TelemetryIngestionKey from "../../../Models/DatabaseModels/TelemetryIngestionKey";
 import TelemetryIngestionTeamLabelBudget from "../../../Models/DatabaseModels/TelemetryIngestionTeamLabelBudget";
@@ -26,15 +27,19 @@ import {
   getTelemetryIngestionBudgetDay,
   getTelemetryIngestionBudgetSignalSlug,
   getTelemetryIngestionBudgetState,
+  getTighterTelemetryIngestionBudgetLimit,
   hasAnyTelemetryIngestionBudgetSetting,
   readTelemetryIngestionBudgetStoredSettings,
   resolveTelemetryIngestionBudget,
   resolveTelemetryIngestionTeamLabelBudget,
+  resolveTelemetryIngestionTotalBudget,
   TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
   TELEMETRY_INGESTION_BUDGET_COLUMNS,
   TELEMETRY_INGESTION_BUDGET_SIGNALS,
+  TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG,
   TELEMETRY_INGESTION_TEAM_LABEL_BUDGET_SIGNALS,
   TelemetryIngestionBudgetDay,
+  TelemetryIngestionBudgetLimit,
   TelemetryIngestionBudgetResolved,
   TelemetryIngestionBudgetResolvedScope,
   TelemetryIngestionBudgetScope,
@@ -44,6 +49,7 @@ import {
   TelemetryIngestionBudgetState,
   TelemetryIngestionBudgetStatus,
   TelemetryIngestionBudgetStoredSettings,
+  TelemetryIngestionBudgetTotalStatus,
   TELEMETRY_INGESTION_QUEUE_REFUSAL_LOOKBACK_MS,
   TelemetryIngestionQueueRefusalStatus,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
@@ -99,19 +105,21 @@ const SELECT_TEAM_LABEL_BUDGETS: Record<string, unknown> = Object.fromEntries([
   ),
 ]);
 
+const NO_LIMIT: TelemetryIngestionBudgetLimit = { bytes: null, source: null };
+
 /*
  * The limits a team's or a label's signal resolves to: its own daily
- * budget, held to the project's, and no rate (they have none).
+ * budget, held to the project's (and total), and no rate (they have none).
  */
 const getTeamLabelLimits: (data: {
   signal: TelemetryIngestionBudgetSignal;
   instance: TelemetryIngestionBudgetInstanceSettings;
-  project: TelemetryIngestionBudgetStoredSettings | null;
+  project: TelemetryIngestionBudgetProjectOverrides | null;
   owner: BudgetedTeamOrLabel;
 }) => TelemetryIngestionBudgetResolvedScope = (data: {
   signal: TelemetryIngestionBudgetSignal;
   instance: TelemetryIngestionBudgetInstanceSettings;
-  project: TelemetryIngestionBudgetStoredSettings | null;
+  project: TelemetryIngestionBudgetProjectOverrides | null;
   owner: BudgetedTeamOrLabel;
 }): TelemetryIngestionBudgetResolvedScope => {
   const resolved: TelemetryIngestionBudgetResolved =
@@ -120,13 +128,19 @@ const getTeamLabelLimits: (data: {
       instance: data.instance.budgets,
       project: data.project,
       ingestionKey: null,
+      instanceTotal: data.instance.total ?? null,
+      projectTotal: data.project?.total ?? null,
+      projectSignalShares: data.project?.projectSignalShares ?? null,
     });
 
   return {
     dailyBudget: resolveTelemetryIngestionTeamLabelBudget({
       scope: data.owner.scope,
       ownDailyBudgetInGB: data.owner.budgets[data.signal].dailyBudgetInGB,
-      projectDailyBudget: resolved.project.dailyBudget,
+      projectDailyBudget: getTighterTelemetryIngestionBudgetLimit(
+        resolved.project.dailyBudget,
+        resolved.projectTotal?.dailyBudget ?? NO_LIMIT,
+      ),
     }),
     rateLimit: { bytes: null, source: null },
   };
@@ -145,11 +159,13 @@ interface StatusScope {
 export const buildTelemetryIngestionBudgetSignalStatus: (data: {
   signal: TelemetryIngestionBudgetSignal;
   limits: TelemetryIngestionBudgetResolvedScope;
+  adminDailyBudgetBytes?: number | null | undefined;
   counters: TelemetryIngestionBudgetDayCounters | null;
   warningPercent: number;
 }) => TelemetryIngestionBudgetSignalStatus = (data: {
   signal: TelemetryIngestionBudgetSignal;
   limits: TelemetryIngestionBudgetResolvedScope;
+  adminDailyBudgetBytes?: number | null | undefined;
   counters: TelemetryIngestionBudgetDayCounters | null;
   warningPercent: number;
 }): TelemetryIngestionBudgetSignalStatus => {
@@ -159,6 +175,50 @@ export const buildTelemetryIngestionBudgetSignalStatus: (data: {
 
   return {
     signal: data.signal,
+    dailyBudgetBytes: dailyBudgetBytes,
+    dailyBudgetSource: data.limits.dailyBudget.source,
+    ...(data.adminDailyBudgetBytes !== undefined
+      ? { adminDailyBudgetBytes: data.adminDailyBudgetBytes }
+      : {}),
+    rateLimitBytesPerSecond: data.limits.rateLimit.bytes,
+    rateLimitSource: data.limits.rateLimit.source,
+    usedBytes: usedBytes,
+    droppedBytes: counters ? counters.droppedBytes : null,
+    droppedRequests: counters ? counters.droppedRequests : null,
+    throttledRequests: counters ? counters.throttledRequests : null,
+    percentUsed: computeTelemetryIngestionBudgetPercentUsed({
+      usedBytes: usedBytes,
+      dailyBudgetBytes: dailyBudgetBytes,
+    }),
+    state: getTelemetryIngestionBudgetState({
+      usedBytes: usedBytes,
+      dailyBudgetBytes: dailyBudgetBytes,
+      warningPercent: data.warningPercent,
+    }),
+    warningCrossedAt: counters?.warningCrossedAt
+      ? counters.warningCrossedAt.toISOString()
+      : null,
+    exhaustedAt: counters?.exhaustedAt
+      ? counters.exhaustedAt.toISOString()
+      : null,
+  };
+};
+
+// The project's across-all-signals total status today, from its limits and counters. Pure.
+export const buildTelemetryIngestionBudgetTotalStatus: (data: {
+  limits: TelemetryIngestionBudgetResolvedScope;
+  counters: TelemetryIngestionBudgetDayCounters | null;
+  warningPercent: number;
+}) => TelemetryIngestionBudgetTotalStatus = (data: {
+  limits: TelemetryIngestionBudgetResolvedScope;
+  counters: TelemetryIngestionBudgetDayCounters | null;
+  warningPercent: number;
+}): TelemetryIngestionBudgetTotalStatus => {
+  const counters: TelemetryIngestionBudgetDayCounters | null = data.counters;
+  const usedBytes: number | null = counters ? counters.usedBytes : null;
+  const dailyBudgetBytes: number | null = data.limits.dailyBudget.bytes;
+
+  return {
     dailyBudgetBytes: dailyBudgetBytes,
     dailyBudgetSource: data.limits.dailyBudget.source,
     rateLimitBytesPerSecond: data.limits.rateLimit.bytes,
@@ -189,32 +249,44 @@ export const buildTelemetryIngestionBudgetSignalStatus: (data: {
 const getScopeLimits: (data: {
   signal: TelemetryIngestionBudgetSignal;
   instance: TelemetryIngestionBudgetInstanceSettings;
-  project: TelemetryIngestionBudgetStoredSettings | null;
+  project: TelemetryIngestionBudgetProjectOverrides | null;
   key: BudgetedKey | null;
-}) => TelemetryIngestionBudgetResolvedScope = (data: {
+}) => {
+  limits: TelemetryIngestionBudgetResolvedScope;
+  adminDailyBudgetBytes?: number | null | undefined;
+} = (data: {
   signal: TelemetryIngestionBudgetSignal;
   instance: TelemetryIngestionBudgetInstanceSettings;
-  project: TelemetryIngestionBudgetStoredSettings | null;
+  project: TelemetryIngestionBudgetProjectOverrides | null;
   key: BudgetedKey | null;
-}): TelemetryIngestionBudgetResolvedScope => {
+}): {
+  limits: TelemetryIngestionBudgetResolvedScope;
+  adminDailyBudgetBytes?: number | null | undefined;
+} => {
   const resolved: TelemetryIngestionBudgetResolved =
     resolveTelemetryIngestionBudget({
       signal: data.signal,
       instance: data.instance.budgets,
       project: data.project,
       ingestionKey: data.key ? data.key.budgets : null,
+      instanceTotal: data.instance.total ?? null,
+      projectTotal: data.project?.total ?? null,
+      projectSignalShares: data.project?.projectSignalShares ?? null,
     });
 
   if (!data.key) {
-    return resolved.project;
+    return {
+      limits: resolved.project,
+      adminDailyBudgetBytes: resolved.adminProjectDailyBudget?.bytes ?? null,
+    };
   }
 
-  return (
-    resolved.ingestionKey || {
+  return {
+    limits: resolved.ingestionKey || {
       dailyBudget: { bytes: null, source: null },
       rateLimit: { bytes: null, source: null },
-    }
-  );
+    },
+  };
 };
 
 export default class TelemetryIngestionBudgetStatusReader {
@@ -243,7 +315,7 @@ export default class TelemetryIngestionBudgetStatusReader {
       data.readsSettingsAsIngestDoes
         ? await TelemetryIngestionBudgetSettings.getInstanceSettings()
         : await this.readInstanceSettings();
-    const project: TelemetryIngestionBudgetStoredSettings | null =
+    const project: TelemetryIngestionBudgetProjectOverrides | null =
       data.readsSettingsAsIngestDoes
         ? await TelemetryIngestionBudgetSettings.getProjectOverrides(
             data.projectId,
@@ -255,6 +327,15 @@ export default class TelemetryIngestionBudgetStatusReader {
     const owners: Array<BudgetedTeamOrLabel> =
       await this.readBudgetedTeamsAndLabels(data.projectId);
 
+    const projectTotalLimits: TelemetryIngestionBudgetResolvedScope =
+      resolveTelemetryIngestionTotalBudget({
+        instance: instance.total ?? null,
+        project: project?.total ?? null,
+      });
+    const hasProjectTotal: boolean =
+      projectTotalLimits.dailyBudget.bytes !== null ||
+      projectTotalLimits.rateLimit.bytes !== null;
+
     const day: TelemetryIngestionBudgetDay = getTelemetryIngestionBudgetDay({
       now: now,
       resetTime: instance.resetTime,
@@ -263,7 +344,8 @@ export default class TelemetryIngestionBudgetStatusReader {
 
     /*
      * Every scope's counters, project first, then each key, five signals
-     * each, then each team and label, with the four signals they budget.
+     * each, then each team and label, with the four signals they budget, and
+     * finally the project's total across all signals when one is in force.
      */
     const scopes: Array<StatusScope> = [
       {
@@ -306,6 +388,15 @@ export default class TelemetryIngestionBudgetStatusReader {
       }
     }
 
+    if (hasProjectTotal) {
+      dayKeys.push({
+        dayId: day.id,
+        scope: TelemetryIngestionBudgetScope.Project,
+        scopeId: data.projectId.toString(),
+        signalSlug: TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG,
+      });
+    }
+
     const [counters, queueRefusals]: [
       Array<TelemetryIngestionBudgetDayCounters> | null,
       Array<TelemetryIngestionQueueRefusalStatus>,
@@ -329,21 +420,39 @@ export default class TelemetryIngestionBudgetStatusReader {
                 counters ? counters[index] || null : null;
               index++;
 
+              if (scope.owner) {
+                return buildTelemetryIngestionBudgetSignalStatus({
+                  signal: signal,
+                  limits: getTeamLabelLimits({
+                    signal: signal,
+                    instance: instance,
+                    project: project,
+                    owner: scope.owner,
+                  }),
+                  counters: signalCounters,
+                  warningPercent: instance.warningPercent,
+                });
+              }
+
+              const scopeResolved: {
+                limits: TelemetryIngestionBudgetResolvedScope;
+                adminDailyBudgetBytes?: number | null | undefined;
+              } = getScopeLimits({
+                signal: signal,
+                instance: instance,
+                project: project,
+                key: scope.key,
+              });
+
               return buildTelemetryIngestionBudgetSignalStatus({
                 signal: signal,
-                limits: scope.owner
-                  ? getTeamLabelLimits({
-                      signal: signal,
-                      instance: instance,
-                      project: project,
-                      owner: scope.owner,
-                    })
-                  : getScopeLimits({
-                      signal: signal,
-                      instance: instance,
-                      project: project,
-                      key: scope.key,
-                    }),
+                limits: scopeResolved.limits,
+                ...(scopeResolved.adminDailyBudgetBytes !== undefined
+                  ? {
+                      adminDailyBudgetBytes:
+                        scopeResolved.adminDailyBudgetBytes,
+                    }
+                  : {}),
                 counters: signalCounters,
                 warningPercent: instance.warningPercent,
               });
@@ -375,6 +484,15 @@ export default class TelemetryIngestionBudgetStatusReader {
       },
     );
 
+    const projectTotal: TelemetryIngestionBudgetTotalStatus | undefined =
+      hasProjectTotal
+        ? buildTelemetryIngestionBudgetTotalStatus({
+            limits: projectTotalLimits,
+            counters: counters ? counters[index] || null : null,
+            warningPercent: instance.warningPercent,
+          })
+        : undefined;
+
     return {
       dayStartsAt: day.startsAt.toISOString(),
       resetsAt: day.resetsAt.toISOString(),
@@ -382,6 +500,7 @@ export default class TelemetryIngestionBudgetStatusReader {
       timezone: instance.timezone,
       warningPercent: instance.warningPercent,
       countersAvailable: counters !== null,
+      ...(projectTotal ? { projectTotal: projectTotal } : {}),
       project: statuses[0]!,
       ingestionKeys: statuses.slice(1, 1 + keys.length),
       teamsAndLabels: statuses.slice(1 + keys.length),
@@ -493,7 +612,7 @@ export default class TelemetryIngestionBudgetStatusReader {
 
   private static async readProjectOverrides(
     projectId: ObjectID,
-  ): Promise<TelemetryIngestionBudgetStoredSettings | null> {
+  ): Promise<TelemetryIngestionBudgetProjectOverrides | null> {
     try {
       return await TelemetryIngestionBudgetSettings.getProjectOverrides(
         projectId,

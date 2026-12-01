@@ -5,6 +5,8 @@ import {
   getDailyBudgetFormFields,
   getRateLimitDetailFields,
   getRateLimitFormFields,
+  getTotalBudgetDetailFields,
+  getTotalBudgetFormFields,
   IngestionBudgetLevel,
 } from "../../../Utils/IngestionBudgetFormFields";
 import DashboardSideMenu from "../SideMenu";
@@ -72,6 +74,31 @@ const Settings: FunctionComponent = (): ReactElement => {
       ]}
       sideMenu={<DashboardSideMenu />}
     >
+      <CardModelDetail<GlobalConfig>
+        name="Default Total Ingestion Budget"
+        cardProps={{
+          title: t("pages.settings.ingestionBudgets.totalCardTitle"),
+          description: t(
+            "pages.settings.ingestionBudgets.totalCardDescription",
+          ),
+        }}
+        isEditable={true}
+        editButtonText={t("pages.settings.ingestionBudgets.totalEditButton")}
+        editModalTitle={t("pages.settings.ingestionBudgets.totalEditButton")}
+        formFields={getTotalBudgetFormFields<GlobalConfig>(
+          IngestionBudgetLevel.Instance,
+        )}
+        modelDetailProps={{
+          modelType: GlobalConfig,
+          id: "model-detail-global-config-total-ingestion-budget",
+          showDetailsInNumberOfColumns: 2,
+          fields: getTotalBudgetDetailFields<GlobalConfig>(
+            IngestionBudgetLevel.Instance,
+          ),
+          modelId: ObjectID.getZeroObjectID(),
+        }}
+      />
+
       <CardModelDetail<GlobalConfig>
         name="Default Daily Ingestion Budgets"
         cardProps={{

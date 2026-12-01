@@ -17,6 +17,15 @@ import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import QueryHelper from "../Types/Database/QueryHelper";
 import logger from "../Utils/Logger";
 import TelemetryRetentionConfig from "../../Types/Telemetry/TelemetryRetentionConfig";
+import {
+  EffectiveTelemetryRetentionMaximum,
+  TelemetryRetentionServerLimits,
+  clampTelemetryRetentionConfig,
+  clampTelemetryRetentionDays,
+  readTelemetryRetentionLimitDays,
+  resolveEffectiveTelemetryRetentionMaximum,
+} from "../../Types/Telemetry/TelemetryRetentionLimits";
+import TelemetryRetentionLimits from "../Utils/Telemetry/TelemetryRetentionLimits";
 import ServiceType from "../../Types/Telemetry/ServiceType";
 import Host from "../../Models/DatabaseModels/Host";
 import DockerHost from "../../Models/DatabaseModels/DockerHost";
@@ -162,6 +171,7 @@ export interface TelemetryServiceMetadata {
 interface ProjectRetentionContext {
   projectRetentionConfig: TelemetryRetentionConfig | null;
   projectRetentionInDays: number;
+  projectMaxRetentionOverrideInDays: number | null;
 }
 
 /*
@@ -444,6 +454,26 @@ export default class OTelIngestService {
     };
   }
 
+  public static async invalidateProjectRetentionCache(
+    projectId: ObjectID,
+  ): Promise<void> {
+    const projectIdStr: string = projectId.toString();
+    projectRetentionInProcessCache.delete(projectIdStr);
+
+    try {
+      await GlobalCache.deleteKey(
+        PROJECT_RETENTION_CACHE_NAMESPACE,
+        projectIdStr,
+      );
+    } catch (err) {
+      logger.warn(
+        `Project retention cache invalidation failed for project ${projectIdStr}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
   /*
    * No span for an L1 hit: 99.6% of these calls in telemetry job traces,
    * each under 50 µs. A miss reads Valkey, then Postgres, in
@@ -483,6 +513,10 @@ export default class OTelIngestService {
           projectRetentionInDays:
             (cached["projectRetentionInDays"] as number) ||
             DEFAULT_RETENTION_IN_DAYS,
+          projectMaxRetentionOverrideInDays: readTelemetryRetentionLimitDays(
+            cached["projectMaxRetentionOverrideInDays"],
+            { allowZero: true },
+          ),
         };
         projectRetentionInProcessCache.set(
           projectIdStr,
@@ -506,6 +540,7 @@ export default class OTelIngestService {
       select: {
         defaultTelemetryRetentionInDays: true,
         telemetryRetentionConfig: true,
+        maxTelemetryRetentionInDays: true,
       },
       props: {
         isRoot: true,
@@ -516,6 +551,10 @@ export default class OTelIngestService {
       projectRetentionConfig: project?.telemetryRetentionConfig ?? null,
       projectRetentionInDays:
         project?.defaultTelemetryRetentionInDays || DEFAULT_RETENTION_IN_DAYS,
+      projectMaxRetentionOverrideInDays: readTelemetryRetentionLimitDays(
+        project?.maxTelemetryRetentionInDays,
+        { allowZero: true },
+      ),
     };
 
     projectRetentionInProcessCache.set(
@@ -532,6 +571,8 @@ export default class OTelIngestService {
           projectRetentionConfig: (context.projectRetentionConfig ??
             null) as unknown as JSONObject,
           projectRetentionInDays: context.projectRetentionInDays,
+          projectMaxRetentionOverrideInDays:
+            context.projectMaxRetentionOverrideInDays,
         },
         { expiresInSeconds: PROJECT_RETENTION_CACHE_TTL_SECONDS },
       );
@@ -575,6 +616,61 @@ export default class OTelIngestService {
       serviceRetentionConfig: null,
       serviceRetentionInDays: null,
       projectRetentionConfig: null,
+    };
+  }
+
+  /*
+   * Non-destructively clamps resolved retention metadata against the project's
+   * effective maximum telemetry retention (server-wide cap with optional
+   * per-project override, issue #11838). Saved project and resource settings
+   * are untouched, so lifting the cap restores them for new rows.
+   */
+  public static async applyTelemetryRetentionCap(
+    metadata: TelemetryServiceMetadata,
+    options: {
+      projectMaxOverrideInDays: number | null;
+      isFresh?: boolean | undefined;
+    },
+  ): Promise<TelemetryServiceMetadata> {
+    const serverLimits: TelemetryRetentionServerLimits =
+      await TelemetryRetentionLimits.getServerLimits({
+        fresh: options.isFresh,
+      });
+    const effective: EffectiveTelemetryRetentionMaximum =
+      resolveEffectiveTelemetryRetentionMaximum({
+        serverMaxInDays: serverLimits.maxInDays,
+        projectMaxOverrideInDays: options.projectMaxOverrideInDays,
+      });
+
+    if (effective.maxInDays === null) {
+      return metadata;
+    }
+
+    return {
+      ...metadata,
+      dataRententionInDays: clampTelemetryRetentionDays(
+        metadata.dataRententionInDays,
+        effective.maxInDays,
+      ),
+      projectRetentionInDays: clampTelemetryRetentionDays(
+        metadata.projectRetentionInDays,
+        effective.maxInDays,
+      ),
+      serviceRetentionInDays:
+        metadata.serviceRetentionInDays !== null
+          ? clampTelemetryRetentionDays(
+              metadata.serviceRetentionInDays,
+              effective.maxInDays,
+            )
+          : null,
+      projectRetentionConfig: clampTelemetryRetentionConfig(
+        metadata.projectRetentionConfig,
+        effective.maxInDays,
+      ),
+      serviceRetentionConfig: clampTelemetryRetentionConfig(
+        metadata.serviceRetentionConfig,
+        effective.maxInDays,
+      ),
     };
   }
 
@@ -886,32 +982,38 @@ export default class OTelIngestService {
 
     const buildMetadata: (
       resolved: ServiceResolution,
-    ) => TelemetryServiceMetadata = (
+    ) => Promise<TelemetryServiceMetadata> = async (
       resolved: ServiceResolution,
-    ): TelemetryServiceMetadata => {
+    ): Promise<TelemetryServiceMetadata> => {
       const serviceLevelRetention: number | null =
         resolved.retainTelemetryDataForDays ?? null;
-      return this.applyRetentionOverrideEdition({
-        serviceName: data.serviceName,
-        primaryEntityId: new ObjectID(resolved.serviceId),
-        primaryEntityType: ServiceType.OpenTelemetry,
-        entityKeys: [serviceEntityKey],
-        /*
-         * Name-only sources can only ever see the service entity; the
-         * OTLP path overwrites this with the full per-type map in
-         * `resolveTelemetryResource`.
-         */
-        scalarEntityKeys: {
-          ...emptyScalarEntityKeys(),
-          serviceEntityKey: serviceEntityKey,
+      return await this.applyTelemetryRetentionCap(
+        this.applyRetentionOverrideEdition({
+          serviceName: data.serviceName,
+          primaryEntityId: new ObjectID(resolved.serviceId),
+          primaryEntityType: ServiceType.OpenTelemetry,
+          entityKeys: [serviceEntityKey],
+          /*
+           * Name-only sources can only ever see the service entity; the
+           * OTLP path overwrites this with the full per-type map in
+           * `resolveTelemetryResource`.
+           */
+          scalarEntityKeys: {
+            ...emptyScalarEntityKeys(),
+            serviceEntityKey: serviceEntityKey,
+          },
+          dataRententionInDays:
+            serviceLevelRetention || projectContext.projectRetentionInDays,
+          serviceRetentionConfig: resolved.telemetryRetentionConfig ?? null,
+          serviceRetentionInDays: serviceLevelRetention,
+          projectRetentionConfig: projectContext.projectRetentionConfig,
+          projectRetentionInDays: projectContext.projectRetentionInDays,
+        }),
+        {
+          projectMaxOverrideInDays:
+            projectContext.projectMaxRetentionOverrideInDays,
         },
-        dataRententionInDays:
-          serviceLevelRetention || projectContext.projectRetentionInDays,
-        serviceRetentionConfig: resolved.telemetryRetentionConfig ?? null,
-        serviceRetentionInDays: serviceLevelRetention,
-        projectRetentionConfig: projectContext.projectRetentionConfig,
-        projectRetentionInDays: projectContext.projectRetentionInDays,
-      });
+      );
     };
 
     if (!resolution) {
@@ -936,7 +1038,7 @@ export default class OTelIngestService {
           createdResolution,
         );
 
-        return buildMetadata(createdResolution);
+        return await buildMetadata(createdResolution);
       } catch {
         /*
          * Race condition: another request created the service concurrently.
@@ -961,7 +1063,7 @@ export default class OTelIngestService {
             existingResolution,
           );
 
-          return buildMetadata(existingResolution);
+          return await buildMetadata(existingResolution);
         }
 
         throw new Error(
@@ -970,7 +1072,7 @@ export default class OTelIngestService {
       }
     }
 
-    return buildMetadata(resolution);
+    return await buildMetadata(resolution);
   }
 
   /*
@@ -999,18 +1101,24 @@ export default class OTelIngestService {
     const resourceRetention: ResourceRetention =
       await this.getResourceRetention(data.resourceId, data.primaryEntityType);
 
-    return this.applyRetentionOverrideEdition({
-      serviceName: data.serviceName,
-      primaryEntityId: data.resourceId,
-      primaryEntityType: data.primaryEntityType,
-      dataRententionInDays:
-        resourceRetention.retainTelemetryDataForDays ||
-        projectContext.projectRetentionInDays,
-      serviceRetentionConfig: resourceRetention.telemetryRetentionConfig,
-      serviceRetentionInDays: resourceRetention.retainTelemetryDataForDays,
-      projectRetentionConfig: projectContext.projectRetentionConfig,
-      projectRetentionInDays: projectContext.projectRetentionInDays,
-    });
+    return await this.applyTelemetryRetentionCap(
+      this.applyRetentionOverrideEdition({
+        serviceName: data.serviceName,
+        primaryEntityId: data.resourceId,
+        primaryEntityType: data.primaryEntityType,
+        dataRententionInDays:
+          resourceRetention.retainTelemetryDataForDays ||
+          projectContext.projectRetentionInDays,
+        serviceRetentionConfig: resourceRetention.telemetryRetentionConfig,
+        serviceRetentionInDays: resourceRetention.retainTelemetryDataForDays,
+        projectRetentionConfig: projectContext.projectRetentionConfig,
+        projectRetentionInDays: projectContext.projectRetentionInDays,
+      }),
+      {
+        projectMaxOverrideInDays:
+          projectContext.projectMaxRetentionOverrideInDays,
+      },
+    );
   }
 
   /*
@@ -1034,6 +1142,7 @@ export default class OTelIngestService {
         select: {
           defaultTelemetryRetentionInDays: true,
           telemetryRetentionConfig: true,
+          maxTelemetryRetentionInDays: true,
         },
         props: {
           isRoot: true,
@@ -1044,21 +1153,32 @@ export default class OTelIngestService {
         projectRetentionConfig: project?.telemetryRetentionConfig ?? null,
         projectRetentionInDays:
           project?.defaultTelemetryRetentionInDays || DEFAULT_RETENTION_IN_DAYS,
+        projectMaxRetentionOverrideInDays: readTelemetryRetentionLimitDays(
+          project?.maxTelemetryRetentionInDays,
+          { allowZero: true },
+        ),
       };
     } else {
       projectContext = await this.getProjectRetentionContext(projectId);
     }
 
-    return this.applyRetentionOverrideEdition({
-      serviceName: "",
-      primaryEntityId: projectId,
-      primaryEntityType: ServiceType.OpenTelemetry,
-      dataRententionInDays: projectContext.projectRetentionInDays,
-      serviceRetentionConfig: null,
-      serviceRetentionInDays: null,
-      projectRetentionConfig: projectContext.projectRetentionConfig,
-      projectRetentionInDays: projectContext.projectRetentionInDays,
-    });
+    return await this.applyTelemetryRetentionCap(
+      this.applyRetentionOverrideEdition({
+        serviceName: "",
+        primaryEntityId: projectId,
+        primaryEntityType: ServiceType.OpenTelemetry,
+        dataRententionInDays: projectContext.projectRetentionInDays,
+        serviceRetentionConfig: null,
+        serviceRetentionInDays: null,
+        projectRetentionConfig: projectContext.projectRetentionConfig,
+        projectRetentionInDays: projectContext.projectRetentionInDays,
+      }),
+      {
+        projectMaxOverrideInDays:
+          projectContext.projectMaxRetentionOverrideInDays,
+        isFresh: options.isFresh,
+      },
+    );
   }
 
   /*
@@ -1086,18 +1206,24 @@ export default class OTelIngestService {
     const resourceRetention: ResourceRetention =
       await this.findResourceRetentionInProject(data);
 
-    return this.applyRetentionOverrideEdition({
-      serviceName: "",
-      primaryEntityId: data.primaryEntityId,
-      primaryEntityType: data.primaryEntityType || ServiceType.OpenTelemetry,
-      dataRententionInDays:
-        resourceRetention.retainTelemetryDataForDays ||
-        projectContext.projectRetentionInDays,
-      serviceRetentionConfig: resourceRetention.telemetryRetentionConfig,
-      serviceRetentionInDays: resourceRetention.retainTelemetryDataForDays,
-      projectRetentionConfig: projectContext.projectRetentionConfig,
-      projectRetentionInDays: projectContext.projectRetentionInDays,
-    });
+    return await this.applyTelemetryRetentionCap(
+      this.applyRetentionOverrideEdition({
+        serviceName: "",
+        primaryEntityId: data.primaryEntityId,
+        primaryEntityType: data.primaryEntityType || ServiceType.OpenTelemetry,
+        dataRententionInDays:
+          resourceRetention.retainTelemetryDataForDays ||
+          projectContext.projectRetentionInDays,
+        serviceRetentionConfig: resourceRetention.telemetryRetentionConfig,
+        serviceRetentionInDays: resourceRetention.retainTelemetryDataForDays,
+        projectRetentionConfig: projectContext.projectRetentionConfig,
+        projectRetentionInDays: projectContext.projectRetentionInDays,
+      }),
+      {
+        projectMaxOverrideInDays:
+          projectContext.projectMaxRetentionOverrideInDays,
+      },
+    );
   }
 
   private static async findResourceRetentionInProject(data: {

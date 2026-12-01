@@ -342,8 +342,14 @@
         "dailyEditButton": "ویرایش بودجه‌های روزانه",
         "rateCardTitle": "محدودیت‌های نرخ برای این پروژه",
         "rateCardDescription": "اختیاری. محدودیت نرخ اختصاصی این پروژه برای هر سیگنال، به جای پیش‌فرض نمونه. برای پیش‌فرض نمونه سیگنال را خالی بگذارید، یا برای بدون محدودیت 0 وارد کنید.",
-        "rateEditButton": "ویرایش محدودیت‌های نرخ"
-      }
+        "rateEditButton": "ویرایش محدودیت‌های نرخ",
+        "totalCardTitle": "بودجه کل برای این پروژه",
+        "totalCardDescription": "بودجه ترکیبی اختصاصی این پروژه برای همه سیگنال‌های تله‌متری، به‌جای مقدار پیش‌فرض نمونه. برای پیش‌فرض نمونه خالی بگذارید یا برای بدون محدودیت 0 وارد کنید.",
+        "totalEditButton": "ویرایش بودجه کل"
+      },
+      "telemetryRetentionCardTitle": "محدودیت نگهداری داده‌های تله‌متری",
+      "telemetryRetentionCardDescription": "استثنای اختیاری این پروژه نسبت به حداکثر نگهداری تله‌متری سرور. برای حداکثر سرور خالی بگذارید یا برای بدون محدودیت 0 وارد کنید.",
+      "telemetryRetentionEditButton": "ویرایش محدودیت نگهداری"
     },
     "projectSubscription": {
       "title": "اشتراک پروژه",
@@ -675,7 +681,10 @@
         "metricEditButton": "ویرایش تنظیمات",
         "usageCardTitle": "نگهداری مصرف تله‌متری",
         "usageCardDescription": "مصرف روزانه تله‌متری هر پروژه چه مدت نگه داشته می‌شود، چه صورت‌حساب فعال باشد چه نباشد.",
-        "usageEditButton": "ویرایش نگهداری مصرف تله‌متری"
+        "usageEditButton": "ویرایش نگهداری مصرف تله‌متری",
+        "telemetryCardTitle": "تله‌متری",
+        "telemetryCardDescription": "حداکثر زمان نگهداری تله‌متری در سطح سرور و مقدار پیش‌فرض برای پروژه‌های جدید را تعیین کنید. شامل لاگ‌ها، تریس‌ها، متریک‌ها، پروفایل‌ها و رویدادهای امنیتی است.",
+        "telemetryEditButton": "ویرایش محدودیت‌های نگهداری تله‌متری"
       },
       "llmProviders": {
         "bannerTitle": "برای راه‌اندازی ارائه‌دهندگان LLM کمک می‌خواهید؟",
@@ -693,7 +702,10 @@
         "resetEditButton": "ویرایش هشدار و بازنشانی",
         "rateCardTitle": "محدودیت‌های نرخ پیش‌فرض",
         "rateCardDescription": "اختیاری. بیشترین سرعتی که هر پروژه می‌تواند هر سیگنال را بفرستد، تا یک جهش ناگهانی نتواند بودجه یک روز را در چند دقیقه تمام کند. درخواست‌های سریع‌تر پاسخ 429 می‌گیرند و دوباره فرستاده می‌شوند. برای بدون محدودیت، سیگنال را خالی بگذارید.",
-        "rateEditButton": "ویرایش محدودیت‌های نرخ پیش‌فرض"
+        "rateEditButton": "ویرایش محدودیت‌های نرخ پیش‌فرض",
+        "totalCardTitle": "بودجه کل پیش‌فرض",
+        "totalCardDescription": "اختیاری. یک بودجه روزانه و محدودیت نرخ ترکیبی برای همه سیگنال‌های تله‌متری در هر پروژه. تنظیم اختصاصی پروژه اولویت دارد. برای بدون محدودیت، خالی بگذارید.",
+        "totalEditButton": "ویرایش بودجه کل پیش‌فرض"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "یک نشانی معتبر وارد کنید.",
   "Optional display text": "متن نمایشی اختیاری",
   "Remove image": "حذف تصویر",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "خط را با #، -، 1.، [] یا > و سپس فاصله شروع کنید تا هنگام تایپ قالب‌بندی شود."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "خط را با #، -، 1.، [] یا > و سپس فاصله شروع کنید تا هنگام تایپ قالب‌بندی شود.",
+  "All Signals": "همه سیگنال‌ها",
+  "Set by project admin": "تعیین‌شده توسط مدیر پروژه",
+  "All Signals (GB per day)": "همه سیگنال‌ها (GB در روز)",
+  "All Signals (MB per second)": "همه سیگنال‌ها (MB در ثانیه)",
+  "Maximum Telemetry Retention (Days)": "حداکثر نگهداری تله‌متری (روز)",
+  "Default Telemetry Retention (Days)": "نگهداری پیش‌فرض تله‌متری (روز)",
+  "Server maximum": "حداکثر سرور",
+  "15 (default)": "15 (پیش‌فرض)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "بیشترین مدتی که هر پروژه می‌تواند لاگ‌ها، تریس‌ها، متریک‌ها، پروفایل‌ها و رویدادهای امنیتی را نگه دارد. برای بدون محدودیت خالی بگذارید.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "مقداری که پروژه‌های جدید با آن شروع می‌شوند. نمی‌تواند از حداکثر بیشتر باشد. برای 15 روز خالی بگذارید.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "برای ارث‌بری از حداکثر سرور خالی بگذارید، یا برای بدون محدودیت در این پروژه 0 وارد کنید."
 }
