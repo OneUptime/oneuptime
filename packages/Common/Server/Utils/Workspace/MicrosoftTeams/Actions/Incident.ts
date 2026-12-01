@@ -71,7 +71,9 @@ import WorkspaceIncidentFromAlert, {
   WorkspaceDeclaringAlert,
 } from "../../WorkspaceIncidentFromAlert";
 import MicrosoftTeamsAffectedResources from "../MicrosoftTeamsAffectedResources";
-import WorkspaceIncidentDeclaredByHand from "../../WorkspaceIncidentDeclaredByHand";
+import WorkspaceIncidentDeclaredByHand, {
+  WORKSPACE_DECLARED_BY_HAND_TEXT,
+} from "../../WorkspaceIncidentDeclaredByHand";
 import WorkspaceIncidentSubscriberNotification, {
   WORKSPACE_NOTIFY_SUBSCRIBERS_FIELD,
   WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT,
@@ -1455,6 +1457,11 @@ export default class MicrosoftTeamsIncidentActions {
      */
     notifySubscribers?: WorkspaceNotifySubscribersField | null | undefined;
     /*
+     * Whether picking at least one on-call policy is required on this card
+     * (#11488): marks the picker required and keeps it from being trimmed off.
+     */
+    isOnCallPolicyRequired?: boolean | undefined;
+    /*
      * Under the on-call policies, while the project starts incidents
      * declared by hand acknowledged (WorkspaceIncidentDeclaredByHand); left
      * out otherwise.
@@ -1465,7 +1472,9 @@ export default class MicrosoftTeamsIncidentActions {
       keyof MicrosoftTeamsNewIncidentFormChoices
     >({
       lists: data.choices,
-      trimmableKeys: ["monitors", "labels", "onCallDutyPolicies"],
+      trimmableKeys: data.isOnCallPolicyRequired
+        ? ["monitors", "labels"]
+        : ["monitors", "labels", "onCallDutyPolicies"],
       budgetInBytes: data.budgetInBytes,
       buildCard: (
         shown: Record<
@@ -1480,6 +1489,7 @@ export default class MicrosoftTeamsIncidentActions {
           affectedResources: data.affectedResources,
           declaringAlert: data.declaringAlert,
           notifySubscribers: data.notifySubscribers,
+          isOnCallPolicyRequired: data.isOnCallPolicyRequired,
           onCallPoliciesHint: data.onCallPoliciesHint,
         });
       },
@@ -1493,6 +1503,7 @@ export default class MicrosoftTeamsIncidentActions {
     affectedResources?: MicrosoftTeamsNewIncidentAffectedResources | undefined;
     declaringAlert?: WorkspaceDeclaringAlert | null | undefined;
     notifySubscribers?: WorkspaceNotifySubscribersField | null | undefined;
+    isOnCallPolicyRequired?: boolean | undefined;
     onCallPoliciesHint?: string | undefined;
   }): JSONObject {
     const { shown } = data;
@@ -1666,17 +1677,29 @@ export default class MicrosoftTeamsIncidentActions {
 
     // Add on-call policy multi-select if we have policies
     if (shown.onCallDutyPolicies.choices.length > 0) {
+      const isOnCallPolicyRequired: boolean = Boolean(
+        data.isOnCallPolicyRequired,
+      );
       bodyElements.push({
         type: "Input.ChoiceSet",
         id: "onCallDutyPolicies",
-        label: "Execute On-Call Policies (Optional)",
+        label: isOnCallPolicyRequired
+          ? "Execute On-Call Policies"
+          : "Execute On-Call Policies (Optional)",
         style: "compact",
         isMultiSelect: true,
+        ...(isOnCallPolicyRequired
+          ? {
+              isRequired: true,
+              errorMessage:
+                WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPolicyRequiredError,
+            }
+          : {}),
         choices: shown.onCallDutyPolicies.choices,
       });
 
       // Left empty, it starts acknowledged where the project says so.
-      if (data.onCallPoliciesHint) {
+      if (!isOnCallPolicyRequired && data.onCallPoliciesHint) {
         bodyElements.push(
           MicrosoftTeamsCardChoices.buildNoteElement(data.onCallPoliciesHint),
         );

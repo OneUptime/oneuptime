@@ -23,7 +23,10 @@ import AIService from "../../../Services/AIService";
 import WorkspaceIncidentFromAlert, {
   WorkspaceDeclaringAlert,
 } from "../WorkspaceIncidentFromAlert";
-import WorkspaceIncidentDeclaredByHand from "../WorkspaceIncidentDeclaredByHand";
+import WorkspaceIncidentDeclaredByHand, {
+  WORKSPACE_DECLARED_BY_HAND_TEXT,
+} from "../WorkspaceIncidentDeclaredByHand";
+import { ProjectDeclareByHandSettings } from "../../Incident/IncidentOnCallPolicyRequirementReader";
 import WorkspaceIncidentSubscriberNotification, {
   WorkspaceNotifySubscribersField,
 } from "../WorkspaceIncidentSubscriberNotification";
@@ -112,7 +115,10 @@ export default class MicrosoftTeamsCreateCommands {
     let isAffectedResourcesOffered: boolean = false;
     let isAiEnabled: boolean = false;
     let isNotifyTickedByDefault: boolean | null = null;
-    let isDeclaredByHandAcknowledged: boolean = false;
+    let declareByHandSettings: ProjectDeclareByHandSettings = {
+      isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
+    };
 
     try {
       /*
@@ -129,7 +135,7 @@ export default class MicrosoftTeamsCreateCommands {
         isAffectedResourcesOffered,
         isAiEnabled,
         isNotifyTickedByDefault,
-        isDeclaredByHandAcknowledged,
+        declareByHandSettings,
       ] = await Promise.all([
         MicrosoftTeamsIncidentActions.getNewIncidentFormChoices(
           projectId,
@@ -151,11 +157,11 @@ export default class MicrosoftTeamsCreateCommands {
           props: props,
         }),
         /*
-         * Whether an incident declared here with no on-call policy starts
-         * acknowledged (Incidents > Settings > Incident State): the
-         * policies' hint says so (WorkspaceIncidentDeclaredByHand).
+         * Declare-by-hand settings (Incidents > Settings): whether an incident
+         * declared here requires an on-call policy (#11488), and whether
+         * leaving it empty starts acknowledged (#11137).
          */
-        WorkspaceIncidentDeclaredByHand.readIsOn(projectId),
+        WorkspaceIncidentDeclaredByHand.readSettings(projectId),
       ]);
     } catch (error) {
       await this.replyFormCouldNotLoad({
@@ -181,6 +187,17 @@ export default class MicrosoftTeamsCreateCommands {
             ? mdText`[Incidents → Settings → Incident Severity](${severitySettingsUrl})`
             : "Incidents → Settings → Incident Severity"
         }, then try again.`.toString(),
+      );
+      return;
+    }
+
+    if (
+      declareByHandSettings.isOnCallPolicyRequired &&
+      choices.onCallDutyPolicies.choices.length === 0
+    ) {
+      await MicrosoftTeamsReplies.sendBestEffort(
+        turnContext,
+        WORKSPACE_DECLARED_BY_HAND_TEXT.noAccessibleOnCallPolicies,
       );
       return;
     }
@@ -227,9 +244,11 @@ export default class MicrosoftTeamsCreateCommands {
             : {}),
           declaringAlert: declaringAlert,
           notifySubscribers: notifySubscribers,
+          isOnCallPolicyRequired: declareByHandSettings.isOnCallPolicyRequired,
           onCallPoliciesHint:
             WorkspaceIncidentDeclaredByHand.getOnCallPoliciesHint(
-              isDeclaredByHandAcknowledged,
+              declareByHandSettings.isDeclaredByHandAcknowledged,
+              declareByHandSettings.isOnCallPolicyRequired,
             ),
         });
       },
