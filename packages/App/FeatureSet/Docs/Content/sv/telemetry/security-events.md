@@ -130,6 +130,7 @@ Slutpunkten svarar `200` när händelserna har lagts i kö. En händelse som ski
 | `udm` | UDM-händelser från Google SecOps (Chronicle) (`metadata.event_type` och så vidare) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Detektioner och larm från Google SecOps: SOAR-webhooks och detektionsflödet | `secops-alert`, `detection` |
 | `crowdsec` | Larm från CrowdSec, så som dess `http`-aviseringsplugin skickar dem (se [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | JSON-webhook- och syslog-nyttolaster från NeuVector (SUSE Security): hot i körningstid, incidenter, överträdelser, CVE-skanningsrapporter och efterlevnadsfynd (se [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | All annan JSON, läst utifrån vanliga fältnamn | Inga |
 
 Ange formatet med `?format=`, med huvudet `x-oneuptime-security-event-format` eller med ett fält `"format"` på översta nivån. Utelämnar du det avgörs varje händelses format för sig, så en enda webhook kan blanda detektioner med råa händelser.
@@ -268,6 +269,7 @@ Den sparas som en informativ händelse, `oneuptime-probe-traffic`, som namnger s
 | Google Workspace | Inloggningar, Googles egna fynd, administratörsändringar och appåtkomst, och delning i Drive | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | Det som brandväggen blockerade, utmanade och loggade vid kanten, som HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | Larmen som dess aviseringsplugin skickar, som Detection Findings, och bannlysning av adresserna du blockerar | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Larm från containerkörning och CVE-skanningsrapporter skickade via JSON-webhook, samt containerkarantän från playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - Produktens egna larm på eller över **Öppna ärenden från** (**Hög och högre** om du inte väljer en annan nivå, eller **Aldrig**) öppnar [ärenden](/docs/telemetry/security-cases), grupperade efter användaren, värden eller adressen som de handlar om.
 - En anslutning läser poster efter tiden då produkten skapade dem, inte efter tiden för aktiviteten de beskriver. En SIEM-regel som körs varje timme skapar detektioner långt efter händelserna den träffade, och de importeras ändå.

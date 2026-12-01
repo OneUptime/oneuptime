@@ -130,6 +130,7 @@ Endepunktet svarer `200` så snart hendelsene står i kø. En hendelse sendt ute
 | `udm` | UDM-hendelser fra Google SecOps (Chronicle) (`metadata.event_type` og så videre) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Deteksjoner og varsler fra Google SecOps: SOAR-webhooks og deteksjonsstrømmen | `secops-alert`, `detection` |
 | `crowdsec` | Varsler fra CrowdSec, slik `http`-varslingspluginen sender dem (se [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | JSON-webhook- og syslog-nyttelaster fra NeuVector (SUSE Security): kjøretidstrusler, hendelser, brudd, CVE-skannerapporter og samsvarsfunn (se [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | All annen JSON, lest ut fra vanlige feltnavn | Ingen |
 
 Angi formatet med `?format=`, med hodet `x-oneuptime-security-event-format` eller med et felt `"format"` på øverste nivå. Utelater du det, bestemmes formatet for hver hendelse for seg, så én webhook kan blande deteksjoner med rå hendelser.
@@ -268,6 +269,7 @@ Den lagres som en informativ hendelse, `oneuptime-probe-traffic`, som navngir so
 | Google Workspace | Pålogginger, Googles egne funn, administratorendringer og apptilgang, og deling i Disk | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | Det brannmuren blokkerte, utfordret og logget ved kanten, som HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | Varslene som varslingspluginen sender, som Detection Findings, og utestenging av adressene du blokkerer | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Kjøretidsvarsler for containere og CVE-skannerapporter sendt via JSON-webhook, samt containerkarantene fra playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - Produktets egne varsler på eller over **Åpne saker fra** (**Høy og høyere** med mindre du velger et annet nivå, eller **Aldri**) åpner [saker](/docs/telemetry/security-cases), gruppert etter brukeren, verten eller adressen de gjelder.
 - En tilkobling leser poster etter tidspunktet produktet opprettet dem, ikke etter tidspunktet for aktiviteten de beskriver. En SIEM-regel som kjører hver time, oppretter deteksjoner lenge etter hendelsene den traff, og de importeres likevel.

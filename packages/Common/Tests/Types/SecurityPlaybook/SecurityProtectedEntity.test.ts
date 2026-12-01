@@ -116,14 +116,23 @@ describe("findProtectingRule", () => {
     ).toBeUndefined();
   });
 
-  test("protects users, hosts, addresses, domains and files, the kinds containment acts on, and nothing else", () => {
+  test("protects users, hosts, containers, addresses, domains and files, the kinds containment acts on, and nothing else", () => {
     expect([...PROTECTED_ENTITY_TYPES]).toEqual([
       SecurityEntityType.User,
       SecurityEntityType.Host,
+      SecurityEntityType.Container,
       SecurityEntityType.IpAddress,
       SecurityEntityType.Domain,
       SecurityEntityType.FileHash,
     ]);
+    expect(isProtectedEntityType(SecurityEntityType.Container)).toBe(true);
+    expect(
+      findProtectingRule({
+        type: SecurityEntityType.Container,
+        value: "kube-system/coredns-5d78c9869d-abc12",
+        rules: [{ type: SecurityEntityType.Container, value: "kube-system/*" }],
+      }),
+    ).toEqual({ type: SecurityEntityType.Container, value: "kube-system/*" });
     expect(isProtectedEntityType(SecurityEntityType.IpAddress)).toBe(true);
     expect(isProtectedEntityType("User")).toBe(true);
     expect(isProtectedEntityType(SecurityEntityType.Domain)).toBe(true);

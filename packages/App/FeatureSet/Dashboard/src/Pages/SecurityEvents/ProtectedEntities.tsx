@@ -100,9 +100,9 @@ const SecurityProtectedEntitiesPage: FunctionComponent<
         cardProps={{
           title: "Protected Entities",
           description:
-            "Users, hosts, addresses, domains and files that playbooks never contain and the blocklist never blocks, such as break-glass accounts, your domains and your builds.",
+            "Users, hosts, containers, addresses, domains and files that playbooks never contain and the blocklist never blocks.",
         }}
-        noItemsMessage="Nothing is protected yet. Add the accounts, hosts, addresses, domains and files a playbook or a block must never cut off."
+        noItemsMessage="Nothing is protected yet. Add the accounts, hosts, containers, addresses, domains and files a playbook or a block must never cut off."
         createInitialValues={{
           entityType: SecurityEntityType.User,
         }}
@@ -118,7 +118,7 @@ const SecurityProtectedEntitiesPage: FunctionComponent<
             field: { value: true },
             title: "Value",
             description:
-              "A sign-in or host name (* for any characters), an IP address or range, a domain (*.example.com for all under it) or a file hash.",
+              "A sign-in, host or container name (* for wildcards), an IP address or range, a domain (*.example.com) or a file hash.",
             fieldType: FormFieldSchemaType.Text,
             required: true,
             placeholder: "e.g. breakglass@example.com",

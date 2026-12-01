@@ -251,6 +251,7 @@ export function summarizeSecurityPlaybookStep(
     case SecurityPlaybookActionType.EndOktaSessions:
     case SecurityPlaybookActionType.ContainCrowdStrikeHost:
     case SecurityPlaybookActionType.IsolateDefenderDevice:
+    case SecurityPlaybookActionType.QuarantineNeuVectorWorkload:
     case SecurityPlaybookActionType.DisableEntraIdUser:
     case SecurityPlaybookActionType.SignOutEntraIdUser:
     case SecurityPlaybookActionType.SuspendGoogleWorkspaceUser:
@@ -258,6 +259,7 @@ export function summarizeSecurityPlaybookStep(
     case SecurityPlaybookActionType.UnsuspendOktaUser:
     case SecurityPlaybookActionType.LiftCrowdStrikeContainment:
     case SecurityPlaybookActionType.ReleaseDefenderDevice:
+    case SecurityPlaybookActionType.UnquarantineNeuVectorWorkload:
     case SecurityPlaybookActionType.EnableEntraIdUser:
     case SecurityPlaybookActionType.UnsuspendGoogleWorkspaceUser: {
       const connection: string = named(

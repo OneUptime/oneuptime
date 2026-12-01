@@ -63,6 +63,7 @@ flowchart TB
 | [Google Workspace](/docs/integrations/google-workspace) | ورودی | ورودها، تغییرات مدیران و تشخیص‌های خود Google در Google Workspace را به رویدادهای امنیتی می‌آورد. |
 | [Cloudflare](/docs/integrations/cloudflare) | ورودی | آنچه فایروال Cloudflare مسدود کرد، به چالش کشید و ثبت کرد را، کنار آنچه به برنامهٔ شما رسید، به رویدادهای امنیتی می‌آورد. |
 | [CrowdSec](/docs/integrations/crowdsec) | ورودی | هشدارهای CrowdSec را به رویدادهای امنیتی می‌آورد و نشانی‌هایی را که مسدود می‌کنید در CrowdSec ممنوع می‌کند. |
+| [NeuVector](/docs/integrations/neuvector) | ورودی | هشدارهای زمان اجرای کانتینر و گزارش‌های اسکن CVE در NeuVector را به رویدادهای امنیتی می‌آورد و کانتینرهای آلوده را از طریق پلی‌بوک‌ها قرنطینه می‌کند. |
 
 ### تیکت و مدیریت خدمات فناوری اطلاعات
 

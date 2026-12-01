@@ -6,6 +6,13 @@ import {
   CROWDSEC_CLIENT_CERTIFICATE_KEY,
   CROWDSEC_CLIENT_KEY_KEY,
 } from "../CrowdSec/CrowdSecConnectionSettings";
+import {
+  NEUVECTOR_API_KEY_KEY,
+  NEUVECTOR_CA_CERTIFICATE_KEY,
+  NEUVECTOR_CONTROLLER_URL_KEY,
+  NEUVECTOR_PASSWORD_KEY,
+  NEUVECTOR_USERNAME_KEY,
+} from "../NeuVector/NeuVectorConnectionSettings";
 import { GOOGLE_SECOPS_SUPPORTED_REGIONS } from "../GoogleSecOpsRegion";
 import { ConnectorFieldChoicesFromProvider } from "./ConnectorFieldChoices";
 import SecurityEventConnectorProvider from "./SecurityEventConnectorProvider";
@@ -1081,6 +1088,85 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
           required: false,
           isAdvanced: true,
           placeholder: CROWDSEC_PRIVATE_KEY_PLACEHOLDER,
+        },
+      ],
+    },
+    {
+      provider: SecurityEventConnectorProvider.NeuVector,
+      title: "NeuVector",
+      vendorName: "NeuVector",
+      productName: "NeuVector",
+      description: translationKey(
+        "Receive NeuVector container runtime alerts and CVE scan reports, and quarantine compromised containers through its REST API.",
+      ),
+      category: "EDR / XDR",
+      icon: IconProp.Cube,
+      logo: ProviderLogo.NeuVector,
+      docsPath: "/docs/integrations/neuvector",
+      // Never polled (alertsArePushed): the interval is never read.
+      defaultPollIntervalInMinutes: 5,
+      supportsAlertingOnlyToggle: false,
+      importedRecordName: "alert",
+      cursorOverlapInMinutes: 0,
+      alertsArePushed: true,
+      howToSendTestAlert:
+        "Add the connection's JSON webhook and a Response Rule in NeuVector as its Send alerts says, then trigger a matching event in the cluster.",
+      settingsDescription: translationKey(
+        "Only to quarantine containers in NeuVector. Leave them empty to receive alerts and CVE reports alone.",
+      ),
+      configFields: [
+        {
+          key: NEUVECTOR_CONTROLLER_URL_KEY,
+          title: translationKey("Controller URL"),
+          description: translationKey(
+            "Where OneUptime reaches the NeuVector controller REST API, over https (typically port 10443).",
+          ),
+          type: "url",
+          required: false,
+          placeholder: "https://neuvector-controller.example.com:10443",
+        },
+        {
+          key: NEUVECTOR_USERNAME_KEY,
+          title: translationKey("Username"),
+          description: translationKey(
+            "Only when signing in with a NeuVector user account instead of an API key. Needs a role allowed to quarantine workloads.",
+          ),
+          type: "text",
+          required: false,
+          isAdvanced: true,
+          placeholder: "oneuptime",
+        },
+      ],
+      secretFields: [
+        {
+          key: NEUVECTOR_API_KEY_KEY,
+          title: translationKey("API key"),
+          description: translationKey(
+            "A NeuVector API key (name:secret) with permission to view and quarantine workloads. Recommended over username and password.",
+          ),
+          type: "password",
+          required: false,
+        },
+        {
+          key: NEUVECTOR_PASSWORD_KEY,
+          title: translationKey("Password"),
+          description: translationKey(
+            "The password for the NeuVector user account above, when not using an API key.",
+          ),
+          type: "password",
+          required: false,
+          isAdvanced: true,
+        },
+        {
+          key: NEUVECTOR_CA_CERTIFICATE_KEY,
+          title: translationKey("CA certificate"),
+          description: translationKey(
+            "Your cluster or private CA's certificate, in PEM, when it signed the controller's certificate: OneUptime verifies against it.",
+          ),
+          type: "pem",
+          required: false,
+          isAdvanced: true,
+          placeholder: CROWDSEC_CERTIFICATE_PLACEHOLDER,
         },
       ],
     },

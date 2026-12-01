@@ -291,6 +291,11 @@ const EXPECTED_TILES: Array<ExpectedTile> = [
     docsSlug: "crowdsec",
   },
   {
+    provider: SecurityEventConnectorProvider.NeuVector,
+    title: "NeuVector",
+    docsSlug: "neuvector",
+  },
+  {
     provider: SecurityEventConnectorProvider.GoogleSecOps,
     title: "Google SecOps",
     docsSlug: "google-secops",

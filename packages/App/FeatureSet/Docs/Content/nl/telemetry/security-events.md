@@ -130,6 +130,7 @@ Open **Producten → Beveiligingsgebeurtenissen → Gebeurtenissen**. De gebeurt
 | `udm` | UDM-gebeurtenissen van Google SecOps (Chronicle) (`metadata.event_type` enzovoort) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Detecties en waarschuwingen van Google SecOps: SOAR-webhooks en de detectiestroom | `secops-alert`, `detection` |
 | `crowdsec` | Waarschuwingen van CrowdSec, zoals de `http`-meldingsplug-in ze verstuurt (zie [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | JSON-webhook- en syslog-payloads van NeuVector (SUSE Security): runtime-dreigingen, incidenten, schendingen, CVE-scanrapporten en compliance-bevindingen (zie [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Elke andere JSON, gelezen op gangbare veldnamen | Geen |
 
 Geef het formaat op met `?format=`, met de header `x-oneuptime-security-event-format`, of met een veld `"format"` op het hoogste niveau. Laat je het weg, dan wordt het formaat van elke gebeurtenis apart bepaald, zodat één webhook detecties en ruwe gebeurtenissen kan mengen.
@@ -268,6 +269,7 @@ Het wordt bewaard als informatieve gebeurtenis, `oneuptime-probe-traffic`, die d
 | Google Workspace | Aanmeldingen, de eigen detecties van Google, beheerwijzigingen en app-toegang, en delen in Drive | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | Wat de firewall aan de edge heeft geblokkeerd, uitgedaagd en vastgelegd, als HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | De waarschuwingen die de meldingsplug-in verstuurt, als Detection Findings, en bans van de adressen die je blokkeert | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Container-runtime-waarschuwingen en CVE-scanrapporten die via een JSON-webhook worden gepusht, plus containerquarantaine vanuit playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - De eigen waarschuwingen van het product vanaf het niveau dat in **Zaken openen vanaf** is ingesteld (**Hoog en hoger**, tenzij je een ander niveau kiest, of **Nooit**), openen [zaken](/docs/telemetry/security-cases), gegroepeerd op de gebruiker, de host of het adres waar ze over gaan.
 - Een verbinding leest records op het tijdstip waarop het product ze aanmaakte, niet op het tijdstip van de activiteit die ze beschrijven. Een SIEM-regel die elk uur draait, maakt detecties lang na de gebeurtenissen waarop hij matchte, en die worden toch geïmporteerd.
