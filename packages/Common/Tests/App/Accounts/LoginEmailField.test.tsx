@@ -254,7 +254,6 @@ describe("The sign-in form's Email field stays editable", () => {
     await submit(user);
 
     await screen.findByText("Two Factor Authentication");
-    await user.click(screen.getByText("Authenticator App"));
     await user.type(await screen.findByTestId("code"), "123456");
     await act(async () => {
       await user.click(screen.getByTestId("Sign in"));
