@@ -152,6 +152,20 @@ jest.mock(
 );
 
 jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageVisualThemeCard",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return (
+          <div data-testid="mock-visual-theme-card">Visual Theme Card</div>
+        );
+      },
+    };
+  },
+);
+
+jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/SearchEngineIndexingCard",
   () => {
     return {
