@@ -292,3 +292,14 @@ html[data-status-page-theme] .status-hero-ink-light {
 html[data-status-page-theme] .status-hero-ink-dark {
   color: #0f172a;
 }
+
+/* Horizontal section tab strip: ready before Tailwind runtime styles settle */
+html[data-status-page-theme] .status-page-nav-strip {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+html[data-status-page-theme] .status-page-nav-strip::-webkit-scrollbar {
+  display: none;
+}

@@ -723,10 +723,12 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
 
     const hasMaintenance: boolean = dayMaintenance.length > 0;
 
-    let className: string = "h-20 flex-1 min-w-[2px] rounded-[2px]";
+    let className: string =
+      "h-20 flex-1 min-w-0 rounded-[1.5px] sm:rounded-[2px]";
 
     if (props.height) {
-      className = "flex-1 min-w-[2px] rounded-[2px] h-" + props.height;
+      className =
+        "flex-1 min-w-0 rounded-[1.5px] sm:rounded-[2px] h-" + props.height;
     }
 
     /*
@@ -894,7 +896,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
    */
   return (
     <div
-      className="flex items-stretch gap-[1.5px] sm:gap-[2px] md:gap-[2.5px] rounded"
+      className="flex items-stretch gap-[1px] sm:gap-[2px] md:gap-[2.5px] rounded"
       dir="ltr"
       role="group"
       aria-label={DayUptimeGraphUtil.getGraphAriaLabel({
