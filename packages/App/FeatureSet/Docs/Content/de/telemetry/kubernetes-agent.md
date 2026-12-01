@@ -461,6 +461,22 @@ Fügen Sie einer Regel diese Bereiche hinzu, um auch Metriken oder Spans mit Nam
 
 Kubernetes-Ereignisse werden am Agent nicht nach Namespace gefiltert: Er sendet jedes einzelne, auch die der Systemnamespaces. Um einige zu verwerfen, verwenden Sie **Protokolle → Einstellungen → Drop-Filter** in OneUptime, die den `k8s.namespace.name` eines Ereignisses abgleichen können.
 
+### Die Logs eines Pods überspringen
+
+Ein Pod, der seine Logs selbst über OTLP sendet, schreibt sie auch nach stdout, sodass der Agent jede Zeile ein zweites Mal senden würde: ohne ihre Trace-ID, mit einem aus dem Stream erratenen Schweregrad und unter dem Namen des Workloads. Annotieren Sie die Pod-Vorlage eines solchen Workloads, dann lässt der Agent dessen stdout und stderr in beiden Log-Modi unangetastet:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+Der Node-Collector verwirft die Datensätze des Pods, bevor sie den Knoten verlassen, und der Log-Tailer öffnet keinen Stream für ihn. Nur der Wert `"false"` zählt. Die eBPF-Traces des Pods, seine Metriken und die Kubernetes-Ereignisse zu ihm sind nicht betroffen.
+
+Das OneUptime-Helm-Chart annotiert seine eigenen Pods auf diese Weise, solange `openTelemetryExporter` ihre Logs sendet; setzen Sie `openTelemetryExporter.skipAgentPodLogs` auf `false`, um die Kopie des Agents zu behalten. Ausgaben, die der eigene Logger eines Pods nie sieht, etwa die Absturzmeldung einer Laufzeitumgebung, stehen dann nur in `kubectl logs`; der Agent meldet weiterhin den Neustart und seinen Grund.
+
 ### Filterung nach Log-Schweregrad
 
 `filters.logs.minSeverity` verwirft Pod-Log-Datensätze unterhalb eines Schweregrads, am Agent, bevor etwas gesendet wird:
