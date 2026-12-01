@@ -70677,5 +70677,20 @@
   "Users, hosts, containers, addresses, domains and files that playbooks never contain and the blocklist never blocks.": "플레이북이 절대 격리하지 않고 차단 목록이 절대 차단하지 않는 사용자, 호스트, 컨테이너, 주소, 도메인 및 파일입니다.",
   "Waiting for the first alert. It arrives within seconds once a NeuVector response rule fires.": "첫 번째 경고를 기다리는 중입니다. NeuVector 응답 규칙이 실행되면 몇 초 내에 도착합니다.",
   "Where OneUptime reaches the NeuVector controller REST API, over https (typically port 10443).": "OneUptime이 https(일반적으로 포트 10443)로 NeuVector 컨트롤러 REST API에 연결하는 주소입니다.",
-  "Your cluster or private CA's certificate, in PEM, when it signed the controller's certificate: OneUptime verifies against it.": "컨트롤러 인증서에 서명한 클러스터 또는 사설 CA 인증서(PEM)입니다. OneUptime이 이를 기준으로 검증합니다."
+  "Your cluster or private CA's certificate, in PEM, when it signed the controller's certificate: OneUptime verifies against it.": "컨트롤러 인증서에 서명한 클러스터 또는 사설 CA 인증서(PEM)입니다. OneUptime이 이를 기준으로 검증합니다.",
+  "Choose whether anyone declaring an open incident in OneUptime, Slack or Microsoft Teams must pick at least one on-call policy.": "Choose whether anyone declaring an open incident in OneUptime, Slack or Microsoft Teams must pick at least one on-call policy.",
+  "Create at least one active on-call policy before turning this on, otherwise nobody can declare open incidents.": "Create at least one active on-call policy before turning this on, otherwise nobody can declare open incidents.",
+  "Every open incident declared by hand must pick at least one on-call policy, or use a template that sets one. Recording an already acknowledged or resolved incident still leaves it optional, and monitors, rules, workflows and the API are not affected.": "Every open incident declared by hand must pick at least one on-call policy, or use a template that sets one. Recording an already acknowledged or resolved incident still leaves it optional, and monitors, rules, workflows and the API are not affected.",
+  "Incident State settings": "Incident State settings",
+  "Make sure everyone who declares incidents has permission to view on-call policies.": "Make sure everyone who declares incidents has permission to view on-call policies.",
+  "On-Call Policy settings": "On-Call Policy settings",
+  "Optional here: this incident starts acknowledged or resolved, so no one is paged.": "Optional here: this incident starts acknowledged or resolved, so no one is paged.",
+  "Require On-Call Policy When Declaring Incident": "Require On-Call Policy When Declaring Incident",
+  "Require an on-call policy when declaring an incident": "Require an on-call policy when declaring an incident",
+  "Selecting an on-call policy when declaring an incident is optional. On-call rules can still page automatically.": "Selecting an on-call policy when declaring an incident is optional. On-call rules can still page automatically.",
+  "Start incidents declared by hand acknowledged has no effect while this is on, because every open incident declared by hand pages an on-call policy.": "Start incidents declared by hand acknowledged has no effect while this is on, because every open incident declared by hand pages an on-call policy.",
+  "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.",
+  "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.": "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.",
+  "Incident On-Call Policy": "인시던트 온콜 정책",
+  "Require an On-Call Policy": "온콜 정책 필수 지정"
 }

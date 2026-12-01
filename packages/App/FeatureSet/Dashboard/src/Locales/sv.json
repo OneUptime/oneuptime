@@ -70677,5 +70677,20 @@
   "Users, hosts, containers, addresses, domains and files that playbooks never contain and the blocklist never blocks.": "Användare, värdar, containrar, adresser, domäner och filer som spelböcker aldrig isolerar och blockeringslistan aldrig blockerar.",
   "Waiting for the first alert. It arrives within seconds once a NeuVector response rule fires.": "Väntar på den första varningen. Den kommer inom några sekunder så snart en NeuVector-svarsregel utlöses.",
   "Where OneUptime reaches the NeuVector controller REST API, over https (typically port 10443).": "Var OneUptime når NeuVector-controllerns REST-API över https (vanligtvis port 10443).",
-  "Your cluster or private CA's certificate, in PEM, when it signed the controller's certificate: OneUptime verifies against it.": "Certifikatet för ditt klusters eller privata CA i PEM när det signerat controllerns certifikat: OneUptime verifierar mot det."
+  "Your cluster or private CA's certificate, in PEM, when it signed the controller's certificate: OneUptime verifies against it.": "Certifikatet för ditt klusters eller privata CA i PEM när det signerat controllerns certifikat: OneUptime verifierar mot det.",
+  "Choose whether anyone declaring an open incident in OneUptime, Slack or Microsoft Teams must pick at least one on-call policy.": "Choose whether anyone declaring an open incident in OneUptime, Slack or Microsoft Teams must pick at least one on-call policy.",
+  "Create at least one active on-call policy before turning this on, otherwise nobody can declare open incidents.": "Create at least one active on-call policy before turning this on, otherwise nobody can declare open incidents.",
+  "Every open incident declared by hand must pick at least one on-call policy, or use a template that sets one. Recording an already acknowledged or resolved incident still leaves it optional, and monitors, rules, workflows and the API are not affected.": "Every open incident declared by hand must pick at least one on-call policy, or use a template that sets one. Recording an already acknowledged or resolved incident still leaves it optional, and monitors, rules, workflows and the API are not affected.",
+  "Incident State settings": "Incident State settings",
+  "Make sure everyone who declares incidents has permission to view on-call policies.": "Make sure everyone who declares incidents has permission to view on-call policies.",
+  "On-Call Policy settings": "On-Call Policy settings",
+  "Optional here: this incident starts acknowledged or resolved, so no one is paged.": "Optional here: this incident starts acknowledged or resolved, so no one is paged.",
+  "Require On-Call Policy When Declaring Incident": "Require On-Call Policy When Declaring Incident",
+  "Require an on-call policy when declaring an incident": "Require an on-call policy when declaring an incident",
+  "Selecting an on-call policy when declaring an incident is optional. On-call rules can still page automatically.": "Selecting an on-call policy when declaring an incident is optional. On-call rules can still page automatically.",
+  "Start incidents declared by hand acknowledged has no effect while this is on, because every open incident declared by hand pages an on-call policy.": "Start incidents declared by hand acknowledged has no effect while this is on, because every open incident declared by hand pages an on-call policy.",
+  "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.",
+  "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.": "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.",
+  "Incident On-Call Policy": "Beredskapspolicy för incidenter",
+  "Require an On-Call Policy": "Kräv en beredskapspolicy"
 }

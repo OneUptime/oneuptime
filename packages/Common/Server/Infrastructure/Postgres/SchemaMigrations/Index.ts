@@ -1255,6 +1255,7 @@ import { AddTelemetryTotalBudgetsAndRetentionLimits1809188180000 } from "./18091
 import { AddStatusPageVisualTheme1809188190000 } from "./1809188190000-AddStatusPageVisualTheme";
 import { AddStatusPageGroupStatusAggregation1809188200000 } from "./1809188200000-AddStatusPageGroupStatusAggregation";
 import { AddMemberOnboardingConfigAndState1809188300000 } from "./1809188300000-AddMemberOnboardingConfigAndState";
+import { AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488 } from "./1809188311488-AddProjectRequireOnCallPolicyWhenDeclaringIncident";
 
 export default [
   InitialMigration,
@@ -2514,4 +2515,5 @@ export default [
   AddStatusPageVisualTheme1809188190000,
   AddStatusPageGroupStatusAggregation1809188200000,
   AddMemberOnboardingConfigAndState1809188300000,
+  AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488,
 ];

@@ -3996,6 +3996,49 @@ export default class Project extends TenantModel {
   public startIncidentsDeclaredByHandAcknowledged?: boolean = undefined;
 
   /*
+   * Whether an open incident someone declares by hand must pick at least one
+   * on-call policy (Incidents -> Settings -> Fields & Workflow -> On-Call
+   * Policy, issue #11488; Common/Types/Incident/IncidentOnCallPolicyRequirement).
+   * Off for every project, existing and new, so nothing blocks existing flows
+   * until an owner or admin turns it on. Turning it on needs at least one
+   * active (unarchived) on-call policy in the project. On, an incident
+   * declared in the dashboard, Slack or Microsoft Teams that starts open
+   * (pages on-call) must select at least one on-call policy (or use a
+   * template that sets one); recording an already acknowledged or resolved
+   * incident leaves it optional, and incidents created by monitors, rules,
+   * the API and workflows are not affected.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require On-Call Policy When Declaring Incident",
+    description:
+      "Whether anyone declaring an open incident in the dashboard, Slack or Microsoft Teams must select at least one on-call policy. When enabled, open incidents declared by hand are refused unless at least one on-call policy is picked (or set by the template). Incidents that start acknowledged or resolved, and incidents created by monitors, rules, the API and workflows, are not affected. Off by default. Turning it on needs at least one active on-call policy.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public requireOnCallPolicyWhenDeclaringIncident?: boolean = undefined;
+
+  /*
    * The layout every network topology map in the project opens on (issue
    * #5378): one of the ids in Types/NetworkDevice/NetworkTopologyLayout. A
    * Project Owner or Admin sets it from the map itself (Map options ->

@@ -905,6 +905,21 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={
+            IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY] || ""
+          }
+          element={
+            <IncidentFieldsAndWorkflowSettings
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY] as Route
+              }
+              initialTabName="On-Call Policy"
+            />
+          }
+        />
+
+        <PageRoute
           path={IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_NUMBERING] || ""}
           element={
             <IncidentSettingsNumbering
