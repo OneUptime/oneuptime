@@ -143,7 +143,20 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
         "utf8",
       ),
     );
-    const ruleHeaders: Array<string> = neutralCss
+    /*
+     * Strip @keyframes blocks (which are namespaced animations, not selectors)
+     * and unwrap @media wrappers so selectors inside media queries are checked
+     * with the same html[data-status-page-theme] scoping requirement.
+     */
+    const withoutKeyframes: string = neutralCss.replace(
+      /@keyframes\s+[\w-]+\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g,
+      "",
+    );
+    const unwrappedMedia: string = withoutKeyframes.replace(
+      /@media[^{]+\{([\s\S]*?\})\s*\}/g,
+      "$1",
+    );
+    const ruleHeaders: Array<string> = unwrappedMedia
       .split("}")
       .map((block: string): string => {
         return (block.split("{")[0] || "").trim();

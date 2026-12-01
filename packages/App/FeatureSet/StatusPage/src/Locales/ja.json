@@ -62,7 +62,17 @@
     "noResourcesTitle": "表示するものはまだありません",
     "noResourcesDescription": "このページにはまだサービスが表示されていません。",
     "noResourcesPreviewDescription": "リソースを追加するまで、訪問者にはこの表示が見えます。",
-    "noResourcesPreviewLink": "ダッシュボードでリソースを追加"
+    "noResourcesPreviewLink": "ダッシュボードでリソースを追加",
+    "heroOneServiceOperational": "1 件のサービスが正常に稼働中",
+    "heroAllServicesOperational": "全 {{count}} 件のサービスが正常に稼働中",
+    "heroImpactedOfTotal": "{{total}} 件中 {{impacted}} 件のサービスに影響あり",
+    "heroOneActiveIncident": "進行中のインシデント 1 件",
+    "heroActiveIncidentsCount": "進行中のインシデント {{count}} 件",
+    "heroOneOngoingMaintenance": "実施中のメンテナンス 1 件",
+    "heroOngoingMaintenanceCount": "実施中のメンテナンス {{count}} 件",
+    "heroOneServiceImpacted": "影響を受けているサービス 1 件",
+    "heroServicesImpactedCount": "影響を受けているサービス {{count}} 件",
+    "heroLastDays": "過去 {{days}} 日間"
   },
   "eventItem": {
     "affectedResources": "影響を受けるリソース",

@@ -62,7 +62,17 @@
     "noResourcesTitle": "Пока нечего показать",
     "noResourcesDescription": "На этой странице пока нет сервисов.",
     "noResourcesPreviewDescription": "Посетители видят это, пока вы не добавите ресурсы.",
-    "noResourcesPreviewLink": "Добавить ресурсы на панели"
+    "noResourcesPreviewLink": "Добавить ресурсы на панели",
+    "heroOneServiceOperational": "1 сервис работает в штатном режиме",
+    "heroAllServicesOperational": "Все {{count}} сервисов работают в штатном режиме",
+    "heroImpactedOfTotal": "Затронуто {{impacted}} из {{total}} сервисов",
+    "heroOneActiveIncident": "1 активный инцидент",
+    "heroActiveIncidentsCount": "{{count}} активных инцидентов",
+    "heroOneOngoingMaintenance": "1 текущее обслуживание",
+    "heroOngoingMaintenanceCount": "{{count}} текущих обслуживаний",
+    "heroOneServiceImpacted": "Затронут 1 сервис",
+    "heroServicesImpactedCount": "Затронуто сервисов: {{count}}",
+    "heroLastDays": "Последние {{days}} дней"
   },
   "eventItem": {
     "affectedResources": "Затронутые ресурсы",

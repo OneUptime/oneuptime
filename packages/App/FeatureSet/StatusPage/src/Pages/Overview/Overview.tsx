@@ -2532,6 +2532,134 @@ const Overview: FunctionComponent<PageComponentProps> = (
                 }
 
                 /*
+                 * Live context beneath the headline: how many monitored
+                 * services are operating normally or currently impacted, plus
+                 * active incident / ongoing maintenance callouts so the hero
+                 * communicates real operational state at a glance.
+                 */
+                let monitoredServiceCount: number = 0;
+                let impactedServiceCount: number = 0;
+
+                for (const resource of statusPageResources) {
+                  if (!resource.monitor && !resource.monitorGroupId) {
+                    continue;
+                  }
+
+                  const resourceIdString: string =
+                    resource._id?.toString() || "";
+
+                  if (
+                    resourceIdString &&
+                    notMonitoredResourceIds.has(resourceIdString)
+                  ) {
+                    continue;
+                  }
+
+                  monitoredServiceCount += 1;
+
+                  const statusId: string | undefined = resource.monitor
+                    ? resource.monitor.currentMonitorStatusId?.toString()
+                    : resource.monitorGroupId
+                      ? monitorGroupCurrentStatuses[
+                          resource.monitorGroupId.toString()
+                        ]?.toString()
+                      : undefined;
+
+                  const resourceStatus: MonitorStatus | undefined = statusId
+                    ? monitorStatuses.find((status: MonitorStatus) => {
+                        return status._id?.toString() === statusId;
+                      })
+                    : undefined;
+
+                  if (resourceStatus && !resourceStatus.isOperationalState) {
+                    impactedServiceCount += 1;
+                  }
+                }
+
+                const activeIncidentCount: number = activeIncidentCards.length;
+                const ongoingMaintenanceCount: number =
+                  activeScheduledMaintenanceEventsInScheduledMaintenanceGroup.length;
+                const historyDays: number =
+                  statusPage?.showUptimeHistoryInDays || 90;
+
+                let heroSubtitle: string | undefined = undefined;
+                let heroBadgeText: string | undefined = undefined;
+
+                if (currentStatus.isOperationalState) {
+                  if (monitoredServiceCount === 1) {
+                    heroSubtitle = t("overview.heroOneServiceOperational", {
+                      defaultValue: "1 service operating normally",
+                    });
+                  } else if (monitoredServiceCount > 1) {
+                    heroSubtitle = t("overview.heroAllServicesOperational", {
+                      count: monitoredServiceCount,
+                      defaultValue: "All {{count}} services operating normally",
+                    });
+                  }
+                } else {
+                  const summaryParts: Array<string> = [];
+
+                  if (impactedServiceCount > 0 && monitoredServiceCount > 0) {
+                    summaryParts.push(
+                      t("overview.heroImpactedOfTotal", {
+                        impacted: impactedServiceCount,
+                        total: monitoredServiceCount,
+                        defaultValue:
+                          "{{impacted}} of {{total}} services impacted",
+                      }),
+                    );
+                  }
+
+                  if (ongoingMaintenanceCount === 1) {
+                    summaryParts.push(
+                      t("overview.heroOneOngoingMaintenance", {
+                        defaultValue: "1 ongoing maintenance",
+                      }),
+                    );
+                  } else if (ongoingMaintenanceCount > 1) {
+                    summaryParts.push(
+                      t("overview.heroOngoingMaintenanceCount", {
+                        count: ongoingMaintenanceCount,
+                        defaultValue: "{{count}} ongoing maintenances",
+                      }),
+                    );
+                  }
+
+                  if (summaryParts.length > 0) {
+                    heroSubtitle = summaryParts.join(" · ");
+                  }
+
+                  if (activeIncidentCount === 1) {
+                    heroBadgeText = t("overview.heroOneActiveIncident", {
+                      defaultValue: "1 active incident",
+                    });
+                  } else if (activeIncidentCount > 1) {
+                    heroBadgeText = t("overview.heroActiveIncidentsCount", {
+                      count: activeIncidentCount,
+                      defaultValue: "{{count}} active incidents",
+                    });
+                  } else if (ongoingMaintenanceCount === 1) {
+                    heroBadgeText = t("overview.heroOneOngoingMaintenance", {
+                      defaultValue: "1 ongoing maintenance",
+                    });
+                  } else if (ongoingMaintenanceCount > 1) {
+                    heroBadgeText = t("overview.heroOngoingMaintenanceCount", {
+                      count: ongoingMaintenanceCount,
+                      defaultValue: "{{count}} ongoing maintenances",
+                    });
+                  } else if (impactedServiceCount === 1) {
+                    heroBadgeText = t("overview.heroOneServiceImpacted", {
+                      defaultValue: "1 service impacted",
+                    });
+                  } else if (impactedServiceCount > 1) {
+                    heroBadgeText = t("overview.heroServicesImpactedCount", {
+                      count: impactedServiceCount,
+                      defaultValue: "{{count}} services impacted",
+                    });
+                  }
+                }
+
+                /*
                  * No figure when nothing on the page was measured - its
                  * resources not checked yet, say (issue #8960): the
                  * banner used to say 100% then.
@@ -2548,11 +2676,21 @@ const Overview: FunctionComponent<PageComponentProps> = (
                       })
                     : undefined;
 
+                const uptimeCaption: string | undefined = uptimeLabel
+                  ? t("overview.heroLastDays", {
+                      days: historyDays,
+                      defaultValue: "Last {{days}} days",
+                    })
+                  : undefined;
+
                 return (
                   <StatusHeroBanner
                     id="overview-alert"
                     title={bannerTitle}
+                    subtitle={heroSubtitle}
                     uptimeLabel={uptimeLabel}
+                    uptimeCaption={uptimeCaption}
+                    badgeText={heroBadgeText}
                     color={currentStatus.color}
                     kind={bannerKind}
                   />

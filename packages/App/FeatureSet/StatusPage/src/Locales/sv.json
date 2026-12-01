@@ -62,7 +62,17 @@
     "noResourcesTitle": "Inget att visa än",
     "noResourcesDescription": "Den här sidan visar inga tjänster än.",
     "noResourcesPreviewDescription": "Besökare ser det här tills du lägger till resurser.",
-    "noResourcesPreviewLink": "Lägg till resurser i instrumentpanelen"
+    "noResourcesPreviewLink": "Lägg till resurser i instrumentpanelen",
+    "heroOneServiceOperational": "1 tjänst fungerar normalt",
+    "heroAllServicesOperational": "Alla {{count}} tjänster fungerar normalt",
+    "heroImpactedOfTotal": "{{impacted}} av {{total}} tjänster påverkade",
+    "heroOneActiveIncident": "1 aktiv incident",
+    "heroActiveIncidentsCount": "{{count}} aktiva incidenter",
+    "heroOneOngoingMaintenance": "1 pågående underhåll",
+    "heroOngoingMaintenanceCount": "{{count}} pågående underhåll",
+    "heroOneServiceImpacted": "1 tjänst påverkad",
+    "heroServicesImpactedCount": "{{count}} tjänster påverkade",
+    "heroLastDays": "Senaste {{days}} dagarna"
   },
   "eventItem": {
     "affectedResources": "Berörda resurser",

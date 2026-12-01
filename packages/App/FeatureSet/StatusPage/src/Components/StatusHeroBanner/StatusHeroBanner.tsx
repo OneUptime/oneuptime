@@ -14,7 +14,10 @@ export interface ComponentProps {
   id?: string | undefined;
   dataTestId?: string | undefined;
   title: string;
+  subtitle?: string | undefined;
   uptimeLabel?: string | undefined;
+  uptimeCaption?: string | undefined;
+  badgeText?: string | undefined;
   color?: Color | undefined;
   kind: StatusHeroBannerKind;
 }
@@ -67,7 +70,7 @@ export const getRelativeLuminance: (hex: string) => number | null = (
 };
 
 /*
- * Choose high-contrast icon ink on the solid status badge so bright custom
+ * Choose high-contrast icon ink on solid semantic surfaces so bright custom
  * colors like amber (#f59e0b) or yellow (#facc15) get dark ink instead of
  * washed-out white, while emerald/red/blue/gray keep crisp white ink.
  */
@@ -111,6 +114,9 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
   const heroStyle: HeroStyle = {
     "--ou-hero-accent": accentColor,
   };
+  const shouldPulse: boolean =
+    props.kind === StatusHeroBannerKind.Operational ||
+    props.kind === StatusHeroBannerKind.Degraded;
 
   return (
     <div
@@ -121,37 +127,67 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
       style={heroStyle}
       className="status-hero-banner relative overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
     >
-      <div
-        aria-hidden="true"
-        className="absolute inset-y-0 left-0 w-1.5"
-        style={{ backgroundColor: accentColor }}
-      />
-      <div className="flex flex-col gap-3 py-4 pl-6 pr-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:py-5 sm:pl-7 sm:pr-6">
-        <div className="flex min-w-0 items-center gap-3.5 sm:gap-4">
+      <div className="status-hero-inner relative flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-7 sm:py-6">
+        <div className="flex min-w-0 items-center gap-4">
           <div
             aria-hidden="true"
-            className={`flex h-10 w-10 flex-none items-center justify-center rounded-full shadow-sm sm:h-11 sm:w-11 ${inkClassName}`}
-            style={{ backgroundColor: accentColor }}
+            className="status-hero-emblem relative flex h-12 w-12 flex-none items-center justify-center rounded-full sm:h-[52px] sm:w-[52px]"
           >
-            <Icon
-              icon={getIconForKind(props.kind)}
-              className="h-5 w-5 sm:h-6 sm:w-6"
-              thick={ThickProp.Thick}
-            />
+            {shouldPulse ? (
+              <span className="status-hero-pulse absolute inset-0 rounded-full" />
+            ) : null}
+            <span
+              className={`status-hero-core relative flex h-8 w-8 items-center justify-center rounded-full shadow-sm sm:h-9 sm:w-9 ${inkClassName}`}
+              style={{ backgroundColor: accentColor }}
+            >
+              <Icon
+                icon={getIconForKind(props.kind)}
+                className="h-4 w-4 sm:h-5 sm:w-5"
+                thick={ThickProp.Thick}
+              />
+            </span>
           </div>
-          <h2 className="min-w-0 break-words text-base font-semibold tracking-tight text-gray-900 sm:text-xl">
-            {props.title}
-          </h2>
+
+          <div className="min-w-0 flex-1">
+            <h2 className="status-hero-title min-w-0 break-words text-lg font-semibold tracking-tight text-gray-900 sm:text-[22px] sm:leading-tight">
+              {props.title}
+            </h2>
+            {props.subtitle ? (
+              <p
+                data-testid="status-hero-subtitle"
+                className="status-hero-subtitle mt-1 text-xs font-medium text-gray-600 sm:text-sm"
+              >
+                {props.subtitle}
+              </p>
+            ) : null}
+          </div>
         </div>
 
         {props.uptimeLabel ? (
-          <div className="flex flex-none items-center sm:justify-end">
+          <div className="status-hero-stat flex flex-none items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 sm:flex-col sm:items-end sm:justify-center sm:gap-0.5 sm:px-4 sm:py-2.5">
+            {props.uptimeCaption ? (
+              <span className="status-hero-stat-label text-xs font-medium text-gray-500">
+                {props.uptimeCaption}
+              </span>
+            ) : null}
             <span
               data-testid="status-hero-uptime"
-              className="inline-flex items-center rounded-full border border-gray-200 bg-gray-50 px-3 py-1 text-xs font-semibold tabular-nums text-gray-700 sm:px-3.5 sm:py-1.5 sm:text-sm"
+              className="status-hero-stat-value text-sm font-semibold tabular-nums text-gray-900 sm:text-base"
             >
               {props.uptimeLabel}
             </span>
+          </div>
+        ) : props.badgeText ? (
+          <div
+            data-testid="status-hero-badge"
+            className="status-hero-badge inline-flex flex-none items-center gap-2 self-start rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold tabular-nums text-gray-900 sm:self-center sm:text-sm"
+          >
+            <span
+              aria-hidden="true"
+              className="status-hero-badge-dot h-2 w-2 flex-none rounded-full"
+              style={{ backgroundColor: accentColor }}
+            />
+            <span>{props.badgeText}</span>
           </div>
         ) : null}
       </div>

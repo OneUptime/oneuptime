@@ -62,7 +62,17 @@
     "noResourcesTitle": "هنوز چیزی برای نمایش نیست",
     "noResourcesDescription": "این صفحه هنوز هیچ سرویسی را نشان نمی‌دهد.",
     "noResourcesPreviewDescription": "تا وقتی منابع را اضافه نکنید، بازدیدکنندگان همین را می‌بینند.",
-    "noResourcesPreviewLink": "افزودن منابع در داشبورد"
+    "noResourcesPreviewLink": "افزودن منابع در داشبورد",
+    "heroOneServiceOperational": "۱ سرویس به‌طور عادی در حال کار است",
+    "heroAllServicesOperational": "همه {{count}} سرویس به‌طور عادی در حال کار هستند",
+    "heroImpactedOfTotal": "{{impacted}} از {{total}} سرویس تحت تأثیر قرار گرفته‌اند",
+    "heroOneActiveIncident": "۱ حادثه فعال",
+    "heroActiveIncidentsCount": "{{count}} حادثه فعال",
+    "heroOneOngoingMaintenance": "۱ نگهداری در حال انجام",
+    "heroOngoingMaintenanceCount": "{{count}} نگهداری در حال انجام",
+    "heroOneServiceImpacted": "۱ سرویس تحت تأثیر",
+    "heroServicesImpactedCount": "{{count}} سرویس تحت تأثیر",
+    "heroLastDays": "{{days}} روز گذشته"
   },
   "eventItem": {
     "affectedResources": "منابع تحت تأثیر",

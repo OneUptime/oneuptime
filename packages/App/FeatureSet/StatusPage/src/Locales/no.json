@@ -62,7 +62,17 @@
     "noResourcesTitle": "Ingenting å vise ennå",
     "noResourcesDescription": "Denne siden viser ingen tjenester ennå.",
     "noResourcesPreviewDescription": "Besøkende ser denne meldingen til du legger til ressurser.",
-    "noResourcesPreviewLink": "Legg til ressurser i dashbordet"
+    "noResourcesPreviewLink": "Legg til ressurser i dashbordet",
+    "heroOneServiceOperational": "1 tjeneste fungerer normalt",
+    "heroAllServicesOperational": "Alle {{count}} tjenester fungerer normalt",
+    "heroImpactedOfTotal": "{{impacted}} av {{total}} tjenester berørt",
+    "heroOneActiveIncident": "1 aktiv hendelse",
+    "heroActiveIncidentsCount": "{{count}} aktive hendelser",
+    "heroOneOngoingMaintenance": "1 pågående vedlikehold",
+    "heroOngoingMaintenanceCount": "{{count}} pågående vedlikehold",
+    "heroOneServiceImpacted": "1 tjeneste berørt",
+    "heroServicesImpactedCount": "{{count}} tjenester berørt",
+    "heroLastDays": "Siste {{days}} dager"
   },
   "eventItem": {
     "affectedResources": "Berørte ressurser",

@@ -107,8 +107,8 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
    * row with md: breakpoints is both simpler and correct.
    */
   return (
-    <div className="flex items-center justify-between gap-4 pb-3 pt-5 sm:pb-4 sm:pt-7">
-      <div className="flex min-h-[2.75rem] min-w-0 items-center">
+    <div className="status-page-header flex items-center justify-between gap-4 pb-2 pt-4 sm:pb-2.5 sm:pt-5">
+      <div className="flex min-h-[2.5rem] min-w-0 items-center">
         {hasName ? (
           <UILink
             className={STATUS_PAGE_NAME_CLASS_NAME}
@@ -126,7 +126,7 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
         {hasLogo && (
           <LogoPlate
             id="status-page-logo"
-            className="flex"
+            className="flex items-center"
             darkLogo={
               props.darkLogo ? (
                 <Logo
@@ -134,9 +134,6 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
                   alt={props.logoAltText}
                   onClick={() => {
                     props.onLogoClicked();
-                  }}
-                  style={{
-                    height: "50px",
                   }}
                 />
               ) : undefined
@@ -149,9 +146,6 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
                 onClick={() => {
                   props.onLogoClicked();
                 }}
-                style={{
-                  height: "50px",
-                }}
               />
             ) : undefined}
           </LogoPlate>
@@ -159,14 +153,14 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
       </div>
 
       {hasLinks && (
-        <div className="relative flex min-h-[3rem] items-center">
+        <div className="relative flex min-h-[2.75rem] items-center">
           {/* Desktop: every link inline. */}
           <div className="max-md:hidden md:flex md:items-center md:gap-5">
             {props.links.map((link: Link, i: number) => {
               return (
                 <UILink
                   key={i}
-                  className="rounded text-sm font-medium text-gray-500 transition-colors duration-200 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-500"
+                  className="rounded text-sm font-medium text-gray-600 transition-colors duration-200 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-500"
                   to={link.to}
                   openInNewTab={link.openInNewTab}
                 >
