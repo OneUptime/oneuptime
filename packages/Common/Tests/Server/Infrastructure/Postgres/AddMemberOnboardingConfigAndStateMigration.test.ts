@@ -1,12 +1,12 @@
 import { describe, expect, test } from "@jest/globals";
 import { QueryRunner } from "typeorm";
-import { AddMemberOnboardingConfigAndState1809188200000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188200000-AddMemberOnboardingConfigAndState";
+import { AddMemberOnboardingConfigAndState1809188300000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188300000-AddMemberOnboardingConfigAndState";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 
-describe("AddMemberOnboardingConfigAndState1809188200000 migration", () => {
+describe("AddMemberOnboardingConfigAndState1809188300000 migration", () => {
   test("is registered in SchemaMigrations/Index", () => {
     expect(SchemaMigrations).toContain(
-      AddMemberOnboardingConfigAndState1809188200000,
+      AddMemberOnboardingConfigAndState1809188300000,
     );
   });
 
@@ -18,8 +18,8 @@ describe("AddMemberOnboardingConfigAndState1809188200000 migration", () => {
       },
     } as unknown as QueryRunner;
 
-    const migration: AddMemberOnboardingConfigAndState1809188200000 =
-      new AddMemberOnboardingConfigAndState1809188200000();
+    const migration: AddMemberOnboardingConfigAndState1809188300000 =
+      new AddMemberOnboardingConfigAndState1809188300000();
 
     await migration.up(runner);
     expect(queries).toEqual([

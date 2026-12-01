@@ -1,9 +1,9 @@
 import { MigrationInterface, QueryRunner } from "typeorm";
 
-export class AddMemberOnboardingConfigAndState1809188200000
+export class AddMemberOnboardingConfigAndState1809188300000
   implements MigrationInterface
 {
-  public name = "AddMemberOnboardingConfigAndState1809188200000";
+  public name = "AddMemberOnboardingConfigAndState1809188300000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
