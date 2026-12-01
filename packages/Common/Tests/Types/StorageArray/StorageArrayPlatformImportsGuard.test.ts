@@ -184,6 +184,8 @@ describe("a platform module imports leaves only", () => {
       "Types/StorageArray/Platforms/NetApp/ONTAP/OntapKindPages.ts",
       "Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiPlatform.ts",
       "Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiKindPages.ts",
+      "Types/StorageArray/Platforms/HPE/Nimble/HpeNimblePlatform.ts",
+      "Types/StorageArray/Platforms/HPE/Nimble/HpeNimbleKindPages.ts",
     ]) {
       expect(reached.has(platform)).toBe(true);
     }
@@ -191,6 +193,7 @@ describe("a platform module imports leaves only", () => {
       "Server/Utils/Telemetry/StorageArray/PureStorage/FlashBladeExtractor.ts",
       "Server/Utils/Telemetry/StorageArray/NetApp/OntapExtractor.ts",
       "Server/Utils/Telemetry/StorageArray/HPE/HpeWsapiExtractor.ts",
+      "Server/Utils/Telemetry/StorageArray/HPE/HpeNimbleExtractor.ts",
     ]) {
       expect(
         reach(
@@ -212,10 +215,13 @@ const ENTRY_POINTS: ReadonlyArray<string> = [
   "../../../Types/StorageArray/Platforms/NetApp/ONTAP/OntapKindPages",
   "../../../Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiPlatform",
   "../../../Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiKindPages",
+  "../../../Types/StorageArray/Platforms/HPE/Nimble/HpeNimblePlatform",
+  "../../../Types/StorageArray/Platforms/HPE/Nimble/HpeNimbleKindPages",
   "../../../Types/StorageArray/StorageArrayStatusUtil",
   "../../../Types/StorageArray/StorageArrayMetricUnitUtil",
   "../../../Server/Utils/Telemetry/StorageArray/NetApp/OntapExtractor",
   "../../../Server/Utils/Telemetry/StorageArray/HPE/HpeWsapiExtractor",
+  "../../../Server/Utils/Telemetry/StorageArray/HPE/HpeNimbleExtractor",
   "../../../Types/StorageArray/Platforms/StorageArrayPlatforms",
   "../../../Types/StorageArray/StorageArrayPlatformRegistry",
   "../../../Types/StorageArray/StorageSystemUtil",
@@ -294,6 +300,7 @@ describe("whatever loads first, every platform is there", () => {
       "dell.powermax",
       "dell.powerscale",
       "hpe.3par",
+      "hpe.nimble",
     ]);
     expect(expected.extractors).toEqual(expected.systems);
     expect(expected.metrics).toBeGreaterThan(50);

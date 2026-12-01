@@ -71,6 +71,8 @@ const PM: StorageSystem = StorageSystem.DellPowerMax;
 const POWERSCALE: StorageSystem = StorageSystem.DellPowerScale;
 // Read by a probe over HPE WSAPI (#11842).
 const HPE: StorageSystem = StorageSystem.Hpe3par;
+// Read by a probe over HPE Nimble OS REST API (#11856).
+const NIMBLE: StorageSystem = StorageSystem.HpeNimble;
 
 // Every shipped platform, with what its template ids and texts are made of.
 const PLATFORMS: Array<{
@@ -95,7 +97,12 @@ const PLATFORMS: Array<{
   {
     system: HPE,
     templatePrefix: "hpewsapi-",
-    words: /HPE|3PAR|Primera|Alletra|hpewsapi_/,
+    words: /3PAR|Primera|Alletra 9000|hpewsapi_/,
+  },
+  {
+    system: NIMBLE,
+    templatePrefix: "hpenimble-",
+    words: /Alletra 6000|Alletra 5000|Nimble|hpenimble_/,
   },
 ];
 
@@ -345,6 +352,22 @@ const SERIES_LABELS: Record<string, Record<string, Array<string> | null>> = {
   },
   hpewsapi_array_latency_usec: { operation: ["read", "write"] },
   hpewsapi_array_cpu_busy_percent: {},
+  // HPE Alletra 6000 / 5000 & HPE Nimble Storage series (#11856).
+  hpenimble_alarm_open: {
+    severity: ["critical", "warning"],
+    category: null,
+    object_name: null,
+    description: null,
+  },
+  hpenimble_controller_unhealthy: { component: null, status: null },
+  hpenimble_controller_temperature_celsius: { component: null },
+  hpenimble_disk_unhealthy: { component: null, status: null },
+  hpenimble_shelf_unhealthy: { component: null, status: null },
+  hpenimble_port_offline: { component: null, protocol: null, status: null },
+  hpenimble_array_capacity_used_percent: {},
+  hpenimble_pool_capacity_used_percent: { pool: null },
+  hpenimble_partner_unhealthy: { partner: null, target: null, status: null },
+  hpenimble_array_latency_usec: { operation: ["read", "write"] },
 };
 
 /*
@@ -430,6 +453,13 @@ const STATE_IN_A_LABEL_METRICS: Set<string> = new Set<string>([
   "hpewsapi_disk_unhealthy",
   "hpewsapi_port_offline",
   "hpewsapi_rcg_not_healthy",
+  // An HPE Nimble alarm, controller, disk, shelf, port or replication partner while unhealthy.
+  "hpenimble_alarm_open",
+  "hpenimble_controller_unhealthy",
+  "hpenimble_disk_unhealthy",
+  "hpenimble_shelf_unhealthy",
+  "hpenimble_port_offline",
+  "hpenimble_partner_unhealthy",
 ]);
 
 /*
@@ -560,6 +590,7 @@ const HEARTBEAT_METRIC: Record<string, string> = {
   [ONTAP]: "netapp_cluster_new_status",
   [PM]: "powermax_array_info",
   [HPE]: "hpewsapi_array_info",
+  [NIMBLE]: "hpenimble_array_info",
 };
 
 // The heartbeat: the platform's identity series, counted over the whole array.
@@ -1733,6 +1764,203 @@ const EXPECTED_TEMPLATES: Array<TemplateExpectation> = [
     recoverFilterType: FilterType.LessThanOrEqualTo,
     treatNoDataAsZero: false,
   },
+  // HPE Alletra 6000 / 5000 & HPE Nimble Storage templates (#11856).
+  stoppedReportingTemplate("hpenimble-array-stopped-reporting", NIMBLE),
+  {
+    id: "hpenimble-critical-alarms",
+    system: NIMBLE,
+    category: "Array Health",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "critical_alarms",
+    metricName: "hpenimble_alarm_open",
+    attributes: { severity: "critical" },
+    groupBy: "description",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpenimble-warning-alarms",
+    system: NIMBLE,
+    category: "Array Health",
+    severity: "Warning",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "warning_alarms",
+    metricName: "hpenimble_alarm_open",
+    attributes: { severity: "warning" },
+    groupBy: "description",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpenimble-controller-unhealthy",
+    system: NIMBLE,
+    category: "Hardware",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "controller_unhealthy",
+    metricName: "hpenimble_controller_unhealthy",
+    attributes: {},
+    groupBy: "component",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpenimble-controller-temp-high",
+    system: NIMBLE,
+    category: "Hardware",
+    severity: "Warning",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "controller_temp_celsius",
+    metricName: "hpenimble_controller_temperature_celsius",
+    attributes: {},
+    groupBy: "component",
+    fire: { filterType: FilterType.GreaterThan, value: 65 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpenimble-disk-unhealthy",
+    system: NIMBLE,
+    category: "Hardware",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "disk_unhealthy",
+    metricName: "hpenimble_disk_unhealthy",
+    attributes: {},
+    groupBy: "component",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpenimble-shelf-unhealthy",
+    system: NIMBLE,
+    category: "Hardware",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "shelf_unhealthy",
+    metricName: "hpenimble_shelf_unhealthy",
+    attributes: {},
+    groupBy: "component",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpenimble-port-offline",
+    system: NIMBLE,
+    category: "Hardware",
+    severity: "Warning",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "port_offline",
+    metricName: "hpenimble_port_offline",
+    attributes: {},
+    groupBy: "component",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpenimble-capacity-high",
+    system: NIMBLE,
+    category: "Capacity",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "capacity_used_percent",
+    metricName: "hpenimble_array_capacity_used_percent",
+    attributes: {},
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 80 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpenimble-capacity-critical",
+    system: NIMBLE,
+    category: "Capacity",
+    severity: "Critical",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "capacity_used_percent",
+    metricName: "hpenimble_array_capacity_used_percent",
+    attributes: {},
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 90 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpenimble-pool-capacity-high",
+    system: NIMBLE,
+    category: "Capacity",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "pool_used_percent",
+    metricName: "hpenimble_pool_capacity_used_percent",
+    attributes: {},
+    groupBy: "pool",
+    fire: { filterType: FilterType.GreaterThan, value: 85 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpenimble-partner-unhealthy",
+    system: NIMBLE,
+    category: "Replication",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "partner_unhealthy",
+    metricName: "hpenimble_partner_unhealthy",
+    attributes: {},
+    groupBy: "partner",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpenimble-read-latency-high",
+    system: NIMBLE,
+    category: "Performance",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Avg,
+    alias: "read_latency_usec",
+    metricName: "hpenimble_array_latency_usec",
+    attributes: { operation: "read" },
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 10000 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpenimble-write-latency-high",
+    system: NIMBLE,
+    category: "Performance",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Avg,
+    alias: "write_latency_usec",
+    metricName: "hpenimble_array_latency_usec",
+    attributes: { operation: "write" },
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 10000 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
 ];
 
 /*
@@ -2014,6 +2242,7 @@ const STOPPED_REPORTING_IDS: Array<string> = [
   "powermax-array-stopped-reporting",
   "powerscale-cluster-stopped-reporting",
   "hpewsapi-array-stopped-reporting",
+  "hpenimble-array-stopped-reporting",
 ];
 
 const PER_OBJECT_TEMPLATE_CASES: Array<[string, StorageArrayAlertTemplate]> =
@@ -2038,8 +2267,8 @@ describe("StorageArrayAlertTemplates - registry", () => {
     );
   });
 
-  test("ships one hundred and eight templates: twelve FlashArray, eight FlashBlade, sixteen PowerStore, thirty-one ONTAP, thirteen PowerMax, thirteen PowerScale and fifteen HPE 3PAR/Primera/Alletra, each led by its heartbeat", () => {
-    expect(ALL_TEMPLATES).toHaveLength(108);
+  test("ships one hundred and twenty-two templates: twelve FlashArray, eight FlashBlade, sixteen PowerStore, thirty-one ONTAP, thirteen PowerMax, thirteen PowerScale, fifteen HPE 3PAR/Primera/Alletra and fourteen HPE Alletra 6000/Nimble, each led by its heartbeat", () => {
+    expect(ALL_TEMPLATES).toHaveLength(122);
     expect(getStorageArrayAlertTemplatesForSystem(FA)).toHaveLength(12);
     expect(getStorageArrayAlertTemplatesForSystem(FB)).toHaveLength(8);
     expect(getStorageArrayAlertTemplatesForSystem(PS)).toHaveLength(16);
@@ -2055,6 +2284,10 @@ describe("StorageArrayAlertTemplates - registry", () => {
     expect(getStorageArrayAlertTemplatesForSystem(HPE)).toHaveLength(15);
     expect(getStorageArrayAlertTemplatesForSystem(HPE)[0]!.id).toBe(
       "hpewsapi-array-stopped-reporting",
+    );
+    expect(getStorageArrayAlertTemplatesForSystem(NIMBLE)).toHaveLength(14);
+    expect(getStorageArrayAlertTemplatesForSystem(NIMBLE)[0]!.id).toBe(
+      "hpenimble-array-stopped-reporting",
     );
     expect(getStorageArrayAlertTemplatesForSystem(FA)[0]!.id).toBe(
       "purefa-array-stopped-reporting",
@@ -2084,7 +2317,7 @@ describe("StorageArrayAlertTemplates - registry", () => {
   });
 
   test("template names are unique within a platform", () => {
-    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE]) {
+    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE, NIMBLE]) {
       const names: Array<string> = getStorageArrayAlertTemplatesForSystem(
         system,
       ).map((t: StorageArrayAlertTemplate) => {
@@ -2132,7 +2365,7 @@ describe("StorageArrayAlertTemplates - registry", () => {
   });
 
   test("getStorageArrayAlertTemplatesForSystem returns only that platform's templates", () => {
-    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE]) {
+    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE, NIMBLE]) {
       for (const template of getStorageArrayAlertTemplatesForSystem(system)) {
         expect(template.storageSystems).toEqual([system]);
       }
@@ -2186,7 +2419,7 @@ describe("StorageArrayAlertTemplates - registry", () => {
   });
 
   test("every platform covers alerts, capacity, latency and hardware", () => {
-    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE]) {
+    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE, NIMBLE]) {
       const categories: Set<string> = new Set(
         getStorageArrayAlertTemplatesForSystem(system).map(
           (t: StorageArrayAlertTemplate) => {

@@ -583,11 +583,64 @@ const HPE_WSAPI_SERIES: Record<string, SeriesLabels> = {
   },
 };
 
+// HPE Alletra 6000 / 5000 & HPE Nimble Storage series, as the probe writes them (#11856).
+const NIMBLE_POOL: SeriesLabels = { pool: null };
+const NIMBLE_VOLUME: SeriesLabels = { volume: null };
+const NIMBLE_HOST: SeriesLabels = { host: null };
+const NIMBLE_COMPONENT: SeriesLabels = { component: null };
+const NIMBLE_PARTNER: SeriesLabels = { partner: null };
+const HPE_NIMBLE_SERIES: Record<string, SeriesLabels> = {
+  hpenimble_alarm_open: {
+    severity: ["critical", "warning"],
+    category: null,
+    object_name: null,
+    description: null,
+  },
+  hpenimble_array_capacity_used_percent: {},
+  hpenimble_array_capacity_total_bytes: {},
+  hpenimble_array_capacity_used_bytes: {},
+  hpenimble_array_capacity_free_bytes: {},
+  hpenimble_array_snapshot_used_bytes: {},
+  hpenimble_array_data_reduction_ratio: {},
+  hpenimble_array_compression_ratio: {},
+  hpenimble_array_dedupe_ratio: {},
+  hpenimble_pool_capacity_used_percent: NIMBLE_POOL,
+  hpenimble_pool_capacity_total_bytes: NIMBLE_POOL,
+  hpenimble_pool_capacity_used_bytes: NIMBLE_POOL,
+  hpenimble_array_latency_usec: { operation: ["read", "write"] },
+  hpenimble_array_read_iops: {},
+  hpenimble_array_write_iops: {},
+  hpenimble_array_read_throughput_bytes: {},
+  hpenimble_array_write_throughput_bytes: {},
+  hpenimble_volume_capacity_bytes: NIMBLE_VOLUME,
+  hpenimble_volume_used_bytes: NIMBLE_VOLUME,
+  hpenimble_volume_snapshot_used_bytes: NIMBLE_VOLUME,
+  hpenimble_volume_data_reduction_ratio: NIMBLE_VOLUME,
+  hpenimble_volume_read_latency_usec: NIMBLE_VOLUME,
+  hpenimble_volume_write_latency_usec: NIMBLE_VOLUME,
+  hpenimble_volume_read_iops: NIMBLE_VOLUME,
+  hpenimble_volume_write_iops: NIMBLE_VOLUME,
+  hpenimble_volume_read_throughput_bytes: NIMBLE_VOLUME,
+  hpenimble_volume_write_throughput_bytes: NIMBLE_VOLUME,
+  hpenimble_host_initiators: NIMBLE_HOST,
+  hpenimble_controller_unhealthy: { ...NIMBLE_COMPONENT, status: null },
+  hpenimble_controller_temperature_celsius: NIMBLE_COMPONENT,
+  hpenimble_disk_unhealthy: { ...NIMBLE_COMPONENT, status: null },
+  hpenimble_disk_temperature_celsius: NIMBLE_COMPONENT,
+  hpenimble_shelf_unhealthy: { ...NIMBLE_COMPONENT, status: null },
+  hpenimble_port_offline: { ...NIMBLE_COMPONENT, protocol: null, status: null },
+  hpenimble_partner_unhealthy: {
+    ...NIMBLE_PARTNER,
+    target: null,
+    status: null,
+  },
+};
+
 /*
  * Every shipped platform's series, label by label: Pure's and Dell
  * PowerStore's from their exporters, ONTAP's from Harvest, Dell
- * PowerMax's and HPE 3PAR/Primera/Alletra's as their probes write them,
- * and Dell PowerScale's from the agent's collector config.
+ * PowerMax's and HPE's as their probes write them, and Dell PowerScale's
+ * from the agent's collector config.
  */
 const SERIES: Record<string, SeriesLabels | PowerScaleSeriesLabels> = {
   ...PURE_SERIES,
@@ -596,6 +649,7 @@ const SERIES: Record<string, SeriesLabels | PowerScaleSeriesLabels> = {
   ...POWERMAX_SERIES,
   ...POWERSCALE_SERIES,
   ...HPE_WSAPI_SERIES,
+  ...HPE_NIMBLE_SERIES,
 };
 
 const ALL_METRICS: Array<StorageArrayMetricDefinition> =
@@ -610,6 +664,8 @@ const PM: StorageSystem = StorageSystem.DellPowerMax;
 const POWERSCALE: StorageSystem = StorageSystem.DellPowerScale;
 // Read by a probe over HPE WSAPI (#11842).
 const HPE: StorageSystem = StorageSystem.Hpe3par;
+// Read by a probe over HPE Nimble OS REST API (#11856).
+const NIMBLE: StorageSystem = StorageSystem.HpeNimble;
 
 // Each platform's catalog ids and series names start with these.
 const PREFIXES: Record<string, { id: string; series: string }> = {
@@ -620,6 +676,7 @@ const PREFIXES: Record<string, { id: string; series: string }> = {
   [PM]: { id: "powermax-", series: "powermax_" },
   [POWERSCALE]: { id: "powerscale-", series: "powerscale_" },
   [HPE]: { id: "hpewsapi-", series: "hpewsapi_" },
+  [NIMBLE]: { id: "hpenimble-", series: "hpenimble_" },
 };
 
 // Pure's entries: the ones whose names follow Pure's unit suffixes.
@@ -1057,9 +1114,9 @@ describe("StorageArrayMetricCatalog - categories", () => {
     const platformsOf: Partial<
       Record<StorageArrayMetricCategory, Array<StorageSystem>>
     > = {
-      Volumes: [FA, PS, ONTAP, PM, HPE],
-      Hosts: [FA, HPE],
-      Replication: [FA, PS, ONTAP, PM, HPE],
+      Volumes: [FA, PS, ONTAP, PM, HPE, NIMBLE],
+      Hosts: [FA, HPE, NIMBLE],
+      Replication: [FA, PS, ONTAP, PM, HPE, NIMBLE],
       "File Systems": [FB, PS],
       Buckets: [FB],
     };
@@ -1243,7 +1300,7 @@ describe("StorageArrayMetricCatalog - getStorageArrayMetric (filter-aware lookup
 describe("StorageArrayMetricCatalog - per-platform picker", () => {
   test("each platform sees only its own metrics: a FlashArray FlashArray's, a FlashBlade FlashBlade's, a PowerStore PowerStore's, an ONTAP cluster ONTAP's, a PowerMax PowerMax's, a PowerScale PowerScale's, and HPE HPE's", () => {
     let total: number = 0;
-    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE]) {
+    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE, NIMBLE]) {
       const metrics: Array<StorageArrayMetricDefinition> =
         getStorageArrayMetricsForSystem(system);
       expect(metrics.length).toBeGreaterThan(0);
@@ -1262,6 +1319,8 @@ describe("StorageArrayMetricCatalog - per-platform picker", () => {
     expect(getStorageArrayMetricsForSystem(POWERSCALE)).toHaveLength(28);
     // HPE WSAPI's catalog: every series its templates and pages read.
     expect(getStorageArrayMetricsForSystem(HPE)).toHaveLength(38);
+    // HPE Nimble's catalog: every series its templates and pages read.
+    expect(getStorageArrayMetricsForSystem(NIMBLE)).toHaveLength(36);
   });
 
   test.each([

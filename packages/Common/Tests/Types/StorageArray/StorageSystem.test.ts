@@ -71,6 +71,7 @@ describe("StorageSystem enum", () => {
       ["DellPowerMax", "dell.powermax"],
       ["DellPowerScale", "dell.powerscale"],
       ["Hpe3par", "hpe.3par"],
+      ["HpeNimble", "hpe.nimble"],
     ]);
   });
 
@@ -83,6 +84,7 @@ describe("StorageSystem enum", () => {
       StorageSystem.DellPowerMax,
       StorageSystem.DellPowerScale,
       StorageSystem.Hpe3par,
+      StorageSystem.HpeNimble,
     ]);
   });
 
@@ -259,6 +261,8 @@ describe("StorageSystemUtil.fromMetricName", () => {
     ["netapp_metadata_component_status", StorageSystem.NetAppOntap],
     ["hpewsapi_array_info", StorageSystem.Hpe3par],
     ["hpewsapi_cpg_capacity_used_percent", StorageSystem.Hpe3par],
+    ["hpenimble_array_info", StorageSystem.HpeNimble],
+    ["hpenimble_pool_used_percent", StorageSystem.HpeNimble],
   ])("%s belongs to %s", (metricName: string, expected: StorageSystem) => {
     expect(StorageSystemUtil.fromMetricName(metricName)).toBe(expected);
   });
@@ -356,6 +360,35 @@ describe("StorageSystemUtil display helpers", () => {
       "alletra9000",
     ]) {
       expect(StorageSystemUtil.normalize(alias)).toBe(StorageSystem.Hpe3par);
+    }
+  });
+
+  test("display, short and vendor names of HPE Alletra 6000 / Nimble", () => {
+    expect(StorageSystemUtil.getDisplayName(StorageSystem.HpeNimble)).toBe(
+      "HPE Alletra 6000 / Nimble",
+    );
+    expect(StorageSystemUtil.getShortName(StorageSystem.HpeNimble)).toBe(
+      "Alletra 6000 / Nimble",
+    );
+    expect(StorageSystemUtil.getVendorName(StorageSystem.HpeNimble)).toBe(
+      "HPE",
+    );
+    expect(StorageSystemUtil.getMetricPrefix(StorageSystem.HpeNimble)).toBe(
+      "hpenimble_",
+    );
+    for (const alias of [
+      "hpe.nimble",
+      "hpe_nimble",
+      "hpe-nimble",
+      "nimble",
+      "nimbleos",
+      "hpe.nimbleos",
+      "hpe.alletra6000",
+      "alletra6000",
+      "hpe.alletra5000",
+      "alletra5000",
+    ]) {
+      expect(StorageSystemUtil.normalize(alias)).toBe(StorageSystem.HpeNimble);
     }
   });
 

@@ -15,6 +15,7 @@ import {
 import StorageArrayProbeCollectors from "Common/Types/StorageArray/Collection/StorageArrayProbeCollectors";
 import { PowerMaxKind } from "Common/Types/StorageArray/Platforms/Dell/PowerMax/PowerMaxSeries";
 import { HpeWsapiKind } from "Common/Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiSeries";
+import { HpeNimbleKind } from "Common/Types/StorageArray/Platforms/HPE/Nimble/HpeNimbleSeries";
 import StorageArrayResourceKind from "Common/Types/StorageArray/StorageArrayResourceKind";
 import StorageSystem from "Common/Types/StorageArray/StorageSystem";
 import { ClaimDueState } from "Common/Utils/Probe/ClaimDueTime";
@@ -979,7 +980,7 @@ describe("HPE 3PAR / Primera / Alletra probe connections (#11842)", () => {
         StorageArrayCollectionErrorCode.NotManagementServer,
         StorageSystem.Hpe3par,
       ).nextStep,
-    ).toContain("Alletra 6000 uses Nimble OS, not WSAPI");
+    ).toContain("HPE Alletra 6000 / Nimble platform instead");
 
     expect(
       getStorageArrayErrorAdvice(
@@ -1018,6 +1019,116 @@ describe("HPE 3PAR / Primera / Alletra probe connections (#11842)", () => {
       );
     expect(hpeChecking.title).toBe(
       "The probe reads this HPE array with its new settings within a minute.",
+    );
+  });
+});
+
+describe("HPE Alletra 6000 / Nimble probe connections (#11856)", () => {
+  test("collector words, port 5392 address validation and inventory phrases reflect Nimble OS", () => {
+    const nimble: ReturnType<typeof getCollector> = getCollector(
+      StorageSystem.HpeNimble,
+    );
+    expect(nimble.storageSystem).toBe(StorageSystem.HpeNimble);
+    expect(nimble.defaultPort).toBe(5392);
+    expect(nimble.words.connectTitle).toBe("Connect HPE Nimble");
+    expect(nimble.words.addressTitle).toBe("Array or Group Address");
+
+    expect(
+      validateStorageArrayAddress(
+        "alletra6030.example.com",
+        StorageSystem.HpeNimble,
+      ),
+    ).toBeNull();
+    expect(
+      validateStorageArrayAddress(
+        "https://alletra6030.example.com:5392/v1",
+        StorageSystem.HpeNimble,
+      ),
+    ).toBeNull();
+    expect(
+      validateStorageArrayAddress(
+        "http://alletra6030.example.com:5392",
+        StorageSystem.HpeNimble,
+      ),
+    ).toBeTruthy();
+
+    expect(
+      getInventoryPhrases(
+        summary(
+          [
+            array({
+              id: "AF-209999",
+              model: "Alletra 6030",
+              osVersion: "6.1.2.100",
+              counts: {
+                [HpeNimbleKind.Pool]: 2,
+                [StorageArrayResourceKind.Volume]: 48,
+              },
+            }),
+          ],
+          {
+            serverProductName: "HPE Nimble OS REST API",
+            serverVersion: "6.1.2.100",
+          },
+        ),
+        ENGLISH,
+        StorageSystem.HpeNimble,
+      ),
+    ).toEqual(["1 array", "2 pools", "48 volumes"]);
+  });
+
+  test("error advice, test view and collection status use Nimble-specific wording", () => {
+    expect(
+      getStorageArrayErrorAdvice(
+        StorageArrayCollectionErrorCode.ConnectionRefused,
+        StorageSystem.HpeNimble,
+      ).nextStep,
+    ).toContain("port 5392");
+
+    expect(
+      getStorageArrayErrorAdvice(
+        StorageArrayCollectionErrorCode.NotManagementServer,
+        StorageSystem.HpeNimble,
+      ).nextStep,
+    ).toContain("HPE 3PAR / Primera / Alletra platform instead");
+
+    expect(
+      getStorageArrayErrorAdvice(
+        StorageArrayCollectionErrorCode.MissingRole,
+        StorageSystem.HpeNimble,
+      ).nextStep,
+    ).toContain("guest role");
+
+    const nimbleTest: StorageArrayConnectionTest =
+      new StorageArrayConnectionTest();
+    nimbleTest.storageSystem = StorageSystem.HpeNimble;
+    nimbleTest.status = StorageArrayConnectionTestStatus.Running;
+    expect(getStorageArrayTestView(nimbleTest, ENGLISH).title).toBe(
+      "The probe is connecting to the HPE Nimble array…",
+    );
+
+    const nimbleCollecting: StorageArrayCollectionStatusView =
+      getStorageArrayCollectionStatusView(
+        connection({
+          storageSystem: StorageSystem.HpeNimble,
+          collectionStatus: StorageArrayCollectionStatus.Succeeded,
+        }),
+        ENGLISH,
+      );
+    expect(nimbleCollecting.title).toBe(
+      "The probe is reading this HPE Alletra 6000 or Nimble Storage array over its REST API.",
+    );
+
+    const nimbleChecking: StorageArrayCollectionStatusView =
+      getStorageArrayCollectionStatusView(
+        connection({
+          storageSystem: StorageSystem.HpeNimble,
+          collectionStatus: StorageArrayCollectionStatus.Pending,
+        }),
+        ENGLISH,
+      );
+    expect(nimbleChecking.title).toBe(
+      "The probe reads this HPE Nimble array with its new settings within a minute.",
     );
   });
 });

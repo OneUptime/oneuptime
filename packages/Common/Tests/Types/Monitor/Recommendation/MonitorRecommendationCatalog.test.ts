@@ -1407,6 +1407,7 @@ describe("MonitorRecommendationCatalog", () => {
         StorageSystem.DellPowerMax,
         StorageSystem.DellPowerScale,
         StorageSystem.Hpe3par,
+        StorageSystem.HpeNimble,
       ].map((storageSystem: StorageSystem): Array<string> => {
         return storageArrayTemplateIds({ storageSystem });
       });
@@ -1439,6 +1440,15 @@ describe("MonitorRecommendationCatalog", () => {
       expect(hpe).toHaveLength(15);
       for (const id of hpe) {
         expect(id.startsWith("hpewsapi-")).toBe(true);
+      }
+      // An HPE Alletra 6000 / Nimble group is offered Nimble's own (#11856), its heartbeat first.
+      const nimble: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.HpeNimble,
+      });
+      expect(nimble[0]).toBe("hpenimble-array-stopped-reporting");
+      expect(nimble).toHaveLength(14);
+      for (const id of nimble) {
+        expect(id.startsWith("hpenimble-")).toBe(true);
       }
     });
 
