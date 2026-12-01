@@ -302,7 +302,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
 
       return (
         <div
-          className="font-medium"
+          className="font-medium tabular-nums"
           {...getStatusTextProps(
             props.currentStatus?.color?.toString() || Green.toString(),
           )}
@@ -347,11 +347,10 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
   return (
     <div className={props.className}>
       <div>
-        {/* Monitor header: responsive layout for name, tooltip, and status */}
+        {/* Monitor header: keeps resource name and status aligned on one row on phones too */}
         <div
           data-testid="status-page-resource-header"
-          className="flex flex-col sm:flex-row sm:justify-between sm:items-start"
-          style={{ marginBottom: "3px" }}
+          className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
         >
           {/*
            * The name and its help stay together on their line; the gap, not
@@ -360,7 +359,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
            * flush with the name, not indented under it - and never takes the
            * help's "?" with it, away from the name it explains.
            */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2 sm:mb-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <div className="flex min-w-0 items-center">
               {/*
                * Deliberately not larger than a group title: a resource is a leaf
@@ -369,7 +368,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
                * checked against the string that actually renders here.
                */}
               <div
-                className={StatusPageGroupNestingLayoutUtil.getResourceTitleClassName()}
+                className={`${StatusPageGroupNestingLayoutUtil.getResourceTitleClassName()} text-gray-900`}
               >
                 {props.monitorName}
               </div>
@@ -385,7 +384,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
                 >
                   <div className="ml-1">
                     <Icon
-                      className="cursor-pointer w-4 h-4 mt-1 text-gray-400"
+                      className="cursor-pointer w-4 h-4 mt-0.5 text-gray-400"
                       icon={IconProp.Help}
                     />
                   </div>
@@ -412,27 +411,27 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
               </span>
             )}
           </div>
-          {/* Status: Stack below name on mobile, inline on larger screens */}
-          <div className="text-sm sm:text-base font-medium">
+          {/* Status / uptime reading */}
+          <div className="shrink-0 text-sm font-medium">
             {getCurrentStatus()}
           </div>
         </div>
 
-        {/* Description: Responsive text size */}
-        <div className="mb-2 text-xs sm:text-sm">
-          {props.description && (
-            <MarkdownViewer text={props.description || ""} />
-          )}
-        </div>
+        {/* Description: rendered only when present to avoid dead vertical gap */}
+        {props.description ? (
+          <div className="mt-1 text-xs text-gray-500 sm:text-sm">
+            <MarkdownViewer text={props.description} />
+          </div>
+        ) : null}
       </div>
 
       {/*
-       * Uptime graph: Scrollable on mobile, full width on larger screens.
+       * Uptime graph: Scrollable on mobile if needed, full width on larger screens.
        * Left to right in every language, oldest day first, as the dates
        * under it read.
        */}
       {props.showHistoryChart && (
-        <div className="w-full overflow-x-auto" dir="ltr">
+        <div className="mt-2.5 w-full overflow-x-auto" dir="ltr">
           <MonitorUptimeGraph
             error={undefined}
             barColorRules={props.statusPageHistoryChartBarColorRules}
