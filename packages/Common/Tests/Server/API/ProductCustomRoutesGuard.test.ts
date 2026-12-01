@@ -1525,7 +1525,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/IncomingEmail.ts": 1,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Monitor.ts": 3,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/NetworkDeviceDiagnostic.ts": 2,
-        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/NetworkDevicePoll.ts": 2,
+        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/NetworkDevicePoll.ts": 3,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/NetworkFlow.ts": 1,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackChecks.ts": 2,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackCollection.ts": 3,
