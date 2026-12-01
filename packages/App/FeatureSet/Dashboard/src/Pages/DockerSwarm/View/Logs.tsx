@@ -107,6 +107,7 @@ const DockerSwarmClusterLogs: FunctionComponent<
        * label: "Cluster" (as on the Metrics tab) instead of the raw OTel key.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`docker-swarm-cluster-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.DockerSwarmCluster,

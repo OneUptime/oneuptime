@@ -189,6 +189,7 @@ const HostLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * "Host: <name>" without touching the filter.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`host-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(SavedViewScopeKind.Host, modelId)}
         logQuery={logQuery}

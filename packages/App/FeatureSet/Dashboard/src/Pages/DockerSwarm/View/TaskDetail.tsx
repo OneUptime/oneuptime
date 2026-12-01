@@ -158,6 +158,7 @@ const DockerSwarmClusterTaskDetail: FunctionComponent<
       name: "Logs",
       children: (
         <DashboardLogsViewer
+          offersCreateMonitor={true}
           id={`docker-swarm-task-logs-${externalId}`}
           logQuery={logQuery}
           attributeFilterDisplayKeys={{

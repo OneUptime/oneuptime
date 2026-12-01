@@ -135,6 +135,7 @@ const OpenStackCloudTraces: FunctionComponent<
        * and the histogram's and the facets' scope.
        */}
       <TracesViewer
+        offersCreateMonitor={true}
         attributeFilters={{
           [OPENSTACK_CLOUD_SPAN_ATTRIBUTE]: cloudName,
           ...(region ? { [OPENSTACK_REGION_SPAN_ATTRIBUTE]: region } : {}),

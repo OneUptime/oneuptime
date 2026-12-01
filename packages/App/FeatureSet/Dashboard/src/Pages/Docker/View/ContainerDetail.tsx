@@ -328,6 +328,7 @@ const DockerHostContainerDetail: FunctionComponent<
           }
         >
           <DashboardLogsViewer
+            offersCreateMonitor={true}
             id={`docker-container-logs-${containerName}`}
             savedViewScope={buildSavedViewScope(
               SavedViewScopeKind.DockerContainer,
