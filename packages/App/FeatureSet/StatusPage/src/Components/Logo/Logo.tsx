@@ -29,7 +29,7 @@ const Logo: FunctionComponent<ComponentProps> = (
     >
       <Image
         file={props.file}
-        height={50}
+        className="max-h-9 w-auto max-w-[190px] object-contain sm:max-h-10 sm:max-w-[260px]"
         alt={props.alt}
         style={props.style}
       />

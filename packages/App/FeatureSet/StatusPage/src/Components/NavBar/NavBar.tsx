@@ -259,7 +259,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
    * and avoiding any `hidden` class that third-party stylesheets could target.
    */
   return (
-    <div ref={navContainerRef} className="mt-1 border-b border-gray-200">
+    <div ref={navContainerRef} className="status-page-navbar -mb-px mt-0.5">
       <NavBarOfItems
         ariaLabel={t("a11y.navigation")}
         isAriaLabelTranslated={true}
