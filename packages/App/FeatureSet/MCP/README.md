@@ -197,7 +197,7 @@ Many clients load every tool definition before the first question, so `tools/lis
 - `create_` tools explain only the fields a call cannot leave out, and `update_` tools name and type their fields without explaining them. Every field is still listed and typed, so a client that validates a call still can.
 - Tool names, titles and annotations are unchanged.
 
-`Tests/ToolListBudget.test.ts` reads `tools/list` through the SDK's client and enforces BOTH the default `core` toolset budget (<= 60 tools, <= 50,000 bytes) AND the full `?toolsets=all` catalog budget (<= 355,000 bytes, <= 5,000 bytes per tool). A new model adds about 4–5 KB to `?toolsets=all`. When a change goes over, make the tools say less, or raise the budget in the same change and say why.
+`Tests/ToolListBudget.test.ts` reads `tools/list` through the SDK's client and enforces BOTH the default `core` toolset budget (<= 60 tools, <= 50,000 bytes) AND the full `?toolsets=all` catalog budget (<= 355,000 bytes, <= 5,500 bytes per tool). A new model adds about 4–5 KB to `?toolsets=all`. When a change goes over, make the tools say less, or raise the budget in the same change and say why.
 
 ## Query, sort, select, and pagination
 
