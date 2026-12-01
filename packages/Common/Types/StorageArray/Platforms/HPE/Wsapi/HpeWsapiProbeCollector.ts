@@ -95,7 +95,7 @@ const HPE_WSAPI_PROBE_COLLECTOR: StorageArrayProbeCollector = {
     [StorageArrayCollectionErrorCode.NotManagementServer]: {
       title: translationKey("This address is not an HPE WSAPI endpoint."),
       nextStep: translationKey(
-        "Enter the management address serving /api/v1 (port 443 on Primera/Alletra 9000, port 8080 on 3PAR). Alletra 6000 uses Nimble OS, not WSAPI.",
+        "Enter the management address serving /api/v1 (port 443 on Primera/Alletra 9000, port 8080 on 3PAR). For Alletra 6000, 5000 or Nimble Storage, choose the HPE Alletra 6000 / Nimble platform instead.",
       ),
     },
     [StorageArrayCollectionErrorCode.UnsupportedVersion]: {

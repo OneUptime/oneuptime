@@ -1052,6 +1052,7 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
         "3par",
         "primera",
         "alletra",
+        "nimble",
         "volumes",
       ],
       description: t(

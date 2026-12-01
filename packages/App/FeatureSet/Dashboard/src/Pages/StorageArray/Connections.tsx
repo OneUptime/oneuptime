@@ -133,7 +133,7 @@ const StorageArrayConnections: FunctionComponent<
       cardProps={{
         title: "Connections",
         description:
-          "Storage arrays and management servers a probe reads over HTTPS with a read-only account, such as Dell Unisphere for PowerMax and HPE 3PAR, Primera or Alletra 9000.",
+          "Storage arrays and management servers a probe reads over HTTPS with a read-only account, such as Dell Unisphere for PowerMax, HPE 3PAR/Primera/Alletra 9000 and HPE Alletra 6000/Nimble.",
         buttons: otherConnectButtons,
       }}
       noItemsMessage="No connection added yet. Connect a management server or array with a read-only account, and its arrays appear in Storage Arrays."

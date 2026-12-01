@@ -9,6 +9,7 @@ OneUptime Storage Array 에이전트는 스토리지 어레이를 모니터링�
 - [여러 어레이 모니터링](#여러-어레이-모니터링): 어레이마다 에이전트 하나, 머신 한 대에서.
 - [Dell PowerMax](#dell-powermax): 에이전트 불필요. 프로브가 Unisphere 뒤의 모든 어레이를 읽습니다.
 - [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): 에이전트 불필요. 프로브가 HPE의 Web Services API(WSAPI)로 어레이를 읽습니다.
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): 에이전트 불필요. 프로브가 Nimble OS REST API(포트 5392)로 어레이 그룹을 읽습니다.
 - [문제 해결](#문제-해결): 진단 스크립트와 일반적인 문제.
 :::
 
@@ -30,6 +31,8 @@ ONTAP에는 자체 메트릭 엔드포인트가 없으므로, 에이전트는 Ne
 **Dell PowerMax**(`dell.powermax`)에는 에이전트가 필요 없습니다. OneUptime 프로브가 읽기 전용 계정으로 Unisphere for PowerMax가 관리하는 모든 어레이를 읽습니다. [Dell PowerMax](#dell-powermax)를 참고하세요.
 
 **HPE 3PAR / Primera / Alletra**(`hpe.3par`)에도 에이전트가 필요 없습니다. OneUptime 프로브가 어레이의 Web Services API(WSAPI v1, `/api/v1`)에 읽기 전용 `browse` 계정으로 로그인합니다. [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra)를 참고하세요.
+
+**HPE Alletra 6000 / Nimble**(`hpe.nimble`)에도 에이전트가 필요 없습니다. OneUptime 프로브가 어레이 그룹의 Nimble OS REST API v1(HTTPS `/v1`, 포트 `5392`)에 읽기 전용 `guest` 계정으로 로그인합니다. [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble)을 참고하세요.
 
 Pure Storage는 2026년 2월에 이름을 **Everpure**로 바꿨습니다. FlashArray, FlashBlade, Purity는 이름을 유지했고 `purefa_*` 및 `purefb_*` 메트릭도 그대로이므로, 이 페이지의 모든 내용은 어느 이름으로 판매된 어레이에도 적용됩니다.
 
@@ -527,6 +530,50 @@ createuser -c <password> oneuptime all browse
 - **5분 또는 10분마다**: System Reporter는 5분 단위 고해상도 샘플을 기록하므로, 5분마다(또는 **추가 필드**에서 10분마다) 폴링하면 어레이와 깔끔하게 맞습니다.
 - **이전 3PAR OS 릴리스**: `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` 또는 System Reporter 엔드포인트가 `404`나 `403`을 반환하면, 프로브는 연결 페이지에 경고를 기록하고 지원되는 모든 엔드포인트는 계속 수집합니다.
 
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**, **HPE Alletra 5000** 및 **HPE Nimble Storage**(Nimble OS 5.0 이상을 실행하는 AF, HF 및 CS 시리즈)에는 에이전트나 사이드카 익스포터가 필요 없습니다. OneUptime 프로브가 어레이 그룹의 네이티브 Nimble OS REST API v1(HTTPS 포트 **5392**의 `/v1`)에 읽기 전용 `guest` 계정으로 직접 로그인하여 용량, 인벤토리, 5분 단위 볼륨 성능, 하드웨어 상태, 복제 파트너 및 활성 경보를 수집하고, 완료되면 세션 토큰을 삭제합니다.
+
+:::steps
+### 읽기 전용 사용자 만들기
+
+관리자로 Nimble 그룹 관리 IP에 SSH 접속하거나(또는 Nimble UI에서 **Administration → Security → Users**를 열어) 기본 제공 `guest` 역할(또는 `operator`)을 가진 전용 사용자를 만듭니다:
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### HPE Nimble 연결하기
+
+**제품 → 인프라 → 스토리지 어레이 → 연결**로 이동하여 **HPE Nimble 연결**을 클릭합니다. 그룹 관리 주소(`https://alletra6000.example.com:5392`, 생략 시 포트 `5392`가 자동으로 추가됨), 사용자 이름, 비밀번호를 입력하고 프로브를 선택합니다.
+
+### 연결 테스트하기
+
+**연결 테스트**를 누르면 프로브가 `/v1/tokens`로 로그인하여 그룹, 구성원 어레이, 풀, 볼륨을 읽은 뒤 세션 토큰을 삭제합니다. 어레이는 기본적으로 자체 서명 인증서를 제공합니다. 테스트가 그 인증서를 보여 주고, **이 인증서 신뢰**를 누르면 SHA-256 지문이 양식에 입력됩니다. 먼저 `cert --list` 또는 `openssl s_client -connect <array>:5392`로 어레이의 지문과 대조해 확인하세요.
+
+### 이름을 지정하고 연결하기
+
+연결에 이름을 지정하거나 호스트 이름을 그대로 두고 **연결**을 클릭합니다. 연결 페이지에는 몇 분 안에 첫 수집이 표시되며, **스토리지 어레이**의 해당 어레이 그룹으로 바로 연결됩니다.
+:::
+
+프로브는 Nimble OS REST API v1 세부 엔드포인트(`/v1/groups/detail`, `/v1/arrays/detail`, `/v1/pools/detail`, `/v1/volumes/detail`, `/v1/initiator_groups/detail`, `/v1/controllers/detail`, `/v1/disks/detail`, `/v1/shelves/detail`, `/v1/network_interfaces/detail`, `/v1/fibre_channel_ports/detail`, `/v1/replication_partners/detail`, `/v1/alarms/detail`)를 읽고 다음 시리즈를 기록합니다:
+
+| 시리즈 | 담긴 내용 |
+| --- | --- |
+| `hpenimble_array_*` | 어레이 그룹: 모델, 일련번호, Nimble OS 버전, 가용·사용·여유·스냅샷 용량, 데이터 절감률·압축률·중복 제거율, 그리고 5분 단위 IOPS 가중 지연 시간, IOPS, 처리량 |
+| `hpenimble_alarm_open` | 미확인 열린 경보마다 시리즈 하나(값 1), 경고 또는 심각이며 `severity`, `category`, `object_name`, `description` 레이블 포함 |
+| `hpenimble_pool_*` | 각 스토리지 풀: 가용 용량, 사용 바이트, 사용률(%), 볼륨 수 |
+| `hpenimble_volume_*` | 각 볼륨: 프로비저닝 크기, 압축된 사용 공간 및 스냅샷 공간, 데이터 절감률, 그리고 5분 평균 읽기/쓰기 지연 시간, IOPS, 처리량 |
+| `hpenimble_host_*` | 각 이니시에이터 그룹: 액세스 프로토콜(`FC` 또는 `iSCSI`), 등록된 이니시에이터 수, 매핑된 볼륨 수 |
+| `hpenimble_controller_*` | 각 활성 또는 대기 컨트롤러: 전원, 팬, 온도, NVDIMM 상태, 최고 온도, 그리고 성능 저하 또는 장애 상태인 동안의 `hpenimble_controller_unhealthy` |
+| `hpenimble_disk_*` | 각 물리 SSD 또는 HDD: 미디어 유형, 용량, 슬롯, RAID 상태, 온도, 그리고 장애·오류·성능 저하 상태인 동안의 `hpenimble_disk_unhealthy` |
+| `hpenimble_shelf_*` | 각 헤드 또는 확장 드라이브 쉘프: PSU, 팬, 온도 상태, 온도, 그리고 성능 저하 또는 장애 상태인 동안의 `hpenimble_shelf_unhealthy` |
+| `hpenimble_port_*` | 각 Ethernet NIC 또는 Fibre Channel 포트: 링크 상태, 속도, 그리고 사용 중인 구성 포트가 다운된 동안의 `hpenimble_port_offline` |
+| `hpenimble_partner_*` | 각 복제 파트너: 호스트 이름, 유형, 동기화 오류 세부 정보, 그리고 연결 불가·일시 중지·동기화 실패 상태인 동안의 `hpenimble_partner_unhealthy` |
+
+- **5분 또는 10분마다**: Nimble OS는 5분 단위 이동 볼륨 통계(`avg_stats_last_5mins`)를 유지하므로, 5분마다(또는 **추가 필드**에서 10분마다) 폴링하면 어레이와 깔끔하게 맞습니다.
+- **스케일아웃 그룹**: 다중 어레이 Nimble 그룹은 하나의 통합 어레이 그룹으로 모니터링되며, 컨트롤러, 드라이브, 쉘프, 포트 레이블에 구성원 어레이 이름이 포함됩니다.
+
 ## Dell PowerScale
 
 에이전트는 Dell PowerScale(Isilon) 클러스터를 SNMP로, Dell의 ISILON-MIB에서, Collector 자체의 SNMP 리시버로 읽습니다. API 토큰이 필요 없고, Collector 옆에서 실행되는 것도 없습니다. 클러스터 하나가 스토리지 어레이 하나이며, 그 노드, 할당량, 드라이브, 센서, 포트가 인벤토리입니다.
@@ -670,7 +717,11 @@ Unisphere가 어레이의 성능을 수집하지 않거나, 계정에 **PerfMoni
 :::
 
 :::details HPE 3PAR, Primera 또는 Alletra 연결에서 로그인이 거부되거나 성능이 표시되지 않음
-어레이에서 `showwsapi`로 WSAPI가 실행 중인지 확인하고 포트를 점검하세요. Primera와 Alletra 9000은 기본적으로 HTTPS **443**에서 수신 대기하고, 3PAR StoreServ는 HTTPS **8080**(`https://<array>:8080`)에서 수신 대기합니다. 사용자에게 모든 도메인에 걸친 기본 제공 `browse` 역할을 부여하세요. 인벤토리는 표시되는데 지연 시간, IOPS 또는 CPU 차트가 없다면 어레이에서 System Reporter가 활성화되어 있는지 확인하세요. **HPE Alletra 6000 / 5000**은 WSAPI가 아니라 Nimble OS를 실행하므로 이 연결에서 지원하지 않습니다.
+어레이에서 `showwsapi`로 WSAPI가 실행 중인지 확인하고 포트를 점검하세요. Primera와 Alletra 9000은 기본적으로 HTTPS **443**에서 수신 대기하고, 3PAR StoreServ는 HTTPS **8080**(`https://<array>:8080`)에서 수신 대기합니다. 사용자에게 모든 도메인에 걸친 기본 제공 `browse` 역할을 부여하세요. 인벤토리는 표시되는데 지연 시간, IOPS 또는 CPU 차트가 없다면 어레이에서 System Reporter가 활성화되어 있는지 확인하세요. **HPE Alletra 6000 / 5000**은 WSAPI가 아니라 Nimble OS를 실행하므로 대신 [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble)을 사용하여 연결하세요.
+:::
+
+:::details HPE Alletra 6000 또는 Nimble 연결이 포트 5392에서 실패함
+연결 대상을 컨트롤러 지원 IP나 데이터 서브넷 IP가 아니라 Nimble **그룹 관리 IP**로 지정하고 프로브에서 HTTPS TCP **5392**를 허용하세요. 계정에 기본 제공 `guest` 또는 `operator` 역할이 있고 잠겨 있지 않은지 확인하세요. 자체 서명 인증서는 정상적인 경우이며, **연결 테스트**를 클릭해 SHA-256 지문을 확인하고 신뢰할 수 있습니다.
 :::
 
 ## 다음 단계

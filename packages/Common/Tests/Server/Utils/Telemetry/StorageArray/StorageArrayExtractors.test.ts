@@ -18,8 +18,10 @@ import NetAppOntapPlatform from "../../../../../Types/StorageArray/Platforms/Net
 import PowerMaxExtractor from "../../../../../Server/Utils/Telemetry/StorageArray/Dell/PowerMaxExtractor";
 import PowerScaleExtractor from "../../../../../Server/Utils/Telemetry/StorageArray/Dell/PowerScaleExtractor";
 import HpeWsapiExtractor from "../../../../../Server/Utils/Telemetry/StorageArray/HPE/HpeWsapiExtractor";
+import HpeNimbleExtractor from "../../../../../Server/Utils/Telemetry/StorageArray/HPE/HpeNimbleExtractor";
 import DellPowerScalePlatform from "../../../../../Types/StorageArray/Platforms/Dell/PowerScale/PowerScalePlatform";
 import HpeWsapiPlatform from "../../../../../Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiPlatform";
+import HpeNimblePlatform from "../../../../../Types/StorageArray/Platforms/HPE/Nimble/HpeNimblePlatform";
 import {
   STORAGE_ARRAY_SNAPSHOT_METRIC_NAMES,
   deriveStorageArrayCountsByKind,
@@ -96,6 +98,7 @@ describe("the shipped extractors", () => {
       PowerMaxExtractor,
       PowerScaleExtractor,
       HpeWsapiExtractor,
+      HpeNimbleExtractor,
     ]);
     expect(FlashArrayExtractor.storageSystem).toBe(FLASHARRAY);
     expect(FlashBladeExtractor.storageSystem).toBe(FLASHBLADE);
@@ -105,6 +108,7 @@ describe("the shipped extractors", () => {
       StorageSystem.DellPowerScale,
     );
     expect(HpeWsapiExtractor.storageSystem).toBe(StorageSystem.Hpe3par);
+    expect(HpeNimbleExtractor.storageSystem).toBe(StorageSystem.HpeNimble);
     // Only ONTAP works out what a batch's series say together.
     expect(FlashArrayExtractor.finishBatch).toBeUndefined();
     expect(FlashBladeExtractor.finishBatch).toBeUndefined();
@@ -148,6 +152,7 @@ describe("the ingest's gate", () => {
       ...DellPowerMaxPlatform.snapshotMetricNames,
       ...DellPowerScalePlatform.snapshotMetricNames,
       ...HpeWsapiPlatform.snapshotMetricNames,
+      ...HpeNimblePlatform.snapshotMetricNames,
     ];
     expect([...STORAGE_ARRAY_SNAPSHOT_METRIC_NAMES].sort()).toEqual(
       [...names].sort(),

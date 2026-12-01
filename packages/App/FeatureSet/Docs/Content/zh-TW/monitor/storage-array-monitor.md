@@ -8,6 +8,8 @@
 
 它也適用於 HPE 3PAR / Primera / Alletra（`hpe.3par`），依據 OneUptime 透過 HPE 的 Web Services API 讀取的 `hpewsapi_*` 序列。
 
+它也適用於 HPE Alletra 6000 / Nimble（`hpe.nimble`），依據 OneUptime 透過 Nimble OS REST API 讀取的 `hpenimble_*` 序列。
+
 :::cards
 - [建立監測器](#建立儲存陣列監測器): 在儀表板中的六個步驟。
 - [範本](#預建警示範本): 現成的警示，每個磁碟區、主機、專用設備或元件一個事件。
@@ -19,7 +21,7 @@
 
 OneUptime Storage Array Agent 執行在能夠連線到陣列管理介面的機器上。它使用唯讀 API 權杖讀取陣列的指標(PowerScale 的指標則透過 SNMP 讀取，使用唯讀社群字串或 SNMPv3 使用者)，為指標加上陣列的名稱 `storage.array.name` 和平台 `storage.system` 標籤，並透過 OTLP 傳送到 OneUptime。第一批資料送達時會註冊該陣列。
 
-Dell PowerMax (`dell.powermax`) 無需代理程式：OneUptime 探測器每 5 分鐘會使用唯讀帳戶登入一次 Unisphere for PowerMax，並以同樣的方式傳送它管理的每個陣列，陣列在你重新命名之前會以其 Symmetrix ID 命名([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax))。HPE 3PAR / Primera / Alletra 陣列（`hpe.3par`）以同樣的方式透過 WSAPI 和唯讀的 `browse` 使用者運作（[HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)）。
+Dell PowerMax (`dell.powermax`) 無需代理程式：OneUptime 探測器每 5 分鐘會使用唯讀帳戶登入一次 Unisphere for PowerMax，並以同樣的方式傳送它管理的每個陣列，陣列在你重新命名之前會以其 Symmetrix ID 命名([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax))。HPE 3PAR / Primera / Alletra（`hpe.3par`）透過 WSAPI 使用 `browse` 使用者（[HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)），以及 HPE Alletra 6000 / Nimble（`hpe.nimble`）透過 Nimble OS REST API 使用 `guest` 使用者（[HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)），運作方式相同。
 
 儲存陣列監測器繫結到一個陣列。它每分鐘對該陣列的指標執行一次查詢，並將結果與其條件比較。
 
@@ -41,7 +43,7 @@ flowchart TB
 
 - **安裝 Storage Array Agent**，安裝在能透過 HTTPS 連線到陣列的位置，並使用擁有陣列 **readonly** 角色之使用者的 API 權杖。[Storage Array Agent 指南](/docs/telemetry/storage-arrays) 介紹了使用者、權杖和安裝，涉及 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`STORAGE_ARRAY_NAME`，以及陣列的位址和權杖(`PURE_FA_ENDPOINT` 和 `PURE_FA_API_TOKEN`，或 `PURE_FB_ENDPOINT` 和 `PURE_FB_API_TOKEN`)，對於 ONTAP 則涉及叢集的位址和一個唯讀 REST 使用者(`NETAPP_ONTAP_ENDPOINT`、`NETAPP_ONTAP_USERNAME` 和 `NETAPP_ONTAP_PASSWORD`)。
 - **確認陣列已註冊。** 在第一次收集後大約一分鐘，它會以代理程式的 `STORAGE_ARRAY_NAME` 命名，出現在 **產品 → 基礎設施 → 儲存陣列 → 所有儲存陣列** 下。
-- **對於 Dell PowerMax 或 HPE 3PAR / Primera / Alletra**，請改為在 **產品 → 基礎設施 → 儲存陣列 → 連線** 下連線伺服器或陣列，詳見 [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) 和 [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)。
+- **對於 Dell PowerMax、HPE 3PAR / Primera / Alletra 或 HPE Alletra 6000 / Nimble**，請改為在 **產品 → 基礎設施 → 儲存陣列 → 連線** 下連線伺服器或陣列，詳見 [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)、[HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) 和 [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)。
 
 ## 建立儲存陣列監測器
 
@@ -83,10 +85,10 @@ flowchart TB
 | 欄位 | 索引標籤 | 作用 |
 | --- | --- | --- |
 | **儲存陣列** | 全部 | 必填。把每個查詢限定到 `resource.storage.array.name`，因此兩個都有名為 `vol-01` 之磁碟區的陣列永遠不會混在一起。 |
-| **磁碟區** | Custom Metric、進階 | 一個磁碟區：在 FlashArray 上依 `name` 標籤，例如 `vol-db-01`(Pod 或磁碟區群組中的磁碟區命名為 `pod::volume` 或 `group/volume`)；在 ONTAP 上依 `volume` 標籤，兩個 SVM 可以共用同一個磁碟區名稱；在 PowerMax 上依 `volume` 標籤，即其裝置 ID，例如 `00847`；在 HPE 3PAR / Primera / Alletra 上依 `volume` 標籤。 |
-| **主機** | Custom Metric、進階 | FlashArray 和 HPE 3PAR / Primera / Alletra。陣列所知的一台主機，依 `host` 標籤，例如 `esxi-01`。 |
+| **磁碟區** | Custom Metric、進階 | 一個磁碟區：在 FlashArray 上依 `name` 標籤，例如 `vol-db-01`(Pod 或磁碟區群組中的磁碟區命名為 `pod::volume` 或 `group/volume`)；在 ONTAP 上依 `volume` 標籤，兩個 SVM 可以共用同一個磁碟區名稱；在 PowerMax 上依 `volume` 標籤，即其裝置 ID，例如 `00847`；在 HPE 3PAR / Primera / Alletra 和 HPE Alletra 6000 / Nimble 上依 `volume` 標籤。 |
+| **主機** | Custom Metric、進階 | FlashArray、HPE 3PAR / Primera / Alletra 和 HPE Alletra 6000 / Nimble。陣列所知的一台主機或一個啟動器群組，依 `host` 標籤，例如 `esxi-01`。 |
 | **Pod** | Custom Metric、進階 | 僅限 FlashArray。一個 ActiveCluster 或 ActiveDR Pod，依 `name` 標籤，在複本連結序列上則依 `local_pod`。 |
-| **硬體元件** | Custom Metric、進階 | 一個硬體元件，例如 `CH0.BAY1` 或 `CT0`：在 FlashArray 上是 `component_name` 標籤，在 FlashBlade 上是 `name`，在 ONTAP 上則是其序列用來命名它的標籤(`node`、`disk`、`shelf` 或 `port`)，在 PowerMax 上是 `component`（導向器，例如 `FA-1D`，或連接埠，例如 `FA-1D:4`），在 HPE 3PAR / Primera / Alletra 上也是如此（節點、實體磁碟機或 `node:slot:port` 連接埠）；在 PowerScale 上是 `node`，即節點(例如 `ps-prod-2`)。 |
+| **硬體元件** | Custom Metric、進階 | 一個硬體元件，例如 `CH0.BAY1` 或 `CT0`：在 FlashArray 上是 `component_name` 標籤，在 FlashBlade 上是 `name`，在 ONTAP 上則是其序列用來命名它的標籤(`node`、`disk`、`shelf` 或 `port`)，在 PowerMax 上是 `component`（導向器，例如 `FA-1D`，或連接埠，例如 `FA-1D:4`），在 HPE 3PAR / Primera / Alletra（節點、實體磁碟機或 `node:slot:port` 連接埠）和 HPE Alletra 6000 / Nimble（控制器、實體磁碟機、磁碟櫃或連接埠）上也是如此；在 PowerScale 上是 `node`，即節點(例如 `ps-prod-2`)。 |
 | **檔案系統** | Custom Metric、進階 | FlashBlade 和 PowerScale。在 FlashBlade 上是一個檔案系統，依 `name` 標籤；在 PowerScale 上是一個配額，依 `quota` 標籤，例如 `/ifs/data/home`。 |
 | **儲存貯體** | Custom Metric、進階 | 僅限 FlashBlade。一個物件儲存貯體，依 `name` 標籤。 |
 | **Storage Array Metric** | Custom Metric | [目錄](#收集的指標) 中的一個指標。表單會加入賦予其意義的標籤篩選器，並依它描述的物件分組，因此每個磁碟區、主機或元件都會單獨判斷。 |
@@ -140,7 +142,7 @@ ONTAP 的狀態有三種表示方式：
 
 ## 預建警示範本
 
-OneUptime 提供 108 個範本——12 個用於 FlashArray，8 個用於 FlashBlade，16 個用於 PowerStore，31 個用於 ONTAP，13 個用於 PowerMax，13 個用於 PowerScale，15 個用於 3PAR / Primera / Alletra——**告警內容** 清單會提供適用於陣列平台的那些範本。每個範本都會建構一個完整的監測器：指標查詢、其標籤篩選器、依物件自身標籤的分組、一個觸發條件和一個復原條件。臨界值是可以編輯的起點。
+OneUptime 提供 122 個範本——12 個用於 FlashArray，8 個用於 FlashBlade，16 個用於 PowerStore，31 個用於 ONTAP，13 個用於 PowerMax，13 個用於 PowerScale，15 個用於 3PAR / Primera / Alletra，14 個用於 Alletra 6000 / Nimble——**告警內容** 清單會提供適用於陣列平台的那些範本。每個範本都會建構一個完整的監測器：指標查詢、其標籤篩選器、依物件自身標籤的分組、一個觸發條件和一個復原條件。臨界值是可以編輯的起點。
 
 只有當條件對視窗中的 **每個** 值都成立時，條件才會觸發，但 ONTAP EMS 範本的條件除外：Harvest 只在一次輪詢中匯出某個事件，因此一個讀數就夠了。在容量、延遲、落後或比率臨界值上觸發的監測器，只有超過臨界值 10% 之後才會復原，因此在臨界值附近徘徊的值不會來回切換。警示、硬體和連線範本在某個狀態在其整個 5 分鐘視窗內都出現後才會觸發，並在狀態消失約 5 分鐘後復原。
 
@@ -297,6 +299,25 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | High Write Latency | 效能 | 警告 | `hpewsapi_array_latency_usec` 篩選到 `operation=write`，Avg，過去 15 分鐘 | > 5000 µs (5 ms) — 整個陣列上主機寫入的平均延遲超過 5 ms；≤ 4500 時復原 |
 | High Controller CPU Utilization | 效能 | 警告 | `hpewsapi_array_cpu_busy_percent`，Avg，過去 15 分鐘 | > 85 — 控制器節點尖峰 CPU 使用率持續高於 85%；≤ 76.5 時復原 |
 
+### Alletra 6000 / Nimble
+
+| 範本 | 類別 | 嚴重程度 | 監看內容 | 觸發條件 |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | 可用性 | 嚴重 | `hpenimble_array_info`，Count，過去 10 分鐘 | 整個視窗內都沒有資料 — 探測器已停止收集該陣列群組：其連線失敗（其在 **連線** 下的頁面會說明原因）、探測器已中斷連線，或連接埠 5392 不再回應；資料再次送達時復原 |
+| Critical Nimble Alarm | 陣列健康狀況 | 嚴重 | `hpenimble_alarm_open` 篩選到 `severity=critical`，依 `description` 取 Max，過去 10 分鐘 | > 0 — 陣列群組有一則未關閉且未確認的嚴重警報。每個警報一個事件；警報確認或關閉後復原 |
+| Warning Nimble Alarm | 陣列健康狀況 | 警告 | `hpenimble_alarm_open` 篩選到 `severity=warning`，依 `description` 取 Max，過去 10 分鐘 | > 0 — 陣列群組有一則未關閉且未確認的警告警報。每個警報一個事件；警報確認或關閉後復原 |
+| Controller Unhealthy | 硬體 | 嚴重 | `hpenimble_controller_unhealthy`，依 `component` 取 Max，過去 10 分鐘 | > 0 — 某個控制器回報降級或故障狀態、電源、風扇、溫度或 NVDIMM 異常。每個控制器一個事件；恢復健康時復原 |
+| Controller Temperature Above 65 °C | 硬體 | 警告 | `hpenimble_controller_temperature_celsius`，依 `component` 取 Max，過去 10 分鐘 | > 65 — 某個控制器的溫度感測器持續高於 65 °C；≤ 58.5 時復原 |
+| Physical Drive Failed or Degraded | 硬體 | 嚴重 | `hpenimble_disk_unhealthy`，依 `component` 取 Max，過去 10 分鐘 | > 0 — 某個實體 SSD 或 HDD 發生故障、異常或降級。每個磁碟機一個事件；更換或恢復健康時復原 |
+| Drive Shelf Unhealthy | 硬體 | 嚴重 | `hpenimble_shelf_unhealthy`，依 `component` 取 Max，過去 10 分鐘 | > 0 — 某個主磁碟櫃或擴充磁碟櫃回報 PSU、風扇、溫度或機箱故障。每個磁碟櫃一個事件；恢復健康時復原 |
+| Network or FC Port Down | 硬體 | 警告 | `hpenimble_port_offline`，依 `component` 取 Max，過去 10 分鐘 | > 0 — 某個已設定的乙太網路介面或 Fibre Channel 連接埠連結中斷。未設定的連接埠會被忽略。每個連接埠一個事件；連結恢復時復原 |
+| Array Capacity Above 80% | 容量 | 警告 | `hpenimble_array_capacity_used_percent`，Max，過去 15 分鐘 | > 80 — 整個群組的可用儲存容量使用率超過 80%；≤ 72 時復原 |
+| Array Capacity Above 90% | 容量 | 嚴重 | `hpenimble_array_capacity_used_percent`，Max，過去 15 分鐘 | > 90 — 整個群組的可用儲存容量使用率超過 90%；≤ 81 時復原 |
+| Pool Capacity Above 85% | 容量 | 警告 | `hpenimble_pool_capacity_used_percent`，依 `pool` 取 Max，過去 15 分鐘 | > 85 — 某個儲存池的可用容量使用率超過 85%。每個儲存池一個事件；≤ 76.5 時復原 |
+| Replication Partner Unhealthy | 複寫 | 嚴重 | `hpenimble_partner_unhealthy`，依 `partner` 取 Max，過去 10 分鐘 | > 0 — 某個複寫夥伴無法連線、已暫停或回報同步錯誤。每個夥伴一個事件；恢復可連線並正常同步時復原 |
+| High Read Latency | 效能 | 警告 | `hpenimble_array_latency_usec` 篩選到 `operation=read`，Avg，過去 15 分鐘 | > 10000 µs (10 ms) — 15 分鐘內陣列平均讀取延遲超過 10 ms；≤ 9000 時復原 |
+| High Write Latency | 效能 | 警告 | `hpenimble_array_latency_usec` 篩選到 `operation=write`，Avg，過去 15 分鐘 | > 10000 µs (10 ms) — 15 分鐘內陣列平均寫入延遲超過 10 ms；≤ 9000 時復原 |
+
 **嚴重程度** 是選擇器顯示的標籤。範本建立的事件和警示會以專案中最嚴重的事件和警示嚴重程度開始；可以在條件中修改。
 
 - **Array Stopped Reporting** 計算平台的識別序列(`purefa_info` 或 `purefb_info`，代理程式收集的每個端點在每次收集時都會匯出該序列；或 `powermax_array_info`，每次 PowerMax 收集都會寫入該序列)；PowerScale 的識別序列是 `powerscale_cluster_health`，代理程式對叢集的輪詢每分鐘傳送一次。資料中斷時，其他範本沒有可比較的資料，會維持最後的狀態，因此要靠這個範本告訴你。
@@ -330,6 +351,7 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | 陣列透過 WSAPI 回報的每則未關閉且未確認警示對應一個序列（值為 1），層級為 Minor 或更高，帶有 `severity`、`component`、`message_code` 和 `description` 標籤 |
 | `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 成功從陣列讀取 System Reporter 高解析度效能資料時為 1，無法使用或未回傳樣本時為 0 |
 | `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | 狀態為降級或故障的每個 Common Provisioning Group 對應一個序列（值為 1），依其 `cpg` 標籤區分 |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | 透過 Nimble OS REST API 回報的每則未關閉且未確認警報對應一個序列（值為 1），層級為 warning 或 critical，帶有 `severity`、`category`、`object_name` 和 `description` 標籤 |
 
 ### 容量
 
@@ -381,6 +403,17 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | 每個 Common Provisioning Group 的成長限制（或已配置儲存池大小）目前已使用的比例，依其 `cpg` 標籤區分 |
 | `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 每個 Common Provisioning Group 中使用者、快照和管理配置所使用的空間，依其 `cpg` 標籤區分 |
 | `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 配置給每個 Common Provisioning Group 的總空間，依其 `cpg` 標籤區分 |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | 整個群組中壓縮磁碟區和快照目前消耗的可用容量比例，以百分比表示 |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | 陣列群組的總可用儲存容量，以位元組為單位 |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 整個群組中壓縮磁碟區和快照消耗的實體容量，以位元組為單位 |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | 整個群組中可用於新寫入的剩餘可用容量，以位元組為單位 |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 整個群組中快照消耗的壓縮實體容量，以位元組為單位 |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | 整個群組的綜合重複資料刪除和壓縮資料縮減率 |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | 整個群組的線上壓縮率 |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | 整個群組的線上重複資料刪除率 |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | 每個儲存池的可用容量中目前已消耗的比例，依其 `pool` 標籤區分 |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每個儲存池的總可用容量，依其 `pool` 標籤區分 |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每個儲存池中已消耗的實體容量，依其 `pool` 標籤區分 |
 
 ### 效能
 
@@ -455,6 +488,12 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 主機每秒從陣列讀取的位元組數，來自 System Reporter |
 | `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 主機每秒寫入陣列的位元組數，來自 System Reporter |
 | `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | 整個陣列上控制器節點的尖峰 CPU 使用率，以百分比表示，來自 System Reporter |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | 過去 5 分鐘內整個陣列依 IOPS 加權的平均讀取延遲，以微秒為單位 |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | 過去 5 分鐘內整個陣列依 IOPS 加權的平均寫入延遲，以微秒為單位 |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 過去 5 分鐘內整個陣列每秒的讀取 I/O 作業總數 |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 過去 5 分鐘內整個陣列每秒的寫入 I/O 作業總數 |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 過去 5 分鐘內整個陣列的總讀取頻寬，以位元組每秒為單位 |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 過去 5 分鐘內整個陣列的總寫入頻寬，以位元組每秒為單位 |
 
 ### 磁碟區
 
@@ -530,6 +569,16 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 每秒從每個虛擬磁碟區讀取的位元組數，依其 `volume` 標籤區分 |
 | `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 每秒寫入每個虛擬磁碟區的位元組數，依其 `volume` 標籤區分 |
 | `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 每個虛擬磁碟區跨使用者、快照和管理空間所使用的空間，依其 `volume` 標籤區分 |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每個磁碟區的佈建大小，依其 `volume` 標籤區分 |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每個磁碟區及其快照消耗的壓縮實體空間，依其 `volume` 標籤區分 |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每個磁碟區的快照消耗的壓縮空間，依其 `volume` 標籤區分 |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | 每個磁碟區的有效資料縮減率，依其 `volume` 標籤區分 |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 每個磁碟區的 5 分鐘平均讀取延遲，以微秒為單位，依其 `volume` 標籤區分 |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 每個磁碟區的 5 分鐘平均寫入延遲，以微秒為單位，依其 `volume` 標籤區分 |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 每個磁碟區的 5 分鐘平均讀取 IOPS，依其 `volume` 標籤區分 |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 每個磁碟區的 5 分鐘平均寫入 IOPS，依其 `volume` 標籤區分 |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 每個磁碟區的 5 分鐘平均讀取頻寬，以位元組每秒為單位，依其 `volume` 標籤區分 |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 每個磁碟區的 5 分鐘平均寫入頻寬，以位元組每秒為單位，依其 `volume` 標籤區分 |
 
 ### 主機
 
@@ -541,6 +590,7 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | 每台主機的每秒讀取作業數 |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | 每台主機的每秒寫入作業數 |
 | `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | 每台主機已登入的作用中光纖通道和 iSCSI 啟動器路徑數，依其 `host` 標籤區分 |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | 每個啟動器群組中註冊的 Fibre Channel 或 iSCSI 啟動器數量，依其 `host` 標籤區分 |
 
 ### 複寫
 
@@ -562,6 +612,7 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | 每個 SRDF 群組每秒傳送到其遠端陣列的位元組數，依其 srdf_group 標籤區分 |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | 每個 SRDF 群組中複寫的寫入到達遠端陣列的平均耗時，以微秒為單位，依其 srdf_group 標籤區分 |
 | `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | 狀態為已停止、failsafe 或日誌記錄，或同步狀態為未同步或過時的每個 Remote Copy 群組對應一個序列（值為 1），依其 `rcg` 標籤區分 |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | 無法連線、已暫停或回報同步錯誤的每個複寫夥伴對應一個序列（值為 1），依其 `partner` 標籤區分 |
 
 ### 硬體
 
@@ -640,6 +691,12 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 每秒經過每個控制器連接埠的 I/O 作業總數，依其 `component` 標籤區分 |
 | `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 每秒透過每個控制器連接埠讀取的位元組數，依其 `component` 標籤區分 |
 | `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 每秒透過每個控制器連接埠寫入的位元組數，依其 `component` 標籤區分 |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | 狀態、電源、風扇、溫度或 NVDIMM 電池狀態降級或故障的每個控制器對應一個序列（值為 1），依其 `component` 標籤區分 |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | 每個控制器上溫度感測器的最高讀數，以攝氏度為單位，依其 `component` 標籤區分 |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | 狀態或 RAID 狀態為故障、異常或降級的每個實體 SSD 或 HDD 對應一個序列（值為 1），依其 `component` 標籤區分 |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | 每個實體磁碟機回報的溫度，以攝氏度為單位，依其 `component` 標籤區分 |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | 機箱、電源、風扇或溫度狀態降級或故障的每個磁碟櫃對應一個序列（值為 1），依其 `component` 標籤區分 |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | 連結中斷的每個已設定乙太網路介面或 Fibre Channel 連接埠對應一個序列（值為 1），依其 `component` 標籤區分（忽略未設定的連接埠） |
 
 ### 檔案系統
 

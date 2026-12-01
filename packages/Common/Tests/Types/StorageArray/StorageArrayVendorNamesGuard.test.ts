@@ -203,7 +203,7 @@ describe("a vendor's metric names stay in its own folders", () => {
       },
       {
         name: "HPE",
-        prefixes: ["hpewsapi_"],
+        prefixes: ["hpewsapi_", "hpenimble_"],
         own: [
           "packages/Common/Types/StorageArray/Platforms/HPE/",
           "packages/Common/Server/Utils/Telemetry/StorageArray/HPE/",

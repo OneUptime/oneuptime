@@ -138,10 +138,13 @@ const RESOURCE_FILTER_LABELS: Record<
     [StorageSystem.DellPowerMax]: "`volume`",
     // An HPE 3PAR / Primera / Alletra virtual volume (#11842).
     [StorageSystem.Hpe3par]: "`volume`",
+    // An HPE Alletra 6000 / Nimble volume (#11856).
+    [StorageSystem.HpeNimble]: "`volume`",
   },
   hostName: {
     [StorageSystem.PureStorageFlashArray]: "`host`",
     [StorageSystem.Hpe3par]: "`host`",
+    [StorageSystem.HpeNimble]: "`host`",
   },
   podName: {
     [StorageSystem.PureStorageFlashArray]: "`local_pod`",
@@ -155,6 +158,7 @@ const RESOURCE_FILTER_LABELS: Record<
     [StorageSystem.DellPowerMax]: "`component`",
     [StorageSystem.DellPowerScale]: "`node`",
     [StorageSystem.Hpe3par]: "`component`",
+    [StorageSystem.HpeNimble]: "`component`",
   },
   fileSystemName: {
     [StorageSystem.PureStorageFlashBlade]: "`name`",
