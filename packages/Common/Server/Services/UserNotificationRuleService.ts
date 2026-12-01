@@ -28,6 +28,7 @@ import UserMattermostService from "./UserMattermostService";
 import UserWebhookService from "./UserWebhookService";
 import CustomNotificationChannelService from "./CustomNotificationChannelService";
 import GlobalConfigService from "./GlobalConfigService";
+import { isPhoneNotificationMethodUsableForDelivery } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import CustomNotificationChannelDeliveryService from "./CustomNotificationChannelDeliveryService";
 import TeamService from "./TeamService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
@@ -1004,11 +1005,13 @@ export class Service extends ProjectReferencesService<Model> {
         userCall: {
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
           userId: true,
         },
         userSms: {
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
           userId: true,
         },
         userWhatsApp: {
@@ -1447,8 +1450,32 @@ export class Service extends ProjectReferencesService<Model> {
      * claimed the event, the page vanishes without a trace — the guard at the
      * end of this method turns that into a visible Error row.
      */
-    const contactableChannels: Array<string> =
-      this.getContactableChannelNames(notificationRuleItem);
+    let allowUnverifiedAdminPhoneNotifications: boolean = false;
+
+    try {
+      allowUnverifiedAdminPhoneNotifications =
+        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch (err) {
+      logger.error(err);
+    }
+
+    const isSmsUsable: boolean = isPhoneNotificationMethodUsableForDelivery({
+      isVerified: notificationRuleItem.userSms?.isVerified,
+      isAddedByAdmin: notificationRuleItem.userSms?.isAddedByAdmin,
+      allowUnverifiedAdminPhoneNotifications:
+        allowUnverifiedAdminPhoneNotifications,
+    });
+    const isCallUsable: boolean = isPhoneNotificationMethodUsableForDelivery({
+      isVerified: notificationRuleItem.userCall?.isVerified,
+      isAddedByAdmin: notificationRuleItem.userCall?.isAddedByAdmin,
+      allowUnverifiedAdminPhoneNotifications:
+        allowUnverifiedAdminPhoneNotifications,
+    });
+
+    const contactableChannels: Array<string> = this.getContactableChannelNames(
+      notificationRuleItem,
+      allowUnverifiedAdminPhoneNotifications,
+    );
     let deliveryAttempted: boolean = false;
 
     // add status and status message and save.
@@ -1935,10 +1962,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     // send sms.
-    if (
-      notificationRuleItem.userSms?.phone &&
-      notificationRuleItem.userSms?.isVerified
-    ) {
+    if (notificationRuleItem.userSms?.phone && isSmsUsable) {
       //send sms for alert
       if (
         options.userNotificationEventType ===
@@ -2180,10 +2204,7 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
-    if (
-      notificationRuleItem.userSms?.phone &&
-      !notificationRuleItem.userSms?.isVerified
-    ) {
+    if (notificationRuleItem.userSms?.phone && !isSmsUsable) {
       // create a log, naming the method so its row shows which.
       logTimelineItem.status = UserNotificationStatus.Error;
       logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
@@ -3037,10 +3058,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     // send call.
-    if (
-      notificationRuleItem.userCall?.phone &&
-      notificationRuleItem.userCall?.isVerified
-    ) {
+    if (notificationRuleItem.userCall?.phone && isCallUsable) {
       // send call for alert
       if (
         options.userNotificationEventType ===
@@ -3282,10 +3300,7 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
-    if (
-      notificationRuleItem.userCall?.phone &&
-      !notificationRuleItem.userCall?.isVerified
-    ) {
+    if (notificationRuleItem.userCall?.phone && !isCallUsable) {
       // create a log, naming the method so its row shows which.
       logTimelineItem.status = UserNotificationStatus.Error;
       logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
@@ -4514,6 +4529,7 @@ export class Service extends ProjectReferencesService<Model> {
    */
   private getContactableChannelNames(
     notificationRuleItem: Model,
+    allowUnverifiedAdminPhoneNotifications: boolean = false,
   ): Array<string> {
     const channels: Array<string> = [];
 
@@ -4526,7 +4542,12 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (
       notificationRuleItem.userSms?.phone &&
-      notificationRuleItem.userSms?.isVerified
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: notificationRuleItem.userSms?.isVerified,
+        isAddedByAdmin: notificationRuleItem.userSms?.isAddedByAdmin,
+        allowUnverifiedAdminPhoneNotifications:
+          allowUnverifiedAdminPhoneNotifications,
+      })
     ) {
       channels.push("SMS");
     }
@@ -4577,7 +4598,12 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (
       notificationRuleItem.userCall?.phone &&
-      notificationRuleItem.userCall?.isVerified
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: notificationRuleItem.userCall?.isVerified,
+        isAddedByAdmin: notificationRuleItem.userCall?.isAddedByAdmin,
+        allowUnverifiedAdminPhoneNotifications:
+          allowUnverifiedAdminPhoneNotifications,
+      })
     ) {
       channels.push("Call");
     }
@@ -5049,8 +5075,17 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
+    let allowUnverifiedAdminPhoneNotifications: boolean = false;
+
+    try {
+      allowUnverifiedAdminPhoneNotifications =
+        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch (err) {
+      logger.error(err);
+    }
+
     if (project?.enableSmsNotifications) {
-      const userSms: UserSMS | null = await UserSmsService.findOneBy({
+      let userSms: UserSMS | null = await UserSmsService.findOneBy({
         query: {
           projectId: options.projectId,
           userId: options.userId,
@@ -5060,11 +5095,31 @@ export class Service extends ProjectReferencesService<Model> {
           _id: true,
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
         },
         props: {
           isRoot: true,
         },
       });
+
+      if (!userSms && allowUnverifiedAdminPhoneNotifications) {
+        userSms = await UserSmsService.findOneBy({
+          query: {
+            projectId: options.projectId,
+            userId: options.userId,
+            isAddedByAdmin: true,
+          },
+          select: {
+            _id: true,
+            phone: true,
+            isVerified: true,
+            isAddedByAdmin: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      }
 
       if (userSms) {
         const rule: Model = this.buildUnsavedFallbackRule(options);
@@ -5076,7 +5131,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     if (project?.enableCallNotifications) {
-      const userCall: UserCall | null = await UserCallService.findOneBy({
+      let userCall: UserCall | null = await UserCallService.findOneBy({
         query: {
           projectId: options.projectId,
           userId: options.userId,
@@ -5086,11 +5141,31 @@ export class Service extends ProjectReferencesService<Model> {
           _id: true,
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
         },
         props: {
           isRoot: true,
         },
       });
+
+      if (!userCall && allowUnverifiedAdminPhoneNotifications) {
+        userCall = await UserCallService.findOneBy({
+          query: {
+            projectId: options.projectId,
+            userId: options.userId,
+            isAddedByAdmin: true,
+          },
+          select: {
+            _id: true,
+            phone: true,
+            isVerified: true,
+            isAddedByAdmin: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      }
 
       if (userCall) {
         const rule: Model = this.buildUnsavedFallbackRule(options);

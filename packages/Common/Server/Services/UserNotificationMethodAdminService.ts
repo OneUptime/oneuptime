@@ -1,5 +1,6 @@
 import DatabaseConfig from "../DatabaseConfig";
 import BaseService from "./BaseService";
+import GlobalConfigService from "./GlobalConfigService";
 import MailService from "./MailService";
 import OnCallReadinessService, {
   MaskedIdentifierKind,
@@ -36,6 +37,7 @@ import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
 import Phone from "../../Types/Phone";
+import { isPhoneNotificationMethodUsableForDelivery } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "../../Models/DatabaseModels/Project";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
@@ -139,6 +141,16 @@ export interface AdminNotificationMethodView {
   maskedIdentifier: string;
   isVerified: boolean;
   /**
+   * Whether this method was added by an administrator rather than the account
+   * holder. Never implies verification; always kept separate from isVerified.
+   */
+  isAddedByAdmin?: boolean | undefined;
+  /**
+   * Whether this unverified admin-added SMS/Call number can currently receive
+   * on-call pages under the installation's self-hosted verification policy.
+   */
+  isUsableUnverified?: boolean | undefined;
+  /**
    * Whether an administrator could have created this kind of method at all.
    * Drives the page's copy, so a responder with only a webhook is told why the
    * "Add" control does not offer one rather than being left to guess.
@@ -218,8 +230,19 @@ interface ChannelDescriptor {
     | ((data: {
         projectId: ObjectID;
         userId: ObjectID;
+        actorUserId?: ObjectID | undefined;
         value: string;
+        allowUnverifiedAdminPhoneNotifications: boolean;
       }) => Promise<AdminNotificationMethodView>)
+    | undefined;
+  /** Re-points UserNotificationRules from an old method id to its replacement before deleting the old row. */
+  repointRules?:
+    | ((data: {
+        projectId: ObjectID;
+        userId: ObjectID;
+        oldMethodId: ObjectID;
+        newMethodId: ObjectID;
+      }) => Promise<void>)
     | undefined;
   /** Absent on Webhook, which has no verification concept at all. */
   resendVerificationCode?: ((methodId: ObjectID) => Promise<void>) | undefined;
@@ -235,7 +258,17 @@ export class UserNotificationMethodAdminService extends BaseService {
    * conclude the person has nothing and go and add a phone number that
    * duplicates a working channel.
    */
-  private getChannelDescriptors(): Array<ChannelDescriptor> {
+  private async getAllowUnverifiedAdminPhoneNotificationsSafe(): Promise<boolean> {
+    try {
+      return await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch {
+      return false;
+    }
+  }
+
+  private getChannelDescriptors(
+    allowUnverifiedAdminPhoneNotifications: boolean = false,
+  ): Array<ChannelDescriptor> {
     return [
       {
         methodType: ReadinessMethodType.Email,
@@ -251,6 +284,7 @@ export class UserNotificationMethodAdminService extends BaseService {
               _id: true,
               email: true,
               isVerified: true,
+              isAddedByAdmin: true,
               createdAt: true,
             },
             sort: { createdAt: SortOrder.Ascending },
@@ -267,6 +301,9 @@ export class UserNotificationMethodAdminService extends BaseService {
               identifier: row.email?.toString(),
               kind: MaskedIdentifierKind.Email,
               isVerified: row.isVerified,
+              isAddedByAdmin: row.isAddedByAdmin,
+              allowUnverifiedAdminPhoneNotifications:
+                allowUnverifiedAdminPhoneNotifications,
             });
           });
         },
@@ -281,7 +318,12 @@ export class UserNotificationMethodAdminService extends BaseService {
               projectId: data.projectId,
               userId: data.userId,
             },
-            select: { _id: true, email: true, isVerified: true },
+            select: {
+              _id: true,
+              email: true,
+              isVerified: true,
+              isAddedByAdmin: true,
+            },
             props: { isRoot: true },
           });
 
@@ -293,6 +335,9 @@ export class UserNotificationMethodAdminService extends BaseService {
                 identifier: row.email?.toString(),
                 kind: MaskedIdentifierKind.Email,
                 isVerified: row.isVerified,
+                isAddedByAdmin: row.isAddedByAdmin,
+                allowUnverifiedAdminPhoneNotifications:
+                  allowUnverifiedAdminPhoneNotifications,
               })
             : null;
         },
@@ -305,12 +350,21 @@ export class UserNotificationMethodAdminService extends BaseService {
         create: async (data: {
           projectId: ObjectID;
           userId: ObjectID;
+          actorUserId?: ObjectID | undefined;
           value: string;
+          allowUnverifiedAdminPhoneNotifications: boolean;
         }): Promise<AdminNotificationMethodView> => {
           const model: UserEmail = new UserEmail();
           model.projectId = data.projectId;
           model.userId = data.userId;
           model.email = new Email(data.value);
+          model.isAddedByAdmin =
+            !data.actorUserId ||
+            data.actorUserId.toString() !== data.userId.toString();
+
+          if (data.actorUserId) {
+            model.createdByUserId = data.actorUserId;
+          }
 
           const created: UserEmail = await UserEmailService.create({
             data: model,
@@ -324,6 +378,29 @@ export class UserNotificationMethodAdminService extends BaseService {
             identifier: created.email?.toString(),
             kind: MaskedIdentifierKind.Email,
             isVerified: created.isVerified,
+            isAddedByAdmin: created.isAddedByAdmin ?? model.isAddedByAdmin,
+            allowUnverifiedAdminPhoneNotifications:
+              data.allowUnverifiedAdminPhoneNotifications,
+          });
+        },
+        repointRules: async (data: {
+          projectId: ObjectID;
+          userId: ObjectID;
+          oldMethodId: ObjectID;
+          newMethodId: ObjectID;
+        }): Promise<void> => {
+          await UserNotificationRuleService.updateBy({
+            query: {
+              projectId: data.projectId,
+              userId: data.userId,
+              userEmailId: data.oldMethodId,
+            },
+            data: {
+              userEmailId: data.newMethodId,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            props: { isRoot: true },
           });
         },
         resendVerificationCode: async (methodId: ObjectID): Promise<void> => {
@@ -344,6 +421,7 @@ export class UserNotificationMethodAdminService extends BaseService {
               _id: true,
               phone: true,
               isVerified: true,
+              isAddedByAdmin: true,
               createdAt: true,
             },
             sort: { createdAt: SortOrder.Ascending },
@@ -360,6 +438,9 @@ export class UserNotificationMethodAdminService extends BaseService {
               identifier: row.phone?.toString(),
               kind: MaskedIdentifierKind.Phone,
               isVerified: row.isVerified,
+              isAddedByAdmin: row.isAddedByAdmin,
+              allowUnverifiedAdminPhoneNotifications:
+                allowUnverifiedAdminPhoneNotifications,
             });
           });
         },
@@ -374,7 +455,12 @@ export class UserNotificationMethodAdminService extends BaseService {
               projectId: data.projectId,
               userId: data.userId,
             },
-            select: { _id: true, phone: true, isVerified: true },
+            select: {
+              _id: true,
+              phone: true,
+              isVerified: true,
+              isAddedByAdmin: true,
+            },
             props: { isRoot: true },
           });
 
@@ -386,6 +472,9 @@ export class UserNotificationMethodAdminService extends BaseService {
                 identifier: row.phone?.toString(),
                 kind: MaskedIdentifierKind.Phone,
                 isVerified: row.isVerified,
+                isAddedByAdmin: row.isAddedByAdmin,
+                allowUnverifiedAdminPhoneNotifications:
+                  allowUnverifiedAdminPhoneNotifications,
               })
             : null;
         },
@@ -398,12 +487,21 @@ export class UserNotificationMethodAdminService extends BaseService {
         create: async (data: {
           projectId: ObjectID;
           userId: ObjectID;
+          actorUserId?: ObjectID | undefined;
           value: string;
+          allowUnverifiedAdminPhoneNotifications: boolean;
         }): Promise<AdminNotificationMethodView> => {
           const model: UserSMS = new UserSMS();
           model.projectId = data.projectId;
           model.userId = data.userId;
           model.phone = new Phone(data.value);
+          model.isAddedByAdmin =
+            !data.actorUserId ||
+            data.actorUserId.toString() !== data.userId.toString();
+
+          if (data.actorUserId) {
+            model.createdByUserId = data.actorUserId;
+          }
 
           const created: UserSMS = await UserSmsService.create({
             data: model,
@@ -417,6 +515,29 @@ export class UserNotificationMethodAdminService extends BaseService {
             identifier: created.phone?.toString(),
             kind: MaskedIdentifierKind.Phone,
             isVerified: created.isVerified,
+            isAddedByAdmin: created.isAddedByAdmin ?? model.isAddedByAdmin,
+            allowUnverifiedAdminPhoneNotifications:
+              data.allowUnverifiedAdminPhoneNotifications,
+          });
+        },
+        repointRules: async (data: {
+          projectId: ObjectID;
+          userId: ObjectID;
+          oldMethodId: ObjectID;
+          newMethodId: ObjectID;
+        }): Promise<void> => {
+          await UserNotificationRuleService.updateBy({
+            query: {
+              projectId: data.projectId,
+              userId: data.userId,
+              userSmsId: data.oldMethodId,
+            },
+            data: {
+              userSmsId: data.newMethodId,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            props: { isRoot: true },
           });
         },
         resendVerificationCode: async (methodId: ObjectID): Promise<void> => {
@@ -437,6 +558,7 @@ export class UserNotificationMethodAdminService extends BaseService {
               _id: true,
               phone: true,
               isVerified: true,
+              isAddedByAdmin: true,
               createdAt: true,
             },
             sort: { createdAt: SortOrder.Ascending },
@@ -453,6 +575,9 @@ export class UserNotificationMethodAdminService extends BaseService {
               identifier: row.phone?.toString(),
               kind: MaskedIdentifierKind.Phone,
               isVerified: row.isVerified,
+              isAddedByAdmin: row.isAddedByAdmin,
+              allowUnverifiedAdminPhoneNotifications:
+                allowUnverifiedAdminPhoneNotifications,
             });
           });
         },
@@ -467,7 +592,12 @@ export class UserNotificationMethodAdminService extends BaseService {
               projectId: data.projectId,
               userId: data.userId,
             },
-            select: { _id: true, phone: true, isVerified: true },
+            select: {
+              _id: true,
+              phone: true,
+              isVerified: true,
+              isAddedByAdmin: true,
+            },
             props: { isRoot: true },
           });
 
@@ -479,6 +609,9 @@ export class UserNotificationMethodAdminService extends BaseService {
                 identifier: row.phone?.toString(),
                 kind: MaskedIdentifierKind.Phone,
                 isVerified: row.isVerified,
+                isAddedByAdmin: row.isAddedByAdmin,
+                allowUnverifiedAdminPhoneNotifications:
+                  allowUnverifiedAdminPhoneNotifications,
               })
             : null;
         },
@@ -491,12 +624,21 @@ export class UserNotificationMethodAdminService extends BaseService {
         create: async (data: {
           projectId: ObjectID;
           userId: ObjectID;
+          actorUserId?: ObjectID | undefined;
           value: string;
+          allowUnverifiedAdminPhoneNotifications: boolean;
         }): Promise<AdminNotificationMethodView> => {
           const model: UserCall = new UserCall();
           model.projectId = data.projectId;
           model.userId = data.userId;
           model.phone = new Phone(data.value);
+          model.isAddedByAdmin =
+            !data.actorUserId ||
+            data.actorUserId.toString() !== data.userId.toString();
+
+          if (data.actorUserId) {
+            model.createdByUserId = data.actorUserId;
+          }
 
           const created: UserCall = await UserCallService.create({
             data: model,
@@ -510,6 +652,29 @@ export class UserNotificationMethodAdminService extends BaseService {
             identifier: created.phone?.toString(),
             kind: MaskedIdentifierKind.Phone,
             isVerified: created.isVerified,
+            isAddedByAdmin: created.isAddedByAdmin ?? model.isAddedByAdmin,
+            allowUnverifiedAdminPhoneNotifications:
+              data.allowUnverifiedAdminPhoneNotifications,
+          });
+        },
+        repointRules: async (data: {
+          projectId: ObjectID;
+          userId: ObjectID;
+          oldMethodId: ObjectID;
+          newMethodId: ObjectID;
+        }): Promise<void> => {
+          await UserNotificationRuleService.updateBy({
+            query: {
+              projectId: data.projectId,
+              userId: data.userId,
+              userCallId: data.oldMethodId,
+            },
+            data: {
+              userCallId: data.newMethodId,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            props: { isRoot: true },
           });
         },
         resendVerificationCode: async (methodId: ObjectID): Promise<void> => {
@@ -530,6 +695,7 @@ export class UserNotificationMethodAdminService extends BaseService {
               _id: true,
               phone: true,
               isVerified: true,
+              isAddedByAdmin: true,
               createdAt: true,
             },
             sort: { createdAt: SortOrder.Ascending },
@@ -546,6 +712,9 @@ export class UserNotificationMethodAdminService extends BaseService {
               identifier: row.phone?.toString(),
               kind: MaskedIdentifierKind.Phone,
               isVerified: row.isVerified,
+              isAddedByAdmin: row.isAddedByAdmin,
+              allowUnverifiedAdminPhoneNotifications:
+                allowUnverifiedAdminPhoneNotifications,
             });
           });
         },
@@ -560,7 +729,12 @@ export class UserNotificationMethodAdminService extends BaseService {
               projectId: data.projectId,
               userId: data.userId,
             },
-            select: { _id: true, phone: true, isVerified: true },
+            select: {
+              _id: true,
+              phone: true,
+              isVerified: true,
+              isAddedByAdmin: true,
+            },
             props: { isRoot: true },
           });
 
@@ -572,6 +746,9 @@ export class UserNotificationMethodAdminService extends BaseService {
                 identifier: row.phone?.toString(),
                 kind: MaskedIdentifierKind.Phone,
                 isVerified: row.isVerified,
+                isAddedByAdmin: row.isAddedByAdmin,
+                allowUnverifiedAdminPhoneNotifications:
+                  allowUnverifiedAdminPhoneNotifications,
               })
             : null;
         },
@@ -584,12 +761,21 @@ export class UserNotificationMethodAdminService extends BaseService {
         create: async (data: {
           projectId: ObjectID;
           userId: ObjectID;
+          actorUserId?: ObjectID | undefined;
           value: string;
+          allowUnverifiedAdminPhoneNotifications: boolean;
         }): Promise<AdminNotificationMethodView> => {
           const model: UserWhatsApp = new UserWhatsApp();
           model.projectId = data.projectId;
           model.userId = data.userId;
           model.phone = new Phone(data.value);
+          model.isAddedByAdmin =
+            !data.actorUserId ||
+            data.actorUserId.toString() !== data.userId.toString();
+
+          if (data.actorUserId) {
+            model.createdByUserId = data.actorUserId;
+          }
 
           const created: UserWhatsApp = await UserWhatsAppService.create({
             data: model,
@@ -603,6 +789,29 @@ export class UserNotificationMethodAdminService extends BaseService {
             identifier: created.phone?.toString(),
             kind: MaskedIdentifierKind.Phone,
             isVerified: created.isVerified,
+            isAddedByAdmin: created.isAddedByAdmin ?? model.isAddedByAdmin,
+            allowUnverifiedAdminPhoneNotifications:
+              data.allowUnverifiedAdminPhoneNotifications,
+          });
+        },
+        repointRules: async (data: {
+          projectId: ObjectID;
+          userId: ObjectID;
+          oldMethodId: ObjectID;
+          newMethodId: ObjectID;
+        }): Promise<void> => {
+          await UserNotificationRuleService.updateBy({
+            query: {
+              projectId: data.projectId,
+              userId: data.userId,
+              userWhatsAppId: data.oldMethodId,
+            },
+            data: {
+              userWhatsAppId: data.newMethodId,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            props: { isRoot: true },
           });
         },
         resendVerificationCode: async (methodId: ObjectID): Promise<void> => {
@@ -1082,12 +1291,32 @@ export class UserNotificationMethodAdminService extends BaseService {
     identifier: string | undefined;
     kind: MaskedIdentifierKind;
     isVerified: boolean | undefined;
+    isAddedByAdmin?: boolean | undefined;
+    allowUnverifiedAdminPhoneNotifications?: boolean | undefined;
   }): AdminNotificationMethodView {
+    const isVerified: boolean = Boolean(data.isVerified);
+    const isAddedByAdmin: boolean = Boolean(data.isAddedByAdmin);
+    const isPhoneChannel: boolean =
+      data.methodType === ReadinessMethodType.SMS ||
+      data.methodType === ReadinessMethodType.Call;
+    const isUsableUnverified: boolean =
+      !isVerified &&
+      isPhoneChannel &&
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: false,
+        isAddedByAdmin: isAddedByAdmin,
+        allowUnverifiedAdminPhoneNotifications: Boolean(
+          data.allowUnverifiedAdminPhoneNotifications,
+        ),
+      });
+
     return {
       methodId: data.row.id!,
       methodType: data.methodType,
       maskedIdentifier: maskIdentifier(data.identifier, data.kind),
-      isVerified: Boolean(data.isVerified),
+      isVerified: isVerified,
+      isAddedByAdmin: isAddedByAdmin,
+      isUsableUnverified: isUsableUnverified,
       isAdminAddable: data.isAdminAddable,
       createdAt: data.row.createdAt,
     };
@@ -1095,12 +1324,13 @@ export class UserNotificationMethodAdminService extends BaseService {
 
   private getChannelDescriptor(
     methodType: string,
+    allowUnverifiedAdminPhoneNotifications: boolean = false,
   ): ChannelDescriptor | undefined {
-    return this.getChannelDescriptors().find(
-      (descriptor: ChannelDescriptor): boolean => {
-        return descriptor.methodType === methodType;
-      },
-    );
+    return this.getChannelDescriptors(
+      allowUnverifiedAdminPhoneNotifications,
+    ).find((descriptor: ChannelDescriptor): boolean => {
+      return descriptor.methodType === methodType;
+    });
   }
 
   /**
@@ -1115,9 +1345,13 @@ export class UserNotificationMethodAdminService extends BaseService {
     projectId: ObjectID;
     userId: ObjectID;
   }): Promise<Array<AdminNotificationMethodView>> {
+    const allowUnverifiedAdminPhoneNotifications: boolean =
+      await this.getAllowUnverifiedAdminPhoneNotificationsSafe();
     const methods: Array<AdminNotificationMethodView> = [];
 
-    for (const descriptor of this.getChannelDescriptors()) {
+    for (const descriptor of this.getChannelDescriptors(
+      allowUnverifiedAdminPhoneNotifications,
+    )) {
       methods.push(
         ...(await descriptor.list({
           projectId: data.projectId,
@@ -1197,8 +1431,12 @@ export class UserNotificationMethodAdminService extends BaseService {
       projectId: data.projectId,
     });
 
+    const allowUnverifiedAdminPhoneNotifications: boolean =
+      await this.getAllowUnverifiedAdminPhoneNotificationsSafe();
+
     const descriptor: ChannelDescriptor | undefined = this.getChannelDescriptor(
       data.methodType,
+      allowUnverifiedAdminPhoneNotifications,
     );
 
     if (!descriptor || !descriptor.create) {
@@ -1262,7 +1500,10 @@ export class UserNotificationMethodAdminService extends BaseService {
     const created: AdminNotificationMethodView = await descriptor.create({
       projectId: data.projectId,
       userId: data.targetUserId,
+      actorUserId: data.actorUserId,
       value: trimmed,
+      allowUnverifiedAdminPhoneNotifications:
+        allowUnverifiedAdminPhoneNotifications,
     });
 
     await this.recordAdminMethodChange({
@@ -1274,7 +1515,145 @@ export class UserNotificationMethodAdminService extends BaseService {
       modelType: descriptor.modelType,
       methodId: created.methodId,
       isVerified: created.isVerified,
+      isUsableUnverified: Boolean(created.isUsableUnverified),
       maskedIdentifier: created.maskedIdentifier,
+      props: data.props,
+    });
+
+    return created;
+  }
+
+  /**
+   * Replace an existing admin-addable notification method (Email, SMS, Call or
+   * WhatsApp) with a new address or phone number.
+   *
+   * Creates the replacement row unverified (marked isAddedByAdmin = true),
+   * re-points existing UserNotificationRules from the old method id to the new
+   * one so escalation rules are not silently wiped by CASCADE delete, removes
+   * the old row, writes redacted AuditLog entries, and emails the user.
+   */
+  @CaptureSpan()
+  public async replaceMethodForUser(data: {
+    projectId: ObjectID;
+    targetUserId: ObjectID;
+    actorUserId: ObjectID | undefined;
+    methodType: string;
+    methodId: ObjectID;
+    value: string;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<AdminNotificationMethodView> {
+    await this.assertTargetUserIsProjectMember({
+      targetUserId: data.targetUserId,
+      projectId: data.projectId,
+    });
+
+    const allowUnverifiedAdminPhoneNotifications: boolean =
+      await this.getAllowUnverifiedAdminPhoneNotificationsSafe();
+
+    const descriptor: ChannelDescriptor =
+      await this.resolveOwnedMethodDescriptor(data);
+
+    if (!descriptor.create) {
+      throw new BadDataException(
+        `A Project Admin can only update Email, SMS, Call and WhatsApp notification methods for another user.`,
+      );
+    }
+
+    const trimmed: string = (data.value || "").trim();
+
+    if (!trimmed) {
+      throw new BadDataException(
+        `A ${descriptor.methodType} notification method needs a value.`,
+      );
+    }
+
+    const existing: Array<AdminNotificationMethodView> = await descriptor.list({
+      projectId: data.projectId,
+      userId: data.targetUserId,
+    });
+
+    const before: AdminNotificationMethodView | null =
+      existing.find((method: AdminNotificationMethodView): boolean => {
+        return method.methodId.toString() === data.methodId.toString();
+      }) ||
+      (await descriptor.findOwnedRow({
+        methodId: data.methodId,
+        projectId: data.projectId,
+        userId: data.targetUserId,
+      }));
+
+    const candidateMask: string = maskIdentifier(
+      trimmed,
+      descriptor.methodType === ReadinessMethodType.Email
+        ? MaskedIdentifierKind.Email
+        : MaskedIdentifierKind.Phone,
+    );
+
+    const isDuplicateOfAnotherMethod: boolean = existing.some(
+      (method: AdminNotificationMethodView): boolean => {
+        return (
+          method.methodId.toString() !== data.methodId.toString() &&
+          method.maskedIdentifier === candidateMask
+        );
+      },
+    );
+
+    if (isDuplicateOfAnotherMethod) {
+      throw new BadDataException(
+        `This user already has another ${descriptor.methodType} notification method that looks like ${candidateMask}.`,
+      );
+    }
+
+    const created: AdminNotificationMethodView = await descriptor.create({
+      projectId: data.projectId,
+      userId: data.targetUserId,
+      actorUserId: data.actorUserId,
+      value: trimmed,
+      allowUnverifiedAdminPhoneNotifications:
+        allowUnverifiedAdminPhoneNotifications,
+    });
+
+    try {
+      if (descriptor.repointRules) {
+        await descriptor.repointRules({
+          projectId: data.projectId,
+          userId: data.targetUserId,
+          oldMethodId: data.methodId,
+          newMethodId: created.methodId,
+        });
+      }
+
+      await descriptor.deleteRow({ methodId: data.methodId });
+    } catch (err) {
+      logger.error(
+        `UserNotificationMethodAdminService: created replacement ${descriptor.methodType} method ${created.methodId.toString()} for user ${data.targetUserId.toString()}, but failed while swapping old method ${data.methodId.toString()}.`,
+      );
+      logger.error(err);
+      throw err;
+    }
+
+    await this.writeAuditLog({
+      action: AuditLogAction.Delete,
+      modelType: descriptor.modelType,
+      methodId: data.methodId,
+      ownerUserId: data.targetUserId,
+      projectId: data.projectId,
+      isVerified: Boolean(before?.isVerified),
+      props: data.props,
+    });
+
+    await this.recordAdminMethodChange({
+      action: AuditLogAction.Create,
+      actorUserId: data.actorUserId,
+      ownerUserId: data.targetUserId,
+      projectId: data.projectId,
+      methodType: descriptor.methodType,
+      modelType: descriptor.modelType,
+      methodId: created.methodId,
+      isVerified: created.isVerified,
+      isUsableUnverified: Boolean(created.isUsableUnverified),
+      maskedIdentifier: created.maskedIdentifier,
+      replacedMaskedIdentifier: before?.maskedIdentifier,
       props: data.props,
     });
 
@@ -1426,8 +1805,12 @@ export class UserNotificationMethodAdminService extends BaseService {
     methodType: string;
     methodId: ObjectID;
   }): Promise<ChannelDescriptor> {
+    const allowUnverifiedAdminPhoneNotifications: boolean =
+      await this.getAllowUnverifiedAdminPhoneNotificationsSafe();
+
     const descriptor: ChannelDescriptor | undefined = this.getChannelDescriptor(
       data.methodType,
+      allowUnverifiedAdminPhoneNotifications,
     );
 
     if (!descriptor) {
@@ -1467,7 +1850,9 @@ export class UserNotificationMethodAdminService extends BaseService {
     modelType: { new (): BaseModel };
     methodId: ObjectID | null | undefined;
     isVerified: boolean;
+    isUsableUnverified?: boolean | undefined;
     maskedIdentifier: string;
+    replacedMaskedIdentifier?: string | undefined;
     props: DatabaseCommonInteractionProps;
   }): Promise<void> {
     try {
@@ -1641,7 +2026,9 @@ export class UserNotificationMethodAdminService extends BaseService {
     ownerUserId: ObjectID;
     projectId: ObjectID;
     methodType: ReadinessMethodType;
+    isUsableUnverified?: boolean | undefined;
     maskedIdentifier: string;
+    replacedMaskedIdentifier?: string | undefined;
   }): Promise<void> {
     const owner: User | null = await UserService.findOneById({
       id: data.ownerUserId,
@@ -1687,29 +2074,42 @@ export class UserNotificationMethodAdminService extends BaseService {
     }
 
     const isAdd: boolean = data.action === AuditLogAction.Create;
+    const isReplace: boolean = Boolean(isAdd && data.replacedMaskedIdentifier);
 
-    const subject: string = isAdd
-      ? "A notification method was added to your account"
-      : "A notification method was removed from your account";
+    const subject: string = isReplace
+      ? "A notification method on your account was updated"
+      : isAdd
+        ? "A notification method was added to your account"
+        : "A notification method was removed from your account";
 
     /*
-     * The two consequences are genuinely different and are worth separate
-     * sentences. An addition is inert until the owner verifies it, and saying
-     * so is what turns "somebody touched my account" into an instruction. A
-     * removal has already happened and may have taken rules with it, which is
-     * the only one of the two that can leave a responder silently unreachable.
+     * The consequences are genuinely different and are worth separate
+     * sentences. An addition is inert until the owner verifies it unless the
+     * self-hosted installation explicitly enabled unverified admin phone
+     * notifications; a removal has already happened and may have taken rules
+     * with it.
      */
     const consequence: string = isAdd
-      ? "It cannot be used to notify you until you verify it, and only you can do that — a verification code has been sent to the address or device itself. If you were not expecting this, do not verify it, remove it from your notification methods, and tell your Project Owners."
+      ? data.isUsableUnverified
+        ? "Because your organization allows paging administrator-added phone numbers before verification, it can receive on-call notifications immediately while labeled unverified. Verify it with a code or remove it from your notification methods if you were not expecting this, and tell your Project Owners."
+        : "It cannot be used to notify you until you verify it, and only you can do that — a verification code has been sent to the address or device itself. If you were not expecting this, do not verify it, remove it from your notification methods, and tell your Project Owners."
       : "Any notification rules that used it were removed with it, so you may no longer be paged the way you were. Check your notification methods and rules now, and tell your Project Owners if you were not expecting this.";
 
-    const message: string = `${this.escapeHtml(actorDescription)} ${
-      isAdd ? "added" : "removed"
-    } a ${this.escapeHtml(data.methodType)} notification method (${this.escapeHtml(
-      data.maskedIdentifier,
-    )}) ${isAdd ? "to" : "from"} your account in ${this.escapeHtml(
-      projectName,
-    )}.<br/><br/>${consequence}`;
+    const message: string = isReplace
+      ? `${this.escapeHtml(actorDescription)} updated your ${this.escapeHtml(
+          data.methodType,
+        )} notification method from (${this.escapeHtml(
+          data.replacedMaskedIdentifier!,
+        )}) to (${this.escapeHtml(
+          data.maskedIdentifier,
+        )}) in ${this.escapeHtml(projectName)}.<br/><br/>${consequence}`
+      : `${this.escapeHtml(actorDescription)} ${
+          isAdd ? "added" : "removed"
+        } a ${this.escapeHtml(data.methodType)} notification method (${this.escapeHtml(
+          data.maskedIdentifier,
+        )}) ${isAdd ? "to" : "from"} your account in ${this.escapeHtml(
+          projectName,
+        )}.<br/><br/>${consequence}`;
 
     const settingsLink: string = (
       await this.getNotificationMethodsLinkInDashboard(data.projectId)

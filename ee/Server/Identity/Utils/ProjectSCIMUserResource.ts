@@ -4,6 +4,7 @@ import ColumnLength from "Common/Types/Database/ColumnLength";
 import Email from "Common/Types/Email";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import Phone from "Common/Types/Phone";
 
 /*
  * ---------------------------------------------------------------------------
@@ -45,7 +46,10 @@ export const MAX_SCIM_USER_TEXT_LENGTH: number = ColumnLength.LongText;
 // More emails than this are not kept.
 export const MAX_SCIM_USER_EMAILS: number = 10;
 
-// An email's type ("work", "home") is short.
+// More phone numbers than this are not kept.
+export const MAX_SCIM_USER_PHONES: number = 10;
+
+// An email or phone number's type ("work", "mobile", "home") is short.
 const MAX_SCIM_EMAIL_TYPE_LENGTH: number = 50;
 
 // Longer than any address (RFC 5321 allows 254 characters).
@@ -68,18 +72,26 @@ export interface ScimUserEmail {
   primary?: boolean | undefined;
 }
 
+export interface ScimUserPhoneNumber {
+  value: string;
+  type?: string | undefined;
+  primary?: boolean | undefined;
+}
+
 export interface ScimUserResource {
   userName?: string | null;
   externalId?: string | null;
   displayName?: string | null;
   name?: ScimUserNameParts | null;
   emails?: Array<ScimUserEmail> | null;
+  phoneNumbers?: Array<ScimUserPhoneNumber> | null;
   active?: boolean;
 }
 
 // The account's own name and dates.
 export interface ScimUserAccountProfile {
   name: string;
+  phoneNumber?: string | undefined;
   createdAt?: Date | undefined;
   updatedAt?: Date | undefined;
 }
@@ -275,10 +287,79 @@ const readEmails: (
   return emails;
 };
 
+const readPhoneNumber: (value: unknown) => ScimUserPhoneNumber | null = (
+  value: unknown,
+): ScimUserPhoneNumber | null => {
+  if (!isObject(value)) {
+    return null;
+  }
+
+  const numberValue: unknown = getAttribute(value, "value");
+
+  if (typeof numberValue !== "string") {
+    return null;
+  }
+
+  const phoneNumber: ScimUserPhoneNumber = {
+    value: numberValue.substring(0, MAX_SCIM_USER_TEXT_LENGTH),
+  };
+
+  const type: unknown = getAttribute(value, "type");
+
+  if (typeof type === "string") {
+    phoneNumber.type = type.substring(0, MAX_SCIM_EMAIL_TYPE_LENGTH);
+  }
+
+  const primary: boolean | undefined = readScimActive(
+    getAttribute(value, "primary"),
+  );
+
+  if (primary !== undefined) {
+    phoneNumber.primary = primary;
+  }
+
+  return phoneNumber;
+};
+
+const readPhoneNumbers: (
+  value: unknown,
+) => Array<ScimUserPhoneNumber> | null | undefined = (
+  value: unknown,
+): Array<ScimUserPhoneNumber> | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+
+  const entries: Array<unknown> | null = Array.isArray(value)
+    ? value
+    : isObject(value)
+      ? [value]
+      : null;
+
+  if (!entries) {
+    return undefined;
+  }
+
+  const phoneNumbers: Array<ScimUserPhoneNumber> = [];
+
+  for (const entry of entries) {
+    const phoneNumber: ScimUserPhoneNumber | null = readPhoneNumber(entry);
+
+    if (phoneNumber) {
+      phoneNumbers.push(phoneNumber);
+    }
+
+    if (phoneNumbers.length >= MAX_SCIM_USER_PHONES) {
+      break;
+    }
+  }
+
+  return phoneNumbers;
+};
+
 /*
  * What a whole user (POST, PUT) asks the connection to keep. Attributes
- * OneUptime does not keep - a title, a phone number, a password - are left
- * out.
+ * OneUptime does not keep - a title, a password - are left out.
  */
 export const readScimUserResource: (body: unknown) => ScimUserResource = (
   body: unknown,
@@ -557,6 +638,204 @@ const applyEmailsPath: (
   resource.emails = [...kept, ...withSelector].slice(0, MAX_SCIM_USER_EMAILS);
 };
 
+const readPhoneNumbersPath: (path: string) => {
+  selector: EmailSelector | null;
+  subAttribute: "value" | null;
+} | null = (
+  path: string,
+): {
+  selector: EmailSelector | null;
+  subAttribute: "value" | null;
+} | null => {
+  const lowerCasePath: string = path.toLowerCase();
+
+  if (!lowerCasePath.startsWith("phonenumbers")) {
+    return null;
+  }
+
+  let rest: string = path.substring("phonenumbers".length).trim();
+  let selector: EmailSelector | null = null;
+
+  if (rest.startsWith("[")) {
+    const end: number = rest.indexOf("]");
+
+    if (end < 0) {
+      return null;
+    }
+
+    const filter: string = rest.substring(1, end).trim();
+    rest = rest.substring(end + 1).trim();
+
+    const parts: Array<string> = filter.split(/\s+/);
+
+    if (parts.length < 3 || parts[1]!.toLowerCase() !== "eq") {
+      return null;
+    }
+
+    const attribute: string = parts[0]!.toLowerCase();
+    const rawValue: string = parts.slice(2).join(" ");
+
+    if (
+      attribute !== "type" &&
+      attribute !== "primary" &&
+      attribute !== "value"
+    ) {
+      return null;
+    }
+
+    let value: string | boolean;
+
+    if (rawValue.length >= 2 && rawValue.startsWith('"')) {
+      if (!rawValue.endsWith('"')) {
+        return null;
+      }
+
+      value = rawValue.substring(1, rawValue.length - 1);
+    } else if (readScimActive(rawValue) !== undefined) {
+      value = readScimActive(rawValue)!;
+    } else {
+      return null;
+    }
+
+    selector = { attribute: attribute, value: value };
+  }
+
+  if (rest === "") {
+    return { selector: selector, subAttribute: null };
+  }
+
+  if (rest.toLowerCase() === ".value") {
+    return { selector: selector, subAttribute: "value" };
+  }
+
+  return null;
+};
+
+const applyPhoneNumbersPath: (
+  resource: ScimUserResource,
+  op: string,
+  path: {
+    selector: EmailSelector | null;
+    subAttribute: "value" | null;
+  },
+  value: unknown,
+) => void = (
+  resource: ScimUserResource,
+  op: string,
+  path: {
+    selector: EmailSelector | null;
+    subAttribute: "value" | null;
+  },
+  value: unknown,
+): void => {
+  const current: Array<ScimUserPhoneNumber> = resource.phoneNumbers
+    ? resource.phoneNumbers.map(
+        (phone: ScimUserPhoneNumber): ScimUserPhoneNumber => {
+          return { ...phone };
+        },
+      )
+    : [];
+
+  if (!path.selector && !path.subAttribute) {
+    if (op === "remove") {
+      resource.phoneNumbers = null;
+      return;
+    }
+
+    const phoneNumbers: Array<ScimUserPhoneNumber> | null | undefined =
+      readPhoneNumbers(value);
+
+    if (phoneNumbers === undefined) {
+      return;
+    }
+
+    resource.phoneNumbers =
+      op === "add" && phoneNumbers
+        ? [...current, ...phoneNumbers].slice(0, MAX_SCIM_USER_PHONES)
+        : phoneNumbers;
+    return;
+  }
+
+  if (op === "remove") {
+    if (path.subAttribute && !path.selector) {
+      resource.phoneNumbers = null;
+      return;
+    }
+
+    const remaining: Array<ScimUserPhoneNumber> = current.filter(
+      (phone: ScimUserPhoneNumber): boolean => {
+        return !emailMatches(phone, path.selector);
+      },
+    );
+
+    resource.phoneNumbers = remaining.length > 0 ? remaining : null;
+    return;
+  }
+
+  if (path.subAttribute) {
+    const numberValue: string | null | undefined = readText(value);
+
+    if (numberValue === undefined) {
+      return;
+    }
+
+    if (numberValue === null) {
+      const remaining: Array<ScimUserPhoneNumber> = current.filter(
+        (phone: ScimUserPhoneNumber): boolean => {
+          return !emailMatches(phone, path.selector);
+        },
+      );
+
+      resource.phoneNumbers = remaining.length > 0 ? remaining : null;
+      return;
+    }
+
+    let matched: boolean = false;
+
+    const phoneNumbers: Array<ScimUserPhoneNumber> = current.map(
+      (phone: ScimUserPhoneNumber): ScimUserPhoneNumber => {
+        if (!emailMatches(phone, path.selector)) {
+          return phone;
+        }
+
+        matched = true;
+        return { ...phone, value: numberValue };
+      },
+    );
+
+    if (!matched) {
+      phoneNumbers.push(newEmailFor(numberValue, path.selector));
+    }
+
+    resource.phoneNumbers = phoneNumbers.slice(0, MAX_SCIM_USER_PHONES);
+    return;
+  }
+
+  const sent: Array<ScimUserPhoneNumber> | null | undefined =
+    readPhoneNumbers(value);
+
+  if (!sent) {
+    return;
+  }
+
+  const withSelector: Array<ScimUserPhoneNumber> = sent.map(
+    (phone: ScimUserPhoneNumber): ScimUserPhoneNumber => {
+      return { ...newEmailFor(phone.value, path.selector), ...phone };
+    },
+  );
+
+  const kept: Array<ScimUserPhoneNumber> = current.filter(
+    (phone: ScimUserPhoneNumber): boolean => {
+      return !emailMatches(phone, path.selector);
+    },
+  );
+
+  resource.phoneNumbers = [...kept, ...withSelector].slice(
+    0,
+    MAX_SCIM_USER_PHONES,
+  );
+};
+
 /*
  * Applies one attribute a request names - by a PATCH path, or as a key of a
  * whole user or of a PATCH value - to `resource`.
@@ -665,6 +944,16 @@ const applyPath: (
 
   if (emailsPath) {
     applyEmailsPath(resource, op, emailsPath, value);
+    return;
+  }
+
+  const phoneNumbersPath: {
+    selector: EmailSelector | null;
+    subAttribute: "value" | null;
+  } | null = readPhoneNumbersPath(path);
+
+  if (phoneNumbersPath) {
+    applyPhoneNumbersPath(resource, op, phoneNumbersPath, value);
   }
 
   // Anything else is an attribute OneUptime does not keep.
@@ -698,6 +987,14 @@ const cloneResource: (resource: ScimUserResource) => ScimUserResource = (
     clone.emails = resource.emails.map(
       (email: ScimUserEmail): ScimUserEmail => {
         return { ...email };
+      },
+    );
+  }
+
+  if (resource.phoneNumbers) {
+    clone.phoneNumbers = resource.phoneNumbers.map(
+      (phone: ScimUserPhoneNumber): ScimUserPhoneNumber => {
+        return { ...phone };
       },
     );
   }
@@ -807,6 +1104,15 @@ export const getScimUserResourceOfRecord: (
         resource.emails = emails;
       }
     }
+
+    if ("phoneNumbers" in attributes) {
+      const phoneNumbers: Array<ScimUserPhoneNumber> | null | undefined =
+        readPhoneNumbers(attributes["phoneNumbers"]);
+
+      if (phoneNumbers !== undefined) {
+        resource.phoneNumbers = phoneNumbers;
+      }
+    }
   }
 
   return resource;
@@ -834,6 +1140,12 @@ export const getScimUserResourceOfAccount: (
 
     resource.displayName = name.formatted;
     resource.name = name;
+
+    if (account.profile.phoneNumber) {
+      resource.phoneNumbers = [
+        { value: account.profile.phoneNumber, type: "work", primary: true },
+      ];
+    }
   }
 
   return resource;
@@ -846,6 +1158,7 @@ const SCIM_USER_ATTRIBUTES: ReadonlyArray<keyof ScimUserResource> = [
   "displayName",
   "name",
   "emails",
+  "phoneNumbers",
   "active",
 ];
 
@@ -873,11 +1186,11 @@ const toComparable: (
     );
   }
 
-  if (attribute === "emails") {
+  if (attribute === "emails" || attribute === "phoneNumbers") {
     return JSON.stringify(
       (value as Array<ScimUserEmail>).map(
-        (email: ScimUserEmail): Array<unknown> => {
-          return [email.value, email.type ?? null, email.primary ?? null];
+        (entry: ScimUserEmail): Array<unknown> => {
+          return [entry.value, entry.type ?? null, entry.primary ?? null];
         },
       ),
     );
@@ -935,6 +1248,11 @@ export const getRecordDataOfScimUserResource: (data: {
 
   if (data.resource.emails !== undefined) {
     scimAttributes["emails"] = data.resource.emails as unknown as JSONObject;
+  }
+
+  if (data.resource.phoneNumbers !== undefined) {
+    scimAttributes["phoneNumbers"] = data.resource
+      .phoneNumbers as unknown as JSONObject;
   }
 
   return {
@@ -1023,6 +1341,51 @@ export const getAccountName: (resource: ScimUserResource) => string = (
   return typeof resource.displayName === "string"
     ? resource.displayName.trim()
     : "";
+};
+
+/*
+ * The phone number the identity provider would have the account carry:
+ * primary first, then work, then mobile, then first valid entry. Non-phone
+ * strings are skipped gracefully so IdP provisioning never fails on free-text
+ * extensions or notes.
+ */
+export const getAccountPhone: (resource: ScimUserResource) => Phone | null = (
+  resource: ScimUserResource,
+): Phone | null => {
+  const phoneNumbers: Array<ScimUserPhoneNumber> = resource.phoneNumbers || [];
+
+  if (phoneNumbers.length === 0) {
+    return null;
+  }
+
+  const ordered: Array<ScimUserPhoneNumber> = [
+    ...phoneNumbers.filter((entry: ScimUserPhoneNumber): boolean => {
+      return entry.primary === true;
+    }),
+    ...phoneNumbers.filter((entry: ScimUserPhoneNumber): boolean => {
+      return entry.primary !== true && entry.type?.toLowerCase() === "work";
+    }),
+    ...phoneNumbers.filter((entry: ScimUserPhoneNumber): boolean => {
+      return entry.primary !== true && entry.type?.toLowerCase() === "mobile";
+    }),
+    ...phoneNumbers,
+  ];
+
+  for (const candidate of ordered) {
+    const trimmed: string = candidate.value.trim();
+
+    if (!trimmed) {
+      continue;
+    }
+
+    try {
+      return new Phone(trimmed);
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
 };
 
 const getDisplayName: (
@@ -1148,6 +1511,24 @@ export const renderScimUser: (data: {
 
       return entry;
     });
+  }
+
+  if (sent.phoneNumbers && sent.phoneNumbers.length > 0) {
+    user["phoneNumbers"] = sent.phoneNumbers.map(
+      (phone: ScimUserPhoneNumber): JSONObject => {
+        const entry: JSONObject = { value: phone.value };
+
+        if (phone.type !== undefined) {
+          entry["type"] = phone.type;
+        }
+
+        if (phone.primary !== undefined) {
+          entry["primary"] = phone.primary;
+        }
+
+        return entry;
+      },
+    );
   }
 
   user["active"] = data.record ? data.record.isActive !== false : true;
