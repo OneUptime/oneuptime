@@ -128,6 +128,11 @@ import {
   NEW_STATUS_PAGE_THEME,
   STATUS_PAGE_THEME_COLUMN,
 } from "../../Types/StatusPage/StatusPageTheme";
+import {
+  getStatusPageVisualThemeProblem,
+  STATUS_PAGE_VISUAL_THEME_COLUMN,
+  STATUS_PAGE_VISUAL_THEME_FALLBACK,
+} from "../../Types/StatusPage/StatusPageVisualTheme";
 import StatusPageGroup from "../../Models/DatabaseModels/StatusPageGroup";
 import StatusPageGroupService from "./StatusPageGroupService";
 import StatusPageGroupTreeUtil from "../../Utils/StatusPage/GroupTree";
@@ -306,6 +311,14 @@ export const assertStatusPageWriteValues: (
 
   if (themeProblem) {
     throw new BadDataException(themeProblem);
+  }
+
+  const visualThemeProblem: string | null = getStatusPageVisualThemeProblem(
+    data[STATUS_PAGE_VISUAL_THEME_COLUMN],
+  );
+
+  if (visualThemeProblem) {
+    throw new BadDataException(visualThemeProblem);
   }
 
   if (data[ALLOWED_SUBSCRIBER_EMAIL_DOMAINS_COLUMN] !== undefined) {
@@ -718,6 +731,13 @@ export class Service extends ProjectReferencesService<StatusPage> {
      */
     if (createBy.data.theme === undefined || createBy.data.theme === null) {
       createBy.data.theme = NEW_STATUS_PAGE_THEME;
+    }
+
+    if (
+      createBy.data.visualTheme === undefined ||
+      createBy.data.visualTheme === null
+    ) {
+      createBy.data.visualTheme = STATUS_PAGE_VISUAL_THEME_FALLBACK;
     }
 
     /*

@@ -69,6 +69,10 @@ import {
   parseStatusPageTheme,
   STATUS_PAGE_THEME_COLUMN,
 } from "../../Types/StatusPage/StatusPageTheme";
+import {
+  parseStatusPageVisualTheme,
+  STATUS_PAGE_VISUAL_THEME_COLUMN,
+} from "../../Types/StatusPage/StatusPageVisualTheme";
 import Response, {
   CachedJsonResponseOptions,
   PreEncodedJsonPayload,
@@ -8800,6 +8804,7 @@ export default class StatusPageAPI extends BaseAPI<
         defaultLanguage: true,
         enableSearchEngineIndexing: true,
         theme: true,
+        visualTheme: true,
         isArchived: true,
         isPublicStatusPage: true,
         ipWhitelist: true,
@@ -8839,6 +8844,9 @@ export default class StatusPageAPI extends BaseAPI<
          * decide what an empty column means.
          */
         [STATUS_PAGE_THEME_COLUMN]: parseStatusPageTheme(statusPage.theme),
+        [STATUS_PAGE_VISUAL_THEME_COLUMN]: parseStatusPageVisualTheme(
+          statusPage.visualTheme,
+        ),
       },
       isOpenToEveryone: StatusPageAccessRulesUtil.isOpenToEveryone(
         StatusPageAccessRulesUtil.fromStatusPage(statusPage),
@@ -8912,6 +8920,8 @@ export default class StatusPageAPI extends BaseAPI<
       enabledLanguages: true,
       // Light, Dark or System: how the page looks to its visitors.
       theme: true,
+      // Modern, Bold, Minimal or Compact: visual layout and design preset.
+      visualTheme: true,
       isArchived: true,
     };
 
