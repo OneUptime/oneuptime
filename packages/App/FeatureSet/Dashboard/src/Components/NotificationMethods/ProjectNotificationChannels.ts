@@ -545,9 +545,12 @@ export default class ProjectNotificationChannelsStore {
 /*
  * The current project's channels, kept up to date. Each component that
  * mounts asks again (sharing a request that is already out), so a channel
- * an owner turned on since is picked up on the next visit.
+ * an owner turned on since is picked up on the next visit. Pass `enabled: false`
+ * to defer fetching until a surface that actually needs the channel state opens.
  */
-export function useProjectNotificationChannels(): ProjectNotificationChannels {
+export function useProjectNotificationChannels(
+  enabled: boolean = true,
+): ProjectNotificationChannels {
   const projectKey: string = toProjectKey(ProjectUtil.getCurrentProjectId());
 
   const channels: ProjectNotificationChannels = useSyncExternalStore(
@@ -558,10 +561,14 @@ export function useProjectNotificationChannels(): ProjectNotificationChannels {
   );
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+
     ProjectNotificationChannelsStore.load(projectKey).catch(() => {
       // A failed request is kept as `error`; nothing to do here.
     });
-  }, [projectKey]);
+  }, [enabled, projectKey]);
 
   return channels;
 }
