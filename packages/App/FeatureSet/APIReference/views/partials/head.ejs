@@ -21,22 +21,29 @@
    <%#
       Theme bootstrap. Runs before any stylesheet so the first paint is already
       in the right theme - a dark-mode reader used to get a white flash on every
-      navigation. `oneuptime-reference-theme` holds "light", "dark" or "system";
-      the older `isDarkMode` key is still read so anyone who set it keeps their
-      choice.
+      navigation. Shares `oneuptime-dashboard-theme` with Dashboard, Accounts,
+      and Docs ("light", "dark" or "system"); the older
+      `oneuptime-reference-theme` and `isDarkMode` keys are still read so
+      anyone who set them keeps their choice.
    -%>
    <script>
       (function () {
-         var STORAGE_KEY = 'oneuptime-reference-theme';
+         var STORAGE_KEY = 'oneuptime-dashboard-theme';
+         var LEGACY_KEY = 'oneuptime-reference-theme';
 
          window.__referenceTheme = {
             key: STORAGE_KEY,
+            legacyKey: LEGACY_KEY,
             /* The stored choice, or "system" when nothing has been chosen. */
             preference: function () {
                try {
                   var stored = window.localStorage.getItem(STORAGE_KEY);
                   if (stored === 'light' || stored === 'dark' || stored === 'system') {
                      return stored;
+                  }
+                  var legacy = window.localStorage.getItem(LEGACY_KEY);
+                  if (legacy === 'light' || legacy === 'dark' || legacy === 'system') {
+                     return legacy;
                   }
                   /* Legacy key, written by the previous version of this page. */
                   if (window.localStorage.isDarkMode === 'true') {
@@ -76,7 +83,7 @@
 
          /* Another tab changing the theme should change this one too. */
          window.addEventListener('storage', function (event) {
-            if (!event.key || event.key === STORAGE_KEY || event.key === 'isDarkMode') {
+            if (!event.key || event.key === STORAGE_KEY || event.key === LEGACY_KEY || event.key === 'isDarkMode') {
                window.__referenceTheme.apply();
             }
          });

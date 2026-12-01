@@ -57,12 +57,20 @@
             themeToggle.addEventListener('click', function () {
                 var root = document.documentElement;
                 var nextIsDark = !root.classList.contains('dark');
-                root.classList.toggle('dark', nextIsDark);
-                root.style.colorScheme = nextIsDark ? 'dark' : 'light';
+                var nextTheme = nextIsDark ? 'dark' : 'light';
+                var storageKey = (window.__docsTheme && window.__docsTheme.key) || 'oneuptime-dashboard-theme';
+                var legacyKey = (window.__docsTheme && window.__docsTheme.legacyKey) || 'oneuptime-docs-theme';
                 try {
-                    window.localStorage.setItem('oneuptime-docs-theme', nextIsDark ? 'dark' : 'light');
+                    window.localStorage.setItem(storageKey, nextTheme);
+                    window.localStorage.removeItem(legacyKey);
                 } catch (e) {
                     /* Storage unavailable — the choice just will not persist. */
+                }
+                if (window.__docsTheme && typeof window.__docsTheme.apply === 'function') {
+                    window.__docsTheme.apply(false);
+                } else {
+                    root.classList.toggle('dark', nextIsDark);
+                    root.style.colorScheme = nextTheme;
                 }
                 /* Anything that renders its own colours — Mermaid — redraws on this. */
                 window.dispatchEvent(new CustomEvent('docs:themechange', { detail: { dark: nextIsDark } }));
