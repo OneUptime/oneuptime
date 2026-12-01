@@ -82,6 +82,8 @@ export interface StorageArrayProbeCollector {
     versionLabel?: string | undefined;
     // Headline on Data Collection while collecting successfully.
     collectingTitle?: string | undefined;
+    // Headline on Data Collection before the probe finishes its first collection.
+    checkingTitle?: string | undefined;
     // Headline while a connection test is running on the probe.
     testRunningTitle?: string | undefined;
     // Description of the Connection detail card on ConnectionView.

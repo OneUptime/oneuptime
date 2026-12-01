@@ -18,7 +18,7 @@ import { HPE_WSAPI_SERIAL_ATTRIBUTE } from "./HpeWsapiSeries";
 const HPE_WSAPI_PROBE_COLLECTOR: StorageArrayProbeCollector = {
   storageSystem: StorageSystem.Hpe3par,
   serverProductName: "HPE WSAPI",
-  serverShortName: "HPE array",
+  serverShortName: "HPE Array",
   defaultPort: 443,
   acceptedPaths: ["/", "/api", "/api/v1"],
   arrayIdentityAttribute: HPE_WSAPI_SERIAL_ATTRIBUTE,
@@ -65,6 +65,9 @@ const HPE_WSAPI_PROBE_COLLECTOR: StorageArrayProbeCollector = {
     versionLabel: translationKey("WSAPI version"),
     collectingTitle: translationKey(
       "The probe is reading this HPE storage array over WSAPI.",
+    ),
+    checkingTitle: translationKey(
+      "The probe reads this HPE array with its new settings within a minute.",
     ),
     testRunningTitle: translationKey(
       "The probe is connecting to the HPE array…",

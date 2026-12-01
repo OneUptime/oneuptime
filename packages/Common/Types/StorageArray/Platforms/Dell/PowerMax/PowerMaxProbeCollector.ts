@@ -60,6 +60,9 @@ const POWERMAX_PROBE_COLLECTOR: StorageArrayProbeCollector = {
     collectingTitle: translationKey(
       "The probe is reading every array behind this Unisphere.",
     ),
+    checkingTitle: translationKey(
+      "The probe reads this Unisphere with its new settings within a minute.",
+    ),
     testRunningTitle: translationKey("The probe is connecting to Unisphere…"),
     connectionCardDescription: translationKey(
       "How the probe reaches Unisphere and logs in. The password is never shown.",
