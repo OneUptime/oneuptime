@@ -13,8 +13,10 @@
  * - .cursor-plugin/plugin.json and .claude-plugin/plugin.json to the fields
  *   each client documents, and the folder to the Claude directory's automated
  *   checks (claude.com/docs/plugins/pre-submission-checklist);
- * - every skill to the Agent Skills format, every tool and JSON example in one
- *   to the server, and what one says about OneUptime to the code it describes.
+ * - every skill to the Agent Skills format, every tool one names to those the
+ *   server lists at the plugin's address (an agent calls only tools it is
+ *   shown), every JSON example in one to the server, and what one says about
+ *   OneUptime to the code it describes.
  */
 
 import { afterAll, describe, expect, jest, test } from "@jest/globals";
@@ -33,6 +35,7 @@ import {
   isPublicStatusPageTool,
 } from "../Tools/PublicStatusPageTools";
 import { generateAllTools } from "../Tools/ToolGenerator";
+import { resolveRequestTools } from "../Tools/Toolsets";
 import { isWorkflowTool } from "../Tools/WorkflowTools";
 import { McpToolInfo } from "../Types/McpTypes";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
@@ -270,6 +273,24 @@ function skillNamed(name: string): Skill {
 const TOOLS: Map<string, McpToolInfo> = new Map(
   generateAllTools().map((tool: McpToolInfo): [string, McpToolInfo] => {
     return [tool.name, tool];
+  }),
+);
+
+/*
+ * The tools the server shows a client at the plugin's address, read as the
+ * route reads them: with no ?toolsets=, its curated core profile, not every
+ * tool it has. A skill that names any other tool sends the agent to one it
+ * cannot call.
+ */
+const REGISTRY_TOOLSETS: string | null = new URL(REGISTRY_URL).searchParams.get(
+  "toolsets",
+);
+const LISTED_TOOLS: Set<string> = new Set(
+  resolveRequestTools(
+    [...TOOLS.values()],
+    REGISTRY_TOOLSETS === null ? undefined : REGISTRY_TOOLSETS,
+  ).listedTools.map((tool: McpToolInfo): string => {
+    return tool.name;
   }),
 );
 
@@ -684,7 +705,7 @@ describe("the coding agent plugin", () => {
       }
     });
 
-    test("name only tools this server lists", () => {
+    test("name only tools the server lists at the plugin's address", () => {
       const named: Array<string> = SKILLS.flatMap(
         (skill: Skill): Array<string> => {
           return skill.text.match(TOOL_NAME_PATTERN) || [];
@@ -694,7 +715,7 @@ describe("the coding agent plugin", () => {
       expect(named.length).toBeGreaterThan(20);
       expect(
         named.filter((name: string): boolean => {
-          return !TOOLS.has(name);
+          return !LISTED_TOOLS.has(name);
         }),
       ).toEqual([]);
     });

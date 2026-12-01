@@ -2,7 +2,7 @@
 
 A Model Context Protocol (MCP) server that exposes OneUptime to AI agents. It lets MCP-compatible clients (Claude, VS Code with Copilot, Cursor, and others) manage incidents, alerts, monitors, SLOs, on-call schedules, workflows, runbooks, status pages, services, hosts, and telemetry.
 
-By default, `/mcp` lists a curated **`core` toolset** (under 60 tools, under 50 KB) so IDE clients such as Cursor and VS Code stay well within tool-count and token budgets. Append `?toolsets=core,incidents,monitors,telemetry` (or `?toolsets=all` for the full 400+ tool catalog) to customize which tool groups are exposed.
+By default, `/mcp` lists a curated **`core` toolset** (under 60 tools, under 60 KB) so IDE clients such as Cursor and VS Code stay well within tool-count and token budgets. Append `?toolsets=core,incidents,monitors,telemetry` (or `?toolsets=all` for the full 400+ tool catalog) to customize which tool groups are exposed. The ChatGPT plugin and the coding agent plugin connect with no `?toolsets=`, so `core` holds every tool their skills and ChatGPT's review test cases call, and their tests fail on one it is missing.
 
 ## How it works
 
@@ -197,7 +197,7 @@ Many clients load every tool definition before the first question, so `tools/lis
 - `create_` tools explain only the fields a call cannot leave out, and `update_` tools name and type their fields without explaining them. Every field is still listed and typed, so a client that validates a call still can.
 - Tool names, titles and annotations are unchanged.
 
-`Tests/ToolListBudget.test.ts` reads `tools/list` through the SDK's client and enforces BOTH the default `core` toolset budget (<= 60 tools, <= 50,000 bytes) AND the full `?toolsets=all` catalog budget (<= 355,000 bytes, <= 5,000 bytes per tool). A new model adds about 4–5 KB to `?toolsets=all`. When a change goes over, make the tools say less, or raise the budget in the same change and say why.
+`Tests/ToolListBudget.test.ts` reads `tools/list` through the SDK's client and enforces BOTH the default `core` toolset budget (<= 60 tools, <= 60,000 bytes) AND the full `?toolsets=all` catalog budget (<= 357,000 bytes, <= 5,000 bytes per tool). A new model adds about 4–5 KB to `?toolsets=all`. When a change goes over, make the tools say less, or raise the budget in the same change and say why.
 
 ## Query, sort, select, and pagination
 
