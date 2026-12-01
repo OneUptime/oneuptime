@@ -33,6 +33,8 @@ enum StorageSystem {
   DellPowerScale = "dell.powerscale",
   // HPE 3PAR StoreServ, Primera, and Alletra 9000 (and Alletra MP with WSAPI), read by a probe over WSAPI.
   Hpe3par = "hpe.3par",
+  // HPE Alletra 6000 / 5000 and HPE Nimble Storage, read by a probe over the Nimble OS REST API (port 5392).
+  HpeNimble = "hpe.nimble",
 }
 
 export default StorageSystem;
