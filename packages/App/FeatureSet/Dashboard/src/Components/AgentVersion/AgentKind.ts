@@ -239,10 +239,11 @@ export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * The version the Storage Array agent reports. Its files changed on
  * collector 0.165.0 - 0.165.1, NetApp ONTAP read through Harvest (#11189),
  * Dell PowerStore through Dell's exporter and its syslog (#11227) and Dell
- * PowerScale over SNMP (#11233) - so an agent still running the Pure
- * Storage files reports 0.165.0 and is told to upgrade.
+ * PowerScale over SNMP (#11233); 0.165.2, updated PowerStore exporter
+ * busybox base image digest - so an agent still running older files is told
+ * to upgrade.
  */
-export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.1";
+export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.2";
 // The collector the Storage Array agent runs: the image its docker-compose.yml pins.
 export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 /*
