@@ -902,8 +902,10 @@ marketplace:
    - **AWS**: adds the version (Catalog API, `AddDeliveryOptions`, with the
      GitHub release's notes) and follows AWS's scan; the version is public
      once AWS applies it.
-   - **Microsoft**: points the plan's technical configuration at the new
-     bundle and publishes the offer to **preview** (Product Ingestion API).
+   - **Microsoft**: adds the new bundle to the plan's technical
+     configuration, beside every bundle the offer has published (see
+     [Microsoft Marketplace](#microsoft-marketplace)), and publishes the offer
+     to **preview** (Product Ingestion API).
    - **Google**: Google has no API for this step. The run's summary says
      what to add in Producer Portal: the deployer, its digest and its track.
 5. **Microsoft goes live by hand**: once the preview has passed Microsoft's
@@ -1039,9 +1041,30 @@ Before the first submission, paste `createUIDefinition.json` into the
 [createUiDefinition sandbox](https://portal.azure.com/#view/Microsoft_Azure_CreateUIDef/SandboxBlade)
 and walk through both paths (new cluster, existing cluster).
 
-In Partner Center, the plan's **Technical configuration**: pick the new
-bundle (tag `X.Y.Z`), save, then **Review and publish** (maintainer). Microsoft
-copies the bundle and images, scans them, and the offer goes to **Preview**.
+In Partner Center, the plan's **Technical configuration**: add the new
+bundle (tag `X.Y.Z`) beside the ones it lists, save, then **Review and
+publish** (maintainer). Microsoft copies the bundle and images, scans them,
+and the offer goes to **Preview**.
+
+**How bundles are kept.** The plan's technical configuration lists every
+bundle the offer has published, and Partner Center refuses a list without one
+of them ("Previously published bundles cannot be removed", as 18.0.0 met on
+30 November 2026). So a new release is added beside them, never in their
+place, by hand or by the workflow. Its `partner_center.py update-bundle` reads
+the plan's list from the draft and sends it whole, as the Product Ingestion
+API takes it:
+
+- every bundle the offer's preview or live lists stays, as Partner Center
+  lists it;
+- the new bundle is added last, replacing the draft's bundle of the same
+  version when a run goes again;
+- a bundle only the draft lists, which an earlier run added but whose
+  publishing did not go through, is left out: the new release takes its place
+  rather than Microsoft certifying it again. Before the offer has published
+  anything, every bundle the draft lists stays.
+
+The run's summary names the bundles it sent and any it left out. The plan
+grows by one bundle a release; Microsoft's schema sets no limit on how many.
 
 **Test** from the preview: in the Azure portal, as a preview-audience
 subscription, create the app on a test AKS cluster, then
@@ -1676,7 +1699,13 @@ cost a review round.
   it, not as a full reference in `image.overrides`; the chart takes that form
   since 2026-10-19, and `build.py` refuses an AWS edition of an older release.
   AWS's version change set first succeeded with 14.0.76 (2026-10-20). Not
-  yet: Microsoft's publish to preview, until its first success.
+  yet: Microsoft's publish to preview, until its first success. Its first
+  try, 18.0.0 on 2026-11-30, was refused: the request listed only the new
+  bundle, and Partner Center will not drop one the offer has published. The
+  request keeps them now ([Microsoft Marketplace](#microsoft-marketplace)).
+  Unverified until the next try: that Partner Center takes the published
+  bundles back as they are, though our registry's purge may have deleted
+  them since (it keeps the newest release, and any from the last 7 days).
 - **AWS's hidden placeholder versions.** Both AWS container products carry a
   version AWS made with them, `draft-product-placeholder-version_hidden`,
   that refuses changes (FIELD_NOT_ALLOWED_TO_CHANGE). On the Enterprise
@@ -1810,12 +1839,14 @@ rejection, go-live and price change.
 | 2026-11-28 | Google      | Told on case 77498377: no exception needed; release 15.0 answers the security notice                | Agent      |
 | 2026-11-30 | Google      | Google (case 77498377): still waiting on its engineering team about the CVE exception               | Google     |
 | 2026-11-30 | Google      | Told case 77498377 again: no exception needed; asked about the review, visibility, usage, upgrades  | Agent      |
+| 2026-11-30 | Microsoft   | 18.0.0 refused: the request listed only it, and "Previously published bundles cannot be removed"    | Microsoft  |
 | 2026-12-01 | Google      | Release 15.0 approved; the Partner Engineer: Publish, then make the listing public ourselves        | Google     |
 | 2026-12-01 | Google      | Sales lead management on (`sales@`); Essential Contacts: `support@` on every category               | Agent      |
 | 2026-12-01 | Google      | Published again, with the go-ahead; made public (`allUsers` Service Consumer on the service)        | Agent      |
 | 2026-12-01 | Google      | Listing seen public from an account outside the project; the website and buyer guide link it        | Agent      |
 | 2026-12-01 | Google      | Test cleaned up (go-ahead): namespace, then cluster deleted; no disk or load balancer left          | Agent      |
 | 2026-12-01 | Google      | Test order 2bcd6e6e cancelled in Your orders (go-ahead): the test account has no active order       | Agent      |
+| 2026-12-01 | Microsoft   | The bundle update sends the plan's whole list: published bundles kept, new one added; not run yet   | Agent      |
 
 ## Notes for agents driving the browser
 

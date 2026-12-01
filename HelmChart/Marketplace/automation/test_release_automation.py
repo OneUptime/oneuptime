@@ -996,25 +996,54 @@ class FakePartnerCenter:
 
 PRODUCT = "product/1111"
 PLAN = "plan/1111/2222"
-TREE = {
-    "resources": [
-        {"$schema": f"{partner_center.SCHEMA}/product/2022-03-01-preview3", "id": PRODUCT},
-        {
-            "$schema": f"{partner_center.SCHEMA}/plan/2022-03-01-preview2",
-            "id": PLAN,
-            "identity": {"externalId": "enterprise"},
-        },
-        {
-            "$schema": f"{partner_center.SCHEMA}/container-plan-technical-configuration/2022-03-01-preview4",
-            "id": "container-plan-technical-configuration/1111/2222",
-            "product": PRODUCT,
-            "plan": PLAN,
-            "payloadType": "cnab",
-            "clusterExtensionType": "HackerBay.OneUptimeEnterprise",
-            "cnabReferences": [{"tag": "14.0.65"}],
-        },
-    ]
-}
+
+
+def bundle(tag: str, digest: str = "sha256:abc") -> Dict[str, str]:
+    """A bundle reference, as a plan's technical configuration lists one."""
+    return partner_center.cnab_reference(
+        READY_AZURE, tenant_id="tenant", subscription_id="subscription", tag=tag, digest=digest
+    )
+
+
+def tree(*bundles: Dict[str, str]) -> Dict[str, Any]:
+    """An offer's resource tree (its draft's, preview's or live's) whose plan lists these bundles."""
+    return {
+        "resources": [
+            {"$schema": f"{partner_center.SCHEMA}/product/2022-03-01-preview3", "id": PRODUCT},
+            {
+                "$schema": f"{partner_center.SCHEMA}/plan/2022-03-01-preview2",
+                "id": PLAN,
+                "identity": {"externalId": "enterprise"},
+            },
+            {
+                "$schema": f"{partner_center.SCHEMA}/container-plan-technical-configuration/2022-03-01-preview4",
+                "id": "container-plan-technical-configuration/1111/2222",
+                "product": PRODUCT,
+                "plan": PLAN,
+                "payloadType": "cnab",
+                "clusterExtensionType": "HackerBay.OneUptimeEnterprise",
+                "cnabReferences": [dict(entry) for entry in bundles],
+            },
+        ]
+    }
+
+
+def never_published(target: str) -> urllib.error.HTTPError:
+    """What Partner Center answers for a target the offer was never published to (2026-10-18)."""
+    said = {
+        "error": {
+            "code": "badRequest",
+            "message": f"Publisher 92156140 Product 1111 has no published submission in {target}.",
+            "details": [],
+        }
+    }
+    return urllib.error.HTTPError(
+        "https://graph.microsoft.com/rp/product-ingestion/resource-tree", 400, "Bad Request", {},
+        io.BytesIO(json.dumps(said).encode("utf-8")),
+    )
+
+
+TREE = tree(bundle("14.0.65", "sha256:published"))
 
 
 class PartnerCenterTest(unittest.TestCase):
@@ -1052,17 +1081,138 @@ class PartnerCenterTest(unittest.TestCase):
 
     def test_the_plan_s_technical_configuration_keeps_what_partner_center_has(self) -> None:
         existing = partner_center.find_technical_configuration(TREE["resources"], PLAN)
+        before = json.loads(json.dumps(existing))
         updated = partner_center.technical_configuration(
             existing,
             product_id=PRODUCT,
             plan_id=PLAN,
             cluster_extension_type="HackerBay.OneUptimeEnterprise",
             reference=self.reference(),
+            published=["14.0.65"],
         )
         self.assertEqual(updated["$schema"], existing["$schema"])
         self.assertEqual(updated["id"], existing["id"])
-        self.assertEqual(updated["cnabReferences"], [self.reference()])
-        self.assertEqual(existing["cnabReferences"], [{"tag": "14.0.65"}])
+        self.assertEqual(updated["cnabReferences"], [bundle("14.0.65", "sha256:published"), self.reference()])
+        self.assertEqual(existing, before)
+
+    def updated_bundles(self, draft: List[Dict[str, str]], new: Dict[str, str], published: List[str]) -> List[Dict[str, str]]:
+        """The bundles the plan's technical configuration lists once the new one is added."""
+        existing = partner_center.find_technical_configuration(tree(*draft)["resources"], PLAN)
+        return partner_center.technical_configuration(
+            existing,
+            product_id=PRODUCT,
+            plan_id=PLAN,
+            cluster_extension_type="HackerBay.OneUptimeEnterprise",
+            reference=new,
+            published=published,
+        )["cnabReferences"]
+
+    def test_a_new_bundle_keeps_every_bundle_the_offer_has_published(self) -> None:
+        # 18.0.0, on 30 November 2026: the request listed only the new bundle, and Partner Center
+        # refused it ("Previously published bundles cannot be removed"). The list is the plan's
+        # whole list, so the published bundles stay, exactly as Partner Center lists them.
+        published = [bundle("14.0.65", "sha256:first"), bundle("17.2.0", "sha256:second")]
+        self.assertEqual(
+            self.updated_bundles(published, bundle("18.0.0", "sha256:new"), ["14.0.65", "17.2.0"]),
+            published + [bundle("18.0.0", "sha256:new")],
+        )
+
+    def test_a_bundle_only_the_draft_lists_makes_way_for_the_new_release(self) -> None:
+        # 18.0.0 is in the draft because a run added it, but its publishing did not go through.
+        draft = [bundle("17.2.0", "sha256:published"), bundle("18.0.0", "sha256:never-published")]
+        self.assertEqual(
+            self.updated_bundles(draft, bundle("18.1.0", "sha256:new"), ["17.2.0"]),
+            [bundle("17.2.0", "sha256:published"), bundle("18.1.0", "sha256:new")],
+        )
+
+        # Before the offer has published anything, every bundle the draft lists stays.
+        self.assertEqual(
+            self.updated_bundles(draft, bundle("18.1.0", "sha256:new"), []),
+            draft + [bundle("18.1.0", "sha256:new")],
+        )
+
+    def test_a_run_again_replaces_the_draft_s_bundle_of_its_version(self) -> None:
+        draft = [bundle("17.2.0", "sha256:published"), bundle("18.0.0", "sha256:earlier-run")]
+
+        for published in (["17.2.0"], []):
+            self.assertEqual(
+                self.updated_bundles(draft, bundle("18.0.0", "sha256:new"), published),
+                [bundle("17.2.0", "sha256:published"), bundle("18.0.0", "sha256:new")],
+            )
+
+    def test_the_bundles_the_offer_has_published_are_its_preview_s_and_live_s(self) -> None:
+        def published(preview: Any, live: Any) -> List[str]:
+            fake = FakePartnerCenter(
+                {f"resource-tree/{PRODUCT}?targetType=preview": preview, f"resource-tree/{PRODUCT}?targetType=live": live}
+            )
+            tags = partner_center.published_tags(partner_center.PartnerCenter("the-token", opener=fake), PRODUCT, "enterprise")
+            self.assertEqual([request["method"] for request in fake.requests], ["GET", "GET"])
+            return tags
+
+        self.assertEqual(
+            published(tree(bundle("17.2.0"), bundle("18.0.0")), tree(bundle("17.2.0"))), ["17.2.0", "18.0.0"]
+        )
+        self.assertEqual(published(tree(bundle("17.2.0")), never_published("Live")), ["17.2.0"])
+        self.assertEqual(published(never_published("Preview"), never_published("Live")), [])
+
+    def test_update_bundle_sends_the_plan_s_whole_list(self) -> None:
+        real = partner_center.PartnerCenter
+
+        def update_bundle(draft: List[Dict[str, str]], preview: List[Dict[str, str]], tag: str) -> Any:
+            fake = FakePartnerCenter(
+                {
+                    "product?": {"value": [{"id": PRODUCT}]},
+                    f"resource-tree/{PRODUCT}?targetType=preview": tree(*preview),
+                    f"resource-tree/{PRODUCT}?targetType=live": tree(*preview[:1]),
+                    f"resource-tree/{PRODUCT}?$version": tree(*draft),
+                    "configure/job-1/status": {"jobId": "job-1", "jobStatus": "completed", "jobResult": "succeeded"},
+                    "configure": {"jobId": "job-1", "jobStatus": "notStarted", "jobResult": "pending"},
+                }
+            )
+            result = run_cli(
+                partner_center.main,
+                ["update-bundle", "--tag", tag, "--digest", "sha256:new"],
+                environment={
+                    "PARTNER_CENTER_TOKEN": "the-token",
+                    "AZURE_TENANT_ID": "tenant",
+                    "AZURE_SUBSCRIPTION_ID": "subscription",
+                },
+                load_editions=ready_editions,
+                PartnerCenter=lambda token: real(token, opener=fake),
+            )
+            sent = [request for request in fake.requests if request["method"] == "POST"]
+            self.assertEqual(len(sent), 1)
+            (resource,) = sent[0]["body"]["resources"]
+            return result, resource, [request["path"].split("&", 1)[0] for request in fake.requests]
+
+        # What 18.0.0 met on 30 November 2026, with the published bundle kept.
+        published = bundle("17.2.0", "sha256:published")
+        result, resource, paths = update_bundle([published], [published], "18.0.0")
+        self.assertEqual(resource["cnabReferences"], [published, bundle("18.0.0", "sha256:new")])
+        self.assertEqual(resource["id"], "container-plan-technical-configuration/1111/2222")
+        self.assertEqual(result["code"], 0)
+        self.assertIn("The enterprise plan's bundles, as sent to Partner Center: 17.2.0, 18.0.0.", result["summary"])
+        self.assertNotIn("Left out", result["summary"])
+        self.assertIn("Partner Center took bundle 18.0.0 for the enterprise plan (job `job-1`).", result["summary"])
+
+        # It asks what the offer's preview and live have published before it sends anything.
+        self.assertEqual(
+            paths[2:5],
+            [
+                f"resource-tree/{PRODUCT}?targetType=preview",
+                f"resource-tree/{PRODUCT}?targetType=live",
+                f"configure?$version={partner_center.API_VERSION}",
+            ],
+        )
+
+        # A week later, with 18.0.0 never published: 18.1.0 takes its place.
+        result, resource, _ = update_bundle([published, bundle("18.0.0", "sha256:refused")], [published], "18.1.0")
+        self.assertEqual(resource["cnabReferences"], [published, bundle("18.1.0", "sha256:new")])
+        self.assertEqual(result["code"], 0)
+        self.assertIn(
+            "bundles, as sent to Partner Center: 17.2.0, 18.1.0. Left out, as the offer never published them: 18.0.0.",
+            result["summary"],
+        )
 
     def test_a_new_technical_configuration(self) -> None:
         created = partner_center.technical_configuration(
