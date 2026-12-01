@@ -75,6 +75,17 @@ const TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
   update: [],
 };
 
+/*
+ * Signal shares set by a project's own Owners and Admins to split the
+ * project's total (or admin-set) daily budget by signal (issue #11838).
+ * Never exceeds the project's total or admin per-signal budget.
+ */
+const PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
+  create: [],
+  read: TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS.read,
+  update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+};
+
 @EnableDocumentation({
   isMasterAdminApiDocs: true,
 })
@@ -6173,6 +6184,43 @@ export default class Project extends TenantModel {
   public defaultTelemetryRetentionInDays?: number = undefined;
 
   /*
+   * Per-project exception to the server-wide Maximum Telemetry Retention
+   * (GlobalConfig.maxTelemetryRetentionInDays, issue #11838). Set only by
+   * master admins (Admin Dashboard > Projects > a project). Empty inherits
+   * the server-wide maximum; 0 lifts it for this project; a positive integer
+   * sets this project's own maximum in days.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    title: "Maximum Telemetry Retention (Days)",
+    description:
+      "Set by the instance admin. The longest this project may keep telemetry (logs, traces, metrics, profiles and security events), in days. Empty: the server-wide maximum. 0: no limit for this project.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public maxTelemetryRetentionInDays?: number = undefined;
+
+  /*
    * Whether the project's telemetry usage is published as metrics of its
    * own (issue #6355): oneuptime.telemetry.usage.bytes, every 5 minutes,
    * per signal and per service or resource, counted as the telemetry
@@ -6586,15 +6634,47 @@ export default class Project extends TenantModel {
   public disableDashboardRecording?: boolean = undefined;
 
   /*
-   * Telemetry ingestion budgets for this project, per signal
-   * (TelemetryIngestionBudget): set by the master admin only (Admin
-   * Dashboard > Projects > the project > Ingestion Budgets), so `create` and
-   * `update` are empty - the project's own admins can see the budget they
-   * are held to but cannot raise it. Empty is the instance default
-   * (GlobalConfig), 0 is no limit for this project. Read by the ingest path
-   * through TelemetryIngestionBudgetSettings' one-minute cache, which
-   * ProjectService clears on this server when one changes.
+   * Telemetry ingestion budgets for this project, across all signals combined
+   * (total) and per signal (TelemetryIngestionBudget): set by the master
+   * admin only (Admin Dashboard > Projects > the project > Ingestion
+   * Budgets), so `create` and `update` are empty - the project's own admins
+   * can see the budget they are held to but cannot raise it. Empty is the
+   * instance default (GlobalConfig), 0 is no limit for this project. Read by
+   * the ingest path through TelemetryIngestionBudgetSettings' one-minute
+   * cache, which ProjectService clears on this server when one changes.
    */
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Total Daily Budget (GB)",
+    description:
+      "Set by the instance admin. The most telemetry across all signals combined this project may send in a budget day, in GB, counted decompressed as it arrives; once used up telemetry is refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Total Rate Limit (MB per second)",
+    description:
+      "Set by the instance admin. The fastest this project may send telemetry across all signals combined, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalIngestionRateLimitInMBPerSecond?: number = undefined;
+
   @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
   @TableColumn({
     required: false,
@@ -6754,6 +6834,94 @@ export default class Project extends TenantModel {
     transformer: getDecimalDatabaseTransformer(),
   })
   public securityEventsIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  /*
+   * Per-signal daily budget shares set by Project Owners and Project Admins
+   * on Project Settings > Telemetry & APM > Usage (issue #11838): subdivides
+   * the project's total (and any admin per-signal) daily budget so one noisy
+   * signal cannot consume the rest. Never exceeds the project's effective
+   * ceiling; held to it if the instance admin lowers the ceiling later.
+   * Leave empty for no signal limit of the project's own.
+   */
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Logs Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most logs this project may send in a budget day, in GB, within the project's total and admin-set logs budgets. Leave empty for no limit of its own.",
+    example: 10,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectLogsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Traces Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most traces this project may send in a budget day, in GB, within the project's total and admin-set traces budgets. Leave empty for no limit of its own.",
+    example: 10,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectTracesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Metrics Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most metrics this project may send in a budget day, in GB, within the project's total and admin-set metrics budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectMetricsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Profiles Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most profiles this project may send in a budget day, in GB, within the project's total and admin-set profiles budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectProfilesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Security Events Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most security events this project may send in a budget day, in GB, within the project's total and admin-set security events budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectSecurityEventsDailyIngestionBudgetInGB?: number = undefined;
 
   /*
    * What the project came to do (issue #6803): the goals its owner ticked
