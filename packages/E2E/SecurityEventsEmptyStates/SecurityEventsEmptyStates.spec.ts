@@ -151,6 +151,12 @@ const PROVIDERS: ReadonlyArray<Provider> = [
     docsSlug: "crowdsec",
   },
   {
+    value: "neuvector",
+    title: "NeuVector",
+    category: "EDR / XDR",
+    docsSlug: "neuvector",
+  },
+  {
     value: "google-secops",
     title: "Google SecOps",
     category: "SIEM",
