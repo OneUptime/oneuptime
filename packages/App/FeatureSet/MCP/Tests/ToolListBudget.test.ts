@@ -166,8 +166,15 @@ const MAX_TOOLS_LIST_BYTES: number = 357_000;
  */
 const MAX_CORE_TOOLS_LIST_BYTES: number = 60_000;
 
-// The most any one tool may take of it.
-const MAX_TOOL_BYTES: number = 5_000;
+/*
+ * The most any one tool may take of it. 5,500 on 2026-12-01 (#11910): a
+ * create or update tool names and types every field of its model, so a
+ * client can check a call, and Status Page has more fields than any other
+ * model (76). Its visualTheme field (#11871: a type, a default and four
+ * values, 95 bytes) took create_status_page to 5,078 bytes and
+ * update_status_page to 5,043, with no description left to trim.
+ */
+const MAX_TOOL_BYTES: number = 5_500;
 
 const LIST_OR_COUNT_TOOL: RegExp = /^(list|count)_/;
 
