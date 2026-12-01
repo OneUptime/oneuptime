@@ -713,14 +713,7 @@ describe("the emails issue #8166 found", () => {
     ],
     [
       "UserOnCallShiftReminder.hbs",
-      [
-        "scheduleName",
-        "policyNames",
-        "startsAt",
-        "endsAt",
-        "leadText",
-        "coveringFor",
-      ],
+      ["scheduleName", "policyNames", "startsAt", "endsAt", "coveringFor"],
     ],
     [
       "UserOnCallShiftReassigned.hbs",

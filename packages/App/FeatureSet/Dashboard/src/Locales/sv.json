@@ -70261,5 +70261,8 @@
   "Its {{argument}} argument can ask it to “{{word}}”.": "Dess argument {{argument}} kan be det om ”{{word}}”.",
   "Its {{word}} argument can make it change things.": "Dess argument {{word}} kan få det att ändra saker.",
   "This tool looks like it may change things": "Det här verktyget verkar kunna ändra saker",
-  "“{{word}}” in its name suggests it may change things.": "”{{word}}” i namnet tyder på att det kan ändra saker."
+  "“{{word}}” in its name suggests it may change things.": "”{{word}}” i namnet tyder på att det kan ändra saker.",
+  "Pick at least one lead time above to receive reminders.": "Välj minst en framförhållning ovan för att få påminnelser.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "Påminnelser före ett pass, med den framförhållning du väljer nedan.",
+  "Sent at a handoff when you become next in line, even days ahead.": "Skickas vid ett skiftbyte så snart du blir näst på tur, även dagar i förväg."
 }

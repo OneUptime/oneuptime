@@ -19,6 +19,7 @@ import TeamPermissionService from "../../../Server/Services/TeamPermissionServic
 import TeamService from "../../../Server/Services/TeamService";
 import UserNotificationRuleService from "../../../Server/Services/UserNotificationRuleService";
 import UserNotificationSettingService from "../../../Server/Services/UserNotificationSettingService";
+import UserOnCallShiftReminderService from "../../../Server/Services/UserOnCallShiftReminderService";
 import UserService from "../../../Server/Services/UserService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import { OnCreate, OnDelete } from "../../../Server/Types/Database/Hooks";
@@ -595,6 +596,9 @@ describe("completed membership writes during a billing outage", () => {
     jest
       .spyOn(UserNotificationRuleService, "addDefaultNotificationRuleForUser")
       .mockResolvedValue(undefined);
+    jest
+      .spyOn(UserOnCallShiftReminderService, "addDefaultReminderForUser")
+      .mockResolvedValue(true);
     stubProjectDirectory({});
   });
 
@@ -663,6 +667,9 @@ describe("completed membership writes during a billing outage", () => {
     expect(
       UserNotificationRuleService.addDefaultNotificationRuleForUser,
     ).toHaveBeenCalledWith(PROJECT_ID, USER_ID, user.email);
+    expect(
+      UserOnCallShiftReminderService.addDefaultReminderForUser,
+    ).toHaveBeenCalledWith(USER_ID, PROJECT_ID);
   });
 
   test("billing failure does not stop removal cleanup or change a successful delete result", async () => {

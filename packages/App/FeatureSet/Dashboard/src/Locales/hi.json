@@ -70261,5 +70261,8 @@
   "Its {{argument}} argument can ask it to “{{word}}”.": "इसका {{argument}} आर्ग्युमेंट इससे “{{word}}” करवा सकता है।",
   "Its {{word}} argument can make it change things.": "इसका {{word}} आर्ग्युमेंट इससे बदलाव करवा सकता है।",
   "This tool looks like it may change things": "लगता है कि यह टूल बदलाव कर सकता है",
-  "“{{word}}” in its name suggests it may change things.": "इसके नाम में “{{word}}” से लगता है कि यह बदलाव कर सकता है।"
+  "“{{word}}” in its name suggests it may change things.": "इसके नाम में “{{word}}” से लगता है कि यह बदलाव कर सकता है।",
+  "Pick at least one lead time above to receive reminders.": "रिमाइंडर पाने के लिए ऊपर कम से कम एक समय-पूर्व अंतराल चुनें।",
+  "Reminders ahead of a shift, at the lead times you pick below.": "नीचे आपके चुने समय-पूर्व अंतराल पर शिफ्ट से पहले रिमाइंडर।",
+  "Sent at a handoff when you become next in line, even days ahead.": "हैंडऑफ़ पर आपके अगली बारी में आते ही भेजा जाता है, भले ही शिफ्ट कई दिन बाद हो।"
 }

@@ -70261,5 +70261,8 @@
   "Its {{argument}} argument can ask it to “{{word}}”.": "引数 {{argument}} で「{{word}}」を指示できます。",
   "Its {{word}} argument can make it change things.": "引数 {{word}} によって変更を加える可能性があります。",
   "This tool looks like it may change things": "このツールは何かを変更する可能性があります",
-  "“{{word}}” in its name suggests it may change things.": "名前に含まれる「{{word}}」は、何かを変更する可能性を示しています。"
+  "“{{word}}” in its name suggests it may change things.": "名前に含まれる「{{word}}」は、何かを変更する可能性を示しています。",
+  "Pick at least one lead time above to receive reminders.": "リマインダーを受け取るには、上で少なくとも1つの時間を選んでください。",
+  "Reminders ahead of a shift, at the lead times you pick below.": "下で選んだ時間にシフト前のリマインダーを送ります。",
+  "Sent at a handoff when you become next in line, even days ahead.": "交代時に次の担当者になった時点で送信されます（数日前の場合もあります）。"
 }

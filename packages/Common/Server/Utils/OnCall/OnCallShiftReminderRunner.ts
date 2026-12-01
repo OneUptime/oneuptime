@@ -970,12 +970,27 @@ export default class OnCallShiftReminderRunner {
       : "";
 
     const sentence: string = `Your on-call shift on ${shift.scheduleName} for ${policyNames} starts in ${remainingText} (${whenText})${coveringClause}.`;
+    const emailDescription: string = `Your on-call shift on ${shift.scheduleName} starts in ${remainingText} (${whenText})${coveringClause}.`;
 
     const scheduleViewLink: string = OnCallCalendarFeedUtil.getScheduleUrl(
       data.dashboardUrl,
       shift.projectId,
       shift.scheduleId,
     );
+
+    /*
+     * Overrides do not chain, so only a person's own shift (not one they are
+     * already covering for someone else) gets a direct "Get Cover" link.
+     */
+    const getCoverLink: string =
+      !coveringFor && shift.end.getTime() > shift.start.getTime()
+        ? OnCallCalendarFeedUtil.getCoverShiftUrl({
+            dashboardUrl: data.dashboardUrl,
+            projectId: shift.projectId,
+            startsAt: shift.start,
+            endsAt: shift.end,
+          })
+        : "";
 
     const vars: Dictionary<string> = {
       scheduleName: shift.scheduleName,
@@ -985,13 +1000,14 @@ export default class OnCallShiftReminderRunner {
       startsAt: whenText,
       endsAt: endsText,
       timezone: data.timezone,
-      description: sentence,
+      description: emailDescription,
       coveringFor: coveringFor || "",
       scheduleViewLink,
+      getCoverLink,
     };
 
     return {
-      subject: `Reminder: your on-call shift on ${shift.scheduleName} starts in ${remainingText}`,
+      subject: `On-call in ${remainingText}: ${shift.scheduleName}`,
       text: `This is a message from OneUptime. ${sentence} To change these reminders go to User Settings in the OneUptime Dashboard.`,
       smsText: buildNotificationSms(sentence),
       pushTitle: "On-call shift reminder",
@@ -1053,12 +1069,23 @@ export default class OnCallShiftReminderRunner {
       : "";
 
     const sentence: string = `Heads up: your on-call shift on ${shift.scheduleName} for ${policyNames} starts in ${remainingText} (${whenText})${coveringClause}.`;
+    const emailDescription: string = `Heads up: your on-call shift on ${shift.scheduleName} starts in ${remainingText} (${whenText})${coveringClause}.`;
 
     const scheduleViewLink: string = OnCallCalendarFeedUtil.getScheduleUrl(
       data.dashboardUrl,
       shift.projectId,
       shift.scheduleId,
     );
+
+    const getCoverLink: string =
+      !coveringFor && shift.end.getTime() > shift.start.getTime()
+        ? OnCallCalendarFeedUtil.getCoverShiftUrl({
+            dashboardUrl: data.dashboardUrl,
+            projectId: shift.projectId,
+            startsAt: shift.start,
+            endsAt: shift.end,
+          })
+        : "";
 
     const vars: Dictionary<string> = {
       scheduleName: shift.scheduleName,
@@ -1068,13 +1095,14 @@ export default class OnCallShiftReminderRunner {
       startsAt: whenText,
       endsAt: endsText,
       timezone: data.timezone,
-      description: sentence,
+      description: emailDescription,
       coveringFor: coveringFor || "",
       scheduleViewLink,
+      getCoverLink,
     };
 
     return {
-      subject: `Heads up: your on-call shift on ${shift.scheduleName} starts in ${remainingText}`,
+      subject: `Heads up: on-call in ${remainingText}: ${shift.scheduleName}`,
       text: `This is a message from OneUptime. ${sentence} To change these reminders go to User Settings in the OneUptime Dashboard.`,
       smsText: buildNotificationSms(sentence),
       pushTitle: "On-call shift reminder",

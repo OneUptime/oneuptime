@@ -70261,5 +70261,8 @@
   "Its {{argument}} argument can ask it to “{{word}}”.": "其 {{argument}} 參數可以要求它執行「{{word}}」。",
   "Its {{word}} argument can make it change things.": "其 {{word}} 參數可能使它做出變更。",
   "This tool looks like it may change things": "此工具似乎可能會變更內容",
-  "“{{word}}” in its name suggests it may change things.": "其名稱中的「{{word}}」表示它可能會做出變更。"
+  "“{{word}}” in its name suggests it may change things.": "其名稱中的「{{word}}」表示它可能會做出變更。",
+  "Pick at least one lead time above to receive reminders.": "請在上方至少選擇一個提前時間以接收提醒。",
+  "Reminders ahead of a shift, at the lead times you pick below.": "在班次前依您在下方選擇的提前時間發送提醒。",
+  "Sent at a handoff when you become next in line, even days ahead.": "在交班成為下一順位時立即發送，即使距離班次還有數天。"
 }

@@ -70261,5 +70261,8 @@
   "Its {{argument}} argument can ask it to “{{word}}”.": "{{argument}} 인수로 “{{word}}”을(를) 요청할 수 있습니다.",
   "Its {{word}} argument can make it change things.": "{{word}} 인수로 인해 무언가를 변경할 수 있습니다.",
   "This tool looks like it may change things": "이 도구는 무언가를 변경할 수 있어 보입니다",
-  "“{{word}}” in its name suggests it may change things.": "이름의 “{{word}}”은(는) 무언가를 변경할 수 있음을 시사합니다."
+  "“{{word}}” in its name suggests it may change things.": "이름의 “{{word}}”은(는) 무언가를 변경할 수 있음을 시사합니다.",
+  "Pick at least one lead time above to receive reminders.": "알림을 받으려면 위에서 사전 알림 시간을 하나 이상 선택하세요.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "아래에서 선택한 시간에 근무 전 알림을 보냅니다.",
+  "Sent at a handoff when you become next in line, even days ahead.": "교대 시 다음 차례가 되는 즉시 전송되며, 며칠 전에 발송될 수도 있습니다."
 }

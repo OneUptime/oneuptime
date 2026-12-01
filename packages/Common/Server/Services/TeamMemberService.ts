@@ -2293,6 +2293,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
         data.userId,
         user.email,
       );
+
+      await UserOnCallShiftReminderService.addDefaultReminderForUser(
+        data.userId,
+        data.projectId,
+      );
     } catch (err) {
       logger.error(
         err as Error,

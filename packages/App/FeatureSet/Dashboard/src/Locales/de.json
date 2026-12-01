@@ -70261,5 +70261,8 @@
   "Its {{argument}} argument can ask it to “{{word}}”.": "Sein Argument {{argument}} kann „{{word}}“ verlangen.",
   "Its {{word}} argument can make it change things.": "Über sein Argument {{word}} kann es Änderungen vornehmen.",
   "This tool looks like it may change things": "Dieses Werkzeug scheint Änderungen vornehmen zu können",
-  "“{{word}}” in its name suggests it may change things.": "„{{word}}“ im Namen deutet darauf hin, dass es Änderungen vornehmen kann."
+  "“{{word}}” in its name suggests it may change things.": "„{{word}}“ im Namen deutet darauf hin, dass es Änderungen vornehmen kann.",
+  "Pick at least one lead time above to receive reminders.": "Wählen Sie oben mindestens eine Vorlaufzeit, um Erinnerungen zu erhalten.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "Erinnerungen vor einer Schicht, mit den unten gewählten Vorlaufzeiten.",
+  "Sent at a handoff when you become next in line, even days ahead.": "Wird bei einer Übergabe gesendet, sobald Sie als Nächstes an der Reihe sind, auch Tage im Voraus."
 }

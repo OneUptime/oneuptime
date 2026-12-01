@@ -262,6 +262,7 @@ const common = {
   endsAt: "Tue 8 Sep, 10:00 Europe/London",
   coveringFor: "Jamie Chen",
   scheduleViewLink: `${project}/on-call-duty/schedules/payments`,
+  getCoverLink: `${project}/on-call-duty/user-overrides?coverStartsAt=2026-09-07T09%3A00%3A00.000Z&coverEndsAt=2026-09-08T09%3A00%3A00.000Z`,
   description:
     "Your on-call shift on Payments starts in 30 minutes. Review the handover notes and confirm you can receive notifications.",
   invoiceNumber: "INV-2026-0094",

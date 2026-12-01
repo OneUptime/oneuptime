@@ -70261,5 +70261,8 @@
   "Its {{argument}} argument can ask it to “{{word}}”.": "Het argument {{argument}} kan de tool vragen om ‘{{word}}’.",
   "Its {{word}} argument can make it change things.": "Het argument {{word}} kan de tool dingen laten wijzigen.",
   "This tool looks like it may change things": "Deze tool lijkt dingen te kunnen wijzigen",
-  "“{{word}}” in its name suggests it may change things.": "‘{{word}}’ in de naam doet vermoeden dat de tool dingen kan wijzigen."
+  "“{{word}}” in its name suggests it may change things.": "‘{{word}}’ in de naam doet vermoeden dat de tool dingen kan wijzigen.",
+  "Pick at least one lead time above to receive reminders.": "Kies hierboven minstens één vooraankondigingstijd om herinneringen te ontvangen.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "Herinneringen vóór een dienst, met de vooraankondigingstijden die u hieronder kiest.",
+  "Sent at a handoff when you become next in line, even days ahead.": "Verzonden bij een overdracht zodra u de volgende bent, zelfs dagen van tevoren."
 }

@@ -71,8 +71,11 @@ import {
   OfferedChannel,
 } from "../../Components/NotificationSettings/NotificationSettingsWords";
 import useNotificationSettingRows, {
+  NOTIFICATION_SETTING_CHANNEL_COLUMNS,
   NotificationSettingRows,
+  isChannelOn,
 } from "../../Components/NotificationSettings/useNotificationSettingRows";
+import ShiftReminderLeadChips from "../../Components/OnCallPolicy/CalendarFeed/ShiftReminderLeadChips";
 import ChannelsNotSetUp from "../../Components/NotificationSettings/ChannelsNotSetUp";
 import { NOTIFICATION_CHANNEL_WORDS } from "../../Components/NotificationSettings/NotificationChannelWords";
 import NotificationPresetsCard from "../../Components/NotificationSettings/NotificationPresetsCard";
@@ -248,11 +251,16 @@ interface EventDef extends NotificationMatrixEvent {
    * Security Case setting (UserNotificationSetting.minimumSecurityCasePriorityId).
    */
   hasPriorityChoice?: boolean | undefined;
+  hasShiftReminderLeads?: boolean | undefined;
 }
 
 // The events whose row has a priority to choose.
 const PRIORITY_CHOICE_EVENT_TYPES: ReadonlyArray<NotificationSettingEventType> =
   [NotificationSettingEventType.SEND_SECURITY_CASE_OPENED_NOTIFICATION];
+
+// The events whose row shows inline shift-reminder lead-time chips (#11840).
+const SHIFT_REMINDER_LEAD_EVENT_TYPES: ReadonlyArray<NotificationSettingEventType> =
+  [NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS];
 
 /*
  * The New Security Case row's choices: one per priority of the project's
@@ -647,7 +655,8 @@ const EVENT_LIBRARY: Record<
   },
   [NotificationSettingEventType.SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER]: {
     label: "You are up next on-call",
-    description: "You are the next person scheduled on an on-call roster.",
+    description:
+      "Sent at a handoff when you become next in line, even days ahead.",
   },
   [NotificationSettingEventType.SEND_WHEN_USER_IS_NO_LONGER_ACTIVE_ON_ON_CALL_ROSTER]:
     {
@@ -666,7 +675,7 @@ const EVENT_LIBRARY: Record<
   [NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS]: {
     label: "Before my on-call shift starts",
     description:
-      "Reminders ahead of a shift, at the lead times you pick on the Calendar Feed page.",
+      "Reminders ahead of a shift, at the lead times you pick below.",
   },
   [NotificationSettingEventType.SEND_WHEN_USER_ON_CALL_SHIFT_IS_REASSIGNED]: {
     label: "My upcoming on-call shift is reassigned",
@@ -702,6 +711,7 @@ const buildSection: SectionFactory = (
         label: entry.label,
         description: entry.description,
         hasPriorityChoice: PRIORITY_CHOICE_EVENT_TYPES.includes(type),
+        hasShiftReminderLeads: SHIFT_REMINDER_LEAD_EVENT_TYPES.includes(type),
       };
     }),
   };
@@ -1268,7 +1278,28 @@ const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
           row: UserNotificationSetting | undefined,
           onSaving: <T>(save: Promise<T>) => Promise<T>,
         ): ReactElement | null => {
-          if (!(event as EventDef).hasPriorityChoice) {
+          const eventDef: EventDef = event as EventDef;
+
+          if (eventDef.hasShiftReminderLeads) {
+            const hasEnabledChannel: boolean =
+              NOTIFICATION_SETTING_CHANNEL_COLUMNS.some(
+                (channel: NotificationChannelKey): boolean => {
+                  return isChannelOn(row, channel);
+                },
+              );
+
+            return (
+              <ShiftReminderLeadChips
+                projectId={projectId}
+                userId={userId}
+                isCompact={true}
+                hasEnabledChannel={hasEnabledChannel}
+                onSaving={onSaving}
+              />
+            );
+          }
+
+          if (!eventDef.hasPriorityChoice) {
             return null;
           }
 
