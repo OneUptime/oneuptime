@@ -164,6 +164,8 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const tabRefs: React.MutableRefObject<Array<HTMLButtonElement | null>> =
     useRef<Array<HTMLButtonElement | null>>([]);
+  const hasSwitchedCategoryRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   if (categories.length === 0) {
     return <></>;
@@ -174,9 +176,6 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
   const activeCategory: MenuCategory = categories[activeIndex]!;
   const isHiddenTab: boolean =
     hiddenItems.length > 0 && activeIndex === categories.length - 1;
-
-  const hasSwitchedCategoryRef: React.MutableRefObject<boolean> =
-    useRef<boolean>(false);
 
   const selectTab: (index: number) => void = (index: number): void => {
     const next: number = (index + categories.length) % categories.length;
