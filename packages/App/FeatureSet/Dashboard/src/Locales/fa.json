@@ -45891,7 +45891,7 @@
   "Shared costs": "هزینه‌های مشترک",
   "Shared link settings": "تنظیمات پیوند مشترک",
   "Shared lists of health OIDs, such as CPU, memory and temperature. Editing one changes every linked device.": "فهرست‌های مشترک OIDهای سلامت، مانند CPU، حافظه و دما. ویرایش یکی، هر دستگاه پیوندشده را تغییر می‌دهد.",
-  "Shared pool": "سهمیه مشترک",
+  "Shared pool": "استخر مشترک",
   "Shared storage, such as NFS or Ceph, is one storage that every node listing it uses; Local storage belongs to a single node.": "ذخیره‌سازی مشترک، مانند NFS یا Ceph، یک ذخیره‌سازی است که هر گره‌ای که آن را فهرست می‌کند از آن استفاده می‌کند؛ ذخیره‌سازی محلی متعلق به یک گره است.",
   "Shared storage, such as NFS or iSCSI, is one storage repository that every host in the pool uses; local storage belongs to a single host.": "ذخیره‌سازی مشترک، مانند NFS یا iSCSI، یک مخزن ذخیره‌سازی است که همه میزبان‌های استخر از آن استفاده می‌کنند؛ ذخیره‌سازی محلی متعلق به یک میزبان است.",
   "Shared with Data Security": "مشترک با امنیت داده",
