@@ -241,6 +241,7 @@ describe("the Basic Info card's Time Format, in English", () => {
     expect(fieldNames(props)).toEqual([
       "email",
       "name",
+      "companyPhoneNumber",
       "timezone",
       "clockFormat",
       "language",
