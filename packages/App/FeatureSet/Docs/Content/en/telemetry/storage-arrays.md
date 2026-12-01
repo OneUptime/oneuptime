@@ -9,6 +9,7 @@ The OneUptime Storage Array agent monitors storage arrays: capacity and data red
 - [Monitoring several arrays](#monitoring-several-arrays): One agent per array, on one machine.
 - [Dell PowerMax](#dell-powermax): No agent: a probe reads every array behind Unisphere.
 - [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): No agent: a probe reads the array over HPE's Web Services API (WSAPI).
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): No agent: a probe reads the array group over the Nimble OS REST API (port 5392).
 - [Troubleshooting](#troubleshooting): A diagnostic script, and the usual problems.
 :::
 
@@ -30,6 +31,8 @@ ONTAP has no metrics endpoint of its own, so the agent runs NetApp's open-source
 **Dell PowerMax** (`dell.powermax`) needs no agent: a OneUptime probe reads every array a Unisphere for PowerMax manages, with a read-only account. See [Dell PowerMax](#dell-powermax).
 
 **HPE 3PAR / Primera / Alletra** (`hpe.3par`) also needs no agent: a OneUptime probe logs in to the array's Web Services API (WSAPI v1, `/api/v1`) with a read-only `browse` account. See [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra).
+
+**HPE Alletra 6000 / Nimble** (`hpe.nimble`) also needs no agent: a OneUptime probe logs in to the array group's Nimble OS REST API v1 (`/v1` on HTTPS port `5392`) with a read-only `guest` account. See [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble).
 
 Pure Storage renamed itself **Everpure** in February 2026. FlashArray, FlashBlade and Purity kept their names, and so did the `purefa_*` and `purefb_*` metrics, so everything on this page applies to arrays sold under either name.
 
@@ -527,6 +530,50 @@ The probe reads the documented WSAPI v1 endpoints (`/api/v1/system`, `/api/v1/ca
 - **Every 5 or 10 minutes**: System Reporter writes 5-minute high-resolution samples, so polling every 5 minutes (or 10 under **More fields**) aligns cleanly with the array.
 - **Older 3PAR OS releases**: if `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` or System Reporter endpoints return `404` or `403`, the probe records a warning on the connection's page and still collects every supported endpoint.
 
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**, **HPE Alletra 5000** and **HPE Nimble Storage** (AF, HF and CS series running Nimble OS 5.0 or later) need no agent or sidecar exporter: a OneUptime probe logs in directly to the array group's native Nimble OS REST API v1 (`/v1` on HTTPS port **5392**) with a read-only `guest` account, collects capacity, inventory, 5-minute volume performance, hardware health, replication partners and active alarms, and deletes its session token when finished.
+
+:::steps
+### Create a read-only user
+
+SSH to the Nimble group management IP as an administrator (or open **Administration → Security → Users** in the Nimble UI) and create a dedicated user with the built-in `guest` role (or `operator`):
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### Connect HPE Nimble
+
+Go to **Products → Infrastructure → Storage Arrays → Connections** and click **Connect HPE Nimble**. Enter the group management address (`https://alletra6000.example.com:5392`; port `5392` is added automatically if omitted), the user name and password, and pick the probe.
+
+### Test the connection
+
+**Test connection** has the probe log in via `/v1/tokens`, read the group, member arrays, pools and volumes, and delete its session token. Arrays present a self-signed certificate by default: the test shows it, and **Trust this certificate** puts its SHA-256 fingerprint on the form. Check the fingerprint against the array first with `cert --list` or `openssl s_client -connect <array>:5392`.
+
+### Name it and connect
+
+Name the connection, or keep the host name, and click **Connect**. Its page shows the first collection within a few minutes and links directly to the array group in **Storage Arrays**.
+:::
+
+The probe reads the Nimble OS REST API v1 detail endpoints (`/v1/groups/detail`, `/v1/arrays/detail`, `/v1/pools/detail`, `/v1/volumes/detail`, `/v1/initiator_groups/detail`, `/v1/controllers/detail`, `/v1/disks/detail`, `/v1/shelves/detail`, `/v1/network_interfaces/detail`, `/v1/fibre_channel_ports/detail`, `/v1/replication_partners/detail` and `/v1/alarms/detail`) and writes these series:
+
+| Series | What they hold |
+| --- | --- |
+| `hpenimble_array_*` | The array group: its model, serial number and Nimble OS version, usable, used, free and snapshot capacity, data reduction, compression and deduplication ratios, and 5-minute IOPS-weighted latency, IOPS and throughput |
+| `hpenimble_alarm_open` | One series per open unacknowledged alarm (value 1), warning or critical, with `severity`, `category`, `object_name` and `description` labels |
+| `hpenimble_pool_*` | Each storage pool: its usable capacity, used bytes, utilization percentage and volume count |
+| `hpenimble_volume_*` | Each volume: its provisioned size, compressed used and snapshot space, data reduction ratio, and 5-minute average read/write latency, IOPS and throughput |
+| `hpenimble_host_*` | Each initiator group: its access protocol (`FC` or `iSCSI`), registered initiator count and mapped volume count |
+| `hpenimble_controller_*` | Each active or standby controller: its power, fan, thermal and NVDIMM health, peak temperature, and `hpenimble_controller_unhealthy` while degraded or failed |
+| `hpenimble_disk_*` | Each physical SSD or HDD: its media type, capacity, slot, RAID health, temperature, and `hpenimble_disk_unhealthy` while failed, faulty or degraded |
+| `hpenimble_shelf_*` | Each head or expansion drive shelf: its PSU, fan and thermal status, temperature, and `hpenimble_shelf_unhealthy` while degraded or failed |
+| `hpenimble_port_*` | Each Ethernet NIC or Fibre Channel port: its link state, speed, and `hpenimble_port_offline` while a configured port in use is down |
+| `hpenimble_partner_*` | Each replication partner: its hostname, type, sync error detail, and `hpenimble_partner_unhealthy` while unreachable, paused or failing sync |
+
+- **Every 5 or 10 minutes**: Nimble OS maintains rolling 5-minute volume statistics (`avg_stats_last_5mins`), so polling every 5 minutes (or 10 under **More fields**) aligns cleanly with the array.
+- **Scale-out groups**: multi-array Nimble groups are monitored as one unified array group, with member array names included on controller, drive, shelf and port labels.
+
 ## Dell PowerScale
 
 The agent reads a Dell PowerScale (Isilon) cluster over SNMP, from Dell's ISILON-MIB, with the collector's own SNMP receiver: no API token, and nothing runs beside the collector. A cluster is one storage array, and its nodes, quotas, drives, sensors and ports are its inventory.
@@ -670,7 +717,11 @@ Unisphere collects no performance for the array, or the account lacks **PerfMoni
 :::
 
 :::details An HPE 3PAR, Primera or Alletra connection refuses login or shows no performance
-Verify WSAPI is running on the array with `showwsapi` and check the port: Primera and Alletra 9000 listen on HTTPS **443** by default, while 3PAR StoreServ listens on HTTPS **8080** (`https://<array>:8080`). Give the user the built-in `browse` role across all domains. If inventory appears without latency, IOPS or CPU charts, confirm System Reporter is enabled on the array; **HPE Alletra 6000 / 5000** runs Nimble OS rather than WSAPI and is not supported by this connection.
+Verify WSAPI is running on the array with `showwsapi` and check the port: Primera and Alletra 9000 listen on HTTPS **443** by default, while 3PAR StoreServ listens on HTTPS **8080** (`https://<array>:8080`). Give the user the built-in `browse` role across all domains. If inventory appears without latency, IOPS or CPU charts, confirm System Reporter is enabled on the array; **HPE Alletra 6000 / 5000** runs Nimble OS rather than WSAPI — connect it using [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble) instead.
+:::
+
+:::details An HPE Alletra 6000 or Nimble connection fails on port 5392
+Point the connection at the Nimble **group management IP** (not a controller support IP or data subnet IP) and allow HTTPS TCP **5392** from the probe. Confirm the account has the built-in `guest` or `operator` role and is not locked. Self-signed certificates are normal: click **Test connection** to inspect and trust the SHA-256 fingerprint.
 :::
 
 ## Next steps

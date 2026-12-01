@@ -8,6 +8,8 @@
 
 Он также работает с HPE 3PAR / Primera / Alletra (`hpe.3par`), по сериям OneUptime `hpewsapi_*`, считываемым через HPE Web Services API.
 
+Он также работает с HPE Alletra 6000 / Nimble (`hpe.nimble`), по сериям OneUptime `hpenimble_*`, считываемым через Nimble OS REST API.
+
 :::cards
 - [Создайте монитор](#создание-монитора-системы-хранения): Шесть шагов в панели управления.
 - [Шаблоны](#готовые-шаблоны-оповещений): Готовые оповещения, по инциденту на том, хост, специализированное устройство или компонент.
@@ -19,7 +21,7 @@
 
 OneUptime Storage Array Agent работает на машине, которая может достучаться до интерфейса управления массива. Он читает метрики массива с помощью API-токена только для чтения (метрики PowerScale — по SNMP, с сообществом только для чтения или пользователем SNMPv3), помечает их именем массива, `storage.array.name`, и его платформой, `storage.system`, и отправляет их в OneUptime по OTLP. Первые данные регистрируют массив.
 
-Для Dell PowerMax (`dell.powermax`) агент не нужен: зонд OneUptime каждые 5 минут входит в Unisphere for PowerMax с учётной записью только для чтения и так же отправляет каждый массив, которым тот управляет, под именем его Symmetrix ID, пока вы его не переименуете ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). Массив HPE 3PAR / Primera / Alletra (`hpe.3par`) работает так же через WSAPI с пользователем `browse` только для чтения ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)).
+Для Dell PowerMax (`dell.powermax`) агент не нужен: зонд OneUptime каждые 5 минут входит в Unisphere for PowerMax с учётной записью только для чтения и так же отправляет каждый массив, которым тот управляет, под именем его Symmetrix ID, пока вы его не переименуете ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). HPE 3PAR / Primera / Alletra (`hpe.3par`) через WSAPI с пользователем `browse` ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)) и HPE Alletra 6000 / Nimble (`hpe.nimble`) через Nimble OS REST API с пользователем `guest` ([HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)) работают точно так же.
 
 Монитор системы хранения привязан к одному массиву. Каждую минуту он выполняет свой запрос по метрикам этого массива и сравнивает результат со своими критериями.
 
@@ -41,7 +43,7 @@ flowchart TB
 
 - **Установите Storage Array Agent** там, откуда он может достучаться до массива по HTTPS, с API-токеном пользователя, у которого есть роль массива **readonly**. [Руководство по Storage Array Agent](/docs/telemetry/storage-arrays) описывает пользователя, токен и установку через `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME` и адрес и токен массива (`PURE_FA_ENDPOINT` и `PURE_FA_API_TOKEN` или `PURE_FB_ENDPOINT` и `PURE_FB_API_TOKEN`), а для ONTAP — адрес кластера и REST-пользователя только для чтения (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` и `NETAPP_ONTAP_PASSWORD`).
 - **Убедитесь, что массив зарегистрирован.** Он появляется в разделе **Продукты → Инфраструктура → Системы хранения → Все системы хранения** под именем из `STORAGE_ARRAY_NAME` агента примерно через минуту после первого считывания.
-- **Для Dell PowerMax или HPE 3PAR / Primera / Alletra** вместо этого подключите сервер или массив в разделе **Продукты → Инфраструктура → Системы хранения → Подключения**, как объясняется в [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) и [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra).
+- **Для Dell PowerMax, HPE 3PAR / Primera / Alletra или HPE Alletra 6000 / Nimble** вместо этого подключите сервер или массив в разделе **Продукты → Инфраструктура → Системы хранения → Подключения**, как объясняется в [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax), [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) и [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble).
 
 ## Создание монитора системы хранения
 
@@ -83,10 +85,10 @@ flowchart TB
 | Поле | Вкладка | Что делает |
 | --- | --- | --- |
 | **Система хранения** | Все | Обязательно. Ограничивает каждый запрос атрибутом `resource.storage.array.name`, поэтому два массива, у которых есть том с именем `vol-01`, никогда не смешиваются. |
-| **Том** | Custom Metric, Расширенный | Один том: на FlashArray — по метке `name`, например `vol-db-01` (том в поде или группе томов называется `pod::volume` или `group/volume`); на ONTAP — по метке `volume`, которая может совпадать у двух SVM; на PowerMax — по метке `volume`, то есть по ID устройства, например `00847`; на HPE 3PAR / Primera / Alletra — по метке `volume`. |
-| **Хост** | Custom Metric, Расширенный | FlashArray и HPE 3PAR / Primera / Alletra. Один хост, как его знает массив, по метке `host`, например `esxi-01`. |
+| **Том** | Custom Metric, Расширенный | Один том: на FlashArray — по метке `name`, например `vol-db-01` (том в поде или группе томов называется `pod::volume` или `group/volume`); на ONTAP — по метке `volume`, которая может совпадать у двух SVM; на PowerMax — по метке `volume`, то есть по ID устройства, например `00847`; на HPE 3PAR / Primera / Alletra и HPE Alletra 6000 / Nimble — по метке `volume`. |
+| **Хост** | Custom Metric, Расширенный | FlashArray, HPE 3PAR / Primera / Alletra и HPE Alletra 6000 / Nimble. Один хост или группа инициаторов, как их знает массив, по метке `host`, например `esxi-01`. |
 | **Под** | Custom Metric, Расширенный | Только FlashArray. Один под ActiveCluster или ActiveDR по метке `name` или по `local_pod` в сериях связей реплик. |
-| **Компонент оборудования** | Custom Metric, Расширенный | Один аппаратный компонент, например `CH0.BAY1` или `CT0`: метка `component_name` на FlashArray, `name` на FlashBlade, на ONTAP — метка, которой его называет его серия (`node`, `disk`, `shelf` или `port`), а `component` на PowerMax (директор, например `FA-1D`, или порт, например `FA-1D:4`) и на HPE 3PAR / Primera / Alletra (узел, физический накопитель или порт `node:slot:port`). На PowerScale — узел по метке `node`, например `ps-prod-2`. |
+| **Компонент оборудования** | Custom Metric, Расширенный | Один аппаратный компонент, например `CH0.BAY1` или `CT0`: метка `component_name` на FlashArray, `name` на FlashBlade, на ONTAP — метка, которой его называет его серия (`node`, `disk`, `shelf` или `port`), а `component` на PowerMax (директор, например `FA-1D`, или порт, например `FA-1D:4`), HPE 3PAR / Primera / Alletra (узел, физический накопитель или порт `node:slot:port`) и HPE Alletra 6000 / Nimble (контроллер, физический накопитель, полка или порт). На PowerScale — узел по метке `node`, например `ps-prod-2`. |
 | **Файловая система** | Custom Metric, Расширенный | FlashBlade и PowerScale. Одна файловая система по метке `name` на FlashBlade; одна квота по метке `quota` на PowerScale, например `/ifs/data/home`. |
 | **Бакет** | Custom Metric, Расширенный | Только FlashBlade. Один бакет объектного хранилища по метке `name`. |
 | **Storage Array Metric** | Custom Metric | Одна метрика из [каталога](#собираемые-метрики). Форма добавляет фильтр по метке, который придаёт ей смысл, и группирует её по объекту, который она описывает, поэтому каждый том, хост или компонент оценивается отдельно. |
@@ -140,7 +142,7 @@ NetApp Harvest называет каждую серию `netapp_<object>_<counte
 
 ## Готовые шаблоны оповещений
 
-OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 для FlashBlade, 16 для PowerStore, 31 для ONTAP, 13 для PowerMax, 13 для PowerScale и 15 для 3PAR / Primera / Alletra, — и список **О чём оповещать** предлагает те, что подходят для платформы массива. Каждый строит полный монитор: запрос метрики, её фильтры по меткам, группировку по собственной метке объекта, критерий, который срабатывает, и критерий, который восстанавливает. Пороги — это отправные точки, которые можно изменить.
+OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 для FlashBlade, 16 для PowerStore, 31 для ONTAP, 13 для PowerMax, 13 для PowerScale, 15 для 3PAR / Primera / Alletra и 14 для Alletra 6000 / Nimble, — и список **О чём оповещать** предлагает те, что подходят для платформы массива. Каждый строит полный монитор: запрос метрики, её фильтры по меткам, группировку по собственной метке объекта, критерий, который срабатывает, и критерий, который восстанавливает. Пороги — это отправные точки, которые можно изменить.
 
 Критерий срабатывает, только когда условие выполняется для **каждого** значения в его окне, кроме критериев шаблонов EMS для ONTAP: Harvest экспортирует событие для одного опроса, поэтому достаточно одного показания. Монитор, сработавший на пороге ёмкости, задержки, отставания или коэффициента, восстанавливается только на 10 % дальше этого порога, поэтому значение, колеблющееся у порога, не переключает состояние туда и обратно. Шаблоны оповещений, оборудования и подключений срабатывают, когда состояние видно на протяжении всего их 5-минутного окна, и восстанавливаются примерно через 5 минут после того, как оно исчезло.
 
@@ -297,6 +299,25 @@ OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 
 | High Write Latency | Производительность | Предупреждение | `hpewsapi_array_latency_usec` с фильтром `operation=write`, Avg, последние 15 минут | > 5000 мкс (5 мс) — запись хостов в среднем занимает более 5 мс по массиву; восстанавливается при ≤ 4500 |
 | High Controller CPU Utilization | Производительность | Предупреждение | `hpewsapi_array_cpu_busy_percent`, Avg, последние 15 минут | > 85 — пиковая загрузка CPU узла контроллера держится выше 85 %; восстанавливается при ≤ 76.5 |
 
+### Alletra 6000 / Nimble
+
+| Шаблон | Категория | Серьёзность | Что отслеживает | Срабатывает, когда |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Доступность | Критический | `hpenimble_array_info`, Count, последние 10 минут | Нет данных за всё окно — зонд перестал собирать данные группы массивов: её подключение не работает (страница в разделе **Подключения** сообщает почему), зонд отключён или порт 5392 перестал отвечать; восстанавливается, когда данные снова поступают |
+| Critical Nimble Alarm | Состояние системы хранения | Критический | `hpenimble_alarm_open` с фильтром `severity=critical`, Max по `description`, последние 10 минут | > 0 — у группы массивов есть открытый неподтверждённый критический сигнал тревоги. Один инцидент на сигнал тревоги; восстанавливается, когда сигнал тревоги подтверждён или закрыт |
+| Warning Nimble Alarm | Состояние системы хранения | Предупреждение | `hpenimble_alarm_open` с фильтром `severity=warning`, Max по `description`, последние 10 минут | > 0 — у группы массивов есть открытый неподтверждённый предупреждающий сигнал тревоги. Один инцидент на сигнал тревоги; восстанавливается, когда сигнал тревоги подтверждён или закрыт |
+| Controller Unhealthy | Оборудование | Критический | `hpenimble_controller_unhealthy`, Max по `component`, последние 10 минут | > 0 — контроллер сообщает о деградации или отказе, проблеме питания, вентилятора, перегреве или неисправности NVDIMM. Один инцидент на контроллер; восстанавливается, когда он снова исправен |
+| Controller Temperature Above 65 °C | Оборудование | Предупреждение | `hpenimble_controller_temperature_celsius`, Max по `component`, последние 10 минут | > 65 — датчик температуры контроллера держится выше 65 °C; восстанавливается при ≤ 58.5 |
+| Physical Drive Failed or Degraded | Оборудование | Критический | `hpenimble_disk_unhealthy`, Max по `component`, последние 10 минут | > 0 — физический SSD или HDD вышел из строя, неисправен или деградирован. Один инцидент на накопитель; восстанавливается после замены или восстановления исправности |
+| Drive Shelf Unhealthy | Оборудование | Критический | `hpenimble_shelf_unhealthy`, Max по `component`, последние 10 минут | > 0 — головная дисковая полка или полка расширения сообщает о неисправности блока питания, вентилятора, перегреве или ошибке корпуса. Один инцидент на полку; восстанавливается, когда она исправна |
+| Network or FC Port Down | Оборудование | Предупреждение | `hpenimble_port_offline`, Max по `component`, последние 10 минут | > 0 — настроенный интерфейс Ethernet или порт Fibre Channel потерял линк. Ненастроенные порты игнорируются. Один инцидент на порт; восстанавливается, когда линк поднят |
+| Array Capacity Above 80% | Ёмкость | Предупреждение | `hpenimble_array_capacity_used_percent`, Max, последние 15 минут | > 80 — занятая полезная ёмкость по группе превышает 80 %; восстанавливается при ≤ 72 |
+| Array Capacity Above 90% | Ёмкость | Критический | `hpenimble_array_capacity_used_percent`, Max, последние 15 минут | > 90 — занятая полезная ёмкость по группе превышает 90 %; восстанавливается при ≤ 81 |
+| Pool Capacity Above 85% | Ёмкость | Предупреждение | `hpenimble_pool_capacity_used_percent`, Max по `pool`, последние 15 минут | > 85 — пул хранения превышает 85 % полезной ёмкости. Один инцидент на пул; восстанавливается при ≤ 76.5 |
+| Replication Partner Unhealthy | Репликация | Критический | `hpenimble_partner_unhealthy`, Max по `partner`, последние 10 минут | > 0 — партнёр репликации недоступен, приостановлен или сообщает об ошибке синхронизации. Один инцидент на партнёра; восстанавливается, когда он доступен и синхронизируется |
+| High Read Latency | Производительность | Предупреждение | `hpenimble_array_latency_usec` с фильтром `operation=read`, Avg, последние 15 минут | > 10000 мкс (10 мс) — задержка чтения массива в среднем превышает 10 мс за 15 минут; восстанавливается при ≤ 9000 |
+| High Write Latency | Производительность | Предупреждение | `hpenimble_array_latency_usec` с фильтром `operation=write`, Avg, последние 15 минут | > 10000 мкс (10 мс) — задержка записи массива в среднем превышает 10 мс за 15 минут; восстанавливается при ≤ 9000 |
+
 **Серьёзность** — это метка, которую показывает список выбора. Инцидент и оповещение, которые создаёт шаблон, начинаются с самой высокой серьёзности инцидентов и оповещений вашего проекта; измените их в критерии.
 
 - **Array Stopped Reporting** считает серию идентификации платформы (`purefa_info` или `purefb_info`, которую каждая конечная точка, опрашиваемая агентом, экспортирует при каждом считывании, или `powermax_array_info`, которую записывает каждый сбор PowerMax); у PowerScale это `powerscale_cluster_health`, которую опрос кластера агентом отправляет каждую минуту. Когда данные перестают поступать, остальным шаблонам не с чем сравнивать, и они сохраняют свой последний статус, поэтому сообщает об этом именно этот шаблон.
@@ -330,6 +351,7 @@ OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 
 | `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждое открытое неподтверждённое оповещение уровня Minor или серьёзнее, о котором массив сообщает через WSAPI (значение 1), с метками `severity`, `component`, `message_code` и `description` |
 | `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 1, когда с массива были прочитаны данные производительности высокого разрешения System Reporter, и 0, когда они недоступны или не вернули выборок |
 | `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждую Common Provisioning Group, чьё состояние деградировано или в состоянии отказа (значение 1), по её метке `cpg` |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | Одна серия на каждый открытый неподтверждённый сигнал тревоги, сообщаемый через Nimble OS REST API (значение 1), уровня warning или critical, с метками `severity`, `category`, `object_name` и `description` |
 
 ### Ёмкость
 
@@ -381,6 +403,17 @@ OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 
 | `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Доля лимита роста (или выделенного размера пула) каждой Common Provisioning Group, занятая в данный момент, по её метке `cpg` |
 | `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Пространство, занятое в каждой Common Provisioning Group по пользовательским, снимочным и административным выделениям, по её метке `cpg` |
 | `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Общее пространство, выделенное каждой Common Provisioning Group, по её метке `cpg` |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Доля полезной ёмкости, занятая в данный момент сжатыми томами и снимками по группе, в процентах |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Общая полезная ёмкость хранения группы массивов, в байтах |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Физическая ёмкость, занятая сжатыми томами и снимками по группе, в байтах |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | Оставшаяся полезная ёмкость, доступная для новых записей по группе, в байтах |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Сжатая физическая ёмкость, занятая снимками по группе, в байтах |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Совокупный коэффициент сокращения данных за счёт дедупликации и сжатия по группе |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | Коэффициент потокового сжатия по группе |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | Коэффициент потоковой дедупликации по группе |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Доля полезной ёмкости каждого пула хранения, занятая в данный момент, по его метке `pool` |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Общая полезная ёмкость каждого пула хранения, по его метке `pool` |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Физическая ёмкость, занятая в каждом пуле хранения, по его метке `pool` |
 
 ### Производительность
 
@@ -455,6 +488,12 @@ OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 
 | `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, которые хосты читают с массива, из System Reporter |
 | `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, которые хосты записывают на массив, из System Reporter |
 | `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Пиковая загрузка CPU узлов контроллера по массиву, в процентах, из System Reporter |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | Взвешенная по IOPS средняя задержка чтения по массиву за последние 5 минут, в микросекундах |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | Взвешенная по IOPS средняя задержка записи по массиву за последние 5 минут, в микросекундах |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | Общее число операций I/O чтения в секунду по массиву за последние 5 минут |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | Общее число операций I/O записи в секунду по массиву за последние 5 минут |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Общая пропускная способность чтения по массиву за последние 5 минут, в байтах в секунду |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Общая пропускная способность записи по массиву за последние 5 минут, в байтах в секунду |
 
 ### Тома
 
@@ -530,6 +569,16 @@ OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 
 | `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, прочитанные с каждого виртуального тома, по его метке `volume` |
 | `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, записанные на каждый виртуальный том, по его метке `volume` |
 | `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Пространство, занятое каждым виртуальным томом по пользовательскому, снимочному и административному пространству, по его метке `volume` |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | Выделенный размер каждого тома, по его метке `volume` |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Сжатое физическое пространство, занятое каждым томом и его снимками, по его метке `volume` |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Сжатое пространство, занятое снимками каждого тома, по его метке `volume` |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Эффективный коэффициент сокращения данных для каждого тома, по его метке `volume` |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | Средняя 5-минутная задержка чтения для каждого тома, в микросекундах, по его метке `volume` |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | Средняя 5-минутная задержка записи для каждого тома, в микросекундах, по его метке `volume` |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | Средние 5-минутные IOPS чтения для каждого тома, по его метке `volume` |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | Средние 5-минутные IOPS записи для каждого тома, по его метке `volume` |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Средняя 5-минутная пропускная способность чтения для каждого тома, в байтах в секунду, по его метке `volume` |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Средняя 5-минутная пропускная способность записи для каждого тома, в байтах в секунду, по его метке `volume` |
 
 ### Хосты
 
@@ -541,6 +590,7 @@ OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | Операций чтения в секунду для каждого хоста |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | Операций записи в секунду для каждого хоста |
 | `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | Число активных путей инициаторов Fibre Channel и iSCSI, вошедших в систему для каждого хоста, по его метке `host` |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | Число инициаторов Fibre Channel или iSCSI, зарегистрированных в каждой группе инициаторов, по её метке `host` |
 
 ### Репликация
 
@@ -562,6 +612,7 @@ OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | Байты в секунду, которые каждая группа SRDF отправляет на свой удалённый массив, по её метке srdf_group |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | Среднее время, за которое реплицированная запись доходит до удалённого массива, для каждой группы SRDF в микросекундах, по её метке srdf_group |
 | `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждую группу Remote Copy, которая остановлена, в режиме failsafe или ведёт журнал, либо чей статус синхронизации — не синхронизирована или устарела (значение 1), по её метке `rcg` |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | Одна серия на каждого партнёра репликации, который недоступен, приостановлен или сообщает об ошибке синхронизации (значение 1), по его метке `partner` |
 
 ### Оборудование
 
@@ -640,6 +691,12 @@ OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 
 | `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Общее число операций ввода-вывода в секунду через каждый порт контроллера, по его метке `component` |
 | `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, прочитанные через каждый порт контроллера, по его метке `component` |
 | `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, записанные через каждый порт контроллера, по его метке `component` |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | Одна серия на каждый контроллер, состояние, питание, вентилятор, температура или батарея NVDIMM которого деградированы или вышли из строя (значение 1), по его метке `component` |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Наивысшее показание датчика температуры на каждом контроллере, в градусах Цельсия, по его метке `component` |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | Одна серия на каждый физический SSD или HDD, состояние или статус RAID которого — отказ, неисправность или деградация (значение 1), по его метке `component` |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Температура, сообщаемая для каждого физического накопителя, в градусах Цельсия, по его метке `component` |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | Одна серия на каждую дисковую полку, состояние корпуса, питания, вентиляторов или температуры которой деградировано или вышло из строя (значение 1), по её метке `component` |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | Одна серия на каждый настроенный интерфейс Ethernet или порт Fibre Channel, линк которого не работает (значение 1), по его метке `component` (ненастроенные порты игнорируются) |
 
 ### Файловые системы
 

@@ -9,6 +9,7 @@ El agente de Cabina de almacenamiento de OneUptime supervisa cabinas de almacena
 - [Supervisar varias cabinas](#supervisar-varias-cabinas): Un agente por cabina, en una sola máquina.
 - [Dell PowerMax](#dell-powermax): Sin agente: una sonda lee cada cabina detrás de Unisphere.
 - [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): Sin agente: una sonda lee la cabina a través de la Web Services API (WSAPI) de HPE.
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): Sin agente: una sonda lee el grupo de cabinas a través de la API REST de Nimble OS (puerto 5392).
 - [Solución de problemas](#solución-de-problemas): Un script de diagnóstico y los problemas habituales.
 :::
 
@@ -30,6 +31,8 @@ ONTAP no tiene un endpoint de métricas propio, así que el agente ejecuta junto
 **Dell PowerMax** (`dell.powermax`) no necesita agente: una sonda de OneUptime lee, con una cuenta de solo lectura, cada cabina que gestiona un Unisphere for PowerMax. Consulta [Dell PowerMax](#dell-powermax).
 
 **HPE 3PAR / Primera / Alletra** (`hpe.3par`) tampoco necesita agente: una sonda de OneUptime inicia sesión en la Web Services API de la cabina (WSAPI v1, `/api/v1`) con una cuenta `browse` de solo lectura. Consulta [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra).
+
+**HPE Alletra 6000 / Nimble** (`hpe.nimble`) tampoco necesita agente: una sonda de OneUptime inicia sesión en la API REST v1 de Nimble OS del grupo de cabinas (`/v1` en el puerto HTTPS `5392`) con una cuenta `guest` de solo lectura. Consulta [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble).
 
 Pure Storage pasó a llamarse **Everpure** en febrero de 2026. FlashArray, FlashBlade y Purity conservaron sus nombres, y también las métricas `purefa_*` y `purefb_*`, así que todo lo de esta página se aplica a las cabinas vendidas con cualquiera de los dos nombres.
 
@@ -527,6 +530,50 @@ La sonda lee los endpoints WSAPI v1 documentados (`/api/v1/system`, `/api/v1/cap
 - **Cada 5 o 10 minutos**: System Reporter escribe muestras de alta resolución cada 5 minutos, así que consultar cada 5 minutos (o cada 10 en **Más campos**) se alinea limpiamente con la cabina.
 - **Versiones anteriores de 3PAR OS**: si `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` o los endpoints de System Reporter devuelven `404` o `403`, la sonda registra una advertencia en la página de la conexión y sigue recopilando todos los endpoints compatibles.
 
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**, **HPE Alletra 5000** y **HPE Nimble Storage** (series AF, HF y CS con Nimble OS 5.0 o posterior) no necesitan agente ni exportador sidecar: una sonda de OneUptime inicia sesión directamente en la API REST v1 nativa de Nimble OS del grupo de cabinas (`/v1` en el puerto HTTPS **5392**) con una cuenta `guest` de solo lectura, recopila capacidad, inventario, rendimiento de volúmenes de 5 minutos, estado del hardware, socios de replicación y alarmas activas, y elimina su token de sesión al terminar.
+
+:::steps
+### Crear un usuario de solo lectura
+
+Conéctate por SSH a la IP de gestión del grupo Nimble como administrador (o abre **Administration → Security → Users** en la interfaz de Nimble) y crea un usuario dedicado con el rol integrado `guest` (u `operator`):
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### Conectar HPE Nimble
+
+Ve a **Productos → Infraestructura → Cabinas de almacenamiento → Conexiones** y haz clic en **Conectar HPE Nimble**. Introduce la dirección de gestión del grupo (`https://alletra6000.example.com:5392`; el puerto `5392` se añade automáticamente si se omite), el nombre de usuario y la contraseña, y elige la sonda.
+
+### Probar la conexión
+
+**Probar conexión** hace que la sonda inicie sesión a través de `/v1/tokens`, lea el grupo, las cabinas miembro, los pools y los volúmenes, y elimine su token de sesión. De forma predeterminada, las cabinas presentan un certificado autofirmado: la prueba lo muestra, y **Confiar en este certificado** pone su huella SHA-256 en el formulario. Comprueba primero la huella frente a la cabina con `cert --list` o `openssl s_client -connect <array>:5392`.
+
+### Ponerle nombre y conectar
+
+Ponle un nombre a la conexión, o conserva el nombre de host, y haz clic en **Conectar**. Su página muestra la primera recopilación en pocos minutos y enlaza directamente con el grupo de cabinas en **Cabinas de almacenamiento**.
+:::
+
+La sonda lee los endpoints de detalle de la API REST v1 de Nimble OS (`/v1/groups/detail`, `/v1/arrays/detail`, `/v1/pools/detail`, `/v1/volumes/detail`, `/v1/initiator_groups/detail`, `/v1/controllers/detail`, `/v1/disks/detail`, `/v1/shelves/detail`, `/v1/network_interfaces/detail`, `/v1/fibre_channel_ports/detail`, `/v1/replication_partners/detail` y `/v1/alarms/detail`) y escribe estas series:
+
+| Series | Qué contienen |
+| --- | --- |
+| `hpenimble_array_*` | El grupo de cabinas: su modelo, número de serie y versión de Nimble OS, la capacidad utilizable, usada, libre y de instantáneas, las tasas de reducción de datos, compresión y deduplicación, y la latencia ponderada por IOPS, IOPS y rendimiento de 5 minutos |
+| `hpenimble_alarm_open` | Una serie por cada alarma abierta no reconocida (valor 1), de advertencia o crítica, con las etiquetas `severity`, `category`, `object_name` y `description` |
+| `hpenimble_pool_*` | Cada pool de almacenamiento: su capacidad utilizable, bytes usados, porcentaje de utilización y recuento de volúmenes |
+| `hpenimble_volume_*` | Cada volumen: su tamaño aprovisionado, espacio comprimido usado y de instantáneas, tasa de reducción de datos y promedio de 5 minutos de latencia de lectura/escritura, IOPS y rendimiento |
+| `hpenimble_host_*` | Cada grupo de iniciadores: su protocolo de acceso (`FC` o `iSCSI`), recuento de iniciadores registrados y recuento de volúmenes asignados |
+| `hpenimble_controller_*` | Cada controlador activo o en espera: su estado de alimentación, ventiladores, temperatura y NVDIMM, temperatura máxima y `hpenimble_controller_unhealthy` mientras está degradado o fallido |
+| `hpenimble_disk_*` | Cada SSD o HDD físico: su tipo de medio, capacidad, ranura, estado RAID, temperatura y `hpenimble_disk_unhealthy` mientras está fallido, defectuoso o degradado |
+| `hpenimble_shelf_*` | Cada bandeja de unidades principal o de expansión: su estado de fuente de alimentación, ventiladores y temperatura, temperatura y `hpenimble_shelf_unhealthy` mientras está degradada o fallida |
+| `hpenimble_port_*` | Cada NIC Ethernet o puerto Fibre Channel: su estado de enlace, velocidad y `hpenimble_port_offline` mientras un puerto configurado en uso está caído |
+| `hpenimble_partner_*` | Cada socio de replicación: su nombre de host, tipo, detalle del error de sincronización y `hpenimble_partner_unhealthy` mientras está inalcanzable, en pausa o con fallos de sincronización |
+
+- **Cada 5 o 10 minutos**: Nimble OS mantiene estadísticas móviles de volumen de 5 minutos (`avg_stats_last_5mins`), así que consultar cada 5 minutos (o cada 10 en **Más campos**) se alinea limpiamente con la cabina.
+- **Grupos con escalado horizontal**: los grupos Nimble con varias cabinas se supervisan como un único grupo unificado, con los nombres de las cabinas miembro incluidos en las etiquetas de controladores, unidades, bandejas y puertos.
+
 ## Dell PowerScale
 
 El agente lee un clúster Dell PowerScale (Isilon) por SNMP, a partir de la ISILON-MIB de Dell, con el propio receptor SNMP del colector: sin token de API, y no se ejecuta nada junto al colector. Un clúster es una cabina de almacenamiento, y sus nodos, cuotas, discos, sensores y puertos son su inventario.
@@ -670,7 +717,11 @@ Unisphere no recopila el rendimiento de la cabina, o a la cuenta le falta **Perf
 :::
 
 :::details Una conexión de HPE 3PAR, Primera o Alletra rechaza el inicio de sesión o no muestra rendimiento
-Comprueba que WSAPI está ejecutándose en la cabina con `showwsapi` y verifica el puerto: Primera y Alletra 9000 escuchan en HTTPS **443** de forma predeterminada, mientras que 3PAR StoreServ escucha en HTTPS **8080** (`https://<array>:8080`). Concede al usuario el rol integrado `browse` en todos los dominios. Si aparece el inventario sin gráficas de latencia, IOPS ni CPU, confirma que System Reporter está habilitado en la cabina; **HPE Alletra 6000 / 5000** ejecuta Nimble OS en lugar de WSAPI y no es compatible con esta conexión.
+Comprueba que WSAPI está ejecutándose en la cabina con `showwsapi` y verifica el puerto: Primera y Alletra 9000 escuchan en HTTPS **443** de forma predeterminada, mientras que 3PAR StoreServ escucha en HTTPS **8080** (`https://<array>:8080`). Concede al usuario el rol integrado `browse` en todos los dominios. Si aparece el inventario sin gráficas de latencia, IOPS ni CPU, confirma que System Reporter está habilitado en la cabina; **HPE Alletra 6000 / 5000** ejecuta Nimble OS en lugar de WSAPI — conéctala mediante [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble) en su lugar.
+:::
+
+:::details Una conexión de HPE Alletra 6000 o Nimble falla en el puerto 5392
+Apunta la conexión a la **IP de gestión del grupo** de Nimble (no a la IP de soporte de un controlador ni a una IP de subred de datos) y permite HTTPS TCP **5392** desde la sonda. Confirma que la cuenta tiene el rol integrado `guest` u `operator` y no está bloqueada. Los certificados autofirmados son normales: haz clic en **Probar conexión** para inspeccionar y confiar en la huella SHA-256.
 :::
 
 ## Próximos pasos

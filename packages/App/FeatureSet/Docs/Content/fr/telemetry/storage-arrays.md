@@ -9,6 +9,7 @@ L'agent Baie de stockage de OneUptime surveille les baies de stockage : capacit�
 - [Surveiller plusieurs baies](#surveiller-plusieurs-baies): Un agent par baie, sur une seule machine.
 - [Dell PowerMax](#dell-powermax): Aucun agent : une sonde lit chaque baie derrière Unisphere.
 - [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): Aucun agent : une sonde lit la baie via la Web Services API (WSAPI) de HPE.
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): Aucun agent : une sonde lit le groupe de baies via l'API REST de Nimble OS (port 5392).
 - [Dépannage](#dépannage): Un script de diagnostic, et les problèmes habituels.
 :::
 
@@ -30,6 +31,8 @@ ONTAP n'a pas d'endpoint de métriques qui lui soit propre : l'agent exécute do
 **Dell PowerMax** (`dell.powermax`) n'a besoin d'aucun agent : une sonde OneUptime lit, avec un compte en lecture seule, chaque baie que gère un Unisphere for PowerMax. Voir [Dell PowerMax](#dell-powermax).
 
 **HPE 3PAR / Primera / Alletra** (`hpe.3par`) n'a pas non plus besoin d'agent : une sonde OneUptime se connecte à la Web Services API de la baie (WSAPI v1, `/api/v1`) avec un compte `browse` en lecture seule. Voir [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra).
+
+**HPE Alletra 6000 / Nimble** (`hpe.nimble`) n'a pas non plus besoin d'agent : une sonde OneUptime se connecte à l'API REST v1 de Nimble OS du groupe de baies (`/v1` sur le port HTTPS `5392`) avec un compte `guest` en lecture seule. Voir [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble).
 
 Pure Storage a pris le nom **Everpure** en février 2026. FlashArray, FlashBlade et Purity ont gardé leur nom, tout comme les métriques `purefa_*` et `purefb_*` : tout ce qui figure sur cette page s'applique donc aux baies vendues sous l'un ou l'autre nom.
 
@@ -527,6 +530,50 @@ La sonde lit les endpoints WSAPI v1 documentés (`/api/v1/system`, `/api/v1/capa
 - **Toutes les 5 ou 10 minutes** : System Reporter enregistre des échantillons haute résolution toutes les 5 minutes ; une interrogation toutes les 5 minutes (ou toutes les 10 minutes sous **Plus de champs**) s'aligne donc proprement sur la baie.
 - **Versions plus anciennes de 3PAR OS** : si `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` ou les endpoints System Reporter renvoient `404` ou `403`, la sonde enregistre un avertissement sur la page de la connexion et continue de collecter tous les endpoints pris en charge.
 
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**, **HPE Alletra 5000** et **HPE Nimble Storage** (séries AF, HF et CS exécutant Nimble OS 5.0 ou ultérieur) n'ont besoin d'aucun agent ni d'exportateur sidecar : une sonde OneUptime se connecte directement à l'API REST v1 native de Nimble OS du groupe de baies (`/v1` sur le port HTTPS **5392**) avec un compte `guest` en lecture seule, collecte la capacité, l'inventaire, les performances des volumes sur 5 minutes, la santé matérielle, les partenaires de réplication et les alarmes actives, puis supprime son jeton de session une fois terminé.
+
+:::steps
+### Créer un utilisateur en lecture seule
+
+Connectez-vous en SSH à l'IP d'administration du groupe Nimble en tant qu'administrateur (ou ouvrez **Administration → Security → Users** dans l'interface Nimble) et créez un utilisateur dédié doté du rôle intégré `guest` (ou `operator`) :
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### Connecter HPE Nimble
+
+Allez dans **Produits → Infrastructure → Baies de stockage → Connexions** et cliquez sur **Connecter HPE Nimble**. Saisissez l'adresse d'administration du groupe (`https://alletra6000.example.com:5392` ; le port `5392` est ajouté automatiquement s'il est omis), le nom d'utilisateur et le mot de passe, puis choisissez la sonde.
+
+### Tester la connexion
+
+**Tester la connexion** fait se connecter la sonde via `/v1/tokens`, lire le groupe, les baies membres, les pools et les volumes, puis supprimer son jeton de session. Par défaut, les baies présentent un certificat auto-signé : le test l'affiche, et **Approuver ce certificat** reporte son empreinte SHA-256 dans le formulaire. Comparez d'abord l'empreinte à celle de la baie avec `cert --list` ou `openssl s_client -connect <array>:5392`.
+
+### Nommer et connecter
+
+Nommez la connexion, ou gardez le nom d'hôte, et cliquez sur **Connecter**. Sa page affiche la première collecte en quelques minutes et renvoie directement vers le groupe de baies dans **Baies de stockage**.
+:::
+
+La sonde lit les endpoints de détail de l'API REST v1 de Nimble OS (`/v1/groups/detail`, `/v1/arrays/detail`, `/v1/pools/detail`, `/v1/volumes/detail`, `/v1/initiator_groups/detail`, `/v1/controllers/detail`, `/v1/disks/detail`, `/v1/shelves/detail`, `/v1/network_interfaces/detail`, `/v1/fibre_channel_ports/detail`, `/v1/replication_partners/detail` et `/v1/alarms/detail`) et écrit ces séries :
+
+| Séries | Ce qu'elles contiennent |
+| --- | --- |
+| `hpenimble_array_*` | Le groupe de baies : son modèle, son numéro de série et sa version de Nimble OS, ses capacités utilisable, utilisée, libre et de snapshots, ses taux de réduction de données, de compression et de déduplication, ainsi que sa latence pondérée par IOPS, ses IOPS et son débit sur 5 minutes |
+| `hpenimble_alarm_open` | Une série par alarme ouverte non acquittée (valeur 1), d'avertissement ou critique, avec les labels `severity`, `category`, `object_name` et `description` |
+| `hpenimble_pool_*` | Chaque pool de stockage : sa capacité utilisable, ses octets utilisés, son pourcentage d'utilisation et son nombre de volumes |
+| `hpenimble_volume_*` | Chaque volume : sa taille provisionnée, son espace compressé utilisé et de snapshots, son taux de réduction de données, ainsi que sa latence, ses IOPS et son débit moyens en lecture/écriture sur 5 minutes |
+| `hpenimble_host_*` | Chaque groupe d'initiateurs : son protocole d'accès (`FC` ou `iSCSI`), son nombre d'initiateurs enregistrés et son nombre de volumes mappés |
+| `hpenimble_controller_*` | Chaque contrôleur actif ou en veille : la santé de son alimentation, de ses ventilateurs, thermique et NVDIMM, sa température maximale, et `hpenimble_controller_unhealthy` tant qu'il est dégradé ou en échec |
+| `hpenimble_disk_*` | Chaque disque physique SSD ou HDD : son type de support, sa capacité, son emplacement, sa santé RAID, sa température, et `hpenimble_disk_unhealthy` tant qu'il est en échec, défectueux ou dégradé |
+| `hpenimble_shelf_*` | Chaque tiroir de disques principal ou d'extension : l'état de son alimentation, de ses ventilateurs et thermique, sa température, et `hpenimble_shelf_unhealthy` tant qu'il est dégradé ou en échec |
+| `hpenimble_port_*` | Chaque carte réseau Ethernet ou port Fibre Channel : son état de liaison, sa vitesse, et `hpenimble_port_offline` tant qu'un port configuré en cours d'utilisation est hors ligne |
+| `hpenimble_partner_*` | Chaque partenaire de réplication : son nom d'hôte, son type, les détails de son erreur de synchronisation, et `hpenimble_partner_unhealthy` tant qu'il est injoignable, en pause ou en échec de synchronisation |
+
+- **Toutes les 5 ou 10 minutes** : Nimble OS maintient des statistiques de volume glissantes sur 5 minutes (`avg_stats_last_5mins`) ; une interrogation toutes les 5 minutes (ou toutes les 10 minutes sous **Plus de champs**) s'aligne donc proprement sur la baie.
+- **Groupes scale-out** : les groupes Nimble multi-baies sont surveillés comme un seul groupe de baies unifié, les noms des baies membres étant inclus dans les labels de contrôleur, de disque, de tiroir et de port.
+
 ## Dell PowerScale
 
 L'agent lit un cluster Dell PowerScale (Isilon) en SNMP, à partir de l'ISILON-MIB de Dell, avec le récepteur SNMP propre au collecteur : aucun jeton d'API, et rien ne tourne à côté du collecteur. Un cluster est une baie de stockage, et ses nœuds, quotas, disques, capteurs et ports forment son inventaire.
@@ -670,7 +717,11 @@ Unisphere ne collecte aucune performance pour la baie, ou il manque **PerfMonito
 :::
 
 :::details Une connexion HPE 3PAR, Primera ou Alletra refuse la connexion ou n'affiche aucune performance
-Vérifiez que WSAPI fonctionne sur la baie avec `showwsapi` et contrôlez le port : Primera et Alletra 9000 écoutent par défaut sur HTTPS **443**, tandis que 3PAR StoreServ écoute sur HTTPS **8080** (`https://<array>:8080`). Attribuez à l'utilisateur le rôle intégré `browse` sur tous les domaines. Si l'inventaire apparaît sans graphiques de latence, d'IOPS ou de CPU, vérifiez que System Reporter est activé sur la baie ; **HPE Alletra 6000 / 5000** exécute Nimble OS plutôt que WSAPI et n'est pas pris en charge par cette connexion.
+Vérifiez que WSAPI fonctionne sur la baie avec `showwsapi` et contrôlez le port : Primera et Alletra 9000 écoutent par défaut sur HTTPS **443**, tandis que 3PAR StoreServ écoute sur HTTPS **8080** (`https://<array>:8080`). Attribuez à l'utilisateur le rôle intégré `browse` sur tous les domaines. Si l'inventaire apparaît sans graphiques de latence, d'IOPS ou de CPU, vérifiez que System Reporter est activé sur la baie ; **HPE Alletra 6000 / 5000** exécute Nimble OS plutôt que WSAPI — connectez-le plutôt via [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble).
+:::
+
+:::details Une connexion HPE Alletra 6000 ou Nimble échoue sur le port 5392
+Pointez la connexion sur l'**IP d'administration du groupe** Nimble (pas sur une IP de support de contrôleur ni une IP de sous-réseau de données) et autorisez HTTPS TCP **5392** depuis la sonde. Vérifiez que le compte possède le rôle intégré `guest` ou `operator` et qu'il n'est pas verrouillé. Les certificats auto-signés sont normaux : cliquez sur **Tester la connexion** pour inspecter et approuver l'empreinte SHA-256.
 :::
 
 ## Étapes suivantes

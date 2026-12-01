@@ -9,6 +9,7 @@ OneUptime の ストレージアレイ エージェントは、ストレージ�
 - [複数のアレイを監視する](#複数のアレイを監視する): アレイごとにエージェントを 1 つ、1 台のマシンで。
 - [Dell PowerMax](#dell-powermax): エージェント不要。プローブが Unisphere の配下にあるすべてのアレイを読み取ります。
 - [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): エージェント不要。プローブが HPE の Web Services API (WSAPI) 経由でアレイを読み取ります。
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): エージェント不要。プローブが Nimble OS REST API (ポート 5392) 経由でアレイグループを読み取ります。
 - [トラブルシューティング](#トラブルシューティング): 診断スクリプトと、よくある問題。
 :::
 
@@ -30,6 +31,8 @@ ONTAP には独自のメトリクスエンドポイントがないため、エ�
 **Dell PowerMax** (`dell.powermax`) にはエージェントが不要です。OneUptime のプローブが読み取り専用アカウントで、Unisphere for PowerMax が管理するすべてのアレイを読み取ります。[Dell PowerMax](#dell-powermax) を参照してください。
 
 **HPE 3PAR / Primera / Alletra** (`hpe.3par`) にもエージェントが不要です。OneUptime のプローブがアレイの Web Services API (WSAPI v1、`/api/v1`) に読み取り専用の `browse` アカウントでログインします。[HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra) を参照してください。
+
+**HPE Alletra 6000 / Nimble** (`hpe.nimble`) にもエージェントが不要です。OneUptime のプローブがアレイグループの Nimble OS REST API v1 (`/v1`、HTTPS ポート `5392`) に読み取り専用の `guest` アカウントでログインします。[HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble) を参照してください。
 
 Pure Storage は 2026 年 2 月に社名を **Everpure** に変更しました。FlashArray、FlashBlade、Purity は名前を変えず、`purefa_*` と `purefb_*` のメトリクスも同じなので、このページの内容はどちらの名前で販売されたアレイにも当てはまります。
 
@@ -527,6 +530,50 @@ createuser -c <password> oneuptime all browse
 - **5 分または 10 分ごと**: System Reporter は 5 分間隔の高解像度サンプルを書き込むため、5 分ごと (または **その他の項目** の下で 10 分ごと) のポーリングがアレイと綺麗に一致します。
 - **古い 3PAR OS リリース**: `/api/v1/nodes`、`/api/v1/physicaldisks`、`/api/v1/remotecopygroups`、または System Reporter のエンドポイントが `404` または `403` を返した場合、プローブは接続のページに警告を記録し、サポートされているほかのすべてのエンドポイントを引き続き収集します。
 
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**、**HPE Alletra 5000**、および **HPE Nimble Storage** (Nimble OS 5.0 以降を実行する AF、HF、CS シリーズ) にはエージェントもサイドカーエクスポーターも不要です。OneUptime のプローブがアレイグループ固有の Nimble OS REST API v1 (`/v1`、HTTPS ポート **5392**) に読み取り専用の `guest` アカウントで直接ログインし、容量、インベントリ、5 分間のボリュームパフォーマンス、ハードウェアヘルス、レプリケーションパートナー、アクティブなアラームを収集して、完了後にセッショントークンを削除します。
+
+:::steps
+### 読み取り専用ユーザーを作成する
+
+管理者として Nimble グループの管理 IP に SSH 接続し (または Nimble UI で **Administration → Security → Users** を開き)、組み込みの `guest` ロール (または `operator`) を持つ専用ユーザーを作成します:
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### HPE Nimble を接続する
+
+**製品 → インフラストラクチャ → ストレージアレイ → 接続** に移動し、**HPE Nimble を接続** をクリックします。グループの管理アドレス (`https://alletra6000.example.com:5392`。省略時はポート `5392` が自動追加されます)、ユーザー名、パスワードを入力し、プローブを選びます。
+
+### 接続をテストする
+
+**接続をテスト** を使うと、プローブが `/v1/tokens` 経由でログインし、グループ、メンバーアレイ、プール、ボリュームを読み取ってからセッショントークンを削除します。アレイは既定で自己署名証明書を提示します。テストにその証明書が表示され、**この証明書を信頼** でその SHA-256 フィンガープリントがフォームに入ります。先に `cert --list` または `openssl s_client -connect <array>:5392` でアレイのフィンガープリントと照合してください。
+
+### 名前を付けて接続する
+
+接続に名前を付けるか、ホスト名のままにして、**接続** をクリックします。接続のページには、数分以内に最初の収集が表示され、**ストレージアレイ** のアレイグループへ直接リンクします。
+:::
+
+プローブは Nimble OS REST API v1 の詳細エンドポイント (`/v1/groups/detail`、`/v1/arrays/detail`、`/v1/pools/detail`、`/v1/volumes/detail`、`/v1/initiator_groups/detail`、`/v1/controllers/detail`、`/v1/disks/detail`、`/v1/shelves/detail`、`/v1/network_interfaces/detail`、`/v1/fibre_channel_ports/detail`、`/v1/replication_partners/detail`、および `/v1/alarms/detail`) を読み取り、以下のシリーズを書き込みます:
+
+| シリーズ | 格納される内容 |
+| --- | --- |
+| `hpenimble_array_*` | アレイグループ: モデル、シリアル番号、Nimble OS バージョン、使用可能・使用済み・空き・スナップショット容量、データ削減率・圧縮率・重複排除率、5 分間の IOPS 加重平均レイテンシ、IOPS、スループット |
+| `hpenimble_alarm_open` | オープンな未確認アラーム (警告または重大) ごとに 1 シリーズ (値は 1)。`severity`、`category`、`object_name`、`description` ラベル付き |
+| `hpenimble_pool_*` | 各ストレージプール: 使用可能容量、使用済みバイト数、使用率 (パーセント)、ボリューム数 |
+| `hpenimble_volume_*` | 各ボリューム: プロビジョニングサイズ、圧縮後の使用済み容量およびスナップショット容量、データ削減率、5 分間平均の読み取り/書き込みレイテンシ、IOPS、スループット |
+| `hpenimble_host_*` | 各イニシエーターグループ: アクセスプロトコル (`FC` または `iSCSI`)、登録済みイニシエーター数、マップ済みボリューム数 |
+| `hpenimble_controller_*` | 各アクティブまたはスタンバイコントローラー: 電源、ファン、温度、NVDIMM のヘルス、最高温度、および劣化または障害中の `hpenimble_controller_unhealthy` |
+| `hpenimble_disk_*` | 各物理 SSD または HDD: メディアタイプ、容量、スロット、RAID ヘルス、温度、および障害・故障・劣化中の `hpenimble_disk_unhealthy` |
+| `hpenimble_shelf_*` | 各ヘッドまたは拡張ドライブシェルフ: PSU、ファン、温度のステータス、温度、および劣化または障害中の `hpenimble_shelf_unhealthy` |
+| `hpenimble_port_*` | 各 Ethernet NIC または Fibre Channel ポート: リンク状態、速度、および使用中の構成済みポートがダウンしている間の `hpenimble_port_offline` |
+| `hpenimble_partner_*` | 各レプリケーションパートナー: ホスト名、種別、同期エラー詳細、および到達不能・一時停止・同期エラー中の `hpenimble_partner_unhealthy` |
+
+- **5 分または 10 分ごと**: Nimble OS は 5 分間のローリングボリューム統計 (`avg_stats_last_5mins`) を保持しているため、5 分ごと (または **その他の項目** の下で 10 分ごと) のポーリングがアレイと綺麗に一致します。
+- **スケールアウトグループ**: 複数アレイの Nimble グループは 1 つの統合アレイグループとして監視され、コントローラー、ドライブ、シェルフ、ポートのラベルにメンバーアレイ名が含まれます。
+
 ## Dell PowerScale
 
 エージェントは Dell PowerScale (Isilon) クラスターを、Dell の ISILON-MIB から SNMP で、Collector 自身の SNMP レシーバーで読み取ります。API トークンは不要で、Collector の横では何も動きません。一つのクラスターが一つのストレージアレイで、そのノード、クォータ、ドライブ、センサー、ポートがインベントリになります。
@@ -670,7 +717,11 @@ Unisphere がアレイのパフォーマンスを収集していないか、ア�
 :::
 
 :::details HPE 3PAR、Primera、または Alletra の接続でログインが拒否される、またはパフォーマンスが表示されない
-`showwsapi` でアレイ上で WSAPI が動作していることを確認し、ポートをチェックしてください。Primera と Alletra 9000 は既定で HTTPS **443** を待ち受け、3PAR StoreServ は HTTPS **8080** (`https://<array>:8080`) を待ち受けます。すべてのドメインで組み込みの `browse` ロールをユーザーに付与してください。レイテンシ、IOPS、CPU のグラフなしでインベントリだけが表示される場合は、アレイで System Reporter が有効になっていることを確認してください。**HPE Alletra 6000 / 5000** は WSAPI ではなく Nimble OS を実行しているため、この接続ではサポートされません。
+`showwsapi` でアレイ上で WSAPI が動作していることを確認し、ポートをチェックしてください。Primera と Alletra 9000 は既定で HTTPS **443** を待ち受け、3PAR StoreServ は HTTPS **8080** (`https://<array>:8080`) を待ち受けます。すべてのドメインで組み込みの `browse` ロールをユーザーに付与してください。レイテンシ、IOPS、CPU のグラフなしでインベントリだけが表示される場合は、アレイで System Reporter が有効になっていることを確認してください。**HPE Alletra 6000 / 5000** は WSAPI ではなく Nimble OS を実行しているため、代わりに [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble) を使用して接続してください。
+:::
+
+:::details HPE Alletra 6000 または Nimble の接続がポート 5392 で失敗する
+接続先には Nimble の **グループ管理 IP** (コントローラーのサポート IP やデータサブネット IP ではなく) を指定し、プローブから HTTPS TCP **5392** へのアクセスを許可してください。アカウントに組み込みの `guest` または `operator` ロールが付与されており、ロックされていないことを確認してください。自己署名証明書は正常です。**接続をテスト** をクリックして SHA-256 フィンガープリントを確認し、信頼してください。
 :::
 
 ## 次のステップ

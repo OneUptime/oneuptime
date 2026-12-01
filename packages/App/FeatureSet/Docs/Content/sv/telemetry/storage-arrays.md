@@ -9,6 +9,7 @@ OneUptimes Lagringsarray-agent övervakar lagringsarrayer: kapacitet och datared
 - [Övervaka flera arrayer](#övervaka-flera-arrayer): En agent per array, på en maskin.
 - [Dell PowerMax](#dell-powermax): Ingen agent: en sond läser varje array bakom Unisphere.
 - [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): Ingen agent: en sond läser arrayen via HPE:s Web Services API (WSAPI).
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): Ingen agent: en sond läser arraygruppen via Nimble OS REST API (port 5392).
 - [Felsökning](#felsökning): Ett diagnosskript, och de vanliga problemen.
 :::
 
@@ -30,6 +31,8 @@ ONTAP har ingen egen slutpunkt för mätvärden, så agenten kör NetApps export
 **Dell PowerMax** (`dell.powermax`) behöver ingen agent: en OneUptime-sond läser med ett skrivskyddat konto varje array som en Unisphere for PowerMax hanterar. Se [Dell PowerMax](#dell-powermax).
 
 **HPE 3PAR / Primera / Alletra** (`hpe.3par`) behöver inte heller någon agent: en OneUptime-sond loggar in i arrayens Web Services API (WSAPI v1, `/api/v1`) med ett skrivskyddat `browse`-konto. Se [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra).
+
+**HPE Alletra 6000 / Nimble** (`hpe.nimble`) behöver inte heller någon agent: en OneUptime-sond loggar in i arraygruppens Nimble OS REST API v1 (`/v1` på HTTPS-port `5392`) med ett skrivskyddat `guest`-konto. Se [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble).
 
 Pure Storage bytte namn till **Everpure** i februari 2026. FlashArray, FlashBlade och Purity behöll sina namn, liksom mätvärdena `purefa_*` och `purefb_*`, så allt på den här sidan gäller arrayer som säljs under båda namnen.
 
@@ -527,6 +530,50 @@ Sonden läser de dokumenterade WSAPI v1-slutpunkterna (`/api/v1/system`, `/api/v
 - **Var 5:e eller 10:e minut**: System Reporter skriver högupplösta 5-minutersprov, så avfrågning var 5:e minut (eller var 10:e under **Fler fält**) stämmer väl med arrayen.
 - **Äldre versioner av 3PAR OS**: om `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` eller System Reporter-slutpunkter returnerar `404` eller `403`, sparar sonden en varning på anslutningens sida och samlar ändå in alla slutpunkter som stöds.
 
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**, **HPE Alletra 5000** och **HPE Nimble Storage** (AF-, HF- och CS-serierna med Nimble OS 5.0 eller senare) behöver ingen agent eller sidecar-exportör: en OneUptime-sond loggar in direkt i arraygruppens inbyggda Nimble OS REST API v1 (`/v1` på HTTPS-port **5392**) med ett skrivskyddat `guest`-konto, samlar in kapacitet, inventarie, 5-minuters volymprestanda, hårdvaruhälsa, replikeringspartner och aktiva larm, och tar bort sin sessionstoken när den är klar.
+
+:::steps
+### Skapa en skrivskyddad användare
+
+Anslut via SSH till Nimble-gruppens administrations-IP som administratör (eller öppna **Administration → Security → Users** i Nimble-gränssnittet) och skapa en dedikerad användare med den inbyggda rollen `guest` (eller `operator`):
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### Anslut HPE Nimble
+
+Gå till **Produkter → Infrastruktur → Lagringsarrayer → Anslutningar** och klicka på **Anslut HPE Nimble**. Ange gruppens administrationsadress (`https://alletra6000.example.com:5392`; port `5392` läggs till automatiskt om den utelämnas), användarnamnet och lösenordet, och välj sonden.
+
+### Testa anslutningen
+
+**Testa anslutningen** låter sonden logga in via `/v1/tokens`, läsa gruppen, medlemsarrayer, pooler och volymer och sedan ta bort sin sessionstoken. Arrayer presenterar som standard ett självsignerat certifikat: testet visar det, och **Lita på det här certifikatet** för in dess SHA-256-fingeravtryck i formuläret. Jämför först fingeravtrycket mot arrayen med `cert --list` eller `openssl s_client -connect <array>:5392`.
+
+### Namnge och anslut
+
+Namnge anslutningen, eller behåll värdnamnet, och klicka på **Anslut**. Dess sida visar den första insamlingen inom några minuter och länkar direkt till arraygruppen i **Lagringsarrayer**.
+:::
+
+Sonden läser detaljslutpunkterna i Nimble OS REST API v1 (`/v1/groups/detail`, `/v1/arrays/detail`, `/v1/pools/detail`, `/v1/volumes/detail`, `/v1/initiator_groups/detail`, `/v1/controllers/detail`, `/v1/disks/detail`, `/v1/shelves/detail`, `/v1/network_interfaces/detail`, `/v1/fibre_channel_ports/detail`, `/v1/replication_partners/detail` och `/v1/alarms/detail`) och skriver dessa serier:
+
+| Serier | Vad de innehåller |
+| --- | --- |
+| `hpenimble_array_*` | Arraygruppen: modell, serienummer och Nimble OS-version, användbar, använd, ledig och snapshot-kapacitet, datareduktions-, komprimerings- och dedupliceringskvoter samt 5-minuters IOPS-viktad latens, IOPS och genomströmning |
+| `hpenimble_alarm_open` | En serie per öppet obekräftat larm (värde 1), varning eller kritiskt, med etiketterna `severity`, `category`, `object_name` och `description` |
+| `hpenimble_pool_*` | Varje lagringspool: användbar kapacitet, använda byte, utnyttjandegrad i procent och antal volymer |
+| `hpenimble_volume_*` | Varje volym: tilldelad storlek, komprimerat använt utrymme och snapshot-utrymme, datareduktionskvot samt 5-minuters genomsnittlig läs-/skrivlatens, IOPS och genomströmning |
+| `hpenimble_host_*` | Varje initiatorgrupp: åtkomstprotokoll (`FC` eller `iSCSI`), antal registrerade initiatorer och antal mappade volymer |
+| `hpenimble_controller_*` | Varje aktiv eller standby-styrenhet: hälsa för strömförsörjning, fläktar, temperatur och NVDIMM, högsta temperatur samt `hpenimble_controller_unhealthy` medan den är degraderad eller trasig |
+| `hpenimble_disk_*` | Varje fysisk SSD eller HDD: mediatyp, kapacitet, kortplats, RAID-hälsa, temperatur samt `hpenimble_disk_unhealthy` medan den är trasig, felaktig eller degraderad |
+| `hpenimble_shelf_*` | Varje huvud- eller expansionsdiskhylla: status för nätaggregat, fläktar och temperatur, temperatur samt `hpenimble_shelf_unhealthy` medan den är degraderad eller trasig |
+| `hpenimble_port_*` | Varje Ethernet-nätverksgränssnitt eller Fibre Channel-port: länkstatus, hastighet samt `hpenimble_port_offline` medan en konfigurerad port i bruk är nere |
+| `hpenimble_partner_*` | Varje replikeringspartner: värdnamn, typ, detaljer om synkroniseringsfel samt `hpenimble_partner_unhealthy` medan den inte kan nås, är pausad eller misslyckas med synkronisering |
+
+- **Var 5:e eller 10:e minut**: Nimble OS för löpande 5-minuters volymstatistik (`avg_stats_last_5mins`), så avfrågning var 5:e minut (eller var 10:e under **Fler fält**) stämmer väl med arrayen.
+- **Utskalade grupper**: Nimble-grupper med flera arrayer övervakas som en enhetlig arraygrupp, med medlemsarrayernas namn inkluderade i etiketterna för styrenheter, diskar, hyllor och portar.
+
 ## Dell PowerScale
 
 Agenten läser ett Dell PowerScale-kluster (Isilon) över SNMP, från Dells ISILON-MIB, med collectorns egen SNMP-mottagare: ingen API-token, och inget körs bredvid collectorn. Ett kluster är en lagringsarray, och dess noder, kvoter, diskar, sensorer och portar är dess inventarie.
@@ -670,7 +717,11 @@ Unisphere samlar inte in prestanda för arrayen, eller så saknar kontot **PerfM
 :::
 
 :::details En HPE 3PAR-, Primera- eller Alletra-anslutning nekar inloggning eller visar ingen prestanda
-Kontrollera att WSAPI körs på arrayen med `showwsapi` och kontrollera porten: Primera och Alletra 9000 lyssnar på HTTPS **443** som standard, medan 3PAR StoreServ lyssnar på HTTPS **8080** (`https://<array>:8080`). Ge användaren den inbyggda rollen `browse` över alla domäner. Om inventariet visas utan diagram för latens, IOPS eller CPU, bekräfta att System Reporter är påslaget på arrayen; **HPE Alletra 6000 / 5000** kör Nimble OS i stället för WSAPI och stöds inte av den här anslutningen.
+Kontrollera att WSAPI körs på arrayen med `showwsapi` och kontrollera porten: Primera och Alletra 9000 lyssnar på HTTPS **443** som standard, medan 3PAR StoreServ lyssnar på HTTPS **8080** (`https://<array>:8080`). Ge användaren den inbyggda rollen `browse` över alla domäner. Om inventariet visas utan diagram för latens, IOPS eller CPU, bekräfta att System Reporter är påslaget på arrayen; **HPE Alletra 6000 / 5000** kör Nimble OS i stället för WSAPI — anslut den via [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble) i stället.
+:::
+
+:::details En HPE Alletra 6000- eller Nimble-anslutning misslyckas på port 5392
+Peka anslutningen mot Nimbles **gruppadministrations-IP** (inte en styrenhets support-IP eller ett datasubnäts IP) och tillåt HTTPS TCP **5392** från sonden. Bekräfta att kontot har den inbyggda rollen `guest` eller `operator` och inte är låst. Självsignerade certifikat är normalt: klicka på **Testa anslutningen** för att granska och lita på SHA-256-fingeravtrycket.
 :::
 
 ## Nästa steg

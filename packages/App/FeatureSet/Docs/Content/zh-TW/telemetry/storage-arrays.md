@@ -9,6 +9,7 @@ OneUptime Storage Array 代理程式會監控儲存陣列：容量和資料縮�
 - [監控多個陣列](#監控多個陣列): 每個陣列一個代理程式，都在同一台機器上。
 - [Dell PowerMax](#dell-powermax): 無需代理程式：探測器會讀取 Unisphere 背後的所有陣列。
 - [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): 無需代理程式：探測器會透過 HPE 的 Web Services API (WSAPI) 讀取陣列。
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): 無需代理程式：探測器會透過 Nimble OS REST API（連接埠 5392）讀取陣列群組。
 - [疑難排解](#疑難排解): 一個診斷指令碼，以及常見問題。
 :::
 
@@ -30,6 +31,8 @@ ONTAP 沒有自己的指標端點，因此代理程式會在 Collector 旁邊執
 **Dell PowerMax**（`dell.powermax`）無需代理程式：OneUptime 探測器會使用唯讀帳戶讀取 Unisphere for PowerMax 管理的所有陣列。請參閱 [Dell PowerMax](#dell-powermax)。
 
 **HPE 3PAR / Primera / Alletra**（`hpe.3par`）同樣無需代理程式：OneUptime 探測器會登入陣列的 Web Services API（WSAPI v1，`/api/v1`），使用唯讀的 `browse` 帳戶讀取資料。請參閱 [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra)。
+
+**HPE Alletra 6000 / Nimble**（`hpe.nimble`）同樣無需代理程式：OneUptime 探測器會登入陣列群組的 Nimble OS REST API v1（`/v1`，位於 HTTPS 連接埠 `5392`），使用唯讀的 `guest` 帳戶。請參閱 [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble)。
 
 Pure Storage 於 2026 年 2 月更名為 **Everpure**。FlashArray、FlashBlade 和 Purity 保留了原名，`purefa_*` 和 `purefb_*` 指標也沒有改名，因此本頁的所有內容都適用於以任一名稱銷售的陣列。
 
@@ -527,6 +530,50 @@ createuser -c <password> oneuptime all browse
 - **每 5 或 10 分鐘**：System Reporter 會寫入 5 分鐘高解析度樣本，因此每 5 分鐘輪詢一次（或在 **更多欄位** 下設為 10 分鐘）能與陣列整齊對齊。
 - **較舊的 3PAR OS 版本**：如果 `/api/v1/nodes`、`/api/v1/physicaldisks`、`/api/v1/remotecopygroups` 或 System Reporter 端點回傳 `404` 或 `403`，探測器會在連線的頁面上留下一則警告，並繼續收集所有受支援的端點。
 
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**、**HPE Alletra 5000** 和 **HPE Nimble Storage**（執行 Nimble OS 5.0 或更新版本的 AF、HF 和 CS 系列）無需代理程式或 sidecar 匯出器：OneUptime 探測器會直接登入陣列群組原生的 Nimble OS REST API v1（`/v1`，位於 HTTPS 連接埠 **5392**），使用唯讀的 `guest` 帳戶，收集容量、清單、5 分鐘磁碟區效能、硬體健康狀況、複寫夥伴和作用中警報，完成後刪除其工作階段權杖。
+
+:::steps
+### 建立唯讀使用者
+
+以管理員身分透過 SSH 登入 Nimble 群組管理 IP（或在 Nimble UI 中開啟 **Administration → Security → Users**），並建立一個具有內建 `guest` 角色（或 `operator`）的專用使用者：
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### 連線 HPE Nimble
+
+前往 **產品 → 基礎設施 → 儲存陣列 → 連線**，然後按一下 **連線 HPE Nimble**。輸入群組管理位址（`https://alletra6000.example.com:5392`；如省略連接埠，會自動加上 `5392`）、使用者名稱和密碼，然後選擇探測器。
+
+### 測試連線
+
+**測試連線** 會讓探測器透過 `/v1/tokens` 登入，讀取群組、成員陣列、儲存池和磁碟區，然後刪除其工作階段權杖。陣列預設會出示自我簽署憑證：測試會顯示該憑證，**信任此憑證** 會把它的 SHA-256 指紋填入表單。請先在陣列上核對該指紋，例如使用 `cert --list` 或 `openssl s_client -connect <array>:5392`。
+
+### 命名並連線
+
+為連線命名，或保留主機名稱，然後按一下 **連線**。幾分鐘內，它的頁面會顯示第一次收集，並直接連結到 **儲存陣列** 中的該陣列群組。
+:::
+
+探測器會讀取 Nimble OS REST API v1 的詳細資訊端點（`/v1/groups/detail`、`/v1/arrays/detail`、`/v1/pools/detail`、`/v1/volumes/detail`、`/v1/initiator_groups/detail`、`/v1/controllers/detail`、`/v1/disks/detail`、`/v1/shelves/detail`、`/v1/network_interfaces/detail`、`/v1/fibre_channel_ports/detail`、`/v1/replication_partners/detail` 和 `/v1/alarms/detail`）並寫入以下序列：
+
+| 序列 | 包含內容 |
+| --- | --- |
+| `hpenimble_array_*` | 陣列群組：其型號、序號和 Nimble OS 版本，可用、已用、閒置和快照容量，資料縮減率、壓縮率和重複資料刪除率，以及 5 分鐘依 IOPS 加權的延遲、IOPS 和輸送量 |
+| `hpenimble_alarm_open` | 每則未關閉且未確認的警報對應一個序列（值為 1），層級為 warning 或 critical，帶有 `severity`、`category`、`object_name` 和 `description` 標籤 |
+| `hpenimble_pool_*` | 每個儲存池：其可用容量、已用位元組數、使用率百分比和磁碟區數 |
+| `hpenimble_volume_*` | 每個磁碟區：其佈建大小、壓縮後的已用空間和快照空間、資料縮減率，以及 5 分鐘平均讀寫延遲、IOPS 和輸送量 |
+| `hpenimble_host_*` | 每個啟動器群組：其存取通訊協定（`FC` 或 `iSCSI`）、已註冊的啟動器數和已對應的磁碟區數 |
+| `hpenimble_controller_*` | 每個作用中或待命控制器：其電源、風扇、溫度和 NVDIMM 健康狀況、尖峰溫度，以及其降級或故障期間的 `hpenimble_controller_unhealthy` |
+| `hpenimble_disk_*` | 每個實體 SSD 或 HDD：其媒體類型、容量、插槽、RAID 健康狀況、溫度，以及其故障、異常或降級期間的 `hpenimble_disk_unhealthy` |
+| `hpenimble_shelf_*` | 每個主磁碟櫃或擴充磁碟櫃：其 PSU、風扇和溫度狀態、溫度，以及其降級或故障期間的 `hpenimble_shelf_unhealthy` |
+| `hpenimble_port_*` | 每個乙太網路 NIC 或 Fibre Channel 連接埠：其連結狀態、速度，以及已設定的在用連接埠中斷期間的 `hpenimble_port_offline` |
+| `hpenimble_partner_*` | 每個複寫夥伴：其主機名稱、類型、同步錯誤詳細資料，以及其無法連線、已暫停或同步失敗期間的 `hpenimble_partner_unhealthy` |
+
+- **每 5 或 10 分鐘**：Nimble OS 會維護滾動的 5 分鐘磁碟區統計資料（`avg_stats_last_5mins`），因此每 5 分鐘輪詢一次（或在 **更多欄位** 下設為 10 分鐘）能與陣列整齊對齊。
+- **橫向擴充群組**：多陣列 Nimble 群組會作為一個統一的陣列群組進行監控，控制器、磁碟機、磁碟櫃和連接埠標籤中會包含成員陣列名稱。
+
 ## Dell PowerScale
 
 代理程式透過 SNMP 讀取 Dell PowerScale（Isilon）叢集，資料來自 Dell 的 ISILON-MIB，使用 Collector 內建的 SNMP 接收器：不需要 API 權杖，Collector 旁邊也不執行任何東西。一個叢集就是一個儲存陣列，它的節點、配額、磁碟機、感測器和連接埠就是它的清單。
@@ -670,7 +717,11 @@ Unisphere 沒有為該陣列收集效能資料，或者該帳戶缺少 **PerfMon
 :::
 
 :::details HPE 3PAR、Primera 或 Alletra 連線拒絕登入或不顯示效能資料
-使用 `showwsapi` 驗證陣列上是否正在執行 WSAPI，並檢查連接埠：Primera 和 Alletra 9000 預設在 HTTPS **443** 接聽，而 3PAR StoreServ 在 HTTPS **8080**（`https://<array>:8080`）接聽。請為該使用者在所有網域上授予內建的 `browse` 角色。如果清單顯示了，但沒有延遲、IOPS 或 CPU 圖表，請確認陣列上已啟用 System Reporter；**HPE Alletra 6000 / 5000** 執行的是 Nimble OS 而非 WSAPI，此連線不支援。
+使用 `showwsapi` 驗證陣列上是否正在執行 WSAPI，並檢查連接埠：Primera 和 Alletra 9000 預設在 HTTPS **443** 接聽，而 3PAR StoreServ 在 HTTPS **8080**（`https://<array>:8080`）接聽。請為該使用者在所有網域上授予內建的 `browse` 角色。如果清單顯示了，但沒有延遲、IOPS 或 CPU 圖表，請確認陣列上已啟用 System Reporter；**HPE Alletra 6000 / 5000** 執行的是 Nimble OS 而非 WSAPI — 請改用 [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble) 連線。
+:::
+
+:::details HPE Alletra 6000 或 Nimble 連線在連接埠 5392 上失敗
+請將連線指向 Nimble 的 **群組管理 IP**（而非控制器支援 IP 或資料子網路 IP），並允許探測器連線 HTTPS TCP **5392**。確認該帳戶具有內建的 `guest` 或 `operator` 角色且未被鎖定。自我簽署憑證是正常現象：按一下 **測試連線** 即可檢視並信任其 SHA-256 指紋。
 :::
 
 ## 後續步驟

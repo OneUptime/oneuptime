@@ -8,6 +8,8 @@ Dell PowerScale (`dell.powerscale`) にも、Dell の `powerscale_*` シリー�
 
 HPE 3PAR / Primera / Alletra (`hpe.3par`) にも、HPE の Web Services API 経由で読み取る OneUptime の `hpewsapi_*` シリーズから対応します。
 
+HPE Alletra 6000 / Nimble (`hpe.nimble`) にも、Nimble OS REST API 経由で読み取る OneUptime の `hpenimble_*` シリーズから対応します。
+
 :::cards
 - [モニターを作成する](#ストレージアレイ-モニターを作成する): ダッシュボードでの六つのステップ。
 - [テンプレート](#組み込みのアラートテンプレート): 組み込みのアラート。ボリューム、ホスト、アプライアンス、コンポーネントごとに一つのインシデント。
@@ -19,7 +21,7 @@ HPE 3PAR / Primera / Alletra (`hpe.3par`) にも、HPE の Web Services API 経�
 
 OneUptime Storage Array Agent は、アレイの管理インターフェイスに到達できるマシンで動作します。読み取り専用の API トークンでアレイのメトリクスを読み取り (PowerScale の場合は、読み取り専用コミュニティまたは SNMPv3 ユーザーを使って SNMP で読み取ります)、アレイの名前 `storage.array.name` とプラットフォーム `storage.system` のラベルを付けて、OTLP で OneUptime に送信します。最初のデータでアレイが登録されます。
 
-Dell PowerMax (`dell.powermax`) にはエージェントが不要です。OneUptime のプローブが 5 分ごとに読み取り専用アカウントで Unisphere for PowerMax にログインし、Unisphere が管理するすべてのアレイを同じように送信します。アレイの名前は、変更するまで Symmetrix ID になります ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax))。HPE 3PAR / Primera / Alletra アレイ (`hpe.3par`) も同様に、読み取り専用の `browse` ユーザーを使って WSAPI 経由で動作します ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra))。
+Dell PowerMax (`dell.powermax`) にはエージェントが不要です。OneUptime のプローブが 5 分ごとに読み取り専用アカウントで Unisphere for PowerMax にログインし、Unisphere が管理するすべてのアレイを同じように送信します。アレイの名前は、変更するまで Symmetrix ID になります ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax))。HPE 3PAR / Primera / Alletra (`hpe.3par`) は `browse` ユーザーで WSAPI 経由 ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra))、HPE Alletra 6000 / Nimble (`hpe.nimble`) は `guest` ユーザーで Nimble OS REST API 経由 ([HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)) で同じように動作します。
 
 ストレージアレイ モニターは 1 つのアレイに結び付いています。毎分、そのアレイのメトリクスに対してクエリを実行し、結果を条件と比較します。
 
@@ -41,7 +43,7 @@ flowchart TB
 
 - **Storage Array Agent をインストールします**。HTTPS でアレイに到達できる場所に、アレイの **readonly** ロールを持つユーザーの API トークンを使ってインストールします。[Storage Array Agent のガイド](/docs/telemetry/storage-arrays) では、ユーザー、トークン、インストールを、`ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`STORAGE_ARRAY_NAME`、アレイのアドレスとトークン (`PURE_FA_ENDPOINT` と `PURE_FA_API_TOKEN`、または `PURE_FB_ENDPOINT` と `PURE_FB_API_TOKEN`)、ONTAP ではクラスターのアドレスと読み取り専用の REST ユーザー (`NETAPP_ONTAP_ENDPOINT`、`NETAPP_ONTAP_USERNAME`、`NETAPP_ONTAP_PASSWORD`) とともに説明しています。
 - **アレイが登録されていることを確認します。** 最初の読み取りから約 1 分後に、エージェントの `STORAGE_ARRAY_NAME` の名前で **製品 → インフラストラクチャ → ストレージアレイ → すべてのストレージアレイ** に表示されます。
-- **Dell PowerMax または HPE 3PAR / Primera / Alletra の場合**、代わりにサーバーまたはアレイを **製品 → インフラストラクチャ → ストレージアレイ → 接続** で接続します。詳しくは [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) および [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) を参照してください。
+- **Dell PowerMax、HPE 3PAR / Primera / Alletra、または HPE Alletra 6000 / Nimble の場合**、代わりにサーバーまたはアレイを **製品 → インフラストラクチャ → ストレージアレイ → 接続** で接続します。詳しくは [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)、[HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)、および [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble) を参照してください。
 
 ## ストレージアレイ モニターを作成する
 
@@ -83,10 +85,10 @@ flowchart TB
 | フィールド | タブ | 動作 |
 | --- | --- | --- |
 | **ストレージアレイ** | すべて | 必須。すべてのクエリを `resource.storage.array.name` に限定するため、どちらも `vol-01` という名前のボリュームを持つ 2 つのアレイが混ざることはありません。 |
-| **ボリューム** | Custom Metric、詳細 | 1 つのボリューム。FlashArray では `name` ラベルで指定します (`vol-db-01` など。Pod やボリュームグループ内のボリュームは `pod::volume` や `group/volume` という名前になります)。ONTAP では `volume` ラベルで指定し、このラベルは 2 つの SVM で同じになることがあります。PowerMax では `volume` ラベル (`00847` などのデバイス ID) で指定します。HPE 3PAR / Primera / Alletra では `volume` ラベルで指定します。 |
-| **ホスト** | Custom Metric、詳細 | FlashArray および HPE 3PAR / Primera / Alletra。アレイが認識している 1 つのホストを `host` ラベルで (`esxi-01` など)。 |
+| **ボリューム** | Custom Metric、詳細 | 1 つのボリューム。FlashArray では `name` ラベルで指定します (`vol-db-01` など。Pod やボリュームグループ内のボリュームは `pod::volume` や `group/volume` という名前になります)。ONTAP では `volume` ラベルで指定し、このラベルは 2 つの SVM で同じになることがあります。PowerMax では `volume` ラベル (`00847` などのデバイス ID) で指定します。HPE 3PAR / Primera / Alletra および HPE Alletra 6000 / Nimble では `volume` ラベルで指定します。 |
+| **ホスト** | Custom Metric、詳細 | FlashArray、HPE 3PAR / Primera / Alletra、および HPE Alletra 6000 / Nimble。アレイが認識している 1 つのホストまたはイニシエーターグループを `host` ラベルで (`esxi-01` など)。 |
 | **Pod** | Custom Metric、詳細 | FlashArray のみ。1 つの ActiveCluster または ActiveDR Pod を `name` ラベルで、レプリカリンクのシリーズでは `local_pod` で。 |
-| **ハードウェアコンポーネント** | Custom Metric、詳細 | 1 つのハードウェアコンポーネント (`CH0.BAY1` や `CT0` など)。FlashArray では `component_name` ラベル、FlashBlade では `name`、ONTAP ではシリーズがそれを識別するラベル (`node`、`disk`、`shelf`、`port`)、PowerMax と HPE 3PAR / Primera / Alletra では `component` (PowerMax では `FA-1D` などのディレクターや `FA-1D:4` などのポート、HPE 3PAR / Primera / Alletra ではノード、物理ドライブ、または `node:slot:port` ポート)、PowerScale では `node` (`ps-prod-2` などのノード)。 |
+| **ハードウェアコンポーネント** | Custom Metric、詳細 | 1 つのハードウェアコンポーネント (`CH0.BAY1` や `CT0` など)。FlashArray では `component_name` ラベル、FlashBlade では `name`、ONTAP ではシリーズがそれを識別するラベル (`node`、`disk`、`shelf`、`port`)、PowerMax、HPE 3PAR / Primera / Alletra、および HPE Alletra 6000 / Nimble では `component` (PowerMax では `FA-1D` などのディレクターや `FA-1D:4` などのポート、HPE 3PAR / Primera / Alletra ではノード、物理ドライブ、または `node:slot:port` ポート、HPE Alletra 6000 / Nimble ではコントローラー、物理ドライブ、シェルフ、またはポート)、PowerScale では `node` (`ps-prod-2` などのノード)。 |
 | **ファイルシステム** | Custom Metric、詳細 | FlashBlade と PowerScale。FlashBlade では `name` ラベルで 1 つのファイルシステム、PowerScale では `quota` ラベルで 1 つのクォータ (`/ifs/data/home` など)。 |
 | **バケット** | Custom Metric、詳細 | FlashBlade のみ。`name` ラベルで 1 つのオブジェクトストアのバケット。 |
 | **Storage Array Metric** | Custom Metric | [カタログ](#収集されるメトリクス) の 1 つのメトリクス。フォームはその意味を決めるラベルフィルターを追加し、説明するオブジェクトでグループ化するため、各ボリューム、ホスト、コンポーネントが個別に判定されます。 |
@@ -140,7 +142,7 @@ ONTAP の状態は 3 つの形で表されます。
 
 ## 組み込みのアラートテンプレート
 
-OneUptime には 108 個のテンプレートがあり (FlashArray 用が 12 個、FlashBlade 用が 8 個、PowerStore 用が 16 個、ONTAP 用が 31 個、PowerMax 用が 13 個、PowerScale 用が 13 個、3PAR / Primera / Alletra 用が 15 個)、**アラートの対象** の一覧はアレイのプラットフォームに合うものを提示します。各テンプレートは完全なモニターを作ります。メトリクスのクエリ、そのラベルフィルター、オブジェクト自身のラベルによるグループ化、発火する条件と回復する条件です。しきい値は編集できる出発点です。
+OneUptime には 122 個のテンプレートがあり (FlashArray 用が 12 個、FlashBlade 用が 8 個、PowerStore 用が 16 個、ONTAP 用が 31 個、PowerMax 用が 13 個、PowerScale 用が 13 個、3PAR / Primera / Alletra 用が 15 個、Alletra 6000 / Nimble 用が 14 個)、**アラートの対象** の一覧はアレイのプラットフォームに合うものを提示します。各テンプレートは完全なモニターを作ります。メトリクスのクエリ、そのラベルフィルター、オブジェクト自身のラベルによるグループ化、発火する条件と回復する条件です。しきい値は編集できる出発点です。
 
 条件は、ウィンドウ内の **すべての** 値で条件が成り立つときだけ発火します。ただし ONTAP の EMS テンプレートは例外です。Harvest はイベントを 1 回のポーリングの間しかエクスポートしないため、読み取り値は 1 つで足ります。容量、レイテンシ、遅延、比率のしきい値で発火したモニターは、しきい値から 10% 離れて初めて回復するため、しきい値付近を行き来する値で状態がばたつくことはありません。アラート、ハードウェア、接続のテンプレートは、状態が 5 分間のウィンドウ全体で見えたときに発火し、状態が解消されてから約 5 分後に回復します。
 
@@ -297,6 +299,25 @@ PowerStore 自身のアラートはログとして届くため、そのテンプ
 | High Write Latency | パフォーマンス | 警告 | `hpewsapi_array_latency_usec` を `operation=write` に絞り込み、Avg、過去 15 分 | > 5000 µs (5 ms) — アレイ全体でホストの書き込み平均が 5 ms を超えている。≤ 4500 で回復 |
 | High Controller CPU Utilization | パフォーマンス | 警告 | `hpewsapi_array_cpu_busy_percent`、Avg、過去 15 分 | > 85 — コントローラーノードのピーク CPU 使用率がビジー率 85% 超の状態を続けている。≤ 76.5 で回復 |
 
+### Alletra 6000 / Nimble
+
+| テンプレート | カテゴリ | 重大度 | 監視対象 | 発火する条件 |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | 可用性 | 重大 | `hpenimble_array_info`、Count、過去 10 分 | ウィンドウ全体でデータがない — プローブがアレイグループの収集を停止した。接続が失敗している (**接続** の下にあるそのページに理由が表示される)、プローブが切断されている、またはポート 5392 が応答しなくなった。データが再び届くと回復 |
+| Critical Nimble Alarm | アレイのヘルス | 重大 | `hpenimble_alarm_open` を `severity=critical` に絞り込み、`description` ごとに Max、過去 10 分 | > 0 — アレイグループに未確認の重大なオープンアラームがある。アラームごとに一つのインシデント。アラームが確認またはクローズされると回復 |
+| Warning Nimble Alarm | アレイのヘルス | 警告 | `hpenimble_alarm_open` を `severity=warning` に絞り込み、`description` ごとに Max、過去 10 分 | > 0 — アレイグループに未確認の警告オープンアラームがある。アラームごとに一つのインシデント。アラームが確認またはクローズされると回復 |
+| Controller Unhealthy | ハードウェア | 重大 | `hpenimble_controller_unhealthy`、`component` ごとに Max、過去 10 分 | > 0 — コントローラーが劣化または障害状態、あるいは電源、ファン、温度、NVDIMM の異常を報告している。コントローラーごとに一つのインシデント。再び正常になると回復 |
+| Controller Temperature Above 65 °C | ハードウェア | 警告 | `hpenimble_controller_temperature_celsius`、`component` ごとに Max、過去 10 分 | > 65 — コントローラーの温度センサーが 65 °C を超えた状態が続いている。≤ 58.5 で回復 |
+| Physical Drive Failed or Degraded | ハードウェア | 重大 | `hpenimble_disk_unhealthy`、`component` ごとに Max、過去 10 分 | > 0 — 物理 SSD または HDD が障害、故障、または劣化状態にある。ドライブごとに一つのインシデント。交換されるか正常になると回復 |
+| Drive Shelf Unhealthy | ハードウェア | 重大 | `hpenimble_shelf_unhealthy`、`component` ごとに Max、過去 10 分 | > 0 — ヘッドまたは拡張ドライブシェルフが PSU、ファン、温度、またはエンクロージャーの障害を報告している。シェルフごとに一つのインシデント。正常になると回復 |
+| Network or FC Port Down | ハードウェア | 警告 | `hpenimble_port_offline`、`component` ごとに Max、過去 10 分 | > 0 — 構成済みの Ethernet インターフェイスまたは Fibre Channel ポートのリンクが切れている。未構成のポートは無視される。ポートごとに一つのインシデント。リンクが回復すると回復 |
+| Array Capacity Above 80% | 容量 | 警告 | `hpenimble_array_capacity_used_percent`、Max、過去 15 分 | > 80 — グループ全体で使用可能なストレージ容量が 80% を超えている。≤ 72 で回復 |
+| Array Capacity Above 90% | 容量 | 重大 | `hpenimble_array_capacity_used_percent`、Max、過去 15 分 | > 90 — グループ全体で使用可能なストレージ容量が 90% を超えている。≤ 81 で回復 |
+| Pool Capacity Above 85% | 容量 | 警告 | `hpenimble_pool_capacity_used_percent`、`pool` ごとに Max、過去 15 分 | > 85 — ストレージプールが使用可能容量の 85% を超えている。プールごとに一つのインシデント。≤ 76.5 で回復 |
+| Replication Partner Unhealthy | レプリケーション | 重大 | `hpenimble_partner_unhealthy`、`partner` ごとに Max、過去 10 分 | > 0 — レプリケーションパートナーが到達不能、一時停止、または同期エラーを報告している。パートナーごとに一つのインシデント。到達可能になり同期が再開すると回復 |
+| High Read Latency | パフォーマンス | 警告 | `hpenimble_array_latency_usec` を `operation=read` に絞り込み、Avg、過去 15 分 | > 10000 µs (10 ms) — 15 分間のアレイ読み取り平均レイテンシが 10 ms を超えている。≤ 9000 で回復 |
+| High Write Latency | パフォーマンス | 警告 | `hpenimble_array_latency_usec` を `operation=write` に絞り込み、Avg、過去 15 分 | > 10000 µs (10 ms) — 15 分間のアレイ書き込み平均レイテンシが 10 ms を超えている。≤ 9000 で回復 |
+
 **重大度** はピッカーが表示するラベルです。テンプレートが作成するインシデントとアラートは、プロジェクトで最も重大なインシデントとアラートの重大度から始まります。条件の中で変更してください。
 
 - **Array Stopped Reporting** は、プラットフォームの識別シリーズを数えます (`purefa_info` または `purefb_info`。エージェントが読み取るすべてのエンドポイントが読み取りのたびにエクスポートします。または `powermax_array_info`。PowerMax の収集のたびに書き込まれます)。PowerScale の場合は `powerscale_cluster_health` で、エージェントのクラスターへのポーリングが毎分送ります。データが途絶えると、ほかのテンプレートは比較するものがなくなって最後のステータスを保ったままになるため、それを知らせてくれるのはこのテンプレートです。
@@ -330,6 +351,7 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | アレイが WSAPI 経由で報告する Minor 以上のオープンな未確認アラートごとのシリーズ (値は 1)。`severity`、`component`、`message_code`、`description` ラベル付き |
 | `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | アレイから System Reporter の高解像度パフォーマンスデータを読み取れたときは 1、利用できないかサンプルが返らないときは 0 |
 | `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | 状態が劣化または障害の Common Provisioning Group ごとに 1 シリーズ (値は 1)。`cpg` ラベルで識別 |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | Nimble OS REST API 経由で報告される警告または重大なオープンな未確認アラームごとに 1 シリーズ (値は 1)。`severity`、`category`、`object_name`、`description` ラベル付き |
 
 ### 容量
 
@@ -381,6 +403,17 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | 各 Common Provisioning Group の拡張上限 (または割り当て済みプールサイズ) に対して現在使用されている割合。`cpg` ラベルで識別 |
 | `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 各 Common Provisioning Group のユーザー、スナップショット、管理割り当てにわたる使用済み容量。`cpg` ラベルで識別 |
 | `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 各 Common Provisioning Group に割り当てられた合計容量。`cpg` ラベルで識別 |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | グループ全体で圧縮ボリュームとスナップショットが現在消費している使用可能容量の割合 (パーセント) |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | アレイグループの合計使用可能ストレージ容量 (バイト) |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | グループ全体で圧縮ボリュームとスナップショットが消費している物理容量 (バイト) |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | グループ全体で新しい書き込みに利用できる残りの使用可能容量 (バイト) |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | グループ全体でスナップショットが消費している圧縮物理容量 (バイト) |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | グループ全体の重複排除と圧縮を合算したデータ削減率 |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | グループ全体のインライン圧縮率 |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | グループ全体のインライン重複排除率 |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | 各ストレージプールの使用可能容量のうち現在消費されている割合。`pool` ラベルで識別 |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | 各ストレージプールの合計使用可能容量。`pool` ラベルで識別 |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 各ストレージプールで消費されている物理容量。`pool` ラベルで識別 |
 
 ### パフォーマンス
 
@@ -455,6 +488,12 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | ホストがアレイから読み取る 1 秒あたりのバイト数 (System Reporter より) |
 | `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | ホストがアレイに書き込む 1 秒あたりのバイト数 (System Reporter より) |
 | `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | アレイ全体のコントローラーノードのピーク CPU 使用率 (パーセント、System Reporter より) |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | 過去 5 分間のアレイ全体の IOPS 加重平均読み取りレイテンシ (マイクロ秒) |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | 過去 5 分間のアレイ全体の IOPS 加重平均書き込みレイテンシ (マイクロ秒) |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 過去 5 分間のアレイ全体の 1 秒あたりの合計読み取り I/O 操作数 |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 過去 5 分間のアレイ全体の 1 秒あたりの合計書き込み I/O 操作数 |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 過去 5 分間のアレイ全体の合計読み取り帯域幅 (バイト毎秒) |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 過去 5 分間のアレイ全体の合計書き込み帯域幅 (バイト毎秒) |
 
 ### ボリューム
 
@@ -530,6 +569,16 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 各仮想ボリュームから読み取られる 1 秒あたりのバイト数。`volume` ラベルで識別 |
 | `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 各仮想ボリュームに書き込まれる 1 秒あたりのバイト数。`volume` ラベルで識別 |
 | `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 各仮想ボリュームがユーザー、スナップショット、管理領域にわたって使用している容量。`volume` ラベルで識別 |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | 各ボリュームのプロビジョニングサイズ。`volume` ラベルで識別 |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 各ボリュームとそのスナップショットが消費している圧縮物理領域。`volume` ラベルで識別 |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 各ボリュームのスナップショットが消費している圧縮領域。`volume` ラベルで識別 |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | 各ボリュームの実効データ削減率。`volume` ラベルで識別 |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 各ボリュームの 5 分間平均読み取りレイテンシ (マイクロ秒)。`volume` ラベルで識別 |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 各ボリュームの 5 分間平均書き込みレイテンシ (マイクロ秒)。`volume` ラベルで識別 |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 各ボリュームの 5 分間平均読み取り IOPS。`volume` ラベルで識別 |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 各ボリュームの 5 分間平均書き込み IOPS。`volume` ラベルで識別 |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 各ボリュームの 5 分間平均読み取り帯域幅 (バイト毎秒)。`volume` ラベルで識別 |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 各ボリュームの 5 分間平均書き込み帯域幅 (バイト毎秒)。`volume` ラベルで識別 |
 
 ### ホスト
 
@@ -541,6 +590,7 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | 各ホストの 1 秒あたりの読み取り操作数 |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | 各ホストの 1 秒あたりの書き込み操作数 |
 | `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | 各ホストでログインしているアクティブな Fibre Channel および iSCSI イニシエーターパスの数。`host` ラベルで識別 |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | 各イニシエーターグループに登録されている Fibre Channel または iSCSI イニシエーターの数。`host` ラベルで識別 |
 
 ### レプリケーション
 
@@ -562,6 +612,7 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | srdf_group ラベルごとの、各 SRDF グループがリモートアレイに送信する 1 秒あたりのバイト数 |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | srdf_group ラベルごとの、各 SRDF グループで複製された書き込みがリモートアレイに届くまでの平均時間 (マイクロ秒) |
 | `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | 状態が停止・フェイルセーフ・ロギング、または同期ステータスが未同期・古い状態にある Remote Copy グループごとに 1 シリーズ (値は 1)。`rcg` ラベルで識別 |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | 到達不能、一時停止、または同期エラーを報告しているレプリケーションパートナーごとに 1 シリーズ (値は 1)。`partner` ラベルで識別 |
 
 ### ハードウェア
 
@@ -640,6 +691,12 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 各コントローラーポートを通過する 1 秒あたりの合計 I/O 操作数。`component` ラベルで識別 |
 | `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 各コントローラーポートを通じて読み取られる 1 秒あたりのバイト数。`component` ラベルで識別 |
 | `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 各コントローラーポートを通じて書き込まれる 1 秒あたりのバイト数。`component` ラベルで識別 |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | 状態、電源、ファン、温度、または NVDIMM バッテリーのステータスが劣化または障害のコントローラーごとに 1 シリーズ (値は 1)。`component` ラベルで識別 |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | 各コントローラーの最高温度センサー読み取り値 (摂氏)。`component` ラベルで識別 |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | 状態または RAID ステータスが障害、故障、または劣化の物理 SSD または HDD ごとに 1 シリーズ (値は 1)。`component` ラベルで識別 |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | 各物理ドライブで報告される温度 (摂氏)。`component` ラベルで識別 |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | エンクロージャー、電源、ファン、または温度のステータスが劣化または障害のドライブシェルフごとに 1 シリーズ (値は 1)。`component` ラベルで識別 |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | リンクがダウンしている構成済みの Ethernet インターフェイスまたは Fibre Channel ポートごとに 1 シリーズ (値は 1)。`component` ラベルで識別 (未構成ポートは無視) |
 
 ### ファイルシステム
 
