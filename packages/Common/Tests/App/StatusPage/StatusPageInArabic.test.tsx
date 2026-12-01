@@ -156,15 +156,17 @@ describe("a status page read in Arabic", () => {
     ).toBeGreaterThan(0);
   });
 
-  test("the phone toggles are named in Arabic", async () => {
+  test("the phone header toggle and nav landmark are named in Arabic", async () => {
     await renderPage();
 
     expect(screen.getByTestId("mobile-header-toggle")).toHaveAccessibleName(
       ARABIC["a11y.moreLinks"] as string,
     );
-    expect(screen.getByTestId("mobile-nav-toggle")).toHaveAccessibleName(
-      ARABIC["a11y.navigation"] as string,
-    );
+    expect(
+      screen.getByRole("navigation", {
+        name: ARABIC["a11y.navigation"] as string,
+      }),
+    ).toBeInTheDocument();
     expect(ARABIC["a11y.moreLinks"]).not.toBe(ENGLISH["a11y.moreLinks"]);
   });
 

@@ -432,6 +432,11 @@ html.dark .border-gray-400 {
   border-color: #64748b !important;
 }
 
+/* Active underline indicator in neutral nav bars (e.g. Status Page tabs). */
+html.dark .border-gray-900 {
+  border-color: var(--ou-text-primary) !important;
+}
+
 html.dark :is(
     [class~="hover:border-gray-200"],
     [class~="hover:border-gray-300"],

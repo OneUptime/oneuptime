@@ -8,13 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
@@ -26,6 +20,9 @@ import IconProp from "../../../Types/Icon/IconProp";
 import NavBarItem from "../../../UI/Components/Navbar/NavBarItem";
 import Navigation from "../../../UI/Utils/Navigation";
 import StatusPageNavBar from "../../../../App/FeatureSet/StatusPage/src/Components/NavBar/NavBar";
+import StatusPageFooter, {
+  FOOTER_LINKS_CLASS_NAME,
+} from "../../../../App/FeatureSet/StatusPage/src/Components/Footer/Footer";
 import englishLocale from "../../../../App/FeatureSet/StatusPage/src/Locales/en.json";
 import StatusPageInTab from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPageInTab";
 import { getJestSpyOn } from "../../Spy";
@@ -215,7 +212,7 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
     );
   });
 
-  test("StatusPageNavBar renders neutral active items on desktop and mobile with zero indigo classes", async () => {
+  test("StatusPageNavBar renders a single unified underline tab bar with zero indigo classes", () => {
     render(
       <I18nextProvider i18n={translation}>
         <StatusPageNavBar
@@ -236,59 +233,42 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
       "overview-nav-bar-item",
     )!;
     expect(overviewItem).toHaveAttribute("aria-current", "page");
-    expect(overviewItem).toHaveClass("bg-gray-100", "text-gray-900");
+    expect(overviewItem).toHaveClass(
+      "border-gray-900",
+      "text-gray-900",
+      "font-semibold",
+    );
     expect(overviewItem.className).not.toMatch(/indigo/);
-
-    // Open mobile dropdown and verify its active item is also neutral
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("mobile-nav-toggle"));
-    });
-
-    const mobileOverviewItem: HTMLElement = document.getElementById(
-      "mobile-overview-nav-bar-item",
-    )!;
-    expect(mobileOverviewItem).toHaveAttribute("aria-current", "page");
-    expect(mobileOverviewItem).toHaveClass("bg-gray-100", "text-gray-900");
-    expect(mobileOverviewItem.className).not.toMatch(/indigo/);
+    expect(screen.queryByTestId("mobile-nav-toggle")).toBeNull();
   });
 
   test.each([
-    [
-      "incident detail",
-      "/incidents/inc-123",
-      false,
-      "incidents-nav-bar-item",
-      englishLocale.nav.incidents,
-    ],
+    ["incident detail", "/incidents/inc-123", false, "incidents-nav-bar-item"],
     [
       "announcement detail",
       "/announcements/ann-123",
       false,
       "announcements-nav-bar-item",
-      englishLocale.nav.announcements,
     ],
     [
       "scheduled event detail",
       "/scheduled-events/evt-123",
       false,
       "scheduled-events-nav-bar-item",
-      englishLocale.nav.scheduledEvents,
     ],
     [
       "preview incident detail",
       `/status-page/${STATUS_PAGE_ID}/incidents/inc-123`,
       true,
       "incidents-nav-bar-item",
-      englishLocale.nav.incidents,
     ],
   ])(
-    "StatusPageNavBar keeps the parent section active on %s pages (desktop and mobile)",
+    "StatusPageNavBar keeps the parent section active on %s pages",
     (
       _label: string,
       pathname: string,
       isPreview: boolean,
       expectedActiveId: string,
-      expectedMobileTitle: string,
     ) => {
       Navigation.setLocation({
         pathname,
@@ -319,14 +299,36 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
       const overviewItem: HTMLElement = document.getElementById(
         "overview-nav-bar-item",
       )!;
-      const mobileActiveItem: HTMLElement = document.getElementById(
-        "mobile-active-nav-bar-item",
-      )!;
 
       expect(expectedActiveItem).toHaveAttribute("aria-current", "page");
-      expect(expectedActiveItem).toHaveClass("bg-gray-100", "text-gray-900");
+      expect(expectedActiveItem).toHaveClass(
+        "border-gray-900",
+        "text-gray-900",
+        "font-semibold",
+      );
       expect(overviewItem).not.toHaveAttribute("aria-current", "page");
-      expect(mobileActiveItem).toHaveTextContent(expectedMobileTitle);
     },
   );
+
+  test("StatusPageFooter wraps links compactly on mobile instead of stacking vertically", () => {
+    const { container } = render(
+      <I18nextProvider i18n={translation}>
+        <StatusPageFooter
+          links={[
+            { title: "Privacy", to: new Route("/privacy") },
+            { title: "Terms", to: new Route("/terms") },
+          ]}
+          copyright="2026 Acme"
+          isPrivateStatusPage={false}
+          isPreview={false}
+        />
+      </I18nextProvider>,
+    );
+
+    const linksRow: Element | null =
+      container.querySelector("footer .flex-wrap");
+    expect(linksRow).not.toBeNull();
+    expect(linksRow!.className).toBe(FOOTER_LINKS_CLASS_NAME);
+    expect(linksRow!.className).not.toContain("flex-col");
+  });
 });
