@@ -9720,9 +9720,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * states, monitor statuses, status pages and their groups, dashboards,
    * workflows, runbooks, custom fields and the rest - so a second
    * "Critical" severity could not be made, but another severity could be
-   * renamed "Critical", and every picker drew the two alike. So could an
-   * SSO provider's sign-on URL, a project's domain or an API key's
-   * permission be changed onto another's.
+   * renamed "Critical", and every picker drew the two alike. So could a
+   * project's domain or an API key's permission be changed onto another's.
    *
    * An update is now held to the rule a create is, once the caller may make
    * it, in the create's words and with its codes (refuseTakenName and
