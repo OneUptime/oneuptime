@@ -33,6 +33,9 @@ import KubernetesContainersTab from "../../../Components/Kubernetes/KubernetesCo
 import { useKubernetesEventsTab } from "../../../Components/Kubernetes/KubernetesEventsTab";
 import KubernetesLogsTab from "../../../Components/Kubernetes/KubernetesLogsTab";
 import KubernetesMetricsTab from "../../../Components/Kubernetes/KubernetesMetricsTab";
+import KubernetesPodTracesTab from "../../../Components/Kubernetes/KubernetesPodTracesTab";
+import KubernetesPodExceptionsTab from "../../../Components/Kubernetes/KubernetesPodExceptionsTab";
+import KubernetesPodIncidentsAlertsTab from "../../../Components/Kubernetes/KubernetesPodIncidentsAlertsTab";
 import KubernetesEnvVarsTab from "../../../Components/Kubernetes/KubernetesEnvVarsTab";
 import KubernetesVolumeMountsTab from "../../../Components/Kubernetes/KubernetesVolumeMountsTab";
 import { KubernetesPodObject } from "../Utils/KubernetesObjectParser";
@@ -544,6 +547,31 @@ const KubernetesClusterPodDetail: FunctionComponent<
           />
         </Card>
       ),
+    },
+    {
+      name: "Traces",
+      children: (
+        <KubernetesPodTracesTab
+          clusterIdentifier={clusterIdentifier}
+          clusterName={cluster.name}
+          podName={podName}
+          namespace={podNamespace}
+        />
+      ),
+    },
+    {
+      name: "Exceptions",
+      children: (
+        <KubernetesPodExceptionsTab
+          clusterIdentifier={clusterIdentifier}
+          podName={podName}
+          namespace={podNamespace}
+        />
+      ),
+    },
+    {
+      name: "Incidents & Alerts",
+      children: <KubernetesPodIncidentsAlertsTab clusterId={modelId} />,
     },
     {
       name: "YAML",
