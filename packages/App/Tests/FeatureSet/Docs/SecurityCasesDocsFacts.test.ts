@@ -1908,20 +1908,20 @@ describe("Security Cases and Playbooks docs", () => {
       );
 
     /*
-     * Okta, CrowdStrike, Defender, Microsoft Entra ID and Google Workspace's
-     * two each, and blocking an address (#10342).
+     * Okta (2), CrowdStrike, Defender, NeuVector (#11883), Microsoft Entra ID
+     * (2), Google Workspace (2), and blocking an address (#10342).
      */
-    expect(disruptive).toHaveLength(9);
+    expect(disruptive).toHaveLength(10);
     expect(
       disruptive.every((action: SecurityPlaybookActionDefinition): boolean => {
         return action.category === SecurityPlaybookActionCategory.Contain;
       }),
     ).toBe(true);
     expect(page).toContain(
-      "The nine steps that cut someone off always do, unless a Security Admin turns it off.",
+      "The ten steps that cut someone off always do, unless a Security Admin turns it off.",
     );
     expect(flat(section(page, "Approval"))).toContain(
-      "The nine steps that cut someone off wait for approval.",
+      "The ten steps that cut someone off wait for approval.",
     );
   });
 
@@ -2408,11 +2408,12 @@ describe("Security Cases and Playbooks docs", () => {
       }),
     ).toContain("Protected Entities");
     expect(page).toContain(
-      "**Protected Entities**, under **Playbooks** in the menu, lists the users, hosts, IP addresses, domains and files no playbook contains and the blocklist never blocks",
+      "**Protected Entities**, under **Playbooks** in the menu, lists the users, hosts, containers, IP addresses, domains and files no playbook contains and the blocklist never blocks",
     );
     expect(PROTECTED_ENTITY_TYPES).toEqual([
       SecurityEntityType.User,
       SecurityEntityType.Host,
+      SecurityEntityType.Container,
       SecurityEntityType.IpAddress,
       SecurityEntityType.Domain,
       SecurityEntityType.FileHash,
@@ -2644,17 +2645,21 @@ describe("Security Cases and Playbooks docs", () => {
       ]!;
     });
 
-    // Okta's and Google Workspace's undo are both Unsuspend; a block's is Lift (#10342).
+    /*
+     * Okta's and Google Workspace's undo are both Unsuspend; Defender's and
+     * NeuVector's are both Release (#11883); a block's is Lift (#10342).
+     */
     expect(undoable).toEqual([
       "Unsuspend",
       "Lift Containment",
+      "Release",
       "Release",
       "Enable",
       "Unsuspend",
       "Lift",
     ]);
     expect(flat(section(page, "Undo"))).toContain(
-      "a contained user or host also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release**, **Enable** or **Lift**. A sign-out cannot be undone.",
+      "a contained user, host or container also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release**, **Enable** or **Lift**. A sign-out cannot be undone.",
     );
   });
 

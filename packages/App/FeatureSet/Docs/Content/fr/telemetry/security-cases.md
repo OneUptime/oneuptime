@@ -380,6 +380,7 @@ Un playbook désactivé ne s'exécute ni de lui-même ni à la main.
 | Confinement | End the user's Okta sessions | Déconnecte d'Okta l'utilisateur sur lequel porte le dossier et révoque ses jetons |
 | Confinement | Contain the host in CrowdStrike | Applique le confinement réseau à l'hôte sur lequel porte le dossier avec CrowdStrike Falcon |
 | Confinement | Isolate the device in Microsoft Defender | Isole l'hôte sur lequel porte le dossier avec Microsoft Defender for Endpoint |
+| Confinement | Quarantine the container in NeuVector | Met en quarantaine dans NeuVector le conteneur ou le pod Kubernetes sur lequel porte le dossier, en bloquant tout trafic réseau |
 | Confinement | Disable the user in Microsoft Entra ID | Désactive dans Microsoft Entra ID le compte de l'utilisateur sur lequel porte le dossier |
 | Confinement | Sign the user out of Microsoft Entra ID | Déconnecte partout de Microsoft Entra ID l'utilisateur sur lequel porte le dossier et révoque ses jetons d'actualisation |
 | Confinement | Suspend the user in Google Workspace | Suspend dans Google Workspace l'utilisateur sur lequel porte le dossier |
@@ -387,6 +388,7 @@ Un playbook désactivé ne s'exécute ni de lui-même ni à la main.
 | Confinement | Unsuspend the user in Okta | Lève dans Okta la suspension de l'utilisateur sur lequel porte le dossier |
 | Confinement | Lift containment in CrowdStrike | Lève le confinement réseau appliqué par CrowdStrike Falcon à l'hôte sur lequel porte le dossier |
 | Confinement | Release the device in Microsoft Defender | Libère de l'isolement dans Microsoft Defender for Endpoint l'hôte sur lequel porte le dossier |
+| Confinement | Release the container in NeuVector | Libère de la quarantaine NeuVector le conteneur ou le pod Kubernetes sur lequel porte le dossier |
 | Confinement | Enable the user in Microsoft Entra ID | Réactive dans Microsoft Entra ID le compte de l'utilisateur sur lequel porte le dossier |
 | Confinement | Unsuspend the user in Google Workspace | Lève dans Google Workspace la suspension de l'utilisateur sur lequel porte le dossier |
 | Confinement | Bloquer l'accès public aux magasins de données | Bloque l'accès public à chaque bucket ou compte de stockage sur lequel porte le dossier, via sa connexion cloud |
@@ -401,7 +403,7 @@ Un playbook désactivé ne s'exécute ni de lui-même ni à la main.
 
 Un playbook compte au plus 25 étapes. Elles s'exécutent dans l'ordre, chacune une fois la précédente terminée. Chaque étape peut aussi :
 
-- **Approbation requise** : arrêter l'exécution avant l'étape jusqu'à ce que quelqu'un l'approuve sur le dossier. Les neuf étapes qui coupent l'accès à quelqu'un s'arrêtent toujours ainsi, sauf si un Administrateur de la sécurité désactive ce réglage. **Run a runbook**, **Post a status page announcement** et les deux étapes de magasin de données commencent avec ce réglage activé, car elles exécutent des commandes sur vos systèmes, s'adressent à vos clients ou modifient les paramètres d'un cloud ; la personne qui ajoute l'étape peut le désactiver.
+- **Approbation requise** : arrêter l'exécution avant l'étape jusqu'à ce que quelqu'un l'approuve sur le dossier. Les dix étapes qui coupent l'accès à quelqu'un s'arrêtent toujours ainsi, sauf si un Administrateur de la sécurité désactive ce réglage. **Run a runbook**, **Post a status page announcement** et les deux étapes de magasin de données commencent avec ce réglage activé, car elles exécutent des commandes sur vos systèmes, s'adressent à vos clients ou modifient les paramètres d'un cloud ; la personne qui ajoute l'étape peut le désactiver.
 - **Exécuter cette étape** : **Toujours**, ou seulement après des résultats d'étapes précédentes, par exemple quand **Vérifier les entités dans le renseignement sur les menaces** trouve une entité connue comme malveillante ; voir [Bifurquer selon le résultat d'une étape](#bifurquer-selon-le-résultat-dune-étape).
 - **Continuer en cas d'échec** : exécuter l'étape suivante même si celle-ci échoue. Sans ce réglage, une étape en échec arrête l'exécution. Ce réglage se trouve sous **Plus de champs**, avec **Exécuter cette étape**.
 
@@ -445,6 +447,7 @@ Les étapes de confinement agissent via une connexion qui a besoin de plus qu'un
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Un jeton d'API autorisé à gérer les utilisateurs |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Un client API avec le scope Hosts en écriture |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Une application avec l'autorisation Machine.Isolate |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Une URL de contrôleur et une clé API ou un compte utilisateur autorisé à consulter et mettre en quarantaine les workloads |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Une application avec les autorisations d'application User.Read.All, User.EnableDisableAccount.All et User.RevokeSessions.All |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Une délégation au niveau du domaine avec les champs d'application admin.directory.user et admin.directory.user.security, pour un administrateur qui gère l'utilisateur |
 | Bloquer l'accès public aux magasins de données, Révoquer le partage des magasins de données | La connexion cloud du magasin de données | **Réponse de sécurité des données** activé, et sa commande de configuration exécutée à nouveau |
@@ -462,11 +465,11 @@ Les deux étapes de magasin de données agissent sur les magasins de données su
 
 #### Entités protégées
 
-**Entités protégées**, sous **Playbooks** dans le menu, liste les utilisateurs, les hôtes, les adresses IP, les domaines et les fichiers qu'aucun playbook ne confine et que la liste de blocage ne bloque jamais, comme les comptes d'accès d'urgence, les contrôleurs de domaine, les passerelles VPN, les adresses des bureaux, vos domaines et vos builds. Une valeur correspond quelle que soit sa casse, et `*` remplace n'importe quelle suite de caractères : `svc-*` protège tous les comptes de service. Une entrée d'adresse est une adresse ou une plage, comme `203.0.113.0/24`, qui protège chaque adresse qu'elle contient. Une entrée de domaine, comme `status.acme.com`, n'est jamais bloquée, pas plus qu'un domaine au-dessus d'elle, dont le blocage la bloquerait aussi ; écrivez `*.` devant un domaine, comme `*.acme.com`, pour protéger aussi chaque nom qu'il contient. Une entrée de hachage de fichier, MD5, SHA-1 ou SHA-256, protège ce fichier : listez les hachages des logiciels que vous livrez. Une étape signale un utilisateur ou un hôte protégé comme protégé et n'y touche pas. Ce sont les Administrateurs de la sécurité qui gèrent la liste.
+**Entités protégées**, sous **Playbooks** dans le menu, liste les utilisateurs, les hôtes, les conteneurs, les adresses IP, les domaines et les fichiers qu'aucun playbook ne confine et que la liste de blocage ne bloque jamais, comme les comptes d'accès d'urgence, les contrôleurs de domaine, les passerelles VPN, les adresses des bureaux, vos domaines et vos builds. Une valeur correspond quelle que soit sa casse, et `*` remplace n'importe quelle suite de caractères : `svc-*` protège tous les comptes de service. Une entrée d'adresse est une adresse ou une plage, comme `203.0.113.0/24`, qui protège chaque adresse qu'elle contient. Une entrée de domaine, comme `status.acme.com`, n'est jamais bloquée, pas plus qu'un domaine au-dessus d'elle, dont le blocage la bloquerait aussi ; écrivez `*.` devant un domaine, comme `*.acme.com`, pour protéger aussi chaque nom qu'il contient. Une entrée de hachage de fichier, MD5, SHA-1 ou SHA-256, protège ce fichier : listez les hachages des logiciels que vous livrez. Une étape signale un utilisateur ou un hôte protégé comme protégé et n'y touche pas. Ce sont les Administrateurs de la sécurité qui gèrent la liste.
 
 #### Approbation
 
-Les neuf étapes qui coupent l'accès à quelqu'un attendent une approbation. Seul un Administrateur de la sécurité peut désactiver **Approbation requise** pour l'une d'elles, et OneUptime enregistre qui l'a fait. L'approbation liste sous **Agir sur** les utilisateurs ou hôtes sur lesquels l'étape agirait, tous cochés : décochez ceux qu'elle doit épargner. Ceux qui sont protégés ne sont pas proposés. La personne qui a lancé une exécution ne peut pas en approuver les étapes : quelqu'un d'autre le fait, mais elle peut toujours les rejeter.
+Les dix étapes qui coupent l'accès à quelqu'un attendent une approbation. Seul un Administrateur de la sécurité peut désactiver **Approbation requise** pour l'une d'elles, et OneUptime enregistre qui l'a fait. L'approbation liste sous **Agir sur** les utilisateurs ou hôtes sur lesquels l'étape agirait, tous cochés : décochez ceux qu'elle doit épargner. Ceux qui sont protégés ne sont pas proposés. La personne qui a lancé une exécution ne peut pas en approuver les étapes : quelqu'un d'autre le fait, mais elle peut toujours les rejeter.
 
 #### Approuver depuis Slack et Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost reçoit l'approbation sous forme de texte, sans boutons.
 
 #### Annulation
 
-Les étapes d'annulation agissent sur les utilisateurs ou hôtes sur lesquels porte le dossier, comme les étapes qu'elles annulent. Une fois l'exécution arrêtée, un utilisateur ou un hôte confiné a aussi son propre bouton sur son étape : **Réactiver**, **Lever le confinement**, **Libérer**, **Activer** ou **Lever**. Une déconnexion ne peut pas être annulée. Chaque annulation est conservée dans la chronologie du dossier et dans le journal d'audit du projet. Dans l'application OneUptime On-Call, le dossier liste ce que ses playbooks ont confiné, et chacun peut y être annulé.
+Les étapes d'annulation agissent sur les utilisateurs ou hôtes sur lesquels porte le dossier, comme les étapes qu'elles annulent. Une fois l'exécution arrêtée, un utilisateur, un hôte ou un conteneur confiné a aussi son propre bouton sur son étape : **Réactiver**, **Lever le confinement**, **Libérer**, **Activer** ou **Lever**. Une déconnexion ne peut pas être annulée. Chaque annulation est conservée dans la chronologie du dossier et dans le journal d'audit du projet. Dans l'application OneUptime On-Call, le dossier liste ce que ses playbooks ont confiné, et chacun peut y être annulé.
 
 ### Liste de blocage
 
