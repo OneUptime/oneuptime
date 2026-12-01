@@ -992,14 +992,30 @@ describe("MCP RouteHandler (stateless mode)", () => {
     });
 
     it("a wrong Content-Type is still rejected with a readable message", async () => {
+      /*
+       * A label that says the body is something else. text/plain is no
+       * longer an example: a JSON-RPC body under it is read as JSON (below).
+       */
       const res: McpResult = await postMcpRaw(
         portA,
         { jsonrpc: "2.0", id: 67, method: "tools/list" },
-        { "Content-Type": "text/plain", Accept: "application/json" },
+        { "Content-Type": "application/xml", Accept: "application/json" },
       );
 
       expect(res.status).toBe(415);
       expect(res.text).toMatch(/content-type/i);
+    });
+
+    it("a JSON-RPC body labelled text/plain, as OpenAI's plugin review scan sends one, is answered", async () => {
+      const res: McpResult = await postMcpRaw(
+        portA,
+        { jsonrpc: "2.0", id: 167, method: "tools/list" },
+        { "Content-Type": "text/plain; charset=utf-8", Accept: "*/*" },
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.contentType).toContain("application/json");
+      expect(res.json?.id).toBe(167);
     });
   });
 

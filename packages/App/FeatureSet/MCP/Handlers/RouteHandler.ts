@@ -61,6 +61,9 @@ import { ROUTE_PREFIXES, API_KEY_HEADERS } from "../Config/ServerConfig";
 import {
   ACCEPT_HEADER,
   AcceptNegotiationResult,
+  CONTENT_TYPE_HEADER,
+  ContentTypeNegotiationResult,
+  JSON_CONTENT_TYPE,
   KNOWN_PROTOCOL_VERSIONS,
   MCP_PROTOCOL_VERSION_HEADER,
   NORMALIZED_ACCEPT_HEADER,
@@ -71,9 +74,11 @@ import {
   getLatestSupportedProtocolVersion,
   isInitializeRequestBody,
   negotiateProtocolVersion,
+  negotiateRequestContentType,
   negotiateResponseFormat,
   readHeaderValue,
   removeRequestHeader,
+  requestHasBody,
   sanitizeForLog,
   setRequestHeader,
 } from "../Utils/TransportNegotiation";
@@ -178,6 +183,46 @@ function sendChallenge(res: ExpressResponse, challenge: BearerChallenge): void {
   res.status(challenge.statusCode).json(challenge.body);
 }
 
+/*
+ * The Content-Type a request's body was relabelled from, kept for the
+ * diagnostics: by the time they are written the header says
+ * application/json. Undefined for a body that came with no Content-Type.
+ */
+const relabelledContentTypes: WeakMap<ExpressRequest, string | undefined> =
+  new WeakMap<ExpressRequest, string | undefined>();
+
+/**
+ * Label a JSON-RPC body JSON when its client labelled it `text/plain` or
+ * `application/octet-stream`, or sent no Content-Type (TransportNegotiation,
+ * item 3). It runs before the route's parser, which reads only a body
+ * labelled JSON, and so before the SDK, which answers 415 to any other
+ * label. A body that turns out not to be JSON is refused by the parser
+ * (400), as one labelled JSON is.
+ */
+function labelJsonRpcBodyAsJson(
+  req: ExpressRequest,
+  _res: ExpressResponse,
+  next: NextFunction,
+): void {
+  const negotiation: ContentTypeNegotiationResult = negotiateRequestContentType(
+    {
+      contentTypeHeader: req.headers[CONTENT_TYPE_HEADER],
+      hasBody: requestHasBody(req.headers),
+    },
+  );
+
+  if (negotiation.readAsJson) {
+    relabelledContentTypes.set(req, negotiation.requestedContentType);
+    setRequestHeader(
+      asHeaderMutable(req),
+      CONTENT_TYPE_HEADER,
+      JSON_CONTENT_TYPE,
+    );
+  }
+
+  next();
+}
+
 /**
  * Setup routes for a specific prefix
  */
@@ -227,6 +272,7 @@ function setupRoutesForPrefix(
     mcpEndpoint,
     mcpCorsMiddleware,
     mcpRateLimitMiddleware,
+    labelJsonRpcBodyAsJson,
     readJsonRpcBody,
     mcpHandler,
   );
@@ -389,6 +435,12 @@ async function handleStatelessRequest(
    */
   const snapshot: McpRequestSnapshot = snapshotMcpRequest(req);
 
+  if (relabelledContentTypes.has(req)) {
+    logger.info(
+      `MCP: read a request body not labelled ${JSON_CONTENT_TYPE} as JSON ${describeMcpRequest(snapshot)}`,
+    );
+  }
+
   /*
    * Settle the protocol version and the response format BEFORE the SDK sees the
    * request. Both negotiations rewrite the corresponding request header so the
@@ -489,12 +541,16 @@ async function handleStatelessRequest(
  * The negotiation deliberately overwrites the protocol-version and Accept
  * headers in place, so reading them back later would report this server's own
  * values. A diagnostic that echoes what we wrote is worse than none at all —
- * the whole point of these logs is to identify the offending client.
+ * the whole point of these logs is to identify the offending client. The
+ * Content-Type is rewritten earlier still, before the body is parsed
+ * (labelJsonRpcBodyAsJson), so the label the client sent is read from what
+ * that kept.
  */
 interface McpRequestSnapshot {
   jsonrpcMethod: string;
   protocolVersion: string;
   accept: string;
+  contentType: string;
   userAgent: string;
 }
 
@@ -502,6 +558,10 @@ function snapshotMcpRequest(req: ExpressRequest): McpRequestSnapshot {
   const body: { method?: unknown } | undefined = req.body as
     | { method?: unknown }
     | undefined;
+
+  const clientContentType: string | undefined = relabelledContentTypes.has(req)
+    ? relabelledContentTypes.get(req)
+    : readHeaderValue(req.headers[CONTENT_TYPE_HEADER]);
 
   return {
     jsonrpcMethod:
@@ -514,6 +574,7 @@ function snapshotMcpRequest(req: ExpressRequest): McpRequestSnapshot {
       ) || "none",
     accept:
       sanitizeForLog(readHeaderValue(req.headers[ACCEPT_HEADER])) || "none",
+    contentType: sanitizeForLog(clientContentType) || "none",
     userAgent:
       sanitizeForLog(readHeaderValue(req.headers["user-agent"])) || "unknown",
   };
@@ -529,6 +590,7 @@ function describeMcpRequest(snapshot: McpRequestSnapshot): string {
     `jsonrpcMethod=${snapshot.jsonrpcMethod}`,
     `protocolVersion=${snapshot.protocolVersion}`,
     `accept=${snapshot.accept}`,
+    `contentType=${snapshot.contentType}`,
     `userAgent=${snapshot.userAgent}`,
   ];
 
