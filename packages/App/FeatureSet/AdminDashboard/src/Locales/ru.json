@@ -4798,7 +4798,7 @@
   "Remove image": "Удалить изображение",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Начните строку с #, -, 1., [] или > и нажмите пробел для форматирования при вводе.",
   "All Signals": "Все сигналы",
-  "Set by project admin": "Задано администратором проекта",
+  "Set by Project Admin": "Задано Администратором проекта",
   "All Signals (GB per day)": "Все сигналы (ГБ в день)",
   "All Signals (MB per second)": "Все сигналы (МБ в секунду)",
   "Maximum Telemetry Retention (Days)": "Максимальное хранение телеметрии (дней)",

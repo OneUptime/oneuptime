@@ -82,7 +82,7 @@ export const OPTIONAL_FOR_NON_OPEN_STATE_NOTE_TEST_ID: string =
 
 // Under On-Call Policy on Declare Incident when required, none is prefilled, and the declarer cannot read on-call policies.
 export const NO_ON_CALL_POLICY_READ_ACCESS_NOTE: string = translationKey(
-  "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.",
+  "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a Project Owner or Project Admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.",
 );
 
 export const NO_ON_CALL_POLICY_READ_ACCESS_NOTE_TEST_ID: string =

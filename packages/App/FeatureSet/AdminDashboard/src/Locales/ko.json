@@ -4798,7 +4798,7 @@
   "Remove image": "이미지 제거",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "줄 시작에 #, -, 1., [] 또는 > 를 입력하고 스페이스를 누르면 입력하면서 서식이 적용됩니다.",
   "All Signals": "모든 시그널",
-  "Set by project admin": "프로젝트 관리자가 설정",
+  "Set by Project Admin": "프로젝트 관리자가 설정",
   "All Signals (GB per day)": "모든 시그널(일일 GB)",
   "All Signals (MB per second)": "모든 시그널(초당 MB)",
   "Maximum Telemetry Retention (Days)": "최대 텔레메트리 보존 기간(일)",

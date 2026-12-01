@@ -4798,7 +4798,7 @@
   "Remove image": "Fjern bilde",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start en linje med #, -, 1., [] eller > etterfulgt av mellomrom for å formatere mens du skriver.",
   "All Signals": "Alle signaler",
-  "Set by project admin": "Angitt av prosjektadministrator",
+  "Set by Project Admin": "Angitt av Prosjektadministrator",
   "All Signals (GB per day)": "Alle signaler (GB per dag)",
   "All Signals (MB per second)": "Alle signaler (MB per sekund)",
   "Maximum Telemetry Retention (Days)": "Maksimal telemetrioppbevaring (dager)",

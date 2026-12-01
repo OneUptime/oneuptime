@@ -735,7 +735,7 @@ export default function CreateIncidentScreen({
               <Banner
                 testID="create-incident-policy-permission-banner"
                 tone="warning"
-                message="This project requires an on-call policy when declaring an incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access."
+                message="This project requires an on-call policy when declaring an incident, but your role cannot view on-call policies. Ask a Project Owner or Project Admin for On-Call Viewer access."
               />
             ) : policiesError ? (
               <View style={{ gap: spacing.sm }}>

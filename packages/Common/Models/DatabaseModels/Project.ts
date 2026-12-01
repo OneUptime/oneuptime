@@ -6892,7 +6892,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Project Logs Daily Budget Share (GB)",
     description:
-      "Set by Project Owners or Admins. The most logs this project may send in a budget day, in GB, within the project's total and admin-set logs budgets. Leave empty for no limit of its own.",
+      "Set by Project Owners or Project Admins. The most logs this project may send in a budget day, in GB, within the project's total and admin-set logs budgets. Leave empty for no limit of its own.",
     example: 10,
   })
   @Column({
@@ -6908,7 +6908,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Project Traces Daily Budget Share (GB)",
     description:
-      "Set by Project Owners or Admins. The most traces this project may send in a budget day, in GB, within the project's total and admin-set traces budgets. Leave empty for no limit of its own.",
+      "Set by Project Owners or Project Admins. The most traces this project may send in a budget day, in GB, within the project's total and admin-set traces budgets. Leave empty for no limit of its own.",
     example: 10,
   })
   @Column({
@@ -6924,7 +6924,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Project Metrics Daily Budget Share (GB)",
     description:
-      "Set by Project Owners or Admins. The most metrics this project may send in a budget day, in GB, within the project's total and admin-set metrics budgets. Leave empty for no limit of its own.",
+      "Set by Project Owners or Project Admins. The most metrics this project may send in a budget day, in GB, within the project's total and admin-set metrics budgets. Leave empty for no limit of its own.",
     example: 5,
   })
   @Column({
@@ -6940,7 +6940,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Project Profiles Daily Budget Share (GB)",
     description:
-      "Set by Project Owners or Admins. The most profiles this project may send in a budget day, in GB, within the project's total and admin-set profiles budgets. Leave empty for no limit of its own.",
+      "Set by Project Owners or Project Admins. The most profiles this project may send in a budget day, in GB, within the project's total and admin-set profiles budgets. Leave empty for no limit of its own.",
     example: 5,
   })
   @Column({
@@ -6956,7 +6956,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Project Security Events Daily Budget Share (GB)",
     description:
-      "Set by Project Owners or Admins. The most security events this project may send in a budget day, in GB, within the project's total and admin-set security events budgets. Leave empty for no limit of its own.",
+      "Set by Project Owners or Project Admins. The most security events this project may send in a budget day, in GB, within the project's total and admin-set security events budgets. Leave empty for no limit of its own.",
     example: 5,
   })
   @Column({

@@ -4798,7 +4798,7 @@
   "Remove image": "移除图片",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "在行首输入 #、-、1.、[] 或 > 后按空格键，即可边输入边格式化。",
   "All Signals": "所有信号",
-  "Set by project admin": "由项目管理员设置",
+  "Set by Project Admin": "由项目管理员设置",
   "All Signals (GB per day)": "所有信号（GB/天）",
   "All Signals (MB per second)": "所有信号（MB/秒）",
   "Maximum Telemetry Retention (Days)": "最大遥测保留天数",

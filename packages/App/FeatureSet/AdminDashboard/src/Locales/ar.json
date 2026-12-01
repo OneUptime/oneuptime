@@ -4798,7 +4798,7 @@
   "Remove image": "إزالة الصورة",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "ابدأ السطر بـ # أو - أو 1. أو [] أو > متبوعًا بمسافة للتنسيق أثناء الكتابة.",
   "All Signals": "جميع الإشارات",
-  "Set by project admin": "معيّن بواسطة مسؤول المشروع",
+  "Set by Project Admin": "معيّن بواسطة مسؤول المشروع",
   "All Signals (GB per day)": "جميع الإشارات (GB يوميًا)",
   "All Signals (MB per second)": "جميع الإشارات (MB في الثانية)",
   "Maximum Telemetry Retention (Days)": "الحد الأقصى للاحتفاظ بالقياس عن بُعد (بالأيام)",

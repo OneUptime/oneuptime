@@ -4798,7 +4798,7 @@
   "Remove image": "حذف تصویر",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "خط را با #، -، 1.، [] یا > و سپس فاصله شروع کنید تا هنگام تایپ قالب‌بندی شود.",
   "All Signals": "همه سیگنال‌ها",
-  "Set by project admin": "تعیین‌شده توسط مدیر پروژه",
+  "Set by Project Admin": "تعیین‌شده توسط مدیر پروژه",
   "All Signals (GB per day)": "همه سیگنال‌ها (GB در روز)",
   "All Signals (MB per second)": "همه سیگنال‌ها (MB در ثانیه)",
   "Maximum Telemetry Retention (Days)": "حداکثر نگهداری تله‌متری (روز)",

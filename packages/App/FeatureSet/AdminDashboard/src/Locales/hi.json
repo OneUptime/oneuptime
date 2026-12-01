@@ -4798,7 +4798,7 @@
   "Remove image": "चित्र हटाएं",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "टाइप करते समय फ़ॉर्मेट करने के लिए पंक्ति की शुरुआत #, -, 1., [] या > के बाद स्पेस से करें।",
   "All Signals": "सभी सिग्नल",
-  "Set by project admin": "प्रोजेक्ट व्यवस्थापक द्वारा सेट",
+  "Set by Project Admin": "प्रोजेक्ट एडमिन द्वारा सेट",
   "All Signals (GB per day)": "सभी सिग्नल (GB प्रति दिन)",
   "All Signals (MB per second)": "सभी सिग्नल (MB प्रति सेकंड)",
   "Maximum Telemetry Retention (Days)": "अधिकतम टेलीमेट्री प्रतिधारण (दिन)",

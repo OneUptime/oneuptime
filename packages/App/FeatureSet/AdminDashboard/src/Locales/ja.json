@@ -4798,7 +4798,7 @@
   "Remove image": "画像を削除",
   "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "行頭に #、-、1.、[]、または > を入力してスペースを押すと、入力しながら書式設定できます。",
   "All Signals": "すべてのシグナル",
-  "Set by project admin": "プロジェクト管理者による設定",
+  "Set by Project Admin": "プロジェクト管理者による設定",
   "All Signals (GB per day)": "すべてのシグナル（GB/日）",
   "All Signals (MB per second)": "すべてのシグナル（MB/秒）",
   "Maximum Telemetry Retention (Days)": "テレメトリの最大保持期間（日）",
