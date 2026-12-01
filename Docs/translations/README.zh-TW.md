@@ -33,7 +33,7 @@ OneUptime 是一個開源的可觀測性平台。它檢查你的網站、API 和
 你可以使用 [OneUptime Cloud](https://oneuptime.com)，也可以在自己的伺服器上執行它。
 
 <p align="center">
-  <img alt="事件期間的 OneUptime：事件的時間軸、待命人員、狀態頁面和 OneUptime AI 的調查" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="事件期間的 OneUptime：需要關注的項目、OneUptime AI 找到的根本原因，以及它開啟的包含修正的拉取請求" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## 它能做什麼

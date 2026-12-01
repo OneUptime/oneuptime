@@ -33,7 +33,7 @@ OneUptime is een opensource-observabilityplatform. Het controleert of uw website
 U kunt [OneUptime Cloud](https://oneuptime.com) gebruiken of OneUptime op uw eigen servers draaien.
 
 <p align="center">
-  <img alt="OneUptime tijdens een incident: de tijdlijn, wie bereikbaarheidsdienst heeft, de statuspagina en het onderzoek van OneUptime AI" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime tijdens een incident: wat aandacht nodig heeft, de oorzaak die OneUptime AI vond en de pull request met de fix die het opende" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## Wat het doet

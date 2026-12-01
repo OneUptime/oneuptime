@@ -33,7 +33,7 @@ OneUptime はオープンソースのオブザーバビリティプラットフ�
 [OneUptime Cloud](https://oneuptime.com) で使うことも、自分のサーバーで動かすこともできます。
 
 <p align="center">
-  <img alt="インシデント中の OneUptime: タイムライン、オンコール担当者、ステータスページ、OneUptime AI の調査" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="インシデント中の OneUptime: 対応が必要な項目、OneUptime AI が見つけた根本原因、AI が開いた修正のプルリクエスト" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## できること
