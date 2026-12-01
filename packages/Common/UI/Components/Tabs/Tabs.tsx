@@ -307,9 +307,21 @@ const Tabs: FunctionComponent<ComponentProps> = (
     }
   }, [currentTabName]);
 
+  /*
+   * Only play the subtle panel entrance when switching between tabs, not on
+   * first mount (where the page itself handles arrival and a URL-driven modal
+   * inside a tab should never sit beneath an animating ancestor).
+   */
+  const hasSwitchedTabRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   type SelectTabFunction = (name: string) => void;
 
   const selectTab: SelectTabFunction = (name: string): void => {
+    if (name !== currentTabName) {
+      hasSwitchedTabRef.current = true;
+    }
+
     setCurrentTabName(name);
 
     const urlKey: string | null = ownedUrlParamKeyRef.current;
@@ -401,6 +413,7 @@ const Tabs: FunctionComponent<ComponentProps> = (
         readTabParamFromUrl(urlKey),
       );
 
+      hasSwitchedTabRef.current = true;
       setCurrentTabName(matched ? matched.name : currentTabs[0]!.name);
     };
 
@@ -535,7 +548,7 @@ const Tabs: FunctionComponent<ComponentProps> = (
               aria-labelledby={getTabId(index)}
               className={
                 isSelected
-                  ? `${tabPanelClassName} rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`
+                  ? `${tabPanelClassName} ${hasSwitchedTabRef.current ? "ou-animate-panel-in " : ""}rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`
                   : "hidden"
               }
             >
@@ -545,6 +558,7 @@ const Tabs: FunctionComponent<ComponentProps> = (
         })
       ) : currentTab ? (
         <div
+          key={currentTab.name}
           id={tabPanelId}
           role="tabpanel"
           /*
@@ -553,7 +567,7 @@ const Tabs: FunctionComponent<ComponentProps> = (
            */
           tabIndex={0}
           aria-labelledby={getTabId(currentIndex)}
-          className={`${tabPanelClassName} rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`}
+          className={`${tabPanelClassName} ${hasSwitchedTabRef.current ? "ou-animate-panel-in " : ""}rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`}
         >
           {currentTab.children}
         </div>

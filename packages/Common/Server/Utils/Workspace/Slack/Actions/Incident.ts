@@ -95,7 +95,10 @@ import WorkspaceIncidentSubscriberNotification, {
   WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT,
   WorkspaceNotifySubscribersField,
 } from "../../WorkspaceIncidentSubscriberNotification";
-import WorkspaceIncidentDeclaredByHand from "../../WorkspaceIncidentDeclaredByHand";
+import WorkspaceIncidentDeclaredByHand, {
+  WORKSPACE_DECLARED_BY_HAND_TEXT,
+} from "../../WorkspaceIncidentDeclaredByHand";
+import { ProjectDeclareByHandSettings } from "../../../Incident/IncidentOnCallPolicyRequirementReader";
 import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
 
@@ -658,7 +661,7 @@ export default class SlackIncidentActions {
       isAffectedResourcesOffered,
       isAiEnabled,
       isNotifyTickedByDefault,
-      isDeclaredByHandAcknowledged,
+      declareByHandSettings,
     ]: [
       Array<IncidentSeverity>,
       Array<Monitor>,
@@ -669,7 +672,7 @@ export default class SlackIncidentActions {
       boolean,
       boolean,
       boolean | null,
-      boolean,
+      ProjectDeclareByHandSettings,
     ] = await Promise.all([
       WorkspaceActionAuthorization.findReadable({
         service: IncidentSeverityService,
@@ -763,12 +766,23 @@ export default class SlackIncidentActions {
         props: props,
       }),
       /*
-       * Whether an incident declared here with no on-call policy starts
-       * acknowledged (Incidents > Settings > Incident State): the
-       * policies' hint says so.
+       * Declare-by-hand settings (Incidents > Settings): whether an incident
+       * declared here requires an on-call policy (#11488), and whether leaving
+       * it empty starts acknowledged (#11137).
        */
-      WorkspaceIncidentDeclaredByHand.readIsOn(projectId),
+      WorkspaceIncidentDeclaredByHand.readSettings(projectId),
     ]);
+
+    if (
+      declareByHandSettings.isOnCallPolicyRequired &&
+      onCallPolicies.length === 0
+    ) {
+      await SlackActionAuthorization.sendRefusal({
+        requester: data.slackRequest,
+        message: WORKSPACE_DECLARED_BY_HAND_TEXT.noAccessibleOnCallPolicies,
+      });
+      return;
+    }
 
     // The alert it is declared from, said first.
     if (declaringAlert) {
@@ -937,13 +951,14 @@ export default class SlackIncidentActions {
         blockId: "onCallDutyPolicies",
         placeholder:
           "Select on-call policies to execute when this incident is created",
-        // Left empty, it starts acknowledged where the project says so.
+        // Left empty, it starts acknowledged where the project says so (unless required).
         description: WorkspaceIncidentDeclaredByHand.getOnCallPoliciesHint(
-          isDeclaredByHandAcknowledged,
+          declareByHandSettings.isDeclaredByHandAcknowledged,
+          declareByHandSettings.isOnCallPolicyRequired,
         ),
         options: onCallPolicyDropdownOptions,
         multiSelect: true,
-        optional: true,
+        optional: !declareByHandSettings.isOnCallPolicyRequired,
       };
       blocks.push(onCallPolicyDropdown);
     }

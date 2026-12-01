@@ -56,6 +56,7 @@ export const CONNECTION_FIELD_BY_PROVIDER: Partial<
   [SecurityEventConnectorProvider.OktaSystemLog]: "oktaConnectionId",
   [SecurityEventConnectorProvider.CrowdStrikeFalcon]: "crowdStrikeConnectionId",
   [SecurityEventConnectorProvider.MicrosoftDefenderXdr]: "defenderConnectionId",
+  [SecurityEventConnectorProvider.NeuVector]: "neuVectorConnectionId",
   [SecurityEventConnectorProvider.MicrosoftEntraId]: "entraIdConnectionId",
   [SecurityEventConnectorProvider.GoogleWorkspace]:
     "googleWorkspaceConnectionId",
@@ -99,6 +100,7 @@ const PLAIN_KEYS_BY_ACTION: Record<
   [SecurityPlaybookActionType.EndOktaSessions]: [],
   [SecurityPlaybookActionType.ContainCrowdStrikeHost]: [],
   [SecurityPlaybookActionType.IsolateDefenderDevice]: ["isolationType"],
+  [SecurityPlaybookActionType.QuarantineNeuVectorWorkload]: [],
   [SecurityPlaybookActionType.DisableEntraIdUser]: [],
   [SecurityPlaybookActionType.SignOutEntraIdUser]: [],
   [SecurityPlaybookActionType.SuspendGoogleWorkspaceUser]: [],
@@ -106,6 +108,7 @@ const PLAIN_KEYS_BY_ACTION: Record<
   [SecurityPlaybookActionType.UnsuspendOktaUser]: [],
   [SecurityPlaybookActionType.LiftCrowdStrikeContainment]: [],
   [SecurityPlaybookActionType.ReleaseDefenderDevice]: [],
+  [SecurityPlaybookActionType.UnquarantineNeuVectorWorkload]: [],
   [SecurityPlaybookActionType.EnableEntraIdUser]: [],
   [SecurityPlaybookActionType.UnsuspendGoogleWorkspaceUser]: [],
   [SecurityPlaybookActionType.BlockDataStorePublicAccess]: [],

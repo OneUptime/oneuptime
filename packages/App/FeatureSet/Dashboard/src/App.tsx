@@ -35,6 +35,7 @@ import PageMap from "./Utils/PageMap";
 import {
   ProjectSelectionNavigationDecision,
   getProjectSelectionNavigationDecision,
+  getProjectToSyncFromUrl,
 } from "./Utils/ProjectNavigation";
 import RouteMap from "./Utils/RouteMap";
 import useSelectedProjectSwitches from "./Utils/UseSelectedProjectSwitches";
@@ -372,6 +373,36 @@ const App: () => JSX.Element = () => {
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
 
   /*
+   * Navigating client-side from a global inbox (Active Incidents, Active
+   * Alerts, Active Episodes, My On-Call Policies) or a cross-project link
+   * updates the URL's :projectId without going through ProjectPicker. Keep
+   * selectedProject synchronized with the URL's project on the same render so
+   * the header, billing banners, localStorage keys, and page props never stay
+   * stuck on the previous project.
+   */
+  const urlProjectId: string | null =
+    ProjectUtil.getProjectIdFromUrl()?.toString() || null;
+
+  const urlMatchedProject: Project | null = getProjectToSyncFromUrl({
+    urlProjectId: urlProjectId,
+    selectedProjectId: selectedProject?._id?.toString() || null,
+    projects: projects,
+  });
+
+  const effectiveSelectedProject: Project | null =
+    urlMatchedProject || selectedProject;
+
+  const urlMatchedProjectId: string | null =
+    urlMatchedProject?._id?.toString() || null;
+
+  useEffect(() => {
+    if (urlMatchedProject && urlMatchedProject._id) {
+      ProjectUtil.setCurrentProject(urlMatchedProject);
+      setSelectedProject(urlMatchedProject);
+    }
+  }, [urlMatchedProjectId]);
+
+  /*
    * Projects a request was refused for this visit because a master admin
    * blocked them (BlockedProject.REFUSED_EVENT, raised by API.handleError), on top
    * of those the project list says are blocked. The request was for the
@@ -420,7 +451,7 @@ const App: () => JSX.Element = () => {
    * header's Add Card Details follows.
    */
   const paymentMethodsCount: number | undefined = useProjectPaymentMethodCount(
-    selectedProject?._id || null,
+    effectiveSelectedProject?._id || null,
   );
 
   const hasPaymentMethod: boolean =
@@ -440,18 +471,22 @@ const App: () => JSX.Element = () => {
    */
   useAsyncEffect(async () => {
     try {
-      if (selectedProject && selectedProject._id) {
-        ProjectUtil.setCurrentProject(selectedProject);
+      if (effectiveSelectedProject && effectiveSelectedProject._id) {
+        ProjectUtil.setCurrentProject(effectiveSelectedProject);
       }
 
-      if (selectedProject && selectedProject._id && BILLING_ENABLED) {
+      if (
+        effectiveSelectedProject &&
+        effectiveSelectedProject._id &&
+        BILLING_ENABLED
+      ) {
         const count: number = await ModelAPI.count({
           modelType: BillingPaymentMethod,
-          query: { projectId: selectedProject._id },
+          query: { projectId: effectiveSelectedProject._id },
         });
 
         ProjectPaymentMethods.setCount({
-          projectId: selectedProject._id,
+          projectId: effectiveSelectedProject._id,
           count: count,
         });
       }
@@ -469,7 +504,7 @@ const App: () => JSX.Element = () => {
 
       setError(message);
     }
-  }, [selectedProject?._id]);
+  }, [effectiveSelectedProject?._id]);
 
   const onProjectSelected: (project: Project) => void = (
     project: Project,
@@ -480,7 +515,7 @@ const App: () => JSX.Element = () => {
      * between two projects inside this document.
      */
     const previousProjectId: string | null =
-      selectedProject?._id?.toString() || null;
+      effectiveSelectedProject?._id?.toString() || null;
 
     setSelectedProject(project);
 
@@ -529,7 +564,7 @@ const App: () => JSX.Element = () => {
    * instead of after a reload. See Utils/SelectedProjectSwitches.
    */
   useSelectedProjectSwitches({
-    selectedProject: selectedProject,
+    selectedProject: effectiveSelectedProject,
     onProjectUpdated: (updated: Project): void => {
       setSelectedProject(updated);
       setProjects((current: Array<Project>): Array<Project> => {
@@ -655,7 +690,7 @@ const App: () => JSX.Element = () => {
   }, []);
 
   const commonPageProps: PageComponentProps = {
-    currentProject: selectedProject,
+    currentProject: effectiveSelectedProject,
     hasPaymentMethod: hasPaymentMethod,
     pageRoute: Navigation.getCurrentRoute(), // this will be overwritten by different pages
   };
@@ -671,9 +706,9 @@ const App: () => JSX.Element = () => {
       onProjectModalClose={() => {
         setShowProjectModal(false);
       }}
-      selectedProject={selectedProject}
+      selectedProject={effectiveSelectedProject}
       isSelectedProjectBlocked={BlockedProject.isSelectedProjectBlocked({
-        selectedProject: selectedProject,
+        selectedProject: effectiveSelectedProject,
         projects: projects,
         blockedProjectIds: blockedProjectIds,
       })}
@@ -713,7 +748,7 @@ const App: () => JSX.Element = () => {
        * (#6834). A self-hosted server loads and sends nothing.
        */}
       <DashboardRecording
-        projectId={selectedProject?._id?.toString() || null}
+        projectId={effectiveSelectedProject?._id?.toString() || null}
       />
       {isAskAiOffOnServer ? <></> : <AskAiPanel />}
       <DashboardCommandPalette

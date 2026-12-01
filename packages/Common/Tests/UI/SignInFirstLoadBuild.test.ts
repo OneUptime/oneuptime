@@ -161,6 +161,16 @@ const LEFT_OUT: ReadonlyArray<LeftOut> = [
     isLoadedWhenNeeded: true,
   },
   {
+    name: "the date/time picker popover, loaded by the first date or datetime-local input (#11796)",
+    path: "UI/Components/Input/DateTimePickerPopover.tsx",
+    isLoadedWhenNeeded: true,
+  },
+  {
+    name: "the date/time picker utilities and smart paste parser (#11796)",
+    path: "UI/Components/Input/DateTimePickerUtil.ts",
+    isLoadedWhenNeeded: true,
+  },
+  {
     name: "posthog-js, which loads once analytics starts",
     path: "node_modules/posthog-js/",
     isLoadedWhenNeeded: true,

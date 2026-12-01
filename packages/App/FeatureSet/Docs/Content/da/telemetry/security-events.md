@@ -130,6 +130,7 @@ Endpointet svarer `200`, når begivenhederne står i kø. En begivenhed uden tid
 | `udm` | UDM-begivenheder fra Google SecOps (Chronicle) (`metadata.event_type` osv.) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Detektioner og advarsler fra Google SecOps: SOAR-webhooks og detektionsstrømmen | `secops-alert`, `detection` |
 | `crowdsec` | Advarsler fra CrowdSec, sådan som dens `http`-notifikationsplugin sender dem (se [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | JSON-webhook- og syslog-payloads fra NeuVector (SUSE Security): runtime-trusler, hændelser, overtrædelser, CVE-scanningsrapporter og compliance-fund (se [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Al anden JSON, læst ud fra almindelige feltnavne | Ingen |
 
 Angiv formatet med `?format=`, med headeren `x-oneuptime-security-event-format` eller med et felt `"format"` på øverste niveau. Udelader du det, bestemmes hver begivenheds format for sig, så én webhook kan blande detektioner med rå begivenheder.
@@ -268,6 +269,7 @@ Den gemmes som en informativ hændelse, `oneuptime-probe-traffic`, der navngiver
 | Google Workspace | Logins, Googles egne fund, administratorændringer og app-adgang, og deling i Drev | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | Det, som dens firewall blokerede, udfordrede og loggede ved edge, som HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | De advarsler, dens notifikationsplugin sender, som Detection Findings, og bandlysning af de adresser, du blokerer | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Container-runtime-advarsler og CVE-scanningsrapporter sendt via JSON-webhook samt karantæne af containere fra playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - Produktets egne advarsler på eller over **Åbn sager fra** (**Høj og højere**, medmindre du vælger et andet niveau, eller **Aldrig**) åbner [sager](/docs/telemetry/security-cases), grupperet efter den bruger, vært eller adresse, de handler om.
 - En forbindelse læser poster efter det tidspunkt, produktet oprettede dem, ikke efter tidspunktet for den aktivitet, de beskriver. En SIEM-regel, der kører hver time, opretter detektioner længe efter de begivenheder, den matchede, og de importeres alligevel.

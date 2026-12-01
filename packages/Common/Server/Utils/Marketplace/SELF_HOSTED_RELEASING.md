@@ -1687,10 +1687,11 @@ cost a review round.
   for it. The workflow pushes everything and writes what to add.
 - **The automation has met the real listings only in part.** Checked against
   them on 2026-10-18: AWS's product description (a draft lists a placeholder
-  version), and what Partner Center answers: it spells `externalId` and
-  `jobId`, and a bundle reference's `tenantId` and `subscriptionId` (the docs'
-  examples say `tenantID` and `subscriptionID`, which it refuses), and answers
-  400 ("has no published submission"), not 404, for a target the offer was
+  version), and what Partner Center answers at the Product Ingestion API's
+  preview versions: it spells `externalId` and `jobId`, and a bundle
+  reference's `tenantId` and `subscriptionId` (the docs' examples then said
+  `tenantID` and `subscriptionID`, which it refuses), and answers 400 ("has
+  no published submission"), not 404, for a target the offer was
   never published to. And `cpa` 1.3.59 reads the ARM template from
   `clusterArmTemplate`, as Microsoft's samples spell it (the docs' table says
   `clusterARMTemplate`, which it rejects as missing). AWS refused 14.0.72's
@@ -1703,9 +1704,22 @@ cost a review round.
   try, 18.0.0 on 2026-11-30, was refused: the request listed only the new
   bundle, and Partner Center will not drop one the offer has published. The
   request keeps them now ([Microsoft Marketplace](#microsoft-marketplace)).
-  Unverified until the next try: that Partner Center takes the published
-  bundles back as they are, though our registry's purge may have deleted
-  them since (it keeps the newest release, and any from the last 7 days).
+  And since 1 December 2026 `partner_center.py` speaks the API's generally
+  available version for containers, `2026-11-01`, the only one Microsoft's
+  container guide documents (checked that day): the technical configuration
+  without `payloadType`, which the guide calls obsolete, and every publish
+  naming the offer's modules, as `2026-11-01` requires (`property`,
+  `listing`, `plans`, `availability`, and `resell` once the offer has a
+  reseller resource set), so a publish still takes the whole draft to
+  preview, and the whole preview to live. Microsoft has announced no
+  retirement of the preview versions, which Partner Center still answered on
+  2026-11-30; the script moved before its first publish succeeds, so that one
+  proves the version Microsoft documents. Unverified until the next try: that
+  Partner Center takes the published bundles back as they are, though our
+  registry's purge may have deleted them since (it keeps the newest release,
+  and any from the last 7 days); and that `2026-11-01` answers as the preview
+  versions did: with the spellings above (its docs and schemas use them too),
+  and with 400 for a target the offer was never published to.
 - **AWS's hidden placeholder versions.** Both AWS container products carry a
   version AWS made with them, `draft-product-placeholder-version_hidden`,
   that refuses changes (FIELD_NOT_ALLOWED_TO_CHANGE). On the Enterprise
@@ -1847,6 +1861,7 @@ rejection, go-live and price change.
 | 2026-12-01 | Google      | Test cleaned up (go-ahead): namespace, then cluster deleted; no disk or load balancer left          | Agent      |
 | 2026-12-01 | Google      | Test order 2bcd6e6e cancelled in Your orders (go-ahead): the test account has no active order       | Agent      |
 | 2026-12-01 | Microsoft   | The bundle update sends the plan's whole list: published bundles kept, new one added; not run yet   | Agent      |
+| 2026-12-01 | Microsoft   | Requests moved to the GA API, 2026-11-01: no `payloadType`, a publish names modules; not run yet    | Agent      |
 
 ## Notes for agents driving the browser
 

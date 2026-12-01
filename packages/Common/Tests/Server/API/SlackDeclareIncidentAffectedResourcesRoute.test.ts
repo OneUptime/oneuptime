@@ -718,8 +718,11 @@ describe("declaring an incident from Slack, linked to what it is about", () => {
      * pin it.
      */
     jest
-      .spyOn(WorkspaceIncidentDeclaredByHand, "readIsOn")
-      .mockResolvedValue(false);
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: false,
+        isOnCallPolicyRequired: false,
+      });
     slackCalls = [];
     linkedUser = SIMON;
     connectedProjects = [PROJECT_ID];

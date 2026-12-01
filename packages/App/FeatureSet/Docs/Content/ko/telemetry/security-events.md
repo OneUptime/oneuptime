@@ -130,6 +130,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | `udm` | Google SecOps(Chronicle) UDM 이벤트(`metadata.event_type` 등) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Google SecOps 탐지와 경고: SOAR 웹훅과 탐지 스트림 | `secops-alert`, `detection` |
 | `crowdsec` | CrowdSec 경고. `http` 알림 플러그인이 보내는 그대로([CrowdSec](/docs/integrations/crowdsec) 참고) | `crowdsec-alert` |
+| `neuvector` | NeuVector(SUSE Security) JSON 웹훅 및 syslog 페이로드: 런타임 위협, 인시던트, 위반, CVE 스캔 보고서, 규정 준수 탐지 결과([NeuVector](/docs/integrations/neuvector) 참고) | `neuvector-webhook` |
 | `generic` | 그 밖의 모든 JSON. 일반적인 필드 이름으로 읽음 | 없음 |
 
 형식은 `?format=`, `x-oneuptime-security-event-format` 헤더, 또는 최상위 `"format"` 필드로 지정합니다. 지정하지 않으면 이벤트마다 형식을 따로 판단하므로, 웹훅 하나에 탐지와 원시 이벤트를 섞어 보낼 수 있습니다.
@@ -268,6 +269,7 @@ Key Vault, 스토리지 계정, Azure SQL 데이터베이스는 각각 모든 �
 | Google Workspace | 로그인, Google 자체 탐지, 관리자 변경과 앱 액세스 허용, 드라이브 공유 | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | 방화벽이 엣지에서 차단, 챌린지, 로그 기록한 것, HTTP Activity로 | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | 알림 플러그인이 보내는 경고를 Detection Finding으로, 그리고 차단한 주소의 밴 | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | JSON 웹훅으로 전송되는 컨테이너 런타임 경고와 CVE 스캔 보고서, 그리고 플레이북에서의 컨테이너 격리 | [NeuVector](/docs/integrations/neuvector) |
 
 - 제품 자체의 경고 중 **케이스를 여는 기준**(다른 수준을 고르지 않는 한 **높음 이상**, 또는 **없음**) 이상인 것은 그 대상인 사용자, 호스트, 주소별로 묶여 [케이스](/docs/telemetry/security-cases) 를 엽니다.
 - 연결은 레코드가 설명하는 활동 시각이 아니라, 제품이 레코드를 만든 시각을 기준으로 읽습니다. 매시간 실행되는 SIEM 규칙은 일치한 이벤트보다 한참 뒤에 탐지를 만들지만, 그것도 가져옵니다.

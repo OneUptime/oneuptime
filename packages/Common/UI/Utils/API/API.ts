@@ -328,6 +328,8 @@ class BaseAPI extends API {
 
         if (userId) {
           SessionEndReturn.rememberCurrentPage(userId);
+        } else {
+          SessionEndReturn.rememberSignedOutCurrentPage();
         }
       }
 

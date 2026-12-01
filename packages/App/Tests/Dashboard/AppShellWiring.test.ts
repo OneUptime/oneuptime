@@ -298,4 +298,12 @@ describe("SSO redirect: navigates from an effect, never during render", () => {
       /<MasterPage[\s\S]*?onSsoErrorHandled=\{[\s\S]{0,300}?setError\([\s\S]{0,300}?\?\s*""\s*:/,
     );
   });
+
+  test("App syncs selectedProject from the URL project id on cross-project SPA navigation", () => {
+    expect(APP_SOURCE).toMatch(/getProjectToSyncFromUrl\(/);
+    expect(APP_SOURCE).toMatch(/ProjectUtil\.getProjectIdFromUrl\(\)/);
+    expect(APP_SOURCE).toMatch(
+      /<MasterPage[\s\S]*?selectedProject=\{effectiveSelectedProject\}/,
+    );
+  });
 });

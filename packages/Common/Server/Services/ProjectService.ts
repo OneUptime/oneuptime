@@ -113,6 +113,7 @@ import ObjectID from "../../Types/ObjectID";
 import RealtimeAccessChanges, {
   RealtimeAccessChangeKind,
 } from "../Utils/Realtime/RealtimeAccessChanges";
+import IncidentOnCallPolicyRequirementReader from "../Utils/Incident/IncidentOnCallPolicyRequirementReader";
 import ProjectSsoProviderStanding from "../Utils/ProjectSsoProviderStanding";
 import SsoRequirementChanges from "../Utils/SsoRequirementChanges";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
@@ -2332,6 +2333,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
     // Public note approval turns on only with somebody to approve.
     await this.assertPublicNoteApprovalCanTurnOn(updateBy);
 
+    // Requiring an on-call policy on declare turns on only with an active policy.
+    await this.assertRequireOnCallPolicyWhenDeclaringIncidentCanTurnOn(
+      updateBy,
+    );
+
     // Requiring an incoming request secret turns on only with a secret to send.
     await this.assertIncomingRequestSecretCanTurnOn(updateBy);
 
@@ -2578,6 +2584,40 @@ export class ProjectService extends ProjectReferencesService<Model> {
           updateBy.data.requireApprovalForIncidentPublicNotes,
         requireApprovalForScheduledMaintenancePublicNotes:
           updateBy.data.requireApprovalForScheduledMaintenancePublicNotes,
+      },
+    });
+  }
+
+  /*
+   * Turning on "Require an on-call policy when declaring an incident" (#11488)
+   * needs at least one active (unarchived) on-call policy in each project
+   * being updated: with none, nobody could declare open incidents by hand.
+   */
+  private async assertRequireOnCallPolicyWhenDeclaringIncidentCanTurnOn(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    if (updateBy.data.requireOnCallPolicyWhenDeclaringIncident !== true) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    await IncidentOnCallPolicyRequirementReader.assertCanTurnOn({
+      projectIds: projects
+        .map((project: Model): ObjectID | undefined => {
+          return project.id || undefined;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+      written: {
+        requireOnCallPolicyWhenDeclaringIncident:
+          updateBy.data.requireOnCallPolicyWhenDeclaringIncident,
       },
     });
   }

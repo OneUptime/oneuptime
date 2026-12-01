@@ -65,8 +65,13 @@ export interface SecurityRiskFinding {
 // The most imported alerts one poll adds risk from: the most severe first.
 export const IMPORTED_ALERT_RISK_LIMIT: number = 200;
 
-// OCSF Detection Finding and Incident Finding: what a product calls an alert.
-const IMPORTED_ALERT_CLASS_UIDS: ReadonlyArray<number> = [2004, 2005];
+/*
+ * OCSF Findings (Vulnerability 2002, Compliance 2003, Detection 2004, Incident
+ * 2005): every finding a connected security product reports feeds Entity Risk.
+ */
+const IMPORTED_ALERT_CLASS_UIDS: ReadonlyArray<number> = [
+  2002, 2003, 2004, 2005,
+];
 
 /*
  * A detection rule's matches: each group is about the value the rule groups

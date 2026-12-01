@@ -63,6 +63,7 @@ Jira나 Dynamics 365 같은 양방향 통합은 두 방향을 모두 사용합�
 | [Google Workspace](/docs/integrations/google-workspace) | 인바운드 | Google Workspace 로그인, 관리자 변경, Google 자체 탐지를 보안 이벤트로 가져옵니다. |
 | [Cloudflare](/docs/integrations/cloudflare) | 인바운드 | Cloudflare 방화벽이 차단, 챌린지, 로그 기록한 것을 앱에 도달한 것과 나란히 보안 이벤트로 가져옵니다. |
 | [CrowdSec](/docs/integrations/crowdsec) | 인바운드 | CrowdSec 경고를 보안 이벤트로 가져오고, 차단한 주소를 CrowdSec에서 밴합니다. |
+| [NeuVector](/docs/integrations/neuvector) | 인바운드 | NeuVector 컨테이너 런타임 경고와 CVE 스캔 보고서를 보안 이벤트로 가져오고, 플레이북에서 침해된 컨테이너를 격리합니다. |
 
 ### 티켓 및 IT 서비스 관리
 

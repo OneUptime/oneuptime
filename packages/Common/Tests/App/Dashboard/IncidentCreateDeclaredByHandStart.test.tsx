@@ -375,6 +375,7 @@ describe("the page reads the switch", () => {
     expect(switchReads()[0]!.select).toEqual({
       _id: true,
       notifyStatusPageSubscribersOfNewIncidentsByDefault: true,
+      requireOnCallPolicyWhenDeclaringIncident: true,
       startIncidentsDeclaredByHandAcknowledged: true,
     });
     // And the project is read for nothing else.

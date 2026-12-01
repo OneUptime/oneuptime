@@ -57,7 +57,7 @@ const GENERATOR_TS = path.join(
 const RELEASE_SHARDS = [
   "linux_amd64,linux_arm64,linux_386,linux_arm,solaris_amd64",
   "darwin_amd64,darwin_arm64,windows_amd64,windows_arm64,windows_386",
-  "windows_arm,freebsd_amd64,freebsd_arm64,freebsd_386,freebsd_arm",
+  "freebsd_amd64,freebsd_arm64,freebsd_386,freebsd_arm",
   "openbsd_amd64,openbsd_arm64,openbsd_386,openbsd_arm",
 ];
 
@@ -92,7 +92,7 @@ function writeFiles(dir, files) {
 describe("GoreleaserTargets.js", () => {
   const realYaml = realGoreleaserTemplate();
 
-  test("extracts all 19 release targets from TerraformProviderGenerator.ts's .goreleaser.yml", () => {
+  test("extracts all 18 release targets from TerraformProviderGenerator.ts's .goreleaser.yml (ignoring Go-dropped windows/arm)", () => {
     const targets = parseTargetsFromConfig(realYaml);
     expect(targets).toEqual([
       "darwin_amd64",
@@ -112,12 +112,11 @@ describe("GoreleaserTargets.js", () => {
       "solaris_amd64",
       "windows_386",
       "windows_amd64",
-      "windows_arm",
       "windows_arm64",
     ]);
   });
 
-  test("the 4 release shards partition all 19 targets with no overlap and valid GoReleaser YAML", () => {
+  test("the 4 release shards partition all 18 targets with no overlap and valid GoReleaser YAML", () => {
     const allTargets = parseTargetsFromConfig(realYaml);
     const seen = new Set();
 
@@ -143,7 +142,7 @@ describe("GoreleaserTargets.js", () => {
     expect(Array.from(seen).sort()).toEqual(allTargets);
   });
 
-  test("release.yml terraform-provider-build matrix shards partition all 19 targets with no overlap", () => {
+  test("release.yml terraform-provider-build matrix shards partition all 18 targets with no overlap", () => {
     const release = yaml.load(
       fs.readFileSync(
         path.join(REPO_ROOT, ".github/workflows/release.yml"),
@@ -162,6 +161,51 @@ describe("GoreleaserTargets.js", () => {
     }
     expect(new Set(seen).size).toBe(seen.length);
     expect([...seen].sort()).toEqual(allTargets);
+  });
+
+  test("release.yml generate-terraform-provider upload includes hidden files so .goreleaser.yml is preserved", () => {
+    const release = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, ".github/workflows/release.yml"),
+        "utf8",
+      ),
+    );
+    const generateJob = release.jobs["generate-terraform-provider"];
+    expect(generateJob).toBeDefined();
+    const uploadStep = (generateJob.steps || []).find((step) => {
+      return step.name === "Upload generated Terraform provider";
+    });
+    expect(uploadStep).toBeDefined();
+    expect(uploadStep.uses).toMatch(/^actions\/upload-artifact@/);
+    expect(uploadStep.with["include-hidden-files"]).toBe(true);
+  });
+
+  test("terraform-provider-e2e.yml builds terraform-provider-oneuptime before validate-docs-examples.sh when using provider_artifact", () => {
+    const e2eWorkflow = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, ".github/workflows/terraform-provider-e2e.yml"),
+        "utf8",
+      ),
+    );
+    const steps = e2eWorkflow.jobs["terraform-e2e-tests"].steps || [];
+    const buildIdx = steps.findIndex((step) => {
+      return (
+        step["working-directory"] === "Terraform/terraform-provider-oneuptime" &&
+        typeof step.run === "string" &&
+        step.run.includes("go build -o terraform-provider-oneuptime") &&
+        typeof step.if === "string" &&
+        step.if.includes("inputs.provider_artifact != ''")
+      );
+    });
+    const validateIdx = steps.findIndex((step) => {
+      return (
+        typeof step.run === "string" &&
+        step.run.includes("validate-docs-examples.sh")
+      );
+    });
+    expect(buildIdx).toBeGreaterThan(-1);
+    expect(validateIdx).toBeGreaterThan(-1);
+    expect(buildIdx).toBeLessThan(validateIdx);
   });
 
   test("renderShardConfig rejects unknown or empty targets and handles configs without ignore:", () => {
@@ -309,7 +353,7 @@ describe("GoreleaserTargets.js", () => {
         { encoding: "utf8" },
       );
       expect(listRes.status).toBe(0);
-      expect(listRes.stdout.trim().split("\n")).toHaveLength(19);
+      expect(listRes.stdout.trim().split("\n")).toHaveLength(18);
 
       const shardRes = spawnSync(
         process.execPath,
@@ -363,7 +407,8 @@ const configPath = args[configIdx + 1];
 const targets = parseTargetsFromConfig(fs.readFileSync(configPath, "utf8"));
 const tag = process.env.GORELEASER_CURRENT_TAG || "";
 const commitDate = execFileSync("git", ["show", "-s", "--format=%cI", "HEAD"], { encoding: "utf8" }).trim();
-fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, tag, commitDate, targets }, null, 2));
+const remoteUrl = execFileSync("git", ["ls-remote", "--get-url"], { encoding: "utf8" }).trim();
+fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, tag, commitDate, remoteUrl, targets }, null, 2));
 
 const version = tag.replace(/^v/, "");
 const dist = path.join(process.cwd(), "dist");
@@ -433,6 +478,9 @@ for (const target of targets) {
         new Date(commitDate).toISOString(),
       );
       expect(recorded.targets).toEqual(["linux_amd64", "solaris_amd64"]);
+      expect(recorded.remoteUrl).toBe(
+        "https://github.com/OneUptime/terraform-provider-oneuptime.git",
+      );
       expect(recorded.args).toContain("--parallelism");
       expect(recorded.args).toContain("2");
       expect(recorded.args).toContain("--skip=publish,sign,validate");

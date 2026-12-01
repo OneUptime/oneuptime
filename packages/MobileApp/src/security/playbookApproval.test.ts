@@ -510,6 +510,10 @@ describe("what the case's playbooks contained", () => {
         "Release the device in Microsoft Defender",
       ],
       [
+        "Quarantine the container in NeuVector",
+        "Release the container in NeuVector",
+      ],
+      [
         "Disable the user in Microsoft Entra ID",
         "Enable the user in Microsoft Entra ID",
       ],

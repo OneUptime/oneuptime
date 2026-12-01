@@ -13,6 +13,9 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import SecurityEventsIngestService from "../Services/SecurityEventsIngestService";
 import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
+import CompatibleIngestCredential, {
+  CompatibleCredentialScheme,
+} from "../Utils/Compatible/CompatibleIngestCredential";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 
@@ -47,9 +50,11 @@ const readSecurityEventsBody: RequestHandler =
 
 /*
  * Security events ingest. Accepts OCSF, Google SecOps UDM, SecOps
- * detection alerts, or generic security JSON — dialect named via
- * ?format=... / x-oneuptime-security-event-format, sniffed per event
- * otherwise. Same ingestion-key auth as the rest of telemetry.
+ * detection alerts, CrowdSec, NeuVector, or generic security JSON —
+ * dialect named via ?format=... / x-oneuptime-security-event-format,
+ * sniffed per event otherwise. Accepts the ingestion key in
+ * x-oneuptime-token or HTTP Basic Auth (used by webhook senders such as
+ * NeuVector that cannot set custom headers).
  */
 router.post(
   "/security-events/v1/ingest",
@@ -58,6 +63,7 @@ router.post(
     "security-events",
     TelemetryIngestSurface.SecurityEvents,
   ),
+  CompatibleIngestCredential.middleware([CompatibleCredentialScheme.Basic]),
   setSecurityEventsProductType,
   TelemetryIngest.forSurface(
     TelemetryIngestSurface.SecurityEvents,

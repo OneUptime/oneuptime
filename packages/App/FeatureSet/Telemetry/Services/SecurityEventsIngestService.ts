@@ -104,7 +104,9 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
         this.getRequestedFormat(req) ||
         (connection?.provider === SecurityEventConnectorProvider.CrowdSec
           ? SecurityEventFormat.CrowdSec
-          : null);
+          : connection?.provider === SecurityEventConnectorProvider.NeuVector
+            ? SecurityEventFormat.NeuVector
+            : null);
 
       req.body = {
         events: entries,

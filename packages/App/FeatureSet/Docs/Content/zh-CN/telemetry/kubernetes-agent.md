@@ -461,6 +461,22 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 Kubernetes 事件不会在代理端按命名空间过滤：代理会发送所有事件，包括系统命名空间的事件。要丢弃其中一部分，请在 OneUptime 中使用 **日志 → 设置 → 丢弃过滤器**，它可以匹配事件的 `k8s.namespace.name`。
 
+### 跳过某个 Pod 的日志
+
+自己通过 OTLP 发送日志的 Pod 也会把日志写到 stdout，因此代理会把每一行再发送一次：没有该行的追踪 ID，严重性是根据流推测的，并且使用工作负载的名称。为这类工作负载的 Pod 模板加上注解后，代理在两种日志模式下都不会处理它的 stdout 和 stderr：
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+节点 Collector 会在 Pod 的记录离开节点之前将其丢弃，日志尾随器也不会为它打开任何流。只有值 `"false"` 有效。该 Pod 的 eBPF 追踪、指标以及与它相关的 Kubernetes 事件不受影响。
+
+当 `openTelemetryExporter` 发送 OneUptime 自身 Pod 的日志时，OneUptime 的 Helm chart 会以这种方式为这些 Pod 加上注解；将 `openTelemetryExporter.skipAgentPodLogs` 设为 `false` 可保留代理的副本。Pod 自身的日志记录器从未看到的输出（例如运行时的崩溃消息）此时只存在于 `kubectl logs` 中；代理仍会报告重启及其原因。
+
 ### 按日志严重性过滤
 
 `filters.logs.minSeverity` 会在代理端、在发送任何内容之前，丢弃低于某个严重性的 Pod 日志记录：

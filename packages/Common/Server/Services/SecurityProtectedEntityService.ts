@@ -37,7 +37,7 @@ export class Service extends ProjectReferencesService<Model> {
   private static readType(value: unknown): SecurityEntityType {
     if (!isProtectedEntityType(value)) {
       throw new BadDataException(
-        "Choose what to protect: a User, a Host, an IP Address, a Domain or a File Hash. Containment acts on nothing else.",
+        "Choose what to protect: a User, a Host, a Container, an IP Address, a Domain or a File Hash. Containment acts on nothing else.",
       );
     }
 
@@ -86,7 +86,9 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (!text) {
       throw new BadDataException(
-        "Enter the user's sign-in name or the host's name to protect.",
+        entityType === SecurityEntityType.Container
+          ? "Enter the container or pod name to protect, such as kube-system/*."
+          : "Enter the user's sign-in name or the host's name to protect.",
       );
     }
 

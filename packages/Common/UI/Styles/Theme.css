@@ -56,6 +56,14 @@
    * not load this file.
    */
   --ou-modal-scroll-shadow: rgb(15 23 42 / 35%);
+  /*
+   * Shared motion tokens: fast initial response with a quiet exponential
+   * deceleration and zero overshoot.
+   */
+  --ou-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ou-duration-fast: 140ms;
+  --ou-duration-normal: 180ms;
+  --ou-duration-slow: 220ms;
 }
 
 html.dark {
@@ -1987,28 +1995,159 @@ html.dark .ou-google-sign-in:hover {
  * keyframes were duplicated into every EJS config. Plain CSS in this one
  * shared stylesheet sidesteps that entirely.
  *
- * ou-animate-pop-in exists for surfaces that MOUNT already open (react-select
- * portals its menu fully formed), where a transition has no closed state to
- * start from. It is an animation, so it ends by reverting to the element's
- * own style — no transform lingers to become a containing block for
- * position:fixed descendants. Surfaces that control their own mount use the
- * Modal hasEntered transition pattern instead.
+ * Every entrance class below is a one-shot animation without fill-mode
+ * `forwards`, ending at `transform: none`: once finished, the element reverts
+ * to its own resting style so no transform lingers to become a containing
+ * block for position:fixed descendants. All motion is gated strictly on
+ * `prefers-reduced-motion: no-preference`.
+ *
+ * - ou-animate-pop-in: direction-neutral surface entrance (react-select menus,
+ *   toasts) where a transition has no closed state to start from.
+ * - ou-animate-menu-in / ou-animate-menu-up-in: menus anchored below or above
+ *   their trigger (header dropdowns, project picker, mobile nav, table menus).
+ * - ou-animate-fade-in: opacity-only cross-fade for page containers and data
+ *   swaps where even a brief transform could trap an unportalled modal.
+ * - ou-animate-panel-in: subtle 3px vertical settle for revealed panels (tab
+ *   switches, accordions, expanded product categories, async cards).
+ * - ou-animate-toast-in: bottom-corner notice entrance (NewVersionNotice).
+ * - ou-status-ring: calm radar ring for live incidents on Home's health card.
+ * - ou-pressable: whisper-subtle tactile press on enabled boxed buttons (zero
+ *   transform at rest).
+ * - ou-dashboard-widget: refined elevation and drag-lift transitions for
+ *   custom dashboard widget cards.
  */
 @keyframes ou-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.98);
+    transform: scale(0.985);
   }
 
   to {
     opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-menu-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ou-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-status-ring {
+  0% {
+    opacity: 0.38;
     transform: scale(1);
+  }
+
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .ou-animate-pop-in {
-    animation: ou-pop-in 120ms ease-out;
+    animation: ou-pop-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-menu-in {
+    animation: ou-menu-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-menu-up-in {
+    animation: ou-menu-up-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-fade-in {
+    animation: ou-fade-in var(--ou-duration-normal) ease-out;
+  }
+
+  .ou-animate-panel-in {
+    animation: ou-panel-in var(--ou-duration-normal) var(--ou-ease-out);
+  }
+
+  .ou-animate-toast-in {
+    animation: ou-toast-in var(--ou-duration-slow) var(--ou-ease-out);
+  }
+
+  .ou-status-ring {
+    animation: ou-status-ring 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+
+  .ou-pressable {
+    transition-property: color, background-color, border-color,
+      text-decoration-color, fill, stroke, box-shadow, transform;
+    transition-duration: var(--ou-duration-fast);
+    transition-timing-function: var(--ou-ease-out);
+  }
+
+  .ou-pressable:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  .ou-dashboard-widget {
+    transition:
+      transform var(--ou-duration-fast) var(--ou-ease-out),
+      box-shadow var(--ou-duration-normal) var(--ou-ease-out),
+      border-color var(--ou-duration-normal) ease-out;
+  }
+
+  .ou-dashboard-widget-active {
+    transition: transform var(--ou-duration-fast) var(--ou-ease-out);
   }
 }
 

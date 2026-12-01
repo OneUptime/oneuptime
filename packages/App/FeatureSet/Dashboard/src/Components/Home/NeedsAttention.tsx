@@ -61,7 +61,12 @@ import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
 import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
-import React, { FunctionComponent, ReactElement, useState } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useRef,
+  useState,
+} from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
@@ -852,6 +857,8 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
   const [selectedGroupKey, setSelectedGroupKey] = useState<
     AttentionGroupKey | "all"
   >("all");
+  const hasFilteredRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   const groups: Array<AttentionGroup> = props.data
     ? getAttentionGroups(props.data, translator)
@@ -925,7 +932,7 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
       <li key={row.id}>
         <AppLink
           to={row.to}
-          className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
+          className="group flex items-center gap-3 px-5 py-3 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
         >
           <span
             data-testid={`home-attention-row-${groupKey}`}
@@ -988,7 +995,7 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
           </span>
           <Icon
             icon={IconProp.ChevronRight}
-            className="h-4 w-4 flex-none text-gray-400"
+            className="h-4 w-4 flex-none text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
           />
         </AppLink>
       </li>
@@ -1032,7 +1039,7 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
           <li>
             <AppLink
               to={route}
-              className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
+              className="group flex items-center gap-3 px-5 py-3 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
             >
               <span
                 data-testid="home-attention-row-setup"
@@ -1053,7 +1060,7 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
               </span>
               <Icon
                 icon={IconProp.ChevronRight}
-                className="h-4 w-4 flex-none text-gray-400"
+                className="h-4 w-4 flex-none text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
               />
             </AppLink>
           </li>
@@ -1182,9 +1189,12 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
               aria-pressed={activeFilterKey === "all"}
               data-testid="home-attention-filter-all"
               onClick={() => {
+                if (activeFilterKey !== "all") {
+                  hasFilteredRef.current = true;
+                }
                 setSelectedGroupKey("all");
               }}
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 activeFilterKey === "all"
                   ? "bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200"
                   : "text-gray-600 hover:bg-gray-100"
@@ -1211,9 +1221,12 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
                   aria-pressed={isSelected}
                   data-testid={`home-attention-filter-${group.key}`}
                   onClick={() => {
+                    if (activeFilterKey !== group.key) {
+                      hasFilteredRef.current = true;
+                    }
                     setSelectedGroupKey(group.key);
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                     isSelected
                       ? "bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200"
                       : "text-gray-600 hover:bg-gray-100"
@@ -1241,9 +1254,12 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
 
           return (
             <section
-              key={group.key}
+              key={`${activeFilterKey}-${group.key}`}
               data-testid={`home-attention-group-${group.key}`}
               aria-label={translator.translateText(group.title) || group.title}
+              className={
+                hasFilteredRef.current ? "ou-animate-panel-in" : undefined
+              }
             >
               <div className="flex items-center justify-between gap-3 bg-gray-50 px-5 py-2 md:px-6">
                 <div className="flex min-w-0 items-center gap-2">

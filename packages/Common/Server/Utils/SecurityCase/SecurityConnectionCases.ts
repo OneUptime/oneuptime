@@ -9,6 +9,7 @@ import {
   mergeSecurityEntities,
 } from "../../../Types/SecurityCase/SecurityEntity";
 import NormalizedSecurityEvent from "../../../Types/SecurityEvent/NormalizedSecurityEvent";
+import { NEUVECTOR_WORKLOAD_ENTITY_ATTRIBUTE } from "../../../Types/SecurityEvent/NeuVector/NeuVectorConnectionSettings";
 import OcsfSeverity, {
   OcsfSeverityId,
   normalizeOcsfSeverity,
@@ -59,10 +60,17 @@ export function isAtLeastSeverity(
   return rank >= OcsfSeverityId[minimum];
 }
 
+function readContainerWorkloadEntity(event: NormalizedSecurityEvent): string {
+  const value: unknown =
+    event.attributes?.[NEUVECTOR_WORKLOAD_ENTITY_ATTRIBUTE];
+
+  return typeof value === "string" ? value.trim() : "";
+}
+
 /*
  * The entities an imported alert is about, typed by the field each came
- * from: the actor's user, host and address first, then what it acted on,
- * then the rest of its observables.
+ * from: the container workload when present, the actor's user, host and
+ * address, then what it acted on, then the rest of its observables.
  */
 export function importedAlertEntities(
   event: NormalizedSecurityEvent,
@@ -76,6 +84,12 @@ export function importedAlertEntities(
       typed.push({ type, value: value.trim() });
     }
   };
+
+  const containerWorkload: string = readContainerWorkloadEntity(event);
+
+  if (containerWorkload) {
+    push(SecurityEntityType.Container, containerWorkload);
+  }
 
   push(SecurityEntityType.User, event.principalUser);
   push(SecurityEntityType.Host, event.principalHost);
@@ -94,7 +108,10 @@ export function importedAlertEntities(
 export function importedAlertGroupValue(
   event: NormalizedSecurityEvent,
 ): string | undefined {
+  const containerWorkload: string = readContainerWorkloadEntity(event);
+
   return (
+    containerWorkload ||
     event.principalHost ||
     event.targetHost ||
     event.principalUser ||
