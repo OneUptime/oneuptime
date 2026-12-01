@@ -139,6 +139,7 @@ import StatusPageOIDC from "../../Models/DatabaseModels/StatusPageOidc";
 import StatusPageSubscriber from "../../Models/DatabaseModels/StatusPageSubscriber";
 import StatusPageEventType from "../../Types/StatusPage/StatusPageEventType";
 import StatusPageResourceUptimeUtil from "../../Utils/StatusPage/ResourceUptime";
+import StatusPageGroupStatusAggregationUtil from "../../Utils/StatusPage/GroupStatusAggregation";
 import StatusPageGroupTreeUtil, {
   StatusPageGroupTreeIndex,
 } from "../../Utils/StatusPage/GroupTree";
@@ -1233,6 +1234,7 @@ export default class StatusPageAPI extends BaseAPI<
                       },
                       select: {
                         _id: true,
+                        statusPageGroupId: true,
                         monitor: {
                           _id: true,
                           currentMonitorStatusId: true,
@@ -1263,6 +1265,8 @@ export default class StatusPageAPI extends BaseAPI<
                       color: true,
                       priority: true,
                       isOperationalState: true,
+                      isOfflineState: true,
+                      isArchived: true,
                     },
                     sort: {
                       priority: SortOrder.Ascending,
@@ -1273,6 +1277,36 @@ export default class StatusPageAPI extends BaseAPI<
                       isRoot: true,
                     },
                   });
+
+                /*
+                 * Only read status page groups when at least one resource sits
+                 * in a group: flat status pages pay no extra query, and grouped
+                 * pages honour each group's statusAggregation rule in the badge.
+                 */
+                const statusPageGroups: Array<StatusPageGroup> =
+                  statusPageResources.some((resource: StatusPageResource) => {
+                    return Boolean(resource.statusPageGroupId);
+                  })
+                    ? await StatusPageGroupService.findBy({
+                        query: {
+                          statusPageId: statusPageId,
+                        },
+                        select: {
+                          _id: true,
+                          parentStatusPageGroupId: true,
+                          statusAggregation: true,
+                          offlineThresholdPercent: true,
+                        },
+                        sort: {
+                          order: SortOrder.Ascending,
+                        },
+                        skip: 0,
+                        limit: LIMIT_PER_PROJECT,
+                        props: {
+                          isRoot: true,
+                        },
+                      })
+                    : [];
 
                 // The members of each monitor group on the page, read once.
                 const monitorGroupResources: Dictionary<
@@ -1335,6 +1369,7 @@ export default class StatusPageAPI extends BaseAPI<
                     statusPageResources,
                     monitorStatuses,
                     monitorGroupCurrentStatuses,
+                    statusPageGroups,
                     notMonitoredResourceIds,
                   });
 
@@ -2510,6 +2545,16 @@ export default class StatusPageAPI extends BaseAPI<
               statusPageGroups: statusPageGroups,
             });
 
+          const groupStatusesById: Map<string, MonitorStatus | null> =
+            StatusPageGroupStatusAggregationUtil.computeGroupStatuses({
+              statusPageGroups: statusPageGroups,
+              statusPageResources: statusPageResources,
+              monitorStatuses: monitorStatuses,
+              monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
+              statusPageGroupTreeIndex: statusPageGroupTreeIndex,
+              notMonitoredResourceIds: notMonitoredResourceIdSet,
+            });
+
           for (const group of statusPageGroups) {
             const groupUptime: StatusPageGroupUptime | undefined =
               groupUptimeByGroupId[group.id?.toString() || ""];
@@ -2549,8 +2594,8 @@ export default class StatusPageAPI extends BaseAPI<
             /*
              * A group whose resources are all not monitored has no status:
              * the page draws it as Not monitored. One with any resource that
-             * is checked takes its status from those alone - the others'
-             * currentStatus is null.
+             * is checked takes its status from those alone, rolled up using
+             * each group's statusAggregation rule across any nested sub-groups.
              */
             groupUptime.isMonitored =
               resourceUptimesInSubtree.length === 0 ||
@@ -2561,15 +2606,15 @@ export default class StatusPageAPI extends BaseAPI<
               );
 
             if (group.showCurrentStatus) {
+              const groupId: string = group.id?.toString() || "";
+              const aggregatedStatus: MonitorStatus | null = groupId
+                ? groupStatusesById.get(groupId) ?? null
+                : null;
+
               groupUptime.currentStatus = groupUptime.isMonitored
-                ? StatusPageResourceUptimeUtil.getWorstMonitorStatus({
-                    monitorStatuses: resourceUptimesInSubtree
-                      .filter((resourceUptime: ResourceUptime) => {
-                        return resourceUptime.currentStatus !== null;
-                      })
-                      .map((resourceUptime: ResourceUptime) => {
-                        return resourceUptime.currentStatus!;
-                      }),
+                ? aggregatedStatus ||
+                  StatusPageResourceUptimeUtil.getWorstMonitorStatus({
+                    monitorStatuses: [],
                   })
                 : null;
             }
@@ -6348,6 +6393,8 @@ export default class StatusPageAPI extends BaseAPI<
           color: true,
           priority: true,
           isOperationalState: true,
+          isOfflineState: true,
+          isArchived: true,
         },
         sort: {
           priority: SortOrder.Ascending,
@@ -6379,6 +6426,8 @@ export default class StatusPageAPI extends BaseAPI<
         rowAxisValues: true,
         columnAxisValues: true,
         parentStatusPageGroupId: true,
+        statusAggregation: true,
+        offlineThresholdPercent: true,
       },
       sort: {
         order: SortOrder.Ascending,
@@ -7720,6 +7769,7 @@ export default class StatusPageAPI extends BaseAPI<
         statusPageResources,
         monitorStatuses,
         monitorGroupCurrentStatuses,
+        statusPageGroups,
         notMonitoredResourceIds,
       });
 

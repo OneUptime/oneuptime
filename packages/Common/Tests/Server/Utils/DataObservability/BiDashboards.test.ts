@@ -12,6 +12,10 @@ import {
   readQualifiedName,
   readSqlTables,
 } from "../../../../Server/Utils/DataObservability/Bi/BiTables";
+import {
+  buildBiDashboardUpstream,
+  getNamedBiTableSource,
+} from "../../../../Server/Utils/DataObservability/Bi/BiSources";
 import { readPowerQueryTables } from "../../../../Server/Utils/DataObservability/Bi/PowerQuery";
 import { matchBiTable } from "../../../../Server/Utils/DataObservability/Bi/BiMatching";
 import DataBiSync from "../../../../Server/Utils/DataObservability/Bi/DataBiSync";
@@ -185,6 +189,18 @@ describe("each tool's reader", () => {
       "orders.public.refunds",
     ]);
     expect(dashboards[0]!.tables[0]!.engine).toBe("postgres");
+    expect(dashboards[0]!.upstream).toEqual({
+      datasets: [],
+      sources: [
+        {
+          type: "PostgreSQL",
+          engine: "postgresql",
+          server: "orders-db",
+          database: "orders",
+          location: null,
+        },
+      ],
+    });
     expect(requests[0]!.headers!["x-api-key"]).toBe("mb_secret");
   });
 
@@ -233,6 +249,47 @@ describe("each tool's reader", () => {
       "orders.public.orders",
       "orders.public.refunds",
     ]);
+    expect(dashboards[0]!.upstream).toEqual({
+      datasets: [
+        {
+          id: null,
+          name: "orders",
+          workspace: "public",
+          sources: [
+            {
+              type: "PostgreSQL",
+              engine: "postgresql",
+              server: null,
+              database: "orders",
+              location: null,
+            },
+          ],
+        },
+        {
+          id: null,
+          name: "virtual",
+          workspace: "orders",
+          sources: [
+            {
+              type: "PostgreSQL",
+              engine: "postgresql",
+              server: null,
+              database: "orders",
+              location: null,
+            },
+          ],
+        },
+      ],
+      sources: [
+        {
+          type: "PostgreSQL",
+          engine: "postgresql",
+          server: null,
+          database: "orders",
+          location: null,
+        },
+      ],
+    });
   });
 
   test("Tableau: the Metadata API's upstream tables, page after page", async () => {
@@ -290,6 +347,18 @@ describe("each tool's reader", () => {
     );
     expect(dashboards[0]!.folder).toBe("Sales");
     expect(tables(dashboards[0]!)).toEqual(["orders.public.orders"]);
+    expect(dashboards[0]!.upstream).toEqual({
+      datasets: [],
+      sources: [
+        {
+          type: "PostgreSQL",
+          engine: "postgresql",
+          server: null,
+          database: "orders",
+          location: null,
+        },
+      ],
+    });
   });
 
   test("Looker: each tile's explore, by its base view's sql_table_name", async () => {
@@ -317,6 +386,97 @@ describe("each tool's reader", () => {
       folder: "Shared",
     });
     expect(tables(dashboards[0]!)).toEqual(["analytics.orders"]);
+    expect(dashboards[0]!.upstream).toEqual({
+      datasets: [
+        {
+          id: "looker:shop/orders",
+          name: "orders",
+          workspace: "shop",
+          sources: [],
+        },
+      ],
+      sources: [],
+    });
+  });
+
+  test("BI upstream helper skips unnamed sources and deduplicates named datasets and sources", () => {
+    expect(
+      getNamedBiTableSource({
+        database: null,
+        schema: "public",
+        table: "orders",
+        engine: null,
+        host: null,
+      }),
+    ).toBeNull();
+
+    expect(
+      buildBiDashboardUpstream({
+        tables: [
+          {
+            database: null,
+            schema: "public",
+            table: "orders",
+            engine: null,
+            host: null,
+          },
+        ],
+      }),
+    ).toBeUndefined();
+
+    expect(
+      buildBiDashboardUpstream({
+        datasets: [
+          {
+            id: "superset:42",
+            name: "revenue",
+            workspace: "finance",
+            sources: [
+              {
+                type: "Snowflake",
+                engine: "snowflake",
+                server: "acme.snowflakecomputing.com",
+                database: "ANALYTICS",
+                location: null,
+              },
+              {
+                type: "Snowflake",
+                engine: "snowflake",
+                server: "acme.snowflakecomputing.com",
+                database: "ANALYTICS",
+                location: null,
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      datasets: [
+        {
+          id: "superset:42",
+          name: "revenue",
+          workspace: "finance",
+          sources: [
+            {
+              type: "Snowflake",
+              engine: "snowflake",
+              server: "acme.snowflakecomputing.com",
+              database: "ANALYTICS",
+              location: null,
+            },
+          ],
+        },
+      ],
+      sources: [
+        {
+          type: "Snowflake",
+          engine: "snowflake",
+          server: "acme.snowflakecomputing.com",
+          database: "ANALYTICS",
+          location: null,
+        },
+      ],
+    });
   });
 
   test("Power BI: a report charts its dataset's tables, from a workspace scan", async () => {

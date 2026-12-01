@@ -1,4 +1,10 @@
-import { DataBiSource } from "../../../../Types/DataObservability/DataBiLineage";
+import {
+  DataBiSource,
+  DataDashboardDataset,
+  DataDashboardUpstream,
+  MAX_DATA_DASHBOARD_DATASETS,
+  MAX_DATA_DASHBOARD_SOURCES,
+} from "../../../../Types/DataObservability/DataBiLineage";
 import { isCollectorEngine } from "../DataObservabilityEngines";
 import { isSameBiHost, readBiEngine } from "./BiMatching";
 import { BiTableRef, getBiTableKey } from "./BiTables";
@@ -85,6 +91,63 @@ export function getBiTableSource(ref: BiTableRef): DataBiSource {
         database: ref.database,
         location: null,
       };
+}
+
+/*
+ * A table's database as a data source only when it names an engine, server
+ * or database: a bare schema.table without database metadata says nothing
+ * about which source it lives in.
+ */
+export function getNamedBiTableSource(ref: BiTableRef): DataBiSource | null {
+  if (!ref.engine && !ref.host && !ref.database) {
+    return null;
+  }
+
+  return getBiTableSource(ref);
+}
+
+/*
+ * What a dashboard or sync is built on, for any BI or reverse ETL tool: its
+ * named datasets/explores/models (when the tool has them) and the unique
+ * data sources behind them. Undefined when the tool reported neither, so
+ * empty placeholders are never stored or drawn.
+ */
+export function buildBiDashboardUpstream(data: {
+  datasets?: Array<DataDashboardDataset> | undefined;
+  sources?: Array<DataBiSource> | undefined;
+  tables?: Array<BiTableRef> | undefined;
+}): DataDashboardUpstream | undefined {
+  const datasets: Array<DataDashboardDataset> = (data.datasets || [])
+    .slice(0, MAX_DATA_DASHBOARD_DATASETS)
+    .map((dataset: DataDashboardDataset): DataDashboardDataset => {
+      return {
+        ...dataset,
+        sources: uniqueSources(dataset.sources).slice(
+          0,
+          MAX_DATA_DASHBOARD_SOURCES,
+        ),
+      };
+    });
+  const tableSources: Array<DataBiSource> = (data.tables || [])
+    .map(getNamedBiTableSource)
+    .filter((source: DataBiSource | null): source is DataBiSource => {
+      return source !== null;
+    });
+  const sources: Array<DataBiSource> = uniqueSources([
+    ...(data.sources || []),
+    ...datasets.flatMap(
+      (dataset: DataDashboardDataset): Array<DataBiSource> => {
+        return dataset.sources;
+      },
+    ),
+    ...tableSources,
+  ]).slice(0, MAX_DATA_DASHBOARD_SOURCES);
+
+  if (datasets.length === 0 && sources.length === 0) {
+    return undefined;
+  }
+
+  return { datasets, sources };
 }
 
 export function getBiSourceKey(source: DataBiSource): string {

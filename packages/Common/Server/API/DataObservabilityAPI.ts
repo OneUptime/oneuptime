@@ -44,6 +44,7 @@ import {
   DataObservabilityAgentState,
   DataObservabilityAiAppTable,
   DataObservabilityAttentionCountResponse,
+  DataObservabilityBiConnectionSummary,
   DataObservabilityCheckHealthResponse,
   DataObservabilityCollectNowResponse,
   DataObservabilityCollector,
@@ -130,6 +131,7 @@ import DataLineageMapReader from "../Utils/DataObservability/DataLineageMap";
 import {
   DataLineageMap,
   DataLineageMapRequest,
+  MAX_DATA_LINEAGE_MAP_BI_TOOLS,
   readDataLineageMapRequest,
 } from "../../Types/DataObservability/DataLineageMap";
 import {
@@ -506,6 +508,47 @@ export default class DataObservabilityAPI extends BaseAPI<
             OneUptimeDate.getCurrentDate(),
             await DataObservabilityReadScope.get(projectId, props),
           )) as unknown as Array<JSONObject>,
+        };
+      },
+    );
+
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.biConnections,
+      READ_PERMISSIONS,
+      async (projectId: ObjectID) => {
+        const found: Array<DataBiConnection> =
+          await DataBiConnectionService.findBy({
+            query: { projectId },
+            select: {
+              _id: true,
+              name: true,
+              tool: true,
+              dashboardCount: true,
+            },
+            sort: { name: SortOrder.Ascending },
+            limit: MAX_DATA_LINEAGE_MAP_BI_TOOLS,
+            skip: 0,
+            props: { isRoot: true },
+          });
+        const biConnections: Array<DataObservabilityBiConnectionSummary> = found
+          .filter((connection: DataBiConnection): boolean => {
+            return Boolean(connection.id);
+          })
+          .map(
+            (
+              connection: DataBiConnection,
+            ): DataObservabilityBiConnectionSummary => {
+              return {
+                dataBiConnectionId: connection.id!.toString(),
+                name: connection.name || "",
+                tool: connection.tool || null,
+                dashboardCount: connection.dashboardCount || 0,
+              };
+            },
+          );
+
+        return {
+          biConnections: biConnections as unknown as Array<JSONObject>,
         };
       },
     );

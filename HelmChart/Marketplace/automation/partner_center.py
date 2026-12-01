@@ -4,13 +4,15 @@ The Microsoft Marketplace offer, through Partner Center's Product Ingestion API
 (https://graph.microsoft.com/rp/product-ingestion):
 
     partner_center.py plan --tag X.Y.Z --digest sha256:... --out configure.json
-        the configure request that points the plan's technical configuration at the bundle
-        (offline: product and plan named by their offer and plan IDs)
+        the configure request that adds the bundle to the plan's technical configuration
+        (offline: product and plan named by their offer and plan IDs, and without the bundles
+        the offer has published, which the real request keeps)
     partner_center.py shipped --tag X.Y.Z
         whether the offer's preview already has that bundle; writes shipped=true|false for the
         next steps, so a release is never published twice
     partner_center.py update-bundle --tag X.Y.Z --digest sha256:... [--wait-minutes 20]
-        sets it on the draft, and waits for Partner Center to take it
+        adds it to the plan's bundles on the draft, keeping every bundle the offer has
+        published, and waits for Partner Center to take it
     partner_center.py publish --target preview [--wait-minutes 60]
         publishes the draft to preview (Microsoft validates the bundle and scans its images)
     partner_center.py publish --target live [--wait-minutes 60]
@@ -32,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from release_common import (
     ReleaseError,
@@ -180,6 +182,12 @@ def find_technical_configuration(
     return None
 
 
+def bundle_tags(configuration: Optional[Dict[str, Any]]) -> List[str]:
+    """The tags of the bundles a technical configuration lists, in its order."""
+    references: List[Dict[str, Any]] = (configuration or {}).get("cnabReferences", []) or []
+    return [str(reference.get("tag", "")) for reference in references]
+
+
 def configured_tags(resources: List[Dict[str, Any]], plan_external_id: str) -> List[str]:
     """The bundle tags the plan's technical configuration names; empty with no such plan yet."""
     try:
@@ -187,9 +195,19 @@ def configured_tags(resources: List[Dict[str, Any]], plan_external_id: str) -> L
     except ReleaseError:
         return []
 
-    configuration: Optional[Dict[str, Any]] = find_technical_configuration(resources, plan_id)
-    references: List[Dict[str, Any]] = (configuration or {}).get("cnabReferences", []) or []
-    return [str(reference.get("tag", "")) for reference in references]
+    return bundle_tags(find_technical_configuration(resources, plan_id))
+
+
+def published_tags(center: PartnerCenter, product_id: str, plan_external_id: str) -> List[str]:
+    """The bundle tags the offer has published: the ones its preview and its live list."""
+    tags: List[str] = []
+
+    for target in ("preview", "live"):
+        for tag in configured_tags(center.resource_tree(product_id, target), plan_external_id):
+            if tag not in tags:
+                tags.append(tag)
+
+    return tags
 
 
 def cnab_reference(
@@ -224,11 +242,20 @@ def technical_configuration(
     plan_id: str,
     cluster_extension_type: str,
     reference: Dict[str, str],
+    published: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """
     The plan's technical configuration with the new bundle: the one Partner Center has, so
     every other field stays as it is, or a new one. The cluster extension type is permanent
     once the plan reaches preview: a different one there is refused, never overwritten.
+
+    Its cnabReferences are the plan's whole list of bundles, not an addition to it, and Partner
+    Center refuses a list without one the offer has published ("Previously published bundles
+    cannot be removed"). So the new bundle joins the ones the draft lists, in place of one with
+    its tag (a run again). Once the offer has published bundles (published: the tags its
+    preview and live list), a bundle only the draft lists is left out: an earlier run added it
+    and its publishing did not go through, and the new release takes its place rather than
+    Microsoft certifying it again.
     """
     resource: Dict[str, Any] = dict(existing) if existing else {
         "$schema": TECHNICAL_CONFIGURATION_SCHEMA,
@@ -243,9 +270,16 @@ def technical_configuration(
             "editions.json says. It cannot change: correct editions.json."
         )
 
+    kept: List[Dict[str, Any]] = [
+        dict(entry)
+        for entry in resource.get("cnabReferences", []) or []
+        if str(entry.get("tag", "")) != reference["tag"]
+        and (not published or str(entry.get("tag", "")) in published)
+    ]
+
     resource["payloadType"] = "cnab"
     resource["clusterExtensionType"] = cluster_extension_type
-    resource["cnabReferences"] = [reference]
+    resource["cnabReferences"] = kept + [reference]
     return resource
 
 
@@ -384,7 +418,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 json.dumps({"$schema": CONFIGURE_SCHEMA, "resources": [resource]}, indent=2) + "\n",
                 encoding="utf-8",
             )
-            print(f"Wrote the configure request for bundle {arguments.tag} to {arguments.out}")
+            print(
+                f"Wrote the configure request for bundle {arguments.tag} to {arguments.out} (the real "
+                "request lists the bundles the offer has published too)"
+            )
             return 0
 
         center = PartnerCenter(os.environ.get("PARTNER_CENTER_TOKEN", ""))
@@ -404,8 +441,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         if arguments.command == "update-bundle":
             resources: List[Dict[str, Any]] = center.resource_tree(product_id)
             plan_id: str = find_plan(resources, edition["planId"])
+            existing: Optional[Dict[str, Any]] = find_technical_configuration(resources, plan_id)
             resource = technical_configuration(
-                find_technical_configuration(resources, plan_id),
+                existing,
                 product_id=product_id,
                 plan_id=plan_id,
                 cluster_extension_type=edition["clusterExtensionType"],
@@ -416,6 +454,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     tag=arguments.tag,
                     digest=arguments.digest,
                 ),
+                published=published_tags(center, product_id, edition["planId"]),
+            )
+            sent: List[str] = bundle_tags(resource)
+            left_out: List[str] = [tag for tag in bundle_tags(existing) if tag not in sent]
+            write_summary(
+                f"The {edition['planId']} plan's bundles, as sent to Partner Center: {', '.join(sent)}."
+                + (f" Left out, as the offer never published them: {', '.join(left_out)}." if left_out else "")
             )
             status, errors, job_id = follow(center, center.configure([resource]), arguments.wait_minutes)
             what: str = f"bundle {arguments.tag} for the {edition['planId']} plan"

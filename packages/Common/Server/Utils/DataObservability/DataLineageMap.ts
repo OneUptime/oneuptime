@@ -32,6 +32,7 @@ import {
   DataLineageMapUsageRow,
   MAX_DATA_LINEAGE_MAP_BI_DASHBOARD_ROWS,
   MAX_DATA_LINEAGE_MAP_BI_TOOLS,
+  MAX_DATA_LINEAGE_MAP_DASHBOARDS,
   MAX_DATA_LINEAGE_MAP_FOCUS_TABLES,
   MAX_DATA_LINEAGE_MAP_LINEAGE_ROWS,
   MAX_DATA_LINEAGE_MAP_NODES,
@@ -145,6 +146,10 @@ export interface DataLineageMapFocus {
   dataPipelineIds: Array<string>;
   // The BI dashboards a search names, the closest first (#9553).
   dataDashboardIds: Array<string>;
+  // One BI tool's connection ID when the map starts from that BI tool.
+  dataBiConnectionId?: string | undefined;
+  // True when a BI tool focus is further narrowed by a database or search.
+  isBiConnectionNarrowed?: boolean | undefined;
   // More tables than one map reads the flows of.
   isTruncated: boolean;
 }
@@ -155,11 +160,11 @@ const READ_CHUNK: number = 500;
 /*
  * The most dashboards whose built-on text holds a search, read to find
  * those whose datasets or data sources it names: the text holds more than
- * names (a source's type, its keys), so more are read than are kept.
+ * names (internal engine codes, JSON keys), so more are read than are kept.
  */
 const MAX_DASHBOARDS_SEARCHED_BY_UPSTREAM: number = 500;
 
-// Whether a dashboard's datasets or data sources are named by the words, in any case.
+// Whether a dashboard's datasets, workspaces, or data sources are named by the words, in any case.
 function isUpstreamNamedBy(
   upstream: DataDashboardUpstream | null,
   words: string,
@@ -176,12 +181,16 @@ function isUpstreamNamedBy(
   const isSourceNamed: (source: DataBiSource) => boolean = (
     source: DataBiSource,
   ): boolean => {
-    return holds(getDataBiSourceName(source));
+    return holds(getDataBiSourceName(source)) || holds(source.type);
   };
 
   return (
     upstream.datasets.some((dataset: DataDashboardDataset): boolean => {
-      return holds(dataset.name) || dataset.sources.some(isSourceNamed);
+      return (
+        holds(dataset.name) ||
+        holds(dataset.workspace) ||
+        dataset.sources.some(isSourceNamed)
+      );
     }) || upstream.sources.some(isSourceNamed)
   );
 }
@@ -374,8 +383,16 @@ export default class DataLineageMapReader {
       DataLineageMapReader.readMap(data),
       DataLineageMapReader.readBiToolsOffTables(data.projectId),
     ]);
+    const filteredBiToolsOffTables: Array<DataLineageMapBiTool> = data.request
+      ?.dataBiConnectionId
+      ? biToolsOffTables.filter((tool: DataLineageMapBiTool): boolean => {
+          return tool.dataBiConnectionId === data.request!.dataBiConnectionId;
+        })
+      : biToolsOffTables;
 
-    return biToolsOffTables.length > 0 ? { ...map, biToolsOffTables } : map;
+    return filteredBiToolsOffTables.length > 0
+      ? { ...map, biToolsOffTables: filteredBiToolsOffTables }
+      : map;
   }
 
   private static async readMap(data: {
@@ -409,10 +426,26 @@ export default class DataLineageMapReader {
       scope,
       request,
     });
+    const scopedDetails: DataLineageReader = readable
+      ? scopeDataLineageReader(base, readable)
+      : base;
+    /*
+     * When focused on one BI tool, its own dashboards (both on watched tables
+     * and upstream-only) come from flows.readBiDashboards; suppress dashboards
+     * from other BI tools that happen to share those tables.
+     */
+    const details: DataLineageReader = request.dataBiConnectionId
+      ? {
+          ...scopedDetails,
+          readDashboards: async () => {
+            return { dashboards: [], total: 0 };
+          },
+        }
+      : scopedDetails;
 
     return await DataLineageMapReader.build({
       flows: DataLineageMapReader.getFocusedFlowReader(data.projectId, focus),
-      details: readable ? scopeDataLineageReader(base, readable) : base,
+      details,
       readable: readable || undefined,
       isFocusTruncated: focus.isTruncated,
       now: data.now,
@@ -521,6 +554,8 @@ export default class DataLineageMapReader {
       drawnDashboardIds: new Set(),
       nodeRoom: maxNodes - choice.nodeCount,
       dashboardRoom: choice.dashboardRoom,
+      // Keep exact search relevance order: name matches first, then upstream, then tool.
+      balanceByTool: false,
     });
     const namedIds: Set<string> = new Set(
       getDataLineageMapBiDashboardIds(named),
@@ -694,10 +729,10 @@ export default class DataLineageMapReader {
 
   /*
    * The tables a map starts from, of those its reader may read: one
-   * database's, those whose schema.table key holds the search - with the
-   * tables the services and dashboards it names read and write - or, with
-   * neither, every table they may read. And the pipelines a search names,
-   * of those they may read. The most recently updated first, at most
+   * database's, one BI tool's, those whose schema.table key holds the search -
+   * with the tables the services and dashboards it names read and write - or,
+   * with none of those, every table they may read. And the pipelines a search
+   * names, of those they may read. The most recently updated first, at most
    * MAX_DATA_LINEAGE_MAP_FOCUS_TABLES.
    */
   public static async readFocus(data: {
@@ -705,8 +740,21 @@ export default class DataLineageMapReader {
     scope: DataObservabilityScope;
     request: DataLineageMapRequest;
   }): Promise<DataLineageMapFocus> {
-    const conditions: Query<DataAsset> = {};
     const search: string | undefined = data.request.search;
+    const dataBiConnectionId: string | undefined =
+      data.request.dataBiConnectionId;
+
+    if (dataBiConnectionId) {
+      return await DataLineageMapReader.readBiConnectionFocus({
+        projectId: data.projectId,
+        scope: data.scope,
+        dataBiConnectionId,
+        dataStoreId: data.request.dataStoreId,
+        search,
+      });
+    }
+
+    const conditions: Query<DataAsset> = {};
 
     if (data.request.dataStoreId) {
       conditions.dataStoreId = new ObjectID(data.request.dataStoreId);
@@ -771,41 +819,206 @@ export default class DataLineageMapReader {
   }
 
   /*
+   * Focus starting from one BI connection: read its dashboards, collect the
+   * watched tables they use (filtered to what the reader may read, and to
+   * dataStoreId when set), and narrow by search when given.
+   */
+  private static async readBiConnectionFocus(data: {
+    projectId: ObjectID;
+    scope: DataObservabilityScope;
+    dataBiConnectionId: string;
+    dataStoreId?: string | undefined;
+    search?: string | undefined;
+  }): Promise<DataLineageMapFocus> {
+    const biDashboards: Array<DataDashboard> =
+      (await DataDashboardService.findBy({
+        query: {
+          projectId: data.projectId,
+          dataBiConnectionId: new ObjectID(data.dataBiConnectionId),
+        },
+        select: {
+          _id: true,
+          dataAssets: { _id: true },
+        },
+        sort: BI_DASHBOARD_SORT,
+        limit: MAX_DATA_LINEAGE_MAP_BI_DASHBOARD_ROWS + 1,
+        skip: 0,
+        props: { isRoot: true },
+      })) as Array<DataDashboard>;
+
+    let isTruncated: boolean =
+      biDashboards.length > MAX_DATA_LINEAGE_MAP_BI_DASHBOARD_ROWS;
+    const rawTableIds: Set<string> = new Set();
+
+    for (const dashboard of biDashboards.slice(
+      0,
+      MAX_DATA_LINEAGE_MAP_BI_DASHBOARD_ROWS,
+    )) {
+      for (const asset of dashboard.dataAssets || []) {
+        const id: string = asset._id?.toString() || "";
+
+        if (id) {
+          rawTableIds.add(id);
+        }
+      }
+    }
+
+    const assetQuery: Query<DataAsset> = data.dataStoreId
+      ? withConditions<DataAsset>(data.scope.assetQuery, {
+          dataStoreId: new ObjectID(data.dataStoreId),
+        })
+      : data.scope.assetQuery;
+    const readableTableIds: Set<string> = new Set();
+
+    for (const ids of chunked(Array.from(rawTableIds), READ_CHUNK)) {
+      for (const id of await DataObservabilityReadScope.getReadableIds({
+        service: DataAssetService,
+        query: assetQuery,
+        ids,
+      })) {
+        readableTableIds.add(id);
+      }
+    }
+
+    const dataAssetIds: Set<string> = new Set();
+    const dataPipelineIds: Array<string> = [];
+    const dataDashboardIds: Array<string> = [];
+
+    if (data.search) {
+      const [matchedAssets, named] = await Promise.all([
+        readableTableIds.size > 0
+          ? DataAssetService.findBy({
+              query: withConditions<DataAsset>(assetQuery, {
+                assetKey: QueryHelper.search(data.search),
+              }),
+              select: { _id: true },
+              sort: { updatedAt: SortOrder.Descending },
+              limit: MAX_DATA_LINEAGE_MAP_FOCUS_TABLES + 1,
+              skip: 0,
+              props: { isRoot: true },
+            })
+          : Promise.resolve([] as Array<DataAsset>),
+        DataLineageMapReader.readNamedBySearch({
+          projectId: data.projectId,
+          scope: data.scope,
+          search: data.search,
+          dataStoreId: data.dataStoreId,
+          dataBiConnectionId: data.dataBiConnectionId,
+        }),
+      ]);
+
+      for (const asset of matchedAssets) {
+        const id: string = asset.id?.toString() || "";
+
+        if (id && readableTableIds.has(id)) {
+          if (dataAssetIds.size >= MAX_DATA_LINEAGE_MAP_FOCUS_TABLES) {
+            isTruncated = true;
+            break;
+          }
+
+          dataAssetIds.add(id);
+        }
+      }
+
+      for (const id of named.dataAssetIds) {
+        if (readableTableIds.has(id)) {
+          if (dataAssetIds.size >= MAX_DATA_LINEAGE_MAP_FOCUS_TABLES) {
+            isTruncated = true;
+            break;
+          }
+
+          dataAssetIds.add(id);
+        }
+      }
+
+      dataDashboardIds.push(...named.dataDashboardIds);
+    } else {
+      for (const id of readableTableIds) {
+        if (dataAssetIds.size >= MAX_DATA_LINEAGE_MAP_FOCUS_TABLES) {
+          isTruncated = true;
+          break;
+        }
+
+        dataAssetIds.add(id);
+      }
+    }
+
+    return {
+      dataAssetIds: Array.from(dataAssetIds),
+      dataPipelineIds,
+      dataDashboardIds,
+      dataBiConnectionId: data.dataBiConnectionId,
+      ...(data.dataStoreId || data.search
+        ? { isBiConnectionNarrowed: true }
+        : {}),
+      isTruncated,
+    };
+  }
+
+  /*
    * The BI dashboards a search names, the closest first: those whose own
-   * name holds it, then those whose datasets' or data sources' names do
-   * (#9553) - a report found by the semantic model it charts, or by the
-   * SharePoint list or database it loads from. Each with its watched
-   * tables; at most MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES.
+   * name holds it, then those whose datasets', workspaces', or data sources'
+   * names/types do (#9553), then those of a matching BI tool name - a report
+   * found by its semantic model, workspace, data source, or BI tool. Each with
+   * its watched tables; at most MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES.
    */
   public static async readDashboardsNamedBy(data: {
     projectId: ObjectID;
     search: string;
+    dataBiConnectionId?: string | undefined;
   }): Promise<Array<DataDashboard>> {
     const words: string = data.search.trim().toLowerCase();
     const select: {
       _id: true;
       name: true;
+      tool: true;
       upstream: true;
       dataAssets: { _id: true };
-    } = { _id: true, name: true, upstream: true, dataAssets: { _id: true } };
-    const [byName, byUpstream] = await Promise.all([
+    } = {
+      _id: true,
+      name: true,
+      tool: true,
+      upstream: true,
+      dataAssets: { _id: true },
+    };
+    const connectionFilter: Query<DataDashboard> = data.dataBiConnectionId
+      ? { dataBiConnectionId: new ObjectID(data.dataBiConnectionId) }
+      : {};
+    const [byName, byUpstream, byTool] = await Promise.all([
       DataDashboardService.findBy({
-        query: { projectId: data.projectId, name: QueryHelper.search(words) },
+        query: {
+          projectId: data.projectId,
+          ...connectionFilter,
+          name: QueryHelper.search(words),
+        },
         select,
         sort: { viewCount: SortOrder.Descending, name: SortOrder.Ascending },
         limit: MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
         skip: 0,
         props: { isRoot: true },
       }),
-      // What a dashboard is built on, as text: narrowed to its datasets' and sources' names below.
+      // What a dashboard is built on, as text: narrowed to its datasets', workspaces' and sources' names/types below.
       DataDashboardService.findBy({
         query: {
           projectId: data.projectId,
+          ...connectionFilter,
           upstream: QueryHelper.search(words),
         },
         select,
         sort: { viewCount: SortOrder.Descending, name: SortOrder.Ascending },
         limit: MAX_DASHBOARDS_SEARCHED_BY_UPSTREAM,
+        skip: 0,
+        props: { isRoot: true },
+      }),
+      DataDashboardService.findBy({
+        query: {
+          projectId: data.projectId,
+          ...connectionFilter,
+          tool: QueryHelper.search(words),
+        },
+        select,
+        sort: { viewCount: SortOrder.Descending, name: SortOrder.Ascending },
+        limit: MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
         skip: 0,
         props: { isRoot: true },
       }),
@@ -828,6 +1041,16 @@ export default class DataLineageMapReader {
       }
     }
 
+    for (const dashboard of byTool as Array<DataDashboard>) {
+      if (
+        dashboard.id &&
+        !found.has(dashboard.id.toString()) &&
+        Boolean(dashboard.tool && dashboard.tool.toLowerCase().includes(words))
+      ) {
+        found.set(dashboard.id.toString(), dashboard);
+      }
+    }
+
     return Array.from(found.values()).slice(
       0,
       MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
@@ -836,48 +1059,75 @@ export default class DataLineageMapReader {
 
   /*
    * What else a search of the map names, of what its reader may read: the
-   * pipelines whose job name holds it, the tables read and written by the
-   * services whose names hold it, and the BI dashboards it names - by
-   * their names, or their datasets' or data sources' - with their tables.
-   * In one database, only its tables, and only the dashboards on them.
+   * pipelines whose job name or namespace holds it, the tables read and
+   * written by the services whose names hold it, and the BI dashboards it
+   * names - by their names, datasets, workspaces, data sources, or tool - with
+   * their tables. In one database, only its tables, and only the dashboards on
+   * them.
    */
   private static async readNamedBySearch(data: {
     projectId: ObjectID;
     scope: DataObservabilityScope;
     search: string;
     dataStoreId?: string | undefined;
+    dataBiConnectionId?: string | undefined;
   }): Promise<{
     dataAssetIds: Array<string>;
     dataPipelineIds: Array<string>;
     dataDashboardIds: Array<string>;
   }> {
-    const [pipelines, usages, dashboards] = await Promise.all([
-      DataPipelineService.findBy({
-        query: withConditions<DataPipeline>(data.scope.pipelineQuery, {
-          jobName: QueryHelper.search(data.search),
+    const [pipelinesByName, pipelinesByNamespace, usages, dashboards] =
+      await Promise.all([
+        DataPipelineService.findBy({
+          query: withConditions<DataPipeline>(data.scope.pipelineQuery, {
+            jobName: QueryHelper.search(data.search),
+          }),
+          select: { _id: true },
+          sort: { lastRunStartedAt: SortOrder.Descending },
+          limit: MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
+          skip: 0,
+          props: { isRoot: true },
         }),
-        select: { _id: true },
-        sort: { lastRunStartedAt: SortOrder.Descending },
-        limit: MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
-        skip: 0,
-        props: { isRoot: true },
-      }),
-      DataAssetUsageService.findBy({
-        query: {
+        DataPipelineService.findBy({
+          query: withConditions<DataPipeline>(data.scope.pipelineQuery, {
+            jobNamespace: QueryHelper.search(data.search),
+          }),
+          select: { _id: true },
+          sort: { lastRunStartedAt: SortOrder.Descending },
+          limit: MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
+          skip: 0,
+          props: { isRoot: true },
+        }),
+        DataAssetUsageService.findBy({
+          query: {
+            projectId: data.projectId,
+            serviceName: QueryHelper.search(data.search),
+          },
+          select: { dataAssetId: true },
+          sort: { lastSeenAt: SortOrder.Descending },
+          limit: MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
+          skip: 0,
+          props: { isRoot: true },
+        }),
+        DataLineageMapReader.readDashboardsNamedBy({
           projectId: data.projectId,
-          serviceName: QueryHelper.search(data.search),
-        },
-        select: { dataAssetId: true },
-        sort: { lastSeenAt: SortOrder.Descending },
-        limit: MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
-        skip: 0,
-        props: { isRoot: true },
-      }),
-      DataLineageMapReader.readDashboardsNamedBy({
-        projectId: data.projectId,
-        search: data.search,
-      }),
-    ]);
+          search: data.search,
+          dataBiConnectionId: data.dataBiConnectionId,
+        }),
+      ]);
+
+    const pipelineIds: Set<string> = new Set();
+
+    for (const pipeline of [
+      ...(pipelinesByName as Array<DataPipeline>),
+      ...(pipelinesByNamespace as Array<DataPipeline>),
+    ]) {
+      const id: string = pipeline.id?.toString() || "";
+
+      if (id && pipelineIds.size < MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES) {
+        pipelineIds.add(id);
+      }
+    }
 
     const tableIds: Set<string> = new Set();
 
@@ -919,11 +1169,7 @@ export default class DataLineageMapReader {
       dataAssetIds: Array.from(tableIds).filter((id: string): boolean => {
         return readable.has(id);
       }),
-      dataPipelineIds: (pipelines as Array<DataPipeline>)
-        .map((pipeline: DataPipeline): string => {
-          return pipeline.id?.toString() || "";
-        })
-        .filter(Boolean),
+      dataPipelineIds: Array.from(pipelineIds),
       /*
        * Every dashboard named, the map drawing each as its reader may see
        * it (build); in one database, those on its tables a reader may read.
@@ -992,20 +1238,97 @@ export default class DataLineageMapReader {
       readBiDashboards: async (
         limit: number,
       ): Promise<Array<DataLineageMapDashboardRow>> => {
-        const found: Array<DataDashboard> = await DataDashboardService.findBy({
-          query: { projectId },
-          select: BI_DASHBOARD_SELECT,
-          sort: BI_DASHBOARD_SORT,
-          limit,
-          skip: 0,
-          props: { isRoot: true },
-        });
-
-        return found
-          .filter((dashboard: DataDashboard): boolean => {
-            return Boolean(dashboard.id);
+        const connections: Array<DataBiConnection> =
+          await DataBiConnectionService.findBy({
+            query: { projectId },
+            select: { _id: true },
+            sort: { name: SortOrder.Ascending },
+            limit: MAX_DATA_LINEAGE_MAP_BI_TOOLS,
+            skip: 0,
+            props: { isRoot: true },
+          });
+        const connectionIds: Array<ObjectID> = connections
+          .map((connection: DataBiConnection): ObjectID | undefined => {
+            return connection.id || undefined;
           })
-          .map(toBiDashboardRow);
+          .filter((id: ObjectID | undefined): id is ObjectID => {
+            return Boolean(id);
+          });
+
+        if (connectionIds.length <= 1) {
+          const found: Array<DataDashboard> = await DataDashboardService.findBy(
+            {
+              query: { projectId },
+              select: BI_DASHBOARD_SELECT,
+              sort: BI_DASHBOARD_SORT,
+              limit,
+              skip: 0,
+              props: { isRoot: true },
+            },
+          );
+
+          return found
+            .filter((dashboard: DataDashboard): boolean => {
+              return Boolean(dashboard.id);
+            })
+            .map(toBiDashboardRow);
+        }
+
+        /*
+         * Multiple BI connections: read a fair slice from each in parallel so
+         * one high-volume tool cannot fill the whole read limit and starve
+         * other connected BI tools.
+         */
+        const perConnectionLimit: number = Math.min(
+          limit,
+          Math.max(
+            Math.ceil(limit / connectionIds.length) + 1,
+            MAX_DATA_LINEAGE_MAP_DASHBOARDS + 1,
+          ),
+        );
+        const groups: Array<Array<DataDashboard>> = await Promise.all(
+          connectionIds.map(
+            async (connectionId: ObjectID): Promise<Array<DataDashboard>> => {
+              return (await DataDashboardService.findBy({
+                query: { projectId, dataBiConnectionId: connectionId },
+                select: BI_DASHBOARD_SELECT,
+                sort: BI_DASHBOARD_SORT,
+                limit: perConnectionLimit,
+                skip: 0,
+                props: { isRoot: true },
+              })) as Array<DataDashboard>;
+            },
+          ),
+        );
+        const interleaved: Array<DataDashboard> = [];
+        const seen: Set<string> = new Set();
+        let maxLen: number = 0;
+
+        for (const group of groups) {
+          if (group.length > maxLen) {
+            maxLen = group.length;
+          }
+        }
+
+        for (let index: number = 0; index < maxLen; index++) {
+          for (const group of groups) {
+            const dashboard: DataDashboard | undefined = group[index];
+            const id: string = dashboard?.id?.toString() || "";
+
+            if (!dashboard || !id || seen.has(id)) {
+              continue;
+            }
+
+            seen.add(id);
+            interleaved.push(dashboard);
+
+            if (interleaved.length >= limit) {
+              return interleaved.map(toBiDashboardRow);
+            }
+          }
+        }
+
+        return interleaved.map(toBiDashboardRow);
       },
     };
   }
@@ -1104,20 +1427,47 @@ export default class DataLineageMapReader {
 
       /*
        * The BI dashboards on the tables the map starts from - one
-       * database's, or a search's - those on the most watched tables first,
-       * then the most viewed (#9553): drawn when nothing else touches their
-       * tables, the usual case for a project whose only lineage is its BI
-       * tool's.
+       * database's, one BI tool's, or a search's - those on the most watched
+       * tables first, then the most viewed (#9553): drawn when nothing else
+       * touches their tables, the usual case for a project whose only lineage
+       * is its BI tool's.
        */
       readBiDashboards: async (
         limit: number,
       ): Promise<Array<DataLineageMapDashboardRow>> => {
+        // Focused on a single BI tool (without store/search narrowing): read all its dashboards, including upstream-only.
+        if (focus.dataBiConnectionId && !focus.isBiConnectionNarrowed) {
+          const byConnection: Array<DataDashboard> =
+            (await DataDashboardService.findBy({
+              query: {
+                projectId,
+                dataBiConnectionId: new ObjectID(focus.dataBiConnectionId),
+              },
+              select: BI_DASHBOARD_SELECT,
+              sort: BI_DASHBOARD_SORT,
+              limit,
+              skip: 0,
+              props: { isRoot: true },
+            })) as Array<DataDashboard>;
+
+          return byConnection
+            .filter((dashboard: DataDashboard): boolean => {
+              return Boolean(dashboard.id);
+            })
+            .map(toBiDashboardRow);
+        }
+
         const found: Map<string, DataDashboard> = new Map();
 
         for (const ids of chunked(focus.dataAssetIds, READ_CHUNK)) {
           for (const dashboard of (await DataDashboardService.findBy({
             query: {
               projectId,
+              ...(focus.dataBiConnectionId
+                ? {
+                    dataBiConnectionId: new ObjectID(focus.dataBiConnectionId),
+                  }
+                : {}),
               _id: QueryHelper.anyOfEntitiesInManyToMany({
                 values: ids.map((id: string): ObjectID => {
                   return new ObjectID(id);

@@ -83,6 +83,7 @@ import { StateListType } from "Common/Utils/StateOrder";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import StatusPageResourceUptimeUtil from "Common/Utils/StatusPage/ResourceUptime";
+import StatusPageGroupStatusAggregationUtil from "Common/Utils/StatusPage/GroupStatusAggregation";
 import StatusPageGroupTreeUtil, {
   StatusPageGroupTreeIndex,
   StatusPageGroupTreeNode,
@@ -990,6 +991,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
   }) => GroupRollup | null;
 
   const groupRollups: Map<StatusPageGroup, GroupRollup | null> = useMemo(() => {
+    const groupStatusesById: Map<string, MonitorStatus | null> =
+      StatusPageGroupStatusAggregationUtil.computeGroupStatuses({
+        statusPageGroups: resourceGroups,
+        statusPageResources: statusPageResources,
+        monitorStatuses: monitorStatuses,
+        monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
+        statusPageGroupTreeIndex: groupTreeIndex,
+        notMonitoredResourceIds: notMonitoredResourceIds,
+      });
+
     const getGroupRollup: GetGroupRollupFunction = (data: {
       group: StatusPageGroup;
     }): GroupRollup | null => {
@@ -1007,17 +1018,19 @@ const Overview: FunctionComponent<PageComponentProps> = (
           },
         );
 
-      const currentStatus: MonitorStatus =
-        StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus({
-          statusPageGroup: data.group,
-          monitorStatusTimelines: monitorStatusTimelines,
-          statusPageResources: statusPageResources,
-          monitorStatuses: monitorStatuses,
-          monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
-          allStatusPageGroups: resourceGroups,
-          statusPageGroupTreeIndex: groupTreeIndex,
-          notMonitoredResourceIds: notMonitoredResourceIds,
-        });
+      const groupId: string | undefined = data.group._id?.toString();
+      const computedGroupStatus: MonitorStatus | null = groupId
+        ? groupStatusesById.get(groupId) ?? null
+        : null;
+
+      let currentStatus: MonitorStatus;
+      if (computedGroupStatus) {
+        currentStatus = computedGroupStatus;
+      } else {
+        currentStatus = new MonitorStatus();
+        currentStatus.name = "Operational";
+        currentStatus.color = Green;
+      }
 
       // Nothing beneath the group is checked: it has no status to give.
       const isNotMonitored: boolean =
@@ -1742,13 +1755,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
           return getCurrentStatusForResource(resource);
         });
 
-      const worstStatus: MonitorStatus =
-        StatusPageResourceUptimeUtil.getWorstMonitorStatus({
-          monitorStatuses: statuses,
+      const aggregatedStatus: MonitorStatus =
+        StatusPageGroupStatusAggregationUtil.aggregateMonitorStatuses({
+          statuses: statuses,
+          monitorStatuses: monitorStatuses,
+          statusAggregation: group.statusAggregation,
+          offlineThresholdPercent: group.offlineThresholdPercent,
         });
 
       const cellColor: string =
-        worstStatus.color?.toString() || Green.toString();
+        aggregatedStatus.color?.toString() || Green.toString();
 
       const showUptimePercent: boolean = cell.resources.some(
         (resource: StatusPageResource) => {
@@ -1799,8 +1815,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
       );
 
       const statusName: string =
-        translateStatusName(StateListType.MonitorStatus, worstStatus?.name) ||
-        t("overview.operational");
+        translateStatusName(
+          StateListType.MonitorStatus,
+          aggregatedStatus?.name,
+        ) || t("overview.operational");
 
       return {
         isEmpty: false,
@@ -2456,33 +2474,12 @@ const Overview: FunctionComponent<PageComponentProps> = (
             </div>
           )}
 
-          {/* Load Active Announcement */}
-          <div id="announcements-list">
-            {activeAnnouncements.map(
-              (announcement: StatusPageAnnouncement, i: number) => {
-                return (
-                  <EventItem
-                    {...getAnnouncementEventItem({
-                      announcement,
-                      statusPageResources,
-                      monitorsInGroup,
-                      isPreviewPage: StatusPageUtil.isPreviewPage(),
-                      isSummary: true,
-                      statusPageId,
-                    })}
-                    isDetailItem={false}
-                    key={i}
-                  />
-                );
-              },
-            )}
-          </div>
-
           {/*
            * A polite live region so a background refresh that changes the
            * overall status announces itself. React leaves the DOM alone when
            * the sentence has not changed, so this stays quiet on the refreshes
-           * that change nothing.
+           * that change nothing. Kept directly at the top of the overview (above
+           * announcements and incidents) so visitors read overall health first.
            */}
           <div role="status" aria-live="polite">
             {currentStatus &&
@@ -2725,6 +2722,30 @@ const Overview: FunctionComponent<PageComponentProps> = (
               )}
           </div>
 
+          {/* Load Active Announcements directly beneath the overall status hero */}
+          {activeAnnouncements.length > 0 && (
+            <div id="announcements-list">
+              {activeAnnouncements.map(
+                (announcement: StatusPageAnnouncement, i: number) => {
+                  return (
+                    <EventItem
+                      {...getAnnouncementEventItem({
+                        announcement,
+                        statusPageResources,
+                        monitorsInGroup,
+                        isPreviewPage: StatusPageUtil.isPreviewPage(),
+                        isSummary: true,
+                        statusPageId,
+                      })}
+                      isDetailItem={false}
+                      key={i}
+                    />
+                  );
+                },
+              )}
+            </div>
+          )}
+
           {/*
            * Surface active incidents and ongoing scheduled maintenance directly
            * beneath the overall status banner so visitors immediately see what
@@ -2831,7 +2852,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             statusPageGroupCount: resourceGroups.length,
           }) && (
             <div
-              className="mt-5 mb-6 space-y-3 sm:space-y-5"
+              className="status-page-resources-stack mt-5 mb-6 space-y-3 sm:space-y-5"
               aria-busy={searchQuery !== deferredSearchQuery}
             >
               {statusPageResources.filter((resource: StatusPageResource) => {

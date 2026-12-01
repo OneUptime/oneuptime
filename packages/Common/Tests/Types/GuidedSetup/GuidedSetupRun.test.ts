@@ -46,13 +46,14 @@ const change: (
 };
 
 describe("the setups that keep a run", () => {
-  test("are the five guided setups, by the keys their events send", () => {
+  test("are the guided setups, by the keys their events send", () => {
     expect(GUIDED_SETUP_KEYS).toEqual([
       "website_down",
       "on_call",
       "status_page",
       "telemetry",
       "infrastructure",
+      "member_onboarding",
     ]);
 
     for (const key of GUIDED_SETUP_KEYS) {

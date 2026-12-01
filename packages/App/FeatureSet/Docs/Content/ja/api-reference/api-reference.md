@@ -280,7 +280,7 @@ Another monitor in this project is already called API Health Check, and the proj
 
 #### ほかのレコードがすでに持つ値
 
-名前ではない値にも、レコードごとに 1 つだけのものがあります。ステータスページ、ダッシュボード、フォームのドメイン、プロジェクトのドメイン、ホストや Kubernetes クラスターの識別子、SSO プロバイダーのサインオン URL、API キーの権限などです。ほかのレコードが持つ値での作成や、そうした値を変更する更新は、その旨を示す `400` で拒否されます。
+名前ではない値にも、レコードごとに 1 つだけのものがあります。ステータスページ、ダッシュボード、フォームのドメイン、プロジェクトのドメイン、ホストや Kubernetes クラスターの識別子、API キーの権限などです。ほかのレコードが持つ値での作成や、そうした値を変更する更新は、その旨を示す `400` で拒否されます。
 
 ```text
 Status Page Domain with the same fullDomain already exists.

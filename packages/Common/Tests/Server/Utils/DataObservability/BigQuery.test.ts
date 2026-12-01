@@ -1,4 +1,4 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import crypto from "crypto";
 import BigQueryApi, {
   BigQueryConnection,
@@ -6,7 +6,12 @@ import BigQueryApi, {
   readBigQueryConnection,
   readBigQueryRows,
 } from "../../../../Server/Utils/DataObservability/BigQueryApi";
-import { readBigQueryKind } from "../../../../Server/Utils/DataObservability/TableHealthCollector";
+import {
+  collectTableHealth,
+  readBigQueryKind,
+  readBigQueryViewLineage,
+  TableHealthSnapshot,
+} from "../../../../Server/Utils/DataObservability/TableHealthCollector";
 import { readConnectionTarget } from "../../../../Server/Utils/DataObservability/TableHealthTarget";
 import { buildDataCheckStatement } from "../../../../Server/Utils/DataObservability/DataCheckSql";
 import { matchDataset } from "../../../../Server/Utils/DataObservability/DatasetMatching";
@@ -14,12 +19,13 @@ import {
   UsageAsset,
   UsageStore,
 } from "../../../../Server/Utils/DataObservability/TableUsageMatching";
-import {
+import DataSourceHttpFetch, {
   DataSourceHttpRequest,
   DataSourceHttpResponse,
 } from "../../../../Server/Utils/DataSource/HttpFetch";
 import { DataCheckType } from "../../../../Types/DataObservability/DataCheckType";
 import DataAssetKind from "../../../../Types/DataObservability/DataAssetKind";
+import DataAssetLineageSource from "../../../../Types/DataObservability/DataAssetLineageSource";
 import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
 import { JSONObject } from "../../../../Types/JSON";
 
@@ -238,5 +244,270 @@ describe("matching a project's datasets", () => {
         assets,
       }),
     ).toBe(null);
+  });
+});
+
+describe("BigQuery view lineage", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("extracts same-dataset, cross-dataset, and cross-project upstream tables from SQL views", () => {
+    const edges: ReturnType<typeof readBigQueryViewLineage> =
+      readBigQueryViewLineage(
+        [
+          {
+            table_schema: "analytics",
+            table_name: "orders_summary",
+            view_definition: `
+              WITH recent AS (SELECT * FROM orders)
+              SELECT r.*, c.name, ext.rate
+              FROM recent r
+              JOIN \`my-project.raw.customers\` c ON c.id = r.customer_id
+              JOIN \`other-project.finance.fx_rates\` ext ON ext.currency = r.currency
+              JOIN analytics.orders_summary self_ref ON false
+            `,
+          },
+        ],
+        { projectId: "my-project", dataset: "analytics" },
+      );
+
+    expect(edges).toEqual([
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: null,
+        upstreamSchema: "analytics",
+        upstreamTable: "orders",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_summary",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: "my-project",
+        upstreamSchema: "raw",
+        upstreamTable: "customers",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_summary",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: "other-project",
+        upstreamSchema: "finance",
+        upstreamTable: "fx_rates",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_summary",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+    ]);
+  });
+
+  test("collects view lineage even when INFORMATION_SCHEMA.JOBS access is denied", async () => {
+    const statements: Array<string> = [];
+
+    jest
+      .spyOn(DataSourceHttpFetch, "fetch")
+      .mockImplementation(
+        async (
+          request: DataSourceHttpRequest,
+        ): Promise<DataSourceHttpResponse> => {
+          if (request.url === "https://oauth2.googleapis.com/token") {
+            return answer({ access_token: "tok", expires_in: 3600 });
+          }
+
+          const body: JSONObject = JSON.parse(String(request.body || "{}"));
+          const sql: string = String(body["query"] || "");
+
+          statements.push(sql);
+
+          if (sql.includes("FROM `my-project`.`analytics`.__TABLES__")) {
+            return answer({
+              jobComplete: true,
+              schema: {
+                fields: [
+                  { name: "table_id" },
+                  { name: "type" },
+                  { name: "row_count" },
+                  { name: "size_bytes" },
+                  { name: "last_modified_time" },
+                ],
+              },
+              rows: [
+                {
+                  f: [
+                    { v: "orders" },
+                    { v: "1" },
+                    { v: "50" },
+                    { v: "1024" },
+                    { v: String(Date.now()) },
+                  ],
+                },
+                {
+                  f: [
+                    { v: "orders_v" },
+                    { v: "2" },
+                    { v: null },
+                    { v: null },
+                    { v: null },
+                  ],
+                },
+              ],
+            });
+          }
+
+          if (sql.includes("INFORMATION_SCHEMA.COLUMNS")) {
+            return answer({
+              jobComplete: true,
+              schema: { fields: [{ name: "table_name" }] },
+              rows: [],
+            });
+          }
+
+          if (sql.includes("INFORMATION_SCHEMA.VIEWS")) {
+            return answer({
+              jobComplete: true,
+              schema: {
+                fields: [
+                  { name: "table_schema" },
+                  { name: "table_name" },
+                  { name: "view_definition" },
+                ],
+              },
+              rows: [
+                {
+                  f: [
+                    { v: "analytics" },
+                    { v: "orders_v" },
+                    { v: "SELECT * FROM `my-project.analytics.orders`" },
+                  ],
+                },
+              ],
+            });
+          }
+
+          if (sql.includes("INFORMATION_SCHEMA.JOBS")) {
+            return {
+              statusCode: 403,
+              bodyText: JSON.stringify({
+                error: { message: "Access Denied: bigquery.jobs.listAll" },
+              }),
+              bodyJson: {
+                error: { message: "Access Denied: bigquery.jobs.listAll" },
+              },
+            };
+          }
+
+          return answer({
+            jobComplete: true,
+            schema: { fields: [] },
+            rows: [],
+          });
+        },
+      );
+
+    const snapshot: TableHealthSnapshot = await collectTableHealth(
+      {
+        engine: "bigquery",
+        connectionString: buildBigQueryConnectionString(connection()),
+      },
+      {
+        maxTables: 1000,
+        maxColumns: 5000,
+        exclusions: [],
+        queryHistoryLookbackInSeconds: 3600,
+      },
+    );
+
+    expect(
+      statements.some((sql: string) => {
+        return sql.includes("INFORMATION_SCHEMA.VIEWS");
+      }),
+    ).toBe(true);
+    expect(snapshot.isViewLineageComplete).toBe(true);
+    expect(snapshot.lineage).toEqual([
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: null,
+        upstreamSchema: "analytics",
+        upstreamTable: "orders",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_v",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+    ]);
+    expect(
+      snapshot.warnings.some((warning: string) => {
+        return warning.includes("query history");
+      }),
+    ).toBe(true);
+  });
+
+  test("skips INFORMATION_SCHEMA.VIEWS when the dataset has no views", async () => {
+    const statements: Array<string> = [];
+
+    jest
+      .spyOn(DataSourceHttpFetch, "fetch")
+      .mockImplementation(
+        async (
+          request: DataSourceHttpRequest,
+        ): Promise<DataSourceHttpResponse> => {
+          if (request.url === "https://oauth2.googleapis.com/token") {
+            return answer({ access_token: "tok", expires_in: 3600 });
+          }
+
+          const body: JSONObject = JSON.parse(String(request.body || "{}"));
+          const sql: string = String(body["query"] || "");
+
+          statements.push(sql);
+
+          if (sql.includes("FROM `my-project`.`analytics`.__TABLES__")) {
+            return answer({
+              jobComplete: true,
+              schema: {
+                fields: [
+                  { name: "table_id" },
+                  { name: "type" },
+                  { name: "row_count" },
+                  { name: "size_bytes" },
+                  { name: "last_modified_time" },
+                ],
+              },
+              rows: [
+                {
+                  f: [
+                    { v: "orders" },
+                    { v: "1" },
+                    { v: "50" },
+                    { v: "1024" },
+                    { v: String(Date.now()) },
+                  ],
+                },
+              ],
+            });
+          }
+
+          return answer({
+            jobComplete: true,
+            schema: { fields: [] },
+            rows: [],
+          });
+        },
+      );
+
+    await collectTableHealth({
+      engine: "bigquery",
+      connectionString: buildBigQueryConnectionString(connection()),
+    });
+
+    expect(
+      statements.some((sql: string) => {
+        return sql.includes("INFORMATION_SCHEMA.VIEWS");
+      }),
+    ).toBe(false);
   });
 });

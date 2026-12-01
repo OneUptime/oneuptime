@@ -515,35 +515,43 @@ describe("the pages the callbacks send the browser to are the Dashboard's", () =
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_SLACK_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_SLACK_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]: PageMap.USER_SETTINGS_ONBOARDING,
       },
       [ConnectProvider.MicrosoftTeams]: {
         [ConnectStartPage.ProjectSettings]:
           PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]: PageMap.USER_SETTINGS_ONBOARDING,
       },
       [ConnectProvider.Mattermost]: {
         [ConnectStartPage.ProjectSettings]:
           PageMap.SETTINGS_MATTERMOST_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]:
+          PageMap.SETTINGS_MATTERMOST_INTEGRATION,
       },
       [ConnectProvider.GitHub]: {
         [ConnectStartPage.ProjectSettings]: PageMap.CODE,
         [ConnectStartPage.UserSettings]: PageMap.CODE,
+        [ConnectStartPage.MemberOnboarding]: PageMap.CODE,
       },
       // A project's video calls live in its settings only.
       [ConnectProvider.Zoom]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
       [ConnectProvider.GoogleMeet]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
       [ConnectProvider.MicrosoftTeamsMeetings]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
     };
 

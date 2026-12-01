@@ -285,10 +285,19 @@ describe("the import modal writes only what the file says", () => {
     ["showUptimePercent"],
     ["uptimePercentPrecision"],
     ["viewMode"],
+    ["statusAggregation"],
   ])("%s is only written when the row supplies it", (field: string) => {
     expect(createBody).toContain(
       squash(
         `if (row.${field} !== undefined) { group.${field} = row.${field}; }`,
+      ),
+    );
+  });
+
+  test("offlineThresholdPercent is written only for a Threshold group when supplied", () => {
+    expect(createBody).toContain(
+      squash(
+        "if ( row.statusAggregation === StatusPageGroupStatusAggregation.Threshold && row.offlineThresholdPercent !== undefined ) { group.offlineThresholdPercent = row.offlineThresholdPercent; }",
       ),
     );
   });

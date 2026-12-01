@@ -11,6 +11,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
@@ -168,4 +169,24 @@ export default class ProjectUserPreference extends BaseModel {
     unique: false,
   })
   public pinnedProducts?: Array<string> = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Member Onboarding State",
+    description:
+      "When this person finished or deferred guided member onboarding in this project (completedAt, deferredAt).",
+    example: '{"completedAt": "2026-12-01T12:00:00.000Z", "deferredAt": null}',
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public memberOnboardingState?: JSONObject = undefined;
 }

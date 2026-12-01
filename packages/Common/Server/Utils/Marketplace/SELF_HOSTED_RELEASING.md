@@ -26,7 +26,7 @@ Where buyers find each listing, as its marketplace links it:
 | ------------ | --------------------------------------------------------------------------------------------------------------- | ----------- |
 | AWS          | Not public yet: product `prod-5ijwaqpun3coo` is Limited (the seller account and its allowlist only)             |             |
 | Microsoft    | `https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise` (offer `oneuptime-enterprise`) | 2026-10-21  |
-| Google Cloud | Not public yet: `oneuptime-enterprise` is published but not visible until Google makes it public                |             |
+| Google Cloud | `https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise`               | 2026-12-01  |
 
 The website names the public ones (the Resellers page's "Buy through your
 cloud marketplace" section, and a line under the self-hosted page's
@@ -359,14 +359,15 @@ Google approved this product on 6 November 2026 (its solution validation,
 case 77153319) and sent its onboarding email the same day. Producer Portal
 has been on since 17 November 2026, a few hours after we answered the Partner
 Support Desk case that asked for the project info form and the roles (step
-1). **Where it stands** (30 November 2026): all three reviews were approved:
+1). **Where it stands** (1 December 2026): **public** since 1 December 2026,
+at release `15.0`. All three reviews were approved:
 the listing (step 7) on 18 November, the pricing (step 6) and release `15.0`
 on the Container images page (step 8) on 20 November, the last after three
 validations (step 8 says what the first two found). The usage
 verification's evidence (step 9) went to Google's Partner Support Desk (case
 77498377) on 24 November, and the product was published the same day with
-the maintainer's go-ahead (step 10): Producer Portal shows it **Published
-but not visible**, and only Google makes it public. That evening Google
+the maintainer's go-ahead (step 10): Producer Portal showed it **Published
+but not visible** until it was made public (step 10). That evening Google
 asked on the case for screenshots of the test deployment (every component
 green, the cluster's consumption tracking label and the listing's icon) and
 for the listing's icon in `application.yaml`. The screenshots went back on
@@ -388,10 +389,18 @@ engineering team about the exception, so the case was told again, with the
 maintainer's go-ahead, that none is needed, and asked for the release's
 review, for the listing to be made public once it is published again,
 whether the usage verification is done, and how buyers upgrade a console
-deployment. **Left**: the review, then **Publish** again (step 10), which
-also answers the security notice; Google's answer on the evidence and the
-listing made public; then the test cluster (still running on 30 November,
-about USD 10 a day) deleted and the test order cancelled (step 9). The
+deployment. Google approved the release on 1 December, and its Partner
+Engineer answered on the case that morning: **Publish**, then make the
+listing public with one command, once sales lead management, the reports
+and Essential Contacts are on (step 10). All of it was done that day with
+the maintainer's go-ahead: release `15.0` published again, which put the
+fixed deployer, runner and nginx in Marketplace's registry and so answers
+the security notice; the listing made public; and OneUptime Cloud's
+product, approved the evening before, published and made public the same
+way. Since Google approved the release without asking for more evidence,
+the test was cleaned up the same day with the maintainer's go-ahead: the
+test cluster deleted and the test order cancelled (step 9). **Left**:
+Google's answer on the console upgrade path (Known gaps). The
 same test billing account holds OneUptime Cloud's
 test purchase; since 18.0.0 (29 November), with
 [#11472](https://github.com/OneUptime/oneuptime/pull/11472), OneUptime
@@ -401,9 +410,8 @@ Google's Marketplace Operations team supports the
 onboarding for 60 days from its reminder of 9 November (until about 8 January
 2027); help after that is not guaranteed. Everything lives in the
 `oneuptime-marketplace` project, never in `oneuptime-k8s`. OneUptime Cloud
-has its own product there, `oneuptime-cloud`, whose product details and
-pricing Google has approved; its technical integration has been in review
-since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
+has its own product there, `oneuptime-cloud`, public since 1 December 2026
+([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
 
 1. **Partner account** (maintainer):
 
@@ -421,8 +429,9 @@ since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
      Google's setup page
      ([set up your environment](https://docs.cloud.google.com/marketplace/docs/partners/kubernetes/set-up-environment),
      checked on 17 November 2026) asks for two more things, both in place: a
-     security contact (Essential Contacts: `support@oneuptime.com`, Security)
-     and the Container Analysis API. It calls the Service Management
+     security contact (Essential Contacts: `support@oneuptime.com`, Security;
+     every category since 1 December 2026, step 10) and the Container
+     Analysis API. It calls the Service Management
      Administrator role `roles/servicemanagement.serviceAdmin`, which does not
      exist: the role is `roles/servicemanagement.admin`.
 
@@ -694,6 +703,22 @@ since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
        --labels=goog-partner-solution=isol_plb32_001kf00001id1wxiar_kitw4d6nq4zmkxjfloixzbcne5jodjnp
      ```
 
+     Deleted on 1 December 2026, once Google had approved the release:
+     first the deployment's namespace, so that Kubernetes deletes the
+     `oneuptime-nginx` load balancer and the PostgreSQL and ClickHouse
+     volumes' disks (a cluster deleted with them in place can leave them
+     behind, still billed), then the cluster. Afterwards the project
+     had no cluster, disk, forwarding rule or target pool left:
+
+     ```bash
+     export KUBECONFIG="$(mktemp)"   # leaves your own kubectl context alone
+     gcloud container clusters get-credentials oneuptime-marketplace-test \
+       --zone=us-central1-a --project=oneuptime-marketplace
+     kubectl delete namespace oneuptime --wait=true --timeout=8m
+     gcloud container clusters delete oneuptime-marketplace-test \
+       --zone=us-central1-a --project=oneuptime-marketplace --quiet
+     ```
+
    - **The order and the deployment**, from Producer Portal's **Full
      preview**: buy the `enterprise` plan with the test billing account, then
      deploy onto the test cluster. Google cancelled the first three orders
@@ -718,6 +743,15 @@ since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
      November 2026): published deployments pull from the repository
      Producer Portal names, which **Publish** copies into Marketplace's own
      registry (step 10), so nothing goes under `gcr.io`.
+
+     The order, `2bcd6e6e-74e6-4237-afd0-ecb686ff874c`, was cancelled on 1
+     December 2026 with the maintainer's go-ahead, the way OneUptime Cloud's
+     was ([RELEASING.md](RELEASING.md#google-cloud-marketplace), step 9):
+     **Marketplace** > **Your orders**, the test billing account
+     (`01C9BF-853BB8-B518E5`, "Cloud Billing"), the order's menu > **Cancel
+     order**, and its number typed to confirm. It shows **Canceled** at
+     once, and the account has no active order left. Another test needs a
+     new order and a new cluster.
    - **Hours to bill**: a new installation has no users, so it reports 0
      user-hours until the first one signs up. The test's admin signed up
      with `POST /identity/signup`, through `kubectl port-forward` to the
@@ -748,22 +782,57 @@ since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
      with a credit of the same amount; Incremental Insights puts the same
      charges under `trial_use`, with nothing in `due_vendor`.
 
-10. **Publish** (the maintainer's go-ahead; done on 24 November 2026): the
-    **Publish** button at the foot of the product's **Overview**. Google's
-    dialog says the product is published, that its visibility is its service
-    configuration's, which Google sets, and to ask Google to make it public:
-    asked on case 77498377 the same day. Until then the product page reads
-    **Published (11/21/26) but not visible** (a date before the click), and
-    the products list still says **Ready to publish**. The click copied
-    release `15.0` into `marketplace.gcr.io/oneuptime-marketplace/oneuptime-enterprise`
+10. **Publish** (the maintainer's go-ahead; done on 24 November and again on
+    1 December 2026): the **Publish** button at the foot of the product's
+    **Overview**. Google's dialog says the product is published, that its
+    visibility is its service configuration's, and to ask Google's Partner
+    Engineer to make it public. Until then the product page reads
+    **Published (date) but not visible**, the date that of the latest
+    approval rather than of the click (11/21/26 on 24 November, 12/1/26 on
+    1 December), and the products list still says **Ready to publish**. The
+    click copied release `15.0` into `marketplace.gcr.io/oneuptime-marketplace/oneuptime-enterprise`
     (the app, tagged `15.0` and `15.0.0`, with `deployer`, `nginx`, `probe`,
     `runner`, `postgres`, `clickhouse-server` and `valkey` under it) within
-    a minute, at the digests in Artifact Registry.
+    a minute, at the digests in Artifact Registry. On 1 December
+    Marketplace's copies were already at the fixed deployer
+    (`sha256:4799a031bfeb`), runner (`sha256:b4f69645d98c`) and nginx
+    (`sha256:7d165e022ade`) before the click, and stayed there.
 
     A published product stays editable. Changing a section cancels its
     approval, and the new review must be approved before **Publish** again
     (Google's "Updating an existing version" says the same). The release
     pushed again with the icon (step 8) went this way on 24 November 2026.
+
+    **Going public** (done on 1 December 2026, with the maintainer's
+    go-ahead). Google's Partner Engineer had us do it ourselves (case
+    77498377, 1 December 2026): after **Publish**, let everyone consume the
+    product's service, from an account that owns or edits the project and
+    administers Service Management. Google's email put the role in curly
+    quotes, which the shell refuses:
+
+    ```bash
+    gcloud endpoints services add-iam-policy-binding \
+      oneuptime-enterprise.endpoints.oneuptime-marketplace.cloud.goog \
+      --member=allUsers --role=roles/servicemanagement.serviceConsumer
+    ```
+
+    It took effect at once: an account with no role in the project then saw
+    the listing, with **Purchase** and **Contact Sales**, and Marketplace's
+    search found it. The Partner Engineer asked for three settings before
+    going public, all in place that day:
+
+    - **Sales lead management** (Producer Portal, **Sales lead
+      management**): the sales contact `sales@oneuptime.com`, the privacy
+      policy `https://oneuptime.com/legal/privacy` and Google's consent box.
+      It adds **Contact Sales** to every published product, OneUptime
+      Cloud's too, and sends each request to the sales contact.
+    - **Reports**: step 9's BigQuery export (`marketplace_report`) is one of
+      the ways Google's
+      [set up reports](https://docs.cloud.google.com/marketplace/docs/partners/reports/set-up-reports)
+      offers.
+    - **Essential Contacts**: `support@oneuptime.com` on the project, every
+      category (it had Security only); Google sends report notices to
+      Billing.
 
 ### The release workflow: one-time setup
 
@@ -833,8 +902,10 @@ marketplace:
    - **AWS**: adds the version (Catalog API, `AddDeliveryOptions`, with the
      GitHub release's notes) and follows AWS's scan; the version is public
      once AWS applies it.
-   - **Microsoft**: points the plan's technical configuration at the new
-     bundle and publishes the offer to **preview** (Product Ingestion API).
+   - **Microsoft**: adds the new bundle to the plan's technical
+     configuration, beside every bundle the offer has published (see
+     [Microsoft Marketplace](#microsoft-marketplace)), and publishes the offer
+     to **preview** (Product Ingestion API).
    - **Google**: Google has no API for this step. The run's summary says
      what to add in Producer Portal: the deployer, its digest and its track.
 5. **Microsoft goes live by hand**: once the preview has passed Microsoft's
@@ -970,9 +1041,30 @@ Before the first submission, paste `createUIDefinition.json` into the
 [createUiDefinition sandbox](https://portal.azure.com/#view/Microsoft_Azure_CreateUIDef/SandboxBlade)
 and walk through both paths (new cluster, existing cluster).
 
-In Partner Center, the plan's **Technical configuration**: pick the new
-bundle (tag `X.Y.Z`), save, then **Review and publish** (maintainer). Microsoft
-copies the bundle and images, scans them, and the offer goes to **Preview**.
+In Partner Center, the plan's **Technical configuration**: add the new
+bundle (tag `X.Y.Z`) beside the ones it lists, save, then **Review and
+publish** (maintainer). Microsoft copies the bundle and images, scans them,
+and the offer goes to **Preview**.
+
+**How bundles are kept.** The plan's technical configuration lists every
+bundle the offer has published, and Partner Center refuses a list without one
+of them ("Previously published bundles cannot be removed", as 18.0.0 met on
+30 November 2026). So a new release is added beside them, never in their
+place, by hand or by the workflow. Its `partner_center.py update-bundle` reads
+the plan's list from the draft and sends it whole, as the Product Ingestion
+API takes it:
+
+- every bundle the offer's preview or live lists stays, as Partner Center
+  lists it;
+- the new bundle is added last, replacing the draft's bundle of the same
+  version when a run goes again;
+- a bundle only the draft lists, which an earlier run added but whose
+  publishing did not go through, is left out: the new release takes its place
+  rather than Microsoft certifying it again. Before the offer has published
+  anything, every bundle the draft lists stays.
+
+The run's summary names the bundles it sent and any it left out. The plan
+grows by one bundle a release; Microsoft's schema sets no limit on how many.
 
 **Test** from the preview: in the Azure portal, as a preview-audience
 subscription, create the app on a test AKS cluster, then
@@ -1573,8 +1665,9 @@ cost a review round.
   and breaking changes go on a new track. The user guide updates a
   command-line deployment by installing the new version over it with the
   same secrets file; a console deployment, it and the buyer guide say, waits
-  for support. Settle it with the Partner Engineer before the Google listing
-  goes live: asked on case 77498377 on 30 November 2026.
+  for support. Asked on case 77498377 on 30 November 2026; the listing went
+  public on 1 December without an answer, so settle it with the Partner
+  Engineer before the first buyer needs an upgrade.
 - **ClickHouse is missing from the Google Cloud app's components in release
   15.0** ([#10989](https://github.com/OneUptime/oneuptime/issues/10989)).
   The console's **Applications** page lists the resources labelled
@@ -1606,7 +1699,13 @@ cost a review round.
   it, not as a full reference in `image.overrides`; the chart takes that form
   since 2026-10-19, and `build.py` refuses an AWS edition of an older release.
   AWS's version change set first succeeded with 14.0.76 (2026-10-20). Not
-  yet: Microsoft's publish to preview, until its first success.
+  yet: Microsoft's publish to preview, until its first success. Its first
+  try, 18.0.0 on 2026-11-30, was refused: the request listed only the new
+  bundle, and Partner Center will not drop one the offer has published. The
+  request keeps them now ([Microsoft Marketplace](#microsoft-marketplace)).
+  Unverified until the next try: that Partner Center takes the published
+  bundles back as they are, though our registry's purge may have deleted
+  them since (it keeps the newest release, and any from the last 7 days).
 - **AWS's hidden placeholder versions.** Both AWS container products carry a
   version AWS made with them, `draft-product-placeholder-version_hidden`,
   that refuses changes (FIELD_NOT_ALLOWED_TO_CHANGE). On the Enterprise
@@ -1740,6 +1839,14 @@ rejection, go-live and price change.
 | 2026-11-28 | Google      | Told on case 77498377: no exception needed; release 15.0 answers the security notice                | Agent      |
 | 2026-11-30 | Google      | Google (case 77498377): still waiting on its engineering team about the CVE exception               | Google     |
 | 2026-11-30 | Google      | Told case 77498377 again: no exception needed; asked about the review, visibility, usage, upgrades  | Agent      |
+| 2026-11-30 | Microsoft   | 18.0.0 refused: the request listed only it, and "Previously published bundles cannot be removed"    | Microsoft  |
+| 2026-12-01 | Google      | Release 15.0 approved; the Partner Engineer: Publish, then make the listing public ourselves        | Google     |
+| 2026-12-01 | Google      | Sales lead management on (`sales@`); Essential Contacts: `support@` on every category               | Agent      |
+| 2026-12-01 | Google      | Published again, with the go-ahead; made public (`allUsers` Service Consumer on the service)        | Agent      |
+| 2026-12-01 | Google      | Listing seen public from an account outside the project; the website and buyer guide link it        | Agent      |
+| 2026-12-01 | Google      | Test cleaned up (go-ahead): namespace, then cluster deleted; no disk or load balancer left          | Agent      |
+| 2026-12-01 | Google      | Test order 2bcd6e6e cancelled in Your orders (go-ahead): the test account has no active order       | Agent      |
+| 2026-12-01 | Microsoft   | The bundle update sends the plan's whole list: published bundles kept, new one added; not run yet   | Agent      |
 
 ## Notes for agents driving the browser
 

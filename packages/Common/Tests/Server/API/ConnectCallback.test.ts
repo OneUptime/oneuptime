@@ -279,6 +279,11 @@ describe("the page a connection goes back to", () => {
       "/user-settings/slack-integration",
     ],
     [
+      ConnectProvider.Slack,
+      ConnectStartPage.MemberOnboarding,
+      "/user-settings/onboarding",
+    ],
+    [
       ConnectProvider.MicrosoftTeams,
       ConnectStartPage.ProjectSettings,
       "/settings/microsoft-teams-integration",
@@ -287,6 +292,11 @@ describe("the page a connection goes back to", () => {
       ConnectProvider.MicrosoftTeams,
       ConnectStartPage.UserSettings,
       "/user-settings/microsoft-teams-integration",
+    ],
+    [
+      ConnectProvider.MicrosoftTeams,
+      ConnectStartPage.MemberOnboarding,
+      "/user-settings/onboarding",
     ],
     [ConnectProvider.GitHub, ConnectStartPage.ProjectSettings, "/code"],
     [ConnectProvider.GitHub, ConnectStartPage.UserSettings, "/code"],

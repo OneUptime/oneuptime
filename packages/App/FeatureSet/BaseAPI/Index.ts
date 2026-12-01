@@ -2287,6 +2287,7 @@ import SecurityTrustedProxiesAPI from "Common/Server/API/SecurityTrustedProxiesA
 import UsedByAPI from "Common/Server/API/UsedByAPI";
 import WelcomeChecklistAPI from "Common/Server/API/WelcomeChecklistAPI";
 import GuidedSetupRunAPI from "Common/Server/API/GuidedSetupRunAPI";
+import MemberOnboardingAPI from "Common/Server/API/MemberOnboardingAPI";
 import ProjectProductsAPI from "Common/Server/API/ProjectProductsAPI";
 import TelemetryUsageAPI from "Common/Server/API/TelemetryUsageAPI";
 import ProductFeedbackAPI from "Common/Server/API/ProductFeedbackAPI";
@@ -7405,6 +7406,13 @@ const BaseAPIFeatureSet: FeatureSet = {
      * the caller's own run, and the service reads and writes as root.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, GuidedSetupRunAPI);
+
+    /*
+     * Guided member onboarding (issue #11797): project-level step modes and
+     * custom team instructions, plus each member's completion/deferral state.
+     * A bare router as WelcomeChecklistAPI and ProjectProductsAPI are.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, MemberOnboardingAPI);
 
     /*
      * Asking people how things went (issue #6832): the question at the end

@@ -280,7 +280,7 @@ Poster, der delte et navn, før projektet krævede unikke navne, beholder det, i
 
 #### Værdier, som en anden post allerede har
 
-Nogle værdier, der ikke er et navn, hører også til én post hver: en statussides, et dashboards eller en formulars domæne, et projektdomæne, en værts eller en Kubernetes-klynges identifikator, en SSO-udbyders login-URL og en API-nøgles tilladelse, blandt andre. En oprettelse, eller en opdatering, der ændrer en af dem, til en værdi, som en anden post har, afvises med en `400`, der siger det:
+Nogle værdier, der ikke er et navn, hører også til én post hver: en statussides, et dashboards eller en formulars domæne, et projektdomæne, en værts eller en Kubernetes-klynges identifikator og en API-nøgles tilladelse, blandt andre. En oprettelse, eller en opdatering, der ændrer en af dem, til en værdi, som en anden post har, afvises med en `400`, der siger det:
 
 ```text
 Status Page Domain with the same fullDomain already exists.
