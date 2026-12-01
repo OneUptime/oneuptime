@@ -160,6 +160,9 @@ const render = (search) => {
     dir: languageHead.dir,
     rssFeedPath: "/rss",
     isSearchEngineIndexingEnabled: false,
+    ...(params.get("visualTheme")
+      ? { statusPageStyle: params.get("visualTheme").toLowerCase() }
+      : {}),
   };
 
   // What both page servers hand the template (Serve.ts, Frontend/Index.ts).
