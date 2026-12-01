@@ -124,8 +124,16 @@ export const getScheduledEventEventItem: GetScheduledEventEventItemFunction = (
     props.scheduledMaintenanceStates || [];
   /// get timeline.
 
-  let currentStateStatus: string = "";
-  let currentStatusColor: Color = Green;
+  let currentStateStatus: string = scheduledMaintenance
+    .currentScheduledMaintenanceState?.name
+    ? translateStatusName(
+        StateListType.ScheduledMaintenanceState,
+        scheduledMaintenance.currentScheduledMaintenanceState.name,
+      )
+    : "";
+  let currentStatusColor: Color =
+    scheduledMaintenance.currentScheduledMaintenanceState?.color || Green;
+  let latestStateTimelineDate: Date | null = null;
 
   const timeline: Array<TimelineItem> = [];
 
@@ -255,7 +263,16 @@ export const getScheduledEventEventItem: GetScheduledEventEventItemFunction = (
             .color || Gray500,
       });
 
-      if (!currentStateStatus) {
+      const timelineDate: Date =
+        scheduledMaintenanceEventstateTimeline?.startsAt ||
+        (scheduledMaintenanceEventstateTimeline?.createdAt as Date);
+
+      if (
+        !scheduledMaintenance.currentScheduledMaintenanceState?.name &&
+        (!latestStateTimelineDate ||
+          OneUptimeDate.isAfter(timelineDate, latestStateTimelineDate))
+      ) {
+        latestStateTimelineDate = timelineDate;
         currentStateStatus = translateStatusName(
           StateListType.ScheduledMaintenanceState,
           scheduledMaintenanceEventstateTimeline.scheduledMaintenanceState
