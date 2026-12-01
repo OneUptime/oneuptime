@@ -125,10 +125,16 @@ describe("the hint under the on-call policies", () => {
     );
   });
 
-  test("is not there while it is off", () => {
+  test("is not there while it is off or when an on-call policy is required", () => {
     expect(
       WorkspaceIncidentDeclaredByHand.getOnCallPoliciesHint(false),
     ).toBeUndefined();
+    expect(
+      WorkspaceIncidentDeclaredByHand.getOnCallPoliciesHint(true, true),
+    ).toBeUndefined();
+    expect(
+      WorkspaceIncidentDeclaredByHand.getOnCallPoliciesHint(true, false),
+    ).toBe(WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPoliciesHint);
   });
 
   test("fits under a Slack select: a hint holds 2000 characters", () => {
@@ -160,6 +166,34 @@ describe("whether the form reads the switch", () => {
     await expect(
       WorkspaceIncidentDeclaredByHand.readIsOn(PROJECT_ID),
     ).resolves.toBe(false);
+  });
+
+  test("readSettings returns both declare-by-hand flags in one read and fails open to false on error", async () => {
+    const project: Project = new Project();
+    project.startIncidentsDeclaredByHandAcknowledged = true;
+    project.requireOnCallPolicyWhenDeclaringIncident = true;
+    jest
+      .spyOn(ProjectService, "findOneById")
+      .mockResolvedValue(project as never);
+
+    await expect(
+      WorkspaceIncidentDeclaredByHand.readSettings(PROJECT_ID),
+    ).resolves.toEqual({
+      isDeclaredByHandAcknowledged: true,
+      isOnCallPolicyRequired: true,
+    });
+
+    jest.spyOn(logger, "warn").mockImplementation((() => {}) as never);
+    jest
+      .spyOn(ProjectService, "findOneById")
+      .mockRejectedValue(new Error("timeout") as never);
+
+    await expect(
+      WorkspaceIncidentDeclaredByHand.readSettings(PROJECT_ID),
+    ).resolves.toEqual({
+      isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
+    });
   });
 });
 

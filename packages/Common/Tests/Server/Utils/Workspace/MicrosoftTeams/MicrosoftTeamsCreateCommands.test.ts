@@ -1090,8 +1090,11 @@ beforeEach((): void => {
    * WorkspaceIncidentDeclaredByHand.test and the card tests pin it.
    */
   jest
-    .spyOn(WorkspaceIncidentDeclaredByHand, "readIsOn")
-    .mockResolvedValue(false);
+    .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+    .mockResolvedValue({
+      isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
+    });
 
   senderLookupSpy = jest
     .spyOn(MicrosoftTeamsAuthAction, "getOneUptimeUserIdFromTeamsUserId")
@@ -2155,10 +2158,13 @@ describe("create incident", (): void => {
    */
   test("the card is built with the on-call policies' note while the project starts incidents declared by hand acknowledged", async (): Promise<void> => {
     const readSpy: SpyInstance<
-      typeof WorkspaceIncidentDeclaredByHand.readIsOn
+      typeof WorkspaceIncidentDeclaredByHand.readSettings
     > = jest
-      .spyOn(WorkspaceIncidentDeclaredByHand, "readIsOn")
-      .mockResolvedValue(true);
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: true,
+        isOnCallPolicyRequired: false,
+      });
 
     const teams: FakeTeams = await runCommand({ profile: INCIDENT });
 
@@ -2170,6 +2176,7 @@ describe("create incident", (): void => {
       expect(call[0].onCallPoliciesHint).toBe(
         WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPoliciesHint,
       );
+      expect(call[0].isOnCallPolicyRequired).toBe(false);
     }
   });
 
@@ -2179,7 +2186,47 @@ describe("create incident", (): void => {
     expect(incidentCardSpy).toHaveBeenCalled();
     for (const call of incidentCardSpy.mock.calls) {
       expect(call[0].onCallPoliciesHint).toBeUndefined();
+      expect(call[0].isOnCallPolicyRequired).toBe(false);
     }
+  });
+
+  test("builds the card with on-call policy required and suppresses the acknowledged hint when the project requires an on-call policy", async (): Promise<void> => {
+    jest
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: true,
+        isOnCallPolicyRequired: true,
+      });
+
+    const teams: FakeTeams = await runCommand({ profile: INCIDENT });
+
+    expectSends(teams, { attempted: 1, delivered: 1 });
+    expect(incidentCardSpy).toHaveBeenCalled();
+    for (const call of incidentCardSpy.mock.calls) {
+      expect(call[0].isOnCallPolicyRequired).toBe(true);
+      expect(call[0].onCallPoliciesHint).toBeUndefined();
+    }
+  });
+
+  test("refuses upfront before opening the card when an on-call policy is required and the member can read zero active policies", async (): Promise<void> => {
+    jest
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: false,
+        isOnCallPolicyRequired: true,
+      });
+    incidentChoicesSpy.mockResolvedValue({
+      ...incidentChoices("small"),
+      onCallDutyPolicies: emptyList(),
+    });
+
+    const teams: FakeTeams = await runCommand({ profile: INCIDENT });
+
+    expectSends(teams, { attempted: 1, delivered: 1 });
+    expect(theDeliveredText(teams)).toBe(
+      WORKSPACE_DECLARED_BY_HAND_TEXT.noAccessibleOnCallPolicies,
+    );
+    expect(incidentCardSpy).not.toHaveBeenCalled();
   });
 
   test("a project without incident severities, with no dashboard URL known: names that page in words", async (): Promise<void> => {

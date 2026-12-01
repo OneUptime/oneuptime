@@ -852,7 +852,12 @@ describe("reading the project", () => {
     expect(reads).toHaveLength(1);
     expect(reads[0]!.id.toString()).toBe(PROJECT_ID);
     expect(Object.keys(reads[0]!.select || {}).sort()).toEqual(
-      ["_id", COLUMN, "startIncidentsDeclaredByHandAcknowledged"].sort(),
+      [
+        "_id",
+        COLUMN,
+        "requireOnCallPolicyWhenDeclaringIncident",
+        "startIncidentsDeclaredByHandAcknowledged",
+      ].sort(),
     );
   });
 

@@ -652,7 +652,7 @@ describe("the New Incident form is filled in as the member", (): void => {
         ),
         "utf8",
       ),
-    ).toContain(`label: "${policies!.label} (Optional)"`);
+    ).toContain(`"${policies!.label} (Optional)"`);
   });
 
   test("a list the member may not read is left off the form, and the rest are offered", async () => {
@@ -774,10 +774,13 @@ describe("an incident declared from the form is declared by hand", (): void => {
     mockMember([Permission.ProjectMember]);
     stubLists();
     const readSpy: SpyInstance<
-      typeof WorkspaceIncidentDeclaredByHand.readIsOn
+      typeof WorkspaceIncidentDeclaredByHand.readSettings
     > = jest
-      .spyOn(WorkspaceIncidentDeclaredByHand, "readIsOn")
-      .mockResolvedValue(true);
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: true,
+        isOnCallPolicyRequired: false,
+      });
 
     await SlackIncidentActions.viewNewIncidentModal(
       handlerArgs(SlackActionType.NewIncident, "Checkout is down"),
@@ -795,8 +798,11 @@ describe("an incident declared from the form is declared by hand", (): void => {
     mockMember([Permission.ProjectMember]);
     stubLists();
     jest
-      .spyOn(WorkspaceIncidentDeclaredByHand, "readIsOn")
-      .mockResolvedValue(false);
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: false,
+        isOnCallPolicyRequired: false,
+      });
 
     await SlackIncidentActions.viewNewIncidentModal(
       handlerArgs(SlackActionType.NewIncident, "Checkout is down"),
