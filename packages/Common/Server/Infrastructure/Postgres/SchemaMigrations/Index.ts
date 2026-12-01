@@ -1257,6 +1257,7 @@ import { AddStatusPageGroupStatusAggregation1809188200000 } from "./180918820000
 import { AddMemberOnboardingConfigAndState1809188300000 } from "./1809188300000-AddMemberOnboardingConfigAndState";
 import { AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488 } from "./1809188311488-AddProjectRequireOnCallPolicyWhenDeclaringIncident";
 import { AddAdminUserProfileAndPhoneVerificationPolicy1809188400000 } from "./1809188400000-AddAdminUserProfileAndPhoneVerificationPolicy";
+import { AddEmailRollupPendingFlushIndex1809188410000 } from "./1809188410000-AddEmailRollupPendingFlushIndex";
 
 export default [
   InitialMigration,
@@ -2518,4 +2519,5 @@ export default [
   AddMemberOnboardingConfigAndState1809188300000,
   AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488,
   AddAdminUserProfileAndPhoneVerificationPolicy1809188400000,
+  AddEmailRollupPendingFlushIndex1809188410000,
 ];
