@@ -1309,7 +1309,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             showCurrentStatus={resource.showCurrentStatus}
             isNotMonitored={isNotMonitored}
             isNotMonitoredYet={isNotMonitoredYet}
-            uptimeGraphHeight={10}
+            uptimeGraphHeight={8}
             defaultBarColor={statusPage?.defaultBarColor || Green}
             uptimeHistoryDays={uptimeHistoryDays}
             incidents={monitorIncidents}
@@ -1428,7 +1428,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             showCurrentStatus={resource.showCurrentStatus}
             isNotMonitored={isNotMonitored}
             isNotMonitoredYet={isNotMonitoredYet}
-            uptimeGraphHeight={10}
+            uptimeGraphHeight={8}
             defaultBarColor={statusPage?.defaultBarColor || Green}
             uptimeHistoryDays={uptimeHistoryDays}
             incidents={groupIncidents}
@@ -2181,7 +2181,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
                 ) : (
                   <></>
                 )}
-                {getMonitorOverviewListInGroup(group)}
+                <div className="divide-y divide-gray-100 [&>*:not(:first-child)]:pt-4 [&>*:not(:last-child)]:pb-4 sm:[&>*:not(:first-child)]:pt-5 sm:[&>*:not(:last-child)]:pb-5">
+                  {getMonitorOverviewListInGroup(group)}
+                </div>
                 {getUptimeTimeAxis({ statusPageGroup: group })}
               </div>
             )
@@ -2689,7 +2691,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
                   <div
                     className={StatusPageGroupNestingLayoutUtil.getResourceListClassName()}
                   >
-                    {getMonitorOverviewListInGroup(null)}
+                    <div className="divide-y divide-gray-100 [&>*:not(:first-child)]:pt-4 [&>*:not(:last-child)]:pb-4 sm:[&>*:not(:first-child)]:pt-5 sm:[&>*:not(:last-child)]:pb-5">
+                      {getMonitorOverviewListInGroup(null)}
+                    </div>
                     {getUptimeTimeAxis({ statusPageGroup: null })}
                   </div>
                 </div>

@@ -112,7 +112,7 @@ export default class StatusPageGroupNestingLayoutUtil {
    */
   public static getContainerClassName(data: { depth: number }): string {
     if (this.isRootLevel(data)) {
-      return "bg-white rounded-xl shadow px-4 py-3 sm:px-6 sm:py-4";
+      return "bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-3.5 sm:px-6 sm:py-5";
     }
 
     return "";
@@ -123,7 +123,7 @@ export default class StatusPageGroupNestingLayoutUtil {
    * the page. It is the same surface as a top level group, minus the header.
    */
   public static getUngroupedResourcesCardClassName(): string {
-    return "bg-white rounded-xl shadow px-4 py-4 sm:px-6 sm:py-5";
+    return "bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-4 sm:px-6 sm:py-5";
   }
 
   /* Vertical rhythm between the resources of one group. */
@@ -144,10 +144,12 @@ export default class StatusPageGroupNestingLayoutUtil {
   /*
    * The rolled up reading on the right of a group header. Sized to match the
    * per-resource readings below it: a rollup and a resource reading are the same
-   * kind of number, and the status dot is what tells them apart.
+   * kind of number, and the status dot is what tells them apart. On narrow phones
+   * it sits cleanly indented under the group title so the title never truncates
+   * to a few characters beside the sub-group pill and rollup.
    */
   public static getRollupClassName(): string {
-    return "flex-shrink-0 text-sm sm:text-base font-medium";
+    return "flex-shrink-0 pl-[34px] sm:pl-0 text-sm sm:text-base font-medium";
   }
 
   public static getHeaderClassName(data: { depth: number }): string {
@@ -165,7 +167,7 @@ export default class StatusPageGroupNestingLayoutUtil {
      * satisfies the equation exactly, so nothing is dropped.
      */
     const base: string =
-      "flex w-[calc(100%+1rem)] items-center justify-between gap-3 text-left rounded-lg -mx-2 px-2 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300";
+      "flex flex-col justify-between gap-1 sm:flex-row sm:items-center sm:gap-3 w-[calc(100%+1rem)] text-left rounded-lg -mx-2 px-2 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300";
 
     return this.isRootLevel(data) ? `${base} py-2` : `${base} py-1.5`;
   }
