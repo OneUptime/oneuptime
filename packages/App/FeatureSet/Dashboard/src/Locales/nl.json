@@ -70692,5 +70692,9 @@
   "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.",
   "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.": "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.",
   "Incident On-Call Policy": "Incident-oproepbeleid",
-  "Require an On-Call Policy": "Een oproepbeleid vereisen"
+  "Require an On-Call Policy": "Een oproepbeleid vereisen",
+  "Next year": "Volgend jaar",
+  "Open date and time picker": "Datum- en tijdkiezer openen",
+  "Open date picker": "Datumkiezer openen",
+  "Previous year": "Vorig jaar"
 }

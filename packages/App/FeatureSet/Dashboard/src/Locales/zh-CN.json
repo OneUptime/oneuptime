@@ -70692,5 +70692,9 @@
   "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.",
   "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.": "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.",
   "Incident On-Call Policy": "事件值班策略",
-  "Require an On-Call Policy": "要求选择值班策略"
+  "Require an On-Call Policy": "要求选择值班策略",
+  "Next year": "下一年",
+  "Open date and time picker": "打开日期和时间选择器",
+  "Open date picker": "打开日期选择器",
+  "Previous year": "上一年"
 }

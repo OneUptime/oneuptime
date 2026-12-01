@@ -1,0 +1,42 @@
+/*
+ * Minimal styles loaded with Input for date and datetime-local fields.
+ *
+ * Hiding the native WebKit/Blink calendar-picker indicator keeps the entire
+ * input text area clickable for direct keyboard segment typing, while Input
+ * renders OneUptime's own accessible calendar button beside it. All popover
+ * styles live in DateTimePicker.css and load lazily with DateTimePickerPopover.
+ */
+input.oneuptime-date-input::-webkit-calendar-picker-indicator {
+  display: none;
+  -webkit-appearance: none;
+}
+
+/*
+ * Firefox draws its native calendar icon inside the inline-end edge of the
+ * content box. Keeping a small inline-end padding when our picker button sits
+ * at right-px (or 2.5rem when an error icon occupies right-0 and the picker
+ * button shifts to right-9) aligns Firefox's native icon squarely behind our
+ * opaque trigger button without showing duplicate icons or clipping values.
+ */
+@supports (-moz-appearance: none) {
+  input.oneuptime-date-input.oneuptime-date-input-has-picker {
+    padding-inline-end: 0.375rem;
+  }
+
+  input.oneuptime-date-input.oneuptime-date-input-has-picker.oneuptime-date-input-has-error {
+    padding-inline-end: 2.5rem;
+  }
+}
+
+/*
+ * Dark theme overrides for the trigger button: Theme.css sets !important on
+ * html.dark .bg-white, so hover and open states use matching specificity here.
+ */
+html.dark .oneuptime-date-picker-trigger:hover {
+  background-color: var(--ou-surface-tertiary, #273449) !important;
+}
+
+html.dark .oneuptime-date-picker-trigger.oneuptime-date-picker-trigger-open {
+  background-color: var(--ou-accent-soft, #1e1b4b) !important;
+  color: var(--ou-link, #a5b4fc) !important;
+}

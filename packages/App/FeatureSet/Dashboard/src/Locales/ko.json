@@ -70692,5 +70692,9 @@
   "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.",
   "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.": "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.",
   "Incident On-Call Policy": "인시던트 온콜 정책",
-  "Require an On-Call Policy": "온콜 정책 필수 지정"
+  "Require an On-Call Policy": "온콜 정책 필수 지정",
+  "Next year": "다음 연도",
+  "Open date and time picker": "날짜 및 시간 선택기 열기",
+  "Open date picker": "날짜 선택기 열기",
+  "Previous year": "이전 연도"
 }

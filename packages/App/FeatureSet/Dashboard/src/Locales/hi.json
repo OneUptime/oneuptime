@@ -70692,5 +70692,9 @@
   "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a project admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.",
   "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.": "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.",
   "Incident On-Call Policy": "घटना ऑन-कॉल नीति",
-  "Require an On-Call Policy": "ऑन-कॉल नीति अनिवार्य करें"
+  "Require an On-Call Policy": "ऑन-कॉल नीति अनिवार्य करें",
+  "Next year": "अगला वर्ष",
+  "Open date and time picker": "तारीख और समय चयनकर्ता खोलें",
+  "Open date picker": "तारीख चयनकर्ता खोलें",
+  "Previous year": "पिछला वर्ष"
 }
