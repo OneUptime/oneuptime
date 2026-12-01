@@ -1811,11 +1811,14 @@ describe("Google SecOps", () => {
     expect(page).toContain(
       '"https://oneuptime.com/security-events/v1/ingest?format=udm"',
     );
-    // Every format but CrowdSec's, which its own notification names (#11158).
+    // Every format except pushed-connection formats (CrowdSec, NeuVector), which their own setup guides name.
     expect(
       Object.values(SecurityEventFormat)
         .filter((format: SecurityEventFormat): boolean => {
-          return format !== SecurityEventFormat.CrowdSec;
+          return (
+            format !== SecurityEventFormat.CrowdSec &&
+            format !== SecurityEventFormat.NeuVector
+          );
         })
         .sort(),
     ).toEqual(["udm", "ocsf", "google-secops-alert", "generic"].sort());
