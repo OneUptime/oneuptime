@@ -76,6 +76,10 @@ const LISTING_HOSTS: Record<string, string> = {
 // Microsoft's address of an offer: /<locale>/product/<publisher>.<offer>.
 const MICROSOFT_PUBLISHER_ID: string = "oneupitme";
 const MICROSOFT_CLOUD_OFFER_ID: string = "oneuptime-cloud";
+// Google's address of a product: /marketplace/product/<project>/<product ID>.
+const GOOGLE_PROJECT_ID: string = "oneuptime-marketplace";
+const GOOGLE_CLOUD_PRODUCT_ID: string = "oneuptime-cloud";
+const GOOGLE_ENTERPRISE_PRODUCT_ID: string = "oneuptime-enterprise";
 // AWS's address of a listing: /marketplace/pp/prodview-<13 letters and digits>.
 const AWS_LISTING_PATH: RegExp = /^\/marketplace\/pp\/prodview-[a-z0-9]{13}$/;
 
@@ -262,10 +266,10 @@ describe("the marketplaces", () => {
     });
   });
 
-  test("sell both on AWS and Microsoft, and only OneUptime Enterprise on Google Cloud", () => {
+  test("sell both on every marketplace", () => {
     /*
-     * OneUptime Cloud's own Google listing is in Google's review, not public
-     * yet (RELEASING.md, "Google Cloud Marketplace"): it joins this list then.
+     * OneUptime Cloud joined Google Cloud Marketplace on 2026-12-01
+     * (RELEASING.md, "Google Cloud Marketplace").
      */
     expect(
       CloudMarketplaceEntries.map((item: CloudMarketplaceEntry) => {
@@ -274,7 +278,7 @@ describe("the marketplaces", () => {
     ).toEqual([
       [CloudMarketplace.AWS, ["cloud", "enterprise"]],
       [CloudMarketplace.Azure, ["cloud", "enterprise"]],
-      [CloudMarketplace.GoogleCloud, ["enterprise"]],
+      [CloudMarketplace.GoogleCloud, ["cloud", "enterprise"]],
     ]);
   });
 
@@ -304,14 +308,15 @@ describe("the marketplaces", () => {
 });
 
 describe("the listings' addresses", () => {
-  test("are the ones seen public on the marketplaces on 2026-10-21, and no other", () => {
+  test("are the ones seen public on the marketplaces, and no other", () => {
     /*
-     * AWS: OneUptime Cloud (SaaS) is public; OneUptime Enterprise's
-     * container product is Limited. Microsoft: both offers are live, under
-     * the publisher ID Partner Center has for HackerBay. Google Cloud: the
-     * Kubernetes app does not show yet, and OneUptime Cloud is not sold
-     * there. A change here is a listing going public (or away): open it on
-     * the marketplace first.
+     * AWS (2026-10-21): OneUptime Cloud (SaaS) is public; OneUptime
+     * Enterprise's container product is Limited. Microsoft (2026-10-21):
+     * both offers are live, under the publisher ID Partner Center has for
+     * HackerBay. Google Cloud (2026-12-01): the SaaS product and the
+     * Kubernetes app are both public, in the project oneuptime-marketplace.
+     * A change here is a listing going public (or away): open it on the
+     * marketplace first.
      */
     expect(
       CloudMarketplaceEntries.map((item: CloudMarketplaceEntry) => {
@@ -334,7 +339,15 @@ describe("the listings' addresses", () => {
             "https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise",
         },
       ],
-      [CloudMarketplace.GoogleCloud, { enterprise: null }],
+      [
+        CloudMarketplace.GoogleCloud,
+        {
+          cloud:
+            "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud",
+          enterprise:
+            "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise",
+        },
+      ],
     ]);
   });
 
@@ -394,6 +407,22 @@ describe("the listings' addresses", () => {
     );
     expect(new URL(microsoft.listingUrls.enterprise!).pathname).toBe(
       `/en-us/product/${MICROSOFT_PUBLISHER_ID}.${EDITIONS.azure.offerId}`,
+    );
+  });
+
+  test("Google's listings are the products the guides name, in the listings' project", () => {
+    const google: CloudMarketplaceEntry = entryOf(CloudMarketplace.GoogleCloud);
+
+    expect(CLOUD_GUIDE).toContain(`\`${GOOGLE_PROJECT_ID}\``);
+    expect(CLOUD_GUIDE).toContain(`\`${GOOGLE_CLOUD_PRODUCT_ID}\``);
+    expect(SELF_HOSTED_GUIDE).toContain(`\`${GOOGLE_PROJECT_ID}\``);
+    expect(SELF_HOSTED_GUIDE).toContain(`\`${GOOGLE_ENTERPRISE_PRODUCT_ID}\``);
+
+    expect(new URL(google.listingUrls.cloud!).pathname).toBe(
+      `/marketplace/product/${GOOGLE_PROJECT_ID}/${GOOGLE_CLOUD_PRODUCT_ID}`,
+    );
+    expect(new URL(google.listingUrls.enterprise!).pathname).toBe(
+      `/marketplace/product/${GOOGLE_PROJECT_ID}/${GOOGLE_ENTERPRISE_PRODUCT_ID}`,
     );
   });
 
@@ -603,7 +632,7 @@ describe("a marketplace's card", () => {
     expect(
       toCloudMarketplaceCard(entryOf(CloudMarketplace.GoogleCloud))
         .hasPublicListing,
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test("treats an empty address as no listing", () => {
@@ -632,7 +661,7 @@ describe("a marketplace's card", () => {
     ).toEqual([
       ["cloud", "enterprise"],
       ["cloud", "enterprise"],
-      ["enterprise"],
+      ["cloud", "enterprise"],
     ]);
   });
 
@@ -662,21 +691,28 @@ describe("a marketplace's card", () => {
     expect(getPublicListings([listed], "cloud")).toEqual([]);
   });
 
-  test("shows no OneUptime Cloud on Google Cloud Marketplace's card, even once its Kubernetes app is public", () => {
-    const google: CloudMarketplaceEntry = entryOf(CloudMarketplace.GoogleCloud);
-    const card: CloudMarketplaceCard = toCloudMarketplaceCard({
-      ...google,
-      listingUrls: {
-        ...google.listingUrls,
-        enterprise: "https://example.com/g",
-      },
-    });
+  test("shows both products on Google Cloud Marketplace's card, each with its listing", () => {
+    const card: CloudMarketplaceCard = toCloudMarketplaceCard(
+      entryOf(CloudMarketplace.GoogleCloud),
+    );
 
+    expect(card.name).toBe("Google Cloud Marketplace");
     expect(
       card.listings.map((row: CloudMarketplaceListingRow) => {
-        return row.productName;
+        return [row.productName, row.detail, row.listingUrl];
       }),
-    ).toEqual(["OneUptime Enterprise"]);
+    ).toEqual([
+      [
+        "OneUptime Cloud",
+        "Hosted by OneUptime",
+        "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud",
+      ],
+      [
+        "OneUptime Enterprise",
+        "Self-hosted on Google Kubernetes Engine",
+        "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise",
+      ],
+    ]);
   });
 });
 
@@ -769,6 +805,11 @@ describe("what the pages get", () => {
         {
           name: "Microsoft Marketplace",
           url: "https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-cloud",
+          separator: ", ",
+        },
+        {
+          name: "Google Cloud Marketplace",
+          url: "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud",
           separator: " or ",
         },
       ],
@@ -777,6 +818,11 @@ describe("what the pages get", () => {
           name: "Microsoft Marketplace",
           url: "https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise",
           separator: "",
+        },
+        {
+          name: "Google Cloud Marketplace",
+          url: "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise",
+          separator: " or ",
         },
       ],
     });
