@@ -7,6 +7,7 @@ import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
 import TelemetryQueueService from "../../Services/Queue/TelemetryQueueService";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -40,6 +41,106 @@ import NumberUtil from "Common/Utils/Number";
 import logger from "Common/Server/Utils/Logger";
 
 const router: ExpressRouter = Express.getRouter();
+
+export const MAX_NETWORK_DEVICE_RESPONSE_BATCH_SIZE: number = 100;
+export const NETWORK_DEVICE_INGEST_RETRY_AFTER_SECONDS: number = 5;
+export const NETWORK_DEVICE_INGEST_QUEUE_UNAVAILABLE_MESSAGE: string =
+  "OneUptime's monitoring queue is temporarily unavailable. Retry this network device poll report shortly.";
+
+/*
+ * Backpressure answer when Redis/BullMQ cannot accept a batched device poll
+ * report: 503 with Retry-After so the probe backs off with jitter and retries
+ * instead of silently losing poll results behind a premature HTTP 200 (#11922).
+ */
+function sendQueueUnavailableResponse(
+  req: ExpressRequest,
+  res: ExpressResponse,
+): void {
+  if (typeof res.setHeader === "function") {
+    res.setHeader(
+      "Retry-After",
+      String(NETWORK_DEVICE_INGEST_RETRY_AFTER_SECONDS),
+    );
+  }
+
+  return Response.sendErrorResponse(
+    req,
+    res,
+    new ServiceUnavailableException(
+      NETWORK_DEVICE_INGEST_QUEUE_UNAVAILABLE_MESSAGE,
+    ),
+  );
+}
+
+/*
+ * Validates one device poll report and stamps the authenticated probeId onto
+ * it (never trusting a body-supplied probeId). Used by both the single-device
+ * and batched ingest endpoints so both enforce the exact same wire contract.
+ */
+function parseWalkRequestBody(data: {
+  probeId: ObjectID;
+  rawReport: JSONObject;
+  defaultProbeCapabilities: Array<string>;
+}): { walkRequestBody: JSONObject } | { errorMessage: string } {
+  const networkDeviceId: unknown = data.rawReport["networkDeviceId"];
+
+  if (typeof networkDeviceId !== "string" || !networkDeviceId) {
+    return {
+      errorMessage: getUnreadableProbeReport({
+        report: "a network device's poll",
+        problem: "networkDeviceId is missing",
+      }),
+    };
+  }
+
+  const rawSnmpResponse: unknown = data.rawReport["snmpResponse"];
+  const snmpResponse: JSONObject | undefined =
+    rawSnmpResponse &&
+    typeof rawSnmpResponse === "object" &&
+    !Array.isArray(rawSnmpResponse)
+      ? (rawSnmpResponse as JSONObject)
+      : undefined;
+  const isOnline: unknown = data.rawReport["isOnline"];
+
+  if (!snmpResponse && typeof isOnline !== "boolean") {
+    return {
+      errorMessage: getUnreadableProbeReport({
+        report: "a network device's poll",
+        problem: "it has neither snmpResponse nor isOnline",
+      }),
+    };
+  }
+
+  const pollMode: unknown = data.rawReport["pollMode"];
+  const rawPingResponse: unknown = data.rawReport["pingResponse"];
+  const pingResponse: JSONObject | undefined =
+    rawPingResponse &&
+    typeof rawPingResponse === "object" &&
+    !Array.isArray(rawPingResponse)
+      ? (rawPingResponse as JSONObject)
+      : undefined;
+  const monitoredAt: unknown = data.rawReport["monitoredAt"];
+  const probeCapabilities: Array<string> =
+    data.rawReport["probeCapabilities"] !== undefined
+      ? ProbeCapabilityUtil.parse(data.rawReport["probeCapabilities"])
+      : data.defaultProbeCapabilities;
+
+  return {
+    walkRequestBody: {
+      probeId: data.probeId.toString(),
+      networkDeviceId: networkDeviceId,
+      isOnline: typeof isOnline === "boolean" ? isOnline : undefined,
+      pollMode: typeof pollMode === "string" ? pollMode : undefined,
+      pingResponse: pingResponse,
+      snmpResponse: snmpResponse,
+      probeCapabilities: probeCapabilities,
+      monitoredAt:
+        typeof monitoredAt === "string" && monitoredAt
+          ? monitoredAt
+          : undefined,
+    },
+  };
+}
 
 /*
  * The most devices one fetch hands to a probe.
@@ -624,45 +725,22 @@ router.post(
         );
       }
 
-      const networkDeviceId: string | undefined = req.body[
-        "networkDeviceId"
-      ] as string | undefined;
+      const parsed: { walkRequestBody: JSONObject } | { errorMessage: string } =
+        parseWalkRequestBody({
+          probeId: probeId,
+          rawReport: req.body as JSONObject,
+          defaultProbeCapabilities: ProbeCapabilityUtil.parse(
+            req.body["probeCapabilities"],
+          ),
+        });
 
-      if (!networkDeviceId) {
+      if ("errorMessage" in parsed) {
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException(
-            getUnreadableProbeReport({
-              report: "a network device's poll",
-              problem: "networkDeviceId is missing",
-            }),
-          ),
+          new BadDataException(parsed.errorMessage),
         );
       }
-
-      const snmpResponse: JSONObject | undefined = req.body["snmpResponse"] as
-        | JSONObject
-        | undefined;
-      const isOnline: unknown = req.body["isOnline"];
-
-      if (!snmpResponse && typeof isOnline !== "boolean") {
-        return Response.sendErrorResponse(
-          req,
-          res,
-          new BadDataException(
-            getUnreadableProbeReport({
-              report: "a network device's poll",
-              problem: "it has neither snmpResponse nor isOnline",
-            }),
-          ),
-        );
-      }
-
-      const pollMode: unknown = req.body["pollMode"];
-      const pingResponse: JSONObject | undefined = req.body["pingResponse"] as
-        | JSONObject
-        | undefined;
 
       /*
        * probeId comes from the authenticated request — never from the
@@ -673,21 +751,141 @@ router.post(
        */
       await TelemetryQueueService.addNetworkDeviceWalkJob({
         walkRequestBody: {
+          ...parsed.walkRequestBody,
           probeId: probeId.toString(),
-          networkDeviceId: networkDeviceId,
-          isOnline: typeof isOnline === "boolean" ? isOnline : undefined,
-          pollMode: typeof pollMode === "string" ? pollMode : undefined,
-          pingResponse: pingResponse || undefined,
-          snmpResponse: snmpResponse || undefined,
-          probeCapabilities: ProbeCapabilityUtil.parse(
-            req.body["probeCapabilities"],
-          ),
-          monitoredAt: (req.body["monitoredAt"] as string) || undefined,
         },
         receivedAt: receivedAt,
       });
 
       return Response.sendJsonObjectResponse(req, res, { result: "ok" });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Batched device poll results from one authenticated probe (#11922).
+ * Reduces HTTP, auth, Redis latest-store, and BullMQ enqueue overhead by
+ * 25x-100x while preserving per-probe identity binding, per-device coalescing
+ * in NetworkDevicePollLatestStore, and await-before-200 backpressure (HTTP
+ * 503 with Retry-After on queue unavailability).
+ */
+router.post(
+  "/probe/network-device/response/ingest-batch",
+  ProbeAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ProbeExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      /*
+       * Read receipt time before validation or queueing so on-call page timing
+       * reflects when OneUptime received the batch (#6647).
+       */
+      const receivedAt: Date = OneUptimeDate.getCurrentDate();
+
+      const probeId: ObjectID | undefined =
+        (req as ProbeExpressRequest).probe?.id || undefined;
+
+      if (!probeId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
+        );
+      }
+
+      const rawResponses: unknown = req.body?.["responses"];
+
+      if (!Array.isArray(rawResponses)) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a batch of network device polls",
+              problem: "responses must be an array",
+            }),
+          ),
+        );
+      }
+
+      if (rawResponses.length === 0) {
+        return Response.sendJsonObjectResponse(req, res, {
+          result: "ok",
+          accepted: 0,
+        });
+      }
+
+      if (rawResponses.length > MAX_NETWORK_DEVICE_RESPONSE_BATCH_SIZE) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            `A network device poll response batch may contain at most ${MAX_NETWORK_DEVICE_RESPONSE_BATCH_SIZE} items.`,
+          ),
+        );
+      }
+
+      const defaultProbeCapabilities: Array<string> = ProbeCapabilityUtil.parse(
+        req.body["probeCapabilities"],
+      );
+      const walkRequestBodies: Array<JSONObject> = [];
+
+      for (const item of rawResponses) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(
+              getUnreadableProbeReport({
+                report: "a batch of network device polls",
+                problem: "each item in responses must be an object",
+              }),
+            ),
+          );
+        }
+
+        const parsed:
+          | { walkRequestBody: JSONObject }
+          | { errorMessage: string } = parseWalkRequestBody({
+          probeId: probeId,
+          rawReport: item as JSONObject,
+          defaultProbeCapabilities: defaultProbeCapabilities,
+        });
+
+        if ("errorMessage" in parsed) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(parsed.errorMessage),
+          );
+        }
+
+        walkRequestBodies.push(parsed.walkRequestBody);
+      }
+
+      // Enqueue BEFORE answering HTTP 200 so queue saturation triggers 503 backpressure.
+      try {
+        await TelemetryQueueService.addNetworkDeviceWalkJobBatch({
+          probeId: probeId,
+          walkRequestBodies: walkRequestBodies,
+          receivedAt: receivedAt,
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          `Failed to enqueue network device poll batch (${walkRequestBodies.length} items) from probe ${probeId.toString()}; returning 503 for retry.`,
+        );
+        logger.error(enqueueErr);
+        return sendQueueUnavailableResponse(req, res);
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
+        result: "ok",
+        accepted: walkRequestBodies.length,
+      });
     } catch (err) {
       return next(err);
     }
