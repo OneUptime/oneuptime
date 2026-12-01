@@ -250,3 +250,45 @@ html[data-status-page-theme].dark :is(
   ):focus-visible {
   outline-color: #94a3b8 !important;
 }
+
+/* --- Status Hero Banner accent wash and contrast-safe badge ink --------- */
+
+html[data-status-page-theme] .status-hero-banner {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ou-hero-accent, #10b981) 7%, transparent) 0%,
+    transparent 48%
+  );
+}
+
+html[data-status-page-theme][dir="rtl"] .status-hero-banner {
+  background-image: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--ou-hero-accent, #10b981) 7%, transparent) 0%,
+    transparent 48%
+  );
+}
+
+html[data-status-page-theme].dark .status-hero-banner {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ou-hero-accent, #10b981) 14%, transparent) 0%,
+    transparent 50%
+  );
+}
+
+html[data-status-page-theme][dir="rtl"].dark .status-hero-banner {
+  background-image: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--ou-hero-accent, #10b981) 14%, transparent) 0%,
+    transparent 50%
+  );
+}
+
+html[data-status-page-theme] .status-hero-ink-light {
+  color: #ffffff;
+}
+
+html[data-status-page-theme] .status-hero-ink-dark {
+  color: #0f172a;
+}

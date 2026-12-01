@@ -33,11 +33,11 @@ const ResourceSearchBox: FunctionComponent<ComponentProps> = (
   return (
     <div
       role="search"
-      className="mt-5"
+      className="mt-4"
       data-testid="status-page-resource-search"
     >
       <div className="relative">
-        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5">
           <Icon icon={IconProp.Search} className="h-4 w-4 text-gray-400" />
         </span>
         <input
@@ -72,7 +72,7 @@ const ResourceSearchBox: FunctionComponent<ComponentProps> = (
               props.onChange("");
             }
           }}
-          className="block w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-10 pr-10 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-500 [&::-webkit-search-cancel-button]:appearance-none"
+          className="block w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-10 pr-11 text-sm text-gray-900 shadow-sm transition-colors placeholder:text-gray-400 hover:border-gray-300 focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-500 [&::-webkit-search-cancel-button]:appearance-none"
         />
         {hasQuery && (
           <button
@@ -83,7 +83,7 @@ const ResourceSearchBox: FunctionComponent<ComponentProps> = (
               props.onChange("");
               inputRef.current?.focus();
             }}
-            className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 transition-colors hover:text-gray-700 focus:outline-none focus-visible:text-gray-900"
+            className="absolute inset-y-0 right-0 flex min-w-[40px] items-center justify-center rounded-r-xl px-3 text-gray-400 transition-colors hover:text-gray-700 focus:outline-none focus-visible:text-gray-900"
           >
             <Icon icon={IconProp.Close} className="h-4 w-4" />
           </button>
@@ -97,7 +97,7 @@ const ResourceSearchBox: FunctionComponent<ComponentProps> = (
          */
         aria-live="polite"
         aria-busy={Boolean(props.isPending)}
-        className="mt-1.5 min-h-[1rem] px-1 text-xs text-gray-500"
+        className={hasQuery ? "mt-1.5 px-1 text-xs text-gray-500" : "sr-only"}
         data-testid="status-page-resource-search-count"
       >
         {hasQuery
