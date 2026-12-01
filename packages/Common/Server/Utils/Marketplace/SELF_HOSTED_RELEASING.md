@@ -26,7 +26,7 @@ Where buyers find each listing, as its marketplace links it:
 | ------------ | --------------------------------------------------------------------------------------------------------------- | ----------- |
 | AWS          | Not public yet: product `prod-5ijwaqpun3coo` is Limited (the seller account and its allowlist only)             |             |
 | Microsoft    | `https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise` (offer `oneuptime-enterprise`) | 2026-10-21  |
-| Google Cloud | Not public yet: `oneuptime-enterprise` is published but not visible until Google makes it public                |             |
+| Google Cloud | `https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise`               | 2026-12-01  |
 
 The website names the public ones (the Resellers page's "Buy through your
 cloud marketplace" section, and a line under the self-hosted page's
@@ -359,14 +359,15 @@ Google approved this product on 6 November 2026 (its solution validation,
 case 77153319) and sent its onboarding email the same day. Producer Portal
 has been on since 17 November 2026, a few hours after we answered the Partner
 Support Desk case that asked for the project info form and the roles (step
-1). **Where it stands** (30 November 2026): all three reviews were approved:
+1). **Where it stands** (1 December 2026): **public** since 1 December 2026,
+at release `15.0`. All three reviews were approved:
 the listing (step 7) on 18 November, the pricing (step 6) and release `15.0`
 on the Container images page (step 8) on 20 November, the last after three
 validations (step 8 says what the first two found). The usage
 verification's evidence (step 9) went to Google's Partner Support Desk (case
 77498377) on 24 November, and the product was published the same day with
-the maintainer's go-ahead (step 10): Producer Portal shows it **Published
-but not visible**, and only Google makes it public. That evening Google
+the maintainer's go-ahead (step 10): Producer Portal showed it **Published
+but not visible** until it was made public (step 10). That evening Google
 asked on the case for screenshots of the test deployment (every component
 green, the cluster's consumption tracking label and the listing's icon) and
 for the listing's icon in `application.yaml`. The screenshots went back on
@@ -388,10 +389,18 @@ engineering team about the exception, so the case was told again, with the
 maintainer's go-ahead, that none is needed, and asked for the release's
 review, for the listing to be made public once it is published again,
 whether the usage verification is done, and how buyers upgrade a console
-deployment. **Left**: the review, then **Publish** again (step 10), which
-also answers the security notice; Google's answer on the evidence and the
-listing made public; then the test cluster (still running on 30 November,
-about USD 10 a day) deleted and the test order cancelled (step 9). The
+deployment. Google approved the release on 1 December, and its Partner
+Engineer answered on the case that morning: **Publish**, then make the
+listing public with one command, once sales lead management, the reports
+and Essential Contacts are on (step 10). All of it was done that day with
+the maintainer's go-ahead: release `15.0` published again, which put the
+fixed deployer, runner and nginx in Marketplace's registry and so answers
+the security notice; the listing made public; and OneUptime Cloud's
+product, approved the evening before, published and made public the same
+way. **Left**: Google's answer on the console upgrade path (Known gaps);
+and, since Google approved the release without asking for more evidence,
+the test cluster (still running on 1 December, about USD 10 a day) deleted
+and the test order cancelled (step 9), with the maintainer's go-ahead. The
 same test billing account holds OneUptime Cloud's
 test purchase; since 18.0.0 (29 November), with
 [#11472](https://github.com/OneUptime/oneuptime/pull/11472), OneUptime
@@ -401,9 +410,8 @@ Google's Marketplace Operations team supports the
 onboarding for 60 days from its reminder of 9 November (until about 8 January
 2027); help after that is not guaranteed. Everything lives in the
 `oneuptime-marketplace` project, never in `oneuptime-k8s`. OneUptime Cloud
-has its own product there, `oneuptime-cloud`, whose product details and
-pricing Google has approved; its technical integration has been in review
-since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
+has its own product there, `oneuptime-cloud`, public since 1 December 2026
+([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
 
 1. **Partner account** (maintainer):
 
@@ -421,8 +429,9 @@ since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
      Google's setup page
      ([set up your environment](https://docs.cloud.google.com/marketplace/docs/partners/kubernetes/set-up-environment),
      checked on 17 November 2026) asks for two more things, both in place: a
-     security contact (Essential Contacts: `support@oneuptime.com`, Security)
-     and the Container Analysis API. It calls the Service Management
+     security contact (Essential Contacts: `support@oneuptime.com`, Security;
+     every category since 1 December 2026, step 10) and the Container
+     Analysis API. It calls the Service Management
      Administrator role `roles/servicemanagement.serviceAdmin`, which does not
      exist: the role is `roles/servicemanagement.admin`.
 
@@ -748,22 +757,57 @@ since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
      with a credit of the same amount; Incremental Insights puts the same
      charges under `trial_use`, with nothing in `due_vendor`.
 
-10. **Publish** (the maintainer's go-ahead; done on 24 November 2026): the
-    **Publish** button at the foot of the product's **Overview**. Google's
-    dialog says the product is published, that its visibility is its service
-    configuration's, which Google sets, and to ask Google to make it public:
-    asked on case 77498377 the same day. Until then the product page reads
-    **Published (11/21/26) but not visible** (a date before the click), and
-    the products list still says **Ready to publish**. The click copied
-    release `15.0` into `marketplace.gcr.io/oneuptime-marketplace/oneuptime-enterprise`
+10. **Publish** (the maintainer's go-ahead; done on 24 November and again on
+    1 December 2026): the **Publish** button at the foot of the product's
+    **Overview**. Google's dialog says the product is published, that its
+    visibility is its service configuration's, and to ask Google's Partner
+    Engineer to make it public. Until then the product page reads
+    **Published (date) but not visible**, the date that of the latest
+    approval rather than of the click (11/21/26 on 24 November, 12/1/26 on
+    1 December), and the products list still says **Ready to publish**. The
+    click copied release `15.0` into `marketplace.gcr.io/oneuptime-marketplace/oneuptime-enterprise`
     (the app, tagged `15.0` and `15.0.0`, with `deployer`, `nginx`, `probe`,
     `runner`, `postgres`, `clickhouse-server` and `valkey` under it) within
-    a minute, at the digests in Artifact Registry.
+    a minute, at the digests in Artifact Registry. On 1 December
+    Marketplace's copies were already at the fixed deployer
+    (`sha256:4799a031bfeb`), runner (`sha256:b4f69645d98c`) and nginx
+    (`sha256:7d165e022ade`) before the click, and stayed there.
 
     A published product stays editable. Changing a section cancels its
     approval, and the new review must be approved before **Publish** again
     (Google's "Updating an existing version" says the same). The release
     pushed again with the icon (step 8) went this way on 24 November 2026.
+
+    **Going public** (done on 1 December 2026, with the maintainer's
+    go-ahead). Google's Partner Engineer had us do it ourselves (case
+    77498377, 1 December 2026): after **Publish**, let everyone consume the
+    product's service, from an account that owns or edits the project and
+    administers Service Management. Google's email put the role in curly
+    quotes, which the shell refuses:
+
+    ```bash
+    gcloud endpoints services add-iam-policy-binding \
+      oneuptime-enterprise.endpoints.oneuptime-marketplace.cloud.goog \
+      --member=allUsers --role=roles/servicemanagement.serviceConsumer
+    ```
+
+    It took effect at once: an account with no role in the project then saw
+    the listing, with **Purchase** and **Contact Sales**, and Marketplace's
+    search found it. The Partner Engineer asked for three settings before
+    going public, all in place that day:
+
+    - **Sales lead management** (Producer Portal, **Sales lead
+      management**): the sales contact `sales@oneuptime.com`, the privacy
+      policy `https://oneuptime.com/legal/privacy` and Google's consent box.
+      It adds **Contact Sales** to every published product, OneUptime
+      Cloud's too, and sends each request to the sales contact.
+    - **Reports**: step 9's BigQuery export (`marketplace_report`) is one of
+      the ways Google's
+      [set up reports](https://docs.cloud.google.com/marketplace/docs/partners/reports/set-up-reports)
+      offers.
+    - **Essential Contacts**: `support@oneuptime.com` on the project, every
+      category (it had Security only); Google sends report notices to
+      Billing.
 
 ### The release workflow: one-time setup
 
@@ -1573,8 +1617,9 @@ cost a review round.
   and breaking changes go on a new track. The user guide updates a
   command-line deployment by installing the new version over it with the
   same secrets file; a console deployment, it and the buyer guide say, waits
-  for support. Settle it with the Partner Engineer before the Google listing
-  goes live: asked on case 77498377 on 30 November 2026.
+  for support. Asked on case 77498377 on 30 November 2026; the listing went
+  public on 1 December without an answer, so settle it with the Partner
+  Engineer before the first buyer needs an upgrade.
 - **ClickHouse is missing from the Google Cloud app's components in release
   15.0** ([#10989](https://github.com/OneUptime/oneuptime/issues/10989)).
   The console's **Applications** page lists the resources labelled
@@ -1740,6 +1785,10 @@ rejection, go-live and price change.
 | 2026-11-28 | Google      | Told on case 77498377: no exception needed; release 15.0 answers the security notice                | Agent      |
 | 2026-11-30 | Google      | Google (case 77498377): still waiting on its engineering team about the CVE exception               | Google     |
 | 2026-11-30 | Google      | Told case 77498377 again: no exception needed; asked about the review, visibility, usage, upgrades  | Agent      |
+| 2026-12-01 | Google      | Release 15.0 approved; the Partner Engineer: Publish, then make the listing public ourselves        | Google     |
+| 2026-12-01 | Google      | Sales lead management on (`sales@`); Essential Contacts: `support@` on every category               | Agent      |
+| 2026-12-01 | Google      | Published again, with the go-ahead; made public (`allUsers` Service Consumer on the service)        | Agent      |
+| 2026-12-01 | Google      | Listing seen public from an account outside the project; the website and buyer guide link it        | Agent      |
 
 ## Notes for agents driving the browser
 
