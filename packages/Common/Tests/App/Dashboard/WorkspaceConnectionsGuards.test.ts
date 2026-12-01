@@ -277,6 +277,8 @@ const READS_CONNECTION_ROWS: Readonly<Record<string, string>> = {
     "the Mattermost connect page: shows the server, the team and the bot, and deletes the row to disconnect",
   "Components/UserSettings/SetupChecklist/useSetupChecklist.ts":
     "the setup checklist probes the project and the person's own account link together, with its own unknown state",
+  "Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi.ts":
+    "guided member onboarding reads miscData and workspaceProjectId to show the Slack workspace or Microsoft Teams organization name alongside the member's own account link",
 };
 
 describe("2. whether a workspace is connected is asked in one place", () => {
