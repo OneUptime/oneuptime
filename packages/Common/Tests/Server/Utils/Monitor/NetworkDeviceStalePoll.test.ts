@@ -5,6 +5,7 @@ import NetworkDeviceStalePoll, {
 import { CheckOn, FilterType } from "../../../../Types/Monitor/CriteriaFilter";
 import MonitorStep from "../../../../Types/Monitor/MonitorStep";
 import ObjectID from "../../../../Types/ObjectID";
+import DeviceReachabilityUtil from "../../../../Utils/NetworkDevice/DeviceReachabilityUtil";
 
 /*
  * A Network Device monitor is evaluated on its device's polls, and on
@@ -85,6 +86,20 @@ describe("how long a device may go without a poll", () => {
   test("the default interval when none is set", () => {
     expect(NetworkDeviceStalePoll.getStaleAfterInMinutes(undefined)).toBe(15);
     expect(NetworkDeviceStalePoll.getStaleAfterInMinutes(0)).toBe(15);
+  });
+
+  /*
+   * Issue #11880: the Devices list's amber "Stale" qualifier and the
+   * stale-poll monitor sweep must switch on at the exact same window so a
+   * device never reads plain green "Up" while its monitors have already been
+   * evaluated Offline for missing polls.
+   */
+  test("matches DeviceReachabilityUtil's stale window for every interval", () => {
+    for (const interval of [undefined, 0, 1, 5, 10, 15, 30, 60]) {
+      expect(NetworkDeviceStalePoll.getStaleAfterInMinutes(interval)).toBe(
+        DeviceReachabilityUtil.getStaleWindowInMinutes(interval),
+      );
+    }
   });
 });
 

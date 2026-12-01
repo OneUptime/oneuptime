@@ -4,8 +4,8 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import DeviceReachabilityUtil from "Common/Utils/NetworkDevice/DeviceReachabilityUtil";
 import EndpointAttachmentUtil, {
+  ENDPOINT_WALK_WINDOW_MS,
   normalizeMac,
 } from "Common/Utils/Monitor/EndpointAttachmentUtil";
 import { translateTemplate } from "Common/UI/Utils/TranslateTemplate";
@@ -230,10 +230,9 @@ function toAttachment(candidate: AttachmentCandidate): DeviceAttachment {
  * How long an address-matched row stays evidence. A MAC names a box for
  * good; an address is re-leased, so a row nothing has seen inside the
  * window the map ages endpoints out on is left alone - the same rule the
- * builder applies. The default interval's window, as the map uses.
+ * builder applies.
  */
-const ADDRESS_MATCH_FRESH_WINDOW_MS: number =
-  DeviceReachabilityUtil.getStaleWindowInMinutes(undefined) * 60 * 1000;
+const ADDRESS_MATCH_FRESH_WINDOW_MS: number = ENDPOINT_WALK_WINDOW_MS;
 
 /*
  * Which of several devices a row belongs to, by the builder's rules.
