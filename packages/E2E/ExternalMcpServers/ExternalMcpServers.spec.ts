@@ -993,7 +993,7 @@ test.describe("Marking a kAgent tool read-only", () => {
     await expect(
       tools.getByTestId("external-mcp-server-tool-mark-hint"),
     ).toHaveText(
-      "The server doesn't say whether 2 tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
+      "The server doesn't say whether 4 tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
     );
 
     const resources: Locator = toolRow(tools, "k8s_get_resources");
@@ -1046,12 +1046,12 @@ test.describe("Marking a kAgent tool read-only", () => {
     await expect(
       tools.getByTestId("external-mcp-server-tool-mark-hint"),
     ).toHaveText(
-      "The server doesn't say whether 1 tool only reads. If you know it does, mark it read-only, and OneUptime AI can use it without asking.",
+      "The server doesn't say whether 3 tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
     );
     await shoot(page, "mark-tool-marked");
   });
 
-  test("a marked tool says who marked it; a lapsed mark says the server changed the tool; one that can never be marked says why; nothing marks several", async ({
+  test("a marked tool says who marked it; a lapsed mark says the server changed the tool; a cautioned tool like invoke_agent warns and asks for explicit confirmation; nothing marks several", async ({
     page,
   }: {
     page: Page;
@@ -1080,18 +1080,51 @@ test.describe("Marking a kAgent tool read-only", () => {
       events.getByRole("button", { name: "Mark Again" }),
     ).toBeVisible();
 
-    const deletion: Locator = toolRow(tools, "k8s_delete_resource");
-    await expect(deletion).toContainText(
-      "Can't be marked read-only: “delete” in its name says it changes things.",
-    );
-    await expect(deletion.getByRole("button")).toHaveCount(0);
-
-    // One tool at a time: no "mark all", and no boxes to tick several.
+    // One tool at a time: no "mark all", and no boxes to tick several on the card.
     await expect(page.getByRole("button", { name: /mark all/i })).toHaveCount(
       0,
     );
     await expect(tools.getByRole("checkbox")).toHaveCount(0);
     await shoot(page, "mark-tool-statuses");
+
+    // #11841: invoke_agent is no longer blocked by its name - the dialog warns and requires explicit confirmation.
+    const invokeAgent: Locator = toolRow(tools, "invoke_agent");
+    await expect(invokeAgent).toHaveAttribute("data-reads-only", "false");
+    await invokeAgent
+      .getByRole("button", { name: "Mark as Read-Only" })
+      .click();
+
+    const markDialog: Locator = page.getByRole("dialog");
+    await expect(markDialog.getByTestId("modal-title")).toHaveText(
+      "Mark invoke_agent as read-only?",
+    );
+    const caution: Locator = markDialog.getByTestId(
+      "mark-external-mcp-tool-caution",
+    );
+    await expect(caution).toContainText(
+      "This tool looks like it may change things",
+    );
+    await expect(caution).toContainText(
+      "“invoke” in its name suggests it may change things.",
+    );
+    const submitButton: Locator = markDialog.getByTestId(
+      "modal-footer-submit-button",
+    );
+    await expect(submitButton).toBeDisabled();
+    await shoot(page, "mark-tool-caution-dialog");
+
+    await markDialog
+      .getByTestId("mark-external-mcp-tool-caution-confirm")
+      .check();
+    await expect(submitButton).toBeEnabled();
+    await submitButton.click();
+    await expect(markDialog).toBeHidden();
+
+    await expect(invokeAgent).toHaveAttribute("data-reads-only", "true");
+    await expect(invokeAgent).toContainText("Reads only");
+    await expect(invokeAgent).toContainText(
+      "Marked read-only by Fixture Owner on",
+    );
   });
 
   test("Remove Mark takes the mark away at once, and the tool may change things again", async ({
@@ -1178,6 +1211,17 @@ test.describe("Marking a kAgent tool read-only", () => {
     await expect(page.getByRole("dialog")).toBeVisible();
     await expectNoSidewaysScroll(page);
     await shoot(page, "mark-tool-dialog-phone");
+    await page.getByTestId("modal-footer-close-button").click();
+
+    await toolRow(tools, "invoke_agent")
+      .getByRole("button", { name: "Mark as Read-Only" })
+      .click();
+    await expect(
+      page.getByTestId("mark-external-mcp-tool-caution"),
+    ).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await shoot(page, "mark-tool-caution-dialog-phone");
+    await page.getByTestId("modal-footer-close-button").click();
 
     await page.setViewportSize({ width: 1280, height: 900 });
     await open(page, `${KAGENT}&theme=dark`);
@@ -1186,6 +1230,17 @@ test.describe("Marking a kAgent tool read-only", () => {
       page.getByTestId("external-mcp-server-tools-card"),
     ).toBeVisible();
     await shoot(page, "mark-tool-statuses-dark");
+
+    await toolRow(
+      page.getByTestId("external-mcp-server-tools-card"),
+      "invoke_agent",
+    )
+      .getByRole("button", { name: "Mark as Read-Only" })
+      .click();
+    await expect(
+      page.getByTestId("mark-external-mcp-tool-caution"),
+    ).toBeVisible();
+    await shoot(page, "mark-tool-caution-dialog-dark");
   });
 });
 

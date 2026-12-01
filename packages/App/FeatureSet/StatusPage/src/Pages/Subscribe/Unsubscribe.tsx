@@ -291,7 +291,7 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
       <p className="mt-6 text-center text-sm">
         <Link
           to={route}
-          className="font-medium text-indigo-600 hover:text-indigo-500"
+          className="font-medium text-gray-900 underline underline-offset-2 hover:text-gray-700"
         >
           {text}
         </Link>

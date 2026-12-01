@@ -70256,6 +70256,12 @@
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Interner Eintrag über die Zeiträume, in denen diese Instanz Telemetrie empfangen hat, die sie nicht speichern konnte.",
   "Is Password Generated": "Ist Passwort generiert",
   "Last Lost At": "Zuletzt verloren am",
+  "I have checked this tool and know it only reads.": "Ich habe dieses Werkzeug geprüft und weiß, dass es nur liest.",
+  "It runs whatever its {{word}} argument says.": "Es führt aus, was sein Argument {{word}} vorgibt.",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "Sein Argument {{argument}} kann „{{word}}“ verlangen.",
+  "Its {{word}} argument can make it change things.": "Über sein Argument {{word}} kann es Änderungen vornehmen.",
+  "This tool looks like it may change things": "Dieses Werkzeug scheint Änderungen vornehmen zu können",
+  "“{{word}}” in its name suggests it may change things.": "„{{word}}“ im Namen deutet darauf hin, dass es Änderungen vornehmen kann.",
   "Pick at least one lead time above to receive reminders.": "Wählen Sie oben mindestens eine Vorlaufzeit, um Erinnerungen zu erhalten.",
   "Reminders ahead of a shift, at the lead times you pick below.": "Erinnerungen vor einer Schicht, mit den unten gewählten Vorlaufzeiten.",
   "Sent at a handoff when you become next in line, even days ahead.": "Wird bei einer Übergabe gesendet, sobald Sie als Nächstes an der Reihe sind, auch Tage im Voraus."

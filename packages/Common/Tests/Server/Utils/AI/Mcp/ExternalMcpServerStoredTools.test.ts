@@ -12,7 +12,7 @@ import {
   readExternalMcpServerTools,
 } from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerTool";
 import {
-  ExternalMcpToolMarkRefusalKind,
+  ExternalMcpToolMarkCautionKind,
   ExternalMcpToolReadOnlyStatus,
   getExternalMcpToolReadOnlyStatus,
 } from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
@@ -79,7 +79,7 @@ describe("what Test connection keeps of kAgent's tools", () => {
       "k8s_get_resources",
     );
 
-    expect(kept.markRefusal).toBeUndefined();
+    expect(kept.markCaution).toBeUndefined();
     expect(kept.argumentNames).toEqual([
       "resource_type",
       "resource_name",
@@ -92,19 +92,19 @@ describe("what Test connection keeps of kAgent's tools", () => {
     );
   });
 
-  test("kAgent 0.3's tools that change something keep why they can never be marked", () => {
+  test("kAgent 0.3's tools that look like they may change something keep their caution", () => {
     const stored: Array<ExternalMcpServerTool> = storedOf("0.3.2");
 
-    expect(byName(stored, "k8s_delete_resource").markRefusal).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+    expect(byName(stored, "k8s_delete_resource").markCaution).toEqual({
+      kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
       word: "delete",
     });
-    expect(byName(stored, "shell").markRefusal).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+    expect(byName(stored, "shell").markCaution).toEqual({
+      kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
       word: "shell",
     });
-    expect(byName(stored, "cilium_fqdn_cache").markRefusal).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven,
+    expect(byName(stored, "cilium_fqdn_cache").markCaution).toEqual({
+      kind: ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven,
       word: "command",
     });
   });
@@ -140,15 +140,15 @@ describe("what Test connection keeps of kAgent's tools", () => {
 describe("a stored tool, read back defensively", () => {
   const FINGERPRINT: string = "e".repeat(64);
 
-  test("keeps what a mark needs: the server's word, the fingerprint, the refusal, the arguments", () => {
+  test("keeps what a mark needs: the server's word, the fingerprint, the caution, the arguments", () => {
     expect(
       readExternalMcpServerTool({
         name: "k8s_rollout",
         readsOnly: false,
         serverMarksAsChange: true,
         fingerprint: FINGERPRINT,
-        markRefusal: {
-          kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+        markCaution: {
+          kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
           word: "action",
         },
         argumentNames: ["action", " namespace "],
@@ -158,11 +158,35 @@ describe("a stored tool, read back defensively", () => {
       readsOnly: false,
       serverMarksAsChange: true,
       fingerprint: FINGERPRINT,
-      markRefusal: {
-        kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      markCaution: {
+        kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
         word: "action",
       },
       argumentNames: ["action", "namespace"],
+    });
+  });
+
+  test("reads a legacy markRefusal stored by an earlier build back as markCaution (#11841)", () => {
+    expect(
+      readExternalMcpServerTool({
+        name: "invoke_agent",
+        readsOnly: false,
+        fingerprint: FINGERPRINT,
+        markRefusal: {
+          kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
+          word: "invoke",
+        },
+        argumentNames: ["agent", "task"],
+      }),
+    ).toEqual({
+      name: "invoke_agent",
+      readsOnly: false,
+      fingerprint: FINGERPRINT,
+      markCaution: {
+        kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
+        word: "invoke",
+      },
+      argumentNames: ["agent", "task"],
     });
   });
 
@@ -175,7 +199,11 @@ describe("a stored tool, read back defensively", () => {
   test.each([
     ["a fingerprint that is not one", { fingerprint: "not-a-digest" }],
     ["a fingerprint in capitals", { fingerprint: "E".repeat(64) }],
-    ["a refusal of no kind", { markRefusal: { kind: "Other", word: "x" } }],
+    ["a caution of no kind", { markCaution: { kind: "Other", word: "x" } }],
+    [
+      "a legacy refusal of no kind",
+      { markRefusal: { kind: "Other", word: "x" } },
+    ],
     ["a server's word that is not true", { serverMarksAsChange: "true" }],
     ["arguments that are no list", { argumentNames: "namespace" }],
   ])("drops %s", (_what: string, field: JSONObject) => {

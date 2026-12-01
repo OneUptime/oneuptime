@@ -50,6 +50,12 @@ export interface ComponentProps {
   // Drawn after the label, inside the link: a quiet mark such as "Not set up".
   trailing?: ReactNode | undefined;
   dataTestId?: string | undefined;
+  /*
+   * Use a brand-agnostic neutral active highlight (slate/charcoal) instead of
+   * OneUptime's indigo accent, for customer-facing surfaces like public status
+   * pages where indigo clashes with arbitrary customer brands.
+   */
+  isNeutral?: boolean | undefined;
 }
 
 const NavBarItem: FunctionComponent<ComponentProps> = (
@@ -70,20 +76,31 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
               : Navigation.isStartWith(activeRoute)),
         );
 
+  const focusClassName: string = props.isNeutral
+    ? " focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500"
+    : "";
+
   let classNames: string =
-    "text-gray-600 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors";
+    "text-gray-600 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors" +
+    focusClassName;
 
   if (isActive) {
-    classNames =
-      "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors";
+    classNames = props.isNeutral
+      ? "bg-gray-100 text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-semibold transition-colors" +
+        focusClassName
+      : "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors";
   }
 
   if (props.isRenderedOnMobile) {
-    classNames =
-      "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
+    classNames = props.isNeutral
+      ? "text-gray-700 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors" +
+        focusClassName
+      : "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
     if (isActive) {
-      classNames =
-        "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
+      classNames = props.isNeutral
+        ? "bg-gray-100 text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-semibold transition-colors" +
+          focusClassName
+        : "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
     }
   }
 

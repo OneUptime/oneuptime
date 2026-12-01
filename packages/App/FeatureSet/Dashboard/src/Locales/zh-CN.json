@@ -70256,6 +70256,12 @@
   "Internal record of the stretches of time this instance received telemetry it could not store.": "记录此实例接收到但无法存储的遥测数据的时间段的内部记录。",
   "Is Password Generated": "是否为生成的密码",
   "Last Lost At": "最后丢失时间",
+  "I have checked this tool and know it only reads.": "我已检查此工具，确定它只进行读取。",
+  "It runs whatever its {{word}} argument says.": "它会执行其 {{word}} 参数指定的任何内容。",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "其 {{argument}} 参数可以要求它执行“{{word}}”。",
+  "Its {{word}} argument can make it change things.": "其 {{word}} 参数可能使它做出更改。",
+  "This tool looks like it may change things": "此工具似乎可能会更改内容",
+  "“{{word}}” in its name suggests it may change things.": "其名称中的“{{word}}”表明它可能会做出更改。",
   "Pick at least one lead time above to receive reminders.": "请在上方至少选择一个提前时间以接收提醒。",
   "Reminders ahead of a shift, at the lead times you pick below.": "在班次前按您在下方选择的提前时间发送提醒。",
   "Sent at a handoff when you become next in line, even days ahead.": "在交接班成为下一顺位时立即发送，即使距班次还有数天。"
