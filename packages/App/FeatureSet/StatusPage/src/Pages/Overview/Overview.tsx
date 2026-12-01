@@ -83,6 +83,7 @@ import { StateListType } from "Common/Utils/StateOrder";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import StatusPageResourceUptimeUtil from "Common/Utils/StatusPage/ResourceUptime";
+import StatusPageGroupStatusAggregationUtil from "Common/Utils/StatusPage/GroupStatusAggregation";
 import StatusPageGroupTreeUtil, {
   StatusPageGroupTreeIndex,
   StatusPageGroupTreeNode,
@@ -990,6 +991,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
   }) => GroupRollup | null;
 
   const groupRollups: Map<StatusPageGroup, GroupRollup | null> = useMemo(() => {
+    const groupStatusesById: Map<string, MonitorStatus | null> =
+      StatusPageGroupStatusAggregationUtil.computeGroupStatuses({
+        statusPageGroups: resourceGroups,
+        statusPageResources: statusPageResources,
+        monitorStatuses: monitorStatuses,
+        monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
+        statusPageGroupTreeIndex: groupTreeIndex,
+        notMonitoredResourceIds: notMonitoredResourceIds,
+      });
+
     const getGroupRollup: GetGroupRollupFunction = (data: {
       group: StatusPageGroup;
     }): GroupRollup | null => {
@@ -1007,17 +1018,19 @@ const Overview: FunctionComponent<PageComponentProps> = (
           },
         );
 
-      const currentStatus: MonitorStatus =
-        StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus({
-          statusPageGroup: data.group,
-          monitorStatusTimelines: monitorStatusTimelines,
-          statusPageResources: statusPageResources,
-          monitorStatuses: monitorStatuses,
-          monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
-          allStatusPageGroups: resourceGroups,
-          statusPageGroupTreeIndex: groupTreeIndex,
-          notMonitoredResourceIds: notMonitoredResourceIds,
-        });
+      const groupId: string | undefined = data.group._id?.toString();
+      const computedGroupStatus: MonitorStatus | null = groupId
+        ? groupStatusesById.get(groupId) ?? null
+        : null;
+
+      let currentStatus: MonitorStatus;
+      if (computedGroupStatus) {
+        currentStatus = computedGroupStatus;
+      } else {
+        currentStatus = new MonitorStatus();
+        currentStatus.name = "Operational";
+        currentStatus.color = Green;
+      }
 
       // Nothing beneath the group is checked: it has no status to give.
       const isNotMonitored: boolean =
@@ -1742,13 +1755,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
           return getCurrentStatusForResource(resource);
         });
 
-      const worstStatus: MonitorStatus =
-        StatusPageResourceUptimeUtil.getWorstMonitorStatus({
-          monitorStatuses: statuses,
+      const aggregatedStatus: MonitorStatus =
+        StatusPageGroupStatusAggregationUtil.aggregateMonitorStatuses({
+          statuses: statuses,
+          monitorStatuses: monitorStatuses,
+          statusAggregation: group.statusAggregation,
+          offlineThresholdPercent: group.offlineThresholdPercent,
         });
 
       const cellColor: string =
-        worstStatus.color?.toString() || Green.toString();
+        aggregatedStatus.color?.toString() || Green.toString();
 
       const showUptimePercent: boolean = cell.resources.some(
         (resource: StatusPageResource) => {
@@ -1799,8 +1815,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
       );
 
       const statusName: string =
-        translateStatusName(StateListType.MonitorStatus, worstStatus?.name) ||
-        t("overview.operational");
+        translateStatusName(
+          StateListType.MonitorStatus,
+          aggregatedStatus?.name,
+        ) || t("overview.operational");
 
       return {
         isEmpty: false,
