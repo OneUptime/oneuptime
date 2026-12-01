@@ -1178,6 +1178,7 @@ const Table: TableFunction = <T extends GenericObject>(
           isMobile={isDrawnAsCards}
           isPhone={isPhone}
           isStickyEndStuck={isStickyEndStuck}
+          isOverflowing={scrollState.isOverflowing}
           hasEndFiller={hasEndFiller}
         />
       );
@@ -1219,6 +1220,7 @@ const Table: TableFunction = <T extends GenericObject>(
         dragColumnWidths={dragColumnWidths}
         isBulkActionsEnabled={isBulkActionsEnabled}
         isStickyEndStuck={isStickyEndStuck}
+        isOverflowing={scrollState.isOverflowing}
         hasEndFiller={hasEndFiller}
         onItemSelected={(item: T) => {
           // set bulk selected items.
@@ -1574,6 +1576,7 @@ const Table: TableFunction = <T extends GenericObject>(
                   isBulkActionsEnabled={isBulkActionsEnabled}
                   isSticky={scrollState.canStickHeader}
                   isStickyEndStuck={isStickyEndStuck}
+                  isOverflowing={scrollState.isOverflowing}
                   columnResize={
                     isColumnResizeOn
                       ? {

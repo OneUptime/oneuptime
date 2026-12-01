@@ -31,6 +31,7 @@ import {
   TABLE_STICKY_END_HEADER_CELL_CLASS_NAME,
   TABLE_STICKY_HEADER_CELL_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
+  TABLE_UNSTUCK_END_CELL_CLASS_NAME,
 } from "../../../../UI/Components/Table/TableLayout";
 import { TABLE_STICKY_END_ATTRIBUTE } from "../../../../UI/Components/Table/TableStickyEndFocus";
 import TableEmptyValue, {
@@ -388,7 +389,7 @@ describe("a table wider than its card", () => {
     }
   });
 
-  test("drops the rule and shadow once no cell passes under its Actions column", () => {
+  test("drops the visible rule and shadow once no cell passes under its Actions column", () => {
     let isScrolledToEnd: boolean = false;
     const original: () => DOMRect = HTMLElement.prototype.getBoundingClientRect;
     const rect: (left: number, right: number) => DOMRect = (
@@ -449,8 +450,19 @@ describe("a table wider than its card", () => {
     isScrolledToEnd = true;
     fireEvent.scroll(box);
 
-    expect(actions).not.toHaveClass("border-l");
-    expect(bodyRows()[0]!.lastElementChild).not.toHaveClass("border-l");
+    // Transparent, not absent: the rule's pixel stays, so the scroll end does not move.
+    expect(actions).toHaveClass(
+      ...TABLE_UNSTUCK_END_CELL_CLASS_NAME.split(" "),
+    );
+    for (const token of TABLE_STUCK_END_CELL_CLASS_NAME.split(" ")) {
+      if (token.includes("shadow-[")) {
+        expect(actions).not.toHaveClass(token);
+      }
+    }
+
+    expect(bodyRows()[0]!.lastElementChild).toHaveClass(
+      ...TABLE_UNSTUCK_END_CELL_CLASS_NAME.split(" "),
+    );
   });
 
   test("while its first page loads, the Actions placeholder sticks at the card's edge too, under the header's stuck cell", () => {

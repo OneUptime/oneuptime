@@ -3539,11 +3539,18 @@ test.describe("a table wider than its card", () => {
     ).toBe("sticky");
     await expect(actionsCell).toHaveCSS("border-left-width", "1px");
 
-    // At the scroll's end the column stands beside the last cell, not over it.
+    /*
+     * At the scroll's end the column stands beside the last cell, not over it:
+     * its rule turns transparent rather than disappearing and moving the end.
+     */
     await scroller.evaluate((element: Element): void => {
       element.scrollLeft = 100000;
     });
-    await expect(actionsCell).toHaveCSS("border-left-width", "0px");
+    await expect(actionsCell).toHaveCSS(
+      "border-left-color",
+      "rgba(0, 0, 0, 0)",
+    );
+    await expect(actionsCell).toHaveCSS("border-left-width", "1px");
 
     // The page itself never scrolls sideways.
     await expectNoSidewaysScroll(page);
@@ -3551,7 +3558,10 @@ test.describe("a table wider than its card", () => {
     await scroller.evaluate((element: Element): void => {
       element.scrollLeft = 200;
     });
-    await expect(actionsCell).toHaveCSS("border-left-width", "1px");
+    await expect(actionsCell).toHaveCSS(
+      "border-left-color",
+      "rgb(229, 231, 235)",
+    );
     await screenshot(page, "incidents-rich-scrolled-840");
   });
 

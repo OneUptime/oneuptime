@@ -13,6 +13,7 @@ import {
   TABLE_SELECT_CELL_CLASS_NAME,
   TABLE_STICKY_END_BODY_CELL_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
+  TABLE_UNSTUCK_END_CELL_CLASS_NAME,
   getTableCellPaddingClassName,
 } from "./TableLayout";
 import Columns from "./Types/Columns";
@@ -49,6 +50,8 @@ export interface ComponentProps<T extends GenericObject> {
    * Actions cell above it already is.
    */
   isStickyEndStuck?: boolean | undefined;
+  // The rows scroll sideways: the edge is drawn, transparent at their end.
+  isOverflowing?: boolean | undefined;
   // A cell after the columns, as the header draws one (TableLayout).
   hasEndFiller?: boolean | undefined;
 }
@@ -196,8 +199,12 @@ const TableSkeletonRows: TableSkeletonRowsFunction = <T extends GenericObject>(
               const stickyClassName: string =
                 column.type === FieldType.Actions
                   ? ` ${TABLE_STICKY_END_BODY_CELL_CLASS_NAME}${
-                      props.isStickyEndStuck
-                        ? ` ${TABLE_STUCK_END_CELL_CLASS_NAME}`
+                      props.isOverflowing
+                        ? ` ${
+                            props.isStickyEndStuck
+                              ? TABLE_STUCK_END_CELL_CLASS_NAME
+                              : TABLE_UNSTUCK_END_CELL_CLASS_NAME
+                          }`
                         : ""
                     }`
                   : "";

@@ -103,6 +103,31 @@ describe("a table in the dark theme", () => {
     );
   });
 
+  test("the stuck Actions column's side-only rule is darkened for a dark row", () => {
+    expect(readCode("Components/Table/TableLayout.ts")).toContain(
+      "border-s-gray-200",
+    );
+
+    const theme: string = readRaw("Styles/Theme.css");
+    const start: number = theme.indexOf(
+      'html.dark [class~="border-s-gray-200"]',
+    );
+
+    expect(start).toBeGreaterThan(-1);
+    expect(theme.slice(start, theme.indexOf("}", start))).toContain(
+      "border-inline-start-color: var(--ou-border-default)",
+    );
+
+    const transparent: number = theme.indexOf(
+      'html.dark [class~="border-s-transparent"]',
+    );
+
+    expect(transparent).toBeGreaterThan(-1);
+    expect(theme.slice(transparent, theme.indexOf("}", transparent))).toContain(
+      "border-inline-start-color: transparent",
+    );
+  });
+
   test("the shadow the Actions column casts over passing cells is darkened for a dark row", () => {
     const layout: string = readCode("Components/Table/TableLayout.ts");
     const theme: string = readRaw("Styles/Theme.css");

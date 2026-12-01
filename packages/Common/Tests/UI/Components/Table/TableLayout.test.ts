@@ -45,6 +45,7 @@ import {
   TABLE_STICKY_HEADER_CELL_CLASS_NAME,
   TABLE_STICKY_HEADER_TOP_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
+  TABLE_UNSTUCK_END_CELL_CLASS_NAME,
   TABLE_UNSORTED_COLUMN_CLASS_NAME,
   TABLE_WRAP_CELL_MIN_WIDTH_CLASS_NAME,
   TableCellPosition,
@@ -555,13 +556,20 @@ describe("the Actions column", () => {
     const stuck: Array<string> = tokens(TABLE_STUCK_END_CELL_CLASS_NAME);
 
     expect(stuck).toEqual(
-      expect.arrayContaining(["border-l", "border-gray-200"]),
+      expect.arrayContaining(["border-l", "border-s-gray-200"]),
     );
     expect(
       stuck.some((token: string): boolean => {
         return token.startsWith("shadow-[");
       }),
     ).toBe(true);
+  });
+
+  test("transparent rather than absent once nothing passes under it, so the scroll end stays put", () => {
+    expect(tokens(TABLE_UNSTUCK_END_CELL_CLASS_NAME)).toEqual([
+      "border-l",
+      "border-s-transparent",
+    ]);
   });
 });
 
