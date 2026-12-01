@@ -100,6 +100,7 @@ const IoTFleetLogs: FunctionComponent<
        * label: "Fleet" (as on the Metrics tab) instead of the raw OTel key.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`iot-fleet-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.IoTFleet,

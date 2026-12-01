@@ -85,6 +85,7 @@ const HostTraces: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * the chip reads for the host's friendly name.
        */}
       <TracesViewer
+        offersCreateMonitor={true}
         attributeFilters={{
           "resource.host.name": host.hostIdentifier,
         }}

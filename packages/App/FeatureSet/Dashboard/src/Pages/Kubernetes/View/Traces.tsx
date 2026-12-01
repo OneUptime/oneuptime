@@ -87,6 +87,7 @@ const KubernetesClusterTraces: FunctionComponent<
        * what the chip reads for the cluster's friendly name.
        */}
       <TracesViewer
+        offersCreateMonitor={true}
         attributeFilters={{
           "resource.k8s.cluster.name": cluster.clusterIdentifier,
         }}

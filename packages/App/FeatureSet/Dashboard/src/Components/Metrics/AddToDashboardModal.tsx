@@ -1,4 +1,9 @@
-import React, { FunctionComponent, ReactElement, useState } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useMemo,
+  useState,
+} from "react";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
 import MetricViewData from "Common/Types/Metrics/MetricViewData";
 import MetricQueryConfigData, {
@@ -27,9 +32,12 @@ import DashboardViewConfigUtil from "Common/Utils/Dashboard/DashboardViewConfig"
 import StoredDashboardViewConfig from "Common/Utils/Dashboard/StoredDashboardViewConfig";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ModelListModal from "Common/UI/Components/ModelListModal/ModelListModal";
+import Modal from "Common/UI/Components/Modal/Modal";
+import Input from "Common/UI/Components/Input/Input";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Toast from "Common/UI/Utils/Toast";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Navigation from "Common/UI/Utils/Navigation";
 import { getDashboardWidgetRoute } from "../Dashboard/DashboardWidgetRoute";
@@ -75,6 +83,11 @@ const AddToDashboardModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const canCreateDashboard: boolean = useMemo(() => {
+    return PermissionGate.check(new Dashboard(), ModelAction.Create).isAllowed;
+  }, []);
+  const [mode, setMode] = useState<"existing" | "new">("existing");
+  const [newDashboardName, setNewDashboardName] = useState<string>("");
   const [isAdding, setIsAdding] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
 
@@ -98,6 +111,84 @@ const AddToDashboardModal: FunctionComponent<ComponentProps> = (
         },
       )
       .filter(MetricExplorerUrl.isMeaningfulMetricFormula);
+
+  const buildChartComponent: () => DashboardChartComponent =
+    (): DashboardChartComponent => {
+      const plainQueryConfigs: Array<MetricQueryConfigData> =
+        buildQueryConfigsFromSerializedQueries(serializedQueries);
+      const plainFormulaConfigs: Array<MetricFormulaConfigData> =
+        buildFormulaConfigsFromSerializedFormulas(
+          serializedFormulas,
+          plainQueryConfigs.length,
+        );
+
+      const firstQueryConfig: MetricQueryConfigData | undefined =
+        plainQueryConfigs[0];
+
+      const chartTitle: string =
+        firstQueryConfig?.metricAliasData?.title ||
+        firstQueryConfig?.metricAliasData?.legend ||
+        firstQueryConfig?.metricQueryData?.filterData?.metricName?.toString() ||
+        "Metric Chart";
+
+      const chartComponent: DashboardChartComponent =
+        DashboardChartComponentUtil.getDefaultComponent();
+
+      chartComponent.arguments = {
+        metricQueryConfig: firstQueryConfig,
+        ...(plainQueryConfigs.length > 1
+          ? { metricQueryConfigs: plainQueryConfigs.slice(1) }
+          : {}),
+        ...(plainFormulaConfigs.length > 0
+          ? { metricFormulaConfigs: plainFormulaConfigs }
+          : {}),
+        chartTitle: chartTitle,
+        chartType: mapMetricChartTypeToDashboardChartType(
+          firstQueryConfig?.chartType,
+        ),
+      };
+
+      return chartComponent;
+    };
+
+  const notifyChartAdded: (data: {
+    dashboardId: ObjectID;
+    dashboardName?: string | undefined;
+    chartComponentId: string;
+  }) => void = (data: {
+    dashboardId: ObjectID;
+    dashboardName?: string | undefined;
+    chartComponentId: string;
+  }): void => {
+    /*
+     * Said in the corner, with the way to the dashboard: "Chart Added" was
+     * a dialog over the explorer the person was still working in (#9120).
+     * Open Dashboard opens it at the chart just added, wherever on the
+     * board it was placed (#10084): the first free spot that fits it is
+     * often at the board's foot.
+     */
+    Toast.success(translator.translateText("Chart Added") || "Chart Added", {
+      description: data.dashboardName
+        ? translator.translateTemplate(
+            "The chart was added to the {{dashboard}} dashboard.",
+            { dashboard: data.dashboardName },
+          )
+        : translator.translateTemplate(
+            "The chart was added to the selected dashboard.",
+          ),
+      action: {
+        title: translator.translateText("Open Dashboard") || "Open Dashboard",
+        onClick: () => {
+          Navigation.navigate(
+            getDashboardWidgetRoute({
+              dashboardId: data.dashboardId,
+              widgetId: data.chartComponentId,
+            }),
+          );
+        },
+      },
+    });
+  };
 
   const addChartToDashboard: (dashboard: Dashboard) => Promise<void> = async (
     dashboard: Dashboard,
@@ -148,39 +239,7 @@ const AddToDashboardModal: FunctionComponent<ComponentProps> = (
       const dashboardViewConfig: DashboardViewConfig =
         StoredDashboardViewConfig.read(fullDashboard.dashboardViewConfig);
 
-      const plainQueryConfigs: Array<MetricQueryConfigData> =
-        buildQueryConfigsFromSerializedQueries(serializedQueries);
-      const plainFormulaConfigs: Array<MetricFormulaConfigData> =
-        buildFormulaConfigsFromSerializedFormulas(
-          serializedFormulas,
-          plainQueryConfigs.length,
-        );
-
-      const firstQueryConfig: MetricQueryConfigData | undefined =
-        plainQueryConfigs[0];
-
-      const chartTitle: string =
-        firstQueryConfig?.metricAliasData?.title ||
-        firstQueryConfig?.metricAliasData?.legend ||
-        firstQueryConfig?.metricQueryData?.filterData?.metricName?.toString() ||
-        "Metric Chart";
-
-      const chartComponent: DashboardChartComponent =
-        DashboardChartComponentUtil.getDefaultComponent();
-
-      chartComponent.arguments = {
-        metricQueryConfig: firstQueryConfig,
-        ...(plainQueryConfigs.length > 1
-          ? { metricQueryConfigs: plainQueryConfigs.slice(1) }
-          : {}),
-        ...(plainFormulaConfigs.length > 0
-          ? { metricFormulaConfigs: plainFormulaConfigs }
-          : {}),
-        chartTitle: chartTitle,
-        chartType: mapMetricChartTypeToDashboardChartType(
-          firstQueryConfig?.chartType,
-        ),
-      };
+      const chartComponent: DashboardChartComponent = buildChartComponent();
 
       const updatedViewConfig: DashboardViewConfig =
         DashboardViewConfigUtil.addComponentToDashboard({
@@ -198,36 +257,10 @@ const AddToDashboardModal: FunctionComponent<ComponentProps> = (
         },
       });
 
-      /*
-       * Said in the corner, with the way to the dashboard: "Chart Added" was
-       * a dialog over the explorer the person was still working in (#9120).
-       * Open Dashboard opens it at the chart just added, wherever on the
-       * board it was placed (#10084): the first free spot that fits it is
-       * often at the board's foot.
-       */
-      const addedToId: ObjectID = dashboardId;
-      const addedChartId: string = chartComponent.componentId.toString();
-
-      Toast.success(translator.translateText("Chart Added") || "Chart Added", {
-        description: fullDashboard.name
-          ? translator.translateTemplate(
-              "The chart was added to the {{dashboard}} dashboard.",
-              { dashboard: fullDashboard.name },
-            )
-          : translator.translateTemplate(
-              "The chart was added to the selected dashboard.",
-            ),
-        action: {
-          title: translator.translateText("Open Dashboard") || "Open Dashboard",
-          onClick: () => {
-            Navigation.navigate(
-              getDashboardWidgetRoute({
-                dashboardId: addedToId,
-                widgetId: addedChartId,
-              }),
-            );
-          },
-        },
+      notifyChartAdded({
+        dashboardId: dashboardId,
+        dashboardName: fullDashboard.name,
+        chartComponentId: chartComponent.componentId.toString(),
       });
 
       props.onClose();
@@ -238,6 +271,74 @@ const AddToDashboardModal: FunctionComponent<ComponentProps> = (
 
     setIsAdding(false);
   };
+
+  const createNewDashboardWithChart: () => Promise<void> =
+    async (): Promise<void> => {
+      const trimmedName: string = newDashboardName.trim();
+      if (!trimmedName) {
+        return;
+      }
+
+      setIsAdding(true);
+      setError("");
+
+      try {
+        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+        if (!projectId) {
+          throw new Error(
+            translateTemplate(
+              "No active project was found for this dashboard.",
+            ),
+          );
+        }
+
+        const chartComponent: DashboardChartComponent = buildChartComponent();
+
+        const initialConfig: DashboardViewConfig =
+          DashboardViewConfigUtil.addComponentToDashboard({
+            component: chartComponent,
+            dashboardViewConfig:
+              DashboardViewConfigUtil.createDefaultDashboardViewConfig(),
+          });
+
+        const dashboard: Dashboard = new Dashboard();
+        dashboard.projectId = projectId;
+        dashboard.name = trimmedName;
+        dashboard.dashboardViewConfig = initialConfig;
+
+        const created: { data?: Dashboard | undefined } =
+          (await ModelAPI.create({
+            model: dashboard,
+            modelType: Dashboard,
+          })) as { data?: Dashboard | undefined };
+
+        const createdId: ObjectID | null =
+          created.data?.id ||
+          (created.data?._id
+            ? new ObjectID(created.data._id.toString())
+            : null);
+
+        if (!createdId) {
+          throw new Error(
+            translateTemplate("The new dashboard could not be opened."),
+          );
+        }
+
+        notifyChartAdded({
+          dashboardId: createdId,
+          dashboardName: trimmedName,
+          chartComponentId: chartComponent.componentId.toString(),
+        });
+
+        props.onClose();
+        return;
+      } catch (err) {
+        setError(API.getFriendlyMessage(err));
+      }
+
+      setIsAdding(false);
+    };
 
   // Nothing chartable yet — nudge instead of writing an empty widget.
   if (serializedQueries.length === 0) {
@@ -279,12 +380,102 @@ const AddToDashboardModal: FunctionComponent<ComponentProps> = (
     );
   }
 
+  const modeToggle: ReactElement | undefined = canCreateDashboard ? (
+    <div
+      className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5"
+      role="group"
+      aria-label={translator.translateText("Dashboard destination")}
+    >
+      <button
+        type="button"
+        aria-pressed={mode === "existing"}
+        data-testid="add-to-dashboard-mode-existing"
+        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+          mode === "existing"
+            ? "bg-white text-gray-900 shadow-sm ring-1 ring-gray-200"
+            : "text-gray-600 hover:text-gray-900"
+        }`}
+        onClick={() => {
+          setMode("existing");
+        }}
+      >
+        {translator.translateText("Existing Dashboard")}
+      </button>
+      <button
+        type="button"
+        aria-pressed={mode === "new"}
+        data-testid="add-to-dashboard-mode-new"
+        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+          mode === "new"
+            ? "bg-white text-gray-900 shadow-sm ring-1 ring-gray-200"
+            : "text-gray-600 hover:text-gray-900"
+        }`}
+        onClick={() => {
+          setMode("new");
+        }}
+      >
+        {translator.translateText("New Dashboard")}
+      </button>
+    </div>
+  ) : undefined;
+
+  if (mode === "new" && canCreateDashboard) {
+    return (
+      <Modal
+        title="Add to Dashboard"
+        description={translationKey(
+          "Choose an existing dashboard or create a new one for this telemetry widget.",
+        )}
+        onClose={props.onClose}
+        isLoading={isAdding}
+        disableSubmitButton={isAdding || newDashboardName.trim().length === 0}
+        submitButtonText="Create and Add Widget"
+        onSubmit={() => {
+          void createNewDashboardWithChart();
+        }}
+      >
+        <div className="space-y-4">
+          {modeToggle}
+          <div className="space-y-2">
+            <label
+              htmlFor="new-metric-dashboard-name"
+              className="block text-sm font-medium text-gray-700"
+            >
+              {translator.translateText("Dashboard Name")}
+            </label>
+            <Input
+              id="new-metric-dashboard-name"
+              value={newDashboardName}
+              onChange={(value: string) => {
+                setNewDashboardName(value);
+              }}
+              placeholder="Checkout Service Telemetry"
+              dataTestId="new-metric-dashboard-name"
+            />
+            <p className="text-xs text-gray-500">
+              {translator.translateText(
+                "Creates a new dashboard in this project with this widget already added.",
+              )}
+            </p>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <ModelListModal<Dashboard>
       modalTitle="Add to Dashboard"
-      modalDescription={translationKey(
-        "Select the dashboard this chart should be added to.",
-      )}
+      modalDescription={
+        canCreateDashboard
+          ? translationKey(
+              "Choose an existing dashboard or create a new one for this telemetry widget.",
+            )
+          : translationKey(
+              "Select the dashboard this chart should be added to.",
+            )
+      }
+      topContent={modeToggle}
       modelType={Dashboard}
       titleField="name"
       descriptionField="description"
@@ -295,7 +486,11 @@ const AddToDashboardModal: FunctionComponent<ComponentProps> = (
        * dashboard past them could not be picked.
        */
       searchesServer={true}
-      noItemsMessage="No dashboards yet. Create a dashboard first, then add this chart to it."
+      noItemsMessage={
+        canCreateDashboard
+          ? "No dashboards yet. Switch to New Dashboard to create one."
+          : "No dashboards yet. Create a dashboard first, then add this chart to it."
+      }
       query={
         {
           projectId: ProjectUtil.getCurrentProjectId() as ObjectID,

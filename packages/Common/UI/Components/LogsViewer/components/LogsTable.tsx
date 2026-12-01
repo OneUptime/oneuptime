@@ -40,6 +40,7 @@ import { getSeverityTheme, SeverityTheme } from "./severityTheme";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import Icon from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
+import ServiceType from "../../../../Types/Telemetry/ServiceType";
 import {
   getLogsAttributeKeyFromColumnId,
   isLogsAttributeColumnId,
@@ -48,6 +49,7 @@ import {
 import { TelemetryEntityNameMap } from "../../../Utils/Telemetry/TelemetryEntityNames";
 import {
   getLogEntityDisplay,
+  getLogEntityType,
   LogEntityDisplay,
   LogsResourceEntityMaps,
 } from "../LogsEntityNames";
@@ -89,6 +91,9 @@ export interface LogsTableProps {
   onSortChange?: (field: LogsTableSortField) => void;
   selectedColumns?: Array<string> | undefined;
   focusedRowIndex?: number | undefined;
+  getEntityRoute?:
+    | ((log: Log, resolvedEntityType?: ServiceType) => Route | URL | undefined)
+    | undefined;
   getTraceRoute?:
     | ((traceId: string, log: Log) => Route | URL | undefined)
     | undefined;
@@ -439,6 +444,11 @@ interface LogsTableRowProps {
   language: string;
   translatorRef: MutableRefObject<Translator>;
   onRowClick: (log: Log, rowId: string) => void;
+  hasGetEntityRoute: boolean;
+  getEntityRoute: (
+    log: Log,
+    resolvedEntityType?: ServiceType,
+  ) => Route | URL | undefined;
   hasGetTraceRoute: boolean;
   getTraceRoute: (traceId: string, log: Log) => Route | URL | undefined;
   hasGetSpanRoute: boolean;
@@ -472,6 +482,8 @@ export const LogsTableRow: MemoExoticComponent<
     language,
     translatorRef,
     onRowClick,
+    hasGetEntityRoute,
+    getEntityRoute,
     hasGetTraceRoute,
     getTraceRoute,
     hasGetSpanRoute,
@@ -493,6 +505,16 @@ export const LogsTableRow: MemoExoticComponent<
     resourceMaps: resourceEntityMaps,
     entityNameMap,
   });
+  const resolvedEntityType: ServiceType | undefined = getLogEntityType({
+    primaryEntityId,
+    primaryEntityType: log.primaryEntityType,
+    serviceMap,
+    resourceMaps: resourceEntityMaps,
+    entityNameMap,
+  });
+  const entityRoute: Route | URL | undefined = hasGetEntityRoute
+    ? getEntityRoute(log, resolvedEntityType)
+    : undefined;
   const serviceName: string =
     entityDisplay.name || translator.translateText("Unknown") || "";
   const serviceColor: string = entityDisplay.color || "#94a3b8";
@@ -643,9 +665,28 @@ export const LogsTableRow: MemoExoticComponent<
                     style={{ backgroundColor: serviceColor }}
                     aria-hidden="true"
                   />
-                  <span className="truncate" title={serviceTitle}>
-                    {serviceName}
-                  </span>
+                  {entityRoute ? (
+                    <span
+                      className="min-w-0 truncate"
+                      onClick={(event: React.MouseEvent<HTMLSpanElement>) => {
+                        event.stopPropagation();
+                      }}
+                    >
+                      <Link
+                        to={entityRoute}
+                        className="truncate hover:text-indigo-600 hover:underline"
+                        title={serviceTitle}
+                        isTitleTranslated={true}
+                        dataTestId="logs-table-entity-link"
+                      >
+                        {serviceName}
+                      </Link>
+                    </span>
+                  ) : (
+                    <span className="truncate" title={serviceTitle}>
+                      {serviceName}
+                    </span>
+                  )}
                 </div>
               </td>
             );
@@ -882,6 +923,25 @@ const LogsTable: FunctionComponent<LogsTableProps> = (
   ) => Route | URL | undefined = useCallback(
     (spanId: string, log: Log): Route | URL | undefined => {
       return getSpanRouteRef.current?.(spanId, log);
+    },
+    [],
+  );
+
+  const getEntityRouteRef: MutableRefObject<
+    | ((log: Log, resolvedEntityType?: ServiceType) => Route | URL | undefined)
+    | undefined
+  > = useRef<
+    | ((log: Log, resolvedEntityType?: ServiceType) => Route | URL | undefined)
+    | undefined
+  >(props.getEntityRoute);
+  getEntityRouteRef.current = props.getEntityRoute;
+
+  const stableGetEntityRoute: (
+    log: Log,
+    resolvedEntityType?: ServiceType,
+  ) => Route | URL | undefined = useCallback(
+    (log: Log, resolvedEntityType?: ServiceType): Route | URL | undefined => {
+      return getEntityRouteRef.current?.(log, resolvedEntityType);
     },
     [],
   );
@@ -1256,6 +1316,7 @@ const LogsTable: FunctionComponent<LogsTableProps> = (
   }
 
   const hasResolveSpanRoute: boolean = Boolean(props.resolveSpanRoute);
+  const hasGetEntityRoute: boolean = Boolean(props.getEntityRoute);
   const hasGetTraceRoute: boolean = Boolean(props.getTraceRoute);
   const hasGetSpanRoute: boolean = Boolean(props.getSpanRoute);
   const hasGetLogLink: boolean = Boolean(props.getLogLink);
@@ -1285,6 +1346,8 @@ const LogsTable: FunctionComponent<LogsTableProps> = (
         language={translator.language}
         translatorRef={translatorRef}
         onRowClick={handleRowClick}
+        hasGetEntityRoute={hasGetEntityRoute}
+        getEntityRoute={stableGetEntityRoute}
         hasGetTraceRoute={hasGetTraceRoute}
         getTraceRoute={stableGetTraceRoute}
         hasGetSpanRoute={hasGetSpanRoute}

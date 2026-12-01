@@ -328,6 +328,7 @@ const PodmanHostContainerDetail: FunctionComponent<
           }
         >
           <DashboardLogsViewer
+            offersCreateMonitor={true}
             id={`podman-container-logs-${containerName}`}
             savedViewScope={buildSavedViewScope(
               SavedViewScopeKind.PodmanContainer,

@@ -76,6 +76,7 @@ const DockerHostTraces: FunctionComponent<
        * host.name) but show the host's friendly name on the locked chip.
        */}
       <TracesViewer
+        offersCreateMonitor={true}
         attributeFilters={{
           "resource.host.name": host.hostIdentifier,
         }}

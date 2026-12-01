@@ -109,6 +109,7 @@ const StorageArrayLogs: FunctionComponent<
        * OTel key.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`storage-array-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.StorageArray,
