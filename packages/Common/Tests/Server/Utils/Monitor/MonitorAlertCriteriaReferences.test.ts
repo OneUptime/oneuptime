@@ -435,4 +435,112 @@ describe("MonitorAlert drops criteria references the project cannot use", () => 
       );
     },
   );
+
+  it("skips alert creation when a template expression renders to blank or whitespace", async () => {
+    const instance: MonitorCriteriaInstance = criteriaInstance({});
+    instance.data!.alerts = [
+      {
+        id: "blank-rendered-alert-template",
+        title: "   {{responseBody}}   ",
+        description: "Ping recovery criteria with blank rendered title.",
+        alertSeverityId: SEVERITY_ID,
+        autoResolveAlert: false,
+      },
+    ];
+
+    const websiteMonitor: Monitor = monitor();
+    websiteMonitor.monitorType = MonitorType.Website;
+
+    const responseWithEmptyBody: ProbeMonitorResponse = {
+      projectId: PROJECT_ID,
+      monitorId: MONITOR_ID,
+      monitoredAt: new Date("2026-09-23T03:33:00.000Z"),
+      responseBody: "   ",
+    } as unknown as ProbeMonitorResponse;
+
+    const evaluationSummary: MonitorEvaluationSummary = {
+      evaluatedAt: new Date("2026-09-23T03:33:00.000Z"),
+      criteriaResults: [],
+      events: [],
+    };
+
+    await MonitorAlert.criteriaMetCreateAlertsAndUpdateMonitorStatus({
+      criteriaInstance: instance,
+      monitor: websiteMonitor,
+      dataToProcess: responseWithEmptyBody,
+      rootCause: "Device recovered",
+      autoResolveCriteriaInstanceIdAlertIdsDictionary: NO_AUTO_RESOLVE,
+      evaluationSummary: evaluationSummary,
+      props: {},
+    });
+
+    expect(createdAlerts).toHaveLength(0);
+    expect(evaluationSummary.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "alert-skipped",
+          message:
+            "Skipped creating an alert because the alert title is blank.",
+        }),
+      ]),
+    );
+  });
+
+  it("skips multiple blank alert templates cleanly even when evaluationSummary is omitted", async () => {
+    const instance: MonitorCriteriaInstance = criteriaInstance({});
+    instance.data!.alerts = [
+      {
+        id: "blank-1",
+        title: "",
+        description: "First blank alert.",
+        alertSeverityId: SEVERITY_ID,
+        autoResolveAlert: false,
+      },
+      {
+        id: "blank-2",
+        title: "   \t  ",
+        description: "Second blank alert.",
+        alertSeverityId: SEVERITY_ID,
+        autoResolveAlert: false,
+      },
+    ];
+
+    await expect(
+      MonitorAlert.criteriaMetCreateAlertsAndUpdateMonitorStatus({
+        criteriaInstance: instance,
+        monitor: monitor(),
+        dataToProcess: dataToProcess,
+        rootCause: "Latency is above 1s",
+        autoResolveCriteriaInstanceIdAlertIdsDictionary: NO_AUTO_RESOLVE,
+        props: {},
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(createdAlerts).toHaveLength(0);
+    expect(
+      (logger.error as unknown as jest.Mock).mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return String(call[0]).includes("rendered alert title is blank");
+        },
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("still creates an alert when the title has surrounding whitespace around real text", async () => {
+    const instance: MonitorCriteriaInstance = criteriaInstance({});
+    instance.data!.alerts = [
+      {
+        id: "padded-title-alert",
+        title: "  High latency detected  ",
+        description: "Valid title with whitespace padding.",
+        alertSeverityId: SEVERITY_ID,
+        autoResolveAlert: false,
+      },
+    ];
+
+    await openAlert(instance);
+
+    expect(createdAlerts).toHaveLength(1);
+    expect(createdAlerts[0]!.title?.trim()).toBe("High latency detected");
+  });
 });
