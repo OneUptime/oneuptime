@@ -70696,5 +70696,18 @@
   "Next year": "Nächstes Jahr",
   "Open date and time picker": "Datums- und Uhrzeitauswahl öffnen",
   "Open date picker": "Datumsauswahl öffnen",
-  "Previous year": "Vorheriges Jahr"
+  "Previous year": "Vorheriges Jahr",
+  "Added by admin · Unverified": "Vom Administrator hinzugefügt · Nicht verifiziert",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "Ein Administrator hat diese Telefonnummer hinzugefügt. Geben Sie den Verifizierungscode ein, um sie zu bestätigen, oder entfernen Sie sie, falls sie unerwartet ist.",
+  "Notification method updated": "Benachrichtigungsmethode aktualisiert",
+  "Added by admin · Active (Unverified)": "Vom Administrator hinzugefügt · Aktiv (Nicht verifiziert)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Darf gemäß der selbstgehosteten Richtlinie Ihres Servers bereits vor der Verifizierung Bereitschaftsalarme empfangen.",
+  "Added by admin · Waiting for {{name}} to verify": "Vom Administrator hinzugefügt · Wartet auf Verifizierung durch {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Ihr Server erlaubt es, dass von Administratoren hinzugefügte SMS- und Anrufnummern bereits vor der Verifizierung Bereitschaftsbenachrichtigungen empfangen und als nicht verifiziert gekennzeichnet bleiben. E-Mail und WhatsApp warten weiterhin auf die Verifizierung durch {{name}}. Push-Geräte, Telegram und Webhooks muss {{name}} auf dem eigenen Gerät einrichten.",
+  "Replace {{methodType}} method": "{{methodType}}-Methode ersetzen",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Ersetzt {{identifier}} und richtet die bestehenden Benachrichtigungsregeln von {{name}} auf den neuen Wert aus. {{name}} wird per E-Mail über diese Änderung informiert.",
+  "New phone number": "Neue Telefonnummer",
+  "New email address": "Neue E-Mail-Adresse",
+  "Include the country code, for example +15551234567.": "Geben Sie die Ländervorwahl an, zum Beispiel +15551234567.",
+  "Enter the replacement email address.": "Geben Sie die neue E-Mail-Adresse ein."
 }

@@ -1,4 +1,5 @@
 import UserMiddleware from "../Middleware/UserAuthorization";
+import GlobalConfigService from "../Services/GlobalConfigService";
 import UserNotificationMethodAdminService, {
   AdminNotificationMethodDeletionPreview,
   AdminNotificationMethodView,
@@ -201,6 +202,8 @@ function serializeMethod(method: AdminNotificationMethodView): JSONObject {
     methodType: method.methodType,
     maskedIdentifier: method.maskedIdentifier,
     isVerified: method.isVerified,
+    isAddedByAdmin: Boolean(method.isAddedByAdmin),
+    isUsableUnverified: Boolean(method.isUsableUnverified),
     isAdminAddable: method.isAdminAddable,
     createdAt: method.createdAt ? method.createdAt.toISOString() : undefined,
   };
@@ -247,8 +250,18 @@ router.get(
           userId: userId,
         });
 
+      let allowUnverifiedAdminPhoneNotifications: boolean = false;
+      try {
+        allowUnverifiedAdminPhoneNotifications =
+          await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+      } catch {
+        allowUnverifiedAdminPhoneNotifications = false;
+      }
+
       return Response.sendJsonObjectResponse(req, res, {
         methods: methods.map(serializeMethod),
+        allowUnverifiedAdminPhoneNotifications:
+          allowUnverifiedAdminPhoneNotifications,
       });
     } catch (err) {
       next(err);
@@ -458,6 +471,56 @@ router.delete(
       });
 
       return Response.sendEmptySuccessResponse(req, res);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/*
+ * Replace an existing Email, SMS, Call or WhatsApp notification method with a
+ * new value while keeping any rules pointing at it intact.
+ */
+router.put(
+  "/user-notification-method-admin/user/:userId/:methodType/:methodId",
+  UserMiddleware.getUserMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const databaseProps: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      const projectId: ObjectID =
+        CommonAPI.assertAuthenticatedProjectMember(databaseProps);
+
+      assertHasAnyPermission(databaseProps, MANAGE_PERMISSIONS);
+
+      const userId: ObjectID = readObjectIdParam(req, "userId");
+
+      await assertUserBelongsToProject(userId, projectId);
+
+      const methodId: ObjectID = readObjectIdParam(req, "methodId");
+      const value: string = readStringFromBody(req, "value");
+
+      const replaced: AdminNotificationMethodView =
+        await UserNotificationMethodAdminService.replaceMethodForUser({
+          projectId: projectId,
+          targetUserId: userId,
+          actorUserId: databaseProps.userId,
+          methodType: (req.params["methodType"] as string) || "",
+          methodId: methodId,
+          value: value,
+          props: databaseProps,
+        });
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        serializeMethod(replaced),
+      );
     } catch (err) {
       next(err);
     }

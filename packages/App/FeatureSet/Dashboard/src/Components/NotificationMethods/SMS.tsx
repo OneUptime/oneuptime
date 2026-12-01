@@ -6,6 +6,8 @@ import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionB
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import User from "Common/UI/Utils/User";
@@ -194,6 +196,9 @@ const SMS: () => JSX.Element = (): ReactElement => {
           },
         ]}
         showRefreshButton={true}
+        selectMoreFields={{
+          isAddedByAdmin: true,
+        }}
         filters={[]}
         columns={[
           {
@@ -208,7 +213,24 @@ const SMS: () => JSX.Element = (): ReactElement => {
               isVerified: true,
             },
             title: "Verified",
-            type: FieldType.Boolean,
+            type: FieldType.Element,
+            getElement: (item: UserSMS): ReactElement => {
+              if (item.isVerified) {
+                return <Pill text="Verified" tone={PillTone.Success} />;
+              }
+
+              if (item.isAddedByAdmin) {
+                return (
+                  <Pill
+                    text="Added by admin · Unverified"
+                    tone={PillTone.Warning}
+                    tooltip="An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected."
+                  />
+                );
+              }
+
+              return <Pill text="Unverified" tone={PillTone.Neutral} />;
+            },
           },
         ]}
       />

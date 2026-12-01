@@ -70696,5 +70696,18 @@
   "Next year": "Næste år",
   "Open date and time picker": "Åbn dato- og tidspunktsvælger",
   "Open date picker": "Åbn datovælger",
-  "Previous year": "Forrige år"
+  "Previous year": "Forrige år",
+  "Added by admin · Unverified": "Tilføjet af administrator · Ikke bekræftet",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "En administrator har tilføjet dette telefonnummer. Indtast bekræftelseskoden for at bekræfte det, eller fjern det, hvis det er uventet.",
+  "Notification method updated": "Notifikationsmetode opdateret",
+  "Added by admin · Active (Unverified)": "Tilføjet af administrator · Aktiv (Ikke bekræftet)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Tilladt at modtage vagtalarmer før bekræftelse i henhold til din servers self-hosted politik.",
+  "Added by admin · Waiting for {{name}} to verify": "Tilføjet af administrator · Afventer bekræftelse fra {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Din server tillader, at SMS- og opkaldsnumre tilføjet af administratorer modtager vagtnotifikationer før bekræftelse, mens de vises som ikke bekræftet. E-mail og WhatsApp afventer stadig bekræftelse fra {{name}}. Push-enheder, Telegram og webhooks skal opsættes af {{name}} på egen enhed.",
+  "Replace {{methodType}} method": "Erstat {{methodType}}-metode",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Erstatter {{identifier}} og bevarer {{name}}s eksisterende notifikationsregler rettet mod den nye værdi. {{name}} får en e-mail om denne ændring.",
+  "New phone number": "Nyt telefonnummer",
+  "New email address": "Ny e-mailadresse",
+  "Include the country code, for example +15551234567.": "Inkluder landekoden, for eksempel +15551234567.",
+  "Enter the replacement email address.": "Indtast den nye e-mailadresse."
 }

@@ -70696,5 +70696,18 @@
   "Next year": "Próximo ano",
   "Open date and time picker": "Abrir seletor de data e hora",
   "Open date picker": "Abrir seletor de data",
-  "Previous year": "Ano anterior"
+  "Previous year": "Ano anterior",
+  "Added by admin · Unverified": "Adicionado pelo administrador · Não verificado",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "Um administrador adicionou este número de telefone. Digite o código de verificação para confirmá-lo ou remova-o se for inesperado.",
+  "Notification method updated": "Método de notificação atualizado",
+  "Added by admin · Active (Unverified)": "Adicionado pelo administrador · Ativo (Não verificado)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Autorizado a receber alertas de plantão antes da verificação conforme a política auto-hospedada do seu servidor.",
+  "Added by admin · Waiting for {{name}} to verify": "Adicionado pelo administrador · Aguardando verificação de {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Seu servidor permite que números de SMS e chamada adicionados por administradores recebam notificações de plantão antes da verificação, mantendo o rótulo de não verificado. E-mail e WhatsApp ainda aguardam a verificação de {{name}}. Dispositivos push, Telegram e webhooks precisam ser configurados por {{name}} no próprio dispositivo.",
+  "Replace {{methodType}} method": "Substituir método de {{methodType}}",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Substitui {{identifier}} e mantém as regras de notificação existentes de {{name}} apontando para o novo valor. {{name}} receberá um e-mail sobre esta alteração.",
+  "New phone number": "Novo número de telefone",
+  "New email address": "Novo endereço de e-mail",
+  "Include the country code, for example +15551234567.": "Inclua o código do país, por exemplo +15551234567.",
+  "Enter the replacement email address.": "Digite o endereço de e-mail substituto."
 }

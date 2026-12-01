@@ -109,6 +109,7 @@ const getItemMock: MockFunction = getJestMockFunction();
 const getCommonHeadersMock: MockFunction = getJestMockFunction();
 const apiGetMock: MockFunction = getJestMockFunction();
 const apiPostMock: MockFunction = getJestMockFunction();
+const apiPutMock: MockFunction = getJestMockFunction();
 const apiDeleteMock: MockFunction = getJestMockFunction();
 
 let pendingRequestCount: number = 0;
@@ -153,6 +154,9 @@ jest.mock("../../../UI/Utils/API/API", () => {
       },
       post: (...args: Array<any>) => {
         return trackRequest(apiPostMock(...args));
+      },
+      put: (...args: Array<any>) => {
+        return trackRequest(apiPutMock(...args));
       },
       delete: (...args: Array<any>) => {
         return trackRequest(apiDeleteMock(...args));
@@ -794,6 +798,7 @@ beforeEach((): void => {
   getCommonHeadersMock.mockReset();
   apiGetMock.mockReset();
   apiPostMock.mockReset();
+  apiPutMock.mockReset();
   apiDeleteMock.mockReset();
 
   getListMock.mockImplementation((data: any) => {
@@ -836,6 +841,9 @@ beforeEach((): void => {
   respondWithMethods([VERIFIED_EMAIL, UNVERIFIED_SMS, WEBHOOK]);
 
   apiPostMock.mockResolvedValue(
+    new HTTPResponse<JSONObject>(200, {}, {}) as never,
+  );
+  apiPutMock.mockResolvedValue(
     new HTTPResponse<JSONObject>(200, {}, {}) as never,
   );
   apiDeleteMock.mockResolvedValue(
@@ -1260,7 +1268,7 @@ describe("removing a method", () => {
       );
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
@@ -1336,7 +1344,7 @@ describe("removing a method", () => {
       );
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     await waitForSettled();
 
@@ -1530,7 +1538,7 @@ describe("no unmasked identifier reaches the DOM", () => {
   test("the removal confirmation names the mask, not the value", async () => {
     const container: HTMLElement = await renderPage();
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     await waitForSettled();
 
@@ -1887,7 +1895,7 @@ describe("the deletion preview's arithmetic", () => {
       isTruncated: false,
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
@@ -1911,7 +1919,7 @@ describe("the deletion preview's arithmetic", () => {
       isTruncated: false,
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
@@ -1938,7 +1946,7 @@ describe("the deletion preview's arithmetic", () => {
       isTruncated: false,
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     await screen.findByTestId("deletion-preview");
 
@@ -1964,7 +1972,7 @@ describe("the deletion preview's arithmetic", () => {
       isTruncated: true,
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
@@ -1982,7 +1990,7 @@ describe("the deletion preview's arithmetic", () => {
     // A 200 whose body has none of the counts in it.
     respondWithDeletionImpact({ methods: [] });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     await waitForSettled();
 
@@ -2208,7 +2216,10 @@ describe("who gets the controls", () => {
      */
     expect(screen.getByText("Add notification method")).toBeInTheDocument();
     expect(
-      within(rowFor(MASKED_EMAIL)).getByText("Remove"),
+      within(rowFor(MASKED_EMAIL)).getByText("Replace"),
+    ).toBeInTheDocument();
+    expect(
+      within(rowFor(MASKED_WEBHOOK)).getByText("Remove"),
     ).toBeInTheDocument();
   });
 
@@ -2297,8 +2308,8 @@ describe("each row's actions: one button and a ⋯ menu", () => {
 
     const menu: HTMLElement = openRowMenu(row);
 
-    // Remove is everything else, and so the whole menu - and its last item.
-    expect(menuItemLabels(menu)).toEqual(["Remove"]);
+    // Replace and Remove sit in the menu, with Remove last in red.
+    expect(menuItemLabels(menu)).toEqual(["Replace", "Remove"]);
 
     const removeItem: HTMLElement = within(menu).getByRole("menuitem", {
       name: "Remove",
@@ -2316,26 +2327,33 @@ describe("each row's actions: one button and a ⋯ menu", () => {
     expect(row.contains(menu)).toBe(false);
   });
 
-  test("a verified row keeps Remove as its one button, in red, with no ⋯ menu", async () => {
+  test("a verified replaceable row shows Replace with Remove in the ⋯ menu, while a non-replaceable row keeps Remove as its lone red button", async () => {
     await renderPage();
 
-    for (const masked of [MASKED_EMAIL, MASKED_WEBHOOK]) {
-      const row: HTMLElement = rowFor(masked);
+    const emailRow: HTMLElement = rowFor(MASKED_EMAIL);
+    expect(rowButtonLabels(emailRow)).toEqual(["Replace"]);
+    const emailMenu: HTMLElement = openRowMenu(emailRow);
+    expect(menuItemLabels(emailMenu)).toEqual(["Remove"]);
+    expect(
+      within(emailMenu).getByRole("menuitem", { name: "Remove" }),
+    ).toHaveClass("text-red-600");
+    closeRowMenu(emailMenu);
 
-      expect(rowButtonLabels(row)).toEqual(["Remove"]);
-      expect(moreButtonFor(row)).toBeNull();
+    const webhookRow: HTMLElement = rowFor(MASKED_WEBHOOK);
 
-      const removeButton: HTMLElement = within(row).getByRole("button", {
-        name: "Remove",
-      });
+    expect(rowButtonLabels(webhookRow)).toEqual(["Remove"]);
+    expect(moreButtonFor(webhookRow)).toBeNull();
 
-      /*
-       * Still reads as destructive on its own: a red outline, as the row's
-       * raw button had before.
-       */
-      expect(removeButton).toHaveClass("text-red-700");
-      expect(removeButton).toHaveClass("border-red-700");
-    }
+    const removeButton: HTMLElement = within(webhookRow).getByRole("button", {
+      name: "Remove",
+    });
+
+    /*
+     * Still reads as destructive on its own: a red outline, as the row's
+     * raw button had before.
+     */
+    expect(removeButton).toHaveClass("text-red-700");
+    expect(removeButton).toHaveClass("border-red-700");
   });
 
   test("opening the ⋯ menu, or closing it unused, removes nothing", async () => {
@@ -2484,34 +2502,34 @@ describe("each row's actions: one button and a ⋯ menu", () => {
 
     await waitForSettled();
 
-    // The same for a lone Remove button, whose confirmation also fetches.
-    const emailRow: HTMLElement = rowFor(MASKED_EMAIL);
+    // The same for a lone Remove button (on a non-replaceable webhook row), whose confirmation also fetches.
+    const webhookRow: HTMLElement = rowFor(MASKED_WEBHOOK);
 
-    clickButton(emailRow, "Remove");
+    clickButton(webhookRow, "Remove");
 
     await waitForSettled();
 
     expect(
-      within(modal()).getByText("Remove this email method?"),
+      within(modal()).getByText("Remove this webhook method?"),
     ).toBeInTheDocument();
 
-    const removeButton: HTMLElement = within(emailRow).getByRole("button", {
+    const removeButton: HTMLElement = within(webhookRow).getByRole("button", {
       name: "Remove",
     });
 
     expect(removeButton).toBeEnabled();
-    expect(emailRow.querySelector(".animate-spin")).toBeNull();
+    expect(webhookRow.querySelector(".animate-spin")).toBeNull();
 
     fireEvent.click(within(modal()).getByText("Cancel"));
 
     await waitForSettled();
 
-    clickButton(emailRow, "Remove");
+    clickButton(webhookRow, "Remove");
 
     await waitForSettled();
 
     expect(
-      within(modal()).getByText("Remove this email method?"),
+      within(modal()).getByText("Remove this webhook method?"),
     ).toBeInTheDocument();
     expect(apiDeleteMock).not.toHaveBeenCalled();
   });
@@ -2993,5 +3011,69 @@ describe("a method's identifier reads the way it is written", () => {
 
     expect(text).toContain(`to ${MASKED_PHONE}.`);
     expect(text).not.toMatch(/[\u2066-\u2069]/);
+  });
+});
+
+describe("replacing a method and admin-added phone verification policy", () => {
+  test("Replace submits PUT to the admin endpoint with the new value and refreshes the list", async () => {
+    await renderPage();
+
+    clickButton(rowFor(MASKED_EMAIL), "Replace");
+
+    const dialog: HTMLElement = modal();
+    expect(dialog.textContent).toContain(MASKED_EMAIL);
+
+    const input: HTMLElement =
+      within(dialog).getByPlaceholderText("you@company.com");
+    fireEvent.change(input, { target: { value: "new.jane@example.com" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace" }));
+
+    await waitFor((): void => {
+      expect(apiPutMock).toHaveBeenCalledTimes(1);
+    });
+
+    const callArg: { url: { toString: () => string }; data: JSONObject } =
+      apiPutMock.mock.calls[0]![0] as {
+        url: { toString: () => string };
+        data: JSONObject;
+      };
+    expect(String(callArg.url)).toContain(
+      `/user-notification-method-admin/user/${TARGET_USER_ID_STRING}/Email/${EMAIL_METHOD_ID}`,
+    );
+    expect(callArg.data).toEqual({ value: "new.jane@example.com" });
+  });
+
+  test("shows Added by admin · Active (Unverified) when the server marks an admin-added phone usable unverified", async () => {
+    respondWithMethods([
+      {
+        ...UNVERIFIED_SMS,
+        isAddedByAdmin: true,
+        isUsableUnverified: true,
+      },
+    ]);
+
+    await renderPage();
+
+    const smsRow: HTMLElement = rowFor(MASKED_PHONE);
+    expect(smsRow.textContent).toContain(
+      "Added by admin · Active (Unverified)",
+    );
+  });
+
+  test("shows Added by admin · Waiting for owner to verify when policy requires verification", async () => {
+    respondWithMethods([
+      {
+        ...UNVERIFIED_SMS,
+        isAddedByAdmin: true,
+        isUsableUnverified: false,
+      },
+    ]);
+
+    await renderPage();
+
+    const smsRow: HTMLElement = rowFor(MASKED_PHONE);
+    expect(smsRow.textContent).toContain(
+      `Added by admin · Waiting for ${TARGET_USER_FIRST_NAME} to verify`,
+    );
   });
 });

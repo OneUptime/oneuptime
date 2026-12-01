@@ -7,6 +7,7 @@ import {
   applyScimUserPatch,
   getAccountEmail,
   getAccountName,
+  getAccountPhone,
   getChangedScimUserAttributes,
   getRecordDataOfScimUserResource,
   getScimUserResourceOfAccount,
@@ -870,5 +871,73 @@ describe("getChangedScimUserAttributes", () => {
         after: { displayName: "" },
       }),
     ).toEqual(["displayName"]);
+  });
+});
+
+describe("phoneNumbers support (RFC 7643)", () => {
+  test("reads, persists, and round-trips phoneNumbers from POST/PUT and PATCH", () => {
+    const resource: ScimUserResource = readScimUserResource({
+      userName: "dana.scully@example.com",
+      phoneNumbers: [
+        { value: "+14155550101", type: "work", primary: true },
+        { value: "+14155550102", type: "mobile" },
+      ],
+    });
+
+    expect(resource.phoneNumbers).toEqual([
+      { value: "+14155550101", type: "work", primary: true },
+      { value: "+14155550102", type: "mobile" },
+    ]);
+
+    const rendered: JSONObject = roundTrip(resource);
+    expect(rendered["phoneNumbers"]).toEqual([
+      { value: "+14155550101", type: "work", primary: true },
+      { value: "+14155550102", type: "mobile" },
+    ]);
+
+    const patched: ScimUserResource = patch(resource, {
+      op: "replace",
+      path: 'phoneNumbers[type eq "work"].value',
+      value: "+14155550199",
+    });
+
+    expect(patched.phoneNumbers).toEqual([
+      { value: "+14155550199", type: "work", primary: true },
+      { value: "+14155550102", type: "mobile" },
+    ]);
+
+    expect(
+      getChangedScimUserAttributes({
+        before: resource,
+        after: patched,
+      }),
+    ).toEqual(["phoneNumbers"]);
+  });
+
+  test("getAccountPhone prefers primary, then work, then mobile, and skips invalid numbers gracefully", () => {
+    expect(
+      getAccountPhone({
+        phoneNumbers: [
+          { value: "+14155550102", type: "mobile" },
+          { value: "+14155550101", type: "work" },
+          { value: "+14155550103", type: "home", primary: true },
+        ],
+      })?.toString(),
+    ).toBe("+14155550103");
+
+    expect(
+      getAccountPhone({
+        phoneNumbers: [
+          { value: "ext 4421", type: "work", primary: true },
+          { value: "+447700900123", type: "mobile" },
+        ],
+      })?.toString(),
+    ).toBe("+447700900123");
+
+    expect(
+      getAccountPhone({
+        phoneNumbers: [{ value: "not-a-phone", type: "work" }],
+      }),
+    ).toBeNull();
   });
 });
