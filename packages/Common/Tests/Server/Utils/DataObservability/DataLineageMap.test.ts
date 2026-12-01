@@ -1926,4 +1926,355 @@ describe("which rows a map reads (DataLineageMapReader.read)", () => {
       request: {},
     });
   });
+
+  test("BI tool focus (dataBiConnectionId) isolates dashboards and filters biToolsOffTables", async () => {
+    const PBI_ID: string = uuidOf(710);
+    const MB_ID: string = uuidOf(711);
+
+    jest
+      .spyOn(DataObservabilityReadScope, "get")
+      .mockResolvedValue(
+        DataObservabilityReadScope.wholeProject(PROJECT_ID) as never,
+      );
+    jest.spyOn(DataLineageMapReader, "readBiToolsOffTables").mockResolvedValue([
+      {
+        dataBiConnectionId: PBI_ID,
+        name: "Power BI",
+        tool: "Power BI",
+        dashboardCount: 10,
+        summary: {
+          dashboards: 10,
+          dashboardsWithTables: 0,
+          dashboardsOnWatchedTables: 0,
+          unmatchedTables: 0,
+          unmatchedDatabases: [],
+          reason: "PowerBiScanNoTables",
+        },
+      },
+      {
+        dataBiConnectionId: MB_ID,
+        name: "Metabase",
+        tool: "Metabase",
+        dashboardCount: 5,
+        summary: {
+          dashboards: 5,
+          dashboardsWithTables: 5,
+          dashboardsOnWatchedTables: 0,
+          unmatchedTables: 3,
+          unmatchedDatabases: [],
+          reason: "DatabasesNotConnected",
+        },
+      },
+    ] as never);
+    jest.spyOn(DataLineageMapReader, "readFocus").mockResolvedValue({
+      dataAssetIds: [],
+      dataPipelineIds: [],
+      dataDashboardIds: [],
+      dataBiConnectionId: MB_ID,
+      isTruncated: false,
+    });
+    const buildSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DataLineageMapReader, "build")
+      .mockImplementation((async (data: {
+        details: {
+          readDashboards: (
+            args: unknown,
+          ) => Promise<{ dashboards: Array<unknown>; total: number }>;
+        };
+      }) => {
+        // Verify other BI tools' dashboards on shared tables are suppressed.
+        const otherDashboards: { dashboards: Array<unknown>; total: number } =
+          await data.details.readDashboards({
+            dataAssetIds: [uuidOf(712)],
+            limit: 10,
+          });
+
+        expect(otherDashboards).toEqual({ dashboards: [], total: 0 });
+
+        return { nodes: [], edges: [], isTruncated: false };
+      }) as never);
+
+    const map: DataLineageMap = await DataLineageMapReader.read({
+      projectId: PROJECT_ID,
+      now: NOW,
+      reader: MEMBER_PROPS,
+      request: { dataBiConnectionId: MB_ID },
+    });
+
+    expect(buildSpy).toHaveBeenCalledTimes(1);
+    expect(
+      map.biToolsOffTables?.map(
+        (tool: { dataBiConnectionId: string }): string => {
+          return tool.dataBiConnectionId;
+        },
+      ),
+    ).toEqual([MB_ID]);
+  });
+});
+
+describe("multi-BI-tool fairness, BI tool focus, search parity, and bi-connections route", () => {
+  const WHOLE: DataObservabilityScope =
+    DataObservabilityReadScope.wholeProject(PROJECT_ID);
+  const TABLE_A: string = uuidOf(801);
+  const TABLE_B: string = uuidOf(802);
+
+  function makeDashboard(data: {
+    id: number;
+    name: string;
+    tableCount?: number;
+  }): DataDashboard {
+    const model: DataDashboard = new DataDashboard();
+
+    model._id = uuidOf(850 + data.id);
+    model.name = data.name;
+    model.tableCount = data.tableCount ?? 0;
+    model.dataAssets = [];
+
+    return model;
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("whole-project readBiDashboards interleaves multiple BI connections so one large tool cannot starve others", async () => {
+    const connA: DataBiConnection = new DataBiConnection();
+    const connB: DataBiConnection = new DataBiConnection();
+
+    connA._id = uuidOf(810);
+    connB._id = uuidOf(811);
+
+    jest
+      .spyOn(DataBiConnectionService, "findBy")
+      .mockResolvedValue([connA, connB] as never);
+    const dashboardRead: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DataDashboardService, "findBy")
+      .mockImplementation((async (findBy: FindCall) => {
+        const connId: string = String(findBy.query["dataBiConnectionId"]);
+
+        if (connId === connA._id) {
+          return [
+            makeDashboard({ id: 1, name: "PBI 1", tableCount: 2 }),
+            makeDashboard({ id: 2, name: "PBI 2", tableCount: 2 }),
+          ];
+        }
+
+        return [
+          makeDashboard({ id: 3, name: "Metabase 1", tableCount: 1 }),
+          makeDashboard({ id: 4, name: "Metabase 2", tableCount: 1 }),
+        ];
+      }) as never);
+
+    const rows: Array<DataLineageMapDashboardRow> =
+      await DataLineageMapReader.getDatabaseFlowReader(PROJECT_ID)
+        .readBiDashboards!(3);
+
+    expect(
+      rows.map((row: DataLineageMapDashboardRow): string => {
+        return row.name;
+      }),
+    ).toEqual(["PBI 1", "Metabase 1", "PBI 2"]);
+    expect(dashboardRead).toHaveBeenCalledTimes(2);
+  });
+
+  test("readFocus with dataBiConnectionId reads that connection's dashboards and narrows to readable tables", async () => {
+    const BI_ID: string = uuidOf(820);
+    const ownedAsset: DataAsset = new DataAsset();
+    const forbiddenAsset: DataAsset = new DataAsset();
+    const board: DataDashboard = new DataDashboard();
+
+    ownedAsset._id = TABLE_A;
+    forbiddenAsset._id = TABLE_B;
+    board._id = uuidOf(821);
+    board.dataAssets = [ownedAsset, forbiddenAsset];
+
+    jest
+      .spyOn(DataDashboardService, "findBy")
+      .mockResolvedValue([board] as never);
+    jest
+      .spyOn(DataObservabilityReadScope, "getReadableIds")
+      .mockResolvedValue(new Set([TABLE_A]));
+
+    const focus: DataLineageMapFocus = await DataLineageMapReader.readFocus({
+      projectId: PROJECT_ID,
+      scope: WHOLE,
+      request: { dataBiConnectionId: BI_ID },
+    });
+
+    expect(focus).toEqual({
+      dataAssetIds: [TABLE_A],
+      dataPipelineIds: [],
+      dataDashboardIds: [],
+      dataBiConnectionId: BI_ID,
+      isTruncated: false,
+    });
+
+    // Unnarrowed BI focus reads all dashboards of that connection (including upstream-only).
+    const read: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DataDashboardService, "findBy")
+      .mockResolvedValue([
+        makeDashboard({ id: 9, name: "Upstream Only" }),
+      ] as never);
+
+    const rows: Array<DataLineageMapDashboardRow> =
+      await DataLineageMapReader.getFocusedFlowReader(PROJECT_ID, {
+        ...focus,
+        dataAssetIds: [],
+      }).readBiDashboards!(10);
+
+    expect(
+      rows.map((row: DataLineageMapDashboardRow): string => {
+        return row.name;
+      }),
+    ).toEqual(["Upstream Only"]);
+    expect(String(callsOf(read)[0]!.query["dataBiConnectionId"])).toBe(BI_ID);
+
+    // Narrowed BI focus with no matching tables/dashboards returns empty instead of all dashboards.
+    read.mockClear();
+    expect(
+      await DataLineageMapReader.getFocusedFlowReader(PROJECT_ID, {
+        dataAssetIds: [],
+        dataPipelineIds: [],
+        dataDashboardIds: [],
+        dataBiConnectionId: BI_ID,
+        isBiConnectionNarrowed: true,
+        isTruncated: false,
+      }).readBiDashboards!(10),
+    ).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("search parity matches BI tool, dataset workspace, source display type, and pipeline jobNamespace", async () => {
+    const metabaseBoard: DataDashboard = new DataDashboard();
+
+    metabaseBoard._id = uuidOf(830);
+    metabaseBoard.name = "Weekly Sales";
+    metabaseBoard.tool = DataBiTool.Metabase;
+    metabaseBoard.dataAssets = [];
+    metabaseBoard.upstream = {
+      datasets: [
+        {
+          id: "looker:commerce/orders",
+          name: "Orders Explore",
+          workspace: "Commerce",
+          sources: [
+            {
+              type: "SQL Server",
+              engine: "sqlserver",
+              server: "sql01",
+              database: "Sales",
+              location: null,
+            },
+          ],
+        },
+      ],
+      sources: [],
+    };
+
+    jest.spyOn(DataDashboardService, "findBy").mockImplementation((async (
+      findBy: FindCall,
+    ) => {
+      if (findBy.query["tool"]) {
+        return [metabaseBoard];
+      }
+
+      if (findBy.query["upstream"]) {
+        return [metabaseBoard];
+      }
+
+      return [];
+    }) as never);
+
+    expect(
+      await DataLineageMapReader.readDashboardsNamedBy({
+        projectId: PROJECT_ID,
+        search: "metabase",
+      }),
+    ).toHaveLength(1);
+    expect(
+      await DataLineageMapReader.readDashboardsNamedBy({
+        projectId: PROJECT_ID,
+        search: "commerce",
+      }),
+    ).toHaveLength(1);
+    expect(
+      await DataLineageMapReader.readDashboardsNamedBy({
+        projectId: PROJECT_ID,
+        search: "SQL Server",
+      }),
+    ).toHaveLength(1);
+    // Still rejects raw engine codes and JSON keys.
+    expect(
+      await DataLineageMapReader.readDashboardsNamedBy({
+        projectId: PROJECT_ID,
+        search: "sqlserver",
+      }),
+    ).toHaveLength(0);
+
+    // Pipeline jobNamespace match in readFocus.
+    jest.spyOn(DataAssetService, "findBy").mockResolvedValue([] as never);
+    jest.spyOn(DataAssetUsageService, "findBy").mockResolvedValue([] as never);
+    jest.spyOn(DataDashboardService, "findBy").mockResolvedValue([] as never);
+
+    const pipe: DataPipeline = new DataPipeline();
+
+    pipe._id = uuidOf(835);
+    jest.spyOn(DataPipelineService, "findBy").mockImplementation((async (
+      findBy: FindCall,
+    ) => {
+      return findBy.query["jobNamespace"] ? [pipe] : [];
+    }) as never);
+
+    const focus: DataLineageMapFocus = await DataLineageMapReader.readFocus({
+      projectId: PROJECT_ID,
+      scope: WHOLE,
+      request: { search: "airflow-prod" },
+    });
+
+    expect(focus.dataPipelineIds).toEqual([uuidOf(835)]);
+  });
+
+  test("bi-connections route lists project BI connections without credentials for readers", async () => {
+    const conn: DataBiConnection = new DataBiConnection();
+
+    conn._id = uuidOf(840);
+    conn.name = "Analytics Looker";
+    conn.tool = DataBiTool.Looker;
+    conn.dashboardCount = 24;
+    conn.credentials = "secret-never-sent";
+
+    jest
+      .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
+      .mockResolvedValue(withPermission(Permission.ReadDataAsset));
+    jest
+      .spyOn(DataBiConnectionService, "findBy")
+      .mockResolvedValue([conn] as never);
+
+    const sent: Mock<(...args: Array<unknown>) => unknown> = jest.fn();
+    const next: Mock<(...args: Array<unknown>) => unknown> = jest.fn();
+
+    jest
+      .spyOn(Response, "sendJsonObjectResponse")
+      .mockImplementation(sent as never);
+
+    await handlerOf(DATA_OBSERVABILITY_API_ROUTES.biConnections)(
+      { body: {}, params: {} } as unknown as ExpressRequest,
+      {} as ExpressResponse,
+      next as unknown as NextFunction,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0]![2]).toEqual({
+      biConnections: [
+        {
+          dataBiConnectionId: uuidOf(840),
+          name: "Analytics Looker",
+          tool: "Looker",
+          dashboardCount: 24,
+        },
+      ],
+    });
+    expect(JSON.stringify(sent.mock.calls[0]![2])).not.toContain("secret");
+  });
 });
