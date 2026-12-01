@@ -670,6 +670,109 @@ export function ResponseInfoRow({
   );
 }
 
+export function ResponseMonitorsRow({
+  label,
+  monitors,
+  onPressMonitor,
+}: {
+  label: string;
+  monitors: Array<{ _id: string; name: string }>;
+  onPressMonitor: (monitorId: string) => void;
+}): React.JSX.Element {
+  const { theme } = useTheme();
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "flex-start",
+        gap: spacing.lg,
+        minHeight: 44,
+        paddingVertical: spacing.md,
+      }}
+    >
+      <Text
+        style={{
+          ...typography.subhead,
+          width: 96,
+          flexShrink: 0,
+          paddingTop: 2,
+          color: theme.colors.textSecondary,
+        }}
+      >
+        {label}
+      </Text>
+      <View
+        style={{
+          flex: 1,
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: spacing.xs,
+        }}
+      >
+        {monitors.map((monitor: { _id: string; name: string }) => {
+          if (!monitor._id) {
+            return (
+              <Text
+                key={monitor.name}
+                selectable
+                style={{
+                  ...typography.subhead,
+                  fontWeight: "500",
+                  color: theme.colors.textPrimary,
+                }}
+              >
+                {monitor.name}
+              </Text>
+            );
+          }
+
+          return (
+            <Pressable
+              key={monitor._id}
+              testID={`monitor-link-${monitor._id}`}
+              accessibilityRole="button"
+              accessibilityLabel={`Open monitor ${monitor.name}`}
+              onPress={() => {
+                onPressMonitor(monitor._id);
+              }}
+              style={({ pressed }: { pressed: boolean }): ViewStyle => {
+                return {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: spacing.sm,
+                  paddingVertical: spacing.xs,
+                  borderRadius: radius.sm,
+                  borderWidth: 1,
+                  borderColor: theme.colors.borderDefault,
+                  backgroundColor: pressed
+                    ? theme.colors.backgroundTertiary
+                    : theme.colors.backgroundPrimary,
+                };
+              }}
+            >
+              <Text
+                style={{
+                  ...typography.subhead,
+                  fontWeight: "600",
+                  color: theme.colors.actionPrimary,
+                }}
+              >
+                {monitor.name}
+              </Text>
+              <Ionicons
+                name="chevron-forward"
+                size={14}
+                color={theme.colors.actionPrimary}
+              />
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 /**
  * The shape of a detail page while it loads: header, guidance card with its
  * two buttons, and a section card, so nothing jumps when the data lands.

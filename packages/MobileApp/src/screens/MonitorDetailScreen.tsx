@@ -33,6 +33,7 @@ import {
   type MonitorRowStatus,
 } from "../utils/monitorHealth";
 import { toPlainText } from "../utils/text";
+import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import {
   getMonitorStatusColor,
   getMonitorStatusGuidance,
@@ -438,7 +439,12 @@ export default function MonitorDetailScreen({
       />
       <View
         testID="monitor-monitoring-controls"
-        style={{ marginBottom: spacing.lg }}
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: spacing.sm,
+          marginBottom: spacing.lg,
+        }}
       >
         <GradientButton
           testID="monitor-toggle-active-monitoring"
@@ -455,6 +461,37 @@ export default function MonitorDetailScreen({
           loading={togglingMonitoring}
           disabled={togglingMonitoring}
           onPress={handleToggleMonitoringPress}
+        />
+        <GradientButton
+          testID="monitor-open-web-button"
+          label="Open in Web"
+          accessibilityLabel="Open monitor in web browser"
+          icon="open-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            void openRecordInWeb({
+              kind: "monitor",
+              projectId,
+              recordId: monitorId,
+            });
+          }}
+        />
+        <GradientButton
+          testID="monitor-share-button"
+          label="Share"
+          accessibilityLabel="Share monitor link"
+          icon="share-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            void shareRecord({
+              kind: "monitor",
+              projectId,
+              recordId: monitorId,
+              title: monitor.name,
+            });
+          }}
         />
       </View>
       {guidance ? (

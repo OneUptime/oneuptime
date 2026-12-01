@@ -1194,3 +1194,58 @@ describe("The time of the last check", () => {
     expect(screen.getByText(monitoredAtText())).toBeTruthy();
   });
 });
+
+describe("Expandable and selectable failure cause", () => {
+  test("a long failure cause is selectable and expands/collapses on tap", async () => {
+    const longCause: string =
+      "TLS handshake failed while connecting to https://api.example.com/v2/health: " +
+      "certificate has expired on 2026-11-30T00:00:00Z and fallback verification against " +
+      "intermediate CA chain also returned X509_V_ERR_CERT_HAS_EXPIRED.";
+
+    await renderSummary("Website", [
+      probeWith({
+        ...ONLINE_WEBSITE,
+        isOnline: false,
+        failureCause: longCause,
+      }),
+    ]);
+
+    const causeText: ReturnType<typeof screen.getByTestId> = screen.getByTestId(
+      "monitor-failure-cause-text",
+    );
+    expect(causeText.props.selectable).toBe(true);
+    expect(causeText.props.numberOfLines).toBe(4);
+
+    const toggle: ReturnType<typeof screen.getByTestId> = screen.getByTestId(
+      "monitor-failure-cause-toggle",
+    );
+    expect(screen.getByText("Show more")).toBeTruthy();
+
+    await fireEvent.press(toggle);
+    expect(
+      screen.getByTestId("monitor-failure-cause-text").props.numberOfLines,
+    ).toBeUndefined();
+    expect(screen.getByText("Show less")).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId("monitor-failure-cause-toggle"));
+    expect(
+      screen.getByTestId("monitor-failure-cause-text").props.numberOfLines,
+    ).toBe(4);
+    expect(screen.getByText("Show more")).toBeTruthy();
+  });
+
+  test("a short failure cause stays selectable without showing a redundant toggle", async () => {
+    await renderSummary("Website", [
+      probeWith({
+        ...ONLINE_WEBSITE,
+        isOnline: false,
+        failureCause: "Connection refused",
+      }),
+    ]);
+
+    expect(
+      screen.getByTestId("monitor-failure-cause-text").props.selectable,
+    ).toBe(true);
+    expect(screen.queryByTestId("monitor-failure-cause-toggle")).toBeNull();
+  });
+});

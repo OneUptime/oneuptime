@@ -1,5 +1,5 @@
 import React from "react";
-import { Alert } from "react-native";
+import { Alert, Linking, Share } from "react-native";
 import {
   fireEvent,
   render,
@@ -1771,5 +1771,73 @@ describe("Paged as an observer", () => {
     });
     expect(markSeenMock).not.toHaveBeenCalled();
     expect(changeAlertStateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Alert triage links: monitor, Open in Web, and Share", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("tapping the linked monitor opens MonitorDetail and Open in Web / Share use alert URL", async () => {
+    const openUrlSpy: jest.SpyInstance = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+    const shareSpy: jest.SpyInstance = jest
+      .spyOn(Share, "share")
+      .mockResolvedValue({ action: Share.sharedAction });
+
+    mockAlertDetail.current = queryState<AlertItem | null>({
+      data: makeLoadedAlert({
+        title: "High CPU",
+        alertNumberWithPrefix: "ALT-12",
+        monitor: { _id: "mon-9", name: "api.example.com" },
+      }),
+    });
+    mockAlertStates.current = queryState<AlertState[]>({
+      data: [TRIAGE_STATE, ACKNOWLEDGED_STATE, RESOLVED_STATE],
+    });
+    mockAlertTimeline.current = queryState<StateTimelineItem[]>({ data: [] });
+    mockAlertFeed.current = queryState<FeedItem[]>({ data: [] });
+    mockAlertNotes.current = queryState<NoteItem[]>({ data: [] });
+
+    const parentNavigate: jest.Mock = jest.fn();
+    const customNav: AlertDetailProps["navigation"] = {
+      getParent: () => {
+        return { navigate: parentNavigate };
+      },
+    } as unknown as AlertDetailProps["navigation"];
+    const client: QueryClient = createTestQueryClient();
+
+    await render(<AlertDetailScreen route={route} navigation={customNav} />, {
+      wrapper: createQueryWrapper(client),
+    });
+
+    await fireEvent.press(screen.getByTestId("monitor-link-mon-9"));
+    expect(parentNavigate).toHaveBeenCalledWith("Monitors", {
+      screen: "MonitorDetail",
+      initial: false,
+      params: {
+        monitorId: "mon-9",
+        projectId: PROJECT_ID,
+      },
+    });
+
+    await fireEvent.press(screen.getByTestId("alert-open-web-button"));
+    await waitFor(() => {
+      expect(openUrlSpy).toHaveBeenCalledWith(
+        `https://oneuptime.com/dashboard/${PROJECT_ID}/alerts/${ALERT_ID}`,
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("alert-share-button"));
+    await waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "ALT-12: High CPU",
+          url: `https://oneuptime.com/dashboard/${PROJECT_ID}/alerts/${ALERT_ID}`,
+        }),
+      );
+    });
   });
 });

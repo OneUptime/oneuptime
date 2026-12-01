@@ -1,5 +1,5 @@
 import React from "react";
-import { Alert } from "react-native";
+import { Alert, Linking, Share } from "react-native";
 import {
   act,
   fireEvent,
@@ -447,9 +447,8 @@ describe("An incident that loaded", () => {
       screen.getByText("Checkout returns 500 for every request."),
     ).toBeTruthy();
     expect(screen.getByText("Monitors")).toBeTruthy();
-    expect(
-      screen.getByText("api.example.com, checkout.example.com"),
-    ).toBeTruthy();
+    expect(screen.getByText("api.example.com")).toBeTruthy();
+    expect(screen.getByText("checkout.example.com")).toBeTruthy();
   });
 
   test("an incident declared by hand renders without a monitor row rather than throwing", async () => {
@@ -2300,5 +2299,109 @@ describe("Paged as an observer", () => {
     });
     expect(markSeenMock).not.toHaveBeenCalled();
     expect(changeIncidentStateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Incident triage links: monitors, Open in Web, and Share", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("tapping an affected monitor opens MonitorDetail in the Monitors tab", async () => {
+    mockIncidentDetail.current = queryState<IncidentItem | null>({
+      data: makeLoadedIncident({
+        monitors: [
+          { _id: "mon-1", name: "api.example.com" },
+          { _id: "mon-2", name: "checkout.example.com" },
+        ],
+      }),
+    });
+    mockIncidentStates.current = queryState<IncidentState[]>({
+      data: [TRIAGE_STATE, ACKNOWLEDGED_STATE, RESOLVED_STATE],
+    });
+    mockIncidentTimeline.current = queryState<StateTimelineItem[]>({
+      data: [],
+    });
+    mockIncidentFeed.current = queryState<FeedItem[]>({ data: [] });
+    mockIncidentNotes.current = queryState<NoteItem[]>({ data: [] });
+
+    const parentNavigate: jest.Mock = jest.fn();
+    const customNav: React.ComponentProps<
+      typeof IncidentDetailScreen
+    >["navigation"] = {
+      getParent: () => {
+        return { navigate: parentNavigate };
+      },
+    } as unknown as React.ComponentProps<
+      typeof IncidentDetailScreen
+    >["navigation"];
+    const client: QueryClient = createTestQueryClient();
+
+    await render(
+      <IncidentDetailScreen
+        route={{
+          key: "IncidentDetail-monitors",
+          name: "IncidentDetail",
+          params: { incidentId: INCIDENT_ID, projectId: PROJECT_ID },
+        }}
+        navigation={customNav}
+      />,
+      { wrapper: createQueryWrapper(client) },
+    );
+
+    await fireEvent.press(screen.getByTestId("monitor-link-mon-2"));
+
+    expect(parentNavigate).toHaveBeenCalledWith("Monitors", {
+      screen: "MonitorDetail",
+      initial: false,
+      params: {
+        monitorId: "mon-2",
+        projectId: PROJECT_ID,
+      },
+    });
+  });
+
+  test("Open in Web and Share actions use the incident dashboard URL", async () => {
+    const openUrlSpy: jest.SpyInstance = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+    const shareSpy: jest.SpyInstance = jest
+      .spyOn(Share, "share")
+      .mockResolvedValue({ action: Share.sharedAction });
+
+    mockIncidentDetail.current = queryState<IncidentItem | null>({
+      data: makeLoadedIncident({
+        title: "Checkout outage",
+        incidentNumberWithPrefix: "INC-7",
+      }),
+    });
+    mockIncidentStates.current = queryState<IncidentState[]>({
+      data: [TRIAGE_STATE, ACKNOWLEDGED_STATE, RESOLVED_STATE],
+    });
+    mockIncidentTimeline.current = queryState<StateTimelineItem[]>({
+      data: [],
+    });
+    mockIncidentFeed.current = queryState<FeedItem[]>({ data: [] });
+    mockIncidentNotes.current = queryState<NoteItem[]>({ data: [] });
+
+    const client: QueryClient = createTestQueryClient();
+    await renderScreen(client);
+
+    await fireEvent.press(screen.getByTestId("incident-open-web-button"));
+    await waitFor(() => {
+      expect(openUrlSpy).toHaveBeenCalledWith(
+        `https://oneuptime.com/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID}`,
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("incident-share-button"));
+    await waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "INC-7: Checkout outage",
+          url: `https://oneuptime.com/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID}`,
+        }),
+      );
+    });
   });
 });
