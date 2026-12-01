@@ -527,11 +527,67 @@ const POWERMAX_SERIES: Record<string, SeriesLabels> = {
   powermax_srdf_group_response_time_usec: PM_SRDF_GROUP,
 };
 
+// HPE 3PAR / Primera / Alletra WSAPI series, as the probe writes them (#11842).
+const HPE_CPG: SeriesLabels = { cpg: null };
+const HPE_VOLUME: SeriesLabels = { volume: null };
+const HPE_HOST: SeriesLabels = { host: null };
+const HPE_COMPONENT: SeriesLabels = { component: null };
+const HPE_RCG: SeriesLabels = { rcg: null };
+const HPE_WSAPI_SERIES: Record<string, SeriesLabels> = {
+  hpewsapi_alert_open: {
+    severity: ["critical", "warning"],
+    component: null,
+    message_code: null,
+    description: null,
+  },
+  hpewsapi_array_performance_collection: {},
+  hpewsapi_cpg_not_normal: { ...HPE_CPG, state: null },
+  hpewsapi_array_capacity_used_percent: {},
+  hpewsapi_array_capacity_total_bytes: {},
+  hpewsapi_array_capacity_used_bytes: {},
+  hpewsapi_array_capacity_free_bytes: {},
+  hpewsapi_array_capacity_failed_bytes: {},
+  hpewsapi_array_data_reduction_ratio: {},
+  hpewsapi_array_compaction_ratio: {},
+  hpewsapi_cpg_capacity_used_percent: HPE_CPG,
+  hpewsapi_cpg_capacity_used_bytes: HPE_CPG,
+  hpewsapi_cpg_capacity_total_bytes: HPE_CPG,
+  hpewsapi_array_latency_usec: { operation: ["read", "write"] },
+  hpewsapi_array_read_iops: {},
+  hpewsapi_array_write_iops: {},
+  hpewsapi_array_read_throughput_bytes: {},
+  hpewsapi_array_write_throughput_bytes: {},
+  hpewsapi_array_cpu_busy_percent: {},
+  hpewsapi_volume_read_latency_usec: HPE_VOLUME,
+  hpewsapi_volume_write_latency_usec: HPE_VOLUME,
+  hpewsapi_volume_read_iops: HPE_VOLUME,
+  hpewsapi_volume_write_iops: HPE_VOLUME,
+  hpewsapi_volume_read_throughput_bytes: HPE_VOLUME,
+  hpewsapi_volume_write_throughput_bytes: HPE_VOLUME,
+  hpewsapi_volume_used_bytes: HPE_VOLUME,
+  hpewsapi_host_active_paths: HPE_HOST,
+  hpewsapi_node_offline: { ...HPE_COMPONENT, state: null },
+  hpewsapi_node_cpu_busy_percent: HPE_COMPONENT,
+  hpewsapi_disk_unhealthy: { ...HPE_COMPONENT, state: null, media_type: null },
+  hpewsapi_disk_temperature_celsius: HPE_COMPONENT,
+  hpewsapi_port_offline: { ...HPE_COMPONENT, protocol: null, state: null },
+  hpewsapi_port_busy_percent: HPE_COMPONENT,
+  hpewsapi_port_iops: HPE_COMPONENT,
+  hpewsapi_port_read_throughput_bytes: HPE_COMPONENT,
+  hpewsapi_port_write_throughput_bytes: HPE_COMPONENT,
+  hpewsapi_rcg_not_healthy: {
+    ...HPE_RCG,
+    status: null,
+    sync_status: null,
+    target: null,
+  },
+};
+
 /*
  * Every shipped platform's series, label by label: Pure's and Dell
  * PowerStore's from their exporters, ONTAP's from Harvest, Dell
- * PowerMax's as its probe writes them, and Dell PowerScale's from the
- * agent's collector config.
+ * PowerMax's and HPE 3PAR/Primera/Alletra's as their probes write them,
+ * and Dell PowerScale's from the agent's collector config.
  */
 const SERIES: Record<string, SeriesLabels | PowerScaleSeriesLabels> = {
   ...PURE_SERIES,
@@ -539,6 +595,7 @@ const SERIES: Record<string, SeriesLabels | PowerScaleSeriesLabels> = {
   ...getOntapSeries(),
   ...POWERMAX_SERIES,
   ...POWERSCALE_SERIES,
+  ...HPE_WSAPI_SERIES,
 };
 
 const ALL_METRICS: Array<StorageArrayMetricDefinition> =
@@ -551,6 +608,8 @@ const ONTAP: StorageSystem = StorageSystem.NetAppOntap;
 // Read by a probe from Unisphere (#11004).
 const PM: StorageSystem = StorageSystem.DellPowerMax;
 const POWERSCALE: StorageSystem = StorageSystem.DellPowerScale;
+// Read by a probe over HPE WSAPI (#11842).
+const HPE: StorageSystem = StorageSystem.Hpe3par;
 
 // Each platform's catalog ids and series names start with these.
 const PREFIXES: Record<string, { id: string; series: string }> = {
@@ -560,6 +619,7 @@ const PREFIXES: Record<string, { id: string; series: string }> = {
   [ONTAP]: { id: "netapp-", series: "netapp_" },
   [PM]: { id: "powermax-", series: "powermax_" },
   [POWERSCALE]: { id: "powerscale-", series: "powerscale_" },
+  [HPE]: { id: "hpewsapi-", series: "hpewsapi_" },
 };
 
 // Pure's entries: the ones whose names follow Pure's unit suffixes.
@@ -997,9 +1057,9 @@ describe("StorageArrayMetricCatalog - categories", () => {
     const platformsOf: Partial<
       Record<StorageArrayMetricCategory, Array<StorageSystem>>
     > = {
-      Volumes: [FA, PS, ONTAP, PM],
-      Hosts: [FA],
-      Replication: [FA, PS, ONTAP, PM],
+      Volumes: [FA, PS, ONTAP, PM, HPE],
+      Hosts: [FA, HPE],
+      Replication: [FA, PS, ONTAP, PM, HPE],
       "File Systems": [FB, PS],
       Buckets: [FB],
     };
@@ -1181,9 +1241,9 @@ describe("StorageArrayMetricCatalog - getStorageArrayMetric (filter-aware lookup
 });
 
 describe("StorageArrayMetricCatalog - per-platform picker", () => {
-  test("each platform sees only its own metrics: a FlashArray FlashArray's, a FlashBlade FlashBlade's, a PowerStore PowerStore's, an ONTAP cluster ONTAP's, a PowerMax PowerMax's, a PowerScale PowerScale's", () => {
+  test("each platform sees only its own metrics: a FlashArray FlashArray's, a FlashBlade FlashBlade's, a PowerStore PowerStore's, an ONTAP cluster ONTAP's, a PowerMax PowerMax's, a PowerScale PowerScale's, and HPE HPE's", () => {
     let total: number = 0;
-    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE]) {
+    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE]) {
       const metrics: Array<StorageArrayMetricDefinition> =
         getStorageArrayMetricsForSystem(system);
       expect(metrics.length).toBeGreaterThan(0);
@@ -1200,6 +1260,8 @@ describe("StorageArrayMetricCatalog - per-platform picker", () => {
     expect(getStorageArrayMetricsForSystem(ONTAP)).toHaveLength(87);
     // PowerScale's catalog: every series its templates and pages read.
     expect(getStorageArrayMetricsForSystem(POWERSCALE)).toHaveLength(28);
+    // HPE WSAPI's catalog: every series its templates and pages read.
+    expect(getStorageArrayMetricsForSystem(HPE)).toHaveLength(38);
   });
 
   test.each([

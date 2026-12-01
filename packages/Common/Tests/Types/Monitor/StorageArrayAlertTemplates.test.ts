@@ -69,6 +69,8 @@ const ONTAP: StorageSystem = StorageSystem.NetAppOntap;
 // Read by a probe from Unisphere (#11004).
 const PM: StorageSystem = StorageSystem.DellPowerMax;
 const POWERSCALE: StorageSystem = StorageSystem.DellPowerScale;
+// Read by a probe over HPE WSAPI (#11842).
+const HPE: StorageSystem = StorageSystem.Hpe3par;
 
 // Every shipped platform, with what its template ids and texts are made of.
 const PLATFORMS: Array<{
@@ -89,6 +91,11 @@ const PLATFORMS: Array<{
     system: POWERSCALE,
     templatePrefix: "powerscale-",
     words: /PowerScale|powerscale_/,
+  },
+  {
+    system: HPE,
+    templatePrefix: "hpewsapi-",
+    words: /HPE|3PAR|Primera|Alletra|hpewsapi_/,
   },
 ];
 
@@ -316,6 +323,28 @@ const SERIES_LABELS: Record<string, Record<string, Array<string> | null>> = {
    * held to the recorded capture (PowerScaleCapture.test.ts).
    */
   ...POWERSCALE_SERIES,
+  // HPE 3PAR / Primera / Alletra WSAPI series (#11842).
+  hpewsapi_alert_open: {
+    severity: ["critical", "warning"],
+    component: null,
+    message_code: null,
+    description: null,
+  },
+  hpewsapi_node_offline: { component: null, state: null },
+  hpewsapi_disk_unhealthy: { component: null, state: null, media_type: null },
+  hpewsapi_port_offline: { component: null, protocol: null, state: null },
+  hpewsapi_cpg_not_normal: { cpg: null, state: null },
+  hpewsapi_array_capacity_used_percent: {},
+  hpewsapi_array_capacity_failed_bytes: {},
+  hpewsapi_cpg_capacity_used_percent: { cpg: null },
+  hpewsapi_rcg_not_healthy: {
+    rcg: null,
+    status: null,
+    sync_status: null,
+    target: null,
+  },
+  hpewsapi_array_latency_usec: { operation: ["read", "write"] },
+  hpewsapi_array_cpu_busy_percent: {},
 };
 
 /*
@@ -394,6 +423,13 @@ const STATE_IN_A_LABEL_METRICS: Set<string> = new Set<string>([
   "powermax_srdf_group_not_healthy",
   // A PowerScale drive's status is a label of its size series.
   "powerscale_drive_size_bytes",
+  // An HPE WSAPI alert, CPG, node, disk, port or Remote Copy group while unhealthy.
+  "hpewsapi_alert_open",
+  "hpewsapi_cpg_not_normal",
+  "hpewsapi_node_offline",
+  "hpewsapi_disk_unhealthy",
+  "hpewsapi_port_offline",
+  "hpewsapi_rcg_not_healthy",
 ]);
 
 /*
@@ -523,6 +559,7 @@ const HEARTBEAT_METRIC: Record<string, string> = {
   [POWERSCALE]: "powerscale_cluster_health",
   [ONTAP]: "netapp_cluster_new_status",
   [PM]: "powermax_array_info",
+  [HPE]: "hpewsapi_array_info",
 };
 
 // The heartbeat: the platform's identity series, counted over the whole array.
@@ -1484,6 +1521,218 @@ const EXPECTED_TEMPLATES: Array<TemplateExpectation> = [
     recoverFilterType: FilterType.GreaterThanOrEqualTo,
     treatNoDataAsZero: false,
   },
+  // HPE 3PAR / Primera / Alletra WSAPI templates (#11842).
+  stoppedReportingTemplate("hpewsapi-array-stopped-reporting", HPE),
+  {
+    id: "hpewsapi-critical-alerts",
+    system: HPE,
+    category: "Array Health",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "critical_alerts",
+    metricName: "hpewsapi_alert_open",
+    attributes: { severity: "critical" },
+    groupBy: "description",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpewsapi-warning-alerts",
+    system: HPE,
+    category: "Array Health",
+    severity: "Warning",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "warning_alerts",
+    metricName: "hpewsapi_alert_open",
+    attributes: { severity: "warning" },
+    groupBy: "description",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpewsapi-node-offline",
+    system: HPE,
+    category: "Hardware",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "node_offline",
+    metricName: "hpewsapi_node_offline",
+    attributes: {},
+    groupBy: "component",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpewsapi-disk-unhealthy",
+    system: HPE,
+    category: "Hardware",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "disk_unhealthy",
+    metricName: "hpewsapi_disk_unhealthy",
+    attributes: {},
+    groupBy: "component",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpewsapi-port-offline",
+    system: HPE,
+    category: "Hardware",
+    severity: "Warning",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "port_offline",
+    metricName: "hpewsapi_port_offline",
+    attributes: {},
+    groupBy: "component",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpewsapi-cpg-not-normal",
+    system: HPE,
+    category: "Array Health",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "cpg_not_normal",
+    metricName: "hpewsapi_cpg_not_normal",
+    attributes: {},
+    groupBy: "cpg",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpewsapi-capacity-high",
+    system: HPE,
+    category: "Capacity",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "array_used_percent",
+    metricName: "hpewsapi_array_capacity_used_percent",
+    attributes: {},
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 80 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpewsapi-capacity-critical",
+    system: HPE,
+    category: "Capacity",
+    severity: "Critical",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "array_used_percent",
+    metricName: "hpewsapi_array_capacity_used_percent",
+    attributes: {},
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 90 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpewsapi-failed-capacity",
+    system: HPE,
+    category: "Hardware",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "failed_capacity_bytes",
+    metricName: "hpewsapi_array_capacity_failed_bytes",
+    attributes: {},
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpewsapi-cpg-capacity-high",
+    system: HPE,
+    category: "Capacity",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "cpg_used_percent",
+    metricName: "hpewsapi_cpg_capacity_used_percent",
+    attributes: {},
+    groupBy: "cpg",
+    fire: { filterType: FilterType.GreaterThan, value: 80 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpewsapi-rcg-not-healthy",
+    system: HPE,
+    category: "Replication",
+    severity: "Critical",
+    rollingTime: RollingTime.Past10Minutes,
+    aggregation: MetricsAggregationType.Max,
+    alias: "rcg_not_healthy",
+    metricName: "hpewsapi_rcg_not_healthy",
+    attributes: {},
+    groupBy: "rcg",
+    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    recoverFilterType: FilterType.EqualTo,
+    treatNoDataAsZero: true,
+  },
+  {
+    id: "hpewsapi-read-latency-high",
+    system: HPE,
+    category: "Performance",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Avg,
+    alias: "read_latency_usec",
+    metricName: "hpewsapi_array_latency_usec",
+    attributes: { operation: "read" },
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 5000 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpewsapi-write-latency-high",
+    system: HPE,
+    category: "Performance",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Avg,
+    alias: "write_latency_usec",
+    metricName: "hpewsapi_array_latency_usec",
+    attributes: { operation: "write" },
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 5000 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
+  {
+    id: "hpewsapi-controller-cpu-high",
+    system: HPE,
+    category: "Performance",
+    severity: "Warning",
+    rollingTime: RollingTime.Past15Minutes,
+    aggregation: MetricsAggregationType.Avg,
+    alias: "controller_cpu_percent",
+    metricName: "hpewsapi_array_cpu_busy_percent",
+    attributes: {},
+    groupBy: null,
+    fire: { filterType: FilterType.GreaterThan, value: 85 },
+    recoverFilterType: FilterType.LessThanOrEqualTo,
+    treatNoDataAsZero: false,
+  },
 ];
 
 /*
@@ -1764,6 +2013,7 @@ const STOPPED_REPORTING_IDS: Array<string> = [
   "netapp-cluster-stopped-reporting",
   "powermax-array-stopped-reporting",
   "powerscale-cluster-stopped-reporting",
+  "hpewsapi-array-stopped-reporting",
 ];
 
 const PER_OBJECT_TEMPLATE_CASES: Array<[string, StorageArrayAlertTemplate]> =
@@ -1788,8 +2038,8 @@ describe("StorageArrayAlertTemplates - registry", () => {
     );
   });
 
-  test("ships ninety-three templates: twelve FlashArray, eight FlashBlade, sixteen PowerStore, thirty-one ONTAP, thirteen PowerMax and thirteen PowerScale, each led by its heartbeat", () => {
-    expect(ALL_TEMPLATES).toHaveLength(93);
+  test("ships one hundred and eight templates: twelve FlashArray, eight FlashBlade, sixteen PowerStore, thirty-one ONTAP, thirteen PowerMax, thirteen PowerScale and fifteen HPE 3PAR/Primera/Alletra, each led by its heartbeat", () => {
+    expect(ALL_TEMPLATES).toHaveLength(108);
     expect(getStorageArrayAlertTemplatesForSystem(FA)).toHaveLength(12);
     expect(getStorageArrayAlertTemplatesForSystem(FB)).toHaveLength(8);
     expect(getStorageArrayAlertTemplatesForSystem(PS)).toHaveLength(16);
@@ -1801,6 +2051,10 @@ describe("StorageArrayAlertTemplates - registry", () => {
     expect(getStorageArrayAlertTemplatesForSystem(POWERSCALE)).toHaveLength(13);
     expect(getStorageArrayAlertTemplatesForSystem(POWERSCALE)[0]!.id).toBe(
       "powerscale-cluster-stopped-reporting",
+    );
+    expect(getStorageArrayAlertTemplatesForSystem(HPE)).toHaveLength(15);
+    expect(getStorageArrayAlertTemplatesForSystem(HPE)[0]!.id).toBe(
+      "hpewsapi-array-stopped-reporting",
     );
     expect(getStorageArrayAlertTemplatesForSystem(FA)[0]!.id).toBe(
       "purefa-array-stopped-reporting",
@@ -1830,7 +2084,7 @@ describe("StorageArrayAlertTemplates - registry", () => {
   });
 
   test("template names are unique within a platform", () => {
-    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE]) {
+    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE]) {
       const names: Array<string> = getStorageArrayAlertTemplatesForSystem(
         system,
       ).map((t: StorageArrayAlertTemplate) => {
@@ -1878,7 +2132,7 @@ describe("StorageArrayAlertTemplates - registry", () => {
   });
 
   test("getStorageArrayAlertTemplatesForSystem returns only that platform's templates", () => {
-    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE]) {
+    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE]) {
       for (const template of getStorageArrayAlertTemplatesForSystem(system)) {
         expect(template.storageSystems).toEqual([system]);
       }
@@ -1932,7 +2186,7 @@ describe("StorageArrayAlertTemplates - registry", () => {
   });
 
   test("every platform covers alerts, capacity, latency and hardware", () => {
-    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE]) {
+    for (const system of [FA, FB, PS, ONTAP, PM, POWERSCALE, HPE]) {
       const categories: Set<string> = new Set(
         getStorageArrayAlertTemplatesForSystem(system).map(
           (t: StorageArrayAlertTemplate) => {
@@ -2571,8 +2825,11 @@ describe("StorageArrayAlertTemplates - FlashBlade hardware health code (regressi
         id: other.id,
         usesLessThanOne: binary.includes(other.id),
       });
-      // PowerScale's health codes are binary-coded too (BINARY_FLAG_METRICS).
-      if (systemOf(other) === POWERSCALE) {
+      // PowerScale's health codes and HPE's failed-capacity (> 0 / <= 0) recover at 0.
+      if (
+        systemOf(other) === POWERSCALE ||
+        other.id === "hpewsapi-failed-capacity"
+      ) {
         continue;
       }
       expect({ id: other.id, binary: isBinaryFlagTemplate(step) }).toEqual({

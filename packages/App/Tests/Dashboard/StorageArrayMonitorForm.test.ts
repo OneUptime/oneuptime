@@ -136,9 +136,12 @@ const RESOURCE_FILTER_LABELS: Record<
     [StorageSystem.NetAppOntap]: "`volume`",
     // A PowerMax volume by its device ID (#11004).
     [StorageSystem.DellPowerMax]: "`volume`",
+    // An HPE 3PAR / Primera / Alletra virtual volume (#11842).
+    [StorageSystem.Hpe3par]: "`volume`",
   },
   hostName: {
     [StorageSystem.PureStorageFlashArray]: "`host`",
+    [StorageSystem.Hpe3par]: "`host`",
   },
   podName: {
     [StorageSystem.PureStorageFlashArray]: "`local_pod`",
@@ -151,6 +154,7 @@ const RESOURCE_FILTER_LABELS: Record<
     // A PowerMax director or port (#11004).
     [StorageSystem.DellPowerMax]: "`component`",
     [StorageSystem.DellPowerScale]: "`node`",
+    [StorageSystem.Hpe3par]: "`component`",
   },
   fileSystemName: {
     [StorageSystem.PureStorageFlashBlade]: "`name`",

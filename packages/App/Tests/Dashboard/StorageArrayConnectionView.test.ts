@@ -14,6 +14,7 @@ import {
 } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollection";
 import StorageArrayProbeCollectors from "Common/Types/StorageArray/Collection/StorageArrayProbeCollectors";
 import { PowerMaxKind } from "Common/Types/StorageArray/Platforms/Dell/PowerMax/PowerMaxSeries";
+import { HpeWsapiKind } from "Common/Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiSeries";
 import StorageArrayResourceKind from "Common/Types/StorageArray/StorageArrayResourceKind";
 import StorageSystem from "Common/Types/StorageArray/StorageSystem";
 import { ClaimDueState } from "Common/Utils/Probe/ClaimDueTime";
@@ -913,5 +914,110 @@ describe("the connection an array is read through", () => {
     expect(findArrayConnection([only], null)).toBeNull();
     expect(findArrayConnection([only], undefined)).toBeNull();
     expect(findArrayConnection([connection()], "000220200269")).toBeNull();
+  });
+});
+
+describe("HPE 3PAR / Primera / Alletra probe connections (#11842)", () => {
+  test("collector words, address validation and inventory phrases reflect HPE WSAPI", () => {
+    const hpe: ReturnType<typeof getCollector> = getCollector(
+      StorageSystem.Hpe3par,
+    );
+    expect(hpe.storageSystem).toBe(StorageSystem.Hpe3par);
+    expect(hpe.defaultPort).toBe(443);
+    expect(hpe.words.connectTitle).toBe("Connect HPE Array");
+    expect(hpe.words.addressTitle).toBe("Array Address");
+
+    // Accepts bare host, default 443, 3PAR :8080 and /api/v1 suffix.
+    expect(
+      validateStorageArrayAddress("alletra.example.com", StorageSystem.Hpe3par),
+    ).toBeNull();
+    expect(
+      validateStorageArrayAddress(
+        "https://3par.example.com:8080/api/v1",
+        StorageSystem.Hpe3par,
+      ),
+    ).toBeNull();
+    expect(
+      validateStorageArrayAddress(
+        "ftp://alletra.example.com",
+        StorageSystem.Hpe3par,
+      ),
+    ).toBeTruthy();
+
+    expect(
+      getInventoryPhrases(
+        summary(
+          [
+            array({
+              id: "4UW0012345",
+              model: "HPE Alletra 9040",
+              osVersion: "9.5.12.5",
+              counts: {
+                [HpeWsapiKind.Cpg]: 3,
+                [StorageArrayResourceKind.Volume]: 64,
+              },
+            }),
+          ],
+          { serverProductName: "HPE WSAPI", serverVersion: "1.9.5" },
+        ),
+        ENGLISH,
+        StorageSystem.Hpe3par,
+      ),
+    ).toEqual(["1 array", "3 CPGs", "64 volumes"]);
+  });
+
+  test("error advice, test view and collection status use HPE-specific wording", () => {
+    expect(
+      getStorageArrayErrorAdvice(
+        StorageArrayCollectionErrorCode.ConnectionRefused,
+        StorageSystem.Hpe3par,
+      ).nextStep,
+    ).toContain("443 on Primera and Alletra 9000, 8080 on 3PAR");
+
+    expect(
+      getStorageArrayErrorAdvice(
+        StorageArrayCollectionErrorCode.NotManagementServer,
+        StorageSystem.Hpe3par,
+      ).nextStep,
+    ).toContain("Alletra 6000 uses Nimble OS, not WSAPI");
+
+    expect(
+      getStorageArrayErrorAdvice(
+        StorageArrayCollectionErrorCode.MissingRole,
+        StorageSystem.Hpe3par,
+      ).nextStep,
+    ).toContain("browse role");
+
+    const hpeTest: StorageArrayConnectionTest =
+      new StorageArrayConnectionTest();
+    hpeTest.storageSystem = StorageSystem.Hpe3par;
+    hpeTest.status = StorageArrayConnectionTestStatus.Running;
+    expect(getStorageArrayTestView(hpeTest, ENGLISH).title).toBe(
+      "The probe is connecting to the HPE array…",
+    );
+
+    const hpeCollecting: StorageArrayCollectionStatusView =
+      getStorageArrayCollectionStatusView(
+        connection({
+          storageSystem: StorageSystem.Hpe3par,
+          collectionStatus: StorageArrayCollectionStatus.Succeeded,
+        }),
+        ENGLISH,
+      );
+    expect(hpeCollecting.title).toBe(
+      "The probe is reading this HPE storage array over WSAPI.",
+    );
+
+    const hpeChecking: StorageArrayCollectionStatusView =
+      getStorageArrayCollectionStatusView(
+        connection({
+          storageSystem: StorageSystem.Hpe3par,
+          collectionStatus: StorageArrayCollectionStatus.Pending,
+        }),
+        ENGLISH,
+      );
+    expect(hpeChecking.title).toBe(
+      "The probe reads this HPE array with its new settings within a minute.",
+    );
   });
 });
