@@ -70709,5 +70709,10 @@
   "New phone number": "Nieuw telefoonnummer",
   "New email address": "Nieuw e-mailadres",
   "Include the country code, for example +15551234567.": "Vermeld de landcode, bijvoorbeeld +15551234567.",
-  "Enter the replacement email address.": "Voer het vervangende e-mailadres in."
+  "Enter the replacement email address.": "Voer het vervangende e-mailadres in.",
+  "Capture what happened and follow-up action items in a postmortem.": "Leg vast wat er is gebeurd en welke vervolgacties nodig zijn in een postmortem.",
+  "Review the postmortem, action items, or status page publication.": "Bekijk het postmortem, de actiepunten of de publicatie op de statuspagina.",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Dit incident is opgelost. Een automatisch postmortem-concept wacht op het gesprekstranscript, of u kunt het postmortem nu openen.",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Dit incident is opgelost. Leg vast wat er is gebeurd, de hoofdoorzaak en de vervolgacties terwijl de details nog vers zijn.",
+  "Write a postmortem": "Een postmortem schrijven"
 }

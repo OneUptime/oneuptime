@@ -70709,5 +70709,10 @@
   "New phone number": "Nytt telefonnummer",
   "New email address": "Ny e-postadresse",
   "Include the country code, for example +15551234567.": "Ta med landskoden, for eksempel +15551234567.",
-  "Enter the replacement email address.": "Skriv inn den nye e-postadressen."
+  "Enter the replacement email address.": "Skriv inn den nye e-postadressen.",
+  "Capture what happened and follow-up action items in a postmortem.": "Dokumenter hva som skjedde og oppfølgingspunkter i et postmortem.",
+  "Review the postmortem, action items, or status page publication.": "Se gjennom postmortem, tiltakspunkter eller publisering på statussiden.",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Denne hendelsen er løst. Et automatisk postmortem-utkast venter på samtaletranskripsjonen, eller du kan åpne postmortem nå.",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Denne hendelsen er løst. Dokumenter hva som skjedde, rotårsaken og oppfølgingspunkter mens detaljene er ferske.",
+  "Write a postmortem": "Skriv et postmortem"
 }

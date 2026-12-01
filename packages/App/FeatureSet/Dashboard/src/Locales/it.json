@@ -70709,5 +70709,10 @@
   "New phone number": "Nuovo numero di telefono",
   "New email address": "Nuovo indirizzo email",
   "Include the country code, for example +15551234567.": "Includi il prefisso internazionale, ad esempio +15551234567.",
-  "Enter the replacement email address.": "Inserisci l'indirizzo email sostitutivo."
+  "Enter the replacement email address.": "Inserisci l'indirizzo email sostitutivo.",
+  "Capture what happened and follow-up action items in a postmortem.": "Documenta cosa è successo e le azioni di follow-up in un postmortem.",
+  "Review the postmortem, action items, or status page publication.": "Esamina il postmortem, le azioni di follow-up o la pubblicazione sulla pagina di stato.",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Questo incidente è risolto. Una bozza automatica del postmortem attende la trascrizione della chiamata, oppure puoi aprire il postmortem ora.",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Questo incidente è risolto. Documenta cosa è successo, la causa principale e le azioni di follow-up finché i dettagli sono freschi.",
+  "Write a postmortem": "Scrivi un postmortem"
 }

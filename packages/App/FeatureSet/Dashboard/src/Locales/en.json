@@ -70709,5 +70709,10 @@
   "New phone number": "New phone number",
   "New email address": "New email address",
   "Include the country code, for example +15551234567.": "Include the country code, for example +15551234567.",
-  "Enter the replacement email address.": "Enter the replacement email address."
+  "Enter the replacement email address.": "Enter the replacement email address.",
+  "Capture what happened and follow-up action items in a postmortem.": "Capture what happened and follow-up action items in a postmortem.",
+  "Review the postmortem, action items, or status page publication.": "Review the postmortem, action items, or status page publication.",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.",
+  "Write a postmortem": "Write a postmortem"
 }

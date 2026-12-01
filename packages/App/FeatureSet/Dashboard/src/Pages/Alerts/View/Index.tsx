@@ -2127,7 +2127,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             ),
           },
           {
-            name: "Resources & Runbooks",
+            name: "Runbooks",
             children: (
               <div className="space-y-6">
                 <EntityRunbooks alertId={modelId} hideIfEmpty={false} />

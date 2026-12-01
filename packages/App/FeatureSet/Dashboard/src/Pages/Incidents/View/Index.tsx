@@ -3,6 +3,7 @@ import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import { StateListType } from "Common/Utils/StateOrder";
 import ChangeIncidentState from "../../../Components/Incident/ChangeState";
+import IncidentPostmortemPromptCard from "../../../Components/Incident/IncidentPostmortemPromptCard";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import OnCallDutyPoliciesView from "../../../Components/OnCallPolicy/OnCallPolicies";
 import SubscriberNotificationStatus, {
@@ -394,6 +395,14 @@ const IncidentView: FunctionComponent<
   const [severity, setSeverity] = useState<
     { name: string; color: Color } | undefined
   >(undefined);
+  const [hasPostmortemNote, setHasPostmortemNote] = useState<boolean>(false);
+  const [postmortemStatus, setPostmortemStatus] = useState<
+    { name: string; color?: Color | undefined } | undefined
+  >(undefined);
+  const [
+    isPostmortemDraftWaitingForCallTranscript,
+    setIsPostmortemDraftWaitingForCallTranscript,
+  ] = useState<boolean>(false);
   /*
    * Header facts that come from cards which already load them (the roles
    * card and the affected resources card), so the header costs no extra
@@ -776,6 +785,12 @@ const IncidentView: FunctionComponent<
               name: true,
               color: true,
             },
+            postmortemNote: true,
+            postmortemDraftWaitingSince: true,
+            postmortemStatus: {
+              name: true,
+              color: true,
+            },
           },
         }),
       ]);
@@ -869,6 +884,19 @@ const IncidentView: FunctionComponent<
       } else {
         setSeverity(undefined);
       }
+
+      setHasPostmortemNote(Boolean(incident?.postmortemNote?.trim()));
+      setIsPostmortemDraftWaitingForCallTranscript(
+        Boolean(incident?.postmortemDraftWaitingSince),
+      );
+      setPostmortemStatus(
+        incident?.postmortemStatus?.name
+          ? {
+              name: incident.postmortemStatus.name,
+              color: incident.postmortemStatus.color,
+            }
+          : undefined,
+      );
 
       setTelemetryQuery(telemetryQuery);
       setIncidentStates(incidentStates.data as IncidentState[]);
@@ -1472,6 +1500,18 @@ const IncidentView: FunctionComponent<
           description={formatDate(responseTimes.resolvedAt)}
         />
       </EventStatBar>
+
+      {isResolved ? (
+        <IncidentPostmortemPromptCard
+          incidentId={modelId}
+          hasPostmortemNote={hasPostmortemNote}
+          postmortemStatusName={postmortemStatus?.name}
+          postmortemStatusColor={postmortemStatus?.color}
+          isDraftWaitingForCallTranscript={
+            isPostmortemDraftWaitingForCallTranscript
+          }
+        />
+      ) : null}
 
       <Tabs
         label="Incident sections"
@@ -2207,7 +2247,7 @@ const IncidentView: FunctionComponent<
             ),
           },
           {
-            name: "Resources & Runbooks",
+            name: "Runbooks",
             children: (
               <div className="space-y-6">
                 <EntityRunbooks incidentId={modelId} hideIfEmpty={false} />

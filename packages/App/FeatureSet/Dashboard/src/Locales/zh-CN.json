@@ -70709,5 +70709,10 @@
   "New phone number": "新电话号码",
   "New email address": "新电子邮件地址",
   "Include the country code, for example +15551234567.": "请包含国家/地区代码，例如 +15551234567。",
-  "Enter the replacement email address.": "输入要替换的电子邮件地址。"
+  "Enter the replacement email address.": "输入要替换的电子邮件地址。",
+  "Capture what happened and follow-up action items in a postmortem.": "在事后分析中记录发生的情况及后续行动项。",
+  "Review the postmortem, action items, or status page publication.": "查看事后分析、行动项或状态页发布设置。",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "此事件已解决。自动事后分析草稿正在等待通话文字记录，您也可以立即打开事后分析。",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "此事件已解决。趁细节清晰时记录发生的情况、根本原因及后续行动项。",
+  "Write a postmortem": "撰写事后分析"
 }
