@@ -175,8 +175,14 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
   const isHiddenTab: boolean =
     hiddenItems.length > 0 && activeIndex === categories.length - 1;
 
+  const hasSwitchedCategoryRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   const selectTab: (index: number) => void = (index: number): void => {
     const next: number = (index + categories.length) % categories.length;
+    if (next !== activeIndex) {
+      hasSwitchedCategoryRef.current = true;
+    }
     setSelectedIndex(next);
     tabRefs.current[next]?.focus();
   };
@@ -223,7 +229,7 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
             product: item.title,
           });
         }}
-        className="group flex items-start gap-3 rounded-lg border border-gray-200 bg-white p-3 transition hover:border-indigo-300 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        className="group flex items-start gap-3 rounded-lg border border-gray-200 bg-white p-3 transition-[border-color,box-shadow] duration-150 ease-out motion-reduce:transition-none hover:border-indigo-300 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
       >
         <span
           data-testid="home-explore-product"
@@ -260,7 +266,7 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
           </span>
           <Icon
             icon={IconProp.ChevronRight}
-            className="mt-0.5 h-4 w-4 flex-none text-gray-400 transition-transform group-hover:translate-x-0.5"
+            className="mt-0.5 h-4 w-4 flex-none text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
           />
         </span>
       </AppLink>
@@ -334,6 +340,9 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
                   tabIndex={isSelected ? 0 : -1}
                   data-testid="home-explore-tab"
                   onClick={() => {
+                    if (index !== activeIndex) {
+                      hasSwitchedCategoryRef.current = true;
+                    }
                     setSelectedIndex(index);
                     UiAnalytics.capture("dashboard/home/explore-category", {
                       projectId: props.projectId,
@@ -345,7 +354,7 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
                   ) => {
                     onTabKeyDown(event, index);
                   }}
-                  className={`flex-none whitespace-nowrap rounded-full px-3 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  className={`flex-none whitespace-nowrap rounded-full px-3 py-1.5 text-sm font-medium transition-colors duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                     isSelected
                       ? "bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200"
                       : "text-gray-600 hover:bg-gray-100"
@@ -365,12 +374,15 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
           )}
         </div>
         <div
+          key={activeCategory.title}
           id={panelId}
           role="tabpanel"
           aria-labelledby={getTabId(activeIndex)}
           data-testid="home-explore-panel"
           data-category={activeCategory.title}
-          className="mt-5"
+          className={`mt-5${
+            hasSwitchedCategoryRef.current ? " ou-animate-panel-in" : ""
+          }`}
         >
           {isHiddenTab ? (
             /*

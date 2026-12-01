@@ -372,7 +372,7 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
             <AppLink
               key={tile.key}
               to={getHomeListRoute(tile.pageMap, tile.linkQuery)}
-              className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
+              className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
             >
               <span
                 aria-hidden="true"
@@ -380,13 +380,13 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
               >
                 <Icon
                   icon={IconProp.ChevronRight}
-                  className="h-3.5 w-3.5 text-gray-400 transition-transform group-hover:translate-x-0.5"
+                  className="h-3.5 w-3.5 text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
                 />
               </span>
               <div
                 data-testid={`home-stat-${tile.key}-tile`}
                 data-tone={tile.tone}
-                className={`${CELL_ROWS} min-w-0`}
+                className={`${CELL_ROWS} min-w-0 ou-animate-fade-in`}
               >
                 <div className="break-words pe-5 text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
                   {translator.translateText(tile.label)}
