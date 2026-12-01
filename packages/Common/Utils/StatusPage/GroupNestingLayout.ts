@@ -112,7 +112,7 @@ export default class StatusPageGroupNestingLayoutUtil {
    */
   public static getContainerClassName(data: { depth: number }): string {
     if (this.isRootLevel(data)) {
-      return "bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-3.5 sm:px-6 sm:py-5";
+      return "status-page-card status-page-group-card bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-3.5 sm:px-6 sm:py-5";
     }
 
     return "";
@@ -123,7 +123,7 @@ export default class StatusPageGroupNestingLayoutUtil {
    * the page. It is the same surface as a top level group, minus the header.
    */
   public static getUngroupedResourcesCardClassName(): string {
-    return "bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-4 sm:px-6 sm:py-5";
+    return "status-page-card status-page-ungrouped-card bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-4 sm:px-6 sm:py-5";
   }
 
   /* Vertical rhythm between the resources of one group. */
@@ -138,7 +138,7 @@ export default class StatusPageGroupNestingLayoutUtil {
    * (4.8:1 on the white card), where gray-400 was 2.5:1 at 11px (#9016).
    */
   public static getTimeAxisClassName(): string {
-    return "flex justify-between text-[11px] text-gray-500";
+    return "status-page-uptime-axis flex items-center justify-between gap-3 text-[11px] font-medium text-gray-500";
   }
 
   /*

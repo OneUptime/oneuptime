@@ -253,6 +253,21 @@ html[data-status-page-theme].dark :is(
 
 /* --- Status Page Masthead, Cover Banner, Logo Plate & Footer Band ------- */
 
+html[data-status-page-theme]:not(.dark) .status-page-shell {
+  background-color: #f8fafc;
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-card {
+  border-color: #e2e8f0 !important;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 4px 12px -8px rgba(15, 23, 42, 0.06);
+}
+
+html[data-status-page-theme].dark .status-page-card {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
 html[data-status-page-theme] .status-page-masthead {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
