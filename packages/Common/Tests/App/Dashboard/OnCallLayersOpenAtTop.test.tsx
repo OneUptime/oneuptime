@@ -477,7 +477,8 @@ describe("a layer made with Add Layer is ready to be named", () => {
 
     const newName: HTMLInputElement = await addLayer();
 
-    expect(createMock).toHaveBeenCalledTimes(1);
+    // New layers are staged in the schedule draft until Save changes is clicked.
+    expect(createMock).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(newName);
     // Only the new layer's: the first layer's form is still open, unfocused.
     expect(document.activeElement).not.toBe(nameFieldOf("Primary"));
@@ -559,7 +560,7 @@ describe("the layer form autofocuses only a layer just added", () => {
       "utf8",
     );
 
-    expect(source).toContain("disableAutofocus={!props.focusesNameOnOpen}");
+    expect(source).toContain("autoFocus={Boolean(props.focusesNameOnOpen)}");
   });
 
   test("Layers asks for it for the layer Add Layer made, and nowhere else", () => {
@@ -568,7 +569,7 @@ describe("the layer form autofocuses only a layer just added", () => {
       "utf8",
     );
 
-    expect(source.match(/setLayerToNameId\(createdLayerId\)/g)).toHaveLength(1);
+    expect(source.match(/setLayerToNameId\(draftLayerId\)/g)).toHaveLength(1);
     expect(source.match(/focusesNameOnOpen=/g)).toHaveLength(1);
   });
 });

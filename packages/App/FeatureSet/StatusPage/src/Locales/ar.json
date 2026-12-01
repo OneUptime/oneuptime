@@ -261,8 +261,8 @@
       "webhookUrl": "عنوان URL لخطاف الويب",
       "webhookUrlDescription": "سيُرسل طلب JSON POST إلى عنوان URL هذا عند كل حدث في صفحة الحالة.",
       "webhookUrlPlaceholder": "https://example.com/webhook",
-      "managePrompt": "يرجى إدخال رابط Webhook الذي اشتركت به",
-      "manageDescription": "سنرسل رابط إدارة الاشتراك إلى رابط Webhook هذا."
+      "managePrompt": "يُرجى إدخال رابط خطاف الويب الذي اشتركت به",
+      "manageDescription": "سنرسل رابط إدارة الاشتراك إلى رابط خطاف الويب هذا."
     },
     "resources": {
       "all": "الاشتراك في جميع الموارد",

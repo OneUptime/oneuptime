@@ -673,12 +673,12 @@ describe("Services (telemetry/services)", () => {
     expect(sectionByTitle(sections, "Services").items).toEqual([
       "All Services",
     ]);
-    // The rules, their history (#10462), and custom fields (#11677).
+    // The rules, custom fields (#11677), and their history (#10462).
     expect(sectionByTitle(sections, "Settings").items).toEqual([
       "Owner Rules",
       "Label Rules",
-      "Rule Audit Logs",
       "Custom Fields",
+      "Rule Audit Logs",
     ]);
     expect(sectionByTitle(sections, "Advanced").items).toEqual(["Archived"]);
     expect(startsCollapsed(menuSource, "Settings")).toBe(true);

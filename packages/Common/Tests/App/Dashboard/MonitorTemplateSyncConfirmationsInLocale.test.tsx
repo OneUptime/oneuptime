@@ -287,7 +287,7 @@ async function openPage(instance: string): Promise<void> {
   await waitFor(() => {
     expect(
       capturedDetails.some((detail: CapturedDetail): boolean => {
-        return detail.name === "Monitoring Criteria";
+        return detail.name === "Criteria";
       }),
     ).toBe(true);
   });
@@ -296,7 +296,7 @@ async function openPage(instance: string): Promise<void> {
 async function openCriteriaSync(): Promise<void> {
   const criteria: CapturedDetail | undefined = capturedDetails
     .filter((detail: CapturedDetail): boolean => {
-      return detail.name === "Monitoring Criteria";
+      return detail.name === "Criteria";
     })
     .pop();
 

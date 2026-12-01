@@ -227,6 +227,12 @@ const NOTICES: Record<string, NoticeEntry> = {
     count: 1,
     why: WHY.error,
   },
+  // Nothing to add yet (empty query) or failed to add telemetry widget to a dashboard; success uses Toast.success.
+  "packages/App/FeatureSet/Dashboard/src/Components/Telemetry/AddTelemetryToDashboardModal.tsx":
+    {
+      count: 2,
+      why: WHY.error,
+    },
   "packages/App/FeatureSet/Dashboard/src/Pages/Settings/Billing.tsx": {
     count: 1,
     why: WHY.error,

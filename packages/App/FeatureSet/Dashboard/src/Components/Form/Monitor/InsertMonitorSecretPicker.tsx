@@ -159,8 +159,11 @@ const InsertMonitorSecretPicker: FunctionComponent<ComponentProps> = (
       return {
         value: secret.name,
         label: MonitorSecretTypeUtil.isTotp(secret.secretType)
-          ? `${secret.name} (TOTP)`
+          ? translator.translateTemplate("{{name}} (TOTP)", {
+              name: secret.name,
+            })
           : secret.name,
+        isUserContent: true,
         description: secret.description
           ? `${ref} — ${secret.description}`
           : ref,
@@ -188,8 +191,7 @@ const InsertMonitorSecretPicker: FunctionComponent<ComponentProps> = (
           to={secretsSettingsRoute}
           className="text-xs font-medium text-indigo-600 hover:text-indigo-500 underline"
         >
-          {translator.translateText("Create a monitor secret") ||
-            "Create a monitor secret"}
+          <span>{translator.translateText("Create a monitor secret")}</span>
         </AppLink>
       </div>
     );

@@ -883,7 +883,10 @@ const MonitorCreate: FunctionComponent<
 
     setInitialValues({
       name: `${shortLabel} Monitor`,
-      description: `Monitors PromQL query: ${trimmedQuery}`,
+      description: translator.translateTemplate(
+        "Monitors PromQL query: {{query}}",
+        { query: trimmedQuery },
+      ),
       monitorType: MonitorType.Metrics,
       monitorSteps: monitorSteps.toJSON(),
       monitoringInterval: "*/5 * * * *",

@@ -25,6 +25,7 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Entities from "../../../Models/DatabaseModels/Index";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -268,6 +269,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     // The customer's team, exactly.

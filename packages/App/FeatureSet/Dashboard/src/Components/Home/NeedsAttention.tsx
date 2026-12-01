@@ -431,10 +431,11 @@ const securityCaseRow: (
     title: securityCase.title || "",
     subtitle: joinParts([
       number,
-      securityCase.securityCasePriority?.name
-        ? translator.translateText(securityCase.securityCasePriority.name) ||
-          securityCase.securityCasePriority.name
-        : undefined,
+      translateRecordName(
+        translator,
+        StateListType.SecurityCasePriority,
+        securityCase.securityCasePriority?.name,
+      ),
     ]),
     accentColor: colorOf(
       securityCase.securityCasePriority?.color ||
@@ -445,7 +446,10 @@ const securityCaseRow: (
       ? {
           text: securityCase.securityCaseStatus.name,
           color: colorOf(securityCase.securityCaseStatus.color, Red500),
-          isUserContent: false,
+          isUserContent: isRecordNameAsWritten(
+            StateListType.SecurityCaseStatus,
+            securityCase.securityCaseStatus.name,
+          ),
         }
       : undefined,
     time: date ? { date } : undefined,

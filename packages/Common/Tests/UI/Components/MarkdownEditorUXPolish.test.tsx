@@ -17,6 +17,7 @@ import {
 } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 
@@ -63,10 +64,10 @@ const selectRangeIn: (node: Node, start: number, end: number) => void = (
   });
 };
 
-const lastChange: (onChange: jest.Mock) => string = (
-  onChange: jest.Mock,
+const lastChange: (onChange: Mock<(value: string) => void>) => string = (
+  onChange: Mock<(value: string) => void>,
 ): string => {
-  const calls: Array<Array<unknown>> = onChange.mock.calls;
+  const calls: Array<[string]> = onChange.mock.calls;
   return calls[calls.length - 1]?.[0] as string;
 };
 
@@ -117,7 +118,7 @@ describe("MarkdownEditor active toolbar state and toggling", () => {
   });
 
   test("clicking Heading 1, Quote, or Code while active toggles them off cleanly with undo", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(
       <MarkdownEditor
         initialValue={"# Title\n\n> Quoted\n\nUse `kubectl`"}
@@ -150,12 +151,12 @@ describe("MarkdownEditor active toolbar state and toggling", () => {
 
 describe("MarkdownEditor inline Link popover and active link bar", () => {
   test("inserts a link with custom text without calling window.prompt and validates unsafe URLs", () => {
-    const promptSpy: jest.SpiedFunction<typeof window.prompt> = jest
+    const promptSpy: SpyInstance<typeof window.prompt> = jest
       .spyOn(window, "prompt")
       .mockImplementation((): null => {
         return null;
       });
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(<MarkdownEditor initialValue="Read the " onChange={onChange} />);
 
     const pText: Text = editableOf().querySelector("p")!.firstChild as Text;
@@ -194,7 +195,7 @@ describe("MarkdownEditor inline Link popover and active link bar", () => {
   });
 
   test("shows floating active link bar to inspect, edit, and unlink an existing link", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(
       <MarkdownEditor
         initialValue="Check [status](https://status.example.com) now"
@@ -251,7 +252,7 @@ describe("MarkdownEditor inline Link popover and active link bar", () => {
   });
 
   test("Escape closes Link popover without closing an enclosing dialog", () => {
-    const parentEscape: jest.Mock = jest.fn();
+    const parentEscape: Mock<() => void> = jest.fn();
     render(
       <div
         onKeyDown={(e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -277,7 +278,7 @@ describe("MarkdownEditor inline Link popover and active link bar", () => {
   });
 
   test("Remove link button inside Link popover unwraps the link", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(
       <MarkdownEditor
         initialValue="See [logs](https://logs.example.com)"
@@ -296,7 +297,7 @@ describe("MarkdownEditor inline Link popover and active link bar", () => {
 
 describe("MarkdownEditor interactive task checkboxes, live shortcuts, and keyboard ergonomics", () => {
   test("clicking a task checkbox toggles checked state and Ctrl+Z reverts both markdown and DOM checked state", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(
       <MarkdownEditor
         initialValue={"- [ ] Roll back deploy\n- [x] Page on-call"}
@@ -327,7 +328,7 @@ describe("MarkdownEditor interactive task checkboxes, live shortcuts, and keyboa
   });
 
   test("live Space shortcuts convert Markdown prefixes and undo in one Ctrl+Z", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(<MarkdownEditor initialValue="##Summary" onChange={onChange} />);
 
     const editable: HTMLElement = editableOf();
@@ -344,7 +345,7 @@ describe("MarkdownEditor interactive task checkboxes, live shortcuts, and keyboa
   });
 
   test("Enter inside a task item creates a new unchecked task item, and Enter on empty quote exits", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(
       <MarkdownEditor initialValue={"- [x] Confirm fix"} onChange={onChange} />,
     );
@@ -362,7 +363,7 @@ describe("MarkdownEditor interactive task checkboxes, live shortcuts, and keyboa
   });
 
   test("Ctrl+K, Ctrl+E, Ctrl+U, and Ctrl+Shift+X work in both visual and markdown modes", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(<MarkdownEditor initialValue="restart api" onChange={onChange} />);
 
     const editable: HTMLElement = editableOf();
@@ -400,7 +401,7 @@ describe("MarkdownEditor interactive task checkboxes, live shortcuts, and keyboa
   });
 
   test("Remove image button in image toolbar and Delete key on handle remove image with Ctrl+Z restore", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock<(value: string) => void> = jest.fn();
     render(
       <MarkdownEditor
         initialValue={"Intro\n\n![graph](https://x.test/graph.png)\n\nOutro"}

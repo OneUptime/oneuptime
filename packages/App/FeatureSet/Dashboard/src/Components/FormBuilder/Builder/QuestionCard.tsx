@@ -654,7 +654,7 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
                           <Input
                             id={`${editorId}-visible-when-value`}
                             value={condition.value || ""}
-                            placeholder={tx(CONDITION_VALUE_PLACEHOLDER)}
+                            placeholder={CONDITION_VALUE_PLACEHOLDER}
                             dataTestId={`form-question-conditional-value-${field.id}`}
                             onChange={(val: string) => {
                               props.onChange({

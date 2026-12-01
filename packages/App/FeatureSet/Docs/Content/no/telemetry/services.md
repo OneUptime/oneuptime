@@ -89,9 +89,9 @@ Klikk på **Rediger detaljer** under **Tjenestedetaljer** for å endre **Visning
 
 Under **Tjenesteinnstillinger** klikker du på **Rediger innstillinger**. **Tjenestefarge** markerer tjenesten i diagrammer og lister; en ny tjeneste får sin egen. **Teknologistabel** er valgfri: la den stå tom for å vise språket som er oppdaget fra telemetrien.
 
-### Angi metadata for tjenestekatalogen
+### Angi driftsmetadata
 
-Klikk på **Rediger katalogdetaljer** under **Tjenestekatalog** for å angi tjenestens **Tjenestenivå**, **Livssyklus**, **Standard vaktpolicy**, **Repository URL** og **Primær runbook-URL**.
+Klikk på **Rediger driftsmetadata** under **Driftsmetadata** for å angi tjenestens **Tjenestenivå**, **Livssyklus**, **Standard vaktpolicy**, **Repositorium-URL** og **Primær runbook-URL**.
 :::
 
 Den samme siden har tjenestens oppbevaring, sammenfoldet under **Flere innstillinger**. Kortene **Oppbevaring av telemetridata** og **Oppbevaring etter telemetritype** oppbevarer telemetrien lenger eller kortere enn prosjektets standard oppbevaring. De er en del av [Enterprise Edition](/docs/self-hosted/enterprise) og av Scale-planen på OneUptime Cloud; uten dem viser siden hva de tilfører, og tjenesten beholder prosjektets oppbevaring.

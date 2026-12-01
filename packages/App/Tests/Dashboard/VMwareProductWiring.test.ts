@@ -581,9 +581,7 @@ describe("the install guide embeds the real agent configuration", () => {
      * be copied verbatim into a real install.
      */
     expect(markdownSource).toContain("ONEUPTIME_URL=${data.oneuptimeUrl}");
-    expect(markdownSource).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}",
-    );
+    expect(markdownSource).toContain("ONEUPTIME_INGESTION_KEY=${data.apiKey}");
     expect(markdownSource).not.toContain("your-telemetry-ingestion-key");
     expect(markdownSource).not.toContain("<YOUR_API_KEY>");
   });
@@ -620,7 +618,7 @@ describe("the install guide embeds the real agent configuration", () => {
       "send_batch_size: 8192",
       "processors: [memory_limiter, resource, batch]",
       'endpoint: "${env:ONEUPTIME_URL}/otlp"',
-      'x-oneuptime-token: "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"',
+      'x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"',
     ]) {
       expect(collectorConfig).toContain(line);
       expect(unescaped).toContain(line);
@@ -683,7 +681,7 @@ describe("the install guide embeds the real agent configuration", () => {
   test("the guide documents every agent environment variable", () => {
     for (const variable of [
       "ONEUPTIME_URL",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "VMWARE_VCENTER_NAME",
       "VCENTER_ENDPOINT",
       "VCENTER_USERNAME",

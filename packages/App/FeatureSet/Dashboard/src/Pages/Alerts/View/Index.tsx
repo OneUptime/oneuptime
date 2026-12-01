@@ -116,9 +116,13 @@ import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
 import { AFFECTED_RESOURCES_PLACE_ID } from "../../../Components/AutoRemediation/RemediationDecisionLines";
 import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/RemediationDecisionList";
 import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
+import {
+  bringPageAnchorIntoView,
+  markPageAnchorLanded,
+} from "Common/UI/Utils/PageAnchor";
 import AlertAffectedResources from "./AffectedResources";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
-import { TabsVariant } from "Common/UI/Components/Tabs/Tab";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
 import useHeroPostUpdate, {
   HeroPostUpdateControls,
 } from "../../../Components/EventNotes/useHeroPostUpdate";
@@ -560,13 +564,30 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [requestedOverviewTab, setRequestedOverviewTab] = useState<
     string | undefined
   >(undefined);
+  const activeOverviewTabRef: React.MutableRefObject<string> = useRef<string>(
+    "Overview & Timeline",
+  );
+  const pendingTabActionRef: React.MutableRefObject<{
+    tabName: string;
+    run: () => void;
+  } | null> = useRef<{ tabName: string; run: () => void } | null>(null);
+
+  const switchOverviewTabAndRun: (tabName: string, run: () => void) => void =
+    useCallback((tabName: string, run: () => void): void => {
+      if (activeOverviewTabRef.current === tabName) {
+        run();
+        return;
+      }
+
+      pendingTabActionRef.current = { tabName, run };
+      setRequestedOverviewTab(tabName);
+    }, []);
 
   const handleViewAIInvestigation: () => void = useCallback((): void => {
-    setRequestedOverviewTab("Telemetry & AI");
-    setTimeout(() => {
+    switchOverviewTabAndRun("Telemetry & AI", () => {
       scrollToAIInvestigationPanel();
-    }, 0);
-  }, []);
+    });
+  }, [switchOverviewTabAndRun]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -579,7 +600,19 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       ).detail?.placeId;
 
       if (placeId === AFFECTED_RESOURCES_PLACE_ID) {
-        setRequestedOverviewTab("Overview & Timeline");
+        const from: Element | null = document.activeElement;
+        switchOverviewTabAndRun("Overview & Timeline", () => {
+          const element: HTMLElement | null = document.getElementById(
+            AFFECTED_RESOURCES_PLACE_ID,
+          );
+
+          if (!element) {
+            return;
+          }
+
+          bringPageAnchorIntoView(element);
+          markPageAnchorLanded(element, { takesFocusFrom: from });
+        });
       }
     };
 
@@ -588,7 +621,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     return () => {
       window.removeEventListener(REVEAL_PAGE_PLACE_EVENT, handleRevealPlace);
     };
-  }, []);
+  }, [switchOverviewTabAndRun]);
   const joinVideoCallAction: EventPanelAction | null = getJoinVideoCallAction(
     videoCalls.calls,
   );
@@ -1206,8 +1239,17 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         variant={TabsVariant.Underline}
         keepPanelsMounted={true}
         selectedTabName={requestedOverviewTab}
-        onTabChange={() => {
+        onTabChange={(tab: Tab) => {
+          activeOverviewTabRef.current = tab.name;
           setRequestedOverviewTab(undefined);
+
+          const pending: { tabName: string; run: () => void } | null =
+            pendingTabActionRef.current;
+
+          if (pending && pending.tabName === tab.name) {
+            pendingTabActionRef.current = null;
+            pending.run();
+          }
         }}
         tabs={[
           {
@@ -1981,6 +2023,29 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       modelId: modelId,
                     }}
                   />
+
+                  {/*
+                   * The project's own measurements worked out for this alert, under
+                   * its other facts. Drawn only when the project shows some on alert
+                   * pages.
+                   */}
+                  <EventMeasurementsCard
+                    source={ALERT_EVENT_MEASUREMENTS}
+                    eventId={modelId}
+                    isEventOver={Boolean(durationEndDate)}
+                    refreshKey={getEventMeasurementRefreshKey({
+                      timeline: alertStateTimeline,
+                    })}
+                    headerLayout="stacked"
+                  />
+
+                  <OverviewCustomFields
+                    modelId={modelId}
+                    modelType={Alert}
+                    customFieldType={AlertCustomField}
+                    resourceName="Alert"
+                    headerLayout="stacked"
+                  />
                 </div>
               </div>
             ),
@@ -2064,34 +2129,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           {
             name: "Resources & Runbooks",
             children: (
-              <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
-                <div className="min-w-0 xl:col-span-2">
-                  <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
-                </div>
-                <div className="min-w-0 xl:col-span-1">
-                  {/*
-                   * The project's own measurements worked out for this alert, under
-                   * its other facts. Drawn only when the project shows some on alert
-                   * pages.
-                   */}
-                  <EventMeasurementsCard
-                    source={ALERT_EVENT_MEASUREMENTS}
-                    eventId={modelId}
-                    isEventOver={Boolean(durationEndDate)}
-                    refreshKey={getEventMeasurementRefreshKey({
-                      timeline: alertStateTimeline,
-                    })}
-                    headerLayout="stacked"
-                  />
-
-                  <OverviewCustomFields
-                    modelId={modelId}
-                    modelType={Alert}
-                    customFieldType={AlertCustomField}
-                    resourceName="Alert"
-                    headerLayout="stacked"
-                  />
-                </div>
+              <div className="space-y-6">
+                <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
               </div>
             ),
           },

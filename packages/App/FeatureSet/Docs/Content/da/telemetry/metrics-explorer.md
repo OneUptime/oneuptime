@@ -109,7 +109,7 @@ Træk hen over et diagram for at zoome ind på et øjeblik, og dobbeltklik for a
 ## Brug det, du har vist i diagrammet
 
 - **Handlinger → Opret monitor fra denne visning** åbner en ny metrik-monitor, hvor disse forespørgsler og formler allerede er udfyldt. Se [Metrik-monitor](/docs/monitor/metrics-monitor).
-- **Handlinger → Add to dashboard** tilføjer diagrammet til et dashboard, du vælger. Du skal have tilladelse til at redigere det dashboard.
+- **Handlinger → Tilføj til dashboard** tilføjer diagrammet til et dashboard, du vælger. Du skal have tilladelse til at redigere det dashboard.
 - **Kopiér link** kopierer et link til præcis denne visning: forespørgsler, formler og tidsinterval.
 - **Gemte visninger** gemmer visningen under et navn til alle i projektet. **Seer** har sine egne gemte visninger til sin søgning og sine filtre. Gemte visninger fungerer som i [Protokoludforsker](/docs/telemetry/logs-explorer#gem-en-visning).
 

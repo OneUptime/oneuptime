@@ -1150,7 +1150,7 @@ describe("permissions", () => {
     });
 
     expect(
-      screen.getByText("Your plan does not include AI / LLM"),
+      screen.getByText("Your plan does not include LLM observability"),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("llm-connect-page")).not.toBeInTheDocument();
     expect(getListSpy).not.toHaveBeenCalled();

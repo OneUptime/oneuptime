@@ -661,11 +661,12 @@ done <"${WORK_DIR}/k8s-configs.txt"
 # Deployment config with it on as well: its OTTL is then checked against this
 # collector too, not only the one the chart ships
 # (agent-trace-filter-behaviour.sh runs it there).
-echo "==> rendering kubernetes-agent chart with ebpf.dropUnlinkedClientCalls=true"
+echo "==> rendering kubernetes-agent chart with ebpf.enabled=true, ebpf.dropUnlinkedClientCalls=true"
 helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set clusterName=validate-only \
   --set oneuptime.url=https://oneuptime.example.com \
   --set oneuptime.apiKey=validate-only \
+  --set ebpf.enabled=true \
   --set ebpf.dropUnlinkedClientCalls=true \
   >"${WORK_DIR}/kubernetes-agent-client-calls.rendered.yaml"
 node -e '

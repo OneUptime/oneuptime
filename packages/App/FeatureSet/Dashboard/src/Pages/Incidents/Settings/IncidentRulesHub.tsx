@@ -291,7 +291,7 @@ const IncidentRulesHub: FunctionComponent<
         }),
         ModelAPI.getList<IncidentSeverity>({
           modelType: IncidentSeverity,
-          query: { projectId },
+          query: { projectId, isArchived: false },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: { _id: true, name: true },
@@ -312,7 +312,7 @@ const IncidentRulesHub: FunctionComponent<
         }),
         ModelAPI.getList<Label>({
           modelType: Label,
-          query: { projectId },
+          query: { projectId, isArchived: false },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: { _id: true, name: true },

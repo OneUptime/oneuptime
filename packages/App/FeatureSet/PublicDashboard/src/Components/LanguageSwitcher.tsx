@@ -16,6 +16,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY } from "../Utils/i18n";
 
 export const LANGUAGE_SWITCHER_TEST_ID: string =
@@ -35,15 +36,28 @@ export const getLanguageChoiceTestId: (code: string) => string = (
  * persisting the visitor's choice in localStorage so reloads keep it.
  */
 const LanguageSwitcher: FunctionComponent = (): ReactElement => {
+  const { i18n } = useTranslation();
   const [currentLanguage, setCurrentLanguage] = useState<string>(
-    getCurrentVisitorLanguage(),
+    i18n?.resolvedLanguage || i18n?.language || getCurrentVisitorLanguage(),
   );
 
   useEffect(() => {
-    return onVisitorLanguageChanged((lng: string): void => {
+    const handleLanguageChanged: (lng: string) => void = (
+      lng: string,
+    ): void => {
       setCurrentLanguage(lng);
-    });
-  }, []);
+    };
+
+    if (typeof i18n?.on === "function") {
+      i18n.on("languageChanged", handleLanguageChanged);
+
+      return (): void => {
+        i18n.off?.("languageChanged", handleLanguageChanged);
+      };
+    }
+
+    return onVisitorLanguageChanged(handleLanguageChanged);
+  }, [i18n]);
 
   const selectLanguage: (code: string) => void = (code: string): void => {
     try {
@@ -53,7 +67,12 @@ const LanguageSwitcher: FunctionComponent = (): ReactElement => {
     }
 
     setCurrentLanguage(code);
-    void changeVisitorLanguage(code);
+
+    if (typeof i18n?.changeLanguage === "function") {
+      void i18n.changeLanguage(code);
+    } else {
+      void changeVisitorLanguage(code);
+    }
   };
 
   return (

@@ -7,6 +7,7 @@ import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import IncidentOnCallRuleOwningTeamService from "../../../Server/Services/IncidentOnCallRuleOwningTeamService";
 import IncidentOnCallRuleService from "../../../Server/Services/IncidentOnCallRuleService";
 import ProjectService from "../../../Server/Services/ProjectService";
+import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import UserService from "../../../Server/Services/UserService";
 import AiFirstResponderRules from "../../../Server/Utils/AI/FirstResponder/AiFirstResponderRules";
 import {
@@ -16,6 +17,7 @@ import {
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import Response from "../../../Server/Utils/Response";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Entities from "../../../Models/DatabaseModels/Index";
 import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRule";
@@ -479,30 +481,31 @@ describePostgres(
         [teamId.toString(), memberId.toString()],
       );
 
-      if (grant === "not a member") {
-        return;
-      }
-
-      await insert("TeamMember", {
-        _id: ObjectID.generate(),
-        projectId: projectId,
-        teamId: teamId,
-        userId: memberId,
-        hasAcceptedInvitation: true,
-        version: 1,
-      });
-
-      for (const permission of GRANT_ROWS[grant]) {
-        await insert("TeamPermission", {
+      if (grant !== "not a member") {
+        await insert("TeamMember", {
           _id: ObjectID.generate(),
           projectId: projectId,
           teamId: teamId,
-          permission: permission,
-          isBlockPermission: false,
-          scope: PermissionScope.All,
+          userId: memberId,
+          hasAcceptedInvitation: true,
           version: 1,
         });
+
+        for (const permission of GRANT_ROWS[grant]) {
+          await insert("TeamPermission", {
+            _id: ObjectID.generate(),
+            projectId: projectId,
+            teamId: teamId,
+            permission: permission,
+            isBlockPermission: false,
+            scope: PermissionScope.All,
+            version: 1,
+          });
+        }
       }
+
+      TeamMemberService.forgetTeamIdsForUser(memberId, projectId);
+      UserPermissionUtil.clearL1Cache();
     };
 
     const applyConfig: (config: Config) => Promise<void> = async (

@@ -377,6 +377,12 @@ const SHOWN_AS_WRITTEN: Array<ShownAsWritten> = [
     reason:
       "The two values an API write may give amazonSesAuthenticationType, as the API takes them: the refusal answers a write that named neither, and CloudAwsRoleSignInFailuresInLocale holds every language to them as written (#10481).",
   },
+  {
+    english: 'severity:error @service.name:api* "failed"',
+    words: ["failed"],
+    reason:
+      "An example Logs Explorer full-text search term typed literally into the query box.",
+  },
 ];
 
 interface Sentence {

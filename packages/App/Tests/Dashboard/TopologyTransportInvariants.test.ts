@@ -200,9 +200,14 @@ describe("the Topology page no longer lists the inventory through the generic AP
   test("the drawer uses the model API only for its best-effort Service and network-device links", () => {
     const code: string = readCode(DRAWER.path);
 
-    expect(callsOf(code, /\bModelAPI\.(\w+)/g)).toEqual(["getList", "getList"]);
+    expect(callsOf(code, /\bModelAPI\.(\w+)/g)).toEqual([
+      "getList",
+      "getList",
+      "getList",
+    ]);
     expect(callsOf(code, /\bModelAPI\.getList<(\w+)>/g)).toEqual([
       "NetworkDevice",
+      "Service",
       "Service",
     ]);
     expect(code).not.toMatch(/\bAPI\.(post|get|put|delete)\b/);

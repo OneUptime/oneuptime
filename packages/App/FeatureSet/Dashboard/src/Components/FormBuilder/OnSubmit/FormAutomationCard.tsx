@@ -180,7 +180,6 @@ const FormAutomationCard: FunctionComponent<ComponentProps> = (
               type={InputType.URL}
               value={webhookUrl}
               placeholder={WEBHOOK_URL_PLACEHOLDER}
-              isPlaceholderTranslated={true}
               disabled={isSaving || !updateGate.isAllowed}
               dataTestId="form-automation-webhook-url"
               onChange={(value: string) => {
@@ -249,7 +248,7 @@ const FormAutomationCard: FunctionComponent<ComponentProps> = (
             </span>
           )}
           <Button
-            title={translator.translateText(SAVE_BUTTON_LABEL)}
+            title={SAVE_BUTTON_LABEL}
             icon={IconProp.Check}
             buttonStyle={ButtonStyleType.PRIMARY}
             buttonSize={ButtonSize.Small}

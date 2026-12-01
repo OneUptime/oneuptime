@@ -725,7 +725,6 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
               <TextArea
                 initialValue={pinnedOutputsText}
                 value={pinnedOutputsText}
-                isPlaceholderTranslated={true}
                 placeholder={PINNED_OUTPUTS_EXAMPLE_PLACEHOLDER}
                 dataTestId="pinned-upstream-outputs-input"
                 onChange={(value: string) => {

@@ -694,6 +694,10 @@ describe("Project Settings keeps all three: it is where they are connected", () 
           href: routeFor(PageMap.SETTINGS_MATTERMOST_INTEGRATION),
         },
         {
+          title: "Notification Rules",
+          href: routeFor(PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES),
+        },
+        {
           title: "Video Calls",
           href: routeFor(PageMap.SETTINGS_VIDEO_CALLS),
         },

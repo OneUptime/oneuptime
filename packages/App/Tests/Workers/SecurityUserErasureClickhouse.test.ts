@@ -4811,8 +4811,8 @@ integration("erasing a person from the user vault, against ClickHouse", () => {
         expect(scoreDrops.length).toBeGreaterThan(0);
 
         for (const command of scoreDrops) {
-          // The score as a number of its own - a time's nanoseconds may hold its digits.
-          expect(command).not.toMatch(/(^|[^0-9])95([^0-9]|$)/);
+          // The score as a number of its own - a timestamp or hex UUID/hash may hold its digits.
+          expect(command).not.toMatch(/(^|[^0-9a-fA-F])95([^0-9a-fA-F]|$)/);
           expect(command).not.toContain("Critical");
           expect(command.toLowerCase()).not.toContain("alice");
           expect(command).not.toContain("indicator--");

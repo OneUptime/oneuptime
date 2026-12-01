@@ -977,6 +977,63 @@ describe("Create Scheduled Maintenance Template", () => {
         intervalUnitPicker().closest(".ou-select__control"),
       ).toHaveTextContent("Day");
     });
+
+    test("keeps an existing template's time zone when turning Recurring Event on in Edit", async () => {
+      const templateId: ObjectID = new ObjectID(
+        "11111111-1111-4111-8111-111111111113",
+      );
+      const existing: ScheduledMaintenanceTemplate =
+        new ScheduledMaintenanceTemplate();
+      existing._id = templateId.toString();
+      existing.templateName = "New York patching";
+      existing.title = "Database maintenance";
+      existing.isRecurringEvent = false;
+      existing.timezone = Timezone.AmericaNew_York;
+
+      getItemMock.mockResolvedValue(existing);
+
+      render(
+        <MemoryRouter>
+          <ModelForm<ScheduledMaintenanceTemplate>
+            modelType={ScheduledMaintenanceTemplate}
+            id={FORM_ID}
+            name="Edit Scheduled Maintenance Template"
+            formType={FormType.Update}
+            modelIdToEdit={templateId}
+            steps={getFormSteps({
+              isViewPage: true,
+              excludeAffectedResources: true,
+            })}
+            fields={getTemplateFormFields({
+              isViewPage: true,
+              excludeAffectedResources: true,
+              templateId: templateId,
+            })}
+            submitButtonText="Save Changes"
+            onSuccess={(): void => {}}
+          />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => {
+        expect(labelledControl("Template Name").value).toBe(
+          "New York patching",
+        );
+      });
+
+      await goToNextStep("Maintenance Details");
+      await goToNextStep("Status Pages");
+      await goToNextStep("Recurring");
+
+      fireEvent.click(screen.getByRole("switch", { name: "Recurring Event" }));
+      await act(async () => {});
+
+      expect(timezonePicker().closest(".ou-select__control")).toHaveTextContent(
+        "America/New_York",
+      );
+      await goToNextStep("First Event");
+      expect(currentStepTitle()).toBe("First Event");
+    });
   });
 
   /*

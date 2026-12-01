@@ -227,7 +227,9 @@ const PAGES_OF_NO_PRODUCT: Array<string> = [
   PageMap.INIT_PROJECT,
   PageMap.PROJECT_SSO,
   PageMap.HOME,
+  PageMap.HOME_CONNECT,
   PageMap.HOME_SETUP_HEALTH,
+  PageMap.INFRASTRUCTURE_GUIDED_SETUP,
   // Ask AI opens the header side drawer and bounces back; it is not a Products menu page.
   PageMap.AI_COPILOT,
   PageMap.AI_COPILOT_CONVERSATION,
@@ -503,7 +505,7 @@ describe("what the nav bar reads, on the pages it used to get wrong", () => {
         name: copy("navbar.userSettings"),
       });
       expect(userSettings).toHaveAttribute("aria-current", "page");
-      expect(userSettings).toHaveClass("bg-gray-100", "text-gray-900");
+      expect(userSettings).toHaveClass("bg-indigo-50", "text-indigo-700");
     },
   );
 
@@ -514,7 +516,7 @@ describe("what the nav bar reads, on the pages it used to get wrong", () => {
       name: copy("navbar.userSettings"),
     });
     expect(userSettings).not.toHaveAttribute("aria-current");
-    expect(userSettings).not.toHaveClass("bg-gray-100");
+    expect(userSettings).not.toHaveClass("bg-indigo-50");
   });
 
   test("Home is the current page on Home, and only there", () => {

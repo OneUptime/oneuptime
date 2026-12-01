@@ -9,6 +9,7 @@ import Button, {
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Icon from "Common/UI/Components/Icon/Icon";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import {
   FeedClock,
   formatFeedFullTime,
@@ -229,7 +230,7 @@ const DashboardVersionHistoryPanel: FunctionComponent<ComponentProps> = (
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-gray-500">
                           {renderSnapshotTime(snapshot.savedAt)}
-                          <span aria-hidden="true">·</span>
+                          <InlineSeparator />
                           <span>
                             {translator.translateTemplate("{{count}} widgets", {
                               count: translator.formatNumber(

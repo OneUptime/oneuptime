@@ -60,6 +60,19 @@ jest.mock("Common/Server/Middleware/TelemetryIngestionDisabled", () => {
   };
 });
 
+const ingestMetricsMiddlewareSentinel: unknown = jest.fn();
+const ingestMetricsCalls: Array<Array<unknown>> = [];
+
+jest.mock("../../FeatureSet/Telemetry/Middleware/IngestRequestMetrics", () => {
+  return {
+    __esModule: true,
+    ingestMetricsMiddleware: (...args: Array<unknown>) => {
+      ingestMetricsCalls.push(args);
+      return ingestMetricsMiddlewareSentinel;
+    },
+  };
+});
+
 const multipartMiddleware: unknown = jest.fn();
 
 jest.mock("Common/Server/Middleware/MultipartFormData", () => {
@@ -273,13 +286,17 @@ describe("the route", () => {
   test("checks the key as a dSYM upload, which no browser key may make, after the Bearer mapping and before the body is read", () => {
     const handlers: Array<unknown> = registeredPostHandlers[UPLOAD_ROUTE]!;
 
-    expect(handlers).toHaveLength(5);
+    expect(handlers).toHaveLength(6);
     expect(handlers[0]).toBe(ingestionDisabledMiddleware);
-    // handlers[1] is the route's Bearer mapping, which reads only a header.
-    expect(handlers[2]).toBe(authMiddleware);
+    expect(handlers[1]).toBe(ingestMetricsMiddlewareSentinel);
+    expect(ingestMetricsCalls).toEqual([
+      ["symbols", TelemetryIngestSurface.Dsym],
+    ]);
+    // handlers[2] is the route's Bearer mapping, which reads only a header.
+    expect(handlers[3]).toBe(authMiddleware);
     // The body is read behind the key check (#10673), never before it.
     expect(uploadReaderBuilds).toHaveLength(1);
-    expect(handlers[3]).toBe(uploadReaderBuilds[0]!.handler);
+    expect(handlers[4]).toBe(uploadReaderBuilds[0]!.handler);
     expect(handlers).not.toContain(multipartMiddleware);
     expect(uploadReaderBuilds[0]!.readers.multipart).toBe(multipartMiddleware);
     // The CLI's JSON is read too; nothing is read as bytes.
@@ -293,7 +310,7 @@ describe("the route", () => {
       req: ExpressRequest,
       res: ExpressResponse,
       next: NextFunction,
-    ) => void = registeredPostHandlers[UPLOAD_ROUTE]![1] as never;
+    ) => void = registeredPostHandlers[UPLOAD_ROUTE]![2] as never;
     const req: ExpressRequest = {
       headers: { authorization: "Bearer key-1" },
     } as unknown as ExpressRequest;

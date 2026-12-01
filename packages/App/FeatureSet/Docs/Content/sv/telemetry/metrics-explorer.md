@@ -109,7 +109,7 @@ Dra över ett diagram för att zooma in på ett ögonblick, och dubbelklicka fö
 ## Använd det du har visat i diagrammet
 
 - **Åtgärder → Skapa monitor från den här vyn** öppnar en ny monitor för mätvärden med de här frågorna och formlerna ifyllda. Se [Metrikövervakning](/docs/monitor/metrics-monitor).
-- **Åtgärder → Add to dashboard** lägger till diagrammet på en instrumentpanel som du väljer. Du behöver behörighet att redigera den instrumentpanelen.
+- **Åtgärder → Lägg till i instrumentpanel** lägger till diagrammet på en instrumentpanel som du väljer. Du behöver behörighet att redigera den instrumentpanelen.
 - **Kopiera länk** kopierar en länk till exakt den här vyn: frågor, formler och tidsintervall.
 - **Sparade vyer** behåller vyn under ett namn för alla i projektet. **Tittare** har egna sparade vyer för sin sökning och sina filter. Sparade vyer fungerar som i [Loggutforskare](/docs/telemetry/logs-explorer#spara-en-vy).
 

@@ -60,7 +60,7 @@ interface OwnerGatedColumnCandidate {
 
 interface ModelOwnershipShape {
   isOperationalResource: boolean;
-  ownedThrough: OwnedThroughMetadata | null;
+  declaredOwnedThrough: OwnedThroughMetadata | null;
   constructorName: string;
 }
 
@@ -190,6 +190,41 @@ export default class OwnedScopePermission {
     rows: ReadonlyArray<UserPermission>,
   ): Array<ObjectID> {
     return HeldPermissionsUtil.getTeamIdsOfRows(rows);
+  }
+
+  /*
+   * When every allow row the caller holds among `permissions` is scoped to
+   * Owned, returns the team IDs of those rows (empty when only the caller's
+   * own ownership applies). Returns null when the caller is root/master admin,
+   * holds a broader (unscoped or label-scoped) row, or holds none of them.
+   *
+   * Used by models whose table-level update includes Permission.CurrentUser
+   * (e.g. TeamMember, where invitees accept their own invitation) to enforce
+   * Owned scope on non-CurrentUser column updates such as inviteeName.
+   */
+  public static getOwnedOnlyTeamIdsForPermissions(
+    props: DatabaseCommonInteractionProps,
+    permissions: ReadonlyArray<Permission>,
+  ): Array<ObjectID> | null {
+    if (props.isRoot || props.isMasterAdmin) {
+      return null;
+    }
+
+    const rows: Array<UserPermission> | null = LabelAccess.getOwnedOnlyRows(
+      LabelAccess.readRows(
+        DatabaseCommonInteractionPropsUtil.getUserPermissions(
+          props,
+          PermissionType.Allow,
+        ),
+      ),
+      permissions,
+    );
+
+    if (rows === null) {
+      return null;
+    }
+
+    return OwnedScopePermission.getTeamIdsOfRows(rows);
   }
 
   /*
@@ -1198,7 +1233,7 @@ export default class OwnedScopePermission {
       const model: BaseModel = new modelType();
       shape = {
         isOperationalResource: Boolean(model.isOperationalResource),
-        ownedThrough: model.ownedThrough,
+        declaredOwnedThrough: model.ownedThrough,
         constructorName: model.constructor.name,
       };
       ownershipShapeByModel.set(modelType, shape);
@@ -1219,7 +1254,7 @@ export default class OwnedScopePermission {
 
     return Boolean(
       shape.isOperationalResource ||
-        shape.ownedThrough ||
+        shape.declaredOwnedThrough ||
         this.getOwnerTableRegistry().has(shape.constructorName),
     );
   }
@@ -1523,7 +1558,9 @@ export default class OwnedScopePermission {
     new (): BaseModel;
   }): OwnedThroughMetadata | null {
     const declared: OwnedThroughMetadata | null =
-      OwnedScopePermission.getModelOwnershipShape(modelType).ownedThrough;
+      OwnedScopePermission.getModelOwnershipShape(
+        modelType,
+      ).declaredOwnedThrough;
 
     if (declared) {
       return declared;

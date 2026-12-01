@@ -12,6 +12,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import ModelPermission from "../Types/Database/Permissions/Index";
+import OwnedScopePermission from "../Types/Database/Permissions/OwnedScopePermission";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import Select from "../Types/Database/Select";
 import UpdateBy from "../Types/Database/UpdateBy";
@@ -76,6 +77,7 @@ import ObjectID from "../../Types/ObjectID";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import ProjectCountLimit from "../Utils/Database/ProjectCountLimit";
 import PositiveNumber from "../../Types/PositiveNumber";
+import Permission from "../../Types/Permission";
 import Project from "../../Models/DatabaseModels/Project";
 import Team from "../../Models/DatabaseModels/Team";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
@@ -2005,6 +2007,56 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
       } else {
         (updateBy.data as unknown as Record<string, unknown>)["inviteeName"] =
           null;
+      }
+
+      /*
+       * TeamMember's table-level update includes Permission.CurrentUser so
+       * invitees can accept their own invitation, which means table-level
+       * OwnedScopePermission does not narrow updates by team ownership. When a
+       * caller updating inviteeName holds only Owned-scoped grants for the
+       * column (e.g. InviteProjectTeamMembers scoped to Owned), hold the
+       * update to teams they or their owned-grant teams own.
+       */
+      const inviteeNameUpdatePermissions: Array<Permission> =
+        this.getModel().getColumnAccessControlFor("inviteeName")?.update || [];
+      const ownedGrantTeamIds: Array<ObjectID> | null =
+        OwnedScopePermission.getOwnedOnlyTeamIdsForPermissions(
+          updateBy.props,
+          inviteeNameUpdatePermissions,
+        );
+
+      if (ownedGrantTeamIds !== null) {
+        const allowedTeamIds: Set<string> = new Set<string>(
+          (
+            await OwnedScopePermission.getOwnedIds(
+              TeamMember,
+              updateBy.props,
+              ownedGrantTeamIds,
+            )
+          ).map((id: ObjectID): string => {
+            return id.toString().toLowerCase();
+          }),
+        );
+
+        const targetMemberships: Array<TeamMember> =
+          await this.findRowsAndHoldUpdateToThem(updateBy, {
+            _id: true,
+            teamId: true,
+            projectId: true,
+          });
+
+        if (
+          targetMemberships.some((membership: TeamMember): boolean => {
+            const teamIdStr: string | undefined = membership.teamId
+              ?.toString()
+              .toLowerCase();
+            return !teamIdStr || !allowedTeamIds.has(teamIdStr);
+          })
+        ) {
+          throw new NotAuthorizedException(
+            "You do not have permission to update this team member.",
+          );
+        }
       }
     }
 

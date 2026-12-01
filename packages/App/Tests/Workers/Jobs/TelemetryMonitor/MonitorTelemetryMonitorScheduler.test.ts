@@ -1368,6 +1368,56 @@ describe("TelemetryMonitor scheduler (enqueueDueTelemetryMonitorEvaluationJobs)"
       },
     );
 
+    test("a step never dispatches early when setTimeout wakes 1 ms before Date.now() reaches dueAt", async () => {
+      const dueAtMs: number = NOW + 3500;
+      serveMonitors([
+        makeMonitor({ id: MONITOR_A_ID, nextMonitorAt: new Date(dueAtMs) }),
+      ]);
+
+      /*
+       * Simulate libuv's monotonic timer firing 1 ms before Date.now()
+       * reaches dueAt: waitUntil must loop and wait the remaining ms so the
+       * job is never queued early and getTelemetryEvaluationWindowEnd never
+       * clamps dueAt back by 1 ms.
+       */
+      const realSetTimeout: typeof setTimeout = global.setTimeout;
+      let firedEarlyOnce: boolean = false;
+      const setTimeoutSpy: jest.SpyInstance = jest
+        .spyOn(global, "setTimeout")
+        .mockImplementation(((
+          callback: (...args: Array<unknown>) => void,
+          ms?: number,
+          ...args: Array<unknown>
+        ) => {
+          if (!firedEarlyOnce && typeof ms === "number" && ms > 1) {
+            firedEarlyOnce = true;
+            return realSetTimeout(callback, ms - 1, ...args);
+          }
+
+          return realSetTimeout(callback, ms, ...args);
+        }) as typeof setTimeout);
+
+      try {
+        await onTheClock(enqueueDueTelemetryMonitorEvaluationJobs);
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+
+      expect(firedEarlyOnce).toBe(true);
+      const queuedTime: number = queuedTimesOf(MONITOR_A_ID)[0]!;
+      expect(queuedTime).toBeGreaterThanOrEqual(dueAtMs);
+      expect(
+        getTelemetryEvaluationWindowEnd({
+          job: {
+            monitorId: MONITOR_A_ID.toString(),
+            dueAt: new Date(dueAtMs).toISOString(),
+            queuedAt: new Date(queuedTime).toISOString(),
+          },
+          now: new Date(queuedTime),
+        }).getTime(),
+      ).toBe(dueAtMs);
+    });
+
     test.each([
       {
         name: "the due time it carries, as a date",

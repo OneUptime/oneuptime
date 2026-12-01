@@ -1,8 +1,10 @@
 import Entities from "../../../Models/DatabaseModels/Index";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
-import MonitorProbeService from "../../../Server/Services/MonitorProbeService";
+import MonitorProbeService, {
+  CLAIMABLE_MONITOR_COLUMNS,
+  CLAIMED_MONITOR_COLUMNS,
+} from "../../../Server/Services/MonitorProbeService";
 import MonitorTestService from "../../../Server/Services/MonitorTestService";
-import ClaimedMonitor from "../../../Server/Utils/Probe/ClaimedMonitor";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import logger from "../../../Server/Utils/Logger";
 import ObjectID from "../../../Types/ObjectID";
@@ -561,7 +563,7 @@ describePostgres(
 
     /*
      * The claim's statement as main had it before #11120: the same, without
-     * the claimed monitors' columns.
+     * the claimed monitors' lightweight metadata columns.
      */
     function withoutClaimedMonitors(
       statement: CapturedStatement,
@@ -569,8 +571,8 @@ describePostgres(
       let sql: string = statement.sql;
 
       for (const columns of [
-        ClaimedMonitor.COLUMNS,
-        ClaimedMonitor.COLUMNS_OF_CLAIMED,
+        CLAIMABLE_MONITOR_COLUMNS,
+        CLAIMED_MONITOR_COLUMNS,
       ]) {
         sql = sql.replace(
           new RegExp(`,\\s*${escapeRegExp(columns.join(", "))}`, "g"),
@@ -578,6 +580,8 @@ describePostgres(
         );
       }
 
+      expect(sql).not.toEqual(statement.sql);
+      expect(sql).not.toContain('"monitorType"');
       expect(sql).not.toContain('"monitorSteps"');
       return { sql, parameters: statement.parameters };
     }
@@ -667,7 +671,7 @@ describePostgres(
       }
     }
 
-    test("the claim hands each claimed monitor out with its row, so nothing reads them again (#11120)", async () => {
+    test("the claim hands each claimed monitor out with its lightweight metadata under lock and fetches TOASTed monitorSteps lock-free by primary key (#11120, #11746)", async () => {
       const statement: CapturedStatement = await claimStatement(
         probeIds[0]!,
         50,
@@ -685,14 +689,60 @@ describePostgres(
         expect(typeof row["monitorId"]).toBe("string");
         expect(typeof row["monitorProjectId"]).toBe("string");
         expect(row["monitorType"]).toBe("Website");
-        expect(row["monitorSteps"]).toEqual(
-          expect.objectContaining({ _type: "MonitorSteps" }),
-        );
+        // TOASTed monitorSteps is deliberately omitted under FOR NO KEY UPDATE (#11746).
+        expect(row["monitorSteps"]).toBeUndefined();
       }
 
       const plan: ExplainedPlan = await explain(statement);
       expectNoTableReadWhole(plan);
       expect(buffersOf(plan)).toBeLessThan(CLAIM_BUFFER_BOUND);
+
+      /*
+       * Capture the lock-free batched monitorSteps read issued right after the
+       * claim statement commits, and verify it reads every claimed monitor's
+       * steps by primary key without a full table scan.
+       */
+      const capturedWithRows: {
+        statements: Array<CapturedStatement>;
+        restore: () => void;
+      } = captureStatements(
+        MonitorProbeService as unknown as { getRepository: () => unknown },
+        claimed.map((row: Record<string, unknown>): Record<string, unknown> => {
+          return { ...row };
+        }),
+      );
+
+      try {
+        await MonitorProbeService.claimMonitorProbesForProbing({
+          probeId: new ObjectID(probeIds[0]!),
+          limit: 50,
+        });
+      } finally {
+        capturedWithRows.restore();
+      }
+
+      const stepsStatement: CapturedStatement | undefined =
+        capturedWithRows.statements.find((s: CapturedStatement): boolean => {
+          return s.sql.includes('"monitorSteps"');
+        });
+
+      expect(stepsStatement).toBeDefined();
+
+      const stepsRows: Array<Record<string, unknown>> = await rowsOf(
+        stepsStatement!,
+      );
+      expect(stepsRows).toHaveLength(50);
+
+      for (const row of stepsRows) {
+        expect(typeof row["monitorId"]).toBe("string");
+        expect(row["monitorSteps"]).toEqual(
+          expect.objectContaining({ _type: "MonitorSteps" }),
+        );
+      }
+
+      const stepsPlan: ExplainedPlan = await explain(stepsStatement!);
+      expectNoTableReadWhole(stepsPlan);
+      expect(buffersOf(stepsPlan)).toBeLessThan(CLAIM_BUFFER_BOUND);
     });
 
     test("that one statement reads no more than the claim and the read after it did, as main had them", async () => {

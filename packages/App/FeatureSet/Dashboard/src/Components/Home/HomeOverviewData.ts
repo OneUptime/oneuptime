@@ -13,6 +13,7 @@ import ListResult from "Common/Types/BaseDatabase/ListResult";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import Alert from "Common/Models/DatabaseModels/Alert";
@@ -464,18 +465,21 @@ export const fetchPendingSecurityApprovals: (
           projectId: projectId,
           status: SecurityPlaybookRunStatus.WaitingForApproval,
         },
-        select: {
-          _id: true,
-          playbookName: true,
-          securityCaseId: true,
-          createdAt: true,
-          securityCase: {
+        select: PermissionGate.getSelectReadableThroughRelations(
+          SecurityPlaybookRun,
+          {
             _id: true,
-            title: true,
-            caseNumber: true,
-            caseNumberWithPrefix: true,
+            playbookName: true,
+            securityCaseId: true,
+            createdAt: true,
+            securityCase: {
+              _id: true,
+              title: true,
+              caseNumber: true,
+              caseNumberWithPrefix: true,
+            },
           },
-        },
+        ),
         sort: {
           createdAt: SortOrder.Descending,
         },

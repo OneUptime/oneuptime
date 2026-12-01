@@ -145,10 +145,16 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
       "Create On-Call Policy is three rows - Name, Who gets paged first? and the folded description and labels - and a fourth only for a project's first policy: the switch 'Page this policy for every new incident and alert', without which that policy pages nobody (EveryNewEventRules). A step of its own for one switch would make the first policy the longest to create; OnCallPolicyCreateFormGuard pins the shape.",
   },
   {
-    file: `${DASHBOARD}/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm.tsx`,
-    form: "ModelForm: Layer Configuration",
+    file: `${DASHBOARD}/Pages/OnCallDuty/IncomingCallPolicy/Settings.tsx`,
+    form: "CardModelDetail: Incoming Call Policy > Messages",
     reason:
-      "Not a dialog: the inline editor at the bottom of an expanded layer card, already split into three titled sections (Layer details, Rotation schedule, Active hours) with one Save, under the rotation preview it updates.",
+      "Three short voice messages (greeting, no answer, no one available) edited together, with the optional greeting language folded under Advanced (defaults to English). A step for the single folded language dropdown would split one message-editing dialog behind a Next.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/VMware/Settings/HealthRules.tsx`,
+    form: "CardModelDetail: vmware-health-rules-vm-swapping",
+    reason:
+      "Three related VM memory swapping thresholds (Swapping Out, Reading Back, Swapped Earlier) edited together, with the evaluation duration (For At Least) folded below them like the sibling health rule cards on this page.",
   },
   {
     file: `${DASHBOARD}/Components/Workspace/NotificationRuleForm/NotificationRuleForm.tsx`,

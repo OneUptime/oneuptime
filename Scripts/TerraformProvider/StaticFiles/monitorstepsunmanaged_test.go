@@ -552,6 +552,8 @@ func TestMonitorStepsKeepUnmanaged_KeepsNothingTheProviderCanSay(t *testing.T) {
 			"requestHeaders":     map[string]interface{}{"Authorization": "Bearer token"},
 			"totpSecrets":        map[string]interface{}{"OTP": map[string]interface{}{"seed": "secret"}},
 			"secretValuesToHide": []interface{}{"hunter2"},
+			"useHeadRequest":     true,
+			"checkDnssec":        true,
 		},
 		unmanagedOnline(map[string]interface{}{"description": "Up", "isEnabled": false}),
 	)))
@@ -559,7 +561,7 @@ func TestMonitorStepsKeepUnmanaged_KeepsNothingTheProviderCanSay(t *testing.T) {
 	sent := unmanagedKeepWithoutPrior(ctx, unmanagedOutgoing(t, unmanagedStepsWire(unmanagedStepWire(nil, unmanagedOnline(nil)))), held)
 
 	step := unmanagedFirstStep(sent)
-	for _, key := range []string{"requestType", "requestHeaders", "totpSecrets", "secretValuesToHide", "id"} {
+	for _, key := range []string{"requestType", "requestHeaders", "totpSecrets", "secretValuesToHide", "useHeadRequest", "checkDnssec", "id"} {
 		if _, kept := step[key]; kept {
 			t.Errorf("the step's %s was kept, though the provider writes it or it is never stored: the plan removes it", key)
 		}

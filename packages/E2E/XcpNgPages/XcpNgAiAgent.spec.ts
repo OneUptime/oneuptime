@@ -148,7 +148,7 @@ test.describe("the Overview's AI agent card", () => {
 });
 
 test.describe("the side menu", () => {
-  test("has an AI section, after Basic, reaching Insights, Logs and the AI agent", async ({
+  test("has an AI section, after Basic, reaching Insights, Activity and the AI agent", async ({
     page,
   }: {
     page: Page;
@@ -159,7 +159,7 @@ test.describe("the side menu", () => {
 
     for (const [title, segment] of [
       ["Insights", "ai/insights"],
-      ["Logs", "ai/logs"],
+      ["Activity", "ai/logs"],
       ["AI agent", "ai/agent"],
     ] as const) {
       await expect(

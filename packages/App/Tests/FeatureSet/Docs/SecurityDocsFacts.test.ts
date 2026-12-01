@@ -660,9 +660,9 @@ describe("the Security Events page", () => {
       ).map((section: SecurityEventsMenuSection): string => {
         return section.title;
       }),
-    ).toEqual(["Detections", "AI", "Connections", "Settings"]);
+    ).toEqual(["Detections", "Playbooks", "AI", "Connections", "Settings"]);
     expect(page).toContain(
-      "**Detections**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them.",
+      "**Detections**, **Playbooks**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them.",
     );
   });
 

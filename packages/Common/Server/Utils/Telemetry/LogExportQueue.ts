@@ -174,7 +174,7 @@ export class LogDropReporter {
     const seconds: number = Math.round(
       (this.options.intervalInMs ?? LOG_DROP_REPORT_INTERVAL_MS) / 1000,
     );
-    const message: string = `OpenTelemetry dropped ${dropped} log record(s) in the last ${seconds} s: the log export queue (${this.options.maxQueueSize} records) was full. Raise OTEL_BLRP_MAX_QUEUE_SIZE, or check why the log exporter is falling behind.`;
+    const message: string = `OpenTelemetry dropped ${dropped} log record(s) in the last ${seconds}\u00a0s: the log export queue (${this.options.maxQueueSize} records) was full. Raise OTEL_BLRP_MAX_QUEUE_SIZE, or check why the log exporter is falling behind.`;
 
     try {
       (

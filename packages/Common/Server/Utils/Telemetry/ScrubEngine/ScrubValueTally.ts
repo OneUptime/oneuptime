@@ -30,9 +30,19 @@ const MAX_SERVICE_VERSION_LENGTH: number = 128;
 
 export class ScrubValueTally {
   private counts: Map<string, number> | null = null;
+  private lastCompiled: CompiledScrubRule | null = null;
+  private lastRuleId: string = "";
 
   public add(compiled: CompiledScrubRule): void {
-    const ruleId: string = getScrubRuleIdText(compiled.rule);
+    let ruleId: string;
+
+    if (compiled === this.lastCompiled) {
+      ruleId = this.lastRuleId;
+    } else {
+      ruleId = getScrubRuleIdText(compiled.rule);
+      this.lastCompiled = compiled;
+      this.lastRuleId = ruleId;
+    }
 
     if (!ruleId) {
       return;

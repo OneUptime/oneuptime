@@ -89,9 +89,9 @@ Sur **Détails du service**, cliquez sur **Modifier les détails** pour modifier
 
 Dans **Paramètres du service**, cliquez sur **Modifier les paramètres**. La **Couleur du service** repère le service dans les graphiques et les listes ; un nouveau service reçoit la sienne. **Pile technologique** est facultative : laissez-la vide pour afficher le langage détecté dans sa télémétrie.
 
-### Définir les métadonnées du catalogue des services
+### Définir les métadonnées opérationnelles
 
-Sur **Catalogue des services**, cliquez sur **Modifier les détails du catalogue** pour définir **Niveau de service**, **Cycle de vie**, **Politique d'astreinte par défaut**, **Repository URL** et **URL du runbook principal** du service.
+Sur **Métadonnées opérationnelles**, cliquez sur **Modifier les métadonnées opérationnelles** pour définir **Niveau de service**, **Cycle de vie**, **Politique d'astreinte par défaut**, **URL du dépôt** et **URL du runbook principal** du service.
 :::
 
 La même page contient la conservation du service, repliée sous **Plus de paramètres**. Les cartes **Conservation des données de télémétrie** et **Rétention par type de télémétrie** conservent sa télémétrie plus ou moins longtemps que la conservation par défaut du projet. Elles font partie de l'[Enterprise Edition](/docs/self-hosted/enterprise), et du forfait Scale sur OneUptime Cloud ; sans elles, la page montre ce qu'elles apportent, et le service garde la conservation du projet.

@@ -109,7 +109,7 @@ Trascinate su un grafico per ingrandire un momento, e fate doppio clic per torna
 ## Usare ciò che avete rappresentato
 
 - **Azioni → Crea monitor da questa vista** apre un nuovo monitor di metriche con queste query e formule già compilate. Vedere [Monitor metriche](/docs/monitor/metrics-monitor).
-- **Azioni → Add to dashboard** aggiunge il grafico a una dashboard a vostra scelta. Vi serve il permesso di modificare quella dashboard.
+- **Azioni → Aggiungi alla dashboard** aggiunge il grafico a una dashboard a vostra scelta. Vi serve il permesso di modificare quella dashboard.
 - **Copia link** copia un link esattamente a questa vista: query, formule e intervallo di tempo.
 - **Viste salvate** conserva la vista sotto un nome per tutti nel progetto. Il **Visualizzatore** ha le sue viste salvate, per la sua ricerca e i suoi filtri. Le viste salvate funzionano come nell'[Esploratore log](/docs/telemetry/logs-explorer#salvare-una-vista).
 

@@ -3052,8 +3052,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
    * ran under the icon, at the left of a Persian page.
    */
   if (!props.className) {
-    className = `block w-full rounded-md border border-gray-300 bg-white py-3 pl-4 font-mono ${
-      props.error ? "pr-10" : "pr-4"
+    className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 font-mono ${
+      props.error ? "pr-10" : "pr-3"
     } text-sm leading-relaxed placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-y`;
   } else {
     className = props.error ? `${props.className} pr-10` : props.className;
@@ -3072,8 +3072,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   const textDirection: ReadingDirection | undefined =
     getMarkdownReadingDirection(text);
 
-  const wysiwygClassName: string = `oneuptime-wysiwyg block w-full min-h-36 rounded-md rounded-t-none border border-gray-300 bg-white py-3 pl-4 ${
-    props.error ? "pr-10" : "pr-4"
+  const wysiwygClassName: string = `oneuptime-wysiwyg block w-full min-h-32 rounded-md rounded-t-none border border-gray-300 bg-white py-2 pl-3 ${
+    props.error ? "pr-10" : "pr-3"
   } text-sm leading-relaxed focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
     props.error
       ? "border-red-300 text-red-900 focus:border-red-500 focus:outline-none focus:ring-red-500"

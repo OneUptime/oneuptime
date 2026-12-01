@@ -281,9 +281,13 @@ function logStepFor(stored: StoredMonitor): MonitorSteps {
 }
 
 async function sleepUntil(atMs: number): Promise<void> {
-  const waitMs: number = atMs - Date.now();
+  while (true) {
+    const waitMs: number = atMs - Date.now();
 
-  if (waitMs > 0) {
+    if (waitMs <= 0) {
+      return;
+    }
+
     await new Promise<void>((resolve: () => void) => {
       setTimeout(resolve, waitMs);
     });

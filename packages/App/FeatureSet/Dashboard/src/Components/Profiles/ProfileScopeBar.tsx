@@ -411,24 +411,18 @@ const ProfileScopeBar: FunctionComponent<ComponentProps> = (
               onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                 props.onSearchQueryChange!(event.target.value);
               }}
-              placeholder={
-                translator.translateText("Filter functions or files...") ||
-                "Filter functions or files..."
-              }
-              aria-label={
-                translator.translateText("Filter functions or files") ||
-                "Filter functions or files"
-              }
+              placeholder={translator.translateText(
+                "Filter functions or files...",
+              )}
+              aria-label={translator.translateText("Filter functions or files")}
               data-testid="profiles-search-input"
+              data-unsaved-changes-ignore=""
               className="w-full rounded-md border border-gray-300 bg-white py-1.5 pe-7 ps-8 text-xs text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
             {props.searchQuery && props.searchQuery.length > 0 ? (
               <button
                 type="button"
-                aria-label={
-                  translator.translateText("Clear function filter") ||
-                  "Clear function filter"
-                }
+                aria-label={translator.translateText("Clear function filter")}
                 data-testid="profiles-search-clear"
                 onClick={() => {
                   props.onSearchQueryChange!("");

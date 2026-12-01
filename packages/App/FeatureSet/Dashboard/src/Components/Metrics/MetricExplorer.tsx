@@ -737,6 +737,7 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
         lines.push(
           buildTraceTimeReferenceLine({
             marker: traceMarker,
+            translator,
             onOpenTrace: (route: Route) => {
               Navigation.navigate(route);
             },
@@ -744,7 +745,7 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
         );
       }
       return lines;
-    }, [eventReferenceLines, traceMarker]);
+    }, [eventReferenceLines, traceMarker, translator]);
 
   const navigateToDeclareIncident: () => Promise<void> =
     async (): Promise<void> => {
@@ -795,9 +796,17 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
           title:
             metricNames.length > 0
               ? singleServiceName
-                ? `Metric anomaly: ${metricNames[0]} (${singleServiceName})`
-                : `Metric anomaly: ${metricNames[0]}`
-              : "Metric anomaly",
+                ? translator.translateTemplate(
+                    "Metric anomaly: {{metric}} ({{service}})",
+                    {
+                      metric: metricNames[0]!,
+                      service: singleServiceName,
+                    },
+                  )
+                : translator.translateTemplate("Metric anomaly: {{metric}}", {
+                    metric: metricNames[0]!,
+                  })
+              : translator.translateTemplate("Metric anomaly"),
           serviceId: singleServiceId,
           serviceName: singleServiceName,
           summaryLines,

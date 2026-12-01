@@ -361,8 +361,10 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
       context: {
         signal: "promql",
         title: activePromQLQuery
-          ? `PromQL alert: ${activePromQLQuery}`
-          : "Metrics PromQL issue",
+          ? translator.translateTemplate("PromQL alert: {{query}}", {
+              query: activePromQLQuery,
+            })
+          : translator.translateTemplate("Metrics PromQL issue"),
         summaryLines,
         explorerUrl: explorerUrl.toString(),
       },

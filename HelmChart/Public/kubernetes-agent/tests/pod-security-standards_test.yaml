@@ -507,7 +507,10 @@ tests:
       deployment.podSecurityContext: "invalid"
     asserts:
       - failedTemplate:
-          errorPattern: "/deployment/podSecurityContext.*want object"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/deployment/podSecurityContext': got string, want object
 
   - it: refuses a non-object deployment.securityContext
     template: templates/deployment.yaml
@@ -515,7 +518,10 @@ tests:
       deployment.securityContext: "invalid"
     asserts:
       - failedTemplate:
-          errorPattern: "/deployment/securityContext.*want object"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/deployment/securityContext': got string, want object
 
   - it: refuses a non-object logs.podSecurityContext
     template: templates/daemonset.yaml
@@ -523,7 +529,10 @@ tests:
       logs.podSecurityContext: "invalid"
     asserts:
       - failedTemplate:
-          errorPattern: "/logs/podSecurityContext.*want object"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/logs/podSecurityContext': got string, want object
 
   - it: refuses a non-object logs.securityContext
     template: templates/daemonset.yaml
@@ -531,4 +540,7 @@ tests:
       logs.securityContext: "invalid"
     asserts:
       - failedTemplate:
-          errorPattern: "/logs/securityContext.*want object"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/logs/securityContext': got string, want object

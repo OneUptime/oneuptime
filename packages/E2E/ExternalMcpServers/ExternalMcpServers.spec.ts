@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
+import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
@@ -175,11 +176,11 @@ function submit(page: Page): Locator {
   return dialog(page).getByTestId("modal-footer-submit-button");
 }
 
-// An entry of the Project Settings side menu (layout=page).
+// An entry of the Project Settings side menu (layout=page), matching its title even when it has a subtitle.
 function sideMenuLink(page: Page, title: string): Locator {
-  return page
-    .locator("aside[role='navigation']")
-    .getByRole("link", { name: title, exact: true });
+  return page.locator("aside[role='navigation']").getByRole("link", {
+    name: new RegExp(`^${escapeRegExp(title)}(?:\\s|$)`),
+  });
 }
 
 function tooltip(page: Page): Locator {

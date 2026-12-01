@@ -155,6 +155,15 @@ async function open(
   await expect(page.getByTestId("monitor-overview-hero")).toBeVisible({
     timeout: 30000,
   });
+
+  // Security lives inside the collapsible Details & Connections card (#11673).
+  const detailsFold: Locator = page
+    .getByTestId("monitor-overview-details-connections-card")
+    .getByTestId("folded-section");
+  if ((await detailsFold.getAttribute("data-collapsed")) === "true") {
+    await detailsFold.getByTestId("folded-section-header").click();
+    await expect(detailsFold).toHaveAttribute("data-collapsed", "false");
+  }
 }
 
 function card(page: Page): Locator {

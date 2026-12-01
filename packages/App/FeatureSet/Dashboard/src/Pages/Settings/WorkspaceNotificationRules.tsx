@@ -164,6 +164,7 @@ const WorkspaceNotificationRulesPage: FunctionComponent<
           return {
             value: workspaceType,
             label: getWorkspaceTypeDisplayName(workspaceType),
+            isUserContent: true,
           };
         },
       );
@@ -368,6 +369,7 @@ const WorkspaceNotificationRulesPage: FunctionComponent<
                 value={search}
                 placeholder="Search by name or channel (e.g. ops-alerts)"
                 dataTestId="workspace-rules-hub-search"
+                isSearchOrFilter={true}
                 onChange={(value: string) => {
                   setSearch(value);
                 }}

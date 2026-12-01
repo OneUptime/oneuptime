@@ -12,7 +12,6 @@ import { StateListType } from "Common/Utils/StateOrder";
 import EventRootCauseMetricChart, {
   RootCauseEventReader,
   RootCauseMoments,
-  readRootCauseMomentsItemBestEffort,
   readRootCauseMomentsListBestEffort,
 } from "../Telemetry/EventRootCauseMetricChart";
 import { readRootCauseMonitorSteps } from "../Telemetry/RootCauseMonitorSteps";
@@ -72,15 +71,13 @@ export const ALERT_EPISODE_ROOT_CAUSE_READER: RootCauseEventReader = {
       Array<AlertEpisodeStateTimeline>,
       Array<AlertState>,
     ] = await Promise.all([
-      readRootCauseMomentsItemBestEffort(new AlertEpisode(), () => {
-        return ModelAPI.getItem<AlertEpisode>({
-          modelType: AlertEpisode,
-          id: episodeId,
-          select: {
-            createdAt: true,
-            resolvedAt: true,
-          },
-        });
+      ModelAPI.getItem<AlertEpisode>({
+        modelType: AlertEpisode,
+        id: episodeId,
+        select: {
+          createdAt: true,
+          resolvedAt: true,
+        },
       }),
       readRootCauseMomentsListBestEffort(
         new AlertEpisodeStateTimeline(),

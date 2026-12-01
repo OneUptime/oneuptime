@@ -444,7 +444,7 @@ describe("handleEditableEnterKey and handleEditableBackspaceKey", () => {
     );
     const history: MarkdownEditorHistory = new MarkdownEditorHistory();
     const emptyItem: HTMLLIElement =
-      editable.querySelectorAll("li.task-list-item")[1]!;
+      editable.querySelectorAll<HTMLLIElement>("li.task-list-item")[1]!;
     setCaret(emptyItem.lastChild!, 1);
 
     expect(

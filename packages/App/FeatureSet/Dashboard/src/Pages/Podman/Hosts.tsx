@@ -35,6 +35,8 @@ import {
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import AddResourceModal from "../../Components/ResourceOnboarding/AddResourceModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import PODMAN_HOST_ONBOARDING from "../../Components/Podman/PodmanHostOnboarding";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import PODMAN_HOST_SHOWCASE from "../../Components/Podman/PodmanHostShowcase";
@@ -128,6 +130,14 @@ const PodmanHosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
    */
   return (
     <Fragment>
+      {(firstRecordWatch.count ?? 0) > 0 ? (
+        <FleetBaselineAlertsBanner
+          resourceType={MonitorRecommendationResourceType.Podman}
+          refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<PodmanHost>
         modelType={PodmanHost}
         // Archive in each row's ⋯ menu, as in Bulk Actions.

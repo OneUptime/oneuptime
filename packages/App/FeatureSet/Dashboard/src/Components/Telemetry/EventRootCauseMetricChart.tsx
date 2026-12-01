@@ -7,6 +7,8 @@ import React, {
 } from "react";
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import ExceptionCode from "Common/Types/Exception/ExceptionCode";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -116,10 +118,34 @@ export function mayReadRootCauseMomentsModel(model: BaseModel): boolean {
   );
 }
 
+const PERMISSION_REFUSAL_PATTERN: RegExp = /you do not have permissions?\b/i;
+
+/*
+ * Whether a failed moments read was refused because the reader lacks
+ * permission to read that model (the server answers NotAuthorizedException
+ * with HTTP 422), rather than a server or network error that should still
+ * surface in the card (#10473).
+ */
+export function isRootCausePermissionRefusal(err: unknown): boolean {
+  if (
+    err instanceof HTTPErrorResponse &&
+    err.statusCode === ExceptionCode.NotAuthorizedException
+  ) {
+    return true;
+  }
+
+  const message: string =
+    err instanceof Error ? err.message : typeof err === "string" ? err : "";
+
+  return PERMISSION_REFUSAL_PATTERN.test(message);
+}
+
 /*
  * Reads a moments list best effort (#10473): skips the read when the
- * reader's permissions already forbid it, and returns empty on failure so
- * the charts still draw anchored on when the event started.
+ * reader's permissions already forbid it, and returns empty when the server
+ * refuses it for lack of permission so the charts still draw anchored on
+ * when the event started. Other failures (network or server errors) still
+ * reject so the card shows them.
  */
 export async function readRootCauseMomentsListBestEffort<T extends BaseModel>(
   model: T,
@@ -132,27 +158,12 @@ export async function readRootCauseMomentsListBestEffort<T extends BaseModel>(
   try {
     const result: ListResult<T> = await read();
     return result.data || [];
-  } catch {
-    return [];
-  }
-}
+  } catch (err: unknown) {
+    if (isRootCausePermissionRefusal(err)) {
+      return [];
+    }
 
-/*
- * Reads a moments item (an episode's own row) best effort (#10473), so a
- * failure there never hides the charts either.
- */
-export async function readRootCauseMomentsItemBestEffort<T extends BaseModel>(
-  model: T,
-  read: () => Promise<T | null>,
-): Promise<T | null> {
-  if (!mayReadRootCauseMomentsModel(model)) {
-    return null;
-  }
-
-  try {
-    return await read();
-  } catch {
-    return null;
+    throw err;
   }
 }
 
@@ -231,16 +242,21 @@ const EventRootCauseMetricChart: FunctionComponent<ComponentProps> = (
       /*
        * The event's moments, read the way its Overview reads them: its
        * state timeline and the project's states. Only for a card there is.
-       * Best effort (#10473): a reader who may read the event but not its
-       * state timeline or the project's states - or a moments read that
-       * fails - still gets the charts anchored on when the event started,
-       * without state markers, rather than an error in their place.
+       * Best effort for permission refusals (#10473): a reader who may read
+       * the event but not its state timeline or the project's states still
+       * gets the charts anchored on when the event started, without state
+       * markers, rather than an error in their place. Non-permission read
+       * failures still surface in the card.
        */
       let moments: RootCauseMoments;
 
       try {
         moments = await reader.readMoments(new ObjectID(eventId));
-      } catch {
+      } catch (err: unknown) {
+        if (!isRootCausePermissionRefusal(err)) {
+          throw err;
+        }
+
         moments = {
           stateTimeline: [],
           states: [],

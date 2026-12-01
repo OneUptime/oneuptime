@@ -775,11 +775,10 @@ describe("the criteria form treats storage array monitors as metric monitors", (
     );
     const body: string = criteriaFilterUtil.slice(start, start + 800);
 
-    // The metric-backed list, minus IoT Device; storage arrays are on it.
+    // The metric-backed list includes storage arrays.
     expect(body).toContain(
-      "MonitorTypeHelper.isMetricBackedMonitor(monitorType) &&",
+      "return MonitorTypeHelper.isMetricBackedMonitor(monitorType);",
     );
-    expect(body).toContain("monitorType !== MonitorType.IoTDevice");
     expect(
       MonitorTypeHelper.getMetricBackedMonitorTypes().includes(
         MonitorType.StorageArray,

@@ -3240,9 +3240,16 @@ describe("the monitor steps page", () => {
       "func MonitorStepsSchemaAttribute(",
     );
 
-    expect(probe).toContain(
-      'logger.debug("No monitor steps found");\n      return;',
+    const noStepsGuardMatch: RegExpMatchArray | null = probe.match(
+      /if\s*\(\s*!monitor\.monitorSteps\s*\|\|\s*monitor\.monitorSteps\.data\?\.monitorStepsInstanceArray\.length\s*===\s*0\s*\)\s*\{([\s\S]*?)\n {4}\}/,
     );
+    expect(noStepsGuardMatch).not.toBeNull();
+    const noStepsGuardBody: string = noStepsGuardMatch![1]!;
+    expect(noStepsGuardBody).toContain(
+      'logger.debug("No monitor steps found");',
+    );
+    expect(noStepsGuardBody).toContain("return;");
+    expect(noStepsGuardBody).not.toContain("probeMonitorStep");
     expect(monitorService).not.toContain("getDefaultMonitorSteps");
     expect(monitorService).toContain("if (createBy.data.monitorSteps) {");
     expect(attribute).toContain("Optional:            true,");

@@ -129,6 +129,9 @@
   "/dashboard/:projectId/incidents/workspace-connection-mattermost": [
     "incidents"
   ],
+  "/dashboard/:projectId/incidents/settings/all-rules": [
+    "incidents"
+  ],
   "/dashboard/:projectId/incidents/settings/grouping-rules": [
     "incidents"
   ],
@@ -184,6 +187,15 @@
     "incidents"
   ],
   "/dashboard/:projectId/incidents/settings/linked-alerts": [
+    "incidents"
+  ],
+  "/dashboard/:projectId/incidents/settings/lifecycle": [
+    "incidents"
+  ],
+  "/dashboard/:projectId/incidents/settings/templates-and-notes": [
+    "incidents"
+  ],
+  "/dashboard/:projectId/incidents/settings/fields-and-workflow": [
     "incidents"
   ],
   "/dashboard/:projectId/incidents/settings/public-note-approval": [
@@ -246,6 +258,9 @@
   "/dashboard/:projectId/alerts/workspace-connection-mattermost": [
     "alerts"
   ],
+  "/dashboard/:projectId/alerts/settings/all-rules": [
+    "alerts"
+  ],
   "/dashboard/:projectId/alerts/settings/grouping-rules": [
     "alerts"
   ],
@@ -271,6 +286,12 @@
     "alerts"
   ],
   "/dashboard/:projectId/alerts/settings/rules-audit-logs": [
+    "alerts"
+  ],
+  "/dashboard/:projectId/alerts/settings/lifecycle": [
+    "alerts"
+  ],
+  "/dashboard/:projectId/alerts/settings/templates-and-fields": [
     "alerts"
   ],
   "/dashboard/:projectId/alerts/settings/state": [
@@ -642,6 +663,9 @@
   "/dashboard/:projectId/exceptions/overview": [
     "exceptions"
   ],
+  "/dashboard/:projectId/exceptions/settings/source-maps": [
+    "exceptions"
+  ],
   "/dashboard/:projectId/exceptions/documentation": [
     "exceptions"
   ],
@@ -945,6 +969,9 @@
   "/dashboard/:projectId/inventory/items": [
     "inventory"
   ],
+  "/dashboard/:projectId/inventory/fleet": [
+    "inventory"
+  ],
   "/dashboard/:projectId/inventory/managed-devices": [
     "inventory"
   ],
@@ -991,6 +1018,9 @@
     "services"
   ],
   "/dashboard/:projectId/service/settings/rules-audit-logs": [
+    "services"
+  ],
+  "/dashboard/:projectId/service/settings/custom-fields": [
     "services"
   ],
   "/dashboard/:projectId/service/archived": [
