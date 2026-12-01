@@ -372,6 +372,8 @@ describe("a table wider than its card", () => {
     const stuck: Array<string> = TABLE_STUCK_END_CELL_CLASS_NAME.split(" ");
 
     expect(headerCell("Actions")).toHaveClass(...stuck);
+    // The header's own opaque band; every body cell its row's opaque colour.
+    expect(headerCell("Actions")).toHaveClass("bg-gray-50");
 
     for (const row of bodyRows()) {
       const actionsCell: HTMLElement = row.lastElementChild as HTMLElement;
@@ -543,15 +545,30 @@ describe("the rows", () => {
     expect(cells[cells.length - 1]).toHaveClass("pr-6");
   });
 
-  test("a ticked row keeps its light wash", () => {
+  test("a ticked row keeps its light wash, which its stuck Actions cell inherits", () => {
     renderTable({ withBulkActions: true, selected: [ROWS[1]!] });
 
     const rows: Array<HTMLElement> = bodyRows();
 
     expect(rows[1]!.className).toBe(TABLE_SELECTED_ROW_CLASS_NAME);
     expect(rows[1]).toHaveAttribute("data-selected", "true");
+    expect(rows[1]!.lastElementChild).toHaveClass("bg-inherit");
     expect(rows[0]!.className).toBe(TABLE_ROW_CLASS_NAME);
     expect(rows[0]).not.toHaveAttribute("data-selected");
+    expect(rows[0]!.lastElementChild).toHaveClass("bg-inherit");
+  });
+
+  test("a row's own background - a stripe a page gives it - is the one its stuck Actions cell inherits", () => {
+    renderTable({
+      getRowProps: (row: Row): React.HTMLAttributes<HTMLElement> => {
+        return { className: row._id === "1" ? "bg-gray-50" : "" };
+      },
+    });
+
+    const row: HTMLElement = bodyRows()[0]!;
+
+    expect(row).toHaveClass("bg-gray-50");
+    expect(row.lastElementChild).toHaveClass("bg-inherit");
   });
 
   test("a row that opens its record takes the pointer's hand; its page's own classes stay", () => {
