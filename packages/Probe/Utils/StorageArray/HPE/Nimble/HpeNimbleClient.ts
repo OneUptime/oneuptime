@@ -281,7 +281,10 @@ export default class HpeNimbleClient {
 
       const rawData: unknown = payload["data"];
       if (!Array.isArray(rawData)) {
-        throw new HpeNimbleNotRestApiError(path, "response lacked a data array");
+        throw new HpeNimbleNotRestApiError(
+          path,
+          "response lacked a data array",
+        );
       }
 
       const items: Array<JSONObject> = (rawData as JSONArray).filter(

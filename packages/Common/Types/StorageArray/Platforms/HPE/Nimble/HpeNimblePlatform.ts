@@ -233,7 +233,6 @@ const HpeNimblePlatform: StorageArrayPlatform = {
     ],
     warning: [
       ...STORAGE_ARRAY_COMPONENT_STATUSES.warning,
-      "paused",
       "resynchronizing",
       "rebuilding",
       "sync_error",

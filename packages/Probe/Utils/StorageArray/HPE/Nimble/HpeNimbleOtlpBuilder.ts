@@ -384,7 +384,9 @@ export default class HpeNimbleOtlpBuilder {
     scopeVersion: string;
     maxPayloadBytes?: number | undefined;
   }): BuiltHpeNimbleResource {
-    const timeUnixNano: string = (BigInt(data.timeMs) * 1_000_000n).toString();
+    const truncatedMs: number = Math.trunc(data.timeMs);
+    const timeUnixNano: string =
+      truncatedMs === 0 ? "0" : `${truncatedMs}000000`;
     const limit: number | undefined = data.maxPayloadBytes;
 
     const full: { resourceMetric: JSONObject; datapointCount: number } =

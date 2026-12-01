@@ -1,5 +1,5 @@
 import { isJsonObject, toBool, toNumber, toText } from "./HpeNimbleClient";
-import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
+import { JSONArray, JSONObject } from "Common/Types/JSON";
 
 /*
  * PURE PARSERS FOR HPE ALLETRA 6000 / 5000 & HPE NIMBLE STORAGE REST API v1
@@ -310,8 +310,7 @@ export function readGroupAndCapacity(
       ? (groupVolUsed || 0) + (groupSnapUsed || 0)
       : nonNegative(group?.["usage"]);
 
-  const totalBytes: number | null =
-    groupTotal ?? (sawTotal ? sumTotal : null);
+  const totalBytes: number | null = groupTotal ?? (sawTotal ? sumTotal : null);
   const snapshotUsedBytes: number | null =
     groupSnapUsed ?? (sawSnap ? sumSnap : null);
   const usedBytes: number | null =
@@ -681,6 +680,9 @@ function maxSensorTemperature(sensors: unknown): number | null {
   return maxTemp;
 }
 
+const CONTROLLER_PREFIX_PATTERN: RegExp = /^controller\b/i;
+const FAILURE_KEYWORD_PATTERN: RegExp = /fail|crit/i;
+
 export function readController(
   raw: JSONObject,
   multiArray: boolean,
@@ -691,7 +693,7 @@ export function readController(
     return null;
   }
   const arrayName: string | null = toText(raw["array_name"]);
-  const baseName: string = /^controller\b/i.test(shortName)
+  const baseName: string = CONTROLLER_PREFIX_PATTERN.test(shortName)
     ? shortName
     : `Controller ${shortName}`;
   const name: string =
@@ -727,7 +729,11 @@ export function readController(
   let status: string;
   if (rawState === "none" || rawState === "offline" || rawState === "failed") {
     status = "offline";
-  } else if (issues.some((i: string) => { return /fail|crit/i.test(i); })) {
+  } else if (
+    issues.some((i: string) => {
+      return FAILURE_KEYWORD_PATTERN.test(i);
+    })
+  ) {
     status = "failed";
   } else if (isUnhealthy) {
     status = rawState === "solo" ? "solo" : "degraded";
@@ -796,16 +802,19 @@ export function readDisk(
     criticalDiskStates.includes(rawState) ||
     criticalDiskStates.includes(raidState)
   ) {
-    status = rawState === "in use" || rawState === "valid" ? raidState : rawState;
+    status =
+      rawState === "in use" || rawState === "valid" ? raidState : rawState;
     isUnhealthy = true;
   } else if (
     warningDiskStates.includes(rawState) ||
     warningDiskStates.includes(raidState)
   ) {
-    status = rawState === "in use" || rawState === "valid" ? raidState : rawState;
+    status =
+      rawState === "in use" || rawState === "valid" ? raidState : rawState;
     isUnhealthy = true;
   } else {
-    status = rawState === "valid" || rawState === "in use" ? "online" : rawState;
+    status =
+      rawState === "valid" || rawState === "in use" ? "online" : rawState;
   }
 
   const rawType: string | null = toText(raw["type"]);
@@ -893,7 +902,7 @@ export function readShelf(
   const isUnhealthy: boolean = issues.length > 0;
   const status: string = isUnhealthy
     ? issues.some((i: string) => {
-        return /fail|crit/i.test(i);
+        return FAILURE_KEYWORD_PATTERN.test(i);
       })
       ? "failed"
       : "degraded"
@@ -966,7 +975,9 @@ export function readNetworkInterface(
   const isUp: boolean =
     rawLink === "link_status_up" || rawLink === "up" || rawLink === "online";
   const isDown: boolean =
-    rawLink === "link_status_down" || rawLink === "down" || rawLink === "offline";
+    rawLink === "link_status_down" ||
+    rawLink === "down" ||
+    rawLink === "offline";
 
   const status: string = isUp
     ? "up"

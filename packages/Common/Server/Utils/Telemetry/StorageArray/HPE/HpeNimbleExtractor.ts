@@ -345,8 +345,7 @@ function readDisk(series: StorageArraySeries): boolean {
           row.componentType = series.label(L.diskType);
           row.model = series.label(L.model);
           row.firmwareVersion = series.label(L.firmware);
-          row.groupName =
-            series.label(L.position) || series.label(L.arrayName);
+          row.groupName = series.label(L.position) || series.label(L.arrayName);
           return;
         case M.diskCapacityBytes:
           row.capacityBytes = nonNegative(series.value);
@@ -383,8 +382,7 @@ function readShelf(series: StorageArraySeries): boolean {
           row.statusDetail = series.label(L.statusDetail);
           row.componentType = "Shelf";
           row.model = series.label(L.model);
-          row.groupName =
-            series.label(L.arrayName) || series.label(L.position);
+          row.groupName = series.label(L.arrayName) || series.label(L.position);
           return;
         case M.shelfTemperatureCelsius:
           row.temperatureCelsius = nonNegative(series.value);
@@ -416,8 +414,7 @@ function readPort(series: StorageArraySeries): boolean {
         case M.portInfo:
           row.status = lowerOrNull(series.label(L.status));
           row.componentType = series.label(L.protocol);
-          row.groupName =
-            series.label(L.portType) || series.label(L.arrayName);
+          row.groupName = series.label(L.portType) || series.label(L.arrayName);
           row.details["inUse"] = series.label(L.inUse) === "true";
           return;
         case M.portSpeedBytes:

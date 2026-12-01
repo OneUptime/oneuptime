@@ -207,7 +207,10 @@ export class HpeNimblePoller implements StorageArrayPoller {
     client: HpeNimbleClient,
     address: StorageArrayAddress,
     username: string,
-  ): Promise<{ identity: HpeNimbleGroupIdentity; capacity: HpeNimbleCapacity }> {
+  ): Promise<{
+    identity: HpeNimbleGroupIdentity;
+    capacity: HpeNimbleCapacity;
+  }> {
     let groups: Array<JSONObject> = [];
     let arrays: Array<JSONObject> = [];
 
@@ -356,10 +359,15 @@ export class HpeNimblePoller implements StorageArrayPoller {
       const arrayWarnings: Array<string> = [];
       const counts: Record<string, number> = {};
 
-      const poolsResult: { ok: true; value: Array<JSONObject> } | { ok: false } =
-        await this.readOptional("pools", arrayWarnings, async () => {
+      const poolsResult:
+        | { ok: true; value: Array<JSONObject> }
+        | { ok: false } = await this.readOptional(
+        "pools",
+        arrayWarnings,
+        async () => {
           return await session!.client.getPools();
-        });
+        },
+      );
       if (poolsResult.ok) {
         counts[HpeNimbleKind.Pool] = poolsResult.value.length;
       }
