@@ -6,6 +6,7 @@ import {
   ProjectSelectionNavigationDecision,
   getProductKeyForSubPath,
   getProjectSelectionNavigationDecision,
+  getProjectToSyncFromUrl,
   isProjectIndependentRoute,
   projectIndependentRoutes,
   resolveProjectSwitchRoutePath,
@@ -528,5 +529,66 @@ describe("the project-independent route list tracks RouteMap", () => {
     for (const routePath of handoffPaths) {
       expect(isProjectIndependentRoute(routePath)).toBe(false);
     }
+  });
+});
+
+describe("getProjectToSyncFromUrl", () => {
+  const projectA: { _id: string; name: string } = {
+    _id: PROJECT_A,
+    name: "Project A",
+  };
+  const projectB: { _id: string; name: string } = {
+    _id: PROJECT_B,
+    name: "Project B",
+  };
+
+  test("returns the matching project when the URL navigates to a different project", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: PROJECT_B,
+        selectedProjectId: PROJECT_A,
+        projects: [projectA, projectB],
+      }),
+    ).toBe(projectB);
+  });
+
+  test("returns the matching project on initial load before selectedProject is set", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: PROJECT_B,
+        selectedProjectId: null,
+        projects: [projectA, projectB],
+      }),
+    ).toBe(projectB);
+  });
+
+  test("returns null when the URL already matches the selected project", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: PROJECT_A,
+        selectedProjectId: PROJECT_A,
+        projects: [projectA, projectB],
+      }),
+    ).toBeNull();
+  });
+
+  test("returns null on project-independent routes with no URL project id", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: null,
+        selectedProjectId: PROJECT_A,
+        projects: [projectA, projectB],
+      }),
+    ).toBeNull();
+  });
+
+  test("returns null when the URL project id is not in the user's loaded projects", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: "999999999999999999999999",
+        selectedProjectId: PROJECT_A,
+        projects: [projectA, projectB],
+      }),
+    ).toBeNull();
   });
 });
