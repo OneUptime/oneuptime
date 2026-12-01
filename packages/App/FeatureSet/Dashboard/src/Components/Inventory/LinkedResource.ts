@@ -44,6 +44,17 @@ export enum LinkedResourceKind {
   Service = "Service",
   Host = "Host",
   KubernetesCluster = "KubernetesCluster",
+  DockerHost = "DockerHost",
+  PodmanHost = "PodmanHost",
+  ProxmoxCluster = "ProxmoxCluster",
+  OpenStackCloud = "OpenStackCloud",
+  VMwareVCenter = "VMwareVCenter",
+  XcpNgPool = "XcpNgPool",
+  CephCluster = "CephCluster",
+  StorageArray = "StorageArray",
+  DockerSwarmCluster = "DockerSwarmCluster",
+  DatabaseServer = "DatabaseServer",
+  CloudResource = "CloudResource",
 }
 
 export interface LinkedResource {
@@ -53,13 +64,24 @@ export interface LinkedResource {
 
 /**
  * The relation each kind is named by on Incident / Alert /
- * ScheduledMaintenance. All three models declare the same three relations, so
+ * ScheduledMaintenance. All three models declare each of these relations, so
  * one map serves all of them.
  */
 const QUERY_FIELD: Record<LinkedResourceKind, string> = {
   [LinkedResourceKind.Service]: "services",
   [LinkedResourceKind.Host]: "hosts",
   [LinkedResourceKind.KubernetesCluster]: "kubernetesClusters",
+  [LinkedResourceKind.DockerHost]: "dockerHosts",
+  [LinkedResourceKind.PodmanHost]: "podmanHosts",
+  [LinkedResourceKind.ProxmoxCluster]: "proxmoxClusters",
+  [LinkedResourceKind.OpenStackCloud]: "openStackClouds",
+  [LinkedResourceKind.VMwareVCenter]: "vmwareVCenters",
+  [LinkedResourceKind.XcpNgPool]: "xcpNgPools",
+  [LinkedResourceKind.CephCluster]: "cephClusters",
+  [LinkedResourceKind.StorageArray]: "storageArrays",
+  [LinkedResourceKind.DockerSwarmCluster]: "dockerSwarmClusters",
+  [LinkedResourceKind.DatabaseServer]: "databaseServers",
+  [LinkedResourceKind.CloudResource]: "cloudResources",
 };
 
 /*
@@ -76,6 +98,18 @@ const CREATE_FROM_RECORD_KIND: Record<
   [LinkedResourceKind.Host]: CreateFromRecordKind.Host,
   [LinkedResourceKind.KubernetesCluster]:
     CreateFromRecordKind.KubernetesCluster,
+  [LinkedResourceKind.DockerHost]: CreateFromRecordKind.DockerHost,
+  [LinkedResourceKind.PodmanHost]: CreateFromRecordKind.PodmanHost,
+  [LinkedResourceKind.ProxmoxCluster]: CreateFromRecordKind.ProxmoxCluster,
+  [LinkedResourceKind.OpenStackCloud]: CreateFromRecordKind.OpenStackCloud,
+  [LinkedResourceKind.VMwareVCenter]: CreateFromRecordKind.VMwareVCenter,
+  [LinkedResourceKind.XcpNgPool]: CreateFromRecordKind.XcpNgPool,
+  [LinkedResourceKind.CephCluster]: CreateFromRecordKind.CephCluster,
+  [LinkedResourceKind.StorageArray]: CreateFromRecordKind.StorageArray,
+  [LinkedResourceKind.DockerSwarmCluster]:
+    CreateFromRecordKind.DockerSwarmCluster,
+  [LinkedResourceKind.DatabaseServer]: CreateFromRecordKind.DatabaseServer,
+  [LinkedResourceKind.CloudResource]: CreateFromRecordKind.CloudResource,
 };
 
 export type GetCreateFromRecordForLinkedResourceFunction = (
@@ -127,6 +161,18 @@ const KIND_FOR_ENTITY_TYPE: Partial<Record<EntityType, LinkedResourceKind>> = {
   [EntityType.Service]: LinkedResourceKind.Service,
   [EntityType.Host]: LinkedResourceKind.Host,
   [EntityType.KubernetesCluster]: LinkedResourceKind.KubernetesCluster,
+  [EntityType.DockerHost]: LinkedResourceKind.DockerHost,
+  [EntityType.PodmanHost]: LinkedResourceKind.PodmanHost,
+  [EntityType.ProxmoxCluster]: LinkedResourceKind.ProxmoxCluster,
+  [EntityType.OpenStackCloud]: LinkedResourceKind.OpenStackCloud,
+  [EntityType.VMwareVCenter]: LinkedResourceKind.VMwareVCenter,
+  [EntityType.XcpNgPool]: LinkedResourceKind.XcpNgPool,
+  [EntityType.CephCluster]: LinkedResourceKind.CephCluster,
+  [EntityType.StorageArray]: LinkedResourceKind.StorageArray,
+  [EntityType.DockerSwarmCluster]: LinkedResourceKind.DockerSwarmCluster,
+  [EntityType.Database]: LinkedResourceKind.DatabaseServer,
+  [EntityType.DatabaseServer]: LinkedResourceKind.DatabaseServer,
+  [EntityType.CloudResource]: LinkedResourceKind.CloudResource,
 };
 
 export type GetLinkedResourceKindFunction = (

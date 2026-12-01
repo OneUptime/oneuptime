@@ -118,6 +118,18 @@ describe("which entity types can reach a typed row", () => {
     [EntityType.Service, LinkedResourceKind.Service],
     [EntityType.Host, LinkedResourceKind.Host],
     [EntityType.KubernetesCluster, LinkedResourceKind.KubernetesCluster],
+    [EntityType.DockerHost, LinkedResourceKind.DockerHost],
+    [EntityType.PodmanHost, LinkedResourceKind.PodmanHost],
+    [EntityType.ProxmoxCluster, LinkedResourceKind.ProxmoxCluster],
+    [EntityType.OpenStackCloud, LinkedResourceKind.OpenStackCloud],
+    [EntityType.VMwareVCenter, LinkedResourceKind.VMwareVCenter],
+    [EntityType.XcpNgPool, LinkedResourceKind.XcpNgPool],
+    [EntityType.CephCluster, LinkedResourceKind.CephCluster],
+    [EntityType.StorageArray, LinkedResourceKind.StorageArray],
+    [EntityType.DockerSwarmCluster, LinkedResourceKind.DockerSwarmCluster],
+    [EntityType.Database, LinkedResourceKind.DatabaseServer],
+    [EntityType.DatabaseServer, LinkedResourceKind.DatabaseServer],
+    [EntityType.CloudResource, LinkedResourceKind.CloudResource],
   ])("%s maps to %s", (entityType: EntityType, kind: LinkedResourceKind) => {
     expect(getLinkedResourceKindForEntityType(entityType)).toBe(kind);
     expect(canHaveLinkedResource(entityType)).toBe(true);
