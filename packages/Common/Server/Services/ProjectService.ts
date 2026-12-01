@@ -265,8 +265,15 @@ import IncomingRequestSecretService, {
 import TelemetryIngestionBudgetSettings from "../Utils/Telemetry/TelemetryIngestionBudgetSettings";
 import TelemetryIngestAttributionSettings from "../Utils/Telemetry/TelemetryIngestAttributionSettings";
 import TelemetryIngestionBudgetValidation, {
-  isTelemetryIngestionBudgetColumnTouched,
+  isTelemetryIngestionBudgetProjectColumnTouched,
+  isTelemetryIngestionBudgetProjectShareColumnTouched,
 } from "../Utils/Telemetry/TelemetryIngestionBudgetValidation";
+import TelemetryRetentionLimits, {
+  isProjectTelemetryRetentionColumnTouched,
+} from "../Utils/Telemetry/TelemetryRetentionLimits";
+import OTelIngestService from "./OpenTelemetryIngestService";
+import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "../../Types/Telemetry/TelemetryRetentionConfig";
+import { TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMN_NAMES } from "../../Types/Telemetry/TelemetryIngestionBudget";
 import {
   getNewProjectWelcomeChecklistState,
   toWelcomeChecklistStateJSON,
@@ -1326,6 +1333,23 @@ export class ProjectService extends ProjectReferencesService<Model> {
     this.applyNextNumberRules(data.data);
     this.applyAiDailyLimitRules(data.data);
     this.applyAiRunLimitRules(data.data);
+    TelemetryIngestionBudgetValidation.applyBudgetColumnRules(
+      data.data as unknown as Record<string, unknown>,
+      { allowZero: true },
+    );
+    TelemetryIngestionBudgetValidation.applyProjectSignalShareColumnRules(
+      data.data as unknown as Record<string, unknown>,
+    );
+    TelemetryRetentionLimits.applyProjectMaxOverrideRule(
+      data.data as unknown as Record<string, unknown>,
+    );
+    if (!data.props.isRoot) {
+      await TelemetryRetentionLimits.assertProjectTelemetryRetentionWithinLimit(
+        {
+          patch: data.data as unknown as Record<string, unknown>,
+        },
+      );
+    }
     this.applyAiContextRules(data.data as { aiContext?: unknown });
     this.applySecurityRiskRules(
       data.data as { securityRiskCaseThreshold?: unknown },
@@ -1891,15 +1915,26 @@ export class ProjectService extends ProjectReferencesService<Model> {
     this.invalidateAuditLogSettingsCache(updateData, updatedItemIds);
 
     /*
-     * A project's ingestion budget changed: this server's ingest reads it
-     * again at once, every other server within
+     * A project's ingestion budget or signal share changed: this server's
+     * ingest reads it again at once, every other server within
      * TelemetryIngestionBudgetSettings' minute.
      */
-    if (isTelemetryIngestionBudgetColumnTouched(updateData)) {
+    if (isTelemetryIngestionBudgetProjectColumnTouched(updateData)) {
       for (const projectId of updatedItemIds) {
         TelemetryIngestionBudgetSettings.clearProjectCache(projectId);
         // Its team and label budgets are held to it (#6386).
         TelemetryIngestAttributionSettings.forgetProject(projectId);
+      }
+    }
+
+    /*
+     * A project's telemetry retention or maximum override changed: drop this
+     * server's and Redis's cached project retention context immediately so new
+     * telemetry picks up the new retention right away (issue #11838).
+     */
+    if (isProjectTelemetryRetentionColumnTouched(updateData)) {
+      for (const projectId of updatedItemIds) {
+        await OTelIngestService.invalidateProjectRetentionCache(projectId);
       }
     }
 
@@ -2219,11 +2254,19 @@ export class ProjectService extends ProjectReferencesService<Model> {
     /*
      * The project's ingestion budgets, which only a master admin writes (the
      * columns' update list is empty): valid values, 0 meaning "no limit for
-     * this project".
+     * this project". Project Owners and Admins can also split daily budgets
+     * per signal (project<Signal>DailyIngestionBudgetInGB, issue #11838), each
+     * positive and no higher than the project's effective total or signal cap.
      */
     TelemetryIngestionBudgetValidation.applyBudgetColumnRules(
       updateBy.data as unknown as Record<string, unknown>,
       { allowZero: true },
+    );
+    TelemetryIngestionBudgetValidation.applyProjectSignalShareColumnRules(
+      updateBy.data as unknown as Record<string, unknown>,
+    );
+    TelemetryRetentionLimits.applyProjectMaxOverrideRule(
+      updateBy.data as unknown as Record<string, unknown>,
     );
     this.applyAiContextRules(updateBy.data as { aiContext?: unknown });
     this.applySecurityRiskRules(
@@ -2293,6 +2336,14 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
     // The postmortem statuses that keep an incident are the project's own.
     await this.assertKeptPostmortemStatusesAreTheProjects(updateBy);
+
+    // Project-admin signal shares can only subdivide the project's daily limits.
+    await this.assertProjectSignalSharesWithinProject(updateBy);
+
+    // Telemetry retention settings cannot exceed the server or project maximum.
+    if (!updateBy.props.isRoot) {
+      await this.assertProjectTelemetryRetentionWithinLimit(updateBy);
+    }
 
     if (IsBillingEnabled) {
       if (
@@ -2374,6 +2425,82 @@ export class ProjectService extends ProjectReferencesService<Model> {
           KEPT_POSTMORTEM_STATUS_NOT_THE_PROJECTS_MESSAGE,
         );
       }
+    }
+  }
+
+  private async assertProjectSignalSharesWithinProject(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const updateData: Record<string, unknown> =
+      updateBy.data as unknown as Record<string, unknown>;
+
+    if (!isTelemetryIngestionBudgetProjectShareColumnTouched(updateData)) {
+      return;
+    }
+
+    const hasNumericShare: boolean =
+      TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMN_NAMES.some(
+        (column: string): boolean => {
+          return typeof updateData[column] === "number";
+        },
+      );
+
+    if (!hasNumericShare) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    for (const project of projects) {
+      if (!project.id) {
+        continue;
+      }
+
+      await TelemetryIngestionBudgetValidation.assertProjectSignalSharesWithinProject(
+        {
+          projectId: project.id,
+          patch: updateData,
+        },
+      );
+    }
+  }
+
+  private async assertProjectTelemetryRetentionWithinLimit(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const updateData: Record<string, unknown> =
+      updateBy.data as unknown as Record<string, unknown>;
+
+    if (
+      updateData["defaultTelemetryRetentionInDays"] === undefined &&
+      updateData["telemetryRetentionConfig"] === undefined
+    ) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    for (const project of projects) {
+      if (!project.id) {
+        continue;
+      }
+
+      await TelemetryRetentionLimits.assertProjectTelemetryRetentionWithinLimit(
+        {
+          projectId: project.id,
+          patch: updateData,
+        },
+      );
     }
   }
 
@@ -4194,6 +4321,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     const data: {
       incidentRetentionInDays?: number;
       alertRetentionInDays?: number;
+      defaultTelemetryRetentionInDays?: number;
     } = {};
 
     try {
@@ -4211,11 +4339,32 @@ export class ProjectService extends ProjectReferencesService<Model> {
       if (alert.defaultInDays !== KEEP_EVERY_RESOLVED_RECORD) {
         data.alertRetentionInDays = alert.defaultInDays;
       }
+    } catch (err) {
+      logger.error(
+        `Project ${projectId.toString()} was created without the server's default retention of resolved incidents and alerts, so it keeps every one until its owners pick a length: ${String(err)}`,
+      );
+    }
 
-      if (Object.keys(data).length === 0) {
-        return;
+    try {
+      const telemetryDefaultInDays: number =
+        await TelemetryRetentionLimits.getNewProjectDefaultRetentionInDays();
+
+      if (
+        telemetryDefaultInDays !== HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS
+      ) {
+        data.defaultTelemetryRetentionInDays = telemetryDefaultInDays;
       }
+    } catch (err) {
+      logger.error(
+        `Project ${projectId.toString()} was created without the server's default telemetry retention, so it starts at ${HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS} days: ${String(err)}`,
+      );
+    }
 
+    if (Object.keys(data).length === 0) {
+      return;
+    }
+
+    try {
       await this.updateOneById({
         id: projectId,
         data: data,
@@ -4225,7 +4374,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       });
     } catch (err) {
       logger.error(
-        `Project ${projectId.toString()} was created without the server's default retention of resolved incidents and alerts, so it keeps every one until its owners pick a length: ${String(err)}`,
+        `Project ${projectId.toString()} failed to save the server's default retention settings: ${String(err)}`,
       );
     }
   }

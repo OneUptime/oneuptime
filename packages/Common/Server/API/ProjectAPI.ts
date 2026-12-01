@@ -84,6 +84,11 @@ import ResolvedRecordRetentionAnswers, {
   RESOLVED_RECORD_RETENTION_COUNT_ROUTE,
   RESOLVED_RECORD_RETENTION_ROUTE,
 } from "../../Types/Retention/ResolvedRecordRetentionAnswers";
+import TelemetryRetentionLimits from "../Utils/Telemetry/TelemetryRetentionLimits";
+import {
+  ProjectTelemetryRetentionLimitsAnswer,
+  TELEMETRY_RETENTION_SERVER_LIMITS_ROUTE,
+} from "../../Types/Telemetry/TelemetryRetentionLimits";
 
 /*
  * The reason is free text a customer types into the delete confirmation. The
@@ -125,6 +130,15 @@ export function getRetentionPermissions(
   return (
     (access === "read" ? accessControl?.read : accessControl?.update) || []
   );
+}
+
+export function getTelemetryRetentionReadPermissions(): Array<Permission> {
+  const accessControl: { read?: Array<Permission> } | undefined =
+    new Project().getColumnAccessControlFor(
+      "defaultTelemetryRetentionInDays",
+    ) || undefined;
+
+  return accessControl?.read || [];
 }
 
 /*
@@ -431,6 +445,42 @@ export default class ProjectAPI extends BaseAPI<Project, ProjectServiceType> {
               incidentMaximumInDays: incident.maximumInDays,
               alertMaximumInDays: alert.maximumInDays,
             }),
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * The effective maximum telemetry retention for a project (issue #11838):
+     * combines the server-wide maximum on GlobalConfig with any per-project
+     * override on Project (0 = no limit). Read as OneUptime for any caller who
+     * may read defaultTelemetryRetentionInDays in this project.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id/${TELEMETRY_RETENTION_SERVER_LIMITS_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const projectId: ObjectID =
+            await this.assertTelemetryRetentionReadCaller(req);
+
+          const limits: ProjectTelemetryRetentionLimitsAnswer =
+            await TelemetryRetentionLimits.getEffectiveProjectMax(projectId, {
+              fresh: true,
+            });
+
+          logger.debug(
+            `Read the effective telemetry retention limit for project ${projectId.toString()}.`,
+          );
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            limits as unknown as JSONObject,
           );
         } catch (err) {
           next(err);
@@ -1449,6 +1499,36 @@ export default class ProjectAPI extends BaseAPI<Project, ProjectServiceType> {
         access === "read"
           ? "You do not have permission to read how long this project keeps resolved incidents and alerts."
           : "Only Project Owners and Project Admins can see what a change to how long resolved incidents and alerts are kept deletes.",
+    });
+
+    return projectId;
+  }
+
+  private async assertTelemetryRetentionReadCaller(
+    req: ExpressRequest,
+  ): Promise<ObjectID> {
+    const props: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    const projectId: ObjectID =
+      CommonAPI.assertAuthenticatedProjectPrincipal(props);
+
+    const idParam: string = String(req.params["id"] || "");
+
+    if (
+      !ObjectID.isValidUUID(idParam) ||
+      idParam.toLowerCase() !== projectId.toString().toLowerCase()
+    ) {
+      throw new NotAuthorizedException(
+        "You are not authorized to access this project's data.",
+      );
+    }
+
+    CommonAPI.assertPermittedInProject({
+      databaseProps: props,
+      allowedPermissions: getTelemetryRetentionReadPermissions(),
+      errorMessage:
+        "You do not have permission to read this project's telemetry retention limits.",
     });
 
     return projectId;
