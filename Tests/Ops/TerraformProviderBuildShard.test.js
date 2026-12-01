@@ -164,6 +164,51 @@ describe("GoreleaserTargets.js", () => {
     expect([...seen].sort()).toEqual(allTargets);
   });
 
+  test("release.yml generate-terraform-provider upload includes hidden files so .goreleaser.yml is preserved", () => {
+    const release = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, ".github/workflows/release.yml"),
+        "utf8",
+      ),
+    );
+    const generateJob = release.jobs["generate-terraform-provider"];
+    expect(generateJob).toBeDefined();
+    const uploadStep = (generateJob.steps || []).find((step) => {
+      return step.name === "Upload generated Terraform provider";
+    });
+    expect(uploadStep).toBeDefined();
+    expect(uploadStep.uses).toMatch(/^actions\/upload-artifact@/);
+    expect(uploadStep.with["include-hidden-files"]).toBe(true);
+  });
+
+  test("terraform-provider-e2e.yml builds terraform-provider-oneuptime before validate-docs-examples.sh when using provider_artifact", () => {
+    const e2eWorkflow = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, ".github/workflows/terraform-provider-e2e.yml"),
+        "utf8",
+      ),
+    );
+    const steps = e2eWorkflow.jobs["terraform-e2e-tests"].steps || [];
+    const buildIdx = steps.findIndex((step) => {
+      return (
+        step["working-directory"] === "Terraform/terraform-provider-oneuptime" &&
+        typeof step.run === "string" &&
+        step.run.includes("go build -o terraform-provider-oneuptime") &&
+        typeof step.if === "string" &&
+        step.if.includes("inputs.provider_artifact != ''")
+      );
+    });
+    const validateIdx = steps.findIndex((step) => {
+      return (
+        typeof step.run === "string" &&
+        step.run.includes("validate-docs-examples.sh")
+      );
+    });
+    expect(buildIdx).toBeGreaterThan(-1);
+    expect(validateIdx).toBeGreaterThan(-1);
+    expect(buildIdx).toBeLessThan(validateIdx);
+  });
+
   test("renderShardConfig rejects unknown or empty targets and handles configs without ignore:", () => {
     expect(() => {
       renderShardConfig(realYaml, []);
