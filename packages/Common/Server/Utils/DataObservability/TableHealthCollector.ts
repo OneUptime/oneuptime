@@ -117,6 +117,7 @@ import {
   readTeamOfTag,
   SPEND_WINDOW_IN_HOURS,
 } from "../../../Types/DataObservability/DataWarehouseSpend";
+import { readSqlTables } from "./Bi/BiTables";
 
 /*
  * EVERY TABLE OF A DATABASE, FROM ITS CATALOG, WITHOUT READING A ROW.
@@ -2478,6 +2479,82 @@ export function readBigQueryKind(type: unknown): DataAssetKind | null {
 }
 
 /*
+ * A BigQuery dataset's views over their tables, from INFORMATION_SCHEMA.VIEWS:
+ * each FROM / JOIN target in view_definition, with cross-dataset and
+ * cross-project references preserved in upstreamDatabase so CollectedLineage
+ * matches them against whichever store watches that dataset.
+ */
+export function readBigQueryViewLineage(
+  rows: Array<Record<string, unknown>>,
+  connection: Pick<BigQueryConnection, "projectId" | "dataset">,
+): Array<CollectedLineageEdge> {
+  const edges: Array<CollectedLineageEdge> = [];
+  const seen: Set<string> = new Set();
+
+  for (const row of rows) {
+    const viewName: string = readText(
+      row["table_name"],
+      MAX_IDENTIFIER_LENGTH,
+    ).trim();
+    const definition: string = String(row["view_definition"] ?? "");
+
+    if (!viewName || !definition) {
+      continue;
+    }
+
+    for (const ref of readSqlTables(definition)) {
+      const upstreamProject: string = ref.database || connection.projectId;
+      const upstreamDataset: string = ref.schema || connection.dataset;
+      const upstreamTable: string = ref.table;
+      const isSelf: boolean =
+        upstreamProject.toLowerCase() === connection.projectId.toLowerCase() &&
+        upstreamDataset.toLowerCase() === connection.dataset.toLowerCase() &&
+        upstreamTable.toLowerCase() === viewName.toLowerCase();
+
+      if (isSelf) {
+        continue;
+      }
+
+      const key: string = [
+        upstreamProject,
+        upstreamDataset,
+        upstreamTable,
+        connection.dataset,
+        viewName,
+      ]
+        .join("\u0000")
+        .toLowerCase();
+
+      if (seen.has(key)) {
+        continue;
+      }
+
+      seen.add(key);
+
+      const isSameDataset: boolean =
+        upstreamProject.toLowerCase() === connection.projectId.toLowerCase() &&
+        upstreamDataset.toLowerCase() === connection.dataset.toLowerCase();
+      const edge: CollectedLineageEdge | null = readLineageRow(
+        {
+          upstream_database: isSameDataset ? null : upstreamProject,
+          upstream_schema: upstreamDataset,
+          upstream_table: upstreamTable,
+          downstream_schema: connection.dataset,
+          downstream_table: viewName,
+        },
+        DataAssetLineageSource.ViewDefinition,
+      );
+
+      if (edge) {
+        edges.push(edge);
+      }
+    }
+  }
+
+  return edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION);
+}
+
+/*
  * Google BigQuery, a dataset at a time (BigQueryApi): __TABLES__ gives each
  * table and view with its rows, bytes and last change; the dataset's
  * INFORMATION_SCHEMA.COLUMNS its columns. A data check runs as a query job
@@ -2488,6 +2565,7 @@ class BigQueryCatalog implements CatalogSession {
   public readonly engine: DatabaseEngine = "bigquery";
   private readonly api: BigQueryApi;
   private readonly connection: BigQueryConnection;
+  private hasViews: boolean | null = null;
 
   private constructor(api: BigQueryApi, connection: BigQueryConnection) {
     this.api = api;
@@ -2530,22 +2608,55 @@ class BigQueryCatalog implements CatalogSession {
   }
 
   /*
-   * A query job that read one table and wrote another of this dataset, from
-   * the jobs view of the dataset's project and location (its referenced
-   * and destination tables): a scheduled query, a dbt model, a MERGE. Jobs
-   * run in another project are in that project's view, not this one's.
-   * The view is partitioned by creation time, so only the hours read are
-   * billed (BigQuery's 10 MB minimum, mostly); the service account needs
-   * BigQuery Resource Viewer (bigquery.jobs.listAll) to see every user's.
+   * Views over their tables (INFORMATION_SCHEMA.VIEWS), and query jobs that
+   * read one table and wrote another of this dataset (INFORMATION_SCHEMA.JOBS):
+   * a scheduled query, a dbt model, a MERGE. Jobs run in another project are
+   * in that project's view, not this one's. The jobs view is partitioned by
+   * creation time, so only the hours read are billed (BigQuery's 10 MB
+   * minimum, mostly); the service account needs BigQuery Resource Viewer
+   * (bigquery.jobs.listAll) to see every user's.
    */
   public async readLineage(
     options: TableHealthCollectOptions,
   ): Promise<LineageRead> {
+    const lookback: number = readLookback(options);
+    const edges: Array<CollectedLineageEdge> = [];
+    const warnings: Array<string> = [];
+    let isViewLineageComplete: boolean = false;
+
+    if (this.hasViews === false) {
+      isViewLineageComplete = true;
+    } else {
+      try {
+        const viewRows: Array<Record<string, unknown>> = await this.api.query({
+          statement: `SELECT table_name, view_definition
+            FROM ${this.datasetReference()}.INFORMATION_SCHEMA.VIEWS
+            ORDER BY table_name
+            LIMIT ${MAX_LINEAGE_EDGES_PER_COLLECTION}`,
+          operation: "reading view lineage (INFORMATION_SCHEMA.VIEWS)",
+        });
+
+        edges.push(...readBigQueryViewLineage(viewRows, this.connection));
+        isViewLineageComplete =
+          viewRows.length < MAX_LINEAGE_EDGES_PER_COLLECTION;
+      } catch (error) {
+        warnings.push(
+          `The lineage of views was left out (INFORMATION_SCHEMA.VIEWS could not be read): ${describeError(error).slice(0, 200)}`,
+        );
+      }
+    }
+
     const query: { statement: string; params: Array<string> } | null =
-      buildBigQueryLineageQuery(this.connection, readLookback(options));
+      lookback > 0
+        ? buildBigQueryLineageQuery(this.connection, lookback)
+        : null;
 
     if (!query) {
-      return NO_LINEAGE;
+      return {
+        edges: edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION),
+        isViewLineageComplete,
+        warnings,
+      };
     }
 
     try {
@@ -2554,19 +2665,18 @@ class BigQueryCatalog implements CatalogSession {
         operation: "reading lineage (INFORMATION_SCHEMA.JOBS)",
       });
 
-      return {
-        edges: readLineageRows(rows, DataAssetLineageSource.QueryHistory),
-        isViewLineageComplete: false,
-        warnings: [],
-      };
+      edges.push(...readLineageRows(rows, DataAssetLineageSource.QueryHistory));
     } catch (error) {
-      return {
-        ...NO_LINEAGE,
-        warnings: [
-          `Lineage from query history was left out (INFORMATION_SCHEMA.JOBS needs the BigQuery Resource Viewer role): ${describeError(error).slice(0, 200)}`,
-        ],
-      };
+      warnings.push(
+        `Lineage from query history was left out (INFORMATION_SCHEMA.JOBS needs the BigQuery Resource Viewer role): ${describeError(error).slice(0, 200)}`,
+      );
     }
+
+    return {
+      edges: edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION),
+      isViewLineageComplete,
+      warnings,
+    };
   }
 
   public async read(options: TableHealthCollectOptions): Promise<CatalogRead> {
@@ -2605,6 +2715,10 @@ class BigQueryCatalog implements CatalogSession {
         secondsSinceRead: null,
       });
     }
+
+    this.hasViews = tables.some((table: RawTable): boolean => {
+      return table.kind === DataAssetKind.View;
+    });
 
     let columns: Array<RawColumn> = [];
 
@@ -2874,6 +2988,71 @@ export function readClickHouseInsertLineage(
   return edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION);
 }
 
+// Regular ClickHouse views (engine = 'View'): their upstream tables from CREATE VIEW ... AS SELECT ...
+export function readClickHouseViewLineage(
+  rows: Array<Record<string, unknown>>,
+): Array<CollectedLineageEdge> {
+  const edges: Array<CollectedLineageEdge> = [];
+  const seen: Set<string> = new Set();
+
+  for (const row of rows) {
+    const database: string = readText(
+      row["database"],
+      MAX_IDENTIFIER_LENGTH,
+    ).trim();
+    const viewName: string = readText(
+      row["name"],
+      MAX_IDENTIFIER_LENGTH,
+    ).trim();
+    const definition: string = String(row["definition"] ?? "");
+
+    if (!database || !viewName || !definition) {
+      continue;
+    }
+
+    const asMatch: RegExpMatchArray | null =
+      definition.match(/\bAS\s+([\s\S]+)$/i);
+    const sql: string = asMatch ? asMatch[1]! : definition;
+
+    for (const ref of readSqlTables(sql)) {
+      const upstreamSchema: string = ref.schema || database;
+      const upstreamTable: string = ref.table;
+      const isSameDb: boolean =
+        upstreamSchema.toLowerCase() === database.toLowerCase();
+
+      if (isSameDb && upstreamTable.toLowerCase() === viewName.toLowerCase()) {
+        continue;
+      }
+
+      const key: string =
+        `${upstreamSchema}\u0000${upstreamTable}\u0000${database}\u0000${viewName}`.toLowerCase();
+
+      if (seen.has(key)) {
+        continue;
+      }
+
+      seen.add(key);
+
+      const edge: CollectedLineageEdge | null = readLineageRow(
+        {
+          upstream_database: isSameDb ? null : upstreamSchema,
+          upstream_schema: upstreamSchema,
+          upstream_table: upstreamTable,
+          downstream_schema: database,
+          downstream_table: viewName,
+        },
+        DataAssetLineageSource.ViewDefinition,
+      );
+
+      if (edge) {
+        edges.push(edge);
+      }
+    }
+  }
+
+  return edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION);
+}
+
 /*
  * ClickHouse, over its HTTP interface (ClickHouseHttpApi): system.tables
  * gives every table and view with its rows and bytes; system.parts each
@@ -2881,14 +3060,15 @@ export function readClickHouseInsertLineage(
  * keeps them), so their sum is the table's write counter; system.part_log,
  * where the server keeps it, the time of each insert; system.columns the
  * columns. The query log, once an hour, says which tables were read, and
- * which INSERT ... SELECT read one table to write another; a materialized
- * view's source tables and its TO table are lineage from its definition.
+ * which INSERT ... SELECT read one table to write another; a view's or
+ * materialized view's source tables and TO table are lineage from its definition.
  * Names are quoted with backticks and values bound as query parameters.
  */
 class ClickHouseCatalog implements CatalogSession {
   public readonly engine: DatabaseEngine = "clickhouse";
   private readonly api: ClickHouseHttpApi;
   private readonly database: string | null;
+  private hasRegularViews: boolean = false;
 
   private constructor(api: ClickHouseHttpApi, database: string | null) {
     this.api = api;
@@ -3086,6 +3266,10 @@ class ClickHouseCatalog implements CatalogSession {
       );
     }
 
+    this.hasRegularViews = tables.some((table: RawTable): boolean => {
+      return table.kind === DataAssetKind.View;
+    });
+
     return { tables, columns, warnings, secondsSinceStatsReset: null };
   }
 
@@ -3205,6 +3389,34 @@ class ClickHouseCatalog implements CatalogSession {
         return edges;
       },
     );
+
+    if (this.hasRegularViews) {
+      try {
+        const filter: { sql: string; params: Array<string> } =
+          this.databaseFilter("database");
+        const regularViewRows: Array<Record<string, unknown>> =
+          await this.api.query({
+            statement: `SELECT database, name, substring(create_table_query, 1, 4000) AS definition
+              FROM system.tables
+              WHERE ${filter.sql} AND engine = 'View'
+              LIMIT ${MAX_LINEAGE_EDGES_PER_COLLECTION}`,
+            params: filter.params,
+            operation: "reading view definitions (system.tables)",
+          });
+
+        views.edges.push(...readClickHouseViewLineage(regularViewRows));
+        views.edges = views.edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION);
+        views.isViewLineageComplete =
+          views.isViewLineageComplete &&
+          regularViewRows.length < MAX_LINEAGE_EDGES_PER_COLLECTION;
+      } catch (error) {
+        views.isViewLineageComplete = false;
+        views.warnings.push(
+          `The lineage of regular views was left out: ${describeError(error).slice(0, 200)}`,
+        );
+      }
+    }
+
     const lookback: number = readLookback(options);
 
     if (lookback <= 0) {
@@ -3692,6 +3904,107 @@ export function readGlueKind(tableType: unknown): DataAssetKind {
     : DataAssetKind.Table;
 }
 
+const PRESTO_VIEW_PATTERN: RegExp = /\/\*\s*Presto\s+View:\s*([^*]+?)\s*\*\//i;
+
+/*
+ * The tables an Athena / Glue VIRTUAL_VIEW reads, from its ViewOriginalText
+ * (Presto/Trino base64-encoded JSON view definition, or plain SQL) or
+ * ViewExpandedText: zero extra API calls and zero Athena query cost.
+ */
+export function readGlueViewSources(
+  info: JSONObject,
+  defaultDatabase: string,
+): Array<{ schema: string; table: string }> {
+  if (readGlueKind(info["TableType"]) !== DataAssetKind.View) {
+    return [];
+  }
+
+  const viewName: string = readText(info["Name"], MAX_IDENTIFIER_LENGTH).trim();
+  const viewDatabase: string =
+    readText(info["DatabaseName"], MAX_IDENTIFIER_LENGTH).trim() ||
+    defaultDatabase;
+  const originalText: string =
+    typeof info["ViewOriginalText"] === "string"
+      ? info["ViewOriginalText"].trim()
+      : "";
+  const expandedText: string =
+    typeof info["ViewExpandedText"] === "string"
+      ? info["ViewExpandedText"].trim()
+      : "";
+
+  let sql: string = "";
+  let defaultSchema: string = viewDatabase;
+
+  const prestoMatch: RegExpMatchArray | null =
+    originalText.match(PRESTO_VIEW_PATTERN);
+
+  if (prestoMatch && prestoMatch[1]) {
+    try {
+      const decoded: string = Buffer.from(
+        prestoMatch[1].replace(/\s+/g, ""),
+        "base64",
+      ).toString("utf8");
+      const parsed: unknown = JSON.parse(decoded);
+
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record: Record<string, unknown> = parsed as Record<
+          string,
+          unknown
+        >;
+
+        if (typeof record["originalSql"] === "string") {
+          sql = record["originalSql"];
+        }
+
+        if (typeof record["schema"] === "string" && record["schema"].trim()) {
+          defaultSchema = record["schema"].trim();
+        }
+      }
+    } catch {
+      // Unparseable Presto view payload: fall back to expanded SQL when present.
+    }
+  }
+
+  if (!sql) {
+    sql = prestoMatch ? expandedText : originalText || expandedText;
+  }
+
+  if (!sql) {
+    return [];
+  }
+
+  const sources: Array<{ schema: string; table: string }> = [];
+  const seen: Set<string> = new Set();
+
+  for (const ref of readSqlTables(sql)) {
+    const schema: string = (ref.schema || defaultSchema).slice(
+      0,
+      MAX_IDENTIFIER_LENGTH,
+    );
+    const table: string = ref.table.slice(0, MAX_IDENTIFIER_LENGTH);
+
+    if (
+      !schema ||
+      !table ||
+      (schema.toLowerCase() === viewDatabase.toLowerCase() &&
+        table.toLowerCase() === viewName.toLowerCase())
+    ) {
+      continue;
+    }
+
+    const key: string = `${schema}\u0000${table}`.toLowerCase();
+
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    sources.push({ schema, table });
+  }
+
+  return sources;
+}
+
 /*
  * A Glue table as a table and its columns. An Iceberg table's every commit
  * updates its Glue table (its metadata location), so its UpdateTime is when
@@ -3790,6 +4103,8 @@ export function readGlueTable(
 class AthenaCatalog implements CatalogSession {
   public readonly engine: DatabaseEngine = "athena";
   private readonly api: AthenaApi;
+  private viewEdges: Array<CollectedLineageEdge> = [];
+  private isCatalogComplete: boolean = false;
 
   private constructor(api: AthenaApi) {
     this.api = api;
@@ -3822,8 +4137,12 @@ class AthenaCatalog implements CatalogSession {
     const now: Date = new Date();
     const tables: Array<RawTable> = [];
     const columns: Array<RawColumn> = [];
+    const viewEdges: Array<CollectedLineageEdge> = [];
+    const infos: Array<JSONObject> = await this.api.listTables(
+      options.maxTables,
+    );
 
-    for (const info of await this.api.listTables(options.maxTables)) {
+    for (const info of infos) {
       const read: ReturnType<typeof readGlueTable> = readGlueTable(info, now);
 
       if (!read) {
@@ -3837,9 +4156,40 @@ class AthenaCatalog implements CatalogSession {
           columns.push(column);
         }
       }
+
+      for (const source of readGlueViewSources(info, this.api.database)) {
+        const isCrossDatabase: boolean =
+          source.schema.toLowerCase() !== read.table.schema.toLowerCase();
+        const edge: CollectedLineageEdge | null = readLineageRow(
+          {
+            upstream_database: isCrossDatabase ? source.schema : null,
+            upstream_schema: source.schema,
+            upstream_table: source.table,
+            downstream_schema: read.table.schema,
+            downstream_table: read.table.name,
+          },
+          DataAssetLineageSource.ViewDefinition,
+        );
+
+        if (edge) {
+          viewEdges.push(edge);
+        }
+      }
     }
 
+    this.viewEdges = viewEdges;
+    this.isCatalogComplete = infos.length < options.maxTables;
+
     return { tables, columns, warnings: [], secondsSinceStatsReset: null };
+  }
+
+  // Read with the Glue catalog: every VIRTUAL_VIEW's upstream tables, at no Athena query cost.
+  public async readLineage(): Promise<LineageRead> {
+    return {
+      edges: this.viewEdges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION),
+      isViewLineageComplete: this.isCatalogComplete,
+      warnings: [],
+    };
   }
 
   public async close(): Promise<void> {

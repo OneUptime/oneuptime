@@ -6,6 +6,7 @@ import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
 import ObjectID from "../../../../Types/ObjectID";
 import {
   getCollectedEdgeKey,
+  getUpstreamDataset,
   KeptLineageEdge,
   planCollectedLineage,
   CollectedLineagePlan,
@@ -515,5 +516,23 @@ describe("keeping the edges", () => {
     expect(plan.creates).toHaveLength(1);
     expect(plan.creates[0]!.lastSeenAt).toEqual(NOW);
     expect(plan.creates[0]!.seenBy).toBe("second");
+  });
+
+  test("getUpstreamDataset maps cross-database Athena view edges into awsathena dataset names", () => {
+    expect(
+      getUpstreamDataset("athena", {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: "raw",
+        upstreamSchema: "raw",
+        upstreamTable: "customers",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_v",
+        secondsSinceSeen: null,
+        seenBy: null,
+      }),
+    ).toEqual({
+      namespace: "awsathena://",
+      name: "raw.customers",
+    });
   });
 });
