@@ -16,37 +16,36 @@ const ENTITY_UUID_PATTERN: RegExp =
  * ServiceType.IoTDevice rows carry the IoT fleet id (see
  * TelemetryEntityDisplay.ts), so they link to IOT_FLEET_VIEW.
  */
-export const TELEMETRY_ENTITY_PAGE_MAP: Partial<Record<ServiceType, PageMap>> =
-  {
-    [ServiceType.OpenTelemetry]: PageMap.SERVICE_VIEW,
-    [ServiceType.Monitor]: PageMap.MONITOR_VIEW,
-    [ServiceType.NetworkDevice]: PageMap.NETWORK_DEVICE_VIEW,
-    [ServiceType.Alert]: PageMap.ALERT_VIEW,
-    [ServiceType.Incident]: PageMap.INCIDENT_VIEW,
-    [ServiceType.ScheduledMaintenance]: PageMap.SCHEDULED_MAINTENANCE_VIEW,
-    [ServiceType.ServiceLevelObjective]: PageMap.SLO_VIEW,
-    [ServiceType.Host]: PageMap.HOST_VIEW,
-    [ServiceType.DockerHost]: PageMap.DOCKER_HOST_VIEW,
-    [ServiceType.PodmanHost]: PageMap.PODMAN_HOST_VIEW,
-    [ServiceType.KubernetesCluster]: PageMap.KUBERNETES_CLUSTER_VIEW,
-    [ServiceType.ProxmoxCluster]: PageMap.PROXMOX_CLUSTER_VIEW,
-    [ServiceType.OpenStackCloud]: PageMap.OPENSTACK_CLOUD_VIEW,
-    [ServiceType.CephCluster]: PageMap.CEPH_CLUSTER_VIEW,
-    [ServiceType.StorageArray]: PageMap.STORAGE_ARRAY_VIEW,
-    [ServiceType.DockerSwarmCluster]: PageMap.DOCKER_SWARM_CLUSTER_VIEW,
-    [ServiceType.VMwareVCenter]: PageMap.VMWARE_VCENTER_VIEW,
-    [ServiceType.XcpNgPool]: PageMap.XCP_NG_POOL_VIEW,
-    [ServiceType.IoTDevice]: PageMap.IOT_FLEET_VIEW,
-    [ServiceType.ServerlessFunction]: PageMap.SERVERLESS_FUNCTION_VIEW,
-    [ServiceType.CloudResource]: PageMap.CLOUD_RESOURCE_VIEW,
-    [ServiceType.RealUserMonitor]: PageMap.RUM_APPLICATION_VIEW,
-    [ServiceType.DatabaseServer]: PageMap.DATABASE_SERVER_VIEW,
-    [ServiceType.DataStore]: PageMap.DATA_OBSERVABILITY_STORE_VIEW,
-    [ServiceType.DataPipeline]: PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW,
-    [ServiceType.DataProduct]: PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW,
-  };
+export const INVENTORY_ITEM_PAGE_MAP: Partial<Record<ServiceType, PageMap>> = {
+  [ServiceType.OpenTelemetry]: PageMap.SERVICE_VIEW,
+  [ServiceType.Monitor]: PageMap.MONITOR_VIEW,
+  [ServiceType.NetworkDevice]: PageMap.NETWORK_DEVICE_VIEW,
+  [ServiceType.Alert]: PageMap.ALERT_VIEW,
+  [ServiceType.Incident]: PageMap.INCIDENT_VIEW,
+  [ServiceType.ScheduledMaintenance]: PageMap.SCHEDULED_MAINTENANCE_VIEW,
+  [ServiceType.ServiceLevelObjective]: PageMap.SLO_VIEW,
+  [ServiceType.Host]: PageMap.HOST_VIEW,
+  [ServiceType.DockerHost]: PageMap.DOCKER_HOST_VIEW,
+  [ServiceType.PodmanHost]: PageMap.PODMAN_HOST_VIEW,
+  [ServiceType.KubernetesCluster]: PageMap.KUBERNETES_CLUSTER_VIEW,
+  [ServiceType.ProxmoxCluster]: PageMap.PROXMOX_CLUSTER_VIEW,
+  [ServiceType.OpenStackCloud]: PageMap.OPENSTACK_CLOUD_VIEW,
+  [ServiceType.CephCluster]: PageMap.CEPH_CLUSTER_VIEW,
+  [ServiceType.StorageArray]: PageMap.STORAGE_ARRAY_VIEW,
+  [ServiceType.DockerSwarmCluster]: PageMap.DOCKER_SWARM_CLUSTER_VIEW,
+  [ServiceType.VMwareVCenter]: PageMap.VMWARE_VCENTER_VIEW,
+  [ServiceType.XcpNgPool]: PageMap.XCP_NG_POOL_VIEW,
+  [ServiceType.IoTDevice]: PageMap.IOT_FLEET_VIEW,
+  [ServiceType.ServerlessFunction]: PageMap.SERVERLESS_FUNCTION_VIEW,
+  [ServiceType.CloudResource]: PageMap.CLOUD_RESOURCE_VIEW,
+  [ServiceType.RealUserMonitor]: PageMap.RUM_APPLICATION_VIEW,
+  [ServiceType.DatabaseServer]: PageMap.DATABASE_SERVER_VIEW,
+  [ServiceType.DataStore]: PageMap.DATA_OBSERVABILITY_STORE_VIEW,
+  [ServiceType.DataPipeline]: PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW,
+  [ServiceType.DataProduct]: PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW,
+};
 
-export function getTelemetryEntityRoute(data: {
+export function getInventoryItemRoute(data: {
   entityId?: string | ObjectID | null | undefined;
   entityType?: ServiceType | string | null | undefined;
   projectId?: string | ObjectID | null | undefined;
@@ -62,7 +61,7 @@ export function getTelemetryEntityRoute(data: {
   }
 
   const page: PageMap | undefined =
-    TELEMETRY_ENTITY_PAGE_MAP[rawType as ServiceType];
+    INVENTORY_ITEM_PAGE_MAP[rawType as ServiceType];
   if (!page) {
     return undefined;
   }
@@ -100,7 +99,7 @@ export function getTraceServiceRoute(
   serviceId: string | ObjectID | null | undefined,
   projectId?: string | ObjectID | null | undefined,
 ): Route | undefined {
-  return getTelemetryEntityRoute({
+  return getInventoryItemRoute({
     entityId: serviceId,
     entityType: ServiceType.OpenTelemetry,
     projectId,

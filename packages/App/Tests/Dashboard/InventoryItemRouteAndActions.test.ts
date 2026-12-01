@@ -13,10 +13,10 @@ import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import ProjectUtil from "Common/UI/Utils/Project";
 import {
-  TELEMETRY_ENTITY_PAGE_MAP,
-  getTelemetryEntityRoute,
+  INVENTORY_ITEM_PAGE_MAP,
+  getInventoryItemRoute,
   getTraceServiceRoute,
-} from "../../FeatureSet/Dashboard/src/Utils/TelemetryEntityRoute";
+} from "../../FeatureSet/Dashboard/src/Utils/InventoryItemRoute";
 
 const DASHBOARD_SRC: string = path.join(
   __dirname,
@@ -30,7 +30,7 @@ function readDashboardSource(relativePath: string): string {
   return fs.readFileSync(path.join(DASHBOARD_SRC, relativePath), "utf8");
 }
 
-describe("TelemetryEntityRoute (#11891)", () => {
+describe("InventoryItemRoute (#11891)", () => {
   beforeEach(() => {
     jest
       .spyOn(ProjectUtil, "getCurrentProjectId")
@@ -43,12 +43,12 @@ describe("TelemetryEntityRoute (#11891)", () => {
 
   test("resolves every mapped ServiceType to a populated Dashboard route", () => {
     const entries: Array<[string, unknown]> = Object.entries(
-      TELEMETRY_ENTITY_PAGE_MAP,
+      INVENTORY_ITEM_PAGE_MAP,
     );
     expect(entries.length).toBeGreaterThanOrEqual(25);
 
     for (const [serviceType] of entries) {
-      const route: Route | undefined = getTelemetryEntityRoute({
+      const route: Route | undefined = getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: serviceType as ServiceType,
         projectId: PROJECT_ID,
@@ -62,7 +62,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
 
   test("maps key entity kinds to their native Dashboard detail pages", () => {
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: ServiceType.OpenTelemetry,
         projectId: PROJECT_ID,
@@ -70,7 +70,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toContain(`/service/${ENTITY_ID}`);
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: ServiceType.Host,
         projectId: PROJECT_ID,
@@ -78,7 +78,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toContain(`/host/${ENTITY_ID}`);
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: ServiceType.KubernetesCluster,
         projectId: PROJECT_ID,
@@ -86,7 +86,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toContain(`/kubernetes/${ENTITY_ID}`);
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: ServiceType.RealUserMonitor,
         projectId: PROJECT_ID,
@@ -94,7 +94,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toContain(`/rum/${ENTITY_ID}`);
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: ServiceType.DatabaseServer,
         projectId: PROJECT_ID,
@@ -102,7 +102,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toContain(`/databases/${ENTITY_ID}`);
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: ServiceType.IoTDevice,
         projectId: PROJECT_ID,
@@ -112,7 +112,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
 
   test("returns undefined for Unknown, synthetic projectId buckets, and invalid UUIDs", () => {
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: ServiceType.Unknown,
         projectId: PROJECT_ID,
@@ -120,7 +120,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toBeUndefined();
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: PROJECT_ID,
         entityType: ServiceType.OpenTelemetry,
         projectId: PROJECT_ID,
@@ -128,7 +128,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toBeUndefined();
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: PROJECT_ID.toUpperCase(),
         entityType: ServiceType.OpenTelemetry,
         projectId: PROJECT_ID,
@@ -136,7 +136,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toBeUndefined();
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: "not-a-uuid",
         entityType: ServiceType.OpenTelemetry,
         projectId: PROJECT_ID,
@@ -144,7 +144,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toBeUndefined();
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: "",
         entityType: ServiceType.OpenTelemetry,
         projectId: PROJECT_ID,
@@ -152,7 +152,7 @@ describe("TelemetryEntityRoute (#11891)", () => {
     ).toBeUndefined();
 
     expect(
-      getTelemetryEntityRoute({
+      getInventoryItemRoute({
         entityId: ENTITY_ID,
         entityType: undefined,
         projectId: PROJECT_ID,

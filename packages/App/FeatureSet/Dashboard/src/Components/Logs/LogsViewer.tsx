@@ -134,7 +134,7 @@ import useResultTotal, {
 } from "Common/UI/Utils/Telemetry/UseResultTotal";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
-import { getTelemetryEntityRoute } from "../../Utils/TelemetryEntityRoute";
+import { getInventoryItemRoute } from "../../Utils/InventoryItemRoute";
 import {
   applyLogsEntityChipDisplay,
   buildFacetDisplayNames,
@@ -2675,7 +2675,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     resolvedEntityType?: ServiceType,
   ) => Route | URL | undefined = useCallback(
     (log: Log, resolvedEntityType?: ServiceType): Route | URL | undefined => {
-      return getTelemetryEntityRoute({
+      return getInventoryItemRoute({
         entityId: log.primaryEntityId,
         entityType: resolvedEntityType || log.primaryEntityType,
       });

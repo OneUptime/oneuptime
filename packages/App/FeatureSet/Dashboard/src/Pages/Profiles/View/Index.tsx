@@ -30,7 +30,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageMap from "../../../Utils/PageMap";
 import Route from "Common/Types/API/Route";
-import { getTelemetryEntityRoute } from "../../../Utils/TelemetryEntityRoute";
+import { getInventoryItemRoute } from "../../../Utils/InventoryItemRoute";
 import { APP_API_URL } from "Common/UI/Config";
 import URL from "Common/Types/API/URL";
 import { handleAuthenticatedLinkClick } from "Common/UI/Utils/OpenAuthenticatedUrl";
@@ -355,7 +355,7 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
     entityNames[entityId]?.entityType ||
     (isKnownProfileEntityType(entityType) ? entityType : undefined);
   const entityRoute: Route | undefined = source.isResolved
-    ? getTelemetryEntityRoute({
+    ? getInventoryItemRoute({
         entityId,
         entityType: resolvedEntityType,
       })
