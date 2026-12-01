@@ -71,6 +71,22 @@ export enum QueueName {
 export type QueueJob = Job;
 type BullBoardQueues = Parameters<typeof createBullBoard>[0]["queues"];
 
+export interface QueueBulkJobInput {
+  jobId: string;
+  jobName: string;
+  data: JSONObject;
+  options?: {
+    delayInMs?: number | undefined;
+    attempts?: number | undefined;
+    backoffDelayInMs?: number | undefined;
+    priority?: number | undefined;
+    removeWhenDone?: boolean | undefined;
+    deduplication?:
+      | { id: string; keepLastIfActive?: boolean | undefined }
+      | undefined;
+  };
+}
+
 export default class Queue {
   private static queueDict: Dictionary<BullQueue> = {};
   // Coalesce concurrent getRepeatableJobs() calls during boot (~287 crons -> 1 Redis call).
@@ -785,6 +801,64 @@ export default class Queue {
     return serverAdapter.getRouter();
   }
 
+  private static buildJobOptions(
+    queueName: QueueName,
+    sanitizedJobId: string,
+    options?: {
+      delayInMs?: number | undefined;
+      attempts?: number | undefined;
+      backoffDelayInMs?: number | undefined;
+      priority?: number | undefined;
+      removeWhenDone?: boolean | undefined;
+      deduplication?:
+        | { id: string; keepLastIfActive?: boolean | undefined }
+        | undefined;
+    },
+  ): JobsOptions {
+    const optionsObject: JobsOptions = {
+      jobId: sanitizedJobId,
+    };
+
+    if (options && options.delayInMs && options.delayInMs > 0) {
+      optionsObject.delay = options.delayInMs;
+    }
+
+    const defaultRetryAttempts: number =
+      queueName === QueueName.Telemetry ||
+      queueName === QueueName.MonitorIngest ||
+      queueName === QueueName.TelemetryMonitorEvaluation ||
+      queueName === QueueName.SessionReplay
+        ? 3
+        : 1;
+    const attempts: number = options?.attempts ?? defaultRetryAttempts;
+
+    if (attempts > 1) {
+      optionsObject.attempts = attempts;
+      optionsObject.backoff = {
+        type: "exponential",
+        delay: options?.backoffDelayInMs ?? 5000,
+      };
+    }
+
+    if (options?.priority && options.priority > 0) {
+      optionsObject.priority = options.priority;
+    }
+
+    if (options?.removeWhenDone) {
+      optionsObject.removeOnComplete = true;
+      optionsObject.removeOnFail = true;
+    }
+
+    if (options?.deduplication?.id) {
+      optionsObject.deduplication = {
+        id: this.sanitizeJobId(options.deduplication.id),
+        keepLastIfActive: options.deduplication.keepLastIfActive ?? false,
+      };
+    }
+
+    return optionsObject;
+  }
+
   @CaptureSpan()
   public static async addJob(
     queueName: QueueName,
@@ -855,47 +929,11 @@ export default class Queue {
     },
   ): Promise<Job> {
     const sanitizedJobId: string = this.sanitizeJobId(jobId.toString());
-
-    const optionsObject: JobsOptions = {
-      jobId: sanitizedJobId,
-    };
-
-    if (options && options.delayInMs && options.delayInMs > 0) {
-      optionsObject.delay = options.delayInMs;
-    }
-
-    const defaultRetryAttempts: number =
-      queueName === QueueName.Telemetry ||
-      queueName === QueueName.MonitorIngest ||
-      queueName === QueueName.TelemetryMonitorEvaluation ||
-      queueName === QueueName.SessionReplay
-        ? 3
-        : 1;
-    const attempts: number = options?.attempts ?? defaultRetryAttempts;
-
-    if (attempts > 1) {
-      optionsObject.attempts = attempts;
-      optionsObject.backoff = {
-        type: "exponential",
-        delay: options?.backoffDelayInMs ?? 5000,
-      };
-    }
-
-    if (options?.priority && options.priority > 0) {
-      optionsObject.priority = options.priority;
-    }
-
-    if (options?.removeWhenDone) {
-      optionsObject.removeOnComplete = true;
-      optionsObject.removeOnFail = true;
-    }
-
-    if (options?.deduplication?.id) {
-      optionsObject.deduplication = {
-        id: this.sanitizeJobId(options.deduplication.id),
-        keepLastIfActive: options.deduplication.keepLastIfActive ?? false,
-      };
-    }
+    const optionsObject: JobsOptions = this.buildJobOptions(
+      queueName,
+      sanitizedJobId,
+      options,
+    );
 
     const queue: BullQueue = this.getQueue(queueName);
 
@@ -1009,9 +1047,55 @@ export default class Queue {
     }
   }
 
+  /*
+   * Enqueues a batch of one-off jobs in a single BullMQ Redis pipeline
+   * (queue.addBulk), preserving deduplication and trace context propagation
+   * while reducing N Redis round trips to one (#11922).
+   */
+  @CaptureSpan()
+  public static async addJobs(
+    queueName: QueueName,
+    jobs: Array<QueueBulkJobInput>,
+  ): Promise<Array<Job>> {
+    if (jobs.length === 0) {
+      return [];
+    }
+
+    const queue: BullQueue = this.getQueue(queueName);
+
+    const bulkEntries: Array<{
+      name: string;
+      data: JSONObject;
+      opts: JobsOptions;
+    }> = jobs.map((job: QueueBulkJobInput) => {
+      const sanitizedJobId: string = this.sanitizeJobId(job.jobId.toString());
+      const optionsObject: JobsOptions = this.buildJobOptions(
+        queueName,
+        sanitizedJobId,
+        job.options,
+      );
+
+      return {
+        name: job.jobName,
+        data: QueueJobTraceContext.addToJobData(job.data),
+        opts: optionsObject,
+      };
+    });
+
+    try {
+      const addedJobs: Array<Job> = await queue.addBulk(bulkEntries);
+      this.recordQueueEnqueueMetric(queueName, "enqueued", addedJobs.length);
+      return addedJobs;
+    } catch (err) {
+      this.recordQueueEnqueueMetric(queueName, "error", jobs.length);
+      throw err;
+    }
+  }
+
   private static recordQueueEnqueueMetric(
     queueName: QueueName,
     outcome: "enqueued" | "deduplicated" | "error",
+    count: number = 1,
   ): void {
     try {
       if (
@@ -1019,7 +1103,7 @@ export default class Queue {
         Telemetry.isMetricsEnabled() &&
         typeof AppMetrics.getQueueEnqueueCounter === "function"
       ) {
-        AppMetrics.getQueueEnqueueCounter().add(1, {
+        AppMetrics.getQueueEnqueueCounter().add(count, {
           "messaging.system": "bullmq",
           "messaging.destination.name": queueName,
           outcome,
