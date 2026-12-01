@@ -123,5 +123,10 @@
   "Select date and time": "Datum und Uhrzeit auswählen",
   "Step": "Schritt",
   "Time": "Zeit",
-  "Today": "Heute"
+  "Today": "Heute",
+  "Refresh": "Aktualisieren",
+  "Refresh now": "Jetzt aktualisieren",
+  "Updated {{time}}": "Aktualisiert {{time}}",
+  "Off": "Aus",
+  "Default ({{value}})": "Standard ({{value}})"
 }
