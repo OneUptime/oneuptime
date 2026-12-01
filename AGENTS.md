@@ -6,6 +6,7 @@
 ## Writing code
 
 - Put every import at the top of the file. Don't worry about circular dependencies.
+- Always use worktrees.
 
 ### Keep OneUptime simple to use
 
