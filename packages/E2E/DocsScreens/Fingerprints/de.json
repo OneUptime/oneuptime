@@ -6,16 +6,24 @@
       "Wählen Sie eines oder mehrere aus, und Home richtet Ihre ersten Schritte danach ein. Sie können das später ändern.",
       "Wissen, wenn meine Website oder API ausfällt",
       "OneUptime prüft sie rund um die Uhr und sagt Ihnen sofort Bescheid, wenn sie ausfällt.",
+      "Etwa 8 Minuten",
       "Die richtige Person alarmieren, wenn etwas ausfällt",
       "Wer Bereitschaft hat, wird alarmiert, und die Alarmierung geht weiter, wenn niemand antwortet.",
+      "Etwa 9 Minuten",
       "Meine Kunden über eine Statusseite informieren",
       "Eine öffentliche Seite zeigt Ihren Kunden, was läuft, was ausgefallen ist und was geplant ist.",
+      "Etwa 6 Minuten",
       "Meine Logs, Metriken und Traces sehen",
       "Ihre App sendet sie per OpenTelemetry, und hier durchsuchen Sie sie und werden bei Problemen gewarnt.",
+      "Etwa 10 Minuten",
       "Meine Server, Kubernetes oder Cloud überwachen",
       "Sehen Sie den Zustand jedes Servers, Clusters und Cloud-Kontos an einem Ort.",
+      "Etwa 5 Minuten",
       "Ich wechsle von einem anderen Tool",
       "Übernehmen Sie Pläne, Eskalationsrichtlinien und Monitore aus dem Tool, das Sie heute nutzen.",
+      "Etwa 15 Minuten",
+      "Menü auf diese Ziele ausrichten",
+      "Alle anderen Produkte bleiben mit einem Klick unter „Weitere Produkte“ und in der Suche erreichbar.",
       "2 Schritte zum Einrichten",
       "·",
       "Etwa 8 Minuten",
@@ -37,11 +45,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Ich sehe mich nur um",
       "button: Weiter"
     ],
     "width": 950,
-    "height": 865
+    "height": 1043
   },
   "home-goal-paging": {
     "text": [
@@ -50,16 +59,24 @@
       "Wählen Sie eines oder mehrere aus, und Home richtet Ihre ersten Schritte danach ein. Sie können das später ändern.",
       "Wissen, wenn meine Website oder API ausfällt",
       "OneUptime prüft sie rund um die Uhr und sagt Ihnen sofort Bescheid, wenn sie ausfällt.",
+      "Etwa 8 Minuten",
       "Die richtige Person alarmieren, wenn etwas ausfällt",
       "Wer Bereitschaft hat, wird alarmiert, und die Alarmierung geht weiter, wenn niemand antwortet.",
+      "Etwa 9 Minuten",
       "Meine Kunden über eine Statusseite informieren",
       "Eine öffentliche Seite zeigt Ihren Kunden, was läuft, was ausgefallen ist und was geplant ist.",
+      "Etwa 6 Minuten",
       "Meine Logs, Metriken und Traces sehen",
       "Ihre App sendet sie per OpenTelemetry, und hier durchsuchen Sie sie und werden bei Problemen gewarnt.",
+      "Etwa 10 Minuten",
       "Meine Server, Kubernetes oder Cloud überwachen",
       "Sehen Sie den Zustand jedes Servers, Clusters und Cloud-Kontos an einem Ort.",
+      "Etwa 5 Minuten",
       "Ich wechsle von einem anderen Tool",
       "Übernehmen Sie Pläne, Eskalationsrichtlinien und Monitore aus dem Tool, das Sie heute nutzen.",
+      "Etwa 15 Minuten",
+      "Menü auf diese Ziele ausrichten",
+      "Alle anderen Produkte bleiben mit einem Klick unter „Weitere Produkte“ und in der Suche erreichbar.",
       "3 Schritte zum Einrichten",
       "·",
       "Etwa 9 Minuten",
@@ -81,11 +98,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Ich sehe mich nur um",
       "button: Weiter"
     ],
     "width": 950,
-    "height": 865
+    "height": 1043
   },
   "home-goal-status-page": {
     "text": [
@@ -94,16 +112,24 @@
       "Wählen Sie eines oder mehrere aus, und Home richtet Ihre ersten Schritte danach ein. Sie können das später ändern.",
       "Wissen, wenn meine Website oder API ausfällt",
       "OneUptime prüft sie rund um die Uhr und sagt Ihnen sofort Bescheid, wenn sie ausfällt.",
+      "Etwa 8 Minuten",
       "Die richtige Person alarmieren, wenn etwas ausfällt",
       "Wer Bereitschaft hat, wird alarmiert, und die Alarmierung geht weiter, wenn niemand antwortet.",
+      "Etwa 9 Minuten",
       "Meine Kunden über eine Statusseite informieren",
       "Eine öffentliche Seite zeigt Ihren Kunden, was läuft, was ausgefallen ist und was geplant ist.",
+      "Etwa 6 Minuten",
       "Meine Logs, Metriken und Traces sehen",
       "Ihre App sendet sie per OpenTelemetry, und hier durchsuchen Sie sie und werden bei Problemen gewarnt.",
+      "Etwa 10 Minuten",
       "Meine Server, Kubernetes oder Cloud überwachen",
       "Sehen Sie den Zustand jedes Servers, Clusters und Cloud-Kontos an einem Ort.",
+      "Etwa 5 Minuten",
       "Ich wechsle von einem anderen Tool",
       "Übernehmen Sie Pläne, Eskalationsrichtlinien und Monitore aus dem Tool, das Sie heute nutzen.",
+      "Etwa 15 Minuten",
+      "Menü auf diese Ziele ausrichten",
+      "Alle anderen Produkte bleiben mit einem Klick unter „Weitere Produkte“ und in der Suche erreichbar.",
       "2 Schritte zum Einrichten",
       "·",
       "Etwa 6 Minuten",
@@ -125,11 +151,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Ich sehe mich nur um",
       "button: Weiter"
     ],
     "width": 950,
-    "height": 865
+    "height": 1043
   },
   "home-goals-three": {
     "text": [
@@ -138,16 +165,24 @@
       "Wählen Sie eines oder mehrere aus, und Home richtet Ihre ersten Schritte danach ein. Sie können das später ändern.",
       "Wissen, wenn meine Website oder API ausfällt",
       "OneUptime prüft sie rund um die Uhr und sagt Ihnen sofort Bescheid, wenn sie ausfällt.",
+      "Etwa 8 Minuten",
       "Die richtige Person alarmieren, wenn etwas ausfällt",
       "Wer Bereitschaft hat, wird alarmiert, und die Alarmierung geht weiter, wenn niemand antwortet.",
+      "Etwa 9 Minuten",
       "Meine Kunden über eine Statusseite informieren",
       "Eine öffentliche Seite zeigt Ihren Kunden, was läuft, was ausgefallen ist und was geplant ist.",
+      "Etwa 6 Minuten",
       "Meine Logs, Metriken und Traces sehen",
       "Ihre App sendet sie per OpenTelemetry, und hier durchsuchen Sie sie und werden bei Problemen gewarnt.",
+      "Etwa 10 Minuten",
       "Meine Server, Kubernetes oder Cloud überwachen",
       "Sehen Sie den Zustand jedes Servers, Clusters und Cloud-Kontos an einem Ort.",
+      "Etwa 5 Minuten",
       "Ich wechsle von einem anderen Tool",
       "Übernehmen Sie Pläne, Eskalationsrichtlinien und Monitore aus dem Tool, das Sie heute nutzen.",
+      "Etwa 15 Minuten",
+      "Menü auf diese Ziele ausrichten",
+      "Alle anderen Produkte bleiben mit einem Klick unter „Weitere Produkte“ und in der Suche erreichbar.",
       "4 Schritte zum Einrichten",
       "·",
       "Etwa 12 Minuten",
@@ -169,11 +204,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Ich sehe mich nur um",
       "button: Weiter"
     ],
     "width": 950,
-    "height": 865
+    "height": 1043
   },
   "website-down-address": {
     "text": [
@@ -195,8 +231,8 @@
       "button: Prüfung starten",
       "link: Weitere Monitortypen"
     ],
-    "width": 768,
-    "height": 298
+    "width": 784,
+    "height": 335
   },
   "website-down-who": {
     "text": [
@@ -217,8 +253,8 @@
       "button: Bereitschaftsrichtlinie",
       "button: Speichern und weiter"
     ],
-    "width": 768,
-    "height": 302
+    "width": 784,
+    "height": 339
   },
   "website-down-test": {
     "text": [
@@ -250,7 +286,8 @@
       "Auf einer Statusseite anzeigen",
       "Per SMS oder Anruf alarmiert werden",
       "Monitor öffnen",
-      "Andere Adresse prüfen"
+      "Andere Adresse prüfen",
+      "Zurück zur Einrichtung"
     ],
     "outline": [
       "heading: acme-commerce.example ist eingerichtet",
@@ -258,10 +295,11 @@
       "link: Auf einer Statusseite anzeigen",
       "link: Per SMS oder Anruf alarmiert werden",
       "link: Monitor öffnen",
-      "button: Andere Adresse prüfen"
+      "button: Andere Adresse prüfen",
+      "link: Zurück zur Einrichtung"
     ],
-    "width": 768,
-    "height": 531
+    "width": 784,
+    "height": 586
   },
   "paging-reach-you": {
     "text": [
@@ -347,8 +385,8 @@
       "button: Per E-Mail einladen",
       "button: Speichern und weiter"
     ],
-    "width": 768,
-    "height": 342
+    "width": 784,
+    "height": 379
   },
   "paging-no-answer": {
     "text": [
@@ -411,7 +449,8 @@
       "Bei weniger dringenden Vorfällen nur während der Arbeitszeit alarmieren",
       "Sehen, wer alarmiert werden kann",
       "Bereitschaftsrichtlinie öffnen",
-      "Weitere Richtlinie einrichten"
+      "Weitere Richtlinie einrichten",
+      "Zurück zur Einrichtung"
     ],
     "outline": [
       "heading: Die Alarmierung ist eingerichtet",
@@ -421,10 +460,11 @@
       "link: Bei weniger dringenden Vorfällen nur während der Arbeitszeit alarmieren",
       "link: Sehen, wer alarmiert werden kann",
       "link: Bereitschaftsrichtlinie öffnen",
-      "button: Weitere Richtlinie einrichten"
+      "button: Weitere Richtlinie einrichten",
+      "link: Zurück zur Einrichtung"
     ],
-    "width": 768,
-    "height": 522
+    "width": 784,
+    "height": 571
   },
   "status-page-pick": {
     "text": [
@@ -497,7 +537,8 @@
       "Wartung planen",
       "Status auf Ihrer Website einbinden",
       "Einstellungen dieser Statusseite öffnen",
-      "Weitere Statusseite einrichten"
+      "Weitere Statusseite einrichten",
+      "Zurück zur Einrichtung"
     ],
     "outline": [
       "heading: „Status von Acme Commerce“ ist live",
@@ -512,10 +553,11 @@
       "link: Wartung planen",
       "link: Status auf Ihrer Website einbinden",
       "link: Einstellungen dieser Statusseite öffnen",
-      "button: Weitere Statusseite einrichten"
+      "button: Weitere Statusseite einrichten",
+      "link: Zurück zur Einrichtung"
     ],
-    "width": 768,
-    "height": 702
+    "width": 784,
+    "height": 744
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -576,6 +618,7 @@
       "Suchen…",
       "/",
       "/",
+      "Filter",
       "Ingestion-Schlüssel erstellen",
       "Diese Schlüssel werden verwendet, um Telemetriedaten wie Protokolle, Traces und Metriken für Ihr Projekt aufzunehmen.",
       "Alle Elemente auswählen",
@@ -620,6 +663,7 @@
       "button: Ingestion-Schlüssel",
       "button: Suche öffnen",
       "field text: Ingestion-Schlüssel nach Name, Beschreibung… durchsuchen",
+      "button: Filter",
       "button: Ingestion-Schlüssel erstellen",
       "button: Weitere Optionen",
       "field checkbox: Alle Elemente auswählen",
@@ -706,6 +750,7 @@
       "SEV-2",
       "Checkout API p95 latency above 2s",
       "Beheben",
+      "Update veröffentlichen",
       "Created",
       "Bestätigt",
       "Behoben",
@@ -728,6 +773,7 @@
     "outline": [
       "heading: Checkout API p95 latency above 2s",
       "button: Beheben",
+      "button: Update veröffentlichen",
       "button: Vorfall-Kommandant von Maya Chen neu zuweisen",
       "button: Hinzufügen Eigentümer hinzufügen",
       "link: Checkout API p95 latency",

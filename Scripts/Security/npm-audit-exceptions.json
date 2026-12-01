@@ -21,6 +21,11 @@
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2026-12-04",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+    },
+    {
+      "advisory": "GHSA-qxr8-q827-836c",
+      "expires": "2026-12-29",
+      "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
     }
   ],
   "Scripts/CrossplaneProvider": [
@@ -33,6 +38,11 @@
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2026-12-04",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+    },
+    {
+      "advisory": "GHSA-qxr8-q827-836c",
+      "expires": "2026-12-29",
+      "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
     }
   ],
   "Tests/Ops": [
@@ -45,6 +55,11 @@
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2026-12-04",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+    },
+    {
+      "advisory": "GHSA-qxr8-q827-836c",
+      "expires": "2026-12-29",
+      "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
     }
   ],
   "packages/App": [
@@ -78,6 +93,11 @@
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2026-12-04",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+    },
+    {
+      "advisory": "GHSA-qxr8-q827-836c",
+      "expires": "2026-12-29",
+      "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
     }
   ],
   "packages/App/FeatureSet/Dashboard": [

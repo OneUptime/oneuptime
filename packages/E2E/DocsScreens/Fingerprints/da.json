@@ -6,16 +6,24 @@
       "Vælg et eller flere, så indretter Hjem dine første trin efter dem. Du kan ændre det senere.",
       "Vide, når mit website eller API er nede",
       "OneUptime tjekker det døgnet rundt og siger til, så snart det er nede.",
+      "Ca. 8 minutter",
       "Tilkalde den rette person, når noget går ned",
       "Den, der har vagt, bliver tilkaldt, og tilkaldelsen går videre, hvis ingen svarer.",
+      "Ca. 9 minutter",
       "Fortælle mine kunder det via en statusside",
       "En offentlig side viser dine kunder, hvad der kører, hvad der er nede, og hvad der er planlagt.",
+      "Ca. 6 minutter",
       "Se mine logs, metrikker og traces",
       "Din app sender dem med OpenTelemetry, og her søger du i dem og får advarsler om dem.",
+      "Ca. 10 minutter",
       "Holde øje med mine servere, Kubernetes eller cloud",
       "Se tilstanden for hver server, hver klynge og hver cloudkonto ét sted.",
+      "Ca. 5 minutter",
       "Jeg skifter fra et andet værktøj",
       "Hent dine planer, eskaleringspolitikker og monitorer fra det værktøj, du bruger i dag.",
+      "Ca. 15 minutter",
+      "Fokuser menuen på disse mål",
+      "Alle andre produkter er stadig et klik væk under »Flere produkter« og Søg.",
       "2 trin at sætte op",
       "·",
       "Ca. 8 minutter",
@@ -37,11 +45,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Jeg kigger bare",
       "button: Fortsæt"
     ],
     "width": 950,
-    "height": 821
+    "height": 1001
   },
   "home-goal-paging": {
     "text": [
@@ -50,16 +59,24 @@
       "Vælg et eller flere, så indretter Hjem dine første trin efter dem. Du kan ændre det senere.",
       "Vide, når mit website eller API er nede",
       "OneUptime tjekker det døgnet rundt og siger til, så snart det er nede.",
+      "Ca. 8 minutter",
       "Tilkalde den rette person, når noget går ned",
       "Den, der har vagt, bliver tilkaldt, og tilkaldelsen går videre, hvis ingen svarer.",
+      "Ca. 9 minutter",
       "Fortælle mine kunder det via en statusside",
       "En offentlig side viser dine kunder, hvad der kører, hvad der er nede, og hvad der er planlagt.",
+      "Ca. 6 minutter",
       "Se mine logs, metrikker og traces",
       "Din app sender dem med OpenTelemetry, og her søger du i dem og får advarsler om dem.",
+      "Ca. 10 minutter",
       "Holde øje med mine servere, Kubernetes eller cloud",
       "Se tilstanden for hver server, hver klynge og hver cloudkonto ét sted.",
+      "Ca. 5 minutter",
       "Jeg skifter fra et andet værktøj",
       "Hent dine planer, eskaleringspolitikker og monitorer fra det værktøj, du bruger i dag.",
+      "Ca. 15 minutter",
+      "Fokuser menuen på disse mål",
+      "Alle andre produkter er stadig et klik væk under »Flere produkter« og Søg.",
       "3 trin at sætte op",
       "·",
       "Ca. 9 minutter",
@@ -81,11 +98,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Jeg kigger bare",
       "button: Fortsæt"
     ],
     "width": 950,
-    "height": 821
+    "height": 1001
   },
   "home-goal-status-page": {
     "text": [
@@ -94,16 +112,24 @@
       "Vælg et eller flere, så indretter Hjem dine første trin efter dem. Du kan ændre det senere.",
       "Vide, når mit website eller API er nede",
       "OneUptime tjekker det døgnet rundt og siger til, så snart det er nede.",
+      "Ca. 8 minutter",
       "Tilkalde den rette person, når noget går ned",
       "Den, der har vagt, bliver tilkaldt, og tilkaldelsen går videre, hvis ingen svarer.",
+      "Ca. 9 minutter",
       "Fortælle mine kunder det via en statusside",
       "En offentlig side viser dine kunder, hvad der kører, hvad der er nede, og hvad der er planlagt.",
+      "Ca. 6 minutter",
       "Se mine logs, metrikker og traces",
       "Din app sender dem med OpenTelemetry, og her søger du i dem og får advarsler om dem.",
+      "Ca. 10 minutter",
       "Holde øje med mine servere, Kubernetes eller cloud",
       "Se tilstanden for hver server, hver klynge og hver cloudkonto ét sted.",
+      "Ca. 5 minutter",
       "Jeg skifter fra et andet værktøj",
       "Hent dine planer, eskaleringspolitikker og monitorer fra det værktøj, du bruger i dag.",
+      "Ca. 15 minutter",
+      "Fokuser menuen på disse mål",
+      "Alle andre produkter er stadig et klik væk under »Flere produkter« og Søg.",
       "2 trin at sætte op",
       "·",
       "Ca. 6 minutter",
@@ -125,11 +151,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Jeg kigger bare",
       "button: Fortsæt"
     ],
     "width": 950,
-    "height": 821
+    "height": 1001
   },
   "home-goals-three": {
     "text": [
@@ -138,16 +165,24 @@
       "Vælg et eller flere, så indretter Hjem dine første trin efter dem. Du kan ændre det senere.",
       "Vide, når mit website eller API er nede",
       "OneUptime tjekker det døgnet rundt og siger til, så snart det er nede.",
+      "Ca. 8 minutter",
       "Tilkalde den rette person, når noget går ned",
       "Den, der har vagt, bliver tilkaldt, og tilkaldelsen går videre, hvis ingen svarer.",
+      "Ca. 9 minutter",
       "Fortælle mine kunder det via en statusside",
       "En offentlig side viser dine kunder, hvad der kører, hvad der er nede, og hvad der er planlagt.",
+      "Ca. 6 minutter",
       "Se mine logs, metrikker og traces",
       "Din app sender dem med OpenTelemetry, og her søger du i dem og får advarsler om dem.",
+      "Ca. 10 minutter",
       "Holde øje med mine servere, Kubernetes eller cloud",
       "Se tilstanden for hver server, hver klynge og hver cloudkonto ét sted.",
+      "Ca. 5 minutter",
       "Jeg skifter fra et andet værktøj",
       "Hent dine planer, eskaleringspolitikker og monitorer fra det værktøj, du bruger i dag.",
+      "Ca. 15 minutter",
+      "Fokuser menuen på disse mål",
+      "Alle andre produkter er stadig et klik væk under »Flere produkter« og Søg.",
       "4 trin at sætte op",
       "·",
       "Ca. 12 minutter",
@@ -169,11 +204,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Jeg kigger bare",
       "button: Fortsæt"
     ],
     "width": 950,
-    "height": 821
+    "height": 1001
   },
   "website-down-address": {
     "text": [
@@ -195,8 +231,8 @@
       "button: Start tjekket",
       "link: Flere monitortyper"
     ],
-    "width": 768,
-    "height": 298
+    "width": 784,
+    "height": 335
   },
   "website-down-who": {
     "text": [
@@ -217,8 +253,8 @@
       "button: vagtpolitik",
       "button: Gem og fortsæt"
     ],
-    "width": 768,
-    "height": 302
+    "width": 784,
+    "height": 339
   },
   "website-down-test": {
     "text": [
@@ -250,7 +286,8 @@
       "Vis den på en statusside",
       "Få kald via SMS eller telefonopkald",
       "Åbn monitoren",
-      "Tjek en anden adresse"
+      "Tjek en anden adresse",
+      "Tilbage til opsætningen"
     ],
     "outline": [
       "heading: acme-commerce.example er sat op",
@@ -258,10 +295,11 @@
       "link: Vis den på en statusside",
       "link: Få kald via SMS eller telefonopkald",
       "link: Åbn monitoren",
-      "button: Tjek en anden adresse"
+      "button: Tjek en anden adresse",
+      "link: Tilbage til opsætningen"
     ],
-    "width": 768,
-    "height": 531
+    "width": 784,
+    "height": 586
   },
   "paging-reach-you": {
     "text": [
@@ -347,8 +385,8 @@
       "button: Inviter via e-mail",
       "button: Gem og fortsæt"
     ],
-    "width": 768,
-    "height": 322
+    "width": 784,
+    "height": 359
   },
   "paging-no-answer": {
     "text": [
@@ -411,7 +449,8 @@
       "Tilkald kun i arbejdstiden ved mindre akutte hændelser",
       "Se, hvem der kan tilkaldes",
       "Åbn vagtpolitikken",
-      "Sæt en anden politik op"
+      "Sæt en anden politik op",
+      "Tilbage til opsætningen"
     ],
     "outline": [
       "heading: Tilkaldelse er sat op",
@@ -421,10 +460,11 @@
       "link: Tilkald kun i arbejdstiden ved mindre akutte hændelser",
       "link: Se, hvem der kan tilkaldes",
       "link: Åbn vagtpolitikken",
-      "button: Sæt en anden politik op"
+      "button: Sæt en anden politik op",
+      "link: Tilbage til opsætningen"
     ],
-    "width": 768,
-    "height": 482
+    "width": 784,
+    "height": 551
   },
   "status-page-pick": {
     "text": [
@@ -497,7 +537,8 @@
       "Planlæg en vedligeholdelse",
       "Føj status til dit websted",
       "Åbn denne statussides indstillinger",
-      "Konfigurer en anden statusside"
+      "Konfigurer en anden statusside",
+      "Tilbage til opsætningen"
     ],
     "outline": [
       "heading: \"Status for Acme Commerce\" er live",
@@ -512,10 +553,11 @@
       "link: Planlæg en vedligeholdelse",
       "link: Føj status til dit websted",
       "link: Åbn denne statussides indstillinger",
-      "button: Konfigurer en anden statusside"
+      "button: Konfigurer en anden statusside",
+      "link: Tilbage til opsætningen"
     ],
-    "width": 768,
-    "height": 682
+    "width": 784,
+    "height": 724
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -576,6 +618,7 @@
       "Søg…",
       "/",
       "/",
+      "Filter",
       "Opret indtagelsesnøgle",
       "Disse nøgler bruges til at indtage telemetridata som logfiler, spor og metrikker for dit projekt.",
       "Vælg alle elementer",
@@ -620,6 +663,7 @@
       "button: Indtagelsesnøgler",
       "button: Åbn søgning",
       "field text: Søg i indtagelsesnøgler efter navn, beskrivelse…",
+      "button: Filter",
       "button: Opret indtagelsesnøgle",
       "button: Flere indstillinger",
       "field checkbox: Vælg alle elementer",
@@ -706,6 +750,7 @@
       "SEV-2",
       "Checkout API p95 latency above 2s",
       "Løs",
+      "Udgiv opdatering",
       "Created",
       "Bekræftet",
       "Løst",
@@ -728,6 +773,7 @@
     "outline": [
       "heading: Checkout API p95 latency above 2s",
       "button: Løs",
+      "button: Udgiv opdatering",
       "button: Tildel Hændelsesleder fra Maya Chen på ny",
       "button: Tilføj Tilføj ejere",
       "link: Checkout API p95 latency",
