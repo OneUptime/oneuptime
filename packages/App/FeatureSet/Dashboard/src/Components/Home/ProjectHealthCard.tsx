@@ -197,20 +197,20 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
     >
       <div
-        className={`flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-start sm:justify-between md:px-6 ${TONE_CLASS_NAMES[tone].band}`}
+        className={`flex flex-col gap-4 px-5 py-5 transition-colors duration-300 ease-out motion-reduce:transition-none sm:flex-row sm:items-start sm:justify-between md:px-6 ${TONE_CLASS_NAMES[tone].band}`}
       >
         <div className="flex min-w-0 items-start gap-4">
           {health ? (
             <span
-              className={`relative flex h-11 w-11 flex-none items-center justify-center rounded-full ${TONE_CLASS_NAMES[tone].disc}`}
+              className={`relative flex h-11 w-11 flex-none items-center justify-center rounded-full transition-colors duration-300 ease-out motion-reduce:transition-none ${TONE_CLASS_NAMES[tone].disc}`}
               aria-hidden="true"
             >
               {/*
-               * A ring ripples out of the disc while an incident is open:
+               * A calm ring ripples out of the disc while an incident is open:
                * "this is happening right now". Never under reduced motion.
                */}
               {health.kind === ProjectHealthKind.Incidents ? (
-                <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-40 motion-safe:animate-ping"></span>
+                <span className="ou-status-ring absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-0"></span>
               ) : null}
               <Icon
                 icon={health.icon}
@@ -222,7 +222,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
           )}
           <div className="min-w-0">
             {health ? (
-              <>
+              <div className="ou-animate-fade-in">
                 <h2
                   data-testid="home-health-headline"
                   className="text-lg font-semibold text-gray-900 sm:text-xl"
@@ -254,7 +254,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
                     </span>
                   </AppLink>
                 ) : null}
-              </>
+              </div>
             ) : (
               <div data-testid="home-health-loading" className="space-y-2">
                 <div className="h-6 w-56 animate-pulse rounded bg-gray-200"></div>

@@ -386,7 +386,10 @@ const Home: FunctionComponent<ComponentProps> = (
          * Drawn out of sight while Home decides, so its reads run beside
          * the quickstart's instead of behind it.
          */
-        <div hidden={mode === HomeMode.Deciding} className="space-y-5">
+        <div
+          hidden={mode === HomeMode.Deciding}
+          className="space-y-5 ou-animate-fade-in"
+        >
           {commandBar}
           {healthCard}
         </div>
@@ -419,7 +422,10 @@ const Home: FunctionComponent<ComponentProps> = (
       {mode === HomeMode.Quickstart ? (
         <></>
       ) : (
-        <div hidden={mode === HomeMode.Deciding} className="space-y-5">
+        <div
+          hidden={mode === HomeMode.Deciding}
+          className="space-y-5 ou-animate-fade-in"
+        >
           {/*
            * Is OneUptime set up the way you wanted? Once, for the project's
            * creator in its first weeks, never while something is open

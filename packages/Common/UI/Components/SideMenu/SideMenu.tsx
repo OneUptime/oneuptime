@@ -932,7 +932,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             className={`
               flex items-center justify-center
               w-6 h-6 rounded-md
-              transition-all duration-200
+              transition-colors duration-150 ease-out motion-reduce:transition-none
               ${isMobileMenuVisible ? "bg-indigo-100 text-indigo-600" : "bg-gray-100 text-gray-500"}
             `}
           >
@@ -948,7 +948,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           <>
             {/* Backdrop */}
             <div
-              className="fixed inset-0 bg-black/20 z-40 animate-in fade-in duration-200"
+              className="fixed inset-0 bg-black/20 z-40 ou-animate-fade-in"
               onClick={() => {
                 setIsMobileMenuOpen(false);
               }}
@@ -965,7 +965,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                 border border-gray-200
                 shadow-xl
                 overflow-hidden
-                animate-in slide-in-from-top-2 fade-in duration-200
+                origin-top
+                ou-animate-menu-in
               `}
               role="navigation"
               aria-label={menuName}

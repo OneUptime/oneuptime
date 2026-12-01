@@ -59,7 +59,7 @@ export const BREADCRUMB_ITEM_CLASS_NAME: string =
   "breadcrumb-item min-w-0 max-w-full";
 
 export const BREADCRUMB_LINK_CLASS_NAME: string =
-  "ml-1 min-w-0 text-sm font-medium text-gray-500 hover:text-gray-700 -mt-1";
+  "ml-1 min-w-0 text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:text-gray-700 -mt-1";
 
 const Breadcrumbs: FunctionComponent<ComponentProps> = ({
   links,
@@ -152,7 +152,7 @@ const Breadcrumbs: FunctionComponent<ComponentProps> = ({
                       to={link.to}
                       className="text-gray-400 hover:text-gray-500 -mt-1"
                     >
-                      <span className="text-sm font-medium text-gray-500 hover:text-gray-700 -mt-1">
+                      <span className="text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:text-gray-700 -mt-1">
                         {shownTitle}
                       </span>
                     </UILink>
