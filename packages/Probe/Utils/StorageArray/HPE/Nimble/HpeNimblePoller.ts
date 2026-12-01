@@ -1,12 +1,13 @@
 import {
-  StorageArrayCollectionResult,
-  StorageArrayConnectionTestResult,
-  StorageArrayPoller,
-} from "../../StorageArrayPoller";
+  ClassifiedStorageArrayError,
+  StorageArrayCollectionError,
+  classifyStorageArrayError,
+} from "../../StorageArrayCollectionErrors";
+import { StorageArrayPoller } from "../../StorageArrayPoller";
 import {
-  StorageArrayTransport,
-  StorageArrayTransportError,
-  createStorageArrayTransport,
+  DEFAULT_STORAGE_ARRAY_POLLER_DEPENDENCIES,
+  StorageArrayPollerDependencies,
+  StorageArrayTransportHandle,
 } from "../../StorageArrayTransport";
 import HpeNimbleClient, {
   HpeNimbleHttpError,
@@ -49,393 +50,442 @@ import {
   STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES,
   StorageArrayCollectionArraySummary,
   StorageArrayCollectionJob,
+  StorageArrayCollectionReport,
   StorageArrayCollectionSummary,
   StorageArrayConnectionTestJob,
-  StorageArrayPresentedCertificate,
+  StorageArrayConnectionTestReport,
 } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollection";
-import { StorageArrayProbeCollector } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollector";
 import HPE_NIMBLE_PROBE_COLLECTOR from "Common/Types/StorageArray/Platforms/HPE/Nimble/HpeNimbleProbeCollector";
 import {
+  HPE_NIMBLE_CONTROLLER_KIND,
+  HPE_NIMBLE_DISK_KIND,
   HPE_NIMBLE_ENDPOINTS,
+  HPE_NIMBLE_PORT_KIND,
+  HPE_NIMBLE_SHELF_KIND,
   HpeNimbleKind,
 } from "Common/Types/StorageArray/Platforms/HPE/Nimble/HpeNimbleSeries";
 import StorageArrayResourceKind from "Common/Types/StorageArray/StorageArrayResourceKind";
-import StorageSystem from "Common/Types/StorageArray/StorageSystem";
 import StorageArrayConnectionAddress, {
+  StorageArrayAddress,
   StorageArrayAddressResult,
 } from "Common/Utils/StorageArray/StorageArrayConnectionAddress";
 
 /*
  * HPE ALLETRA 6000 / 5000 & HPE NIMBLE STORAGE PROBE POLLER (#11856).
  *
- * Authenticates via `POST /v1/tokens` (`X-Auth-Token`) over HTTPS port 5392,
- * reads group/array identity, capacity, pools, volumes (with 5-minute
- * performance stats), initiator groups, controllers, disks, shelves,
- * network/FC ports, replication partners, and active alarms, always deletes
- * its session token in `finally`, and emits an OTLP metrics payload.
+ * Connects directly to a Nimble OS / Alletra 6000 group over pinned,
+ * SSRF-checked HTTPS (default port 5392), authenticates via `POST /v1/tokens`
+ * with a read-only `guest` user, reads group/array identity, capacity, pools,
+ * volumes (with 5-minute performance averages), initiator groups, controllers,
+ * physical drives, drive shelves, network/FC ports, replication partners, and
+ * open alarms, and ALWAYS deletes its session token on exit.
  */
 
-export const HPE_NIMBLE_COLLECTION_TIMEOUT_IN_MS: number = 120 * 1000;
-export const HPE_NIMBLE_TEST_TIMEOUT_IN_MS: number = 30 * 1000;
-const PROBE_SCOPE_VERSION: string = "1.0.0";
+export const HPE_NIMBLE_MAX_VOLUMES: number = 10_000;
+export const HPE_NIMBLE_MAX_ALARMS: number = 500;
+export const HPE_NIMBLE_COLLECTION_TIMEOUT_IN_MS: number = 5 * 60_000;
+export const HPE_NIMBLE_TEST_TIMEOUT_IN_MS: number = 60_000;
 
-export interface HpeNimblePollerOptions {
-  transportFactory?:
-    | ((data: {
-        address: StorageArrayAddressResult & { address: NonNullable<StorageArrayAddressResult["address"]> };
-        trustedCertificateFingerprint?: string | null | undefined;
-        timeoutInMs: number;
-      }) => StorageArrayTransport)
-    | undefined;
-  collectionTimeoutInMs?: number | undefined;
-  testTimeoutInMs?: number | undefined;
-  maxPayloadBytes?: number | undefined;
-  now?: (() => number) | undefined;
+interface ConnectedSession {
+  client: HpeNimbleClient;
+  address: StorageArrayAddress;
+  close: () => void;
 }
 
-interface ClassifiedError {
-  errorCode: StorageArrayCollectionErrorCode;
-  error: string;
-  presentedCertificate?: StorageArrayPresentedCertificate | undefined;
+function isStatus(error: unknown, ...statuses: Array<number>): boolean {
+  return error instanceof HpeNimbleHttpError && statuses.includes(error.status);
 }
 
-class HpeNimbleNoArraysError extends Error {
-  public constructor(message: string) {
-    super(message);
-    this.name = "HpeNimbleNoArraysError";
-  }
-}
-
-function classifyError(error: unknown): ClassifiedError {
-  if (error instanceof StorageArrayTransportError) {
-    return {
-      errorCode: error.errorCode,
-      error: error.message,
-      presentedCertificate: error.presentedCertificate,
-    };
-  }
-  if (error instanceof HpeNimbleNoArraysError) {
-    return {
-      errorCode: StorageArrayCollectionErrorCode.NoArrays,
-      error: error.message,
-    };
-  }
-  if (error instanceof HpeNimbleNotRestApiError) {
-    return {
-      errorCode: StorageArrayCollectionErrorCode.NotManagementServer,
-      error: error.message,
-    };
-  }
+function describeError(error: unknown): string {
   if (error instanceof HpeNimbleHttpError) {
-    if (error.status === 401) {
-      return {
-        errorCode: StorageArrayCollectionErrorCode.InvalidLogin,
-        error:
-          "HPE Nimble OS REST API rejected the username or password (HTTP 401).",
-      };
-    }
-    if (error.status === 403) {
-      return {
-        errorCode: StorageArrayCollectionErrorCode.MissingRole,
-        error:
-          "HPE Nimble OS REST API refused access (HTTP 403). Confirm the user has the guest or operator role.",
-      };
-    }
-    if (error.status === 404 && error.path.includes("/v1/tokens")) {
-      return {
-        errorCode: StorageArrayCollectionErrorCode.NotManagementServer,
-        error:
-          "This address did not serve the HPE Nimble OS REST API /v1/tokens endpoint (HTTP 404).",
-      };
-    }
-    return {
-      errorCode: StorageArrayCollectionErrorCode.ApiError,
-      error: error.message,
-    };
+    return error.serverMessage || `HTTP ${error.status}`;
   }
-  return {
-    errorCode: StorageArrayCollectionErrorCode.Unknown,
-    error: error instanceof Error ? error.message : String(error),
-  };
-}
-
-function normalizeAddress(
-  rawAddress: string,
-  collector: StorageArrayProbeCollector,
-): StorageArrayAddressResult {
-  return StorageArrayConnectionAddress.normalize(rawAddress, {
-    defaultPort: collector.defaultPort,
-    acceptedPaths: collector.acceptedPaths,
-  });
-}
-
-async function readOptionalList(
-  fn: () => Promise<Array<JSONObject>>,
-  label: string,
-  warnings: Array<string>,
-  options?: { ignoreNotFound?: boolean | undefined },
-): Promise<Array<JSONObject> | null> {
-  try {
-    return await fn();
-  } catch (err: unknown) {
-    if (
-      err instanceof HpeNimbleHttpError &&
-      (err.status === 404 || err.status === 501 || err.status === 400)
-    ) {
-      if (!options?.ignoreNotFound) {
-        warnings.push(
-          `${label} endpoint unavailable (HTTP ${err.status}); continuing without it.`,
-        );
-      }
-      return null;
-    }
-    warnings.push(
-      `Could not read ${label}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return null;
-  }
-}
-
-function buildArraySummary(data: {
-  identity: HpeNimbleGroupIdentity;
-  poolCount: number;
-  volumeCount: number;
-  hasPerformance: boolean;
-}): StorageArrayCollectionArraySummary {
-  return {
-    id: data.identity.identifier,
-    model: data.identity.model || "HPE Alletra 6000 / Nimble",
-    version: data.identity.osVersion || "",
-    isLocal: true,
-    countsByKind: {
-      [HpeNimbleKind.Pool]: data.poolCount,
-      [StorageArrayResourceKind.Volume]: data.volumeCount,
-    },
-    performance: {
-      registered: data.hasPerformance,
-      realTime: data.hasPerformance,
-    },
-  };
+  return error instanceof Error ? error.message : String(error);
 }
 
 export class HpeNimblePoller implements StorageArrayPoller {
-  public readonly storageSystem: string = StorageSystem.HpeNimble;
-  private readonly collector: StorageArrayProbeCollector =
-    HPE_NIMBLE_PROBE_COLLECTOR;
-  private readonly transportFactory: NonNullable<
-    HpeNimblePollerOptions["transportFactory"]
-  >;
+  public readonly storageSystem: string =
+    HPE_NIMBLE_PROBE_COLLECTOR.storageSystem;
+
+  private readonly dependencies: StorageArrayPollerDependencies;
   private readonly collectionTimeoutInMs: number;
   private readonly testTimeoutInMs: number;
   private readonly maxPayloadBytes: number;
-  private readonly now: () => number;
 
-  public constructor(options?: HpeNimblePollerOptions) {
-    this.transportFactory =
-      options?.transportFactory ||
-      ((data: {
-        address: StorageArrayAddressResult & {
-          address: NonNullable<StorageArrayAddressResult["address"]>;
-        };
-        trustedCertificateFingerprint?: string | null | undefined;
-        timeoutInMs: number;
-      }): StorageArrayTransport => {
-        return createStorageArrayTransport({
-          address: data.address.address,
-          trustedCertificateFingerprint: data.trustedCertificateFingerprint,
-          timeoutInMs: data.timeoutInMs,
-        });
-      });
+  public constructor(options?: {
+    dependencies?: Partial<StorageArrayPollerDependencies> | undefined;
+    collectionTimeoutInMs?: number | undefined;
+    testTimeoutInMs?: number | undefined;
+    maxPayloadBytes?: number | undefined;
+  }) {
+    this.dependencies = {
+      ...DEFAULT_STORAGE_ARRAY_POLLER_DEPENDENCIES,
+      ...(options?.dependencies || {}),
+    };
     this.collectionTimeoutInMs =
       options?.collectionTimeoutInMs ?? HPE_NIMBLE_COLLECTION_TIMEOUT_IN_MS;
     this.testTimeoutInMs =
       options?.testTimeoutInMs ?? HPE_NIMBLE_TEST_TIMEOUT_IN_MS;
     this.maxPayloadBytes =
       options?.maxPayloadBytes ?? STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES;
-    this.now =
-      options?.now ||
-      ((): number => {
-        return Date.now();
+  }
+
+  private async connect(data: {
+    address: string;
+    username: string;
+    password: string;
+    trustedCertificateFingerprint?: string | undefined;
+  }): Promise<ConnectedSession> {
+    const normalized: StorageArrayAddressResult =
+      StorageArrayConnectionAddress.normalize(
+        data.address,
+        HPE_NIMBLE_PROBE_COLLECTOR,
+      );
+    if (!normalized.address) {
+      throw new StorageArrayCollectionError(
+        StorageArrayCollectionErrorCode.InvalidAddress,
+        normalized.error,
+      );
+    }
+
+    const address: StorageArrayAddress = normalized.address;
+    const pinnedAddresses: Array<string> = await this.dependencies.resolve(
+      address.url,
+    );
+    const handle: StorageArrayTransportHandle =
+      this.dependencies.createTransport({
+        address: address,
+        pinnedAddresses: pinnedAddresses,
+        trustedFingerprint: data.trustedCertificateFingerprint || null,
       });
+
+    const client: HpeNimbleClient = new HpeNimbleClient({
+      transport: handle.transport,
+    });
+
+    try {
+      try {
+        await client.login(data.username, data.password);
+      } catch (error: unknown) {
+        if (isStatus(error, 401)) {
+          throw new StorageArrayCollectionError(
+            StorageArrayCollectionErrorCode.InvalidLogin,
+            `HPE Nimble OS REST API at ${address.host}:${address.port} refused login for user "${data.username}".`,
+          );
+        }
+        if (isStatus(error, 403)) {
+          throw new StorageArrayCollectionError(
+            StorageArrayCollectionErrorCode.MissingRole,
+            `User "${data.username}" does not have permission to log in to the Nimble OS REST API at ${address.host}:${address.port}.`,
+          );
+        }
+        if (
+          error instanceof HpeNimbleNotRestApiError ||
+          isStatus(error, 404, 405)
+        ) {
+          throw new StorageArrayCollectionError(
+            StorageArrayCollectionErrorCode.NotManagementServer,
+            `${address.host}:${address.port} did not answer as HPE Nimble OS REST API (/v1/tokens): ${describeError(error)}`,
+          );
+        }
+        throw error;
+      }
+
+      return {
+        client,
+        address,
+        close: handle.close,
+      };
+    } catch (error: unknown) {
+      await client.logout();
+      handle.close();
+      throw error;
+    }
+  }
+
+  private async readGroupRequired(
+    client: HpeNimbleClient,
+    address: StorageArrayAddress,
+    username: string,
+  ): Promise<{ identity: HpeNimbleGroupIdentity; capacity: HpeNimbleCapacity }> {
+    let groups: Array<JSONObject> = [];
+    let arrays: Array<JSONObject> = [];
+
+    try {
+      groups = await client.getGroups();
+    } catch (error: unknown) {
+      if (isStatus(error, 403)) {
+        throw new StorageArrayCollectionError(
+          StorageArrayCollectionErrorCode.MissingRole,
+          `User "${username}" may not read /v1/groups/detail on ${address.host}:${address.port}. Assign the guest or operator role.`,
+        );
+      }
+      if (error instanceof HpeNimbleNotRestApiError || isStatus(error, 404)) {
+        throw new StorageArrayCollectionError(
+          StorageArrayCollectionErrorCode.NotManagementServer,
+          `${address.host}:${address.port} did not serve /v1/groups/detail: ${describeError(error)}`,
+        );
+      }
+      throw error;
+    }
+
+    try {
+      arrays = await client.getArrays();
+    } catch (error: unknown) {
+      if (isStatus(error, 403)) {
+        throw new StorageArrayCollectionError(
+          StorageArrayCollectionErrorCode.MissingRole,
+          `User "${username}" may not read /v1/arrays/detail on ${address.host}:${address.port}. Assign the guest or operator role.`,
+        );
+      }
+      throw error;
+    }
+
+    if (groups.length === 0 && arrays.length === 0) {
+      throw new StorageArrayCollectionError(
+        StorageArrayCollectionErrorCode.NoArrays,
+        `GET /v1/arrays/detail at ${address.host}:${address.port} returned no arrays.`,
+      );
+    }
+
+    const parsed: {
+      identity: HpeNimbleGroupIdentity;
+      capacity: HpeNimbleCapacity;
+    } | null = readGroupAndCapacity(groups, arrays);
+    if (!parsed) {
+      throw new StorageArrayCollectionError(
+        StorageArrayCollectionErrorCode.NoArrays,
+        `Nimble OS REST API at ${address.host}:${address.port} returned no valid array serial or group ID.`,
+      );
+    }
+
+    return parsed;
+  }
+
+  private async readOptional<T>(
+    label: string,
+    warnings: Array<string>,
+    fn: () => Promise<T>,
+    options?: { ignoreNotFound?: boolean | undefined },
+  ): Promise<{ ok: true; value: T } | { ok: false }> {
+    try {
+      return { ok: true, value: await fn() };
+    } catch (error: unknown) {
+      if (isStatus(error, 403)) {
+        warnings.push(
+          `Could not read ${label}: account lacks permission (HTTP 403).`,
+        );
+      } else if (isStatus(error, 404, 501)) {
+        if (!options?.ignoreNotFound) {
+          warnings.push(
+            `${label} is not exposed by this Nimble OS release (HTTP ${
+              (error as HpeNimbleHttpError).status
+            }).`,
+          );
+        }
+      } else {
+        warnings.push(`Could not read ${label}: ${describeError(error)}.`);
+      }
+      return { ok: false };
+    }
+  }
+
+  private classify(
+    error: unknown,
+    data: { address: string; username: string },
+  ): ClassifiedStorageArrayError {
+    const normalized: StorageArrayAddressResult =
+      StorageArrayConnectionAddress.normalize(
+        data.address,
+        HPE_NIMBLE_PROBE_COLLECTOR,
+      );
+    const host: string = normalized.address?.host || data.address;
+    const port: number =
+      normalized.address?.port || HPE_NIMBLE_PROBE_COLLECTOR.defaultPort;
+
+    if (error instanceof HpeNimbleHttpError) {
+      return {
+        code: StorageArrayCollectionErrorCode.ApiError,
+        message: error.message,
+      };
+    }
+
+    if (error instanceof HpeNimbleNotRestApiError) {
+      return {
+        code: StorageArrayCollectionErrorCode.NotManagementServer,
+        message: error.message,
+      };
+    }
+
+    return classifyStorageArrayError(error, {
+      host,
+      port,
+      username: data.username,
+      serverName: HPE_NIMBLE_PROBE_COLLECTOR.serverShortName,
+    });
+  }
+
+  private assertWithinBudget(startedAtMs: number, budgetMs: number): void {
+    if (this.dependencies.now().getTime() - startedAtMs > budgetMs) {
+      throw new StorageArrayCollectionError(
+        StorageArrayCollectionErrorCode.TimedOut,
+        `Reading the HPE Nimble array took longer than ${Math.round(budgetMs / 1000)} seconds.`,
+      );
+    }
   }
 
   public async test(
     job: StorageArrayConnectionTestJob,
-  ): Promise<StorageArrayConnectionTestResult> {
-    const normalized: StorageArrayAddressResult = normalizeAddress(
-      job.address,
-      this.collector,
-    );
-    if (!normalized.address) {
-      return {
-        succeeded: false,
-        errorCode: StorageArrayCollectionErrorCode.InvalidAddress,
-        error: normalized.error || "Invalid address.",
-      };
-    }
-
-    const transport: StorageArrayTransport = this.transportFactory({
-      address: { address: normalized.address },
-      trustedCertificateFingerprint: job.trustedCertificateFingerprint,
-      timeoutInMs: this.testTimeoutInMs,
-    });
-    const client: HpeNimbleClient = new HpeNimbleClient({ transport });
+  ): Promise<StorageArrayConnectionTestReport> {
+    const startedAtMs: number = this.dependencies.now().getTime();
+    let session: ConnectedSession | null = null;
 
     try {
-      await client.login(job.username, job.password);
-
-      const groups: Array<JSONObject> = await client.getGroups();
-      const arrays: Array<JSONObject> = await client.getArrays();
-      if (arrays.length === 0 && groups.length === 0) {
-        throw new HpeNimbleNoArraysError(
-          "The Nimble OS REST API returned no group or member arrays.",
-        );
-      }
-
+      session = await this.connect(job);
       const parsed: {
         identity: HpeNimbleGroupIdentity;
         capacity: HpeNimbleCapacity;
-      } | null = readGroupAndCapacity(groups, arrays);
-      if (!parsed) {
-        throw new HpeNimbleNoArraysError(
-          "The Nimble OS REST API returned no valid array serial or group ID.",
-        );
+      } = await this.readGroupRequired(
+        session.client,
+        session.address,
+        job.username,
+      );
+
+      this.assertWithinBudget(startedAtMs, this.testTimeoutInMs);
+
+      const arrayWarnings: Array<string> = [];
+      const counts: Record<string, number> = {};
+
+      const poolsResult: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional("pools", arrayWarnings, async () => {
+          return await session!.client.getPools();
+        });
+      if (poolsResult.ok) {
+        counts[HpeNimbleKind.Pool] = poolsResult.value.length;
       }
 
-      const warnings: Array<string> = [];
-      const rawPools: Array<JSONObject> =
-        (await readOptionalList(
-          () => {
-            return client.getPools();
-          },
-          "pools",
-          warnings,
-        )) || [];
-      const rawVolumes: Array<JSONObject> =
-        (await readOptionalList(
-          () => {
-            return client.getVolumes();
-          },
-          "volumes",
-          warnings,
-        )) || [];
+      let isPerformanceCollected: boolean | null = null;
+      const volumesResult:
+        | { ok: true; value: Array<JSONObject> }
+        | { ok: false } = await this.readOptional(
+        "volumes",
+        arrayWarnings,
+        async () => {
+          return await session!.client.getVolumes();
+        },
+      );
+      if (volumesResult.ok) {
+        const volumes: Array<HpeNimbleVolume> = volumesResult.value
+          .map(readVolume)
+          .filter((item: HpeNimbleVolume | null): item is HpeNimbleVolume => {
+            return item !== null;
+          });
+        counts[StorageArrayResourceKind.Volume] = volumes.length;
+        isPerformanceCollected = aggregateArrayPerformance(volumes) !== null;
+      }
 
-      const volumes: Array<HpeNimbleVolume> = rawVolumes
-        .map(readVolume)
-        .filter((v: HpeNimbleVolume | null): v is HpeNimbleVolume => {
-          return v !== null;
-        });
-      const hasPerformance: boolean =
-        aggregateArrayPerformance(volumes) !== null;
+      const arraySummary: StorageArrayCollectionArraySummary = {
+        id: parsed.identity.identifier,
+        model: parsed.identity.model || undefined,
+        osVersion: parsed.identity.osVersion || undefined,
+        isLocal: true,
+        isCollected: true,
+        isPerformanceCollected,
+        counts,
+        warnings: arrayWarnings,
+      };
 
       const summary: StorageArrayCollectionSummary = {
+        serverProductName: HPE_NIMBLE_PROBE_COLLECTOR.serverProductName,
         serverVersion: parsed.identity.osVersion || "v1",
-        arrays: [
-          buildArraySummary({
-            identity: parsed.identity,
-            poolCount: rawPools.length,
-            volumeCount: volumes.length,
-            hasPerformance,
-          }),
-        ],
-        ...(warnings.length > 0 ? { warnings } : {}),
+        apiVersion: "v1",
+        arrays: [arraySummary],
+        warnings: [],
       };
 
-      return { succeeded: true, summary };
-    } catch (error: unknown) {
-      const classified: ClassifiedError = classifyError(error);
       return {
-        succeeded: false,
-        errorCode: classified.errorCode,
-        error: classified.error,
+        storageArrayConnectionTestId: job.storageArrayConnectionTestId,
+        status: "Succeeded",
+        summary,
+        durationInMs: Math.max(
+          0,
+          this.dependencies.now().getTime() - startedAtMs,
+        ),
+      };
+    } catch (error: unknown) {
+      const classified: ClassifiedStorageArrayError = this.classify(error, job);
+      return {
+        storageArrayConnectionTestId: job.storageArrayConnectionTestId,
+        status: "Failed",
+        errorCode: classified.code,
+        errorMessage: classified.message,
         presentedCertificate: classified.presentedCertificate,
+        durationInMs: Math.max(
+          0,
+          this.dependencies.now().getTime() - startedAtMs,
+        ),
       };
     } finally {
-      await client.logout();
+      if (session) {
+        await session.client.logout();
+        session.close();
+      }
     }
   }
 
   public async collect(
     job: StorageArrayCollectionJob,
-  ): Promise<StorageArrayCollectionResult> {
-    const normalized: StorageArrayAddressResult = normalizeAddress(
-      job.address,
-      this.collector,
-    );
-    if (!normalized.address) {
-      return {
-        succeeded: false,
-        errorCode: StorageArrayCollectionErrorCode.InvalidAddress,
-        error: normalized.error || "Invalid address.",
-      };
-    }
-
-    const transport: StorageArrayTransport = this.transportFactory({
-      address: { address: normalized.address },
-      trustedCertificateFingerprint: job.trustedCertificateFingerprint,
-      timeoutInMs: this.collectionTimeoutInMs,
-    });
-    const client: HpeNimbleClient = new HpeNimbleClient({ transport });
+  ): Promise<StorageArrayCollectionReport> {
+    const startedAt: Date = this.dependencies.now();
+    const startedAtMs: number = startedAt.getTime();
+    let session: ConnectedSession | null = null;
 
     try {
-      await client.login(job.username, job.password);
-
-      const groups: Array<JSONObject> = await client.getGroups();
-      const arrays: Array<JSONObject> = await client.getArrays();
-      if (arrays.length === 0 && groups.length === 0) {
-        throw new HpeNimbleNoArraysError(
-          "The Nimble OS REST API returned no group or member arrays.",
-        );
-      }
-
+      session = await this.connect(job);
       const parsed: {
         identity: HpeNimbleGroupIdentity;
         capacity: HpeNimbleCapacity;
-      } | null = readGroupAndCapacity(groups, arrays);
-      if (!parsed) {
-        throw new HpeNimbleNoArraysError(
-          "The Nimble OS REST API returned no valid array serial or group ID.",
-        );
-      }
+      } = await this.readGroupRequired(
+        session.client,
+        session.address,
+        job.username,
+      );
 
-      const warnings: Array<string> = [];
-      const listedEndpoints: Array<string> = [HPE_NIMBLE_ENDPOINTS.array];
+      this.assertWithinBudget(startedAtMs, this.collectionTimeoutInMs);
+
+      const arrayWarnings: Array<string> = [];
+      const listedEndpoints: Array<string> = [];
       const multiArray: boolean = parsed.identity.arrayCount > 1;
 
-      const rawPools: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getPools();
-        },
-        "pools",
-        warnings,
-      );
-      const pools: Array<HpeNimblePool> = [];
-      if (rawPools !== null) {
+      // ---- Storage Pools ----
+      let pools: Array<HpeNimblePool> = [];
+      const rawPools: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional("pools", arrayWarnings, async () => {
+          return await session!.client.getPools();
+        });
+      if (rawPools.ok) {
+        pools = rawPools.value
+          .map(readPool)
+          .filter((item: HpeNimblePool | null): item is HpeNimblePool => {
+            return item !== null;
+          });
         listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.pools);
-        for (const raw of rawPools) {
-          const pool: HpeNimblePool | null = readPool(raw);
-          if (pool) {
-            pools.push(pool);
-          }
-        }
       }
 
-      const rawVolumes: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getVolumes();
-        },
-        "volumes",
-        warnings,
-      );
-      const volumes: Array<HpeNimbleVolume> = [];
-      if (rawVolumes !== null) {
+      // ---- Volumes (with 5-minute performance averages & ACL mappings) ----
+      let volumes: Array<HpeNimbleVolume> = [];
+      const rawVolumes: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional("volumes", arrayWarnings, async () => {
+          return await session!.client.getVolumes();
+        });
+      if (rawVolumes.ok) {
+        volumes = rawVolumes.value
+          .map(readVolume)
+          .filter((item: HpeNimbleVolume | null): item is HpeNimbleVolume => {
+            return item !== null;
+          })
+          .slice(0, HPE_NIMBLE_MAX_VOLUMES);
         listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.volumes);
-        for (const raw of rawVolumes) {
-          const vol: HpeNimbleVolume | null = readVolume(raw);
-          if (vol) {
-            volumes.push(vol);
-          }
-        }
       }
 
       const arrayPerf: HpeNimbleArrayPerf | null =
@@ -443,101 +493,107 @@ export class HpeNimblePoller implements StorageArrayPoller {
       const volumeCountsByIg: Map<string, number> =
         countVolumesByInitiatorGroup(volumes);
 
-      const rawHosts: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getInitiatorGroups();
-        },
-        "initiator_groups",
-        warnings,
-      );
-      const hosts: Array<HpeNimbleHost> = [];
-      if (rawHosts !== null) {
+      this.assertWithinBudget(startedAtMs, this.collectionTimeoutInMs);
+
+      // ---- Initiator Groups (Hosts) ----
+      let hosts: Array<HpeNimbleHost> = [];
+      const rawHosts: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional("initiator groups", arrayWarnings, async () => {
+          return await session!.client.getInitiatorGroups();
+        });
+      if (rawHosts.ok) {
+        hosts = rawHosts.value
+          .map((item: JSONObject): HpeNimbleHost | null => {
+            return readHost(item, volumeCountsByIg);
+          })
+          .filter((item: HpeNimbleHost | null): item is HpeNimbleHost => {
+            return item !== null;
+          });
         listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.hosts);
-        for (const raw of rawHosts) {
-          const host: HpeNimbleHost | null = readHost(raw, volumeCountsByIg);
-          if (host) {
-            hosts.push(host);
-          }
-        }
       }
 
-      const rawControllers: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getControllers();
-        },
+      // ---- Controllers ----
+      let controllers: Array<HpeNimbleController> = [];
+      const rawControllers:
+        | { ok: true; value: Array<JSONObject> }
+        | { ok: false } = await this.readOptional(
         "controllers",
-        warnings,
+        arrayWarnings,
+        async () => {
+          return await session!.client.getControllers();
+        },
       );
-      const controllers: Array<HpeNimbleController> = [];
-      if (rawControllers !== null) {
-        listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.controllers);
-        for (const raw of rawControllers) {
-          const ctrl: HpeNimbleController | null = readController(
-            raw,
-            multiArray,
+      if (rawControllers.ok) {
+        controllers = rawControllers.value
+          .map((item: JSONObject): HpeNimbleController | null => {
+            return readController(item, multiArray);
+          })
+          .filter(
+            (item: HpeNimbleController | null): item is HpeNimbleController => {
+              return item !== null;
+            },
           );
-          if (ctrl) {
-            controllers.push(ctrl);
-          }
-        }
+        listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.controllers);
       }
 
-      const rawDisks: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getDisks();
-        },
-        "disks",
-        warnings,
-      );
-      const disks: Array<HpeNimbleDisk> = [];
-      if (rawDisks !== null) {
+      // ---- Physical Disks ----
+      let disks: Array<HpeNimbleDisk> = [];
+      const rawDisks: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional("physical disks", arrayWarnings, async () => {
+          return await session!.client.getDisks();
+        });
+      if (rawDisks.ok) {
+        disks = rawDisks.value
+          .map((item: JSONObject): HpeNimbleDisk | null => {
+            return readDisk(item, multiArray);
+          })
+          .filter((item: HpeNimbleDisk | null): item is HpeNimbleDisk => {
+            return item !== null;
+          });
         listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.disks);
-        for (const raw of rawDisks) {
-          const disk: HpeNimbleDisk | null = readDisk(raw, multiArray);
-          if (disk) {
-            disks.push(disk);
-          }
-        }
       }
 
-      const rawShelves: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getShelves();
-        },
-        "shelves",
-        warnings,
-      );
-      const shelves: Array<HpeNimbleShelf> = [];
-      if (rawShelves !== null) {
+      // ---- Drive Shelves ----
+      let shelves: Array<HpeNimbleShelf> = [];
+      const rawShelves: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional("drive shelves", arrayWarnings, async () => {
+          return await session!.client.getShelves();
+        });
+      if (rawShelves.ok) {
+        shelves = rawShelves.value
+          .map((item: JSONObject): HpeNimbleShelf | null => {
+            return readShelf(item, multiArray);
+          })
+          .filter((item: HpeNimbleShelf | null): item is HpeNimbleShelf => {
+            return item !== null;
+          });
         listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.shelves);
-        for (const raw of rawShelves) {
-          const shelf: HpeNimbleShelf | null = readShelf(raw, multiArray);
-          if (shelf) {
-            shelves.push(shelf);
-          }
-        }
       }
 
-      const rawNics: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getNetworkInterfaces();
-        },
-        "network_interfaces",
-        warnings,
-      );
-      const rawFcPorts: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getFibreChannelPorts();
-        },
-        "fibre_channel_ports",
-        warnings,
-        { ignoreNotFound: true },
-      );
+      this.assertWithinBudget(startedAtMs, this.collectionTimeoutInMs);
+
+      // ---- Network Interfaces & Fibre Channel Ports ----
       const ports: Array<HpeNimblePort> = [];
-      if (rawNics !== null || rawFcPorts !== null) {
-        listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.ports);
-        if (rawNics !== null) {
-          for (const raw of rawNics) {
+      const rawNics: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional(
+          "network interfaces",
+          arrayWarnings,
+          async () => {
+            return await session!.client.getNetworkInterfaces();
+          },
+        );
+      const rawFcPorts: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional(
+          "Fibre Channel ports",
+          arrayWarnings,
+          async () => {
+            return await session!.client.getFibreChannelPorts();
+          },
+          { ignoreNotFound: true },
+        );
+      if (rawNics.ok || rawFcPorts.ok) {
+        if (rawNics.ok) {
+          for (const raw of rawNics.value) {
             const port: HpeNimblePort | null = readNetworkInterface(
               raw,
               multiArray,
@@ -547,8 +603,8 @@ export class HpeNimblePoller implements StorageArrayPoller {
             }
           }
         }
-        if (rawFcPorts !== null) {
-          for (const raw of rawFcPorts) {
+        if (rawFcPorts.ok) {
+          for (const raw of rawFcPorts.value) {
             const port: HpeNimblePort | null = readFibreChannelPort(
               raw,
               multiArray,
@@ -558,43 +614,50 @@ export class HpeNimblePoller implements StorageArrayPoller {
             }
           }
         }
+        listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.ports);
       }
 
-      const rawPartners: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getReplicationPartners();
+      // ---- Replication Partners ----
+      let replicationPartners: Array<HpeNimbleReplicationPartner> = [];
+      const rawPartners:
+        | { ok: true; value: Array<JSONObject> }
+        | { ok: false } = await this.readOptional(
+        "replication partners",
+        arrayWarnings,
+        async () => {
+          return await session!.client.getReplicationPartners();
         },
-        "replication_partners",
-        warnings,
       );
-      const replicationPartners: Array<HpeNimbleReplicationPartner> = [];
-      if (rawPartners !== null) {
+      if (rawPartners.ok) {
+        replicationPartners = rawPartners.value
+          .map(readReplicationPartner)
+          .filter(
+            (
+              item: HpeNimbleReplicationPartner | null,
+            ): item is HpeNimbleReplicationPartner => {
+              return item !== null;
+            },
+          );
         listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.replicationPartners);
-        for (const raw of rawPartners) {
-          const partner: HpeNimbleReplicationPartner | null =
-            readReplicationPartner(raw);
-          if (partner) {
-            replicationPartners.push(partner);
-          }
-        }
       }
 
-      const rawAlarms: Array<JSONObject> | null = await readOptionalList(
-        () => {
-          return client.getAlarms();
-        },
-        "alarms",
-        warnings,
-      );
-      const alarms: Array<HpeNimbleAlarm> = [];
-      if (rawAlarms !== null) {
-        for (const raw of rawAlarms) {
-          const alarm: HpeNimbleAlarm | null = readAlarm(raw);
-          if (alarm) {
-            alarms.push(alarm);
-          }
-        }
+      // ---- Active Alarms ----
+      let alarms: Array<HpeNimbleAlarm> = [];
+      const rawAlarms: { ok: true; value: Array<JSONObject> } | { ok: false } =
+        await this.readOptional("alarms", arrayWarnings, async () => {
+          return await session!.client.getAlarms();
+        });
+      if (rawAlarms.ok) {
+        alarms = rawAlarms.value
+          .map(readAlarm)
+          .filter((item: HpeNimbleAlarm | null): item is HpeNimbleAlarm => {
+            return item !== null;
+          })
+          .slice(0, HPE_NIMBLE_MAX_ALARMS);
+        listedEndpoints.push(HPE_NIMBLE_ENDPOINTS.array);
       }
+
+      this.assertWithinBudget(startedAtMs, this.collectionTimeoutInMs);
 
       const reading: HpeNimbleGroupReading = {
         identity: parsed.identity,
@@ -614,64 +677,94 @@ export class HpeNimblePoller implements StorageArrayPoller {
 
       const built: BuiltHpeNimbleResource = HpeNimbleOtlpBuilder.build({
         reading,
-        timeMs: this.now(),
-        scopeVersion: PROBE_SCOPE_VERSION,
+        timeMs: startedAtMs,
+        scopeVersion: this.dependencies.scopeVersion,
         maxPayloadBytes: this.maxPayloadBytes,
       });
 
       if (built.droppedKinds.length > 0) {
-        warnings.push(
-          `Trimmed ${built.droppedKinds.join(" and ")} series to fit within the telemetry upload limit.`,
+        arrayWarnings.push(
+          `Left out ${built.droppedKinds.join(" and ")} to stay within the upload size limit.`,
         );
       }
 
-      const payload: JSONObject = {
-        resourceMetrics: [built.resourceMetric],
-      };
-
-      if (
-        Buffer.byteLength(JSON.stringify(payload), "utf8") >
-        this.maxPayloadBytes
-      ) {
-        return {
-          succeeded: false,
-          errorCode: StorageArrayCollectionErrorCode.PayloadTooLarge,
-          error:
-            "Telemetry payload still exceeds the upload limit after trimming volume and disk series.",
-        };
+      const payloadBytes: number = Buffer.byteLength(
+        JSON.stringify([built.resourceMetric]),
+        "utf8",
+      );
+      if (payloadBytes > this.maxPayloadBytes) {
+        throw new StorageArrayCollectionError(
+          StorageArrayCollectionErrorCode.PayloadTooLarge,
+          `Collected data (${Math.round(payloadBytes / (1024 * 1024))} MiB) exceeds the ${Math.round(this.maxPayloadBytes / (1024 * 1024))} MiB upload limit.`,
+        );
       }
 
+      const arraySummary: StorageArrayCollectionArraySummary = {
+        id: parsed.identity.identifier,
+        model: parsed.identity.model || undefined,
+        osVersion: parsed.identity.osVersion || undefined,
+        isLocal: true,
+        isCollected: true,
+        isPerformanceCollected: arrayPerf !== null,
+        counts: {
+          [HpeNimbleKind.Pool]: pools.length,
+          [StorageArrayResourceKind.Volume]: volumes.length,
+          [StorageArrayResourceKind.Host]: hosts.length,
+          [HPE_NIMBLE_CONTROLLER_KIND]: controllers.length,
+          [HPE_NIMBLE_DISK_KIND]: disks.length,
+          [HPE_NIMBLE_SHELF_KIND]: shelves.length,
+          [HPE_NIMBLE_PORT_KIND]: ports.length,
+          [HpeNimbleKind.ReplicationPartner]: replicationPartners.length,
+        },
+        warnings: arrayWarnings,
+      };
+
       const summary: StorageArrayCollectionSummary = {
+        serverProductName: HPE_NIMBLE_PROBE_COLLECTOR.serverProductName,
         serverVersion: parsed.identity.osVersion || "v1",
-        arrays: [
-          buildArraySummary({
-            identity: parsed.identity,
-            poolCount: pools.length,
-            volumeCount: volumes.length,
-            hasPerformance: arrayPerf !== null,
-          }),
-        ],
-        ...(warnings.length > 0 ? { warnings } : {}),
+        apiVersion: "v1",
+        arrays: [arraySummary],
+        resourceCount: 1,
+        datapointCount: built.datapointCount,
+        warnings: [],
       };
 
       return {
-        succeeded: true,
+        storageArrayConnectionId: job.storageArrayConnectionId,
+        settingsVersion: job.settingsVersion,
+        collectedAt: startedAt.toISOString(),
+        status: "Succeeded",
         summary,
-        otlpMetrics: payload,
+        resourceMetrics: [built.resourceMetric],
+        durationInMs: Math.max(
+          0,
+          this.dependencies.now().getTime() - startedAtMs,
+        ),
       };
     } catch (error: unknown) {
-      const classified: ClassifiedError = classifyError(error);
+      const classified: ClassifiedStorageArrayError = this.classify(error, job);
       return {
-        succeeded: false,
-        errorCode: classified.errorCode,
-        error: classified.error,
+        storageArrayConnectionId: job.storageArrayConnectionId,
+        settingsVersion: job.settingsVersion,
+        collectedAt: startedAt.toISOString(),
+        status: "Failed",
+        errorCode: classified.code,
+        errorMessage: classified.message,
         presentedCertificate: classified.presentedCertificate,
+        durationInMs: Math.max(
+          0,
+          this.dependencies.now().getTime() - startedAtMs,
+        ),
       };
     } finally {
-      await client.logout();
+      if (session) {
+        await session.client.logout();
+        session.close();
+      }
     }
   }
 }
 
-const defaultPoller: HpeNimblePoller = new HpeNimblePoller();
-export default defaultPoller;
+const defaultHpeNimblePoller: HpeNimblePoller = new HpeNimblePoller();
+
+export default defaultHpeNimblePoller;

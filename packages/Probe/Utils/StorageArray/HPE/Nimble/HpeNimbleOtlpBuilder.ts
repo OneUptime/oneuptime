@@ -30,6 +30,7 @@ interface PointSpec {
 
 export interface BuiltHpeNimbleResource {
   resourceMetric: JSONObject;
+  datapointCount: number;
   droppedKinds: Array<string>;
 }
 
@@ -52,8 +53,13 @@ function buildAttributes(
   return attrs;
 }
 
-function toOtlpMetrics(points: Array<PointSpec>, timeUnixNano: string): JSONArray {
+function toOtlpMetrics(
+  points: Array<PointSpec>,
+  timeUnixNano: string,
+): { metrics: JSONArray; datapointCount: number } {
   const byName: Map<string, JSONArray> = new Map();
+  let datapointCount: number = 0;
+
   for (const point of points) {
     if (!Number.isFinite(point.value)) {
       continue;
@@ -68,6 +74,7 @@ function toOtlpMetrics(points: Array<PointSpec>, timeUnixNano: string): JSONArra
       asDouble: point.value,
       attributes: buildAttributes(point.labels),
     });
+    datapointCount++;
   }
 
   const metrics: JSONArray = [];
@@ -77,7 +84,7 @@ function toOtlpMetrics(points: Array<PointSpec>, timeUnixNano: string): JSONArra
       gauge: { dataPoints },
     });
   }
-  return metrics;
+  return { metrics, datapointCount };
 }
 
 function buildResourceMetric(data: {
@@ -86,7 +93,7 @@ function buildResourceMetric(data: {
   scopeVersion: string;
   includeVolumes: boolean;
   includeDisks: boolean;
-}): JSONObject {
+}): { resourceMetric: JSONObject; datapointCount: number } {
   const r: HpeNimbleGroupReading = data.reading;
   const points: Array<PointSpec> = [];
 
@@ -344,23 +351,29 @@ function buildResourceMetric(data: {
     }
   }
 
+  const builtMetrics: { metrics: JSONArray; datapointCount: number } =
+    toOtlpMetrics(points, data.timeUnixNano);
+
   return {
-    resource: {
-      attributes: [
-        stringAttribute("storage.array.name", r.identity.name),
-        stringAttribute("storage.system", StorageSystem.HpeNimble),
-        stringAttribute(HPE_NIMBLE_ID_ATTRIBUTE, r.identity.identifier),
+    datapointCount: builtMetrics.datapointCount,
+    resourceMetric: {
+      resource: {
+        attributes: [
+          stringAttribute("storage.array.name", r.identity.name),
+          stringAttribute("storage.system", StorageSystem.HpeNimble),
+          stringAttribute(HPE_NIMBLE_ID_ATTRIBUTE, r.identity.identifier),
+        ],
+      },
+      scopeMetrics: [
+        {
+          scope: {
+            name: "oneuptime.probe.hpe.nimble",
+            version: data.scopeVersion,
+          },
+          metrics: builtMetrics.metrics,
+        },
       ],
     },
-    scopeMetrics: [
-      {
-        scope: {
-          name: "oneuptime.probe.hpe.nimble",
-          version: data.scopeVersion,
-        },
-        metrics: toOtlpMetrics(points, data.timeUnixNano),
-      },
-    ],
   };
 }
 
@@ -374,35 +387,60 @@ export default class HpeNimbleOtlpBuilder {
     const timeUnixNano: string = (BigInt(data.timeMs) * 1_000_000n).toString();
     const limit: number | undefined = data.maxPayloadBytes;
 
-    const full: JSONObject = buildResourceMetric({
-      reading: data.reading,
-      timeUnixNano,
-      scopeVersion: data.scopeVersion,
-      includeVolumes: true,
-      includeDisks: true,
-    });
-    if (!limit || Buffer.byteLength(JSON.stringify(full), "utf8") <= limit) {
-      return { resourceMetric: full, droppedKinds: [] };
+    const full: { resourceMetric: JSONObject; datapointCount: number } =
+      buildResourceMetric({
+        reading: data.reading,
+        timeUnixNano,
+        scopeVersion: data.scopeVersion,
+        includeVolumes: true,
+        includeDisks: true,
+      });
+    if (
+      !limit ||
+      Buffer.byteLength(JSON.stringify(full.resourceMetric), "utf8") <= limit
+    ) {
+      return {
+        resourceMetric: full.resourceMetric,
+        datapointCount: full.datapointCount,
+        droppedKinds: [],
+      };
     }
 
-    const withoutVolumes: JSONObject = buildResourceMetric({
+    const withoutVolumes: {
+      resourceMetric: JSONObject;
+      datapointCount: number;
+    } = buildResourceMetric({
       reading: data.reading,
       timeUnixNano,
       scopeVersion: data.scopeVersion,
       includeVolumes: false,
       includeDisks: true,
     });
-    if (Buffer.byteLength(JSON.stringify(withoutVolumes), "utf8") <= limit) {
-      return { resourceMetric: withoutVolumes, droppedKinds: ["volumes"] };
+    if (
+      Buffer.byteLength(
+        JSON.stringify(withoutVolumes.resourceMetric),
+        "utf8",
+      ) <= limit
+    ) {
+      return {
+        resourceMetric: withoutVolumes.resourceMetric,
+        datapointCount: withoutVolumes.datapointCount,
+        droppedKinds: ["volumes"],
+      };
     }
 
-    const trimmed: JSONObject = buildResourceMetric({
-      reading: data.reading,
-      timeUnixNano,
-      scopeVersion: data.scopeVersion,
-      includeVolumes: false,
-      includeDisks: false,
-    });
-    return { resourceMetric: trimmed, droppedKinds: ["volumes", "disks"] };
+    const trimmed: { resourceMetric: JSONObject; datapointCount: number } =
+      buildResourceMetric({
+        reading: data.reading,
+        timeUnixNano,
+        scopeVersion: data.scopeVersion,
+        includeVolumes: false,
+        includeDisks: false,
+      });
+    return {
+      resourceMetric: trimmed.resourceMetric,
+      datapointCount: trimmed.datapointCount,
+      droppedKinds: ["volumes", "disks"],
+    };
   }
 }
