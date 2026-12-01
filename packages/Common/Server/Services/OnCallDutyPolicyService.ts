@@ -28,7 +28,8 @@ import OnDutyPoliciesCache from "../Utils/OnCall/OnDutyPoliciesCache";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import DeleteBy from "../Types/Database/DeleteBy";
-import { OnCreate, OnDelete } from "../Types/Database/Hooks";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
+import IncidentOnCallPolicyRequirementReader from "../Utils/Incident/IncidentOnCallPolicyRequirementReader";
 import WorkspaceNotificationRuleService, {
   MessageBlocksByWorkspaceType,
   WorkspaceChannelsCreated,
@@ -1262,6 +1263,57 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
     });
   }
 
+  /*
+   * While a project requires an on-call policy when declaring an incident
+   * (#11488), deleting or archiving its last active on-call policy is refused.
+   * Only active (non-archived) policies being removed are checked, grouped by
+   * project.
+   */
+  private static async assertActivePoliciesRemainForRemoval(
+    policies: ReadonlyArray<OnCallDutyPolicy>,
+  ): Promise<void> {
+    const activeIdsByProject: Map<string, Array<string>> = new Map();
+
+    for (const policy of policies) {
+      if (!policy.projectId || !policy.id || policy.isArchived === true) {
+        continue;
+      }
+
+      const projectId: string = policy.projectId.toString();
+      const ids: Array<string> = activeIdsByProject.get(projectId) || [];
+      ids.push(policy.id.toString());
+      activeIdsByProject.set(projectId, ids);
+    }
+
+    for (const [projectId, excludedPolicyIds] of activeIdsByProject.entries()) {
+      await IncidentOnCallPolicyRequirementReader.assertActivePoliciesRemain({
+        projectId: new ObjectID(projectId),
+        excludedPolicyIds: excludedPolicyIds,
+      });
+    }
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<OnCallDutyPolicy>,
+  ): Promise<OnUpdate<OnCallDutyPolicy>> {
+    const result: OnUpdate<OnCallDutyPolicy> =
+      await super.onBeforeUpdate(updateBy);
+
+    if (updateBy.data.isArchived === true) {
+      const updating: Array<OnCallDutyPolicy> =
+        await this.findRowsAndHoldUpdateToThem(updateBy, {
+          _id: true,
+          projectId: true,
+          isArchived: true,
+        });
+
+      await Service.assertActivePoliciesRemainForRemoval(updating);
+    }
+
+    return result;
+  }
+
   @CaptureSpan()
   protected override async onBeforeDelete(
     deleteBy: DeleteBy<OnCallDutyPolicy>,
@@ -1269,21 +1321,31 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
     /*
      * A delete that names one policy by its id - the policy's own Delete -
      * archives the policy's workspace channels. A delete that names no
-     * single policy, such as a cleanup of several, archives none, and is
-     * left as it is.
+     * single policy, such as a cleanup of several, archives none, but still
+     * enforces that a requiring project keeps at least one active policy
+     * (#11488).
      */
     if (!Service.getOneRowIdNamedBy(deleteBy.query)) {
+      const deleting: Array<OnCallDutyPolicy> =
+        await this.findRowsAndHoldDeleteToThem(deleteBy, {
+          _id: true,
+          projectId: true,
+          isArchived: true,
+        });
+
+      await Service.assertActivePoliciesRemainForRemoval(deleting);
       return { deleteBy, carryForward: null };
     }
 
     /*
-     * The policy, and the delete held to it. Its channels are found through
-     * it, so they are archived before it is gone.
+     * The policy, and the delete held to it. Checked before archiving its
+     * channels so a refused delete leaves workspace channels untouched.
      */
     const found: { row: OnCallDutyPolicy | null; deletesMore: boolean } =
       await this.findOneRowAndHoldDeleteToIt(deleteBy, {
         _id: true,
         projectId: true,
+        isArchived: true,
       });
 
     const policy: OnCallDutyPolicy | null = found.row;
@@ -1291,6 +1353,8 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
     if (!policy || !policy.id || !policy.projectId) {
       return { deleteBy, carryForward: null };
     }
+
+    await Service.assertActivePoliciesRemainForRemoval([policy]);
 
     try {
       await WorkspaceNotificationRuleService.archiveWorkspaceChannels({
