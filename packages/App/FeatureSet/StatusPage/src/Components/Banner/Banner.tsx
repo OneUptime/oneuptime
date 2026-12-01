@@ -23,7 +23,7 @@ const Banner: FunctionComponent<ComponentProps> = (
   return (
     <div
       data-testid="status-page-cover-banner"
-      className="status-page-cover-banner relative mt-5 h-32 w-full overflow-hidden rounded-2xl border border-gray-200 bg-gray-100 shadow-sm sm:mt-6 sm:h-44 md:h-52"
+      className="status-page-cover-banner relative mt-5 aspect-[16/5] min-h-[104px] w-full overflow-hidden rounded-2xl border border-gray-200 bg-gray-100 shadow-sm sm:mt-6 sm:aspect-auto sm:h-44 md:h-52"
     >
       <Image
         className="h-full w-full object-cover object-center"

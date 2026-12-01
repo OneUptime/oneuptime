@@ -2456,33 +2456,12 @@ const Overview: FunctionComponent<PageComponentProps> = (
             </div>
           )}
 
-          {/* Load Active Announcement */}
-          <div id="announcements-list">
-            {activeAnnouncements.map(
-              (announcement: StatusPageAnnouncement, i: number) => {
-                return (
-                  <EventItem
-                    {...getAnnouncementEventItem({
-                      announcement,
-                      statusPageResources,
-                      monitorsInGroup,
-                      isPreviewPage: StatusPageUtil.isPreviewPage(),
-                      isSummary: true,
-                      statusPageId,
-                    })}
-                    isDetailItem={false}
-                    key={i}
-                  />
-                );
-              },
-            )}
-          </div>
-
           {/*
            * A polite live region so a background refresh that changes the
            * overall status announces itself. React leaves the DOM alone when
            * the sentence has not changed, so this stays quiet on the refreshes
-           * that change nothing.
+           * that change nothing. Kept directly at the top of the overview (above
+           * announcements and incidents) so visitors read overall health first.
            */}
           <div role="status" aria-live="polite">
             {currentStatus &&
@@ -2725,6 +2704,30 @@ const Overview: FunctionComponent<PageComponentProps> = (
               )}
           </div>
 
+          {/* Load Active Announcements directly beneath the overall status hero */}
+          {activeAnnouncements.length > 0 && (
+            <div id="announcements-list">
+              {activeAnnouncements.map(
+                (announcement: StatusPageAnnouncement, i: number) => {
+                  return (
+                    <EventItem
+                      {...getAnnouncementEventItem({
+                        announcement,
+                        statusPageResources,
+                        monitorsInGroup,
+                        isPreviewPage: StatusPageUtil.isPreviewPage(),
+                        isSummary: true,
+                        statusPageId,
+                      })}
+                      isDetailItem={false}
+                      key={i}
+                    />
+                  );
+                },
+              )}
+            </div>
+          )}
+
           {/*
            * Surface active incidents and ongoing scheduled maintenance directly
            * beneath the overall status banner so visitors immediately see what
@@ -2831,7 +2834,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             statusPageGroupCount: resourceGroups.length,
           }) && (
             <div
-              className="mt-5 mb-6 space-y-3 sm:space-y-5"
+              className="status-page-resources-stack mt-5 mb-6 space-y-3 sm:space-y-5"
               aria-busy={searchQuery !== deferredSearchQuery}
             >
               {statusPageResources.filter((resource: StatusPageResource) => {
