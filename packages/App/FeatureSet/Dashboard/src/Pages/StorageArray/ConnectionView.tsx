@@ -22,6 +22,7 @@ import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { StorageArrayProbeCollector } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollector";
+import StorageSystemUtil from "Common/Types/StorageArray/StorageSystemUtil";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -231,7 +232,8 @@ const StorageArrayConnectionView: FunctionComponent<
           cardProps={{
             title: "Connection",
             description:
-              "How the probe reaches Unisphere and logs in. The password is never shown.",
+              collector.words.connectionCardDescription ||
+              "How the probe reaches this server and logs in. The password is never shown.",
             buttons: canEdit
               ? [
                   {
@@ -279,6 +281,20 @@ const StorageArrayConnectionView: FunctionComponent<
                   name: true,
                 },
                 title: "Name",
+              },
+              {
+                field: {
+                  storageSystem: true,
+                },
+                title: "Platform",
+                fieldType: FieldType.Element,
+                getElement: (item: StorageArrayConnection): ReactElement => {
+                  return (
+                    <span>
+                      {StorageSystemUtil.getDisplayName(item.storageSystem)}
+                    </span>
+                  );
+                },
               },
               {
                 field: {
@@ -405,7 +421,10 @@ const StorageArrayConnectionView: FunctionComponent<
       {isTesting ? (
         <Modal
           title="Test Connection"
-          description="The probe logs in to Unisphere with the saved settings and password, reads what the account can see on each array, and leaves."
+          description={
+            collector.words.savedTestDescription ||
+            "The probe logs in with the saved settings and password, reads what the account can see, and logs out."
+          }
           modalWidth={ModalWidth.Medium}
           onClose={() => {
             setIsTesting(false);

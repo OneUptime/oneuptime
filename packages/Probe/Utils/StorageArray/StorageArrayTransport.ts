@@ -30,7 +30,7 @@ export const STORAGE_ARRAY_MAX_RESPONSE_BYTES: number = 96 * 1024 * 1024;
 export const STORAGE_ARRAY_USER_AGENT: string = `OneUptime-Probe/${AppVersion} (storage array collection)`;
 
 export interface StorageArrayHttpRequest {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "DELETE";
   path: string;
   headers: Record<string, string>;
   body?: string | undefined;

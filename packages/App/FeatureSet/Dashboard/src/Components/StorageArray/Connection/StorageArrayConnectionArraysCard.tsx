@@ -6,8 +6,7 @@ import {
   StorageArrayCollectionArraySummary,
   StorageArrayCollectionSummary,
 } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollection";
-import StorageArrayResourceKind from "Common/Types/StorageArray/StorageArrayResourceKind";
-import { PowerMaxKind } from "Common/Types/StorageArray/Platforms/Dell/PowerMax/PowerMaxSeries";
+import StorageArrayPlatformRegistry from "Common/Types/StorageArray/StorageArrayPlatformRegistry";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import Card from "Common/UI/Components/Card/Card";
@@ -27,9 +26,11 @@ import React, {
 import AppLink from "../../AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import { getStorageArrayKindWords } from "../../../Pages/StorageArray/Utils/StorageArrayKindWords";
 import {
   PerformanceState,
   getArrayLine,
+  getCollector,
   getPerformanceState,
   getPerformanceWords,
 } from "./StorageArrayConnectionView";
@@ -120,10 +121,20 @@ const StorageArrayConnectionArraysCard: FunctionComponent<ComponentProps> = (
       });
   }, [localIds.join(",")]);
 
+  const collector: ReturnType<typeof getCollector> = getCollector(
+    props.storageSystem,
+  );
+  const countKinds: Array<string> =
+    StorageArrayPlatformRegistry.getPlatform(props.storageSystem)?.overview
+      .listCounts || [];
+
   return (
     <Card
       title="Arrays"
-      description="Every array this Unisphere manages, as the last collection found it. Each local array appears in Storage Arrays under its Symmetrix ID."
+      description={
+        collector.words.arraysCardDescription ||
+        "Every array this connection reads, as the last collection found it."
+      }
     >
       {arrays.length === 0 ? (
         <EmptyState
@@ -145,10 +156,20 @@ const StorageArrayConnectionArraysCard: FunctionComponent<ComponentProps> = (
                   { modelId: new ObjectID(row._id.toString()) },
                 )
               : null;
-            const storageGroups: number | undefined =
-              array.counts[PowerMaxKind.StorageGroup];
-            const volumes: number | undefined =
-              array.counts[StorageArrayResourceKind.Volume];
+            const kindPhrases: Array<string> = array.isLocal
+              ? countKinds
+                  .map((kind: string): string => {
+                    const count: number | undefined = array.counts[kind];
+                    if (count === undefined) {
+                      return "";
+                    }
+                    return translator.translatePlural(
+                      getStorageArrayKindWords(kind, props.storageSystem).count,
+                      count,
+                    );
+                  })
+                  .filter(Boolean)
+              : [];
             return (
               <li key={array.id} className="py-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -179,27 +200,7 @@ const StorageArrayConnectionArraysCard: FunctionComponent<ComponentProps> = (
                       )}
                     </div>
                     <div className="mt-0.5 text-xs text-gray-500">
-                      {[
-                        getArrayLine(array),
-                        array.isLocal && storageGroups !== undefined
-                          ? translator.translatePlural(
-                              {
-                                one: "{{count}} storage group",
-                                other: "{{count}} storage groups",
-                              },
-                              storageGroups,
-                            )
-                          : "",
-                        array.isLocal && volumes !== undefined
-                          ? translator.translatePlural(
-                              {
-                                one: "{{count}} volume",
-                                other: "{{count}} volumes",
-                              },
-                              volumes,
-                            )
-                          : "",
-                      ]
+                      {[getArrayLine(array), ...kindPhrases]
                         .filter(Boolean)
                         .join(" · ")}
                     </div>

@@ -307,6 +307,13 @@ const FriendlyLabelNames: Record<string, string> = {
   srdf_group: "SRDF Group",
   component: "Component",
   description: "Description",
+  /*
+   * HPE 3PAR, Primera and Alletra 9000, as the probe's WSAPI reads label them:
+   * a Common Provisioning Group by `cpg`, a Remote Copy group by `rcg`, and
+   * volumes, hosts, nodes, drives, ports and alerts by the labels above.
+   */
+  cpg: "CPG",
+  rcg: "Remote Copy Group",
 
   // --- IoT ---
   "iot.fleet.name": "Fleet",

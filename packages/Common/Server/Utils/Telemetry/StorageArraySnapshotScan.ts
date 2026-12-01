@@ -380,6 +380,7 @@ export function foldStorageArrayResourceSnapshot(data: {
     | "readBytesPerSec"
     | "writeBytesPerSec"
     | "temperatureCelsius"
+    | "connectionCount"
   > = [
     "status",
     "statusDetail",
@@ -393,6 +394,7 @@ export function foldStorageArrayResourceSnapshot(data: {
     "readBytesPerSec",
     "writeBytesPerSec",
     "temperatureCelsius",
+    "connectionCount",
   ];
   /*
    * A replica link's status is decided by the worst-link rule below, not by

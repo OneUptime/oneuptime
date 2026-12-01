@@ -185,7 +185,9 @@ const StorageArrayConnectionStatusCard: FunctionComponent<ComponentProps> = (
           {version ? (
             <div>
               <dt className="text-gray-500">
-                {translator.translateText("Unisphere version")}
+                {translator.translateText(
+                  props.collector.words.versionLabel || "Server version",
+                )}
               </dt>
               <dd className="text-gray-900">{version}</dd>
             </div>

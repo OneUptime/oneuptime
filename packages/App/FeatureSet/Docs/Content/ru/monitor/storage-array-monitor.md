@@ -6,6 +6,8 @@
 
 Он также работает с Dell PowerScale (`dell.powerscale`), по сериям Dell `powerscale_*`.
 
+Он также работает с HPE 3PAR / Primera / Alletra (`hpe.3par`), по сериям OneUptime `hpewsapi_*`, считываемым через HPE Web Services API.
+
 :::cards
 - [Создайте монитор](#создание-монитора-системы-хранения): Шесть шагов в панели управления.
 - [Шаблоны](#готовые-шаблоны-оповещений): Готовые оповещения, по инциденту на том, хост, специализированное устройство или компонент.
@@ -17,7 +19,7 @@
 
 OneUptime Storage Array Agent работает на машине, которая может достучаться до интерфейса управления массива. Он читает метрики массива с помощью API-токена только для чтения (метрики PowerScale — по SNMP, с сообществом только для чтения или пользователем SNMPv3), помечает их именем массива, `storage.array.name`, и его платформой, `storage.system`, и отправляет их в OneUptime по OTLP. Первые данные регистрируют массив.
 
-Для Dell PowerMax (`dell.powermax`) агент не нужен: зонд OneUptime каждые 5 минут входит в Unisphere for PowerMax с учётной записью только для чтения и так же отправляет каждый массив, которым тот управляет, под именем его Symmetrix ID, пока вы его не переименуете ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+Для Dell PowerMax (`dell.powermax`) агент не нужен: зонд OneUptime каждые 5 минут входит в Unisphere for PowerMax с учётной записью только для чтения и так же отправляет каждый массив, которым тот управляет, под именем его Symmetrix ID, пока вы его не переименуете ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). Массив HPE 3PAR / Primera / Alletra (`hpe.3par`) работает так же через WSAPI с пользователем `browse` только для чтения ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)).
 
 Монитор системы хранения привязан к одному массиву. Каждую минуту он выполняет свой запрос по метрикам этого массива и сравнивает результат со своими критериями.
 
@@ -39,7 +41,7 @@ flowchart TB
 
 - **Установите Storage Array Agent** там, откуда он может достучаться до массива по HTTPS, с API-токеном пользователя, у которого есть роль массива **readonly**. [Руководство по Storage Array Agent](/docs/telemetry/storage-arrays) описывает пользователя, токен и установку через `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME` и адрес и токен массива (`PURE_FA_ENDPOINT` и `PURE_FA_API_TOKEN` или `PURE_FB_ENDPOINT` и `PURE_FB_API_TOKEN`), а для ONTAP — адрес кластера и REST-пользователя только для чтения (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` и `NETAPP_ONTAP_PASSWORD`).
 - **Убедитесь, что массив зарегистрирован.** Он появляется в разделе **Продукты → Инфраструктура → Системы хранения → Все системы хранения** под именем из `STORAGE_ARRAY_NAME` агента примерно через минуту после первого считывания.
-- **Для Dell PowerMax** вместо этого подключите Unisphere for PowerMax, который им управляет, в разделе **Продукты → Инфраструктура → Системы хранения → Подключения**, как объясняется в [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax).
+- **Для Dell PowerMax или HPE 3PAR / Primera / Alletra** вместо этого подключите сервер или массив в разделе **Продукты → Инфраструктура → Системы хранения → Подключения**, как объясняется в [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) и [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra).
 
 ## Создание монитора системы хранения
 
@@ -81,10 +83,10 @@ flowchart TB
 | Поле | Вкладка | Что делает |
 | --- | --- | --- |
 | **Система хранения** | Все | Обязательно. Ограничивает каждый запрос атрибутом `resource.storage.array.name`, поэтому два массива, у которых есть том с именем `vol-01`, никогда не смешиваются. |
-| **Том** | Custom Metric, Расширенный | Один том: на FlashArray — по метке `name`, например `vol-db-01` (том в поде или группе томов называется `pod::volume` или `group/volume`); на ONTAP — по метке `volume`, которая может совпадать у двух SVM; на PowerMax — по метке `volume`, то есть по ID устройства, например `00847`. |
-| **Хост** | Custom Metric, Расширенный | Только FlashArray. Один хост, как его знает массив, по метке `host`, например `esxi-01`. |
+| **Том** | Custom Metric, Расширенный | Один том: на FlashArray — по метке `name`, например `vol-db-01` (том в поде или группе томов называется `pod::volume` или `group/volume`); на ONTAP — по метке `volume`, которая может совпадать у двух SVM; на PowerMax — по метке `volume`, то есть по ID устройства, например `00847`; на HPE 3PAR / Primera / Alletra — по метке `volume`. |
+| **Хост** | Custom Metric, Расширенный | FlashArray и HPE 3PAR / Primera / Alletra. Один хост, как его знает массив, по метке `host`, например `esxi-01`. |
 | **Под** | Custom Metric, Расширенный | Только FlashArray. Один под ActiveCluster или ActiveDR по метке `name` или по `local_pod` в сериях связей реплик. |
-| **Компонент оборудования** | Custom Metric, Расширенный | Один аппаратный компонент, например `CH0.BAY1` или `CT0`: метка `component_name` на FlashArray, `name` на FlashBlade, на ONTAP — метка, которой его называет его серия (`node`, `disk`, `shelf` или `port`), а на PowerMax — `component`: директор, например `FA-1D`, или порт, например `FA-1D:4`. На PowerScale — узел по метке `node`, например `ps-prod-2`. |
+| **Компонент оборудования** | Custom Metric, Расширенный | Один аппаратный компонент, например `CH0.BAY1` или `CT0`: метка `component_name` на FlashArray, `name` на FlashBlade, на ONTAP — метка, которой его называет его серия (`node`, `disk`, `shelf` или `port`), а `component` на PowerMax (директор, например `FA-1D`, или порт, например `FA-1D:4`) и на HPE 3PAR / Primera / Alletra (узел, физический накопитель или порт `node:slot:port`). На PowerScale — узел по метке `node`, например `ps-prod-2`. |
 | **Файловая система** | Custom Metric, Расширенный | FlashBlade и PowerScale. Одна файловая система по метке `name` на FlashBlade; одна квота по метке `quota` на PowerScale, например `/ifs/data/home`. |
 | **Бакет** | Custom Metric, Расширенный | Только FlashBlade. Один бакет объектного хранилища по метке `name`. |
 | **Storage Array Metric** | Custom Metric | Одна метрика из [каталога](#собираемые-метрики). Форма добавляет фильтр по метке, который придаёт ей смысл, и группирует её по объекту, который она описывает, поэтому каждый том, хост или компонент оценивается отдельно. |
@@ -138,7 +140,7 @@ NetApp Harvest называет каждую серию `netapp_<object>_<counte
 
 ## Готовые шаблоны оповещений
 
-OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 для FlashBlade, 16 для PowerStore, 31 для ONTAP, 13 для PowerMax и 13 для PowerScale, — и список **О чём оповещать** предлагает те, что подходят для платформы массива. Каждый строит полный монитор: запрос метрики, её фильтры по меткам, группировку по собственной метке объекта, критерий, который срабатывает, и критерий, который восстанавливает. Пороги — это отправные точки, которые можно изменить.
+OneUptime поставляет 108 шаблонов — 12 для FlashArray, 8 для FlashBlade, 16 для PowerStore, 31 для ONTAP, 13 для PowerMax, 13 для PowerScale и 15 для 3PAR / Primera / Alletra, — и список **О чём оповещать** предлагает те, что подходят для платформы массива. Каждый строит полный монитор: запрос метрики, её фильтры по меткам, группировку по собственной метке объекта, критерий, который срабатывает, и критерий, который восстанавливает. Пороги — это отправные точки, которые можно изменить.
 
 Критерий срабатывает, только когда условие выполняется для **каждого** значения в его окне, кроме критериев шаблонов EMS для ONTAP: Harvest экспортирует событие для одного опроса, поэтому достаточно одного показания. Монитор, сработавший на пороге ёмкости, задержки, отставания или коэффициента, восстанавливается только на 10 % дальше этого порога, поэтому значение, колеблющееся у порога, не переключает состояние туда и обратно. Шаблоны оповещений, оборудования и подключений срабатывают, когда состояние видно на протяжении всего их 5-минутного окна, и восстанавливаются примерно через 5 минут после того, как оно исчезло.
 
@@ -275,6 +277,26 @@ OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 д�
 | Quota Full | Ёмкость | Критический | `powerscale_quota_used_percent`, Max по `quota`, последние 5 минут | ≥ 100 — запись по пути квоты завершается ошибкой при жёстком лимите. Один инцидент на квоту; восстанавливается при < 90 |
 | High Protocol Latency | Производительность | Предупреждение | `powerscale_protocol_latency_microseconds`, Max по `protocol`, последние 10 минут | > 20000 мкс (20 мс) на самом медленном узле. Один инцидент на протокол; восстанавливается при ≤ 18000 |
 
+### 3PAR / Primera / Alletra
+
+| Шаблон | Категория | Серьёзность | Что отслеживает | Срабатывает, когда |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Доступность | Критический | `hpewsapi_array_info`, Count, последние 10 минут | Нет данных за всё окно — зонд перестал собирать данные массива: его подключение не работает (страница в разделе **Подключения** сообщает почему), зонд отключён или WSAPI перестал отвечать; восстанавливается, когда данные снова поступают |
+| Critical HPE Array Alert | Состояние системы хранения | Критический | `hpewsapi_alert_open` с фильтром `severity=critical`, Max по `description`, последние 10 минут | > 0 — у массива есть открытое неподтверждённое оповещение уровня Fatal, Critical или Major. Один инцидент на оповещение; восстанавливается, когда оповещение исправлено или подтверждено |
+| Warning HPE Array Alert | Состояние системы хранения | Предупреждение | `hpewsapi_alert_open` с фильтром `severity=warning`, Max по `description`, последние 10 минут | > 0 — у массива есть открытое неподтверждённое оповещение уровня Minor или Degraded. Один инцидент на оповещение; восстанавливается, когда оповещение исправлено или подтверждено |
+| Controller Node Offline | Оборудование | Критический | `hpewsapi_node_offline`, Max по `component`, последние 10 минут | > 0 — узел контроллера не в сети, деградировал или вышел из строя, лишая массив резервирования кеша и путей к хостам на этом узле. Один инцидент на узел контроллера; восстанавливается, когда узел снова в сети |
+| Physical Drive Failed or Degraded | Оборудование | Критический | `hpewsapi_disk_unhealthy`, Max по `component`, последние 10 минут | > 0 — физический накопитель деградировал или вышел из строя. Один инцидент на накопитель; восстанавливается, когда накопитель возвращается в нормальное состояние |
+| Port Down | Оборудование | Предупреждение | `hpewsapi_port_offline`, Max по `component`, последние 10 минут | > 0 — настроенный порт хоста, диска или Remote Copy не готов. Свободные порты игнорируются. Один инцидент на порт; восстанавливается, когда порт снова готов |
+| CPG Degraded or Failed | Состояние системы хранения | Критический | `hpewsapi_cpg_not_normal`, Max по `cpg`, последние 10 минут | > 0 — Common Provisioning Group деградировала или вышла из строя. Один инцидент на CPG; восстанавливается, когда она сообщает нормальное состояние |
+| Array Capacity Above 80% | Ёмкость | Предупреждение | `hpewsapi_array_capacity_used_percent`, Max, последние 15 минут | > 80 — массив заполняется по всем уровням накопителей; восстанавливается при ≤ 72 |
+| Array Capacity Above 90% | Ёмкость | Критический | `hpewsapi_array_capacity_used_percent`, Max, последние 15 минут | > 90 — тонкие тома перестанут принимать записи, когда закончатся свободные чанклеты; восстанавливается при ≤ 81 |
+| Failed Physical Capacity Detected | Оборудование | Критический | `hpewsapi_array_capacity_failed_bytes`, Max, последние 10 минут | > 0 — массив сообщает о недоступной ёмкости из-за вышедших из строя накопителей или чанклетов; восстанавливается при ≤ 0 |
+| CPG Growth Limit Above 80% | Ёмкость | Предупреждение | `hpewsapi_cpg_capacity_used_percent`, Max по `cpg`, последние 15 минут | > 80 — Common Provisioning Group использовала более 80 % своего лимита роста. Один инцидент на CPG; восстанавливается при ≤ 72 |
+| Remote Copy Group Not Replicating | Репликация | Критический | `hpewsapi_rcg_not_healthy`, Max по `rcg`, последние 10 минут | > 0 — группа Remote Copy остановлена, в режиме failsafe, ведёт журнал, не синхронизирована или устарела. Один инцидент на группу; восстанавливается, когда репликация исправна |
+| High Read Latency | Производительность | Предупреждение | `hpewsapi_array_latency_usec` с фильтром `operation=read`, Avg, последние 15 минут | > 5000 мкс (5 мс) — чтение хостов в среднем занимает более 5 мс по массиву; восстанавливается при ≤ 4500 |
+| High Write Latency | Производительность | Предупреждение | `hpewsapi_array_latency_usec` с фильтром `operation=write`, Avg, последние 15 минут | > 5000 мкс (5 мс) — запись хостов в среднем занимает более 5 мс по массиву; восстанавливается при ≤ 4500 |
+| High Controller CPU Utilization | Производительность | Предупреждение | `hpewsapi_array_cpu_busy_percent`, Avg, последние 15 минут | > 85 — пиковая загрузка CPU узла контроллера держится выше 85 %; восстанавливается при ≤ 76.5 |
+
 **Серьёзность** — это метка, которую показывает список выбора. Инцидент и оповещение, которые создаёт шаблон, начинаются с самой высокой серьёзности инцидентов и оповещений вашего проекта; измените их в критерии.
 
 - **Array Stopped Reporting** считает серию идентификации платформы (`purefa_info` или `purefb_info`, которую каждая конечная точка, опрашиваемая агентом, экспортирует при каждом считывании, или `powermax_array_info`, которую записывает каждый сбор PowerMax); у PowerScale это `powerscale_cluster_health`, которую опрос кластера агентом отправляет каждую минуту. Когда данные перестают поступать, остальным шаблонам не с чем сравнивать, и они сохраняют свой последний статус, поэтому сообщает об этом именно этот шаблон.
@@ -305,6 +327,9 @@ OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 д�
 | `powermax_array_performance_collection` | — | PowerMax | `count` | 1, пока Unisphere собирает 5-минутные данные производительности массива, 0, пока не собирает. Когда сбор выключен, OneUptime по-прежнему показывает инвентарь и оповещения массива, но не строит графики производительности. Включите его в Unisphere в Settings > Performance > System Registrations |
 | `powerscale_cluster_health` | — | PowerScale | — | Состояние кластера, которое сообщает OneFS: 0 — OK, 1 — требует внимания, 2 — не работает, 3 — недействительно. Берите максимум, чтобы видеть любое изменение |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | Сколько узлов кластера не в сети; метка `offline_nodes` перечисляет их логические номера |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждое открытое неподтверждённое оповещение уровня Minor или серьёзнее, о котором массив сообщает через WSAPI (значение 1), с метками `severity`, `component`, `message_code` и `description` |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 1, когда с массива были прочитаны данные производительности высокого разрешения System Reporter, и 0, когда они недоступны или не вернули выборок |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждую Common Provisioning Group, чьё состояние деградировано или в состоянии отказа (значение 1), по её метке `cpg` |
 
 ### Ёмкость
 
@@ -346,6 +371,16 @@ OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 д�
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | Размер `/ifs` по всему кластеру |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | Использование каждой квоты как доля её жёсткого лимита или мягкого лимита, если жёсткого нет (метка `limit` указывает, какого) — группируйте по `quota` |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | Что занимает каждая квота, как OneFS засчитывает это в квоту |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Доля общей полезной ёмкости массива, выделенная в данный момент, в процентах |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Общая ёмкость массива по всем уровням накопителей, в байтах |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Выделенная ёмкость по томам, CPG и системным метаданным, в байтах |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Невыделенная свободная ёмкость, оставшаяся на массиве, в байтах |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Физическая ёмкость, недоступная из-за вышедших из строя накопителей или чанклетов, в байтах |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Совокупный коэффициент дедупликации и сжатия, сообщаемый массивом |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Коэффициент уплотнения за счёт тонкого выделения и обнаружения нулей, сообщаемый массивом |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Доля лимита роста (или выделенного размера пула) каждой Common Provisioning Group, занятая в данный момент, по её метке `cpg` |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Пространство, занятое в каждой Common Provisioning Group по пользовательским, снимочным и административным выделениям, по её метке `cpg` |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Общее пространство, выделенное каждой Common Provisioning Group, по её метке `cpg` |
 
 ### Производительность
 
@@ -413,6 +448,13 @@ OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 д�
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | Операции в секунду по каждому протоколу на каждом узле; максимум даёт самый загруженный узел |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | Байты в секунду, которые клиенты отправляют по каждому протоколу на каждый узел: записи и запросы |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | Байты в секунду, которые каждый узел отправляет клиентам по каждому протоколу: чтения и ответы |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | Взвешенное по IOPS среднее время обслуживания чтения хостов по массиву, в микросекундах, из System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | Взвешенное по IOPS среднее время обслуживания записи хостов по массиву, в микросекундах, из System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Общее число операций чтения хостов в секунду по массиву, из System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Общее число операций записи хостов в секунду по массиву, из System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, которые хосты читают с массива, из System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, которые хосты записывают на массив, из System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Пиковая загрузка CPU узлов контроллера по массиву, в процентах, из System Reporter |
 
 ### Тома
 
@@ -481,6 +523,13 @@ OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 д�
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | Среднее время операции I/O для каждого тома в микросекундах, по его метке volume. Unisphere сообщает его только для томов групп хранения, зарегистрированных для сбора в реальном времени |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | Операции I/O хостов в секунду для каждого тома, по его метке volume, для томов групп хранения, зарегистрированных для сбора в реальном времени |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | Ёмкость, которую занимает каждый том, в байтах, по его метке volume |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Среднее время обслуживания чтения для каждого виртуального тома, в микросекундах, по его метке `volume` |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Среднее время обслуживания записи для каждого виртуального тома, в микросекундах, по его метке `volume` |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Операции чтения в секунду для каждого виртуального тома, по его метке `volume` |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Операции записи в секунду для каждого виртуального тома, по его метке `volume` |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, прочитанные с каждого виртуального тома, по его метке `volume` |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, записанные на каждый виртуальный том, по его метке `volume` |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Пространство, занятое каждым виртуальным томом по пользовательскому, снимочному и административному пространству, по его метке `volume` |
 
 ### Хосты
 
@@ -491,6 +540,7 @@ OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 д�
 | `purefa_host_performance_latency_usec` | `dimension=usec_per_write_op` | FlashArray | `µs` | Средняя задержка записи, которую видит каждый хост |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | Операций чтения в секунду для каждого хоста |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | Операций записи в секунду для каждого хоста |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | Число активных путей инициаторов Fibre Channel и iSCSI, вошедших в систему для каждого хоста, по его метке `host` |
 
 ### Репликация
 
@@ -511,6 +561,7 @@ OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 д�
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | Насколько отстаёт удалённая копия каждой асинхронной группы SRDF, в секундах, по её метке srdf_group. Переключение сейчас потеряло бы записи за это время |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | Байты в секунду, которые каждая группа SRDF отправляет на свой удалённый массив, по её метке srdf_group |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | Среднее время, за которое реплицированная запись доходит до удалённого массива, для каждой группы SRDF в микросекундах, по её метке srdf_group |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждую группу Remote Copy, которая остановлена, в режиме failsafe или ведёт журнал, либо чей статус синхронизации — не синхронизирована или устарела (значение 1), по её метке `rcg` |
 
 ### Оборудование
 
@@ -580,6 +631,15 @@ OneUptime поставляет 93 шаблона — 12 для FlashArray, 8 д�
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | Показание каждого датчика температуры на каждом узле; максимум по узлу — его самый горячий датчик |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | Скорость каждого вентилятора на каждом узле; минимум находит вентилятор, который замедляется |
 | `powerscale_interface_status` | — | PowerScale | — | Состояние каждого порта узла: 1 — работает, 2 — не работает, 7 — не работает уровень ниже порта (нет линка); `admin_status` равен 1 для порта, который должен работать |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждый узел контроллера, который не в сети, деградировал или вышел из строя (значение 1), по его метке `component` |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Загрузка CPU каждого узла контроллера, в процентах, по его метке `component` |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждый физический накопитель, чьё состояние деградировано или вышло из строя (значение 1), по его метке `component` |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | Температура, сообщаемая для каждого физического накопителя, в градусах Цельсия, по его метке `component` |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | Одна серия на каждый настроенный порт хоста, диска или Remote Copy, состояние линка которого не готово (значение 1), по его метке `component` (свободные порты игнорируются) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Загрузка каждого порта контроллера, в процентах, по его метке `component` |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Общее число операций ввода-вывода в секунду через каждый порт контроллера, по его метке `component` |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, прочитанные через каждый порт контроллера, по его метке `component` |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Байты в секунду, записанные через каждый порт контроллера, по его метке `component` |
 
 ### Файловые системы
 

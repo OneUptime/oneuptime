@@ -8,6 +8,7 @@ import PowerStoreExtractor from "./Dell/PowerStoreExtractor";
 import OntapExtractor from "./NetApp/OntapExtractor";
 import PowerMaxExtractor from "./Dell/PowerMaxExtractor";
 import PowerScaleExtractor from "./Dell/PowerScaleExtractor";
+import HpeWsapiExtractor from "./HPE/HpeWsapiExtractor";
 
 /*
  * EVERY PLATFORM'S EXTRACTOR, AND WHICH ONE READS A DATAPOINT (#11000).
@@ -43,6 +44,7 @@ const BUILT_IN_EXTRACTORS: ReadonlyArray<StorageArrayExtractor> = [
   OntapExtractor,
   PowerMaxExtractor,
   PowerScaleExtractor,
+  HpeWsapiExtractor,
 ];
 
 export interface ResolvedStorageArrayExtractor {

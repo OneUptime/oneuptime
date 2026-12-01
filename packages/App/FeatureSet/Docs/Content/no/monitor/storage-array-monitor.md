@@ -6,6 +6,8 @@ Den fungerer også med Dell PowerStore (`dell.powerstore`), ut fra Dells serier 
 
 Den fungerer også med Dell PowerScale (`dell.powerscale`), ut fra Dells serier `powerscale_*`.
 
+Den fungerer også med HPE 3PAR / Primera / Alletra (`hpe.3par`), ut fra OneUptimes serier `hpewsapi_*` som leses over HPEs Web Services API.
+
 :::cards
 - [Opprett monitoren](#opprett-en-lagringsarray-monitor): Seks trinn i dashbordet.
 - [Maler](#ferdige-varslingsmaler): Ferdige varsler, én hendelse per volum, vert, appliance eller komponent.
@@ -17,7 +19,7 @@ Den fungerer også med Dell PowerScale (`dell.powerscale`), ut fra Dells serier 
 
 OneUptime Storage Array Agent kjører på en maskin som kan nå arrayets administrasjonsgrensesnitt. Den leser arrayets målinger med et skrivebeskyttet API-token (en PowerScales over SNMP, med en skrivebeskyttet community eller SNMPv3-bruker), merker dem med arrayets navn, `storage.array.name`, og plattformen, `storage.system`, og sender dem til OneUptime over OTLP. De første dataene registrerer arrayet.
 
-En Dell PowerMax (`dell.powermax`) trenger ingen agent: en OneUptime-sonde logger seg på Unisphere for PowerMax med en skrivebeskyttet konto hvert 5. minutt og sender hvert array den administrerer på samme måte, oppkalt etter sin Symmetrix ID til du gir det nytt navn ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+En Dell PowerMax (`dell.powermax`) trenger ingen agent: en OneUptime-sonde logger seg på Unisphere for PowerMax med en skrivebeskyttet konto hvert 5. minutt og sender hvert array den administrerer på samme måte, oppkalt etter sin Symmetrix ID til du gir det nytt navn ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). Et HPE 3PAR / Primera / Alletra-array (`hpe.3par`) fungerer på samme måte over WSAPI med en skrivebeskyttet `browse`-bruker ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)).
 
 En lagringsarray-monitor er knyttet til ett array. Hvert minutt kjører den spørringen sin på det arrayets målinger og sammenligner resultatet med kriteriene sine.
 
@@ -39,7 +41,7 @@ flowchart TB
 
 - **Installer Storage Array Agent** et sted der den kan nå arrayet over HTTPS, med API-tokenet til en bruker som har arrayets rolle **readonly**. [Veiledningen for Storage Array Agent](/docs/telemetry/storage-arrays) dekker brukeren, tokenet og installasjonen, gjennom `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME` og arrayets adresse og token (`PURE_FA_ENDPOINT` og `PURE_FA_API_TOKEN`, eller `PURE_FB_ENDPOINT` og `PURE_FB_API_TOKEN`), eller for ONTAP klyngens adresse og en skrivebeskyttet REST-bruker (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` og `NETAPP_ONTAP_PASSWORD`).
 - **Sjekk at arrayet er registrert.** Det vises under **Produkter → Infrastruktur → Lagringsarrayer → Alle lagringsarrayer**, oppkalt etter agentens `STORAGE_ARRAY_NAME`, rundt et minutt etter den første avlesningen.
-- **For en Dell PowerMax** kobler du i stedet til den Unisphere for PowerMax som administrerer den, under **Produkter → Infrastruktur → Lagringsarrayer → Tilkoblinger**, som [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) forklarer.
+- **For en Dell PowerMax eller HPE 3PAR / Primera / Alletra** kobler du i stedet til serveren eller arrayet under **Produkter → Infrastruktur → Lagringsarrayer → Tilkoblinger**, som [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) og [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) forklarer.
 
 ## Opprett en lagringsarray-monitor
 
@@ -81,10 +83,10 @@ Klikk på **Opprett monitor**. OneUptime åpner monitorens side og evaluerer den
 | Felt | Fane | Hva det gjør |
 | --- | --- | --- |
 | **Lagringsarray** | Alle | Påkrevd. Begrenser hver spørring til `resource.storage.array.name`, så to arrays som begge har et volum som heter `vol-01`, aldri blandes. |
-| **Volum** | Custom Metric, Avansert | Ett volum: på et FlashArray via etiketten `name`, som `vol-db-01` (et volum i en pod eller en volumgruppe heter `pod::volume` eller `group/volume`); på ONTAP via etiketten `volume`, som to SVM-er kan dele; på en PowerMax via etiketten `volume`, enhets-ID-en, som `00847`. |
-| **Vert** | Custom Metric, Avansert | Bare FlashArray. Én vert slik arrayet kjenner den, via etiketten `host`, som `esxi-01`. |
+| **Volum** | Custom Metric, Avansert | Ett volum: på et FlashArray via etiketten `name`, som `vol-db-01` (et volum i en pod eller en volumgruppe heter `pod::volume` eller `group/volume`); på ONTAP via etiketten `volume`, som to SVM-er kan dele; på en PowerMax via etiketten `volume`, enhets-ID-en, som `00847`; på HPE 3PAR / Primera / Alletra via etiketten `volume`. |
+| **Vert** | Custom Metric, Avansert | FlashArray og HPE 3PAR / Primera / Alletra. Én vert slik arrayet kjenner den, via etiketten `host`, som `esxi-01`. |
 | **Pod** | Custom Metric, Avansert | Bare FlashArray. Én ActiveCluster- eller ActiveDR-pod, via etiketten `name`, eller `local_pod` på serier for replikalenker. |
-| **Maskinvarekomponent** | Custom Metric, Avansert | Én maskinvarekomponent, som `CH0.BAY1` eller `CT0`: etiketten `component_name` på et FlashArray, `name` på et FlashBlade, på ONTAP etiketten serien navngir den med (`node`, `disk`, `shelf` eller `port`), og `component` på en PowerMax, en director som `FA-1D` eller en port som `FA-1D:4`. På en PowerScale en node via etiketten `node`, som `ps-prod-2`. |
+| **Maskinvarekomponent** | Custom Metric, Avansert | Én maskinvarekomponent, som `CH0.BAY1` eller `CT0`: etiketten `component_name` på et FlashArray, `name` på et FlashBlade, på ONTAP etiketten serien navngir den med (`node`, `disk`, `shelf` eller `port`), og `component` på en PowerMax (en director som `FA-1D` eller en port som `FA-1D:4`) og HPE 3PAR / Primera / Alletra (en node, fysisk disk eller `node:slot:port`-port). På en PowerScale en node via etiketten `node`, som `ps-prod-2`. |
 | **Filsystem** | Custom Metric, Avansert | FlashBlade og PowerScale. Ett filsystem via etiketten `name` på et FlashBlade; én kvote via etiketten `quota` på en PowerScale, som `/ifs/data/home`. |
 | **Bucket** | Custom Metric, Avansert | Bare FlashBlade. Én bucket for objektlagring, via etiketten `name`. |
 | **Storage Array Metric** | Custom Metric | Én måling fra [katalogen](#innsamlede-målinger). Skjemaet legger til etikettfilteret som gir den betydningen sin, og grupperer den etter objektet den beskriver, så hvert volum, hver vert eller hver komponent vurderes for seg. |
@@ -138,7 +140,7 @@ En tilstand som tall utløser når hver verdi i vinduet er under 1, og gjenoppre
 
 ## Ferdige varslingsmaler
 
-OneUptime leverer 93 maler — 12 for FlashArray, 8 for FlashBlade, 16 for PowerStore, 31 for ONTAP, 13 for PowerMax og 13 for PowerScale — og listen under **Hva det skal varsles om** tilbyr dem for arrayets plattform. Hver bygger en komplett monitor: målingsspørringen, etikettfiltrene, en gruppering på objektets egen etikett, et kriterium som utløser og et som gjenoppretter. Terskler er utgangspunkter du kan redigere.
+OneUptime leverer 108 maler — 12 for FlashArray, 8 for FlashBlade, 16 for PowerStore, 31 for ONTAP, 13 for PowerMax, 13 for PowerScale og 15 for 3PAR / Primera / Alletra — og listen under **Hva det skal varsles om** tilbyr dem for arrayets plattform. Hver bygger en komplett monitor: målingsspørringen, etikettfiltrene, en gruppering på objektets egen etikett, et kriterium som utløser og et som gjenoppretter. Terskler er utgangspunkter du kan redigere.
 
 Et kriterium utløser bare når betingelsen gjelder for **hver** verdi i vinduet, unntatt i en EMS-mal for ONTAP: Harvest eksporterer en hendelse i én innsamling, så én verdi er nok. En monitor som utløste på en terskel for kapasitet, latens, etterslep eller forhold, gjenoppretter først 10 % forbi den, så en verdi som svinger rundt terskelen, ikke skifter fram og tilbake. Malene for varsler, maskinvare og tilkobling utløses når en tilstand har vist seg i hele vinduet på 5 minutter, og gjenoppretter omtrent 5 minutter etter at den er borte.
 
@@ -275,6 +277,26 @@ De egne varslene til en PowerStore kommer som logger, så malene deres er monito
 | Quota Full | Kapasitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, siste 5 minutter | ≥ 100 — skrivinger under kvotens sti feiler ved en hard grense. Én hendelse per kvote; gjenoppretter ved < 90 |
 | High Protocol Latency | Ytelse | Advarsel | `powerscale_protocol_latency_microseconds`, Max per `protocol`, siste 10 minutter | > 20000 µs (20 ms) på den tregeste noden. Én hendelse per protokoll; gjenoppretter ved ≤ 18000 |
 
+### 3PAR / Primera / Alletra
+
+| Mal | Kategori | Alvorlighetsgrad | Overvåker | Utløser når |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Tilgjengelighet | Kritisk | `hpewsapi_array_info`, Count, siste 10 minutter | Ingen data i hele vinduet — sonden har sluttet å samle inn arrayet: tilkoblingen feiler (siden for den under **Tilkoblinger** sier hvorfor), sonden er frakoblet, eller WSAPI sluttet å svare; gjenoppretter når data kommer inn igjen |
+| Critical HPE Array Alert | Arrayets helse | Kritisk | `hpewsapi_alert_open` filtrert til `severity=critical`, Max per `description`, siste 10 minutter | > 0 — arrayet har et åpent, ubekreftet Fatal-, Critical- eller Major-varsel. Én hendelse per varsel; gjenoppretter når varselet er løst eller bekreftet |
+| Warning HPE Array Alert | Arrayets helse | Advarsel | `hpewsapi_alert_open` filtrert til `severity=warning`, Max per `description`, siste 10 minutter | > 0 — arrayet har et åpent, ubekreftet Minor- eller Degraded-varsel. Én hendelse per varsel; gjenoppretter når varselet er løst eller bekreftet |
+| Controller Node Offline | Maskinvare | Kritisk | `hpewsapi_node_offline`, Max per `component`, siste 10 minutter | > 0 — en kontrollernode er offline, degradert eller har feilet, noe som fjerner hurtigbufferredundans og vertsstier på den noden. Én hendelse per kontrollernode; gjenoppretter når noden er online igjen |
+| Physical Drive Failed or Degraded | Maskinvare | Kritisk | `hpewsapi_disk_unhealthy`, Max per `component`, siste 10 minutter | > 0 — en fysisk disk er degradert eller har feilet. Én hendelse per disk; gjenoppretter når disken går tilbake til normal |
+| Port Down | Maskinvare | Advarsel | `hpewsapi_port_offline`, Max per `component`, siste 10 minutter | > 0 — en konfigurert verts-, disk- eller Remote Copy-port er ikke klar. Ledige porter ignoreres. Én hendelse per port; gjenoppretter når porten er klar igjen |
+| CPG Degraded or Failed | Arrayets helse | Kritisk | `hpewsapi_cpg_not_normal`, Max per `cpg`, siste 10 minutter | > 0 — en Common Provisioning Group er degradert eller har feilet. Én hendelse per CPG; gjenoppretter når den melder normal |
+| Array Capacity Above 80% | Kapasitet | Advarsel | `hpewsapi_array_capacity_used_percent`, Max, siste 15 minutter | > 80 — arrayet fylles opp på tvers av disknivåene sine; gjenoppretter ved ≤ 72 |
+| Array Capacity Above 90% | Kapasitet | Kritisk | `hpewsapi_array_capacity_used_percent`, Max, siste 15 minutter | > 90 — tynne volumer slutter å ta imot skrivinger når ledige chunklets tar slutt; gjenoppretter ved ≤ 81 |
+| Failed Physical Capacity Detected | Maskinvare | Kritisk | `hpewsapi_array_capacity_failed_bytes`, Max, siste 10 minutter | > 0 — arrayet rapporterer utilgjengelig kapasitet fra defekte disker eller chunklets; gjenoppretter ved ≤ 0 |
+| CPG Growth Limit Above 80% | Kapasitet | Advarsel | `hpewsapi_cpg_capacity_used_percent`, Max per `cpg`, siste 15 minutter | > 80 — en Common Provisioning Group har brukt mer enn 80 % av vekstgrensen sin. Én hendelse per CPG; gjenoppretter ved ≤ 72 |
+| Remote Copy Group Not Replicating | Replikering | Kritisk | `hpewsapi_rcg_not_healthy`, Max per `rcg`, siste 10 minutter | > 0 — en Remote Copy-gruppe er stoppet, i failsafe, logger, er ikke synkronisert eller er utdatert. Én hendelse per gruppe; gjenoppretter når replikeringen er sunn |
+| High Read Latency | Ytelse | Advarsel | `hpewsapi_array_latency_usec` filtrert til `operation=read`, Avg, siste 15 minutter | > 5000 µs (5 ms) — vertslesinger tar i gjennomsnitt mer enn 5 ms på tvers av arrayet; gjenoppretter ved ≤ 4500 |
+| High Write Latency | Ytelse | Advarsel | `hpewsapi_array_latency_usec` filtrert til `operation=write`, Avg, siste 15 minutter | > 5000 µs (5 ms) — vertsskrivinger tar i gjennomsnitt mer enn 5 ms på tvers av arrayet; gjenoppretter ved ≤ 4500 |
+| High Controller CPU Utilization | Ytelse | Advarsel | `hpewsapi_array_cpu_busy_percent`, Avg, siste 15 minutter | > 85 — topp-CPU-utnyttelsen for kontrollernoder holder seg over 85 % opptatt; gjenoppretter ved ≤ 76.5 |
+
 **Alvorlighetsgrad** er etiketten velgeren viser. Hendelsen og varselet en mal oppretter, starter på prosjektets mest alvorlige hendelses- og varslingsgrad; endre dem i kriteriet.
 
 - **Array Stopped Reporting** teller plattformens identitetsserie (`purefa_info` eller `purefb_info`, som hvert endepunkt agenten leser, eksporterer ved hver avlesning, eller `powermax_array_info`, som hver PowerMax-innsamling skriver); for en PowerScale er det `powerscale_cluster_health`, som agentens avspørring av klyngen sender hvert minutt. Når data stopper, har de andre malene ingenting å sammenligne og beholder sin siste status, så det er denne som sier fra.
@@ -305,6 +327,9 @@ Agenten sender alt arrayet eksporterer, og en sonde alt den leser fra en PowerMa
 | `powermax_array_performance_collection` | — | PowerMax | `count` | 1 mens Unisphere samler inn 5-minutters ytelsesdata for arrayet, 0 mens det ikke skjer. Når det er slått av, viser OneUptime fortsatt arrayets inventar og varsler, men tegner ingen ytelsesgrafer. Slå det på i Unisphere under Settings > Performance > System Registrations |
 | `powerscale_cluster_health` | — | PowerScale | — | Helsen OneFS rapporterer for klyngen: 0 er OK, 1 trenger oppmerksomhet, 2 er nede og 3 er ugyldig. Ta maksimum for å se enhver endring |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | Hvor mange av nodene i klyngen som er offline; etiketten `offline_nodes` viser de logiske nodenumrene deres |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | Én serie per åpent, ubekreftet varsel som arrayet rapporterer over WSAPI (verdi 1), Minor eller verre, med etikettene `severity`, `component`, `message_code` og `description` |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 1 når høyoppløselige ytelsesdata fra System Reporter ble lest fra arrayet, 0 når det er utilgjengelig eller ikke returnerer prøver |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | Én serie per Common Provisioning Group med tilstand degradert eller feilet (verdi 1), etter etiketten `cpg` |
 
 ### Kapasitet
 
@@ -346,6 +371,16 @@ Agenten sender alt arrayet eksporterer, og en sonde alt den leser fra en PowerMa
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | Størrelsen på `/ifs` på tvers av klyngen |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | Bruken av hver kvote som andel av den harde grensen, eller av den myke grensen når den ikke har en hard (etiketten `limit` sier hvilken) — grupper etter `quota` |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | Hva hver kvote inneholder, slik OneFS regner det inn i kvoten |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Andelen av arrayets totale brukbare kapasitet som for øyeblikket er tildelt, i prosent |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Total kapasitet på arrayet på tvers av alle disknivåer, i byte |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Tildelt kapasitet på tvers av volumer, CPG-er og systemmetadata, i byte |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Gjenværende utildelt ledig kapasitet på arrayet, i byte |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Fysisk kapasitet som er utilgjengelig på grunn av defekte disker eller chunklets, i byte |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Kombinert dedupliserings- og komprimeringsforhold rapportert av arrayet |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Kompakteringsforhold fra tynn klargjøring og nulldeteksjon rapportert av arrayet |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Andelen av vekstgrensen (eller den tildelte poolstørrelsen) til hver Common Provisioning Group som er i bruk, etter etiketten `cpg` |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Brukt plass i hver Common Provisioning Group på tvers av bruker-, snapshot- og administrasjonstildelinger, etter etiketten `cpg` |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Total plass tildelt hver Common Provisioning Group, etter etiketten `cpg` |
 
 ### Ytelse
 
@@ -413,6 +448,13 @@ Agenten sender alt arrayet eksporterer, og en sonde alt den leser fra en PowerMa
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | Operasjoner per sekund per protokoll på hver node; maksimum er den travleste noden |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | Byte per sekund som klienter sender over hver protokoll til hver node: skrivinger og forespørsler |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | Byte per sekund som hver node sender til klienter over hver protokoll: lesinger og svar |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | IOPS-vektet gjennomsnittlig tjenestetid for vertslesinger på tvers av arrayet, i mikrosekunder, fra System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | IOPS-vektet gjennomsnittlig tjenestetid for vertsskrivinger på tvers av arrayet, i mikrosekunder, fra System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totalt antall vertsleseoperasjoner per sekund på tvers av arrayet, fra System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totalt antall vertsskriveoperasjoner per sekund på tvers av arrayet, fra System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund som verter leser fra arrayet, fra System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund som verter skriver til arrayet, fra System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Topp-CPU-utnyttelse for kontrollernoder på tvers av arrayet, i prosent, fra System Reporter |
 
 ### Volumer
 
@@ -481,6 +523,13 @@ Agenten sender alt arrayet eksporterer, og en sonde alt den leser fra en PowerMa
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | Gjennomsnittlig tid for en I/O for hvert volum i mikrosekunder etter etiketten volume. Unisphere rapporterer den bare for volumer i lagringsgrupper som er registrert for innsamling i sanntid |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | Verts-I/O-er per sekund for hvert volum etter etiketten volume, for volumer i lagringsgrupper som er registrert for innsamling i sanntid |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | Kapasiteten hvert volum bruker, i byte, etter etiketten volume |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Gjennomsnittlig tjenestetid for lesing for hvert virtuelle volum, i mikrosekunder, etter etiketten `volume` |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Gjennomsnittlig tjenestetid for skriving for hvert virtuelle volum, i mikrosekunder, etter etiketten `volume` |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Lese-I/O-er per sekund for hvert virtuelle volum, etter etiketten `volume` |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Skrive-I/O-er per sekund for hvert virtuelle volum, etter etiketten `volume` |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund lest fra hvert virtuelle volum, etter etiketten `volume` |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund skrevet til hvert virtuelle volum, etter etiketten `volume` |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Plass brukt av hvert virtuelle volum på tvers av bruker-, snapshot- og administrasjonsplass, etter etiketten `volume` |
 
 ### Verter
 
@@ -491,6 +540,7 @@ Agenten sender alt arrayet eksporterer, og en sonde alt den leser fra en PowerMa
 | `purefa_host_performance_latency_usec`    | `dimension=usec_per_write_op` | FlashArray | `µs`    | Gjennomsnittlig skrivelatens hver vert ser                                                                                                     |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec`     | FlashArray | `ops/s` | Leseoperasjoner per sekund for hver vert                                                                                                       |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec`    | FlashArray | `ops/s` | Skriveoperasjoner per sekund for hver vert                                                                                                     |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | Antall aktive Fibre Channel- og iSCSI-initiatorstier som er logget på for hver vert, etter etiketten `host` |
 
 ### Replikering
 
@@ -511,6 +561,7 @@ Agenten sender alt arrayet eksporterer, og en sonde alt den leser fra en PowerMa
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | Hvor langt den eksterne kopien av hver asynkrone SRDF-gruppe ligger etter, i sekunder, etter etiketten srdf_group. En failover nå ville miste skrivingene fra så lang tid |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | Byte per sekund som hver SRDF-gruppe sender til sitt eksterne array, etter etiketten srdf_group |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | Gjennomsnittlig tid før en replikert skriving når det eksterne arrayet, for hver SRDF-gruppe i mikrosekunder etter etiketten srdf_group |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | Én serie per Remote Copy-gruppe der tilstanden er stoppet, i failsafe eller logger, eller der synkroniseringsstatusen ikke er synkronisert eller er utdatert (verdi 1), etter etiketten `rcg` |
 
 ### Maskinvare
 
@@ -580,6 +631,15 @@ Agenten sender alt arrayet eksporterer, og en sonde alt den leser fra en PowerMa
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | Avlesningen fra hver temperatursensor på hver node; maksimum per node er den varmeste sensoren |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | Hastigheten til hver vifte på hver node; minimum finner en vifte som går saktere |
 | `powerscale_interface_status` | — | PowerScale | — | Tilstanden til hver nodeport: 1 er oppe, 2 er nede, 7 er nede under porten (ingen link); `admin_status` er 1 for en port som skal være oppe |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | Én serie per kontrollernode som er offline, degradert eller har feilet (verdi 1), etter etiketten `component` |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | CPU-belastning for hver kontrollernode, i prosent, etter etiketten `component` |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | Én serie per fysisk disk med tilstand degradert eller feilet (verdi 1), etter etiketten `component` |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | Rapportert temperatur for hver fysiske disk, i grader Celsius, etter etiketten `component` |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | Én serie per konfigurert verts-, disk- eller Remote Copy-port der koblingsstatusen ikke er klar (verdi 1), etter etiketten `component` (ledige porter ignoreres) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Belastning for hver kontrollerport, i prosent, etter etiketten `component` |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totalt antall I/O-operasjoner per sekund gjennom hver kontrollerport, etter etiketten `component` |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund lest gjennom hver kontrollerport, etter etiketten `component` |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund skrevet gjennom hver kontrollerport, etter etiketten `component` |
 
 ### Filsystemer
 

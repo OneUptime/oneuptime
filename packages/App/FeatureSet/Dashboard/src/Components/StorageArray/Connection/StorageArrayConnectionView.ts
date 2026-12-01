@@ -15,8 +15,7 @@ import {
 } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollection";
 import { StorageArrayProbeCollector } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollector";
 import StorageArrayProbeCollectors from "Common/Types/StorageArray/Collection/StorageArrayProbeCollectors";
-import StorageArrayResourceKind from "Common/Types/StorageArray/StorageArrayResourceKind";
-import { PowerMaxKind } from "Common/Types/StorageArray/Platforms/Dell/PowerMax/PowerMaxSeries";
+import StorageArrayPlatformRegistry from "Common/Types/StorageArray/StorageArrayPlatformRegistry";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import {
   Translator,
@@ -37,6 +36,7 @@ import {
   StorageArrayCollectionStop,
   getStorageArrayCollectionStop as readCollectionStop,
 } from "Common/Utils/StorageArray/StorageArrayCollectionStop";
+import { getStorageArrayKindWords } from "../../../Pages/StorageArray/Utils/StorageArrayKindWords";
 import { getProbeCollectionDescription } from "../../Probe/ProbeCollectionDescription";
 
 /*
@@ -200,12 +200,18 @@ const ADVICE: Record<StorageArrayCollectionErrorCode, StorageArrayErrorAdvice> =
 
 export function getStorageArrayErrorAdvice(
   code: StorageArrayCollectionErrorCode | null | undefined,
+  storageSystem?: string | null | undefined,
 ): StorageArrayErrorAdvice {
-  return ADVICE[
+  const resolved: StorageArrayCollectionErrorCode =
     code && StorageArrayCollectionErrorCodeUtil.isValid(code)
       ? code
-      : StorageArrayCollectionErrorCode.Internal
-  ];
+      : StorageArrayCollectionErrorCode.Internal;
+  const platformAdvice: StorageArrayErrorAdvice | undefined = storageSystem
+    ? StorageArrayProbeCollectors.getCollector(storageSystem)?.errorAdvice?.[
+        resolved
+      ]
+    : undefined;
+  return platformAdvice || ADVICE[resolved];
 }
 
 export function getCollector(
@@ -293,6 +299,7 @@ export function getArrayLine(
 export function getInventoryPhrases(
   summary: StorageArrayCollectionSummary | null | undefined,
   translator: Translator,
+  storageSystem?: string | null | undefined,
 ): Array<string> {
   if (!summary) {
     return [];
@@ -302,26 +309,29 @@ export function getInventoryPhrases(
   ).filter((array: StorageArrayCollectionArraySummary): boolean => {
     return array.isLocal;
   });
-  let storageGroups: number = 0;
-  let volumes: number = 0;
-  for (const array of local) {
-    storageGroups += array.counts[PowerMaxKind.StorageGroup] || 0;
-    volumes += array.counts[StorageArrayResourceKind.Volume] || 0;
-  }
-  return [
+  const collector: StorageArrayProbeCollector = getCollector(storageSystem);
+  const kinds: Array<string> =
+    StorageArrayPlatformRegistry.getPlatform(collector.storageSystem)?.overview
+      .listCounts || [];
+  const phrases: Array<string> = [
     translator.translatePlural(
       { one: "{{count}} array", other: "{{count}} arrays" },
       local.length,
     ),
-    translator.translatePlural(
-      { one: "{{count}} storage group", other: "{{count}} storage groups" },
-      storageGroups,
-    ),
-    translator.translatePlural(
-      { one: "{{count}} volume", other: "{{count}} volumes" },
-      volumes,
-    ),
   ];
+  for (const kind of kinds) {
+    let total: number = 0;
+    for (const array of local) {
+      total += array.counts[kind] || 0;
+    }
+    phrases.push(
+      translator.translatePlural(
+        getStorageArrayKindWords(kind, collector.storageSystem).count,
+        total,
+      ),
+    );
+  }
+  return phrases;
 }
 
 export enum PerformanceState {
@@ -417,9 +427,13 @@ export function getStorageArrayTestView(
   test: Pick<
     StorageArrayConnectionTest,
     "status" | "errorCode" | "errorMessage" | "presentedCertificate" | "summary"
-  >,
+  > &
+    Partial<Pick<StorageArrayConnectionTest, "storageSystem">>,
   translator: Translator,
+  collector?: StorageArrayProbeCollector | undefined,
 ): StorageArrayTestView {
+  const activeCollector: StorageArrayProbeCollector =
+    collector || getCollector(test.storageSystem);
   const empty: Omit<StorageArrayTestView, "phase" | "title"> = {
     message: null,
     nextStep: null,
@@ -435,7 +449,8 @@ export function getStorageArrayTestView(
         ...empty,
         phase: StorageArrayTestPhase.Running,
         title: translator.translateText(
-          "The probe is connecting to Unisphere…",
+          activeCollector.words.testRunningTitle ||
+            "The probe is connecting to the server…",
         ) as string,
       };
     case StorageArrayConnectionTestStatus.Succeeded: {
@@ -467,7 +482,11 @@ export function getStorageArrayTestView(
           : (translator.translateText(
               "Connected. The account can read:",
             ) as string),
-        inventory: getInventoryPhrases(summary, translator),
+        inventory: getInventoryPhrases(
+          summary,
+          translator,
+          activeCollector.storageSystem,
+        ),
         arrays: arrays,
         warnings: summary?.warnings || [],
       };
@@ -475,6 +494,7 @@ export function getStorageArrayTestView(
     case StorageArrayConnectionTestStatus.Failed: {
       const advice: StorageArrayErrorAdvice = getStorageArrayErrorAdvice(
         test.errorCode,
+        activeCollector.storageSystem,
       );
       return {
         ...empty,
@@ -610,7 +630,8 @@ export type StorageArrayCollectionFacts = Pick<
   | "collectionError"
   | "presentedCertificate"
   | "nextCollectionAt"
->;
+> &
+  Partial<Pick<StorageArrayConnection, "storageSystem">>;
 
 // Why no probe reads this connection now, or null when one will.
 export function getStorageArrayCollectionStop(
@@ -789,12 +810,17 @@ export function getStorageArrayCollectionStatusView(
     };
   }
 
+  const collector: StorageArrayProbeCollector = getCollector(
+    connection.storageSystem,
+  );
+
   if (connection.collectionStatus === StorageArrayCollectionStatus.Succeeded) {
     return {
       tone: StorageArrayCollectionTone.Collecting,
       label: translator.translateText("Collecting") as string,
       title: translator.translateText(
-        "The probe is reading every array behind this Unisphere.",
+        collector.words.collectingTitle ||
+          "The probe is reading every array behind this connection.",
       ) as string,
       message: null,
       nextStep: null,
@@ -806,6 +832,7 @@ export function getStorageArrayCollectionStatusView(
   if (connection.collectionStatus === StorageArrayCollectionStatus.Failed) {
     const advice: StorageArrayErrorAdvice = getStorageArrayErrorAdvice(
       connection.collectionErrorCode,
+      connection.storageSystem,
     );
     return {
       tone: StorageArrayCollectionTone.Failing,
@@ -827,7 +854,8 @@ export function getStorageArrayCollectionStatusView(
     tone: StorageArrayCollectionTone.Checking,
     label: translator.translateText("Checking") as string,
     title: translator.translateText(
-      "The probe reads this Unisphere with its new settings within a minute.",
+      collector.words.checkingTitle ||
+        "The probe reads this connection with its new settings within a minute.",
     ) as string,
     message: null,
     nextStep: null,

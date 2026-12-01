@@ -872,6 +872,7 @@
     "{{capacity}} CPU",
     "{{controlPlane}} control plane, {{workers}}",
     "{{count}} B",
+    "{{count}} CPG",
     "{{count}} CPU",
     "{{count}} KB",
     "{{count}} Kubernetes",

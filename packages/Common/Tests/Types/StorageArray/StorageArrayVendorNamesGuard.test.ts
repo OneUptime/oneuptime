@@ -201,6 +201,14 @@ describe("a vendor's metric names stay in its own folders", () => {
           "packages/Common/Server/Utils/Telemetry/StorageArray/NetApp/",
         ],
       },
+      {
+        name: "HPE",
+        prefixes: ["hpewsapi_"],
+        own: [
+          "packages/Common/Types/StorageArray/Platforms/HPE/",
+          "packages/Common/Server/Utils/Telemetry/StorageArray/HPE/",
+        ],
+      },
     ]);
     for (const vendor of VENDORS) {
       for (const folder of vendor.own) {
