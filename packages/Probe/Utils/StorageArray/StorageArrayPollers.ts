@@ -1,6 +1,7 @@
 import { StorageArrayPoller } from "./StorageArrayPoller";
 import PowerMaxPoller from "./Dell/PowerMax/PowerMaxPoller";
 import HpeWsapiPoller from "./HPE/Wsapi/HpeWsapiPoller";
+import HpeNimblePoller from "./HPE/Nimble/HpeNimblePoller";
 
 /*
  * Every storage platform this probe can read from its management server
@@ -11,6 +12,7 @@ import HpeWsapiPoller from "./HPE/Wsapi/HpeWsapiPoller";
 const BUILT_IN_POLLERS: ReadonlyArray<StorageArrayPoller> = [
   PowerMaxPoller,
   HpeWsapiPoller,
+  HpeNimblePoller,
 ];
 
 export default class StorageArrayPollers {
