@@ -70723,5 +70723,6 @@
   "This runbook has no steps listed yet.": "Denne runbooken har ingen trinn oppført ennå.",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "Denne runbooken inneholder trinn som kjører kommandoer eller skript på infrastrukturen din.",
   "ICMP Reachability": "ICMP-tilgjengelighet",
-  "Ping Error": "Ping-feil"
+  "Ping Error": "Ping-feil",
+  "Looking to bring your own model for OneUptime AI?": "Vil du bruke din egen modell for OneUptime AI?"
 }

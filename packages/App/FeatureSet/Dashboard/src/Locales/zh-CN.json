@@ -70723,5 +70723,6 @@
   "This runbook has no steps listed yet.": "此运行手册尚未列出任何步骤。",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "此运行手册包含在您的基础设施上运行命令或脚本的步骤。",
   "ICMP Reachability": "ICMP 可达性",
-  "Ping Error": "Ping 错误"
+  "Ping Error": "Ping 错误",
+  "Looking to bring your own model for OneUptime AI?": "想为 OneUptime AI 使用自有模型？"
 }

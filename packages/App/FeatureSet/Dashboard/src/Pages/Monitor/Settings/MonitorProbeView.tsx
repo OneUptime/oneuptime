@@ -69,6 +69,7 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
   const [modelId] = useState<ObjectID>(Navigation.getLastParamAsObjectID());
 
   const [probeKey, setProbeKey] = useState<string | null>(null);
+  const [detailRefresher, setDetailRefresher] = useState<boolean>(false);
 
   /*
    * Beside the probe's status: the way to be told, once, when it goes
@@ -93,6 +94,7 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
       {/* API Key View  */}
       <CardModelDetail<Probe>
         name="Probe Details"
+        refresher={detailRefresher}
         cardProps={{
           title: "Probe Details",
         }}
@@ -429,8 +431,11 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
 
       <ResetObjectID<Probe>
         modelType={Probe}
-        onUpdateComplete={async () => {
-          Navigation.reload();
+        onUpdateComplete={(updatedKey: ObjectID) => {
+          setProbeKey(updatedKey.toString());
+          setDetailRefresher((prev: boolean) => {
+            return !prev;
+          });
         }}
         fieldName={"key"}
         title={"Reset Probe Key"}

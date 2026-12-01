@@ -70723,5 +70723,6 @@
   "This runbook has no steps listed yet.": "В этом ранбуке пока нет шагов.",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "Этот ранбук содержит шаги, выполняющие команды или скрипты в вашей инфраструктуре.",
   "ICMP Reachability": "Доступность ICMP",
-  "Ping Error": "Ошибка ping"
+  "Ping Error": "Ошибка ping",
+  "Looking to bring your own model for OneUptime AI?": "Хотите подключить собственную модель для OneUptime AI?"
 }

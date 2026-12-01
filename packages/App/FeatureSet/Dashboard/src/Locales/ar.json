@@ -70723,5 +70723,6 @@
   "This runbook has no steps listed yet.": "لا توجد خطوات مدرجة في دليل التشغيل هذا بعد.",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "يتضمن دليل التشغيل هذا خطوات تنفذ أوامر أو نصوصًا برمجية على بنيتك التحتية.",
   "ICMP Reachability": "إمكانية الوصول عبر ICMP",
-  "Ping Error": "خطأ Ping"
+  "Ping Error": "خطأ Ping",
+  "Looking to bring your own model for OneUptime AI?": "هل تريد استخدام نموذجك الخاص مع OneUptime AI؟"
 }

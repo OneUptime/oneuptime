@@ -70723,5 +70723,6 @@
   "This runbook has no steps listed yet.": "This runbook has no steps listed yet.",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "This runbook includes steps that run commands or scripts on your infrastructure.",
   "ICMP Reachability": "ICMP Reachability",
-  "Ping Error": "Ping Error"
+  "Ping Error": "Ping Error",
+  "Looking to bring your own model for OneUptime AI?": "Looking to bring your own model for OneUptime AI?"
 }
