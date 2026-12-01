@@ -6,6 +6,8 @@ import {
   getDailyBudgetFormFields,
   getRateLimitDetailFields,
   getRateLimitFormFields,
+  getTotalBudgetDetailFields,
+  getTotalBudgetFormFields,
   IngestionBudgetLevel,
 } from "../../../Utils/IngestionBudgetFormFields";
 import { fetchProjectIngestionBudgetStatus } from "../../../Utils/TelemetryIngestionBudget";
@@ -91,6 +93,40 @@ const ProjectIngestionBudgets: FunctionComponent = (): ReactElement => {
           key={refreshToken}
           fetchStatus={(): Promise<TelemetryIngestionBudgetStatus> => {
             return fetchProjectIngestionBudgetStatus(modelId);
+          }}
+        />
+
+        <CardModelDetail<Project>
+          name="Project Total Ingestion Budget"
+          modelAPI={AdminModelAPI}
+          cardProps={{
+            title: t("pages.projectView.ingestionBudgets.totalCardTitle"),
+            description: t(
+              "pages.projectView.ingestionBudgets.totalCardDescription",
+            ),
+          }}
+          isEditable={true}
+          editButtonText={t(
+            "pages.projectView.ingestionBudgets.totalEditButton",
+          )}
+          editModalTitle={t(
+            "pages.projectView.ingestionBudgets.totalEditButton",
+          )}
+          onSaveSuccess={() => {
+            setRefreshToken(refreshToken + 1);
+          }}
+          formFields={getTotalBudgetFormFields<Project>(
+            IngestionBudgetLevel.Project,
+          )}
+          modelDetailProps={{
+            modelType: Project,
+            modelAPI: AdminModelAPI,
+            id: "model-detail-project-total-ingestion-budget",
+            showDetailsInNumberOfColumns: 2,
+            fields: getTotalBudgetDetailFields<Project>(
+              IngestionBudgetLevel.Project,
+            ),
+            modelId: modelId,
           }}
         />
 

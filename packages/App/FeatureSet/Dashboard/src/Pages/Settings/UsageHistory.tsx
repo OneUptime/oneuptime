@@ -45,6 +45,17 @@ import TeamLabelBudgetsTable, {
 import TelemetryUsageMetricsSwitch, {
   TELEMETRY_USAGE_METRICS_CARD_TITLE,
 } from "../../Components/TelemetryUsage/TelemetryUsageMetricsSwitch";
+import ProjectSignalBudgetsCard, {
+  PROJECT_SIGNAL_BUDGETS_CARD_TITLE,
+  ProjectSignalBudgetsModal,
+  SPLIT_BY_SIGNAL_BUTTON_TITLE,
+  SignalBudgetValues,
+  canEditProjectSignalBudgets,
+  emptySignalBudgetValues,
+} from "../../Components/TelemetryIngestionBudget/ProjectSignalBudgetsCard";
+import IconProp from "Common/Types/Icon/IconProp";
+import { TelemetryIngestionBudgetStatus } from "Common/Types/Telemetry/TelemetryIngestionBudget";
+import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 
 export const USAGE_MORE_SETTINGS_TEST_ID: string = "usage-more-settings";
 
@@ -69,9 +80,20 @@ const Settings: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   // What the More settings fold names while folded (issues #6355, #6386).
+  const [signalBudgetCount, setSignalBudgetCount] = useState<number>(0);
+  const [signalBudgetValues, setSignalBudgetValues] =
+    useState<SignalBudgetValues>(emptySignalBudgetValues);
+  const [budgetStatus, setBudgetStatus] =
+    useState<TelemetryIngestionBudgetStatus | null>(null);
+  const [budgetRefreshToken, setBudgetRefreshToken] = useState<number>(0);
+  const [isSignalBudgetsModalOpen, setIsSignalBudgetsModalOpen] =
+    useState<boolean>(false);
   const [teamLabelBudgetCount, setTeamLabelBudgetCount] = useState<number>(0);
   const [isPublishingUsageMetrics, setIsPublishingUsageMetrics] =
     useState<boolean>(false);
+
+  const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+  const canEditSignalBudgets: boolean = canEditProjectSignalBudgets();
 
   return (
     <Fragment>
@@ -81,8 +103,24 @@ const Settings: FunctionComponent<ComponentProps> = (
        * Nothing at all on a project with no budget, which is most of them.
        */}
       <TelemetryIngestionBudgetStatusCard
+        key={budgetRefreshToken}
         fetchStatus={fetchProjectTelemetryIngestionBudgetStatus}
         hideWhenUnbudgeted={true}
+        onStatusLoaded={setBudgetStatus}
+        extraButtons={
+          canEditSignalBudgets
+            ? [
+                {
+                  title: SPLIT_BY_SIGNAL_BUTTON_TITLE,
+                  buttonStyle: ButtonStyleType.NORMAL,
+                  icon: IconProp.Scale,
+                  onClick: () => {
+                    setIsSignalBudgetsModalOpen(true);
+                  },
+                },
+              ]
+            : undefined
+        }
       />
 
       <TelemetryUsageOverview
@@ -350,6 +388,10 @@ const Settings: FunctionComponent<ComponentProps> = (
        */}
       <AdvancedPageSection
         items={[
+          foldedSectionItem(PROJECT_SIGNAL_BUDGETS_CARD_TITLE, {
+            isSet: signalBudgetCount > 0,
+            value: String(signalBudgetCount),
+          }),
           foldedSectionItem(TEAM_LABEL_BUDGETS_CARD_TITLE, {
             isSet: teamLabelBudgetCount > 0,
             value: String(teamLabelBudgetCount),
@@ -362,6 +404,17 @@ const Settings: FunctionComponent<ComponentProps> = (
         ]}
         dataTestId={USAGE_MORE_SETTINGS_TEST_ID}
       >
+        <ProjectSignalBudgetsCard
+          budgetStatus={budgetStatus}
+          refreshToken={budgetRefreshToken}
+          onValuesLoaded={setSignalBudgetValues}
+          onCountChange={setSignalBudgetCount}
+          onEditClick={(currentValues: SignalBudgetValues) => {
+            setSignalBudgetValues(currentValues);
+            setIsSignalBudgetsModalOpen(true);
+          }}
+        />
+
         <TeamLabelBudgetsTable
           onCountChange={(count: number) => {
             setTeamLabelBudgetCount(count);
@@ -374,6 +427,26 @@ const Settings: FunctionComponent<ComponentProps> = (
           }}
         />
       </AdvancedPageSection>
+
+      {isSignalBudgetsModalOpen && projectId ? (
+        <ProjectSignalBudgetsModal
+          projectId={projectId}
+          initialValues={signalBudgetValues}
+          budgetStatus={budgetStatus}
+          onClose={() => {
+            setIsSignalBudgetsModalOpen(false);
+          }}
+          onSaved={(saved: SignalBudgetValues) => {
+            setSignalBudgetValues(saved);
+            setIsSignalBudgetsModalOpen(false);
+            setBudgetRefreshToken((current: number): number => {
+              return current + 1;
+            });
+          }}
+        />
+      ) : (
+        <></>
+      )}
     </Fragment>
   );
 };

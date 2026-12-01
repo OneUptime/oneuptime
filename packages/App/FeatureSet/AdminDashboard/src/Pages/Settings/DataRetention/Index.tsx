@@ -17,6 +17,11 @@ import {
   TELEMETRY_USAGE_MAX_RETENTION_IN_DAYS,
   TELEMETRY_USAGE_MIN_RETENTION_IN_DAYS,
 } from "Common/Types/Telemetry/TelemetryUsage";
+import {
+  TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+  TELEMETRY_RETENTION_MIN_DAYS,
+} from "Common/Types/Telemetry/TelemetryRetentionLimits";
+import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryRetentionConfig";
 import React, { FunctionComponent, ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -59,6 +64,77 @@ const Settings: FunctionComponent = (): ReactElement => {
         copy={INCIDENT_RETENTION_LIMITS_COPY}
       />
       <ResolvedRecordRetentionLimitsCard copy={ALERT_RETENTION_LIMITS_COPY} />
+
+      <CardModelDetail<GlobalConfig>
+        name="Telemetry Data Retention Limits"
+        cardProps={{
+          title: t("pages.settings.dataRetention.telemetryCardTitle"),
+          description: t(
+            "pages.settings.dataRetention.telemetryCardDescription",
+          ),
+        }}
+        isEditable={true}
+        editButtonText={t("pages.settings.dataRetention.telemetryEditButton")}
+        editModalTitle={t("pages.settings.dataRetention.telemetryEditButton")}
+        formFields={[
+          {
+            field: {
+              maxTelemetryRetentionInDays: true,
+            },
+            title: "Maximum Telemetry Retention (Days)",
+            fieldType: FormFieldSchemaType.PositiveNumber,
+            required: false,
+            hideColumnDescription: true,
+            description:
+              "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.",
+            validation: {
+              minValue: TELEMETRY_RETENTION_MIN_DAYS,
+              maxValue: TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+            },
+            placeholder: "No limit",
+          },
+          {
+            field: {
+              defaultTelemetryRetentionInDays: true,
+            },
+            title: "Default Telemetry Retention (Days)",
+            fieldType: FormFieldSchemaType.PositiveNumber,
+            required: false,
+            hideColumnDescription: true,
+            description:
+              "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.",
+            validation: {
+              minValue: TELEMETRY_RETENTION_MIN_DAYS,
+              maxValue: TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+            },
+            placeholder: String(HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS),
+          },
+        ]}
+        modelDetailProps={{
+          modelType: GlobalConfig,
+          id: "model-detail-global-config-telemetry-retention-limits",
+          showDetailsInNumberOfColumns: 2,
+          fields: [
+            {
+              field: {
+                maxTelemetryRetentionInDays: true,
+              },
+              fieldType: FieldType.Number,
+              title: "Maximum Telemetry Retention (Days)",
+              placeholder: "No limit",
+            },
+            {
+              field: {
+                defaultTelemetryRetentionInDays: true,
+              },
+              fieldType: FieldType.Number,
+              title: "Default Telemetry Retention (Days)",
+              placeholder: "15 (default)",
+            },
+          ],
+          modelId: ObjectID.getZeroObjectID(),
+        }}
+      />
 
       <CardModelDetail
         name="Monitor Log Retention Settings"
