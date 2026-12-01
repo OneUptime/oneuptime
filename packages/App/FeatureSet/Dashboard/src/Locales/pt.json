@@ -70634,5 +70634,20 @@
   "Minimal": "Minimalista",
   "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "Fundo monocromático plano, bordas finas e hero editorial.",
   "Compact": "Compacto",
-  "High-density layout with tighter spacing so more services fit above the fold.": "Layout de alta densidade com espaçamento reduzido para exibir mais serviços."
+  "High-density layout with tighter spacing so more services fit above the fold.": "Layout de alta densidade com espaçamento reduzido para exibir mais serviços.",
+  "Best status": "Melhor status",
+  "Enter a whole number between 1 and 100.": "Digite um número inteiro entre 1 e 100.",
+  "Matches the healthiest status, for redundant services with automatic failover.": "Corresponde ao status mais saudável, para serviços redundantes com failover automático.",
+  "Matches the worst status of any resource or sub-group inside.": "Corresponde ao pior status de qualquer recurso ou subgrupo interno.",
+  "Offline at {{percent}}%": "Offline em {{percent}}%",
+  "Offline threshold": "Limite de offline",
+  "Partial outage": "Interrupção parcial",
+  "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.": "Porcentagem de itens monitorados (1 a 100) que devem estar offline para marcar este grupo como Offline.",
+  "Shows Degraded when some are offline, and Offline only when all are offline.": "Mostra Degradado quando alguns estão offline, e Offline apenas quando todos estão offline.",
+  "Shows Offline once a percentage are offline, and Degraded below that.": "Mostra Offline quando uma porcentagem está offline, e Degradado abaixo disso.",
+  "Shows Offline once at least {{percent}}% are offline, and Degraded below that.": "Mostra Offline quando pelo menos {{percent}}% estão offline, e Degradado abaixo disso.",
+  "Status Aggregation": "Agregação de status",
+  "Worst status": "Pior status",
+  "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" deve ser um número inteiro entre {{min}} e {{max}}.",
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent se aplica somente quando statusAggregation é {{threshold}}."
 }

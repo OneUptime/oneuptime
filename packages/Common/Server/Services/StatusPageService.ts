@@ -136,6 +136,7 @@ import {
 import StatusPageGroup from "../../Models/DatabaseModels/StatusPageGroup";
 import StatusPageGroupService from "./StatusPageGroupService";
 import StatusPageGroupTreeUtil from "../../Utils/StatusPage/GroupTree";
+import StatusPageGroupStatusAggregationUtil from "../../Utils/StatusPage/GroupStatusAggregation";
 import StatusPageReportTreeUtil, {
   StatusPageReportResourceEntry,
   StatusPageReportStructure,
@@ -3133,6 +3134,8 @@ export class Service extends ProjectReferencesService<StatusPage> {
         order: true,
         parentStatusPageGroupId: true,
         uptimePercentPrecision: true,
+        statusAggregation: true,
+        offlineThresholdPercent: true,
       },
       sort: {
         order: SortOrder.Ascending,
@@ -3432,8 +3435,9 @@ export class Service extends ProjectReferencesService<StatusPage> {
 
   /*
    * The page's overall status - its banner, its badge, its summary: the
-   * worst status among its resources, from the first of monitorStatuses
-   * (sorted by priority) up.
+   * worst status among its top-level groups (each aggregated by its own
+   * statusAggregation rule across any nested sub-groups) and its ungrouped
+   * resources, from the first of monitorStatuses (sorted by priority) up.
    *
    * A resource the page draws as Not monitored decides nothing: one in
    * notMonitoredResourceIds (FrozenMonitorResources.getNotMonitoredResourceIds),
@@ -3448,77 +3452,16 @@ export class Service extends ProjectReferencesService<StatusPage> {
     statusPageResources: Array<StatusPageResource>;
     monitorStatuses: Array<MonitorStatus>;
     monitorGroupCurrentStatuses: Dictionary<ObjectID>;
+    statusPageGroups?: Array<StatusPageGroup> | undefined;
     notMonitoredResourceIds?: NotMonitoredResourceIds | undefined;
   }): MonitorStatus | null {
-    const notMonitoredResourceIds: NotMonitoredResourceIds =
-      data.notMonitoredResourceIds || [];
-
-    const isNotMonitored: (resource: StatusPageResource) => boolean = (
-      resource: StatusPageResource,
-    ): boolean => {
-      return (
-        FrozenMonitorResources.isMonitoringOff(resource) ||
-        FrozenMonitorResources.isNotMonitored(resource, notMonitoredResourceIds)
-      );
-    };
-
-    if (
-      data.statusPageResources.length > 0 &&
-      data.statusPageResources.every(isNotMonitored)
-    ) {
-      return null;
-    }
-
-    let currentStatus: MonitorStatus | null =
-      data.monitorStatuses.length > 0 && data.monitorStatuses[0]
-        ? data.monitorStatuses[0]
-        : null;
-
-    const dict: Dictionary<number> = {};
-
-    for (const resource of data.statusPageResources) {
-      if (
-        FrozenMonitorResources.isMonitorArchived(resource) ||
-        isNotMonitored(resource)
-      ) {
-        continue;
-      }
-
-      if (resource.monitor?.currentMonitorStatusId) {
-        if (
-          !Object.keys(dict).includes(
-            resource.monitor?.currentMonitorStatusId.toString() || "",
-          )
-        ) {
-          dict[resource.monitor?.currentMonitorStatusId?.toString()] = 1;
-        } else {
-          dict[resource.monitor!.currentMonitorStatusId!.toString()]!++;
-        }
-      }
-    }
-
-    // check status of monitor groups.
-
-    for (const groupId in data.monitorGroupCurrentStatuses) {
-      const statusId: ObjectID | undefined =
-        data.monitorGroupCurrentStatuses[groupId];
-
-      if (statusId) {
-        if (!Object.keys(dict).includes(statusId.toString() || "")) {
-          dict[statusId.toString()] = 1;
-        } else {
-          dict[statusId.toString()]!++;
-        }
-      }
-    }
-
-    for (const monitorStatus of data.monitorStatuses) {
-      if (monitorStatus._id && dict[monitorStatus._id]) {
-        currentStatus = monitorStatus;
-      }
-    }
-
-    return currentStatus;
+    return StatusPageGroupStatusAggregationUtil.computeOverallMonitorStatus({
+      statusPageResources: data.statusPageResources,
+      monitorStatuses: data.monitorStatuses,
+      monitorGroupCurrentStatuses: data.monitorGroupCurrentStatuses,
+      statusPageGroups: data.statusPageGroups,
+      notMonitoredResourceIds: data.notMonitoredResourceIds,
+    });
   }
 }
 export default new Service();

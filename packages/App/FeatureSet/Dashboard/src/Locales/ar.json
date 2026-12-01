@@ -70634,5 +70634,20 @@
   "Minimal": "بسيط",
   "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "خلفية أحادية اللون مسطحة وحدود دقيقة ورأس تحريري.",
   "Compact": "مضغوط",
-  "High-density layout with tighter spacing so more services fit above the fold.": "تخطيط عالي الكثافة بمسافات أضيق لعرض المزيد من الخدمات فورًا."
+  "High-density layout with tighter spacing so more services fit above the fold.": "تخطيط عالي الكثافة بمسافات أضيق لعرض المزيد من الخدمات فورًا.",
+  "Best status": "أفضل حالة",
+  "Enter a whole number between 1 and 100.": "أدخل عددًا صحيحًا بين 1 و100.",
+  "Matches the healthiest status, for redundant services with automatic failover.": "تطابق أفضل حالة، للخدمات المتكررة ذات تجاوز الفشل التلقائي.",
+  "Matches the worst status of any resource or sub-group inside.": "تطابق أسوأ حالة لأي مورد أو مجموعة فرعية بالداخل.",
+  "Offline at {{percent}}%": "غير متصل عند {{percent}}%",
+  "Offline threshold": "حد عدم الاتصال",
+  "Partial outage": "انقطاع جزئي",
+  "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.": "النسبة المئوية للعناصر المراقبة (1 إلى 100) التي يجب أن تكون غير متصلة لتمييز هذه المجموعة بأنها غير متصلة.",
+  "Shows Degraded when some are offline, and Offline only when all are offline.": "يعرض متدهور عندما يكون بعضها غير متصل، وغير متصل فقط عندما يكون الجميع غير متصل.",
+  "Shows Offline once a percentage are offline, and Degraded below that.": "يعرض غير متصل بمجرد أن تكون نسبة مئوية غير متصلة، ومتدهور أقل من ذلك.",
+  "Shows Offline once at least {{percent}}% are offline, and Degraded below that.": "يعرض غير متصل بمجرد أن يكون ما لا يقل عن {{percent}}% غير متصل، ومتدهور أقل من ذلك.",
+  "Status Aggregation": "تجميع الحالة",
+  "Worst status": "أسوأ حالة",
+  "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "يجب أن يكون offlineThresholdPercent \"{{value}}\" عددًا صحيحًا بين {{min}} و{{max}}.",
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "ينطبق offlineThresholdPercent فقط عندما يكون statusAggregation هو {{threshold}}."
 }

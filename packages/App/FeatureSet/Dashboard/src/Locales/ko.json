@@ -70634,5 +70634,20 @@
   "Minimal": "미니멀",
   "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "깔끔한 단색 캔버스, 가는 테두리, 간결한 에디토리얼 히어로.",
   "Compact": "컴팩트",
-  "High-density layout with tighter spacing so more services fit above the fold.": "여백을 줄인 고밀도 레이아웃으로 더 많은 서비스를 한눈에 표시."
+  "High-density layout with tighter spacing so more services fit above the fold.": "여백을 줄인 고밀도 레이아웃으로 더 많은 서비스를 한눈에 표시.",
+  "Best status": "최상 상태",
+  "Enter a whole number between 1 and 100.": "1에서 100 사이의 정수를 입력하세요.",
+  "Matches the healthiest status, for redundant services with automatic failover.": "자동 장애 조치가 있는 이중화 서비스에 대해 가장 정상적인 상태와 일치합니다.",
+  "Matches the worst status of any resource or sub-group inside.": "내부 리소스 또는 하위 그룹 중 가장 나쁜 상태와 일치합니다.",
+  "Offline at {{percent}}%": "{{percent}}%에서 오프라인",
+  "Offline threshold": "오프라인 임계값",
+  "Partial outage": "부분 장애",
+  "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.": "이 그룹을 오프라인으로 표시하기 위해 오프라인이어야 하는 모니터링 항목의 백분율(1~100).",
+  "Shows Degraded when some are offline, and Offline only when all are offline.": "일부가 오프라인이면 성능 저하를 표시하고, 모두 오프라인일 때만 오프라인을 표시합니다.",
+  "Shows Offline once a percentage are offline, and Degraded below that.": "일정 비율이 오프라인이면 오프라인을 표시하고, 그 미만이면 성능 저하를 표시합니다.",
+  "Shows Offline once at least {{percent}}% are offline, and Degraded below that.": "최소 {{percent}}%가 오프라인이면 오프라인을 표시하고, 그 미만이면 성능 저하를 표시합니다.",
+  "Status Aggregation": "상태 집계",
+  "Worst status": "최악 상태",
+  "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\"는 {{min}}에서 {{max}} 사이의 정수여야 합니다.",
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent는 statusAggregation이 {{threshold}}인 경우에만 적용됩니다."
 }

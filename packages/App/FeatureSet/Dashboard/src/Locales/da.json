@@ -70634,5 +70634,20 @@
   "Minimal": "Minimalistisk",
   "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "Ren flad monokrom baggrund, skarpe tynde linjer og redaktionel hero.",
   "Compact": "Kompakt",
-  "High-density layout with tighter spacing so more services fit above the fold.": "Høj tæthed med strammere afstand, så flere tjenester ses med det samme."
+  "High-density layout with tighter spacing so more services fit above the fold.": "Høj tæthed med strammere afstand, så flere tjenester ses med det samme.",
+  "Best status": "Bedste status",
+  "Enter a whole number between 1 and 100.": "Indtast et heltal mellem 1 og 100.",
+  "Matches the healthiest status, for redundant services with automatic failover.": "Matcher den sundeste status, til redundante tjenester med automatisk failover.",
+  "Matches the worst status of any resource or sub-group inside.": "Matcher den værste status for enhver ressource eller undergruppe indeni.",
+  "Offline at {{percent}}%": "Offline ved {{percent}}%",
+  "Offline threshold": "Offline-tærskel",
+  "Partial outage": "Delvist nedbrud",
+  "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.": "Procentdel af overvågede elementer (1 til 100), der skal være offline for at markere denne gruppe som Offline.",
+  "Shows Degraded when some are offline, and Offline only when all are offline.": "Viser Forringet, når nogle er offline, og Offline kun når alle er offline.",
+  "Shows Offline once a percentage are offline, and Degraded below that.": "Viser Offline, når en procentdel er offline, og Forringet derunder.",
+  "Shows Offline once at least {{percent}}% are offline, and Degraded below that.": "Viser Offline, når mindst {{percent}}% er offline, og Forringet derunder.",
+  "Status Aggregation": "Statusaggregering",
+  "Worst status": "Værste status",
+  "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" skal være et heltal mellem {{min}} og {{max}}.",
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent gælder kun, når statusAggregation er {{threshold}}."
 }

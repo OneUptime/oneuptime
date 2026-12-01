@@ -315,6 +315,8 @@ describe("the group fetch", () => {
     ["parentStatusPageGroupId"],
     ["isExpandedByDefault"],
     ["showUptimePercent"],
+    ["statusAggregation"],
+    ["offlineThresholdPercent"],
     ["viewMode"],
     ["rowAxisLabel"],
     ["columnAxisLabel"],
@@ -846,7 +848,7 @@ describe("the group form survived the merge intact", () => {
     ).toBe(5);
     expect(
       groupForm.split("collapsibleSection: advancedSection,").length - 1,
-    ).toBe(5);
+    ).toBe(7);
     expect(groupForm).not.toContain("stepId");
   });
 
@@ -861,6 +863,8 @@ describe("the group form survived the merge intact", () => {
     ["columnAxisLabel"],
     ["columnAxisValues"],
     ["showCurrentStatus"],
+    ["statusAggregation"],
+    ["offlineThresholdPercent"],
     ["showUptimePercent"],
     ["uptimePercentPrecision"],
   ])("keeps the %s field", (field: string) => {
