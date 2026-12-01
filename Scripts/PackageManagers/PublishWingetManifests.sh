@@ -32,10 +32,11 @@
 #
 # winget-pkgs takes a pull request from a fork; Microsoft's checks validate it
 # and a moderator or a bot merges it. Nothing is cloned: winget-pkgs is
-# several gigabytes. The branch is made in the fork at winget-pkgs' newest
-# commit (a fork shares its parent's objects), the manifests are committed to
-# it through the API, and the pull request is opened from it, as GoReleaser
-# itself does.
+# several gigabytes. The fork's master is synced with winget-pkgs' first
+# (GitHub's "Sync fork"), and the branch is made in the fork at it, so it
+# starts at winget-pkgs' newest commit, one the fork itself has; the
+# manifests are committed to it through the API, and the pull request is
+# opened from it, as GoReleaser itself does.
 #
 # A version winget-pkgs already has, or one with a pull request open, is
 # left alone, so a re-run opens nothing twice. Only a clean 404 counts as
@@ -350,9 +351,38 @@ else
 	TITLE="New package: $PACKAGE_ID version $VERSION"
 fi
 
-# set_branch: the branch, at winget-pkgs' newest commit ($BASE). One left by a
-# run that stopped before its pull request is moved there too, so it carries
-# only this commit. GitHub can refuse this for a moment: on 14.0.93's release
+# sync_fork: the fork's $UPSTREAM_BRANCH fast-forwarded to winget-pkgs' (POST
+# merge-upstream, as `gh repo sync` does), so the branch can be made at a
+# commit the fork has. Made at winget-pkgs' newest commit straight, a commit
+# only the parent had, the branch was refused with "Not Found (HTTP 404)" on
+# every release from 14.0.105 (2026-11-09) on, whatever the token - an
+# admin's with the repo scope too - while one at the fork's own newest commit
+# was made at once (#6417). A sync GitHub refuses for a moment is asked again,
+# up to four times; one it cannot make - the fork's branch has commits of its
+# own (HTTP 409), or nothing in common with the parent's (HTTP 422) - stops
+# the job at once, saying how to sync it by hand.
+sync_fork() {
+	local out status attempt=1
+	while true; do
+		status=0
+		out="$(gh api --method POST "repos/$FORK/merge-upstream" \
+			-f branch="$UPSTREAM_BRANCH" 2>&1 >/dev/null)" || status=$?
+		if ((status == 0)); then
+			return 0
+		fi
+		if grep -qE "HTTP (409|422)" <<<"$out" || ((attempt >= 4)); then
+			fail "could not sync $FORK's $UPSTREAM_BRANCH with $UPSTREAM: $out. Sync it by hand (gh repo sync $FORK --source $UPSTREAM --branch $UPSTREAM_BRANCH), then re-run this job."
+		fi
+		echo "Syncing $FORK's $UPSTREAM_BRANCH with $UPSTREAM failed (attempt $attempt of 4); asking again. GitHub said: $out" >&2
+		sleep $((attempt * ${WINGET_RETRY_DELAY_SECONDS:-15}))
+		attempt=$((attempt + 1))
+	done
+}
+
+# set_branch: the branch, at the fork's synced $UPSTREAM_BRANCH ($BASE:
+# winget-pkgs' newest commit when it was synced). One left by a run that
+# stopped before its pull request is moved there too, so it carries only
+# this commit. GitHub can refuse this for a moment: on 14.0.93's release
 # (2026-10-27) it answered "Reference update failed (HTTP 422)" to the
 # branch's creation, and the fork had the commit when it was looked at
 # again. So it is asked up to four times, as exists() asks, looking each time
@@ -372,7 +402,7 @@ set_branch() {
 			return 0
 		fi
 		if ((attempt >= 4)); then
-			fail "could not point $FORK's $BRANCH at $UPSTREAM's $BASE: $out"
+			fail "could not point $FORK's $BRANCH at $BASE, its $UPSTREAM_BRANCH synced with $UPSTREAM: $out"
 		fi
 		echo "Pointing $FORK's $BRANCH at $BASE failed (attempt $attempt of 4); asking again. GitHub said: $out" >&2
 		sleep $((attempt * ${WINGET_RETRY_DELAY_SECONDS:-15}))
@@ -380,7 +410,8 @@ set_branch() {
 	done
 }
 
-BASE="$(gh api "repos/$UPSTREAM/git/ref/heads/$UPSTREAM_BRANCH" --jq .object.sha)"
+sync_fork
+BASE="$(gh api "repos/$FORK/git/ref/heads/$UPSTREAM_BRANCH" --jq .object.sha)"
 set_branch
 
 for manifest in "${MANIFESTS[@]}"; do
