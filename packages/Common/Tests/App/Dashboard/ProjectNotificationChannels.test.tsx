@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -732,7 +733,7 @@ describe("one answer for everything on screen", () => {
   });
 
   test("useProjectNotificationChannels(false) does not fetch until enabled becomes true", async () => {
-    const fetcher: jest.Mock = jest.fn(
+    const fetcher: Mock<() => Promise<EnabledProjectChannels>> = jest.fn(
       async (): Promise<EnabledProjectChannels> => {
         return ALL_ON;
       },
