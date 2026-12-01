@@ -70649,5 +70649,18 @@
   "Status Aggregation": "تجمیع وضعیت",
   "Worst status": "بدترین وضعیت",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "مقدار offlineThresholdPercent \"{{value}}\" باید یک عدد صحیح بین {{min}} و {{max}} باشد.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent فقط زمانی اعمال می‌شود که statusAggregation برابر {{threshold}} باشد."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent فقط زمانی اعمال می‌شود که statusAggregation برابر {{threshold}} باشد.",
+  "Added by admin · Unverified": "افزوده‌شده توسط مدیر · تأییدنشده",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "یک مدیر این شماره تلفن را اضافه کرده است. برای تأیید آن کد تأیید را وارد کنید یا اگر غیرمنتظره است آن را حذف کنید.",
+  "Notification method updated": "روش اعلان به‌روزرسانی شد",
+  "Added by admin · Active (Unverified)": "افزوده‌شده توسط مدیر · فعال (تأییدنشده)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "بر اساس سیاست سرور خودمیزبان شما، دریافت هشدارهای کشیک پیش از تأیید مجاز است.",
+  "Added by admin · Waiting for {{name}} to verify": "افزوده‌شده توسط مدیر · در انتظار تأیید {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "سرور شما اجازه می‌دهد شماره‌های پیامک و تماس افزوده‌شده توسط مدیر پیش از تأیید، با برچسب تأییدنشده اعلان‌های کشیک را دریافت کنند. ایمیل و واتس‌اپ همچنان منتظر تأیید {{name}} هستند. دستگاه‌های پوش، تلگرام و وب‌هوک‌ها باید توسط {{name}} در دستگاه خودش تنظیم شوند.",
+  "Replace {{methodType}} method": "جایگزینی روش {{methodType}}",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "جایگزین {{identifier}} می‌شود و قوانین اعلان موجود {{name}} را به مقدار جدید هدایت می‌کند. ایمیلی درباره این تغییر برای {{name}} ارسال می‌شود.",
+  "New phone number": "شماره تلفن جدید",
+  "New email address": "نشانی ایمیل جدید",
+  "Include the country code, for example +15551234567.": "کد کشور را وارد کنید، برای نمونه +15551234567.",
+  "Enter the replacement email address.": "نشانی ایمیل جایگزین را وارد کنید."
 }

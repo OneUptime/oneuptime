@@ -70649,5 +70649,18 @@
   "Status Aggregation": "ステータス集約",
   "Worst status": "最悪のステータス",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" は {{min}} から {{max}} の間の整数である必要があります。",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent は statusAggregation が {{threshold}} の場合にのみ適用されます。"
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent は statusAggregation が {{threshold}} の場合にのみ適用されます。",
+  "Added by admin · Unverified": "管理者が追加 · 未確認",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "管理者がこの電話番号を追加しました。確認コードを入力して認証するか、心当たりがない場合は削除してください。",
+  "Notification method updated": "通知方法を更新しました",
+  "Added by admin · Active (Unverified)": "管理者が追加 · 有効（未確認）",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "セルフホストサーバーのポリシーにより、認証前でもオンコール通知を受信できます。",
+  "Added by admin · Waiting for {{name}} to verify": "管理者が追加 · {{name}} による確認待ち",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "このサーバーでは、管理者が追加した SMS および通話番号について、未確認の表示のまま認証前からオンコール通知を受信できます。メールと WhatsApp は引き続き {{name}} による確認が必要です。プッシュ通知デバイス、Telegram、Webhook は {{name}} が自身の端末で設定する必要があります。",
+  "Replace {{methodType}} method": "{{methodType}} の通知方法を置き換える",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "{{identifier}} を置き換え、{{name}} の既存の通知ルールを新しい値に向けます。この変更については {{name}} にメールで通知されます。",
+  "New phone number": "新しい電話番号",
+  "New email address": "新しいメールアドレス",
+  "Include the country code, for example +15551234567.": "国番号を含めてください（例: +15551234567）。",
+  "Enter the replacement email address.": "置き換えるメールアドレスを入力してください。"
 }

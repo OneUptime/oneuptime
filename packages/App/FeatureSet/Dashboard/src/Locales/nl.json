@@ -70649,5 +70649,18 @@
   "Status Aggregation": "Statusaggregatie",
   "Worst status": "Slechtste status",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" moet een geheel getal tussen {{min}} en {{max}} zijn.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent geldt alleen wanneer statusAggregation {{threshold}} is."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent geldt alleen wanneer statusAggregation {{threshold}} is.",
+  "Added by admin · Unverified": "Toegevoegd door beheerder · Niet geverifieerd",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "Een beheerder heeft dit telefoonnummer toegevoegd. Voer de verificatiecode in om het te bevestigen of verwijder het als dit onverwacht is.",
+  "Notification method updated": "Meldingsmethode bijgewerkt",
+  "Added by admin · Active (Unverified)": "Toegevoegd door beheerder · Actief (Niet geverifieerd)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Mag volgens het self-hosted beleid van uw server al oproepmeldingen ontvangen vóór verificatie.",
+  "Added by admin · Waiting for {{name}} to verify": "Toegevoegd door beheerder · Wacht op verificatie door {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Uw server staat toe dat door beheerders toegevoegde sms- en belnummers al oproepmeldingen ontvangen vóór verificatie, met het label niet geverifieerd. E-mail en WhatsApp wachten nog steeds op verificatie door {{name}}. Push-apparaten, Telegram en webhooks moet {{name}} op het eigen apparaat instellen.",
+  "Replace {{methodType}} method": "{{methodType}}-methode vervangen",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Vervangt {{identifier}} en laat de bestaande meldingsregels van {{name}} naar de nieuwe waarde verwijzen. {{name}} ontvangt een e-mail over deze wijziging.",
+  "New phone number": "Nieuw telefoonnummer",
+  "New email address": "Nieuw e-mailadres",
+  "Include the country code, for example +15551234567.": "Vermeld de landcode, bijvoorbeeld +15551234567.",
+  "Enter the replacement email address.": "Voer het vervangende e-mailadres in."
 }

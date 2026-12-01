@@ -70649,5 +70649,18 @@
   "Status Aggregation": "Agrégation du statut",
   "Worst status": "Pire statut",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" doit être un nombre entier entre {{min}} et {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent s'applique uniquement lorsque statusAggregation est {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent s'applique uniquement lorsque statusAggregation est {{threshold}}.",
+  "Added by admin · Unverified": "Ajouté par l'administrateur · Non vérifié",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "Un administrateur a ajouté ce numéro de téléphone. Saisissez le code de vérification pour le confirmer, ou supprimez-le s'il est inattendu.",
+  "Notification method updated": "Méthode de notification mise à jour",
+  "Added by admin · Active (Unverified)": "Ajouté par l'administrateur · Actif (Non vérifié)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Autorisé à recevoir des alertes d'astreinte avant vérification selon la politique auto-hébergée de votre serveur.",
+  "Added by admin · Waiting for {{name}} to verify": "Ajouté par l'administrateur · En attente de vérification par {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Votre serveur autorise les numéros SMS et d'appel ajoutés par un administrateur à recevoir des notifications d'astreinte avant vérification tout en restant indiqués comme non vérifiés. Les e-mails et WhatsApp attendent toujours la vérification de {{name}}. Les appareils push, Telegram et les webhooks doivent être configurés par {{name}} sur son propre appareil.",
+  "Replace {{methodType}} method": "Remplacer la méthode {{methodType}}",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Remplace {{identifier}} et conserve les règles de notification existantes de {{name}} pointant vers la nouvelle valeur. {{name}} est averti par e-mail de ce changement.",
+  "New phone number": "Nouveau numéro de téléphone",
+  "New email address": "Nouvelle adresse e-mail",
+  "Include the country code, for example +15551234567.": "Indiquez l'indicatif du pays, par exemple +15551234567.",
+  "Enter the replacement email address.": "Saisissez l'adresse e-mail de remplacement."
 }

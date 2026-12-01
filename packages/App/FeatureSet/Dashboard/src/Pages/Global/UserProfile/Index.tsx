@@ -19,6 +19,9 @@ import ProductFeedback, {
 import { ProductFeedbackSettings } from "Common/Types/ProductFeedback/ProductFeedback";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
 import UserUtil from "Common/UI/Utils/User";
 import User from "Common/Models/DatabaseModels/User";
@@ -185,6 +188,18 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
           {
             field: {
+              companyPhoneNumber: true,
+            },
+            fieldType: FormFieldSchemaType.Phone,
+            placeholder: "+14155550100",
+            readsLeftToRight: true,
+            description:
+              "Contact phone number shown on your profile. On-call SMS and Call numbers are managed under Notification Methods.",
+            required: false,
+            title: "Phone Number",
+          },
+          {
+            field: {
               timezone: true,
             },
             fieldType: FormFieldSchemaType.Dropdown,
@@ -258,6 +273,43 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       });
                     }}
                   />
+                );
+              },
+            },
+            {
+              field: {
+                companyPhoneNumber: true,
+              },
+              title: "Phone Number",
+              fieldType: FieldType.Element,
+              getElement: (user: User) => {
+                if (!user.companyPhoneNumber) {
+                  return (
+                    <p
+                      className="text-gray-500"
+                      data-testid="user-profile-phone-not-set"
+                    >
+                      {translator.translateText("No phone number added")}
+                    </p>
+                  );
+                }
+
+                return (
+                  <div
+                    className="flex flex-wrap items-center gap-2"
+                    data-testid="user-profile-phone"
+                  >
+                    <PhoneNumberText
+                      phoneNumber={user.companyPhoneNumber.toString()}
+                    />
+                    {user.isCompanyPhoneNumberAddedByAdmin ? (
+                      <Pill
+                        text="Added by admin"
+                        tone={PillTone.Info}
+                        tooltip="This phone number was entered on your profile by an administrator."
+                      />
+                    ) : null}
+                  </div>
                 );
               },
             },
@@ -341,6 +393,7 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
           selectMoreFields: {
             newUnverifiedTemporaryEmail: true,
             newUnverifiedTemporaryEmailExpires: true,
+            isCompanyPhoneNumberAddedByAdmin: true,
           },
           modelId: UserUtil.getUserId(),
         }}

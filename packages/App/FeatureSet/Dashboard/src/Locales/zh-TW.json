@@ -70649,5 +70649,18 @@
   "Status Aggregation": "狀態彙總",
   "Worst status": "最差狀態",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" 必須是 {{min}} 到 {{max}} 之間的整數。",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent 僅在 statusAggregation 為 {{threshold}} 時適用。"
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent 僅在 statusAggregation 為 {{threshold}} 時適用。",
+  "Added by admin · Unverified": "管理員新增 · 未驗證",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "管理員新增了此電話號碼。請輸入驗證碼進行確認，若非預期請將其移除。",
+  "Notification method updated": "通知方式已更新",
+  "Added by admin · Active (Unverified)": "管理員新增 · 已啟用（未驗證）",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "根據您自託管伺服器的政策，允許在驗證前接收值班告警。",
+  "Added by admin · Waiting for {{name}} to verify": "管理員新增 · 等待 {{name}} 驗證",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "您的伺服器允許管理員新增的簡訊與電話號碼在驗證前接收值班通知，同時標示為未驗證。電子郵件與 WhatsApp 仍需等待 {{name}} 驗證。推播裝置、Telegram 與 Webhook 須由 {{name}} 在自己的裝置上設定。",
+  "Replace {{methodType}} method": "替換 {{methodType}} 方式",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "將替換 {{identifier}}，並保持 {{name}} 現有的通知規則指向新值。系統會向 {{name}} 寄送電子郵件通知此變更。",
+  "New phone number": "新電話號碼",
+  "New email address": "新電子郵件地址",
+  "Include the country code, for example +15551234567.": "請包含國碼，例如 +15551234567。",
+  "Enter the replacement email address.": "輸入要替換的電子郵件地址。"
 }

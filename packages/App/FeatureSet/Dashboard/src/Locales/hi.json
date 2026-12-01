@@ -70649,5 +70649,18 @@
   "Status Aggregation": "स्थिति एकत्रीकरण",
   "Worst status": "सबसे खराब स्थिति",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" {{min}} और {{max}} के बीच एक पूर्ण संख्या होनी चाहिए।",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent केवल तभी लागू होता है जब statusAggregation {{threshold}} हो।"
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent केवल तभी लागू होता है जब statusAggregation {{threshold}} हो।",
+  "Added by admin · Unverified": "व्यवस्थापक द्वारा जोड़ा गया · असत्यापित",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "एक व्यवस्थापक ने यह फ़ोन नंबर जोड़ा है। इसकी पुष्टि करने के लिए सत्यापन कोड दर्ज करें, या अनपेक्षित होने पर इसे हटा दें।",
+  "Notification method updated": "सूचना विधि अपडेट की गई",
+  "Added by admin · Active (Unverified)": "व्यवस्थापक द्वारा जोड़ा गया · सक्रिय (असत्यापित)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "आपके सर्वर की सेल्फ़-होस्टेड नीति के तहत सत्यापन से पहले ऑन-कॉल अलर्ट प्राप्त करने की अनुमति है।",
+  "Added by admin · Waiting for {{name}} to verify": "व्यवस्थापक द्वारा जोड़ा गया · {{name}} के सत्यापन की प्रतीक्षा",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "आपका सर्वर व्यवस्थापक द्वारा जोड़े गए SMS और कॉल नंबरों को असत्यापित चिह्नित रहते हुए सत्यापन से पहले ऑन-कॉल सूचनाएँ प्राप्त करने की अनुमति देता है। ईमेल और WhatsApp को अभी भी {{name}} के सत्यापन की आवश्यकता है। पुश डिवाइस, Telegram और वेबहुक {{name}} को अपने स्वयं के डिवाइस पर सेट करने होंगे।",
+  "Replace {{methodType}} method": "{{methodType}} विधि बदलें",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "{{identifier}} को बदलता है और {{name}} के मौजूदा सूचना नियमों को नए मान की ओर निर्देशित रखता है। {{name}} को इस बदलाव के बारे में ईमेल भेजा जाता है।",
+  "New phone number": "नया फ़ोन नंबर",
+  "New email address": "नया ईमेल पता",
+  "Include the country code, for example +15551234567.": "देश का कोड शामिल करें, उदाहरण के लिए +15551234567।",
+  "Enter the replacement email address.": "प्रतिस्थापन ईमेल पता दर्ज करें।"
 }

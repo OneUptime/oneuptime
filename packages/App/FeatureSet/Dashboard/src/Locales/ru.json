@@ -70649,5 +70649,18 @@
   "Status Aggregation": "Агрегация статусов",
   "Worst status": "Худший статус",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" должно быть целым числом от {{min}} до {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent применяется только если statusAggregation равно {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent применяется только если statusAggregation равно {{threshold}}.",
+  "Added by admin · Unverified": "Добавлено администратором · Не подтверждено",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "Администратор добавил этот номер телефона. Введите код подтверждения для его подтверждения или удалите номер, если вы не ожидали его добавления.",
+  "Notification method updated": "Способ уведомления обновлён",
+  "Added by admin · Active (Unverified)": "Добавлено администратором · Активно (Не подтверждено)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Разрешено получать оповещения о дежурстве до подтверждения согласно политике вашего собственного сервера.",
+  "Added by admin · Waiting for {{name}} to verify": "Добавлено администратором · Ожидает подтверждения от {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Ваш сервер разрешает номерам SMS и звонков, добавленным администратором, получать оповещения о дежурстве до подтверждения с пометкой «Не подтверждено». Электронная почта и WhatsApp по-прежнему ожидают подтверждения от {{name}}. Push-устройства, Telegram и вебхуки {{name}} должен настроить на собственном устройстве.",
+  "Replace {{methodType}} method": "Заменить способ {{methodType}}",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Заменяет {{identifier}} и перенаправляет существующие правила уведомлений пользователя {{name}} на новое значение. Пользователю {{name}} будет отправлено письмо об этом изменении.",
+  "New phone number": "Новый номер телефона",
+  "New email address": "Новый адрес электронной почты",
+  "Include the country code, for example +15551234567.": "Укажите код страны, например +15551234567.",
+  "Enter the replacement email address.": "Введите новый адрес электронной почты."
 }

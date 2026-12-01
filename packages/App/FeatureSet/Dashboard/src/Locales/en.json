@@ -70649,5 +70649,18 @@
   "Status Aggregation": "Status Aggregation",
   "Worst status": "Worst status",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent only applies when statusAggregation is {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.",
+  "Added by admin · Unverified": "Added by admin · Unverified",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.",
+  "Notification method updated": "Notification method updated",
+  "Added by admin · Active (Unverified)": "Added by admin · Active (Unverified)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Allowed to receive on-call alerts before verification under your server's self-hosted policy.",
+  "Added by admin · Waiting for {{name}} to verify": "Added by admin · Waiting for {{name}} to verify",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.",
+  "Replace {{methodType}} method": "Replace {{methodType}} method",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.",
+  "New phone number": "New phone number",
+  "New email address": "New email address",
+  "Include the country code, for example +15551234567.": "Include the country code, for example +15551234567.",
+  "Enter the replacement email address.": "Enter the replacement email address."
 }

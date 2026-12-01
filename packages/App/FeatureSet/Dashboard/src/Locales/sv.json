@@ -70649,5 +70649,18 @@
   "Status Aggregation": "Statusaggregering",
   "Worst status": "Sämsta status",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" måste vara ett heltal mellan {{min}} och {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent gäller bara när statusAggregation är {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent gäller bara när statusAggregation är {{threshold}}.",
+  "Added by admin · Unverified": "Tillagd av administratör · Ej verifierad",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "En administratör lade till detta telefonnummer. Ange verifieringskoden för att bekräfta det, eller ta bort det om det är oväntat.",
+  "Notification method updated": "Aviseringsmetod uppdaterad",
+  "Added by admin · Active (Unverified)": "Tillagd av administratör · Aktiv (Ej verifierad)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Tillåten att ta emot jourlarm före verifiering enligt serverns egenhostade policy.",
+  "Added by admin · Waiting for {{name}} to verify": "Tillagd av administratör · Väntar på verifiering av {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Din server tillåter att SMS- och samtalsnummer som lagts till av administratörer tar emot jouraviseringar före verifiering, märkta som ej verifierade. E-post och WhatsApp väntar fortfarande på verifiering av {{name}}. Push-enheter, Telegram och webhooks måste konfigureras av {{name}} på den egna enheten.",
+  "Replace {{methodType}} method": "Ersätt {{methodType}}-metod",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Ersätter {{identifier}} och låter {{name}}s befintliga aviseringsregler peka på det nya värdet. {{name}} får ett e-postmeddelande om denna ändring.",
+  "New phone number": "Nytt telefonnummer",
+  "New email address": "Ny e-postadress",
+  "Include the country code, for example +15551234567.": "Inkludera landskoden, till exempel +15551234567.",
+  "Enter the replacement email address.": "Ange den nya e-postadressen."
 }

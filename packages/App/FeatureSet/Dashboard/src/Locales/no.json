@@ -70649,5 +70649,18 @@
   "Status Aggregation": "Statusaggregering",
   "Worst status": "Dårligste status",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" må være et heltall mellom {{min}} og {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent gjelder bare når statusAggregation er {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent gjelder bare når statusAggregation er {{threshold}}.",
+  "Added by admin · Unverified": "Lagt til av administrator · Ikke bekreftet",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "En administrator la til dette telefonnummeret. Skriv inn bekreftelseskoden for å bekrefte det, eller fjern det hvis det er uventet.",
+  "Notification method updated": "Varslingsmetode oppdatert",
+  "Added by admin · Active (Unverified)": "Lagt til av administrator · Aktiv (Ikke bekreftet)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Tillatt å motta vaktvarsler før bekreftelse under serverens selvhostede policy.",
+  "Added by admin · Waiting for {{name}} to verify": "Lagt til av administrator · Venter på bekreftelse fra {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Serveren din tillater at SMS- og anropsnumre lagt til av administratorer mottar vaktvarsler før bekreftelse, merket som ikke bekreftet. E-post og WhatsApp venter fortsatt på bekreftelse fra {{name}}. Push-enheter, Telegram og webhooks må settes opp av {{name}} på egen enhet.",
+  "Replace {{methodType}} method": "Erstatt {{methodType}}-metode",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Erstatter {{identifier}} og beholder {{name}}s eksisterende varslingsregler rettet mot den nye verdien. {{name}} får en e-post om denne endringen.",
+  "New phone number": "Nytt telefonnummer",
+  "New email address": "Ny e-postadresse",
+  "Include the country code, for example +15551234567.": "Ta med landskoden, for eksempel +15551234567.",
+  "Enter the replacement email address.": "Skriv inn den nye e-postadressen."
 }

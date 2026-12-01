@@ -70649,5 +70649,18 @@
   "Status Aggregation": "تجميع الحالة",
   "Worst status": "أسوأ حالة",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "يجب أن يكون offlineThresholdPercent \"{{value}}\" عددًا صحيحًا بين {{min}} و{{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "ينطبق offlineThresholdPercent فقط عندما يكون statusAggregation هو {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "ينطبق offlineThresholdPercent فقط عندما يكون statusAggregation هو {{threshold}}.",
+  "Added by admin · Unverified": "أضافه المسؤول · غير مؤكد",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "أضاف أحد المسؤولين رقم الهاتف هذا. أدخل رمز التحقق لتأكيده أو أزله إذا كان غير متوقع.",
+  "Notification method updated": "تم تحديث وسيلة الإشعار",
+  "Added by admin · Active (Unverified)": "أضافه المسؤول · نشط (غير مؤكد)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "يُسمح باستلام تنبيهات المناوبة قبل التحقق وفق سياسة خادمك المستضاف ذاتياً.",
+  "Added by admin · Waiting for {{name}} to verify": "أضافه المسؤول · بانتظار تحقق {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "يسمح خادمك لأرقام الرسائل النصية والمكالمات التي أضافها المسؤول باستلام إشعارات المناوبة قبل التحقق مع بقائها موسومة كغير مؤكدة. لا يزال البريد الإلكتروني وواتساب بانتظار تحقق {{name}}. يجب على {{name}} إعداد أجهزة الإشعارات الفورية وتيليجرام والويب هوك على جهازه الخاص.",
+  "Replace {{methodType}} method": "استبدال وسيلة {{methodType}}",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "يستبدل {{identifier}} ويُبقي قواعد الإشعارات الحالية الخاصة بـ {{name}} موجّهة إلى القيمة الجديدة. سيُرسل بريد إلكتروني إلى {{name}} حول هذا التغيير.",
+  "New phone number": "رقم هاتف جديد",
+  "New email address": "عنوان بريد إلكتروني جديد",
+  "Include the country code, for example +15551234567.": "أدرج رمز الدولة، على سبيل المثال +15551234567.",
+  "Enter the replacement email address.": "أدخل عنوان البريد الإلكتروني البديل."
 }

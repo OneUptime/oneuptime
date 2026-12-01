@@ -70649,5 +70649,18 @@
   "Status Aggregation": "Agregación de estado",
   "Worst status": "Peor estado",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" debe ser un número entero entre {{min}} y {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent solo se aplica cuando statusAggregation es {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent solo se aplica cuando statusAggregation es {{threshold}}.",
+  "Added by admin · Unverified": "Añadido por un administrador · Sin verificar",
+  "An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected.": "Un administrador añadió este número de teléfono. Introduce el código de verificación para confirmarlo o elimínalo si es inesperado.",
+  "Notification method updated": "Método de notificación actualizado",
+  "Added by admin · Active (Unverified)": "Añadido por un administrador · Activo (Sin verificar)",
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.": "Autorizado a recibir alertas de guardia antes de la verificación según la política autohospedada de tu servidor.",
+  "Added by admin · Waiting for {{name}} to verify": "Añadido por un administrador · Esperando verificación de {{name}}",
+  "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.": "Tu servidor permite que los números de SMS y llamadas añadidos por administradores reciban notificaciones de guardia antes de verificarse, marcados como sin verificar. El correo electrónico y WhatsApp siguen esperando la verificación de {{name}}. Los dispositivos push, Telegram y los webhooks debe configurarlos {{name}} en su propio dispositivo.",
+  "Replace {{methodType}} method": "Reemplazar método de {{methodType}}",
+  "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.": "Reemplaza {{identifier}} y mantiene las reglas de notificación existentes de {{name}} apuntando al nuevo valor. Se enviará un correo electrónico a {{name}} sobre este cambio.",
+  "New phone number": "Nuevo número de teléfono",
+  "New email address": "Nueva dirección de correo electrónico",
+  "Include the country code, for example +15551234567.": "Incluye el código de país, por ejemplo +15551234567.",
+  "Enter the replacement email address.": "Introduce la dirección de correo electrónico de reemplazo."
 }
