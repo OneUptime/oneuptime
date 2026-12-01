@@ -581,6 +581,22 @@ namespaceFilters:
       scopes: [podLogs]
 ```
 
+To skip single pods rather than a namespace, annotate their pod template
+`oneuptime.com/pod-logs: "false"`. The agent then leaves their stdout and
+stderr alone in both log modes (the node collector drops their records
+before they leave the node; the log tailer opens no stream), and keeps their
+eBPF traces, metrics and Kubernetes events. Only the value `"false"` counts.
+The OneUptime chart annotates its own pods this way while
+`openTelemetryExporter` sends their logs (`openTelemetryExporter.skipAgentPodLogs`).
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
 ### Continuous profiling (`profiling.*`) — off by default
 
 A separate DaemonSet runs the [`otelcol-ebpf-profiler`](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) distribution — the same OTel project that produces the OBI auto-instrumentation, with a different build of the collector that bundles the [OpenTelemetry eBPF Profiler receiver](https://github.com/open-telemetry/opentelemetry-ebpf-profiler). It samples stacks at 19Hz across every supported runtime (Go, Java, .NET, Python, Ruby, Node, PHP, Perl, C/C++, Rust) and ships OTLP profiles directly to OneUptime (the in-cluster collector has no profiles pipeline, so they do not go through it).

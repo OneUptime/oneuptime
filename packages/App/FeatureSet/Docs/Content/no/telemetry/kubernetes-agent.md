@@ -461,6 +461,22 @@ Legg disse områdene til en regel for også å filtrere målinger eller spenn me
 
 Kubernetes-hendelser filtreres ikke etter navnerom i agenten: den sender alle, også de fra systemnavnerom. For å droppe noen, bruk **Logger → Innstillinger → Drop-filtre** i OneUptime, som kan samsvare med `k8s.namespace.name` til en hendelse.
 
+### Hoppe over loggene til en pod
+
+En pod som selv sender loggene sine over OTLP, skriver dem også til stdout, så agenten ville sende hver linje en gang til: uten trace-ID-en, med en alvorlighetsgrad gjettet ut fra strømmen og under navnet på arbeidslasten. Annoter pod-malen til en slik arbeidslast, så lar agenten stdout og stderr være i fred i begge loggmodusene:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+Node-collectoren forkaster podens poster før de forlater noden, og logg-taileren åpner ingen strøm for den. Bare verdien `"false"` teller. Podens eBPF-spor, metrikkene dens og Kubernetes-hendelsene om den påvirkes ikke.
+
+OneUptimes Helm-chart annoterer sine egne poder slik mens `openTelemetryExporter` sender loggene deres; sett `openTelemetryExporter.skipAgentPodLogs` til `false` for å beholde agentens kopi. Utdata som podens egen logger aldri ser, for eksempel krasjmeldingen fra en kjøretid, finnes da bare i `kubectl logs`; agenten rapporterer fortsatt omstarten og årsaken.
+
 ### Filtrering etter loggalvorlighetsgrad
 
 `filters.logs.minSeverity` dropper pod-loggposter under en alvorlighetsgrad, i agenten, før noe sendes:

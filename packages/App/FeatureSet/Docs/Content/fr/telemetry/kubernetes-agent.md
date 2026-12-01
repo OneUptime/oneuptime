@@ -461,6 +461,22 @@ Ajoutez ces périmètres à une règle pour filtrer aussi les métriques ou les 
 
 Les événements Kubernetes ne sont pas filtrés par namespace au niveau de l'agent : il les envoie tous, y compris ceux des namespaces système. Pour en supprimer certains, utilisez **Journaux → Paramètres → Filtres de suppression** dans OneUptime, qui peuvent faire correspondre le `k8s.namespace.name` d'un événement.
 
+### Ignorer les journaux d'un pod
+
+Un pod qui envoie lui-même ses journaux par OTLP les écrit aussi sur stdout, si bien que l'agent enverrait chaque ligne une seconde fois : sans son ID de trace, avec une gravité devinée d'après le flux et sous le nom de la charge de travail. Annotez le modèle de pod d'une telle charge de travail, et l'agent laisse son stdout et son stderr de côté dans les deux modes de journaux :
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+Le collecteur de nœud supprime les enregistrements du pod avant qu'ils ne quittent le nœud, et le lecteur de journaux n'ouvre aucun flux pour lui. Seule la valeur `"false"` compte. Les traces eBPF du pod, ses métriques et les événements Kubernetes qui le concernent ne sont pas affectés.
+
+Le chart Helm de OneUptime annote ainsi ses propres pods tant que `openTelemetryExporter` envoie leurs journaux ; définissez `openTelemetryExporter.skipAgentPodLogs` sur `false` pour garder la copie de l'agent. Une sortie que le logger du pod ne voit jamais, comme le message de plantage d'un runtime, ne se trouve alors que dans `kubectl logs` ; l'agent signale toujours le redémarrage et sa raison.
+
 ### Filtrage par gravité des journaux
 
 `filters.logs.minSeverity` supprime les enregistrements de journaux de pods en dessous d'une gravité, au niveau de l'agent, avant tout envoi :

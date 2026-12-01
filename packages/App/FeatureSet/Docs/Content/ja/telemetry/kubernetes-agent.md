@@ -461,6 +461,22 @@ namespace を持つメトリクスやスパンもフィルタリングするに�
 
 Kubernetes イベントは、エージェントで namespace によってフィルタリングされません。システムの namespace のものも含め、すべて送信されます。一部を破棄するには、OneUptime の **ログ → 設定 → 破棄フィルター** を使ってください。イベントの `k8s.namespace.name` で照合できます。
 
+### Pod のログをスキップする
+
+自分のログを OTLP で送る Pod は、同じログを stdout にも書き出すため、エージェントはすべての行をもう一度送ることになります。その行にはトレース ID がなく、重大度はストリームから推測され、ワークロードの名前で送られます。そのようなワークロードの Pod テンプレートにアノテーションを付けると、エージェントはどちらのログモードでもその stdout と stderr に手を付けません:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+ノード Collector は Pod のレコードをノードから出る前に破棄し、ログテーラーはその Pod のストリームを開きません。値 `"false"` のみが有効です。Pod の eBPF トレース、メトリクス、その Pod に関する Kubernetes イベントは影響を受けません。
+
+OneUptime の Helm チャートは、`openTelemetryExporter` がログを送信している間、自身の Pod にこのアノテーションを付けます。エージェントのコピーも残すには、`openTelemetryExporter.skipAgentPodLogs` を `false` に設定してください。ランタイムのクラッシュメッセージのように Pod 自身のロガーが見ない出力は、その場合 `kubectl logs` にしか残りません。エージェントは再起動とその理由を引き続き報告します。
+
 ### ログの重大度によるフィルタリング
 
 `filters.logs.minSeverity` は、一定の重大度より低い Pod のログレコードを、送信前にエージェントで破棄します:

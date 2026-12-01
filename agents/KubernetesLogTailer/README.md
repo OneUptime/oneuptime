@@ -36,6 +36,9 @@ EKS Fargate, and any other restricted Kubernetes environment.
   Kubernetes API returns a transient error.
 - Skips its own pods (identified by a configurable label selector) to avoid a
   feedback loop.
+- Skips pods annotated `oneuptime.com/pod-logs: "false"`, which send their own
+  logs over OTLP, as the DaemonSet collector does; a pod that gains the
+  annotation while tailed has its streams stopped.
 
 ## Configuration
 

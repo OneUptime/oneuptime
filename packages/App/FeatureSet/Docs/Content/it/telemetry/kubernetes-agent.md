@@ -461,6 +461,22 @@ Aggiungi questi ambiti a una regola per filtrare anche le metriche o gli span co
 
 Gli eventi Kubernetes non vengono filtrati per namespace nell'agent: li invia tutti, compresi quelli dei namespace di sistema. Per scartarne alcuni, usa **Log → Impostazioni → Filtri di scarto** in OneUptime, che possono confrontare il `k8s.namespace.name` di un evento.
 
+### Saltare i log di un pod
+
+Un pod che invia da sé i propri log via OTLP li scrive anche su stdout, quindi l'agente invierebbe ogni riga una seconda volta: senza il suo ID di traccia, con una severità dedotta dallo stream e sotto il nome del workload. Annota il template del pod di un workload del genere e l'agente lascerà stare il suo stdout e il suo stderr in entrambe le modalità di log:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+Il collector di nodo scarta i record del pod prima che lascino il nodo, e il lettore di log non apre alcuno stream per esso. Conta solo il valore `"false"`. Le tracce eBPF del pod, le sue metriche e gli eventi Kubernetes che lo riguardano non sono interessati.
+
+Il chart Helm di OneUptime annota così i propri pod mentre `openTelemetryExporter` ne invia i log; imposta `openTelemetryExporter.skipAgentPodLogs` su `false` per mantenere la copia dell'agente. L'output che il logger del pod non vede mai, come il messaggio di crash di un runtime, resta allora solo in `kubectl logs`; l'agente segnala comunque il riavvio e il suo motivo.
+
 ### Filtraggio per severità dei log
 
 `filters.logs.minSeverity` scarta i record dei log dei pod al di sotto di una severità, nell'agent, prima che venga inviato qualsiasi cosa:

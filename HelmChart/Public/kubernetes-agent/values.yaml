@@ -165,6 +165,10 @@ namespaceFilters:
         - podLogs
         - ebpfDiscovery
 
+  # To skip single pods rather than namespaces, annotate their pod template
+  # oneuptime.com/pod-logs: "false": both log modes leave those pods' stdout
+  # and stderr alone, and keep everything else about them.
+  #
   # Example: stop duplicate pod logs from teams that ship logs directly while
   # retaining their eBPF traces, service-map metrics and pod metrics.
   # rules:

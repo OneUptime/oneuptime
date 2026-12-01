@@ -461,6 +461,22 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 Kubernetes 이벤트는 에이전트에서 네임스페이스로 필터링되지 않습니다. 시스템 네임스페이스의 이벤트를 포함해 모두 보냅니다. 일부를 버리려면 OneUptime의 **로그 → 설정 → 드롭 필터**를 사용하세요. 이벤트의 `k8s.namespace.name`과 일치시킬 수 있습니다.
 
+### Pod의 로그 건너뛰기
+
+자체 로그를 OTLP로 보내는 Pod는 같은 로그를 stdout에도 쓰므로, 에이전트는 모든 줄을 한 번 더 보내게 됩니다. 이때 그 줄에는 트레이스 ID가 없고, 심각도는 스트림에서 추정되며, 워크로드의 이름으로 보내집니다. 이런 워크로드의 Pod 템플릿에 어노테이션을 달면, 에이전트는 두 로그 모드 모두에서 그 stdout과 stderr를 건드리지 않습니다:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+노드 Collector는 Pod의 레코드를 노드를 떠나기 전에 버리고, 로그 테일러는 그 Pod에 대한 스트림을 열지 않습니다. 값 `"false"`만 인정됩니다. Pod의 eBPF 트레이스, 메트릭, 그리고 그 Pod에 관한 Kubernetes 이벤트는 영향을 받지 않습니다.
+
+OneUptime Helm 차트는 `openTelemetryExporter`가 로그를 보내는 동안 자체 Pod에 이 어노테이션을 답니다. 에이전트의 사본도 유지하려면 `openTelemetryExporter.skipAgentPodLogs`를 `false`로 설정하세요. 런타임의 크래시 메시지처럼 Pod 자체 로거가 보지 못하는 출력은 그 경우 `kubectl logs`에만 남으며, 에이전트는 여전히 재시작과 그 이유를 보고합니다.
+
 ### 로그 심각도로 필터링
 
 `filters.logs.minSeverity`는 특정 심각도 미만의 Pod 로그 레코드를 전송 전에 에이전트에서 버립니다:
