@@ -70721,5 +70721,7 @@
   "Review the steps this runbook will run before starting it.": "Granska de steg som den här runbooken kommer att köra innan du startar den.",
   "Runbook started": "Runbook startad",
   "This runbook has no steps listed yet.": "Den här runbooken har inga steg listade ännu.",
-  "This runbook includes steps that run commands or scripts on your infrastructure.": "Den här runbooken innehåller steg som kör kommandon eller skript på din infrastruktur."
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Den här runbooken innehåller steg som kör kommandon eller skript på din infrastruktur.",
+  "ICMP Reachability": "ICMP-nåbarhet",
+  "Ping Error": "Ping-fel"
 }

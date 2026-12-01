@@ -125,6 +125,7 @@ jest.mock("Common/Server/Services/NetworkDeviceService", () => {
     __esModule: true,
     default: {
       claimDevicesForPolling: jest.fn(),
+      countDevicesDueForPolling: jest.fn(),
       findBy: jest.fn(),
     },
   };
@@ -199,8 +200,13 @@ const monitorProbeService: {
 const monitorTestService: { claimMonitorTestsForProbing: AnyMock } =
   MonitorTestService as unknown as { claimMonitorTestsForProbing: AnyMock };
 
-const deviceService: { claimDevicesForPolling: AnyMock } =
-  NetworkDeviceService as unknown as { claimDevicesForPolling: AnyMock };
+const deviceService: {
+  claimDevicesForPolling: AnyMock;
+  countDevicesDueForPolling: AnyMock;
+} = NetworkDeviceService as unknown as {
+  claimDevicesForPolling: AnyMock;
+  countDevicesDueForPolling: AnyMock;
+};
 
 const PROBE_ID: ObjectID = new ObjectID("1f7e3c2a-9b4d-4e6f-8a0c-2d4b6f8a0c11");
 
@@ -296,6 +302,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   cache.getString.mockResolvedValue(null as never);
   cache.setString.mockResolvedValue(undefined as never);
+  deviceService.countDevicesDueForPolling.mockResolvedValue(0 as never);
 });
 
 afterEach(() => {
@@ -830,6 +837,32 @@ describe("the probe scheduling endpoints when the server is busy", () => {
         "probe-pending-count",
         PROBE_ID.toString(),
         "23",
+        expect.anything(),
+      );
+    });
+
+    test("includes due network-device polls alongside pending classic monitors", async () => {
+      monitorProbeService.countMonitorProbesDueForProbing.mockResolvedValue(
+        10 as never,
+      );
+      deviceService.countDevicesDueForPolling.mockResolvedValue(350 as never);
+      const res: FakeResponse = new FakeResponse();
+
+      const next: AnyMock = await readPendingCount(res);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
+        expect.anything(),
+        res,
+        { count: 360 },
+      );
+      expect(
+        deviceService.countDevicesDueForPolling.mock.calls[0]![0],
+      ).toMatchObject({ probeId: PROBE_ID, limit: 9990 });
+      expect(cache.setString).toHaveBeenCalledWith(
+        "probe-pending-count",
+        PROBE_ID.toString(),
+        "360",
         expect.anything(),
       );
     });

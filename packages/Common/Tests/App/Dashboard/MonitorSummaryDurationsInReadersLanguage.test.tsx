@@ -452,7 +452,7 @@ const CASES: Array<DurationCase> = [
     figures: { en: ["87"], de: ["87"], ar: ["87"], fa: ["۸۷"] },
   },
   {
-    name: "an SNMP device's Response Time",
+    name: "an SNMP device's Response Time and ICMP Response Time",
     draw: (): React.ReactElement => {
       return (
         <SnmpMonitorView
@@ -460,18 +460,28 @@ const CASES: Array<DurationCase> = [
             snmpResponse: {
               responseTimeInMs: 1999.6,
             } as SnmpMonitorResponse,
+            pingResponse: {
+              packetsSent: 2,
+              packetsReceived: 2,
+              packetLossPercent: 0,
+              avgRoundTripTimeInMs: 12.5,
+              isReachable: true,
+            },
           })}
         />
       );
     },
     read: (container: HTMLElement, language: Language): Array<string> => {
-      return [factValue(container, language, "Response Time")];
+      return [
+        factValue(container, language, "Response Time"),
+        factValue(container, language, "ICMP Response Time"),
+      ];
     },
     figures: {
-      en: ["2,000"],
-      de: ["2.000"],
-      ar: ["2,000"],
-      fa: ["۲٬۰۰۰"],
+      en: ["2,000", "12.5"],
+      de: ["2.000", "12,5"],
+      ar: ["2,000", "12.5"],
+      fa: ["۲٬۰۰۰", "۱۲٫۵"],
     },
   },
   {

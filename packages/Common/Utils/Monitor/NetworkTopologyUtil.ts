@@ -9,7 +9,10 @@ import NetworkTopology, {
 } from "../../Types/Monitor/SnmpMonitor/NetworkTopology";
 import LldpNeighbor from "../../Types/Monitor/SnmpMonitor/LldpNeighbor";
 import CdpNeighbor from "../../Types/Monitor/SnmpMonitor/CdpNeighbor";
-import EndpointAttachmentUtil, { normalizeMac } from "./EndpointAttachmentUtil";
+import EndpointAttachmentUtil, {
+  ENDPOINT_WALK_WINDOW_MS,
+  normalizeMac,
+} from "./EndpointAttachmentUtil";
 import {
   MerakiAdvertisedName,
   getCiscoPhoneMac,
@@ -472,11 +475,11 @@ const BUILT_IN_CORE_LAYER_ROLES: ReadonlySet<string> = new Set<string>([
 
 /*
  * How long an ARP/FDB-learned endpoint keeps its "up" colour after the last
- * walk that saw it. Taken from the shared device rule at its default
- * interval so the map's two node kinds age out on comparable timescales.
+ * walk that saw it. Shares ENDPOINT_WALK_WINDOW_MS with EndpointAttachmentUtil
+ * and the device Overview's "Connected to" card so every surface ages
+ * endpoints out on the exact same 60-minute window.
  */
-const ENDPOINT_FRESH_WINDOW_MS: number =
-  DeviceReachabilityUtil.getStaleWindowInMinutes(undefined) * 60 * 1000;
+const ENDPOINT_FRESH_WINDOW_MS: number = ENDPOINT_WALK_WINDOW_MS;
 
 /*
  * How long one endpoint row's sighting stays current, by who saw it: the
