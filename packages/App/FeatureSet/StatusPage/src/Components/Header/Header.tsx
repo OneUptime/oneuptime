@@ -107,8 +107,8 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
    * row with md: breakpoints is both simpler and correct.
    */
   return (
-    <div className="mt-5 flex items-start justify-between gap-4">
-      <div className="flex min-h-[3rem] min-w-0 items-center">
+    <div className="flex items-center justify-between gap-4 pb-3 pt-5 sm:pb-4 sm:pt-7">
+      <div className="flex min-h-[2.75rem] min-w-0 items-center">
         {hasName ? (
           <UILink
             className={STATUS_PAGE_NAME_CLASS_NAME}
@@ -200,12 +200,12 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
             />
 
             {isMobileMenuOpen && (
-              <div className="animate-slide-down absolute right-0 top-full z-50 mt-2 min-w-48 rounded-lg border border-gray-200 bg-white py-2 shadow-lg">
+              <div className="animate-slide-down absolute right-0 top-full z-50 mt-2 min-w-48 rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg">
                 {props.links.map((link: Link, i: number) => {
                   return (
                     <div key={i} className="block">
                       <UILink
-                        className="block px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900"
+                        className="flex min-h-[44px] items-center px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900"
                         to={link.to}
                         openInNewTab={link.openInNewTab}
                         onClick={() => {

@@ -56,6 +56,11 @@ export interface ComponentProps {
    * pages where indigo clashes with arbitrary customer brands.
    */
   isNeutral?: boolean | undefined;
+  /*
+   * "pill" (default): rounded background pill highlight.
+   * "underline": sleek bottom-bordered tab strip for horizontal navigation bars.
+   */
+  variant?: "pill" | "underline" | undefined;
 }
 
 const NavBarItem: FunctionComponent<ComponentProps> = (
@@ -84,23 +89,42 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
     "text-gray-600 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors" +
     focusClassName;
 
-  if (isActive) {
-    classNames = props.isNeutral
-      ? "bg-gray-100 text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-semibold transition-colors" +
-        focusClassName
-      : "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors";
-  }
+  if (props.variant === "underline") {
+    const underlineBase: string =
+      "-mb-px border-b-2 py-3 px-3 inline-flex items-center whitespace-nowrap flex-shrink-0 text-sm transition-colors [@media(pointer:coarse)]:min-h-11 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset " +
+      (props.isNeutral
+        ? "focus-visible:ring-gray-500"
+        : "focus-visible:ring-indigo-500");
 
-  if (props.isRenderedOnMobile) {
-    classNames = props.isNeutral
-      ? "text-gray-700 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors" +
-        focusClassName
-      : "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
+    if (isActive) {
+      classNames =
+        (props.isNeutral
+          ? "border-gray-900 text-gray-900 font-semibold "
+          : "border-indigo-500 text-indigo-600 font-semibold ") + underlineBase;
+    } else {
+      classNames =
+        "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-900 font-medium " +
+        underlineBase;
+    }
+  } else {
     if (isActive) {
       classNames = props.isNeutral
-        ? "bg-gray-100 text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-semibold transition-colors" +
+        ? "bg-gray-100 text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-semibold transition-colors" +
           focusClassName
-        : "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
+        : "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors";
+    }
+
+    if (props.isRenderedOnMobile) {
+      classNames = props.isNeutral
+        ? "text-gray-700 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors" +
+          focusClassName
+        : "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
+      if (isActive) {
+        classNames = props.isNeutral
+          ? "bg-gray-100 text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-semibold transition-colors" +
+            focusClassName
+          : "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
+      }
     }
   }
 
