@@ -18,12 +18,16 @@ export const FOOTER_VISITOR_CONTROLS_TEST_ID: string =
 export const FOOTER_VISITOR_CONTROLS_CLASS_NAME: string =
   "flex items-center justify-center gap-4 md:justify-start";
 
+export const FOOTER_LINKS_CLASS_NAME: string =
+  "flex flex-wrap items-center justify-center gap-x-5 gap-y-2.5 md:order-2 md:justify-end md:gap-x-6";
+
 export interface ComponentProps {
   copyright?: string | undefined;
   links: Array<Link>;
   className?: string | undefined;
   innerClassName?: string | undefined;
   copyrightClassName?: string | undefined;
+  linksClassName?: string | undefined;
   hidePoweredByOneUptimeBranding?: boolean | undefined;
   enabledLanguages?: Array<string> | null | undefined;
   isPrivateStatusPage?: boolean | undefined;
@@ -99,6 +103,7 @@ const StatusPageFooter: FunctionComponent<ComponentProps> = (
       className={props.className}
       innerClassName={props.innerClassName}
       copyrightClassName={props.copyrightClassName}
+      linksClassName={props.linksClassName || FOOTER_LINKS_CLASS_NAME}
       copyright={props.copyright}
       links={links}
     />

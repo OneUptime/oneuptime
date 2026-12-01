@@ -1,0 +1,305 @@
+/*
+ * Universal brand-agnostic neutral accents for public Status Pages.
+ *
+ * Status pages belong to customers with arbitrary logos, brand colors, and
+ * custom status palettes. Shared Common/UI controls (primary buttons, form
+ * inputs, side menus, tabs, auth links, focus rings) use OneUptime's indigo
+ * accent on the Dashboard and Accounts apps; on a customer's status page that
+ * indigo clashes with the customer's own identity.
+ *
+ * Every rule here is scoped strictly to `html[data-status-page-theme]`, which
+ * only the Status Page document sets (views/index.ejs and StatusPageTheme.ts),
+ * so Dashboard, AdminDashboard, and Accounts keep their OneUptime indigo.
+ *
+ * Loaded right after Common/UI/Styles/Theme.css in StatusPage/src/Index.tsx.
+ */
+
+/* --- Light mode neutral palette ----------------------------------------- */
+
+html[data-status-page-theme] {
+  accent-color: #111827;
+}
+
+/* Primary filled controls (Subscribe, Sign In, Submit) */
+html[data-status-page-theme]:not(.dark) :is(
+    .bg-indigo-600,
+    .bg-indigo-500,
+    .bg-indigo-700
+  ) {
+  background-color: #111827 !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="hover:bg-indigo-700"],
+    [class~="hover:bg-indigo-600"],
+    [class~="hover:bg-indigo-500"]
+  ):hover {
+  background-color: #1f2937 !important;
+}
+
+/* Subtle active tints (SideMenu active rows, chips, icon tiles) */
+html[data-status-page-theme]:not(.dark) .bg-indigo-50 {
+  background-color: #f3f4f6 !important;
+}
+
+html[data-status-page-theme]:not(.dark) .bg-indigo-100,
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="hover:bg-indigo-50"],
+    [class~="hover:bg-indigo-100"]
+  ):hover {
+  background-color: #e5e7eb !important;
+}
+
+/* Accent text and links (AuthPage links, ButtonStyleType.LINK, active icons) */
+html[data-status-page-theme]:not(.dark) :is(
+    .text-indigo-500,
+    .text-indigo-600,
+    .text-indigo-700
+  ) {
+  color: #111827 !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="hover:text-indigo-500"],
+    [class~="hover:text-indigo-600"],
+    [class~="hover:text-indigo-700"],
+    [class~="hover:text-indigo-900"]
+  ):hover {
+  color: #374151 !important;
+}
+
+/* Loading spinner / subtle text inside filled primary buttons */
+html[data-status-page-theme]:not(.dark) :is(
+    .text-indigo-50,
+    .text-indigo-100
+  ) {
+  color: #e5e7eb !important;
+}
+
+/* Borders and rings (active tabs, side menu mobile button, focused inputs) */
+html[data-status-page-theme]:not(.dark) :is(
+    .border-indigo-200,
+    .border-indigo-300
+  ) {
+  border-color: #d1d5db !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    .border-indigo-500,
+    .border-indigo-600
+  ) {
+  border-color: #111827 !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="hover:border-indigo-300"],
+    [class~="hover:border-indigo-400"],
+    [class~="hover:border-indigo-500"]
+  ):hover,
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="focus:border-indigo-500"],
+    [class~="focus:border-indigo-600"]
+  ):focus,
+html[data-status-page-theme]:not(.dark) [class~="focus-within:border-indigo-500"]:focus-within {
+  border-color: #4b5563 !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    .ring-indigo-100,
+    .ring-indigo-200
+  ) {
+  --tw-ring-color: #e5e7eb !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    [class*="focus:ring-indigo-"]
+  ):focus,
+html[data-status-page-theme]:not(.dark) :is(
+    [class*="focus-visible:ring-indigo-"]
+  ):focus-visible,
+html[data-status-page-theme]:not(.dark) :is(
+    [class*="focus-within:ring-indigo-"]
+  ):focus-within {
+  --tw-ring-color: #6b7280 !important;
+}
+
+html[data-status-page-theme]:not(.dark) [class*="focus-visible:outline-indigo-"]:focus-visible {
+  outline-color: #4b5563 !important;
+}
+
+/* --- Dark mode neutral palette ------------------------------------------ */
+
+html[data-status-page-theme].dark {
+  accent-color: #f8fafc;
+}
+
+/* Primary filled controls: crisp high-contrast light surface on dark canvas */
+html[data-status-page-theme].dark :is(
+    .bg-indigo-600,
+    .bg-indigo-500,
+    .bg-indigo-700
+  ) {
+  background-color: #f1f5f9 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    .bg-indigo-600.text-white,
+    .bg-indigo-500.text-white,
+    .bg-indigo-700.text-white
+  ) {
+  color: #0f172a !important;
+}
+
+html[data-status-page-theme].dark :is(
+    .bg-indigo-600,
+    .bg-indigo-500,
+    .bg-indigo-700
+  ) :is(.text-indigo-50, .text-indigo-100) {
+  color: #334155 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class~="hover:bg-indigo-700"],
+    [class~="hover:bg-indigo-600"],
+    [class~="hover:bg-indigo-500"]
+  ):hover {
+  background-color: #e2e8f0 !important;
+}
+
+/* Subtle active tints on dark surfaces */
+html[data-status-page-theme].dark .bg-indigo-50 {
+  background-color: var(--ou-surface-tertiary) !important;
+}
+
+html[data-status-page-theme].dark .bg-indigo-100,
+html[data-status-page-theme].dark :is(
+    [class~="hover:bg-indigo-50"],
+    [class~="hover:bg-indigo-100"]
+  ):hover {
+  background-color: var(--ou-surface-quaternary) !important;
+}
+
+/* Accent text and links on dark surfaces */
+html[data-status-page-theme].dark :is(
+    .text-indigo-500,
+    .text-indigo-600,
+    .text-indigo-700
+  ) {
+  color: #f1f5f9 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class~="hover:text-indigo-500"],
+    [class~="hover:text-indigo-600"],
+    [class~="hover:text-indigo-700"],
+    [class~="hover:text-indigo-900"]
+  ):hover {
+  color: #ffffff !important;
+}
+
+/* Neutral borders and focus rings on dark surfaces (overrides Theme.css indigo) */
+html[data-status-page-theme].dark :is(
+    .border-indigo-200,
+    .border-indigo-300
+  ) {
+  border-color: var(--ou-border-strong) !important;
+}
+
+html[data-status-page-theme].dark :is(
+    .border-indigo-500,
+    .border-indigo-600
+  ) {
+  border-color: #e2e8f0 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class*="hover:border-indigo-"]
+  ):hover,
+html[data-status-page-theme].dark :is(
+    [class*="focus:border-indigo-"]
+  ):focus,
+html[data-status-page-theme].dark [class~="focus-within:border-indigo-500"]:focus-within {
+  border-color: #94a3b8 !important;
+  --tw-shadow: none;
+}
+
+html[data-status-page-theme].dark :is(
+    .ring-indigo-100,
+    .ring-indigo-200
+  ) {
+  --tw-ring-color: var(--ou-border-strong) !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class*="focus:ring-indigo-"],
+    [class~="focus:ring-gray-900"]
+  ):focus,
+html[data-status-page-theme].dark :is(
+    [class*="focus-visible:ring-indigo-"]
+  ):focus-visible,
+html[data-status-page-theme].dark :is(
+    [class*="focus-within:ring-indigo-"],
+    [class~="focus-within:ring-gray-900"]
+  ):focus-within {
+  --tw-ring-color: #94a3b8 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class*="focus-visible:outline-indigo-"],
+    [class~="focus-visible:outline-gray-900"]
+  ):focus-visible {
+  outline-color: #94a3b8 !important;
+}
+
+/* --- Status Hero Banner accent wash and contrast-safe badge ink --------- */
+
+html[data-status-page-theme] .status-hero-banner {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ou-hero-accent, #10b981) 7%, transparent) 0%,
+    transparent 48%
+  );
+}
+
+html[data-status-page-theme][dir="rtl"] .status-hero-banner {
+  background-image: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--ou-hero-accent, #10b981) 7%, transparent) 0%,
+    transparent 48%
+  );
+}
+
+html[data-status-page-theme].dark .status-hero-banner {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ou-hero-accent, #10b981) 14%, transparent) 0%,
+    transparent 50%
+  );
+}
+
+html[data-status-page-theme][dir="rtl"].dark .status-hero-banner {
+  background-image: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--ou-hero-accent, #10b981) 14%, transparent) 0%,
+    transparent 50%
+  );
+}
+
+html[data-status-page-theme] .status-hero-ink-light {
+  color: #ffffff;
+}
+
+html[data-status-page-theme] .status-hero-ink-dark {
+  color: #0f172a;
+}
+
+/* Horizontal section tab strip: ready before Tailwind runtime styles settle */
+html[data-status-page-theme] .status-page-nav-strip {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+html[data-status-page-theme] .status-page-nav-strip::-webkit-scrollbar {
+  display: none;
+}

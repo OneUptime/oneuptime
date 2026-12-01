@@ -14,7 +14,7 @@ const Logo: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   return (
     <div
-      className="flex items-center rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
+      className="flex items-center rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500"
       role="button"
       tabIndex={0}
       // The click is the control's, not the picture's, as its keys are.

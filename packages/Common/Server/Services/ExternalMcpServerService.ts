@@ -459,15 +459,12 @@ export class Service extends DatabaseService<Model> {
       }
 
       /*
-       * A tool the server marks as changing something, one OneUptime
-       * refuses to mark, or one stored without a fingerprint cannot be held
-       * read-only by any mark.
+       * A tool the server marks as changing something, or one stored without
+       * a fingerprint, cannot be held read-only by any mark.
        */
       if (
         candidateChangeTools.some((tool: ExternalMcpServerTool): boolean => {
-          return Boolean(
-            tool.serverMarksAsChange || tool.markRefusal || !tool.fingerprint,
-          );
+          return Boolean(tool.serverMarksAsChange || !tool.fingerprint);
         })
       ) {
         return true;

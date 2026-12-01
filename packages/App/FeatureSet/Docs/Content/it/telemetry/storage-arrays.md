@@ -8,6 +8,7 @@ L'agent Array di storage di OneUptime monitora gli array di storage: capacità e
 - [Cosa raccoglie l'agent](#cosa-raccoglie-lagent): Ogni endpoint e le pagine costruite a partire da esso.
 - [Monitorare più array](#monitorare-più-array): Un agent per array, su una sola macchina.
 - [Dell PowerMax](#dell-powermax): Nessun agent: una sonda legge ogni array dietro Unisphere.
+- [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): Nessun agent: una sonda legge l'array tramite la Web Services API (WSAPI) di HPE.
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Uno script di diagnostica, e i problemi più comuni.
 :::
 
@@ -27,6 +28,8 @@ Storage Arrays è un prodotto che funziona allo stesso modo per ogni produttore.
 ONTAP non ha un endpoint di metriche proprio, quindi l'agent esegue accanto al collector l'exporter open source di NetApp, Harvest. Harvest legge l'API REST del cluster e serve ciò che ha letto sulla rete Compose, con ogni serie chiamata `netapp_<object>_<counter>`; il collector lo raccoglie e lo inoltra. Harvest non scrive mai sul cluster, e il suo rapporto AutoSupport a NetApp è disattivato.
 
 **Dell PowerMax** (`dell.powermax`) non ha bisogno di alcun agent: una sonda di OneUptime legge, con un account in sola lettura, ogni array gestito da un Unisphere for PowerMax. Vedi [Dell PowerMax](#dell-powermax).
+
+**HPE 3PAR / Primera / Alletra** (`hpe.3par`) non ha bisogno di alcun agent: una sonda di OneUptime accede alla Web Services API dell'array (WSAPI v1, `/api/v1`) con un account `browse` in sola lettura. Vedi [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra).
 
 Pure Storage ha cambiato nome in **Everpure** a febbraio 2026. FlashArray, FlashBlade e Purity hanno mantenuto il loro nome, così come le metriche `purefa_*` e `purefb_*`, quindi tutto ciò che c'è in questa pagina vale per gli array venduti con l'uno o l'altro nome.
 
@@ -476,6 +479,54 @@ La sonda legge gli endpoint REST documentati di Unisphere: il classico `/univmax
 - **Fino a 5,000 gruppi di storage e 10,000 volumi per array**, e 200 nuovi avvisi per raccolta (gli altri arrivano nelle successive). Un elenco troncato viene segnalato come tale nella pagina della connessione.
 - **Unisphere 10.1 e 10.2** non elencano porte né gruppi SRDF a un account in sola lettura: la sonda legge i director uno per uno, ricava i gruppi SRDF dai gruppi di storage e lo segnala.
 
+## HPE 3PAR / Primera / Alletra
+
+Un HPE 3PAR StoreServ, HPE Primera o HPE Alletra 9000 non ha bisogno di alcun agent. Una sonda di OneUptime accede alla Web Services API dell'array (WSAPI v1, `/api/v1`) con un utente `browse` in sola lettura ogni 5 minuti e si disconnette al termine di ogni raccolta. L'array compare in **Array di storage** con il proprio nome di sistema o numero di serie, che puoi rinominare. La password viene salvata cifrata, non viene mai più mostrata e viene inviata solo alla sonda che scegli.
+
+- **HPE 3PAR OS 3.2.2 o successivo, HPE Primera OS 4.x o HPE Alletra 9000 OS 9.x** (e Alletra Storage MP dove WSAPI è esposta) con WSAPI abilitata. **HPE Alletra 6000 e 5000** eseguono Nimble OS (porta 5392) anziché WSAPI e non sono coperti da questa connessione.
+- **Una sonda che raggiunge la porta WSAPI dell'array**, di solito una [sonda personalizzata](/docs/probe/custom-probe) nella rete di gestione: TCP **443** su Primera e Alletra 9000, oppure TCP **8080** su 3PAR StoreServ. Su OneUptime Cloud una sonda condivisa non riceve mai una password di storage, quindi scegline una del tuo progetto.
+- **Un utente in sola lettura con il ruolo `browse`** su tutti i domini. OneUptime non modifica mai l'array.
+
+:::steps
+### Creare l'utente in sola lettura e verificare WSAPI
+
+Accedi all'array via SSH come amministratore, verifica che WSAPI sia abilitata (`showwsapi`) e crea un utente locale con il ruolo integrato `browse` (oppure associa un gruppo di directory a `browse` in HPE SSMC):
+
+```bash
+showwsapi
+createuser -c <password> oneuptime all browse
+```
+
+### Connettere un array HPE
+
+Vai su **Prodotti → Infrastruttura → Array di storage → Connessioni** e fai clic su **Connetti array HPE**. Inserisci l'indirizzo di gestione dell'array (`https://alletra.example.com` per Primera o Alletra 9000 sulla porta 443, oppure `https://3par.example.com:8080` per 3PAR StoreServ), il nome utente e la password, e scegli la sonda.
+
+### Testare la connessione
+
+**Testa la connessione** fa accedere la sonda a `/api/v1/credentials`, verifica i dettagli di sistema dell'array, l'inventario e l'accesso a System Reporter, poi chiude la sessione. Per impostazione predefinita gli array presentano un certificato autofirmato: il test lo mostra, e **Considera attendibile questo certificato** riporta la sua impronta SHA-256 nel modulo. Prima confronta l'impronta con quella dell'array usando `showcert` o `openssl s_client -connect <array>:443` (o `:8080` su 3PAR).
+
+### Dare un nome e connettere
+
+Dai un nome alla connessione, o mantieni il nome host, e fai clic su **Collega**. La sua pagina mostra la prima raccolta entro pochi minuti e collega direttamente all'array in **Array di storage**.
+:::
+
+La sonda legge gli endpoint WSAPI v1 documentati (`/api/v1/system`, `/api/v1/capacity`, `/api/v1/cpgs`, `/api/v1/volumes`, `/api/v1/hosts`, `/api/v1/vluns`, `/api/v1/ports`, `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups`, `/api/v1/alerts`, oltre alle statistiche ad alta risoluzione di System Reporter quando disponibili) e scrive queste serie:
+
+| Serie | Cosa contengono |
+| --- | --- |
+| `hpewsapi_array_*` | L'array: modello, numero di serie e versione del sistema operativo, capacità totale, allocata, libera e guasta, rapporti di riduzione dei dati e compattazione, disponibilità di System Reporter e latenza ponderata per IOPS, IOPS, throughput e picco CPU dei controller |
+| `hpewsapi_alert_open` | Una serie per ogni avviso non riconosciuto segnalato dall'array (valore 1), da Minor in su, con le etichette `severity`, `component`, `message_code` e `description` |
+| `hpewsapi_cpg_*` | Ogni Common Provisioning Group: spazio allocato e usato, percentuale del limite di crescita e `hpewsapi_cpg_not_normal` finché è degradato o guasto |
+| `hpewsapi_volume_*` | Ogni volume virtuale: spazio allocato e usato, e latenza, IOPS e throughput in lettura/scrittura da System Reporter |
+| `hpewsapi_host_*` | Ogni host: persona, percorsi initiator attivi e numero di volumi esportati |
+| `hpewsapi_node_*` | Ogni nodo controller: stato online, ruolo master, percentuale di utilizzo CPU e `hpewsapi_node_offline` finché non è online |
+| `hpewsapi_disk_*` | Ogni disco fisico: tipo di supporto, capacità, temperatura, modello e firmware, e `hpewsapi_disk_unhealthy` finché è degradato o guasto |
+| `hpewsapi_port_*` | Ogni porta del controller (`node:slot:port`): protocollo, stato del collegamento, velocità, IOPS, throughput, percentuale di occupazione e `hpewsapi_port_offline` finché una porta configurata in uso non è pronta |
+| `hpewsapi_rcg_*` | Ogni gruppo di replica Remote Copy: destinazione, modalità e stato di sincronizzazione, e `hpewsapi_rcg_not_healthy` finché è fermo, in failsafe, in registrazione o obsoleto |
+
+- **Ogni 5 o 10 minuti**: System Reporter scrive campioni ad alta risoluzione ogni 5 minuti, quindi un polling ogni 5 minuti (o 10 in **Altri campi**) si allinea perfettamente con l'array.
+- **Versioni più vecchie di 3PAR OS**: se `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` o gli endpoint di System Reporter restituiscono `404` o `403`, la sonda registra un avviso nella pagina della connessione e continua comunque a raccogliere tutti gli endpoint supportati.
+
 ## Dell PowerScale
 
 L'agent legge un cluster Dell PowerScale (Isilon) via SNMP, dall'ISILON-MIB di Dell, con il ricevitore SNMP del collector stesso: nessun token API, e accanto al collector non gira nulla. Un cluster è un array di storage, e i suoi nodi, quote, unità, sensori e porte sono il suo inventario.
@@ -616,6 +667,10 @@ Unisphere risponde `403` a un account senza un ruolo sull'array. Autorizza l'ute
 
 :::details Un PowerMax non mostra tempi di risposta né IOPS
 Unisphere non raccoglie le prestazioni dell'array, oppure all'account manca **PerfMonitor**: la pagina della connessione dice quale delle due. Attiva la raccolta **Diagnostic** in **Settings → Performance → System Registrations**. I valori di un volume, e quelli a 5 secondi di un gruppo di storage, richiedono che il gruppo di storage sia registrato lì anche per **Real Time**.
+:::
+
+:::details Una connessione HPE 3PAR, Primera o Alletra rifiuta l'accesso o non mostra prestazioni
+Verifica che WSAPI sia in esecuzione sull'array con `showwsapi` e controlla la porta: Primera e Alletra 9000 ascoltano su HTTPS **443** per impostazione predefinita, mentre 3PAR StoreServ ascolta su HTTPS **8080** (`https://<array>:8080`). Assegna all'utente il ruolo integrato `browse` su tutti i domini. Se l'inventario compare senza grafici di latenza, IOPS o CPU, conferma che System Reporter sia abilitato sull'array; **HPE Alletra 6000 / 5000** esegue Nimble OS anziché WSAPI e non è supportato da questa connessione.
 :::
 
 ## Passaggi successivi

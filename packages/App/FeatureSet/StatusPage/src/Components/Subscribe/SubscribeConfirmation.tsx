@@ -43,7 +43,7 @@ export const SUBSCRIBE_CONFIRMATION_MESSAGE_CLASS_NAME: string =
 
 const ICON_TILE_CLASS_NAMES: Record<SubscribeConfirmationTone, string> = {
   [SubscribeConfirmationTone.Done]: "bg-green-50 text-green-600",
-  [SubscribeConfirmationTone.NextStep]: "bg-indigo-50 text-indigo-600",
+  [SubscribeConfirmationTone.NextStep]: "bg-gray-100 text-gray-700",
 };
 
 const SubscribeConfirmation: FunctionComponent<ComponentProps> = (

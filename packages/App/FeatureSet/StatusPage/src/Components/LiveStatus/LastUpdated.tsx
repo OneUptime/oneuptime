@@ -67,15 +67,15 @@ const LastUpdated: FunctionComponent<ComponentProps> = (
 
   return (
     <div
-      className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+      className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
       data-testid="status-page-last-updated"
     >
-      <div className="flex items-center gap-2 text-xs text-gray-500">
+      <div className="flex items-center gap-2 text-xs font-medium text-gray-500">
         {hasError ? (
           <Icon icon={IconProp.Alert} className="h-3.5 w-3.5 text-amber-500" />
         ) : (
           <span
-            className={`h-1.5 w-1.5 rounded-full bg-emerald-500${
+            className={`h-2 w-2 rounded-full bg-emerald-500${
               props.isRefreshing ? " animate-pulse" : ""
             }`}
             aria-hidden="true"
@@ -105,10 +105,11 @@ const LastUpdated: FunctionComponent<ComponentProps> = (
         onClick={props.onRefreshClick}
         disabled={props.isRefreshing}
         data-testid="status-page-refresh-button"
-        className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-gray-500 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+        className={`inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 ${getHandDrawnButtonStateClassName(
           {
             isBusy: props.isRefreshing,
-            hoverClassName: "hover:bg-gray-100 hover:text-gray-900",
+            hoverClassName:
+              "hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900",
           },
         )}`}
       >

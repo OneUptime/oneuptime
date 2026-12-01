@@ -8,6 +8,7 @@ El agente de Cabina de almacenamiento de OneUptime supervisa cabinas de almacena
 - [Qué recopila el agente](#qué-recopila-el-agente): Cada endpoint y las páginas que se construyen a partir de él.
 - [Supervisar varias cabinas](#supervisar-varias-cabinas): Un agente por cabina, en una sola máquina.
 - [Dell PowerMax](#dell-powermax): Sin agente: una sonda lee cada cabina detrás de Unisphere.
+- [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): Sin agente: una sonda lee la cabina a través de la Web Services API (WSAPI) de HPE.
 - [Solución de problemas](#solución-de-problemas): Un script de diagnóstico y los problemas habituales.
 :::
 
@@ -27,6 +28,8 @@ Storage Arrays es un producto que funciona igual para cada fabricante. Es compat
 ONTAP no tiene un endpoint de métricas propio, así que el agente ejecuta junto al colector el exportador de código abierto de NetApp, Harvest. Harvest lee la API REST del clúster y sirve lo que ha leído en la red de Compose, con cada serie llamada `netapp_<object>_<counter>`; el colector lo recopila y lo reenvía. Harvest nunca escribe en el clúster, y su informe de AutoSupport a NetApp está desactivado.
 
 **Dell PowerMax** (`dell.powermax`) no necesita agente: una sonda de OneUptime lee, con una cuenta de solo lectura, cada cabina que gestiona un Unisphere for PowerMax. Consulta [Dell PowerMax](#dell-powermax).
+
+**HPE 3PAR / Primera / Alletra** (`hpe.3par`) tampoco necesita agente: una sonda de OneUptime inicia sesión en la Web Services API de la cabina (WSAPI v1, `/api/v1`) con una cuenta `browse` de solo lectura. Consulta [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra).
 
 Pure Storage pasó a llamarse **Everpure** en febrero de 2026. FlashArray, FlashBlade y Purity conservaron sus nombres, y también las métricas `purefa_*` y `purefb_*`, así que todo lo de esta página se aplica a las cabinas vendidas con cualquiera de los dos nombres.
 
@@ -476,6 +479,54 @@ La sonda lee los endpoints REST documentados de Unisphere: el clásico `/univmax
 - **Hasta 5,000 grupos de almacenamiento y 10,000 volúmenes por cabina**, y 200 alertas nuevas por recopilación (el resto llega en las siguientes). Si una lista se queda corta, la página de la conexión lo indica.
 - **Unisphere 10.1 y 10.2** no muestran puertos ni grupos SRDF a una cuenta de solo lectura: la sonda lee los directores uno por uno, toma los grupos SRDF de los grupos de almacenamiento y lo indica.
 
+## HPE 3PAR / Primera / Alletra
+
+Una cabina HPE 3PAR StoreServ, HPE Primera o HPE Alletra 9000 no necesita agente. Una sonda de OneUptime inicia sesión en la Web Services API de la cabina (WSAPI v1, `/api/v1`) con un usuario `browse` de solo lectura cada 5 minutos y cierra sesión al final de cada recopilación. La cabina aparece en **Cabinas de almacenamiento** con su nombre de sistema o número de serie, que puedes cambiar. La contraseña se guarda cifrada, nunca vuelve a mostrarse y solo se envía a la sonda que elijas.
+
+- **HPE 3PAR OS 3.2.2 o posterior, HPE Primera OS 4.x o HPE Alletra 9000 OS 9.x** (y Alletra Storage MP donde WSAPI esté expuesta) con WSAPI habilitada. **HPE Alletra 6000 y 5000** ejecutan Nimble OS (puerto 5392) en lugar de WSAPI y no están cubiertas por esta conexión.
+- **Una sonda que llegue al puerto WSAPI de la cabina**, normalmente una [sonda personalizada](/docs/probe/custom-probe) en la red de gestión: TCP **443** en Primera y Alletra 9000, o TCP **8080** en 3PAR StoreServ. En OneUptime Cloud, una sonda compartida nunca recibe una contraseña de almacenamiento, así que elige una propia de tu proyecto.
+- **Un usuario de solo lectura con el rol `browse`** en todos los dominios. OneUptime nunca modifica la cabina.
+
+:::steps
+### Crear el usuario de solo lectura y comprobar WSAPI
+
+Conéctate por SSH a la cabina como administrador, comprueba que WSAPI está habilitada (`showwsapi`) y crea un usuario local con el rol integrado `browse` (o asigna un grupo de directorio a `browse` en HPE SSMC):
+
+```bash
+showwsapi
+createuser -c <password> oneuptime all browse
+```
+
+### Conectar cabina HPE
+
+Ve a **Productos → Infraestructura → Cabinas de almacenamiento → Conexiones** y haz clic en **Conectar cabina HPE**. Introduce la dirección de gestión de la cabina (`https://alletra.example.com` para Primera o Alletra 9000 en el puerto 443, o `https://3par.example.com:8080` para 3PAR StoreServ), el nombre de usuario y la contraseña, y elige la sonda.
+
+### Probar la conexión
+
+**Probar conexión** hace que la sonda inicie sesión en `/api/v1/credentials`, inspeccione los detalles del sistema de la cabina, el inventario y el acceso a System Reporter, y cierre sesión. De forma predeterminada, las cabinas presentan un certificado autofirmado: la prueba lo muestra, y **Confiar en este certificado** pone su huella SHA-256 en el formulario. Comprueba primero la huella frente a la cabina con `showcert` o `openssl s_client -connect <array>:443` (o `:8080` en 3PAR).
+
+### Ponerle nombre y conectar
+
+Ponle un nombre a la conexión, o conserva el nombre de host, y haz clic en **Conectar**. Su página muestra la primera recopilación en pocos minutos y enlaza directamente con la cabina en **Cabinas de almacenamiento**.
+:::
+
+La sonda lee los endpoints WSAPI v1 documentados (`/api/v1/system`, `/api/v1/capacity`, `/api/v1/cpgs`, `/api/v1/volumes`, `/api/v1/hosts`, `/api/v1/vluns`, `/api/v1/ports`, `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups`, `/api/v1/alerts`, además de las estadísticas de alta resolución de System Reporter cuando están disponibles) y escribe estas series:
+
+| Series | Qué contienen |
+| --- | --- |
+| `hpewsapi_array_*` | La cabina: su modelo, número de serie y versión de SO, la capacidad total, asignada, libre y fallida, las tasas de reducción de datos y compactación, la disponibilidad de System Reporter y la latencia ponderada por IOPS, IOPS, rendimiento y pico de CPU de los controladores |
+| `hpewsapi_alert_open` | Una serie por cada alerta no reconocida que informa la cabina (valor 1), de gravedad Minor o superior, con las etiquetas `severity`, `component`, `message_code` y `description` |
+| `hpewsapi_cpg_*` | Cada Common Provisioning Group: su espacio asignado y usado, el porcentaje de límite de crecimiento y `hpewsapi_cpg_not_normal` mientras está degradado o fallido |
+| `hpewsapi_volume_*` | Cada volumen virtual: su espacio aprovisionado y usado, y la latencia de lectura/escritura, IOPS y rendimiento procedentes de System Reporter |
+| `hpewsapi_host_*` | Cada host: su persona, sus rutas de iniciador activas y el recuento de volúmenes exportados |
+| `hpewsapi_node_*` | Cada nodo controlador: su estado en línea, rol maestro, porcentaje de ocupación de CPU y `hpewsapi_node_offline` mientras no está en línea |
+| `hpewsapi_disk_*` | Cada disco físico: su tipo de medio, capacidad, temperatura, modelo y firmware, y `hpewsapi_disk_unhealthy` mientras está degradado o fallido |
+| `hpewsapi_port_*` | Cada puerto controlador (`node:slot:port`): su protocolo, estado de enlace, velocidad, IOPS, rendimiento, porcentaje de ocupación y `hpewsapi_port_offline` mientras un puerto configurado en uso no está listo |
+| `hpewsapi_rcg_*` | Cada grupo de replicación Remote Copy: su destino, modo y estado de sincronización, y `hpewsapi_rcg_not_healthy` mientras está detenido, en modo failsafe, registrando o desactualizado |
+
+- **Cada 5 o 10 minutos**: System Reporter escribe muestras de alta resolución cada 5 minutos, así que consultar cada 5 minutos (o cada 10 en **Más campos**) se alinea limpiamente con la cabina.
+- **Versiones anteriores de 3PAR OS**: si `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` o los endpoints de System Reporter devuelven `404` o `403`, la sonda registra una advertencia en la página de la conexión y sigue recopilando todos los endpoints compatibles.
+
 ## Dell PowerScale
 
 El agente lee un clúster Dell PowerScale (Isilon) por SNMP, a partir de la ISILON-MIB de Dell, con el propio receptor SNMP del colector: sin token de API, y no se ejecuta nada junto al colector. Un clúster es una cabina de almacenamiento, y sus nodos, cuotas, discos, sensores y puertos son su inventario.
@@ -616,6 +667,10 @@ Unisphere responde `403` a una cuenta sin rol en la cabina. Autoriza al usuario 
 
 :::details Un PowerMax no muestra tiempos de respuesta ni IOPS
 Unisphere no recopila el rendimiento de la cabina, o a la cuenta le falta **PerfMonitor**: la página de la conexión dice cuál de las dos cosas ocurre. Activa la recopilación **Diagnostic** en **Settings → Performance → System Registrations**. Las cifras de un volumen, y las de un grupo de almacenamiento cada 5 segundos, necesitan que el grupo de almacenamiento esté registrado también ahí para **Real Time**.
+:::
+
+:::details Una conexión de HPE 3PAR, Primera o Alletra rechaza el inicio de sesión o no muestra rendimiento
+Comprueba que WSAPI está ejecutándose en la cabina con `showwsapi` y verifica el puerto: Primera y Alletra 9000 escuchan en HTTPS **443** de forma predeterminada, mientras que 3PAR StoreServ escucha en HTTPS **8080** (`https://<array>:8080`). Concede al usuario el rol integrado `browse` en todos los dominios. Si aparece el inventario sin gráficas de latencia, IOPS ni CPU, confirma que System Reporter está habilitado en la cabina; **HPE Alletra 6000 / 5000** ejecuta Nimble OS en lugar de WSAPI y no es compatible con esta conexión.
 :::
 
 ## Próximos pasos

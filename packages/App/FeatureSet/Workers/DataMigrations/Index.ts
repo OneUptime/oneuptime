@@ -239,6 +239,7 @@ import MergeBackExceptionsSplitByFailedLookups from "./MergeBackExceptionsSplitB
 import AddMonitorStepIdToMetricTable from "./AddMonitorStepIdToMetricTable";
 import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricRollups";
 import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCostBudgets";
+import SwitchNextOnCallTo24HourShiftReminder from "./SwitchNextOnCallTo24HourShiftReminder";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1874,6 +1875,15 @@ const DataMigrations: Array<DataMigrationBase> = [
    * kept last.
    */
   new ClearServiceOnProviderLlmCostBudgets(),
+  /*
+   * Switches existing project members still on the untouched old default
+   * (email-only SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER with no configured
+   * UserOnCallShiftReminder lead times) to the new 24-hour shift reminder
+   * default, leaving customized or muted preferences untouched (#11840).
+   * After AddShiftReminderNotificationSettingsForUsers; Postgres only,
+   * idempotent; before the two slots kept last.
+   */
+  new SwitchNextOnCallTo24HourShiftReminder(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

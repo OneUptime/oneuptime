@@ -6,6 +6,8 @@ Funziona anche con Dell PowerStore (`dell.powerstore`), dalle serie `powerstore_
 
 Funziona anche con Dell PowerScale (`dell.powerscale`), dalle serie `powerscale_*` di Dell.
 
+Funziona anche con HPE 3PAR / Primera / Alletra (`hpe.3par`), dalle serie `hpewsapi_*` di OneUptime lette tramite la Web Services API di HPE.
+
 :::cards
 - [Creare il monitor](#creare-un-monitor-di-array-di-storage): Sei passaggi nella dashboard.
 - [Modelli](#modelli-di-avviso-predefiniti): Avvisi pronti, un incidente per volume, host, appliance o componente.
@@ -17,7 +19,7 @@ Funziona anche con Dell PowerScale (`dell.powerscale`), dalle serie `powerscale_
 
 Il OneUptime Storage Array Agent viene eseguito su una macchina che raggiunge l'interfaccia di gestione dell'array. Legge le metriche dell'array con un token API in sola lettura (quelle di un PowerScale via SNMP, con una community di sola lettura o un utente SNMPv3), le etichetta con il nome dell'array, `storage.array.name`, e la sua piattaforma, `storage.system`, e le invia a OneUptime tramite OTLP. I primi dati registrano l'array.
 
-Un Dell PowerMax (`dell.powermax`) non ha bisogno di alcun agente: una sonda di OneUptime accede a Unisphere for PowerMax con un account in sola lettura ogni 5 minuti e invia allo stesso modo ogni array che gestisce, con il nome del suo Symmetrix ID finché non lo rinomini ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+Un Dell PowerMax (`dell.powermax`) non ha bisogno di alcun agente: una sonda di OneUptime accede a Unisphere for PowerMax con un account in sola lettura ogni 5 minuti e invia allo stesso modo ogni array che gestisce, con il nome del suo Symmetrix ID finché non lo rinomini ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). Un array HPE 3PAR / Primera / Alletra (`hpe.3par`) funziona allo stesso modo tramite WSAPI con un utente `browse` in sola lettura ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)).
 
 Un monitor di array di storage è legato a un array. Ogni minuto esegue la sua query sulle metriche di quell'array e confronta il risultato con i suoi criteri.
 
@@ -39,7 +41,7 @@ flowchart TB
 
 - **Installa lo Storage Array Agent** dove può raggiungere l'array tramite HTTPS, con il token API di un utente che ha il ruolo **readonly** dell'array. La [guida dello Storage Array Agent](/docs/telemetry/storage-arrays) copre l'utente, il token e l'installazione, tramite `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME`, e l'indirizzo e il token dell'array (`PURE_FA_ENDPOINT` e `PURE_FA_API_TOKEN`, oppure `PURE_FB_ENDPOINT` e `PURE_FB_API_TOKEN`), oppure per ONTAP l'indirizzo del cluster e un utente REST in sola lettura (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` e `NETAPP_ONTAP_PASSWORD`).
 - **Verifica che l'array sia registrato.** Compare in **Prodotti → Infrastruttura → Array di storage → Tutti gli array di storage**, con il nome dello `STORAGE_ARRAY_NAME` dell'agente, circa un minuto dopo la prima lettura.
-- **Per un Dell PowerMax**, connetti invece l'Unisphere for PowerMax che lo gestisce in **Prodotti → Infrastruttura → Array di storage → Connessioni**, come spiega [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax).
+- **Per un Dell PowerMax o HPE 3PAR / Primera / Alletra**, connetti invece il server o l'array in **Prodotti → Infrastruttura → Array di storage → Connessioni**, come spiegano [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) e [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra).
 
 ## Creare un monitor di array di storage
 
@@ -81,10 +83,10 @@ Fai clic su **Crea monitor**. OneUptime apre la pagina del monitor e lo valuta o
 | Campo | Scheda | Cosa fa |
 | --- | --- | --- |
 | **Array di storage** | Tutte | Obbligatorio. Limita ogni query a `resource.storage.array.name`, così due array che hanno entrambi un volume chiamato `vol-01` non si mescolano mai. |
-| **Volume** | Custom Metric, Avanzato | Un volume: su un FlashArray tramite l'etichetta `name`, come `vol-db-01` (un volume in un pod o in un gruppo di volumi si chiama `pod::volume` o `group/volume`); su ONTAP tramite l'etichetta `volume`, che due SVM possono condividere; su un PowerMax tramite l'etichetta `volume`, il suo ID di dispositivo, come `00847`. |
-| **Host** | Custom Metric, Avanzato | Solo FlashArray. Un host come lo conosce l'array, tramite l'etichetta `host`, come `esxi-01`. |
+| **Volume** | Custom Metric, Avanzato | Un volume: su un FlashArray tramite l'etichetta `name`, come `vol-db-01` (un volume in un pod o in un gruppo di volumi si chiama `pod::volume` o `group/volume`); su ONTAP tramite l'etichetta `volume`, che due SVM possono condividere; su un PowerMax tramite l'etichetta `volume`, il suo ID di dispositivo, come `00847`; su HPE 3PAR / Primera / Alletra tramite l'etichetta `volume`. |
+| **Host** | Custom Metric, Avanzato | FlashArray e HPE 3PAR / Primera / Alletra. Un host come lo conosce l'array, tramite l'etichetta `host`, come `esxi-01`. |
 | **Pod** | Custom Metric, Avanzato | Solo FlashArray. Un pod ActiveCluster o ActiveDR, tramite l'etichetta `name`, oppure `local_pod` sulle serie dei collegamenti di replica. |
-| **Componente hardware** | Custom Metric, Avanzato | Un componente hardware, come `CH0.BAY1` o `CT0`: l'etichetta `component_name` su un FlashArray, `name` su un FlashBlade, su ONTAP l'etichetta con cui lo identifica la sua serie (`node`, `disk`, `shelf` o `port`), e `component` su un PowerMax, un director come `FA-1D` o una porta come `FA-1D:4`. Su un PowerScale, un nodo tramite l'etichetta `node`, come `ps-prod-2`. |
+| **Componente hardware** | Custom Metric, Avanzato | Un componente hardware, come `CH0.BAY1` o `CT0`: l'etichetta `component_name` su un FlashArray, `name` su un FlashBlade, su ONTAP l'etichetta con cui lo identifica la sua serie (`node`, `disk`, `shelf` o `port`), e `component` su un PowerMax (un director come `FA-1D` o una porta come `FA-1D:4`) e HPE 3PAR / Primera / Alletra (un nodo, un disco fisico o una porta `node:slot:port`). Su un PowerScale, un nodo tramite l'etichetta `node`, come `ps-prod-2`. |
 | **File system** | Custom Metric, Avanzato | FlashBlade e PowerScale. Un file system tramite l'etichetta `name` su un FlashBlade; una quota tramite l'etichetta `quota` su un PowerScale, come `/ifs/data/home`. |
 | **Bucket** | Custom Metric, Avanzato | Solo FlashBlade. Un bucket di object storage, tramite l'etichetta `name`. |
 | **Storage Array Metric** | Custom Metric | Una metrica del [catalogo](#metriche-raccolte). Il modulo aggiunge il filtro sull'etichetta che le dà il suo significato, e la raggruppa per l'oggetto che descrive, così ogni volume, host o componente viene valutato separatamente. |
@@ -138,7 +140,7 @@ Uno stato come numero scatta quando ogni lettura della finestra è sotto 1, e ri
 
 ## Modelli di avviso predefiniti
 
-OneUptime fornisce 93 modelli — 12 per FlashArray, 8 per FlashBlade, 16 per PowerStore, 31 per ONTAP, 13 per PowerMax e 13 per PowerScale — e l'elenco di **Su cosa avvisare** offre quelli per la piattaforma dell'array. Ognuno costruisce un monitor completo: la query della metrica, i suoi filtri sulle etichette, un raggruppamento sull'etichetta propria dell'oggetto, un criterio che scatta e uno che rientra. Le soglie sono punti di partenza che puoi modificare.
+OneUptime fornisce 108 modelli — 12 per FlashArray, 8 per FlashBlade, 16 per PowerStore, 31 per ONTAP, 13 per PowerMax, 13 per PowerScale e 15 per 3PAR / Primera / Alletra — e l'elenco di **Su cosa avvisare** offre quelli per la piattaforma dell'array. Ognuno costruisce un monitor completo: la query della metrica, i suoi filtri sulle etichette, un raggruppamento sull'etichetta propria dell'oggetto, un criterio che scatta e uno che rientra. Le soglie sono punti di partenza che puoi modificare.
 
 Un criterio scatta solo quando la condizione vale per **ogni** valore della sua finestra, tranne quello di un modello EMS di ONTAP: Harvest esporta un evento per una sola interrogazione, quindi basta una lettura. Un monitor scattato su una soglia di capacità, latenza, ritardo o rapporto rientra solo il 10 % oltre di essa, così un valore che oscila attorno alla soglia non va avanti e indietro. I modelli di avvisi, hardware e connettività scattano quando uno stato si è visto per tutta la loro finestra di 5 minuti, e rientrano circa 5 minuti dopo che è scomparso.
 
@@ -275,6 +277,26 @@ Gli avvisi di un PowerStore arrivano come log, quindi i loro modelli sono monito
 | Quota Full | Capacità | Critico | `powerscale_quota_used_percent`, Max per `quota`, ultimi 5 minuti | ≥ 100 — le scritture sotto il percorso della quota falliscono a un limite rigido. Un incidente per quota; rientra a < 90 |
 | High Protocol Latency | Prestazioni | Avviso | `powerscale_protocol_latency_microseconds`, Max per `protocol`, ultimi 10 minuti | > 20000 µs (20 ms) sul nodo più lento. Un incidente per protocollo; rientra a ≤ 18000 |
 
+### 3PAR / Primera / Alletra
+
+| Modello | Categoria | Gravità | Osserva | Scatta quando |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Disponibilità | Critico | `hpewsapi_array_info`, Count, ultimi 10 minuti | Nessun dato per tutta la finestra — la sonda ha smesso di raccogliere l'array: la sua connessione non riesce (la sua pagina in **Connessioni** spiega perché), la sonda è disconnessa, oppure WSAPI ha smesso di rispondere; rientra quando i dati tornano ad arrivare |
+| Critical HPE Array Alert | Salute dell'array | Critico | `hpewsapi_alert_open` filtrata su `severity=critical`, Max per `description`, ultimi 10 minuti | > 0 — l'array ha un avviso aperto non riconosciuto di gravità Fatal, Critical o Major. Un incidente per avviso; rientra quando l'avviso viene risolto o riconosciuto |
+| Warning HPE Array Alert | Salute dell'array | Avviso | `hpewsapi_alert_open` filtrata su `severity=warning`, Max per `description`, ultimi 10 minuti | > 0 — l'array ha un avviso aperto non riconosciuto di gravità Minor o Degraded. Un incidente per avviso; rientra quando l'avviso viene risolto o riconosciuto |
+| Controller Node Offline | Hardware | Critico | `hpewsapi_node_offline`, Max per `component`, ultimi 10 minuti | > 0 — un nodo controller è offline, degradato o guasto, eliminando la ridondanza della cache e i percorsi host su quel nodo. Un incidente per nodo controller; rientra quando il nodo torna online |
+| Physical Drive Failed or Degraded | Hardware | Critico | `hpewsapi_disk_unhealthy`, Max per `component`, ultimi 10 minuti | > 0 — un disco fisico è degradato o guasto. Un incidente per disco; rientra quando il disco torna normale |
+| Port Down | Hardware | Avviso | `hpewsapi_port_offline`, Max per `component`, ultimi 10 minuti | > 0 — una porta host, disco o Remote Copy configurata non è pronta. Le porte libere sono ignorate. Un incidente per porta; rientra quando la porta torna pronta |
+| CPG Degraded or Failed | Salute dell'array | Critico | `hpewsapi_cpg_not_normal`, Max per `cpg`, ultimi 10 minuti | > 0 — un Common Provisioning Group è degradato o guasto. Un incidente per CPG; rientra quando segnala uno stato normale |
+| Array Capacity Above 80% | Capacità | Avviso | `hpewsapi_array_capacity_used_percent`, Max, ultimi 15 minuti | > 80 — l'array si sta riempiendo su tutti i livelli di dischi; rientra a ≤ 72 |
+| Array Capacity Above 90% | Capacità | Critico | `hpewsapi_array_capacity_used_percent`, Max, ultimi 15 minuti | > 90 — i volumi thin smettono di accettare scritture quando si esauriscono i chunklet liberi; rientra a ≤ 81 |
+| Failed Physical Capacity Detected | Hardware | Critico | `hpewsapi_array_capacity_failed_bytes`, Max, ultimi 10 minuti | > 0 — l'array segnala capacità non disponibile a causa di dischi o chunklet guasti; rientra a ≤ 0 |
+| CPG Growth Limit Above 80% | Capacità | Avviso | `hpewsapi_cpg_capacity_used_percent`, Max per `cpg`, ultimi 15 minuti | > 80 — un Common Provisioning Group ha utilizzato più dell'80% del proprio limite di crescita. Un incidente per CPG; rientra a ≤ 72 |
+| Remote Copy Group Not Replicating | Replica | Critico | `hpewsapi_rcg_not_healthy`, Max per `rcg`, ultimi 10 minuti | > 0 — un gruppo Remote Copy è fermo, in failsafe, in registrazione, non sincronizzato o obsoleto. Un incidente per gruppo; rientra quando la replica torna integra |
+| High Read Latency | Prestazioni | Avviso | `hpewsapi_array_latency_usec` filtrata su `operation=read`, Avg, ultimi 15 minuti | > 5000 µs (5 ms) — le letture host superano in media 5 ms sull'array; rientra a ≤ 4500 |
+| High Write Latency | Prestazioni | Avviso | `hpewsapi_array_latency_usec` filtrata su `operation=write`, Avg, ultimi 15 minuti | > 5000 µs (5 ms) — le scritture host superano in media 5 ms sull'array; rientra a ≤ 4500 |
+| High Controller CPU Utilization | Prestazioni | Avviso | `hpewsapi_array_cpu_busy_percent`, Avg, ultimi 15 minuti | > 85 — il picco di utilizzo CPU del nodo controller resta sopra l'85% di occupazione; rientra a ≤ 76.5 |
+
 **Gravità** è l'etichetta che mostra il selettore. L'incidente e l'avviso creati da un modello partono dalla gravità di incidente e di avviso più alta del tuo progetto; cambiale nel criterio.
 
 - **Array Stopped Reporting** conta la serie di identità della piattaforma (`purefa_info` o `purefb_info`, che ogni endpoint letto dall'agente esporta a ogni lettura, oppure `powermax_array_info`, che ogni raccolta PowerMax scrive); quella di un PowerScale è `powerscale_cluster_health`, che l'interrogazione del cluster da parte dell'agente invia ogni minuto. Quando i dati smettono di arrivare, gli altri modelli non hanno nulla da confrontare e mantengono il loro ultimo stato, quindi è questo il modello che te lo segnala.
@@ -305,6 +327,9 @@ L'agente invia tutto ciò che l'array esporta, e una sonda tutto ciò che legge 
 | `powermax_array_performance_collection` | — | PowerMax | `count` | 1 mentre Unisphere raccoglie i dati sulle prestazioni a 5 minuti dell'array, 0 mentre non lo fa. Se è disattivata, OneUptime elenca comunque l'inventario e gli avvisi dell'array, ma non mostra alcun grafico delle prestazioni. Attivala in Unisphere in Settings > Performance > System Registrations |
 | `powerscale_cluster_health` | — | PowerScale | — | La salute che OneFS riporta per il cluster: 0 è OK, 1 richiede attenzione, 2 è fuori servizio e 3 non è valido. Prendi il massimo per vedere qualsiasi cambiamento |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | Quanti nodi del cluster sono offline; l'etichetta `offline_nodes` elenca i loro numeri logici di nodo |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | Una serie per ogni avviso aperto non riconosciuto segnalato dall'array tramite WSAPI (valore 1), Minor o più grave, con le etichette `severity`, `component`, `message_code` e `description` |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 1 quando i dati sulle prestazioni ad alta risoluzione di System Reporter sono stati letti dall'array, 0 quando non sono disponibili o non restituiscono campioni |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | Una serie per ogni Common Provisioning Group il cui stato è degradato o guasto (valore 1), in base alla sua etichetta `cpg` |
 
 ### Capacità
 
@@ -346,6 +371,16 @@ L'agente invia tutto ciò che l'array esporta, e una sonda tutto ciò che legge 
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | La dimensione di `/ifs` sull'intero cluster |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | L'uso di ogni quota come frazione del suo limite rigido, o del suo limite flessibile quando non ne ha uno rigido (l'etichetta `limit` indica quale) — raggruppa per `quota` |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | Ciò che contiene ogni quota, come OneFS lo conteggia sulla quota |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Quota della capacità utilizzabile totale dell'array attualmente allocata, in percentuale |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Capacità totale dell'array su tutti i livelli di dischi, in byte |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Capacità allocata tra volumi, CPG e metadati di sistema, in byte |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Capacità libera non allocata rimanente sull'array, in byte |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Capacità fisica non disponibile a causa di dischi o chunklet guasti, in byte |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Rapporto combinato di deduplicazione e compressione riportato dall'array |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Rapporto di compattazione da thin provisioning e rilevamento degli zeri riportato dall'array |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Quota del limite di crescita (o della dimensione del pool allocato) di ogni Common Provisioning Group attualmente usata, in base alla sua etichetta `cpg` |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Spazio usato in ogni Common Provisioning Group tra allocazioni utente, snapshot e admin, in base alla sua etichetta `cpg` |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Spazio totale allocato a ogni Common Provisioning Group, in base alla sua etichetta `cpg` |
 
 ### Prestazioni
 
@@ -413,6 +448,13 @@ L'agente invia tutto ciò che l'array esporta, e una sonda tutto ciò che legge 
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | Operazioni al secondo per protocollo su ogni nodo; il massimo è il nodo più carico |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | Byte al secondo che i client inviano tramite ogni protocollo a ogni nodo: scritture e richieste |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | Byte al secondo inviati ai client tramite ogni protocollo da ogni nodo: letture e risposte |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | Tempo medio di servizio di lettura host ponderato per IOPS sull'array, in microsecondi, da System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | Tempo medio di servizio di scrittura host ponderato per IOPS sull'array, in microsecondi, da System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totale delle operazioni di lettura host al secondo sull'array, da System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totale delle operazioni di scrittura host al secondo sull'array, da System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte al secondo letti dall'array dagli host, da System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte al secondo scritti sull'array dagli host, da System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Picco di utilizzo CPU del nodo controller sull'array, in percentuale, da System Reporter |
 
 ### Volumi
 
@@ -481,6 +523,13 @@ L'agente invia tutto ciò che l'array esporta, e una sonda tutto ciò che legge 
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | Tempo medio di un I/O per ogni volume, in microsecondi, in base alla sua etichetta volume. Unisphere lo riporta solo per i volumi dei gruppi di storage registrati per la raccolta in tempo reale |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | I/O dell'host al secondo per ogni volume, in base alla sua etichetta volume, per i volumi dei gruppi di storage registrati per la raccolta in tempo reale |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | La capacità usata da ogni volume, in byte, in base alla sua etichetta volume |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Tempo medio di servizio di lettura per ogni volume virtuale, in microsecondi, in base alla sua etichetta `volume` |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Tempo medio di servizio di scrittura per ogni volume virtuale, in microsecondi, in base alla sua etichetta `volume` |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | I/O di lettura al secondo per ogni volume virtuale, in base alla sua etichetta `volume` |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | I/O di scrittura al secondo per ogni volume virtuale, in base alla sua etichetta `volume` |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte al secondo letti da ogni volume virtuale, in base alla sua etichetta `volume` |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte al secondo scritti su ogni volume virtuale, in base alla sua etichetta `volume` |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Spazio usato da ogni volume virtuale tra spazio utente, snapshot e admin, in base alla sua etichetta `volume` |
 
 ### Host
 
@@ -491,6 +540,7 @@ L'agente invia tutto ciò che l'array esporta, e una sonda tutto ciò che legge 
 | `purefa_host_performance_latency_usec`    | `dimension=usec_per_write_op` | FlashArray  | `µs`    | Latenza media di scrittura vista da ogni host                                                                                                  |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec`     | FlashArray  | `ops/s` | Operazioni di lettura al secondo di ogni host                                                                                                  |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec`    | FlashArray  | `ops/s` | Operazioni di scrittura al secondo di ogni host                                                                                                |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | Numero di percorsi initiator Fibre Channel e iSCSI attivi connessi per ogni host, in base alla sua etichetta `host` |
 
 ### Replica
 
@@ -511,6 +561,7 @@ L'agente invia tutto ciò che l'array esporta, e una sonda tutto ciò che legge 
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | Quanto è indietro la copia remota di ogni gruppo SRDF asincrono, in secondi, in base alla sua etichetta srdf_group. Un failover adesso perderebbe le scritture di quel periodo |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | Byte al secondo che ogni gruppo SRDF invia al suo array remoto, in base alla sua etichetta srdf_group |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | Tempo medio impiegato da una scrittura replicata per raggiungere l'array remoto per ogni gruppo SRDF, in microsecondi, in base alla sua etichetta srdf_group |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | Una serie per ogni gruppo Remote Copy il cui stato è fermo, in failsafe o in registrazione, o il cui stato di sincronizzazione non è sincronizzato o è obsoleto (valore 1), in base alla sua etichetta `rcg` |
 
 ### Hardware
 
@@ -580,6 +631,15 @@ L'agente invia tutto ciò che l'array esporta, e una sonda tutto ciò che legge 
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | La lettura di ogni sensore di temperatura su ogni nodo; il massimo per nodo è il suo sensore più caldo |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | La velocità di ogni ventola su ogni nodo; il minimo individua una ventola che rallenta |
 | `powerscale_interface_status` | — | PowerScale | — | Lo stato di ogni porta di nodo: 1 è attiva, 2 è inattiva, 7 è inattiva sotto la porta (nessun collegamento); `admin_status` vale 1 per una porta che dovrebbe essere attiva |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | Una serie per ogni nodo controller offline, degradato o guasto (valore 1), in base alla sua etichetta `component` |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Percentuale di utilizzo CPU per ogni nodo controller, in base alla sua etichetta `component` |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | Una serie per ogni disco fisico il cui stato è degradato o guasto (valore 1), in base alla sua etichetta `component` |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | Temperatura rilevata per ogni disco fisico, in gradi Celsius, in base alla sua etichetta `component` |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | Una serie per ogni porta host, disco o Remote Copy configurata il cui stato del collegamento non è pronto (valore 1), in base alla sua etichetta `component` (le porte libere sono ignorate) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Percentuale di occupazione per ogni porta del controller, in base alla sua etichetta `component` |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totale delle operazioni di I/O al secondo attraverso ogni porta del controller, in base alla sua etichetta `component` |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte al secondo letti attraverso ogni porta del controller, in base alla sua etichetta `component` |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte al secondo scritti attraverso ogni porta del controller, in base alla sua etichetta `component` |
 
 ### File system
 

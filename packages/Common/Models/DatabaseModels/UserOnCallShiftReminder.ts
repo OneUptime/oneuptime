@@ -27,6 +27,13 @@ export const MIN_MINUTES_BEFORE_SHIFT: number = 15;
 export const MAX_MINUTES_BEFORE_SHIFT: number = 14 * 24 * 60;
 
 /*
+ * Default lead time seeded when a person joins a project (24 hours / 1 day):
+ * close enough to the shift to remember and arrange cover, without firing
+ * days or weeks early at the previous handoff (#11840).
+ */
+export const DEFAULT_MINUTES_BEFORE_SHIFT: number = 24 * 60;
+
+/*
  * "Remind me N minutes before my on-call shift starts."
  *
  * One row per lead time a user has configured in a project - the settings

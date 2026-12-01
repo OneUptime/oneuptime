@@ -2,11 +2,9 @@
 
 
 {{> Logo this}}
-{{> EmailTitle title=(concat "You are NEXT ON-CALL for this policy: " onCallPolicyName) }}
+{{> EmailTitle title=(concat "You are next on-call for " onCallPolicyName) }}
 
 {{> InfoBlock plainInfo=description}}
-
-{{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
 {{> DetailBoxField title="On-Call Policy:" plainText=onCallPolicyName }}
@@ -25,19 +23,17 @@
 {{#if rosterTurnEndsAt}}
 {{> DetailBoxField title="Your Turn Ends At: " text=rosterTurnEndsAt  }}
 {{/if}}
-
-
-
 {{> DetailBoxEnd this }}
 
 {{#if rosterTurnEndsAt}}
 {{> InfoBlock info="Your turn has active hours: once it starts, you are on call in each of its windows until it ends. You are told once, as it starts, not at every window. To be reminded before each window, choose when on the Remind me before shifts card of your Calendar Feed settings."}}
 {{/if}}
 
-
-{{> InfoBlock info="You can view this on-call policy by clicking on the button below - "}}
-
 {{> ButtonBlock buttonUrl=onCallPolicyViewLink buttonText="View on Dashboard"}}
+
+{{#if getCoverLink}}
+{{> ButtonBlock buttonUrl=getCoverLink buttonText="Get Cover" secondary=true}}
+{{/if}}
 
 {{> LinkBlock linkUrl=onCallPolicyViewLink linkLabel="You can also copy and paste this link:"}}
 

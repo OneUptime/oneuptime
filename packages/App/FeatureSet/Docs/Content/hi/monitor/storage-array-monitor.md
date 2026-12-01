@@ -6,6 +6,8 @@
 
 यह Dell PowerScale (`dell.powerscale`) के साथ भी काम करता है, Dell की `powerscale_*` सीरीज़ से।
 
+यह HPE 3PAR / Primera / Alletra (`hpe.3par`) के साथ भी काम करता है, HPE के Web Services API से पढ़ी जाने वाली OneUptime की `hpewsapi_*` सीरीज़ से।
+
 :::cards
 - [मॉनिटर बनाएँ](#स्टोरेज-ऐरे-मॉनिटर-बनाएँ): डैशबोर्ड में छह चरण।
 - [टेम्पलेट](#पहले-से-बने-अलर्ट-टेम्पलेट): तैयार अलर्ट, हर वॉल्यूम, होस्ट, अप्लायंस या कंपोनेंट के लिए एक घटना।
@@ -17,7 +19,7 @@
 
 OneUptime Storage Array Agent ऐसी मशीन पर चलता है जो ऐरे के मैनेजमेंट इंटरफ़ेस तक पहुँच सकती है। यह केवल-पढ़ने वाले API टोकन से ऐरे के मेट्रिक्स पढ़ता है (PowerScale के मेट्रिक्स SNMP पर, केवल-पढ़ने वाली कम्युनिटी या SNMPv3 उपयोगकर्ता के साथ), उन पर ऐरे का नाम `storage.array.name` और उसका प्लेटफ़ॉर्म `storage.system` लेबल करता है, और उन्हें OTLP पर OneUptime को भेजता है। पहला डेटा ऐरे को पंजीकृत करता है।
 
-Dell PowerMax (`dell.powermax`) को किसी एजेंट की ज़रूरत नहीं है: एक OneUptime प्रोब हर 5 मिनट में केवल-पढ़ने वाले खाते से Unisphere for PowerMax में लॉग इन करता है और उसके प्रबंधित हर ऐरे को उसी तरह भेजता है, जिसका नाम तब तक उसका Symmetrix ID रहता है जब तक आप उसे बदल नहीं देते ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax))।
+Dell PowerMax (`dell.powermax`) को किसी एजेंट की ज़रूरत नहीं है: एक OneUptime प्रोब हर 5 मिनट में केवल-पढ़ने वाले खाते से Unisphere for PowerMax में लॉग इन करता है और उसके प्रबंधित हर ऐरे को उसी तरह भेजता है, जिसका नाम तब तक उसका Symmetrix ID रहता है जब तक आप उसे बदल नहीं देते ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax))। HPE 3PAR / Primera / Alletra ऐरे (`hpe.3par`) भी केवल-पढ़ने वाले `browse` उपयोगकर्ता के साथ WSAPI के ज़रिए इसी तरह काम करता है ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra))।
 
 स्टोरेज ऐरे मॉनिटर एक ऐरे से जुड़ा होता है। हर मिनट वह उस ऐरे के मेट्रिक्स पर अपनी क्वेरी चलाता है और परिणाम की तुलना अपने मानदंड से करता है।
 
@@ -39,7 +41,7 @@ flowchart TB
 
 - **Storage Array Agent इंस्टॉल करें**, ऐसी जगह जहाँ से वह HTTPS पर ऐरे तक पहुँच सके, ऐसे उपयोगकर्ता के API टोकन के साथ जिसके पास ऐरे की **readonly** भूमिका हो। [Storage Array Agent गाइड](/docs/telemetry/storage-arrays) उपयोगकर्ता, टोकन और इंस्टॉल को कवर करती है, `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME`, और ऐरे के पते और टोकन (`PURE_FA_ENDPOINT` और `PURE_FA_API_TOKEN`, या `PURE_FB_ENDPOINT` और `PURE_FB_API_TOKEN`) के ज़रिए, या ONTAP के लिए क्लस्टर के पते और एक केवल-पढ़ने वाले REST उपयोगकर्ता (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` और `NETAPP_ONTAP_PASSWORD`) के ज़रिए।
 - **जाँचें कि ऐरे पंजीकृत है।** पहली स्क्रेप के लगभग एक मिनट बाद यह एजेंट के `STORAGE_ARRAY_NAME` के नाम से **उत्पाद → बुनियादी ढांचा → स्टोरेज ऐरे → सभी स्टोरेज ऐरे** के अंतर्गत दिखता है।
-- **Dell PowerMax के लिए**, इसके बजाय उसे प्रबंधित करने वाले Unisphere for PowerMax को **उत्पाद → बुनियादी ढांचा → स्टोरेज ऐरे → कनेक्शन** के अंतर्गत कनेक्ट करें, जैसा [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) समझाता है।
+- **Dell PowerMax या HPE 3PAR / Primera / Alletra के लिए**, इसके बजाय सर्वर या ऐरे को **उत्पाद → बुनियादी ढांचा → स्टोरेज ऐरे → कनेक्शन** के अंतर्गत कनेक्ट करें, जैसा [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) और [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) समझाते हैं।
 
 ## स्टोरेज ऐरे मॉनिटर बनाएँ
 
@@ -81,10 +83,10 @@ flowchart TB
 | फ़ील्ड | टैब | यह क्या करता है |
 | --- | --- | --- |
 | **स्टोरेज ऐरे** | सभी | ज़रूरी। हर क्वेरी को `resource.storage.array.name` तक सीमित करता है, इसलिए दो ऐरे जिनमें दोनों में `vol-01` नाम का वॉल्यूम है, कभी आपस में नहीं मिलते। |
-| **वॉल्यूम** | Custom Metric, उन्नत | एक वॉल्यूम: FlashArray पर `name` लेबल से, जैसे `vol-db-01` (पॉड या वॉल्यूम समूह में वॉल्यूम का नाम `pod::volume` या `group/volume` होता है); ONTAP पर `volume` लेबल से, जो दो SVM में एक जैसा हो सकता है; PowerMax पर `volume` लेबल से, यानी उसकी डिवाइस ID, जैसे `00847`। |
-| **होस्ट** | Custom Metric, उन्नत | केवल FlashArray। एक होस्ट जैसा ऐरे उसे जानता है, `host` लेबल से, जैसे `esxi-01`। |
+| **वॉल्यूम** | Custom Metric, उन्नत | एक वॉल्यूम: FlashArray पर `name` लेबल से, जैसे `vol-db-01` (पॉड या वॉल्यूम समूह में वॉल्यूम का नाम `pod::volume` या `group/volume` होता है); ONTAP पर `volume` लेबल से, जो दो SVM में एक जैसा हो सकता है; PowerMax पर `volume` लेबल से, यानी उसकी डिवाइस ID, जैसे `00847`; HPE 3PAR / Primera / Alletra पर `volume` लेबल से। |
+| **होस्ट** | Custom Metric, उन्नत | FlashArray और HPE 3PAR / Primera / Alletra। एक होस्ट जैसा ऐरे उसे जानता है, `host` लेबल से, जैसे `esxi-01`। |
 | **पॉड** | Custom Metric, उन्नत | केवल FlashArray। एक ActiveCluster या ActiveDR पॉड, `name` लेबल से, या रेप्लिका लिंक सीरीज़ पर `local_pod` से। |
-| **हार्डवेयर कंपोनेंट** | Custom Metric, उन्नत | एक हार्डवेयर कंपोनेंट, जैसे `CH0.BAY1` या `CT0`: FlashArray पर `component_name` लेबल, FlashBlade पर `name`, ONTAP पर वह लेबल जिससे उसकी सीरीज़ उसे नाम देती है (`node`, `disk`, `shelf` या `port`), और PowerMax पर `component`, यानी कोई डायरेक्टर जैसे `FA-1D` या कोई पोर्ट जैसे `FA-1D:4`। PowerScale पर `node` लेबल से एक नोड, जैसे `ps-prod-2`। |
+| **हार्डवेयर कंपोनेंट** | Custom Metric, उन्नत | एक हार्डवेयर कंपोनेंट, जैसे `CH0.BAY1` या `CT0`: FlashArray पर `component_name` लेबल, FlashBlade पर `name`, ONTAP पर वह लेबल जिससे उसकी सीरीज़ उसे नाम देती है (`node`, `disk`, `shelf` या `port`), और PowerMax पर `component` (कोई डायरेक्टर जैसे `FA-1D` या कोई पोर्ट जैसे `FA-1D:4`) और HPE 3PAR / Primera / Alletra पर (कोई नोड, भौतिक ड्राइव या `node:slot:port` पोर्ट)। PowerScale पर `node` लेबल से एक नोड, जैसे `ps-prod-2`। |
 | **फ़ाइल सिस्टम** | Custom Metric, उन्नत | FlashBlade और PowerScale। FlashBlade पर एक फ़ाइल सिस्टम `name` लेबल से; PowerScale पर एक कोटा `quota` लेबल से, जैसे `/ifs/data/home`। |
 | **बकेट** | Custom Metric, उन्नत | केवल FlashBlade। एक ऑब्जेक्ट स्टोर बकेट, `name` लेबल से। |
 | **Storage Array Metric** | Custom Metric | [कैटलॉग](#इकट्ठा-किए-गए-मेट्रिक्स) से एक मेट्रिक। फ़ॉर्म वह लेबल फ़िल्टर जोड़ता है जो उसे उसका अर्थ देता है, और उसे उस ऑब्जेक्ट से समूहित करता है जिसका वह वर्णन करता है, इसलिए हर वॉल्यूम, होस्ट या कंपोनेंट को अलग से आँका जाता है। |
@@ -138,7 +140,7 @@ ONTAP की स्थितियाँ तीन तरह से आती �
 
 ## पहले से बने अलर्ट टेम्पलेट
 
-OneUptime 93 टेम्पलेट देता है — 12 FlashArray के लिए, 8 FlashBlade के लिए, 16 PowerStore के लिए, 31 ONTAP के लिए, 13 PowerMax के लिए और 13 PowerScale के लिए — और **किस पर अलर्ट करना है** सेक्शन ऐरे के प्लेटफ़ॉर्म वाले टेम्पलेट देता है। हर एक पूरा मॉनिटर बनाता है: मेट्रिक क्वेरी, उसके लेबल फ़िल्टर, ऑब्जेक्ट के अपने लेबल पर ग्रुप-बाय, एक मानदंड जो ट्रिगर करता है और एक जो रिकवर करता है। थ्रेशोल्ड शुरुआती बिंदु हैं जिन्हें आप संपादित कर सकते हैं।
+OneUptime 108 टेम्पलेट देता है — 12 FlashArray के लिए, 8 FlashBlade के लिए, 16 PowerStore के लिए, 31 ONTAP के लिए, 13 PowerMax के लिए, 13 PowerScale के लिए और 15 3PAR / Primera / Alletra के लिए — और **किस पर अलर्ट करना है** सेक्शन ऐरे के प्लेटफ़ॉर्म वाले टेम्पलेट देता है। हर एक पूरा मॉनिटर बनाता है: मेट्रिक क्वेरी, उसके लेबल फ़िल्टर, ऑब्जेक्ट के अपने लेबल पर ग्रुप-बाय, एक मानदंड जो ट्रिगर करता है और एक जो रिकवर करता है। थ्रेशोल्ड शुरुआती बिंदु हैं जिन्हें आप संपादित कर सकते हैं।
 
 मानदंड तभी ट्रिगर होता है जब शर्त विंडो के **हर** मान के लिए सही हो, सिवाय ONTAP के EMS टेम्पलेट के: Harvest किसी इवेंट को एक ही पोल के लिए एक्सपोर्ट करता है, इसलिए एक रीडिंग काफ़ी है। जो मॉनिटर क्षमता, लेटेंसी, लैग या अनुपात के थ्रेशोल्ड पर ट्रिगर हुआ, वह उससे 10% आगे जाने पर ही रिकवर होता है, इसलिए थ्रेशोल्ड के आसपास मँडराता मान बार-बार बदलाव नहीं करता। अलर्ट, हार्डवेयर और कनेक्टिविटी टेम्पलेट तब ट्रिगर होते हैं जब कोई स्थिति उनकी पूरी 5 मिनट की विंडो में दिखी हो, और उसके हटने के लगभग 5 मिनट बाद रिकवर होते हैं।
 
@@ -275,6 +277,26 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | Quota Full | क्षमता | गंभीर | `powerscale_quota_used_percent`, `quota` के अनुसार Max, पिछले 5 मिनट | ≥ 100 — हार्ड सीमा पर कोटा के पाथ के नीचे राइट विफल होती हैं। हर कोटा के लिए एक घटना; < 90 पर रिकवर |
 | High Protocol Latency | प्रदर्शन | चेतावनी | `powerscale_protocol_latency_microseconds`, `protocol` के अनुसार Max, पिछले 10 मिनट | सबसे धीमे नोड पर > 20000 µs (20 ms)। हर प्रोटोकॉल के लिए एक घटना; ≤ 18000 पर रिकवर |
 
+### 3PAR / Primera / Alletra
+
+| टेम्पलेट | श्रेणी | गंभीरता | किस पर नज़र | कब ट्रिगर होता है |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | उपलब्धता | गंभीर | `hpewsapi_array_info`, Count, पिछले 10 मिनट | पूरी विंडो में कोई डेटा नहीं — प्रोब ने ऐरे का संग्रह बंद कर दिया: उसका कनेक्शन विफल हो रहा है (**कनेक्शन** के अंतर्गत उसका पेज कारण बताता है), प्रोब डिस्कनेक्ट है, या WSAPI ने जवाब देना बंद कर दिया है; डेटा फिर से आने पर रिकवर |
+| Critical HPE Array Alert | ऐरे स्वास्थ्य | गंभीर | `hpewsapi_alert_open` को `severity=critical` पर फ़िल्टर, `description` के अनुसार Max, पिछले 10 मिनट | > 0 — ऐरे में Fatal, Critical या Major गंभीरता का एक खुला अस्वीकृत अलर्ट है। हर अलर्ट के लिए एक घटना; अलर्ट ठीक या स्वीकार होने पर रिकवर |
+| Warning HPE Array Alert | ऐरे स्वास्थ्य | चेतावनी | `hpewsapi_alert_open` को `severity=warning` पर फ़िल्टर, `description` के अनुसार Max, पिछले 10 मिनट | > 0 — ऐरे में Minor या Degraded गंभीरता का एक खुला अस्वीकृत अलर्ट है। हर अलर्ट के लिए एक घटना; अलर्ट ठीक या स्वीकार होने पर रिकवर |
+| Controller Node Offline | हार्डवेयर | गंभीर | `hpewsapi_node_offline`, `component` के अनुसार Max, पिछले 10 मिनट | > 0 — कोई कंट्रोलर नोड ऑफ़लाइन, ख़राब या विफल है, जिससे उस नोड पर कैश रिडंडेंसी और होस्ट पाथ समाप्त हो जाते हैं। हर कंट्रोलर नोड के लिए एक घटना; नोड फिर से ऑनलाइन होने पर रिकवर |
+| Physical Drive Failed or Degraded | हार्डवेयर | गंभीर | `hpewsapi_disk_unhealthy`, `component` के अनुसार Max, पिछले 10 मिनट | > 0 — कोई भौतिक ड्राइव ख़राब या विफल है। हर ड्राइव के लिए एक घटना; ड्राइव सामान्य स्थिति में लौटने पर रिकवर |
+| Port Down | हार्डवेयर | चेतावनी | `hpewsapi_port_offline`, `component` के अनुसार Max, पिछले 10 मिनट | > 0 — कोई कॉन्फ़िगर किया गया होस्ट, डिस्क या Remote Copy पोर्ट तैयार नहीं है। खाली पोर्ट को अनदेखा किया जाता है। हर पोर्ट के लिए एक घटना; पोर्ट फिर से तैयार होने पर रिकवर |
+| CPG Degraded or Failed | ऐरे स्वास्थ्य | गंभीर | `hpewsapi_cpg_not_normal`, `cpg` के अनुसार Max, पिछले 10 मिनट | > 0 — कोई Common Provisioning Group ख़राब या विफल है। हर CPG के लिए एक घटना; सामान्य स्थिति रिपोर्ट होने पर रिकवर |
+| Array Capacity Above 80% | क्षमता | चेतावनी | `hpewsapi_array_capacity_used_percent`, Max, पिछले 15 मिनट | > 80 — ऐरे अपने सभी ड्राइव टियर में भर रहा है; ≤ 72 पर रिकवर |
+| Array Capacity Above 90% | क्षमता | गंभीर | `hpewsapi_array_capacity_used_percent`, Max, पिछले 15 मिनट | > 90 — खाली चंकलेट समाप्त होने पर थिन वॉल्यूम राइट स्वीकार करना बंद कर देते हैं; ≤ 81 पर रिकवर |
+| Failed Physical Capacity Detected | हार्डवेयर | गंभीर | `hpewsapi_array_capacity_failed_bytes`, Max, पिछले 10 मिनट | > 0 — ऐरे विफल ड्राइव या चंकलेट से अनुपलब्ध क्षमता रिपोर्ट करता है; ≤ 0 पर रिकवर |
+| CPG Growth Limit Above 80% | क्षमता | चेतावनी | `hpewsapi_cpg_capacity_used_percent`, `cpg` के अनुसार Max, पिछले 15 मिनट | > 80 — किसी Common Provisioning Group ने अपनी वृद्धि सीमा का 80% से अधिक उपयोग कर लिया है। हर CPG के लिए एक घटना; ≤ 72 पर रिकवर |
+| Remote Copy Group Not Replicating | रेप्लिकेशन | गंभीर | `hpewsapi_rcg_not_healthy`, `rcg` के अनुसार Max, पिछले 10 मिनट | > 0 — कोई Remote Copy समूह रुका हुआ, failsafe, लॉगिंग, असिंक या पुराना है। हर समूह के लिए एक घटना; रेप्लिकेशन स्वस्थ होने पर रिकवर |
+| High Read Latency | प्रदर्शन | चेतावनी | `hpewsapi_array_latency_usec` को `operation=read` पर फ़िल्टर, Avg, पिछले 15 मिनट | > 5000 µs (5 ms) — पूरे ऐरे में होस्ट रीड का औसत 5 ms से अधिक है; ≤ 4500 पर रिकवर |
+| High Write Latency | प्रदर्शन | चेतावनी | `hpewsapi_array_latency_usec` को `operation=write` पर फ़िल्टर, Avg, पिछले 15 मिनट | > 5000 µs (5 ms) — पूरे ऐरे में होस्ट राइट का औसत 5 ms से अधिक है; ≤ 4500 पर रिकवर |
+| High Controller CPU Utilization | प्रदर्शन | चेतावनी | `hpewsapi_array_cpu_busy_percent`, Avg, पिछले 15 मिनट | > 85 — कंट्रोलर नोड का अधिकतम CPU उपयोग 85% व्यस्त से ऊपर बना हुआ है; ≤ 76.5 पर रिकवर |
+
 **गंभीरता** वह लेबल है जो पिकर दिखाता है। टेम्पलेट जो घटना और अलर्ट बनाता है, वे आपके प्रोजेक्ट की सबसे गंभीर घटना और अलर्ट गंभीरता से शुरू होते हैं; उन्हें मानदंड में बदलें।
 
 - **Array Stopped Reporting** प्लेटफ़ॉर्म की पहचान सीरीज़ गिनता है (`purefa_info` या `purefb_info`, जिसे एजेंट द्वारा स्क्रेप किया जाने वाला हर एंडपॉइंट हर स्क्रेप पर एक्सपोर्ट करता है, या `powermax_array_info`, जिसे हर PowerMax संग्रह लिखता है); PowerScale की पहचान सीरीज़ `powerscale_cluster_health` है, जिसे एजेंट क्लस्टर के अपने पोल में हर मिनट भेजता है। जब डेटा रुक जाता है, तो बाकी टेम्पलेट के पास तुलना करने के लिए कुछ नहीं होता और वे अपनी आखिरी स्थिति बनाए रखते हैं, इसलिए यही टेम्पलेट आपको बताता है।
@@ -305,6 +327,9 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `powermax_array_performance_collection` | — | PowerMax | `count` | जब Unisphere ऐरे का 5-मिनट वाला परफ़ॉर्मेंस डेटा इकट्ठा करता है तब 1, और जब नहीं करता तब 0। इसके बंद होने पर भी OneUptime ऐरे की इन्वेंटरी और अलर्ट दिखाता है, लेकिन परफ़ॉर्मेंस का कोई चार्ट नहीं बनाता। इसे Unisphere में Settings > Performance > System Registrations पर चालू करें |
 | `powerscale_cluster_health` | — | PowerScale | — | OneFS क्लस्टर के लिए जो स्वास्थ्य बताता है: 0 का अर्थ OK, 1 का अर्थ ध्यान देने की ज़रूरत, 2 का अर्थ डाउन और 3 का अर्थ अमान्य। कोई भी बदलाव देखने के लिए अधिकतम लें |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | क्लस्टर के कितने नोड ऑफ़लाइन हैं; `offline_nodes` लेबल उनके लॉजिकल नोड नंबर बताता है |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | WSAPI पर ऐरे द्वारा रिपोर्ट किए गए हर खुले अस्वीकृत अलर्ट के लिए एक सीरीज़ (मान 1), Minor या उससे गंभीर, `severity`, `component`, `message_code` और `description` लेबल के साथ |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | जब ऐरे से System Reporter का हाई-रेज़ोल्यूशन परफ़ॉर्मेंस डेटा पढ़ा गया तब 1, और जब यह अनुपलब्ध हो या कोई सैंपल न लौटाए तब 0 |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | हर उस Common Provisioning Group के लिए एक सीरीज़ जिसकी स्थिति ख़राब या विफल है (मान 1), उसके `cpg` लेबल के अनुसार |
 
 ### क्षमता
 
@@ -346,6 +371,16 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | पूरे क्लस्टर में `/ifs` का आकार |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | हर कोटा का उपयोग उसकी हार्ड सीमा के हिस्से के रूप में, या हार्ड सीमा न होने पर उसकी सॉफ़्ट सीमा के हिस्से के रूप में (कौन-सी, यह `limit` लेबल बताता है) — `quota` से समूहित करें |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | हर कोटा में क्या है, जैसे OneFS उसे कोटा में गिनता है |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | ऐरे की कुल उपयोग-योग्य क्षमता का वर्तमान में आवंटित हिस्सा, प्रतिशत में |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | सभी ड्राइव टियर में ऐरे की कुल क्षमता, बाइट में |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | वॉल्यूम, CPG और सिस्टम मेटाडेटा में आवंटित क्षमता, बाइट में |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | ऐरे पर शेष अनावंटित खाली क्षमता, बाइट में |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | विफल ड्राइव या चंकलेट के कारण अनुपलब्ध भौतिक क्षमता, बाइट में |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | ऐरे द्वारा रिपोर्ट किया गया संयुक्त डी-डुप्लिकेशन और कम्प्रेशन अनुपात |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | ऐरे द्वारा रिपोर्ट किया गया थिन प्रोविज़निंग और ज़ीरो-डिटेक्शन कॉम्पैक्शन अनुपात |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | हर Common Provisioning Group की वृद्धि सीमा (या आवंटित पूल आकार) का वर्तमान में उपयोग किया गया हिस्सा, उसके `cpg` लेबल के अनुसार |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | हर Common Provisioning Group में उपयोगकर्ता, स्नैपशॉट और एडमिन आवंटन में उपयोग किया गया स्थान, उसके `cpg` लेबल के अनुसार |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | हर Common Provisioning Group को आवंटित कुल स्थान, उसके `cpg` लेबल के अनुसार |
 
 ### प्रदर्शन
 
@@ -413,6 +448,13 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | हर नोड पर प्रति प्रोटोकॉल प्रति सेकंड ऑपरेशन; अधिकतम सबसे व्यस्त नोड है |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | हर नोड पर हर प्रोटोकॉल से क्लाइंट प्रति सेकंड जितने बाइट भेजते हैं: राइट और अनुरोध |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | हर नोड हर प्रोटोकॉल से क्लाइंट को प्रति सेकंड जितने बाइट भेजता है: रीड और जवाब |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | पूरे ऐरे में IOPS-भारित औसत होस्ट रीड सर्विस समय, माइक्रोसेकंड में, System Reporter से |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | पूरे ऐरे में IOPS-भारित औसत होस्ट राइट सर्विस समय, माइक्रोसेकंड में, System Reporter से |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | पूरे ऐरे में प्रति सेकंड कुल होस्ट रीड ऑपरेशन, System Reporter से |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | पूरे ऐरे में प्रति सेकंड कुल होस्ट राइट ऑपरेशन, System Reporter से |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | होस्ट द्वारा ऐरे से प्रति सेकंड पढ़े गए बाइट, System Reporter से |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | होस्ट द्वारा ऐरे पर प्रति सेकंड लिखे गए बाइट, System Reporter से |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | पूरे ऐरे में कंट्रोलर नोड का अधिकतम CPU उपयोग, प्रतिशत में, System Reporter से |
 
 ### वॉल्यूम
 
@@ -481,6 +523,13 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | हर वॉल्यूम के लिए एक I/O में लगने वाला औसत समय, माइक्रोसेकंड में, उसके volume लेबल के अनुसार। Unisphere इसे केवल रीयल-टाइम संग्रह के लिए पंजीकृत स्टोरेज समूहों के वॉल्यूम के लिए रिपोर्ट करता है |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | हर वॉल्यूम के लिए प्रति सेकंड होस्ट I/O, उसके volume लेबल के अनुसार, रीयल-टाइम संग्रह के लिए पंजीकृत स्टोरेज समूहों के वॉल्यूम के लिए |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | हर वॉल्यूम जितनी क्षमता उपयोग करता है, बाइट में, उसके volume लेबल के अनुसार |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | हर वर्चुअल वॉल्यूम के लिए औसत रीड सर्विस समय, माइक्रोसेकंड में, उसके `volume` लेबल के अनुसार |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | हर वर्चुअल वॉल्यूम के लिए औसत राइट सर्विस समय, माइक्रोसेकंड में, उसके `volume` लेबल के अनुसार |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | हर वर्चुअल वॉल्यूम के लिए प्रति सेकंड रीड I/O, उसके `volume` लेबल के अनुसार |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | हर वर्चुअल वॉल्यूम के लिए प्रति सेकंड राइट I/O, उसके `volume` लेबल के अनुसार |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | हर वर्चुअल वॉल्यूम से प्रति सेकंड पढ़े गए बाइट, उसके `volume` लेबल के अनुसार |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | हर वर्चुअल वॉल्यूम पर प्रति सेकंड लिखे गए बाइट, उसके `volume` लेबल के अनुसार |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | हर वर्चुअल वॉल्यूम द्वारा उपयोगकर्ता, स्नैपशॉट और एडमिन स्थान में उपयोग किया गया स्थान, उसके `volume` लेबल के अनुसार |
 
 ### होस्ट
 
@@ -491,6 +540,7 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `purefa_host_performance_latency_usec` | `dimension=usec_per_write_op` | FlashArray | `µs` | हर होस्ट को दिखने वाली औसत राइट लेटेंसी |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | हर होस्ट के प्रति सेकंड रीड ऑपरेशन |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | हर होस्ट के प्रति सेकंड राइट ऑपरेशन |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | हर होस्ट के लिए लॉग इन किए गए सक्रिय Fibre Channel और iSCSI इनिशिएटर पाथ की संख्या, उसके `host` लेबल के अनुसार |
 
 ### रेप्लिकेशन
 
@@ -511,6 +561,7 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | हर एसिंक्रोनस SRDF समूह की रिमोट कॉपी कितनी पीछे है, सेकंड में, उसके srdf_group लेबल के अनुसार। अभी फ़ेलओवर होने पर उतने समय के राइट खो जाएँगे |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | हर SRDF समूह अपने रिमोट ऐरे को प्रति सेकंड जितने बाइट भेजता है, उसके srdf_group लेबल के अनुसार |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | हर SRDF समूह के लिए एक रेप्लिकेट किए गए राइट को रिमोट ऐरे तक पहुँचने में लगने वाला औसत समय, माइक्रोसेकंड में, उसके srdf_group लेबल के अनुसार |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | हर उस Remote Copy समूह के लिए एक सीरीज़ जिसकी स्थिति रुकी हुई, failsafe या लॉगिंग है, या जिसकी सिंक स्थिति असिंक या पुरानी है (मान 1), उसके `rcg` लेबल के अनुसार |
 
 ### हार्डवेयर
 
@@ -580,6 +631,15 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | हर नोड पर हर तापमान सेंसर की रीडिंग; प्रति नोड अधिकतम उसका सबसे गर्म सेंसर है |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | हर नोड पर हर पंखे की गति; न्यूनतम मान धीमे पड़ते पंखे को ढूँढता है |
 | `powerscale_interface_status` | — | PowerScale | — | हर नोड पोर्ट की स्थिति: 1 का अर्थ है चालू, 2 का अर्थ है बंद, 7 का अर्थ है पोर्ट के नीचे की परत बंद (कोई लिंक नहीं); जो पोर्ट चालू होना चाहिए उसके लिए `admin_status` 1 होता है |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | हर उस कंट्रोलर नोड के लिए एक सीरीज़ जो ऑफ़लाइन, ख़राब या विफल है (मान 1), उसके `component` लेबल के अनुसार |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | हर कंट्रोलर नोड के लिए CPU व्यस्तता उपयोग, प्रतिशत में, उसके `component` लेबल के अनुसार |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | हर उस भौतिक ड्राइव के लिए एक सीरीज़ जिसकी स्थिति ख़राब या विफल है (मान 1), उसके `component` लेबल के अनुसार |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | हर भौतिक ड्राइव के लिए रिपोर्ट किया गया तापमान, डिग्री सेल्सियस में, उसके `component` लेबल के अनुसार |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | हर उस कॉन्फ़िगर किए गए होस्ट, डिस्क या Remote Copy पोर्ट के लिए एक सीरीज़ जिसकी लिंक स्थिति तैयार नहीं है (मान 1), उसके `component` लेबल के अनुसार (खाली पोर्ट को अनदेखा किया जाता है) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | हर कंट्रोलर पोर्ट के लिए व्यस्तता उपयोग, प्रतिशत में, उसके `component` लेबल के अनुसार |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | हर कंट्रोलर पोर्ट के माध्यम से प्रति सेकंड कुल I/O ऑपरेशन, उसके `component` लेबल के अनुसार |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | हर कंट्रोलर पोर्ट के माध्यम से प्रति सेकंड पढ़े गए बाइट, उसके `component` लेबल के अनुसार |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | हर कंट्रोलर पोर्ट के माध्यम से प्रति सेकंड लिखे गए बाइट, उसके `component` लेबल के अनुसार |
 
 ### फ़ाइल सिस्टम
 

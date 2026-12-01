@@ -264,10 +264,16 @@ describe("FetchStorageArrayWork", () => {
     });
   });
 
-  test("the probe reads PowerMax: its poller is registered for dell.powermax", () => {
-    expect(StorageArrayPollers.getStorageSystems()).toEqual(["dell.powermax"]);
+  test("the probe reads PowerMax and HPE 3PAR/Primera/Alletra: its pollers are registered", () => {
+    expect(StorageArrayPollers.getStorageSystems()).toEqual([
+      "dell.powermax",
+      "hpe.3par",
+    ]);
     expect(StorageArrayPollers.getPoller("dell.powermax")!.storageSystem).toBe(
       "dell.powermax",
+    );
+    expect(StorageArrayPollers.getPoller("hpe.3par")!.storageSystem).toBe(
+      "hpe.3par",
     );
     expect(StorageArrayPollers.getPoller("netapp.ontap")).toBeNull();
     expect(StorageArrayPollers.getPoller("")).toBeNull();

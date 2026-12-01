@@ -184,8 +184,8 @@ Feed URLs never redirect. They answer `200` on whichever scheme reaches OneUptim
 Calendar apps do not deliver alarms from subscribed feeds — Google drops them, Apple strips them by default, Outlook flattens them — so OneUptime sends its own.
 
 :::steps
-1. Open **User Settings** > **Profile & Calendar** > **Calendar Feed**.
-2. On the **Remind me before shifts** card, pick lead times: **1 week**, **1 day**, **1 hour**, **15 min** or, with **Custom**, a custom value between 15 minutes and 14 days. You can pick several at once.
+1. Open **User Settings** > **Notification Settings** (On-Call tab) under **Before my on-call shift starts**, or **User Settings** > **Profile & Calendar** > **Calendar Feed** on the **Remind me before shifts** card.
+2. Pick lead times: **1 week**, **1 day** (on by default), **1 hour**, **15 min** or, with **Custom**, a custom value between 15 minutes and 14 days. You can pick several at once.
 3. Choose how reminders reach you under **Before my on-call shift starts** on **User Settings** > **Notification Settings** (On-Call tab). Email and push are on by default.
 :::
 

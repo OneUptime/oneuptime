@@ -22,6 +22,7 @@ import RequestOriginUtil, {
 import TeamMemberService from "./TeamMemberService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import UserOnCallShiftReminderService from "./UserOnCallShiftReminderService";
 import UserSessionService from "./UserSessionService";
 import { SessionEndCause } from "../../Types/UserSession/SessionEndCause";
 import RealtimeAccessChanges, {
@@ -1781,6 +1782,11 @@ export class Service extends DatabaseService<Model> {
           );
 
           await UserNotificationSettingService.addDefaultNotificationSettingsForUser(
+            user.id!,
+            member.projectId!,
+          );
+
+          await UserOnCallShiftReminderService.addDefaultReminderForUser(
             user.id!,
             member.projectId!,
           );

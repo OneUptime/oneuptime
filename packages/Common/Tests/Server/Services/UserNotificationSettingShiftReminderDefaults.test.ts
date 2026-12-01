@@ -41,7 +41,6 @@ const REMINDER_EVENTS: Array<NotificationSettingEventType> = [
 
 const OLDER_ON_CALL_EVENTS: Array<NotificationSettingEventType> = [
   NotificationSettingEventType.SEND_WHEN_USER_IS_ON_CALL_ROSTER,
-  NotificationSettingEventType.SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER,
   NotificationSettingEventType.SEND_WHEN_USER_IS_ADDED_TO_ON_CALL_POLICY,
   NotificationSettingEventType.SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY,
   NotificationSettingEventType.SEND_WHEN_USER_IS_NO_LONGER_ACTIVE_ON_ON_CALL_ROSTER,
@@ -234,11 +233,23 @@ describe("UserNotificationSettingService shift-reminder defaults", () => {
       expect(stored(eventType).alertByPush).toBe(true);
     }
 
-    // The five pre-existing on-call events are still written, email-only.
+    // The four pre-existing on-call events are still written, email-only.
     for (const eventType of OLDER_ON_CALL_EVENTS) {
       expect(stored(eventType).alertByEmail).toBe(true);
       expect(stored(eventType).alertByPush).toBe(false);
     }
+
+    // Immediate "up next on-call" handoff notice is opt-in (#11840): off by default.
+    expect(
+      store.has(
+        key({
+          userId: USER_ID,
+          projectId: PROJECT_ID,
+          eventType:
+            NotificationSettingEventType.SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER,
+        }),
+      ),
+    ).toBe(false);
 
     expect(createCalls).toBe(
       OLDER_ON_CALL_EVENTS.length + REMINDER_EVENTS.length,

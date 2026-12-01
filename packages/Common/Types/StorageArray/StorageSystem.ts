@@ -31,6 +31,8 @@ enum StorageSystem {
   NetAppOntap = "netapp.ontap",
   DellPowerMax = "dell.powermax",
   DellPowerScale = "dell.powerscale",
+  // HPE 3PAR StoreServ, Primera, and Alletra 9000 (and Alletra MP with WSAPI), read by a probe over WSAPI.
+  Hpe3par = "hpe.3par",
 }
 
 export default StorageSystem;

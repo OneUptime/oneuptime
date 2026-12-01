@@ -319,7 +319,7 @@ const StorageArrayConnectionTestPanel: FunctionComponent<ComponentProps> = (
   }
 
   const view: StorageArrayTestView | null = test
-    ? getStorageArrayTestView(test, translator)
+    ? getStorageArrayTestView(test, translator, props.collector)
     : null;
   const isRunning: boolean =
     isStarting ||

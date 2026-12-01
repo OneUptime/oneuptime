@@ -2,7 +2,6 @@ import {
   EXTERNAL_MCP_SERVER_SHOW_ALL_TOOLS,
   EXTERNAL_MCP_SERVER_TOOL_BADGES,
   EXTERNAL_MCP_TOOL_MARK_COPY,
-  getExternalMcpToolMarkRefusalSentence,
 } from "./ExternalMcpServerCopy";
 import {
   ExternalMcpToolRow,
@@ -37,8 +36,8 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
  *
  * With `markActions`, for whoever may mark: Mark as Read-Only on a tool
  * its server says nothing about, Mark Again on one whose mark no longer
- * holds, Remove Mark on a marked one, and why a tool can never be marked.
- * One tool at a time: there is nothing that marks several.
+ * holds, and Remove Mark on a marked one. One tool at a time: there is
+ * nothing that marks several.
  *
  * A server may offer up to 200 tools. With `shownCount`, the list shows
  * that many and a "Show all N tools" button opens the rest - a server's
@@ -133,25 +132,6 @@ const ExternalMcpServerToolList: FunctionComponent<ComponentProps> = (
               : EXTERNAL_MCP_TOOL_MARK_COPY.lapsedByNobody,
             values,
           )}
-        </p>
-      );
-    }
-
-    // Why it cannot be marked: for whoever would mark it.
-    if (
-      props.markActions &&
-      row.status === ExternalMcpToolReadOnlyStatus.CannotBeMarked &&
-      row.tool.markRefusal
-    ) {
-      const sentence: { template: string; values: Record<string, string> } =
-        getExternalMcpToolMarkRefusalSentence(row.tool.markRefusal);
-
-      return (
-        <p
-          className="mt-1 text-xs text-gray-500 [overflow-wrap:anywhere]"
-          data-testid="external-mcp-server-tool-mark-refused"
-        >
-          {translator.translateTemplate(sentence.template, sentence.values)}
         </p>
       );
     }

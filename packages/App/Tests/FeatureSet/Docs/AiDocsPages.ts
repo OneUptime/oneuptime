@@ -503,10 +503,10 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Your permissions decide.",
     "A tool gets only what it takes.",
     "Enable AI stops every call.",
-    // A Project Admin marks a tool read-only (#11081).
+    // A Project Admin marks a tool read-only (#11081, #11841).
     "One tool at a time.",
     "Only a tool its server says nothing about.",
-    "Never a tool that plainly changes things.",
+    "Extra check for tools that look like they may change things.",
     "A mark stops applying when the server changes the tool.",
     "Who and when are recorded.",
     // In Slack and Microsoft Teams (#11082).

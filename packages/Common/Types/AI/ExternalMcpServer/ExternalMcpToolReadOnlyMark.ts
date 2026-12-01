@@ -2,7 +2,7 @@ import { JSONObject } from "../../JSON";
 
 /*
  * WHETHER A TOOL OF AN EXTERNAL MCP SERVER COUNTS AS ONE THAT ONLY READS,
- * when its server does not say (issue #11081).
+ * when its server does not say (issues #11081, #11841).
  *
  * OneUptime AI calls a tool without asking anyone - in an investigation, in
  * a fix's planning, in Slack and Microsoft Teams, at once in Ask AI - only
@@ -24,11 +24,14 @@ import { JSONObject } from "../../JSON";
  *     annotate: mcp-go writes those defaults out (kagent-dev/tools 0.2, as
  *     recorded), and OneUptime cannot tell a library's default from an
  *     author's word;
- *   - a tool whose name or arguments say it changes something - "delete",
- *     "apply", a command to run, a switch that installs - can never be
- *     marked (getExternalMcpToolMarkRefusal). The list is a backstop for
- *     the plain cases, not a judge of the rest: whoever marks a tool still
- *     reads what it does;
+ *   - a tool whose name or arguments suggest it may change something -
+ *     "delete", "apply", "invoke", a command or sql argument, a switch that
+ *     installs - carries a caution (getExternalMcpToolMarkCaution). Name and
+ *     argument heuristics have false positives on tools whose read-only
+ *     guarantee comes from server RBAC or configuration (such as kAgent's
+ *     invoke_agent, or a read-only run_query / query_db(sql) tool), so the
+ *     check warns the admin and asks for explicit confirmation in the dialog
+ *     rather than hard-blocking the mark;
  *   - a mark holds the tool's definition as OneUptime read it - its name,
  *     its description and its input schema, as a fingerprint
  *     (Server/Utils/AI/Mcp/McpToolFingerprint). A server that changes the
@@ -56,8 +59,6 @@ export enum ExternalMcpToolReadOnlyStatus {
    * false, or destructiveHint true). It cannot be marked read-only.
    */
   ServerMarksChange = "ServerMarksChange",
-  // Its name or its arguments say it changes something: it cannot be marked.
-  CannotBeMarked = "CannotBeMarked",
 }
 
 // The statuses with which OneUptime AI calls a tool without asking anyone.
@@ -70,9 +71,12 @@ export function isExternalMcpToolReadOnly(
   );
 }
 
-// Why OneUptime never lets a tool be marked read-only.
-export enum ExternalMcpToolMarkRefusalKind {
-  // A word of its name says it changes something: "delete", "apply".
+/*
+ * Why OneUptime warns a Project Admin before letting them mark a tool
+ * read-only (and asks for explicit confirmation in the dialog).
+ */
+export enum ExternalMcpToolMarkCautionKind {
+  // A word of its name suggests it changes something: "delete", "invoke".
   NameSaysItChanges = "NameSaysItChanges",
   // It runs what it is given: an argument named command, script or sql.
   RunsWhatItIsGiven = "RunsWhatItIsGiven",
@@ -83,9 +87,9 @@ export enum ExternalMcpToolMarkRefusalKind {
   ArgumentCanChange = "ArgumentCanChange",
 }
 
-export interface ExternalMcpToolMarkRefusal {
-  kind: ExternalMcpToolMarkRefusalKind;
-  // The word that says so, as the tool spells it: "delete", "command".
+export interface ExternalMcpToolMarkCaution {
+  kind: ExternalMcpToolMarkCautionKind;
+  // The word that suggests so, as the tool spells it: "delete", "command".
   word: string;
   // For an argument's value: the argument it is a value of ("action").
   argument?: string | undefined;
@@ -449,17 +453,17 @@ function readChoices(schema: Record<string, unknown>): Array<string> | null {
   return isListed ? choices : null;
 }
 
-// Why an argument means the tool may change something, or null.
-function findArgumentRefusal(
+// Why an argument suggests the tool may change something, or null.
+function findArgumentCaution(
   argument: string,
   schema: unknown,
-): ExternalMcpToolMarkRefusal | null {
+): ExternalMcpToolMarkCaution | null {
   const words: Array<string> = splitExternalMcpToolWords(argument);
 
   for (const word of words) {
     if (RUNS_WHAT_IT_IS_GIVEN_WORDS.has(word)) {
       return {
-        kind: ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven,
+        kind: ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven,
         word: argument,
       };
     }
@@ -467,7 +471,7 @@ function findArgumentRefusal(
 
   if (DRY_RUN_NAMES.has(argument.toLowerCase())) {
     return {
-      kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
       word: argument,
     };
   }
@@ -475,7 +479,7 @@ function findArgumentRefusal(
   for (const word of words) {
     if (ARGUMENT_CHANGE_WORDS.has(word)) {
       return {
-        kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+        kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
         word: argument,
       };
     }
@@ -492,7 +496,7 @@ function findArgumentRefusal(
   // Free text picks anything the tool can do.
   if (choices === null) {
     return {
-      kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
       word: argument,
     };
   }
@@ -506,7 +510,7 @@ function findArgumentRefusal(
       findChangeVerbOfName(choice) !== null
     ) {
       return {
-        kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+        kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
         word: choice,
         argument,
       };
@@ -517,21 +521,22 @@ function findArgumentRefusal(
 }
 
 /*
- * Why OneUptime never lets this tool be marked read-only, or null: its name
- * says it changes something, or one of its arguments does - it runs a
- * command it is given, switches a change on, or picks among choices one of
- * which is a change. Read from the tool's name and its input schema as the
- * server sent them; the top-level arguments only, as a call sends them.
+ * Why OneUptime warns a Project Admin before marking this tool read-only,
+ * or null: its name suggests it changes something, or one of its arguments
+ * does - it runs a command it is given, switches a change on, or picks
+ * among choices one of which is a change. Read from the tool's name and its
+ * input schema as the server sent them; the top-level arguments only, as a
+ * call sends them.
  */
-export function getExternalMcpToolMarkRefusal(tool: {
+export function getExternalMcpToolMarkCaution(tool: {
   name: string;
   inputSchema?: JSONObject | undefined;
-}): ExternalMcpToolMarkRefusal | null {
+}): ExternalMcpToolMarkCaution | null {
   const verb: string | null = findChangeVerbOfName(tool.name);
 
   if (verb) {
     return {
-      kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+      kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
       word: verb,
     };
   }
@@ -543,13 +548,13 @@ export function getExternalMcpToolMarkRefusal(tool: {
   }
 
   for (const argument of Object.keys(properties).slice(0, MAX_ARGUMENTS_READ)) {
-    const refusal: ExternalMcpToolMarkRefusal | null = findArgumentRefusal(
+    const caution: ExternalMcpToolMarkCaution | null = findArgumentCaution(
       argument,
       properties[argument],
     );
 
-    if (refusal) {
-      return refusal;
+    if (caution) {
+      return caution;
     }
   }
 
@@ -576,15 +581,18 @@ export interface ExternalMcpToolForStatus {
    * again.
    */
   fingerprint?: string | undefined;
-  // Why it can never be marked, read with the tool (getExternalMcpToolMarkRefusal).
-  markRefusal?: ExternalMcpToolMarkRefusal | undefined;
+  /*
+   * Why OneUptime warns a Project Admin before marking it read-only, read
+   * with the tool (getExternalMcpToolMarkCaution). Does not block marking:
+   * the admin decides after reviewing the warning.
+   */
+  markCaution?: ExternalMcpToolMarkCaution | undefined;
 }
 
 /*
  * Whether a tool counts as one that only reads, and why: the server's own
- * word first - read-only, or a change - then OneUptime's refusal of a tool
- * that plainly changes something, then a Project Admin's mark, held only
- * while the tool is as it was when marked.
+ * word first - read-only, or a change - then a Project Admin's mark, held
+ * only while the tool is as it was when marked.
  */
 export function getExternalMcpToolReadOnlyStatus(data: {
   tool: ExternalMcpToolForStatus;
@@ -599,10 +607,6 @@ export function getExternalMcpToolReadOnlyStatus(data: {
 
   if (tool.serverMarksAsChange) {
     return ExternalMcpToolReadOnlyStatus.ServerMarksChange;
-  }
-
-  if (tool.markRefusal) {
-    return ExternalMcpToolReadOnlyStatus.CannotBeMarked;
   }
 
   const marks: Array<ExternalMcpToolMarkFingerprint> = data.marks || [];
@@ -625,8 +629,8 @@ export function getExternalMcpToolReadOnlyStatus(data: {
 
 /*
  * Whether a Project Admin may mark the tool read-only now: the server says
- * nothing about it, nothing about it says it changes something, OneUptime
- * has read its definition (its fingerprint), and it is not marked as it is.
+ * nothing about it, OneUptime has read its definition (its fingerprint),
+ * and it is not marked as it is.
  */
 export function canExternalMcpToolBeMarked(data: {
   tool: ExternalMcpToolForStatus;
@@ -652,10 +656,10 @@ export function isExternalMcpToolFingerprint(value: unknown): value is string {
   return typeof value === "string" && FINGERPRINT_PATTERN.test(value);
 }
 
-// A refusal as stored with a tool, read back defensively, or undefined.
-export function readExternalMcpToolMarkRefusal(
+// A caution as stored with a tool, read back defensively, or undefined.
+export function readExternalMcpToolMarkCaution(
   value: unknown,
-): ExternalMcpToolMarkRefusal | undefined {
+): ExternalMcpToolMarkCaution | undefined {
   if (!isObject(value)) {
     return undefined;
   }
@@ -665,8 +669,8 @@ export function readExternalMcpToolMarkRefusal(
   const argument: unknown = value["argument"];
 
   if (
-    !Object.values(ExternalMcpToolMarkRefusalKind).includes(
-      kind as ExternalMcpToolMarkRefusalKind,
+    !Object.values(ExternalMcpToolMarkCautionKind).includes(
+      kind as ExternalMcpToolMarkCautionKind,
     ) ||
     typeof word !== "string" ||
     !word.trim()
@@ -674,14 +678,14 @@ export function readExternalMcpToolMarkRefusal(
     return undefined;
   }
 
-  const refusal: ExternalMcpToolMarkRefusal = {
-    kind: kind as ExternalMcpToolMarkRefusalKind,
+  const caution: ExternalMcpToolMarkCaution = {
+    kind: kind as ExternalMcpToolMarkCautionKind,
     word: word.trim().slice(0, 128),
   };
 
   if (typeof argument === "string" && argument.trim()) {
-    refusal.argument = argument.trim().slice(0, 128);
+    caution.argument = argument.trim().slice(0, 128);
   }
 
-  return refusal;
+  return caution;
 }

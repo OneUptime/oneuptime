@@ -8,6 +8,7 @@ L'agent Baie de stockage de OneUptime surveille les baies de stockage : capacit�
 - [Ce que l'agent collecte](#ce-que-collecte-lagent): Chaque endpoint, et les pages construites à partir de lui.
 - [Surveiller plusieurs baies](#surveiller-plusieurs-baies): Un agent par baie, sur une seule machine.
 - [Dell PowerMax](#dell-powermax): Aucun agent : une sonde lit chaque baie derrière Unisphere.
+- [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): Aucun agent : une sonde lit la baie via la Web Services API (WSAPI) de HPE.
 - [Dépannage](#dépannage): Un script de diagnostic, et les problèmes habituels.
 :::
 
@@ -27,6 +28,8 @@ Storage Arrays est un produit qui fonctionne de la même façon pour chaque fabr
 ONTAP n'a pas d'endpoint de métriques qui lui soit propre : l'agent exécute donc à côté du collecteur l'exporteur open source de NetApp, Harvest. Harvest lit l'API REST du cluster et sert ce qu'il a lu sur le réseau Compose, chaque série étant nommée `netapp_<object>_<counter>` ; le collecteur les collecte et les transmet. Harvest n'écrit jamais sur le cluster, et son rapport AutoSupport à NetApp est désactivé.
 
 **Dell PowerMax** (`dell.powermax`) n'a besoin d'aucun agent : une sonde OneUptime lit, avec un compte en lecture seule, chaque baie que gère un Unisphere for PowerMax. Voir [Dell PowerMax](#dell-powermax).
+
+**HPE 3PAR / Primera / Alletra** (`hpe.3par`) n'a pas non plus besoin d'agent : une sonde OneUptime se connecte à la Web Services API de la baie (WSAPI v1, `/api/v1`) avec un compte `browse` en lecture seule. Voir [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra).
 
 Pure Storage a pris le nom **Everpure** en février 2026. FlashArray, FlashBlade et Purity ont gardé leur nom, tout comme les métriques `purefa_*` et `purefb_*` : tout ce qui figure sur cette page s'applique donc aux baies vendues sous l'un ou l'autre nom.
 
@@ -476,6 +479,54 @@ La sonde lit les endpoints REST documentés d'Unisphere : le classique `/univmax
 - **Jusqu'à 5,000 groupes de stockage et 10,000 volumes par baie**, et 200 nouvelles alertes par collecte (les autres arrivent dans les suivantes). Une liste tronquée est signalée comme telle sur la page de la connexion.
 - **Unisphere 10.1 et 10.2** ne listent ni ports ni groupes SRDF pour un compte en lecture seule : la sonde lit les directeurs un par un, prend les groupes SRDF dans les groupes de stockage, et le signale.
 
+## HPE 3PAR / Primera / Alletra
+
+Un HPE 3PAR StoreServ, HPE Primera ou HPE Alletra 9000 n'a besoin d'aucun agent. Une sonde OneUptime se connecte toutes les 5 minutes à la Web Services API de la baie (WSAPI v1, `/api/v1`) avec un utilisateur `browse` en lecture seule et se déconnecte à la fin de chaque collecte. La baie apparaît dans **Baies de stockage** sous son nom système ou son numéro de série, que vous pouvez renommer. Le mot de passe est stocké chiffré, n'est plus jamais affiché et n'est envoyé qu'à la sonde que vous choisissez.
+
+- **HPE 3PAR OS 3.2.2 ou ultérieur, HPE Primera OS 4.x ou HPE Alletra 9000 OS 9.x** (ainsi qu'Alletra Storage MP lorsque WSAPI est exposé) avec WSAPI activé. **HPE Alletra 6000 et 5000** exécutent Nimble OS (port 5392) plutôt que WSAPI et ne sont pas pris en charge par cette connexion.
+- **Une sonde qui joint le port WSAPI de la baie**, généralement une [sonde personnalisée](/docs/probe/custom-probe) dans le réseau d'administration : TCP **443** sur Primera et Alletra 9000, ou TCP **8080** sur 3PAR StoreServ. Sur OneUptime Cloud, une sonde partagée ne reçoit jamais de mot de passe de stockage : choisissez donc l'une des sondes de votre projet.
+- **Un utilisateur en lecture seule doté du rôle `browse`** sur tous les domaines. OneUptime ne modifie jamais la baie.
+
+:::steps
+### Créer l'utilisateur en lecture seule et vérifier WSAPI
+
+Connectez-vous en SSH à la baie en tant qu'administrateur, vérifiez que WSAPI est activé (`showwsapi`), puis créez un utilisateur local avec le rôle intégré `browse` (ou associez un groupe d'annuaire à `browse` dans HPE SSMC) :
+
+```bash
+showwsapi
+createuser -c <password> oneuptime all browse
+```
+
+### Connecter une baie HPE
+
+Allez dans **Produits → Infrastructure → Baies de stockage → Connexions** et cliquez sur **Connecter une baie HPE**. Saisissez l'adresse d'administration de la baie (`https://alletra.example.com` pour Primera ou Alletra 9000 sur le port 443, ou `https://3par.example.com:8080` pour 3PAR StoreServ), le nom d'utilisateur et le mot de passe, puis choisissez la sonde.
+
+### Tester la connexion
+
+**Tester la connexion** fait se connecter la sonde à `/api/v1/credentials`, inspecter les informations système de la baie, son inventaire et l'accès à System Reporter, puis se déconnecter. Par défaut, les baies présentent un certificat auto-signé : le test l'affiche, et **Approuver ce certificat** reporte son empreinte SHA-256 dans le formulaire. Comparez d'abord l'empreinte à celle de la baie avec `showcert` ou `openssl s_client -connect <array>:443` (ou `:8080` sur 3PAR).
+
+### Nommer et connecter
+
+Nommez la connexion, ou gardez le nom d'hôte, et cliquez sur **Connecter**. Sa page affiche la première collecte en quelques minutes et renvoie directement vers la baie dans **Baies de stockage**.
+:::
+
+La sonde lit les endpoints WSAPI v1 documentés (`/api/v1/system`, `/api/v1/capacity`, `/api/v1/cpgs`, `/api/v1/volumes`, `/api/v1/hosts`, `/api/v1/vluns`, `/api/v1/ports`, `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups`, `/api/v1/alerts`, ainsi que les statistiques haute résolution de System Reporter lorsqu'elles sont disponibles) et écrit ces séries :
+
+| Séries | Ce qu'elles contiennent |
+| --- | --- |
+| `hpewsapi_array_*` | La baie : son modèle, son numéro de série et sa version d'OS, ses capacités totale, allouée, libre et en échec, ses taux de réduction de données et de compaction, la disponibilité de System Reporter, ainsi que la latence pondérée par IOPS, les IOPS, le débit et le pic d'utilisation CPU des contrôleurs |
+| `hpewsapi_alert_open` | Une série par alerte non acquittée signalée par la baie (valeur 1), de gravité Minor et plus, avec les labels `severity`, `component`, `message_code` et `description` |
+| `hpewsapi_cpg_*` | Chaque Common Provisioning Group : son espace alloué et utilisé, son pourcentage de limite de croissance, et `hpewsapi_cpg_not_normal` tant qu'il est dégradé ou en échec |
+| `hpewsapi_volume_*` | Chaque volume virtuel : son espace provisionné et utilisé, ainsi que la latence, les IOPS et le débit en lecture/écriture fournis par System Reporter |
+| `hpewsapi_host_*` | Chaque hôte : son persona, ses chemins initiateurs actifs et son nombre de volumes exportés |
+| `hpewsapi_node_*` | Chaque nœud contrôleur : son état en ligne, son rôle maître, son pourcentage d'utilisation CPU et `hpewsapi_node_offline` tant qu'il n'est pas en ligne |
+| `hpewsapi_disk_*` | Chaque disque physique : son type de support, sa capacité, sa température, son modèle et son firmware, et `hpewsapi_disk_unhealthy` tant qu'il est dégradé ou en échec |
+| `hpewsapi_port_*` | Chaque port de contrôleur (`node:slot:port`) : son protocole, son état de liaison, sa vitesse, ses IOPS, son débit, son pourcentage d'occupation et `hpewsapi_port_offline` tant qu'un port configuré en cours d'utilisation n'est pas prêt |
+| `hpewsapi_rcg_*` | Chaque groupe de réplication Remote Copy : sa cible, son mode et son état de synchronisation, et `hpewsapi_rcg_not_healthy` tant qu'il est arrêté, en mode failsafe, en journalisation ou obsolète |
+
+- **Toutes les 5 ou 10 minutes** : System Reporter enregistre des échantillons haute résolution toutes les 5 minutes ; une interrogation toutes les 5 minutes (ou toutes les 10 minutes sous **Plus de champs**) s'aligne donc proprement sur la baie.
+- **Versions plus anciennes de 3PAR OS** : si `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` ou les endpoints System Reporter renvoient `404` ou `403`, la sonde enregistre un avertissement sur la page de la connexion et continue de collecter tous les endpoints pris en charge.
+
 ## Dell PowerScale
 
 L'agent lit un cluster Dell PowerScale (Isilon) en SNMP, à partir de l'ISILON-MIB de Dell, avec le récepteur SNMP propre au collecteur : aucun jeton d'API, et rien ne tourne à côté du collecteur. Un cluster est une baie de stockage, et ses nœuds, quotas, disques, capteurs et ports forment son inventaire.
@@ -616,6 +667,10 @@ Unisphere répond `403` pour un compte sans rôle sur la baie. Autorisez l'utili
 
 :::details Un PowerMax n'affiche aucun temps de réponse ni IOPS
 Unisphere ne collecte aucune performance pour la baie, ou il manque **PerfMonitor** au compte : la page de la connexion indique lequel des deux. Activez la collecte **Diagnostic** sous **Settings → Performance → System Registrations**. Les valeurs d'un volume, et celles d'un groupe de stockage toutes les 5 secondes, exigent que le groupe de stockage soit aussi enregistré pour **Real Time** à cet endroit.
+:::
+
+:::details Une connexion HPE 3PAR, Primera ou Alletra refuse la connexion ou n'affiche aucune performance
+Vérifiez que WSAPI fonctionne sur la baie avec `showwsapi` et contrôlez le port : Primera et Alletra 9000 écoutent par défaut sur HTTPS **443**, tandis que 3PAR StoreServ écoute sur HTTPS **8080** (`https://<array>:8080`). Attribuez à l'utilisateur le rôle intégré `browse` sur tous les domaines. Si l'inventaire apparaît sans graphiques de latence, d'IOPS ou de CPU, vérifiez que System Reporter est activé sur la baie ; **HPE Alletra 6000 / 5000** exécute Nimble OS plutôt que WSAPI et n'est pas pris en charge par cette connexion.
 :::
 
 ## Étapes suivantes

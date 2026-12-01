@@ -17,7 +17,9 @@ import OntapExtractor from "../../../../../Server/Utils/Telemetry/StorageArray/N
 import NetAppOntapPlatform from "../../../../../Types/StorageArray/Platforms/NetApp/ONTAP/OntapPlatform";
 import PowerMaxExtractor from "../../../../../Server/Utils/Telemetry/StorageArray/Dell/PowerMaxExtractor";
 import PowerScaleExtractor from "../../../../../Server/Utils/Telemetry/StorageArray/Dell/PowerScaleExtractor";
+import HpeWsapiExtractor from "../../../../../Server/Utils/Telemetry/StorageArray/HPE/HpeWsapiExtractor";
 import DellPowerScalePlatform from "../../../../../Types/StorageArray/Platforms/Dell/PowerScale/PowerScalePlatform";
+import HpeWsapiPlatform from "../../../../../Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiPlatform";
 import {
   STORAGE_ARRAY_SNAPSHOT_METRIC_NAMES,
   deriveStorageArrayCountsByKind,
@@ -85,7 +87,7 @@ function row(
 }
 
 describe("the shipped extractors", () => {
-  test("are FlashArray's, FlashBlade's, PowerStore's, ONTAP's, PowerMax's and PowerScale's, one for each shipped platform", () => {
+  test("are FlashArray's, FlashBlade's, PowerStore's, ONTAP's, PowerMax's, PowerScale's and HPE 3PAR / Primera / Alletra's, one for each shipped platform", () => {
     expect(StorageArrayExtractors.getExtractors()).toEqual([
       FlashArrayExtractor,
       FlashBladeExtractor,
@@ -93,6 +95,7 @@ describe("the shipped extractors", () => {
       OntapExtractor,
       PowerMaxExtractor,
       PowerScaleExtractor,
+      HpeWsapiExtractor,
     ]);
     expect(FlashArrayExtractor.storageSystem).toBe(FLASHARRAY);
     expect(FlashBladeExtractor.storageSystem).toBe(FLASHBLADE);
@@ -101,6 +104,7 @@ describe("the shipped extractors", () => {
     expect(PowerScaleExtractor.storageSystem).toBe(
       StorageSystem.DellPowerScale,
     );
+    expect(HpeWsapiExtractor.storageSystem).toBe(StorageSystem.Hpe3par);
     // Only ONTAP works out what a batch's series say together.
     expect(FlashArrayExtractor.finishBatch).toBeUndefined();
     expect(FlashBladeExtractor.finishBatch).toBeUndefined();
@@ -143,6 +147,7 @@ describe("the ingest's gate", () => {
       ...NetAppOntapPlatform.snapshotMetricNames,
       ...DellPowerMaxPlatform.snapshotMetricNames,
       ...DellPowerScalePlatform.snapshotMetricNames,
+      ...HpeWsapiPlatform.snapshotMetricNames,
     ];
     expect([...STORAGE_ARRAY_SNAPSHOT_METRIC_NAMES].sort()).toEqual(
       [...names].sort(),

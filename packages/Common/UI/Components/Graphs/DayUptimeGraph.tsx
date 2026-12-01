@@ -723,10 +723,12 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
 
     const hasMaintenance: boolean = dayMaintenance.length > 0;
 
-    let className: string = "h-20 w-20";
+    let className: string =
+      "h-20 flex-1 min-w-0 rounded-[1.5px] sm:rounded-[2px]";
 
     if (props.height) {
-      className = "w-20 h-" + props.height;
+      className =
+        "flex-1 min-w-0 rounded-[1.5px] sm:rounded-[2px] h-" + props.height;
     }
 
     /*
@@ -833,7 +835,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
            * pixels of indigo inside a seven pixel bar reads clearly against
            * every bar colour and cannot be clipped by anything.
            */
-          className={`${className} relative block p-0 border-0 appearance-none focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
+          className={`${className} relative block overflow-hidden p-0 border-0 appearance-none transition-opacity duration-100 focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
             isClickable ? " cursor-pointer hover:opacity-80" : ""
           }${dayStateClassName}${
             hasMaintenance ? ` ${MAINTENANCE_BAR_CLASS_NAME}` : ""
@@ -894,7 +896,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
    */
   return (
     <div
-      className="flex space-x-0.5 rounded"
+      className="flex items-stretch gap-[1px] sm:gap-[2px] md:gap-[2.5px] rounded"
       dir="ltr"
       role="group"
       aria-label={DayUptimeGraphUtil.getGraphAriaLabel({
