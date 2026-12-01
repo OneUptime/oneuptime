@@ -279,7 +279,7 @@ Kjør importen. Tabellen **Importresultater** viser hver rad som **Opprettet**, 
 | `columnAxisLabel` | Navnet på kolonnedimensjonen, for en rutenettgruppe. |
 | `columnAxisValues` | Kolonneverdiene, for en rutenettgruppe. |
 | `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` eller `Best Status`. |
-| `offlineThresholdPercent` | Frakoblet-prosent (1 til 100), når `statusAggregation` er `Threshold`. |
+| `offlineThresholdPercent` | Offline-prosent (1 til 100), når `statusAggregation` er `Threshold`. |
 
 Importen oppretter grupper, ikke ressurser: legg til monitorer etterpå med **Legg til monitor**, **Legg til flere** eller en monitorregel.
 
