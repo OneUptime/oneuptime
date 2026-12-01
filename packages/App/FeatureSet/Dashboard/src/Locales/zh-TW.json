@@ -70634,5 +70634,20 @@
   "Minimal": "極簡",
   "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "純淨單色畫布、精細細線邊框與編輯風格頂部橫幅。",
   "Compact": "緊湊",
-  "High-density layout with tighter spacing so more services fit above the fold.": "高密度緊湊間距版面，首屏呈現更多服務。"
+  "High-density layout with tighter spacing so more services fit above the fold.": "高密度緊湊間距版面，首屏呈現更多服務。",
+  "Best status": "最佳狀態",
+  "Enter a whole number between 1 and 100.": "請輸入 1 到 100 之間的整數。",
+  "Matches the healthiest status, for redundant services with automatic failover.": "符合最健康的狀態，適用於具自動容錯移轉的冗餘服務。",
+  "Matches the worst status of any resource or sub-group inside.": "符合內部任何資源或子群組的最差狀態。",
+  "Offline at {{percent}}%": "{{percent}}% 離線時判定離線",
+  "Offline threshold": "離線門檻",
+  "Partial outage": "部分中斷",
+  "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.": "將此群組標記為離線所需的離線監控項目百分比（1 至 100）。",
+  "Shows Degraded when some are offline, and Offline only when all are offline.": "部分離線時顯示降級，僅在全部離線時顯示離線。",
+  "Shows Offline once a percentage are offline, and Degraded below that.": "達到一定離線比例時顯示離線，低於該比例時顯示降級。",
+  "Shows Offline once at least {{percent}}% are offline, and Degraded below that.": "至少 {{percent}}% 離線時顯示離線，低於該比例時顯示降級。",
+  "Status Aggregation": "狀態彙總",
+  "Worst status": "最差狀態",
+  "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" 必須是 {{min}} 到 {{max}} 之間的整數。",
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent 僅在 statusAggregation 為 {{threshold}} 時適用。"
 }

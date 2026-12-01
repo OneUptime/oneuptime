@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import StatusPageGroupTreeUtil from "Common/Utils/StatusPage/GroupTree";
+import StatusPageGroupStatusAggregation from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import {
@@ -62,6 +63,8 @@ const makeRow: MakeRowFunction = (
     rowAxisValues: "",
     columnAxisLabel: "",
     columnAxisValues: "",
+    statusAggregation: undefined,
+    offlineThresholdPercent: undefined,
     ...overrides,
   };
 };
@@ -549,7 +552,7 @@ describe("parseStatusPageGroupCsv — the grid axis columns", () => {
 
   test("blank axis columns on a List row are fine", () => {
     const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
-      `${FULL_HEADER}\nA,,,,,,,List,,,,\n`,
+      `${FULL_HEADER}\nA,,,,,,,List,,,,,,\n`,
     );
     expect(result.errors).toEqual([]);
     expect(result.rows[0]!.viewMode).toBe(StatusPageGroupViewMode.List);
@@ -569,13 +572,112 @@ describe("parseStatusPageGroupCsv — the grid axis columns", () => {
   });
 });
 
+describe("parseStatusPageGroupCsv — status aggregation columns", () => {
+  test.each([
+    ["Worst Status", StatusPageGroupStatusAggregation.WorstStatus],
+    ["WorstStatus", StatusPageGroupStatusAggregation.WorstStatus],
+    ["worst-status", StatusPageGroupStatusAggregation.WorstStatus],
+    ["Partial Outage", StatusPageGroupStatusAggregation.PartialOutage],
+    ["PartialOutage", StatusPageGroupStatusAggregation.PartialOutage],
+    ["partial_outage", StatusPageGroupStatusAggregation.PartialOutage],
+    ["Threshold", StatusPageGroupStatusAggregation.Threshold],
+    ["threshold", StatusPageGroupStatusAggregation.Threshold],
+    ["Best Status", StatusPageGroupStatusAggregation.BestStatus],
+    ["BestStatus", StatusPageGroupStatusAggregation.BestStatus],
+  ])(
+    "statusAggregation %s reads as %s",
+    (cell: string, expected: StatusPageGroupStatusAggregation) => {
+      const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
+        `name,statusAggregation\nA,${cell}\n`,
+      );
+      expect(result.errors).toEqual([]);
+      expect(result.rows[0]!.statusAggregation).toBe(expected);
+    },
+  );
+
+  test("blank statusAggregation and offlineThresholdPercent stay undefined", () => {
+    const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
+      "name,statusAggregation,offlineThresholdPercent\nA,,\n",
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.rows[0]!.statusAggregation).toBeUndefined();
+    expect(result.rows[0]!.offlineThresholdPercent).toBeUndefined();
+  });
+
+  test("unknown statusAggregation is an error listing valid values", () => {
+    const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
+      "name,statusAggregation\nA,Majority\n",
+    );
+    expect(result.rows).toEqual([]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.message).toContain(
+      'Unknown statusAggregation "Majority"',
+    );
+    expect(result.errors[0]!.message).toContain("PartialOutage");
+  });
+
+  test("Threshold accepts whole-number offlineThresholdPercent from 1 to 100", () => {
+    const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
+      "name,statusAggregation,offlineThresholdPercent\nMin,Threshold,1\nMid,Threshold,50\nMax,Threshold,100\n",
+    );
+    expect(result.errors).toEqual([]);
+    expect(
+      result.rows.map((row: ParsedStatusPageGroupRow) => {
+        return [row.name, row.statusAggregation, row.offlineThresholdPercent];
+      }),
+    ).toEqual([
+      ["Min", StatusPageGroupStatusAggregation.Threshold, 1],
+      ["Mid", StatusPageGroupStatusAggregation.Threshold, 50],
+      ["Max", StatusPageGroupStatusAggregation.Threshold, 100],
+    ]);
+  });
+
+  test.each(["0", "101", "-5", "50.5", "fifty"])(
+    "invalid offlineThresholdPercent %s is rejected",
+    (raw: string) => {
+      const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
+        `name,statusAggregation,offlineThresholdPercent\nA,Threshold,${raw}\n`,
+      );
+      expect(result.rows).toEqual([]);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]!.message).toBe(
+        `offlineThresholdPercent "${raw}" must be a whole number between 1 and 100.`,
+      );
+    },
+  );
+
+  test("offlineThresholdPercent on a non-Threshold row is rejected", () => {
+    const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
+      "name,statusAggregation,offlineThresholdPercent\nA,Partial Outage,50\nB,,50\n",
+    );
+    expect(result.rows).toEqual([]);
+    expect(result.errors).toHaveLength(2);
+    expect(result.errors[0]!.message).toBe(
+      "offlineThresholdPercent only applies when statusAggregation is Threshold.",
+    );
+    expect(result.errors[1]!.message).toBe(
+      "offlineThresholdPercent only applies when statusAggregation is Threshold.",
+    );
+  });
+
+  test("a bad statusAggregation does not also produce a threshold applicability error", () => {
+    const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
+      "name,statusAggregation,offlineThresholdPercent\nA,Majority,50\n",
+    );
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.message).toContain(
+      'Unknown statusAggregation "Majority"',
+    );
+  });
+});
+
 describe("parseStatusPageGroupCsv — a fully populated file", () => {
   test("every column round-trips onto the parsed row", () => {
     const result: StatusPageGroupCsvParseResult = parseStatusPageGroupCsv(
       [
         FULL_HEADER,
-        "Core Services,,The core,true,true,true,TWO_DECIMAL,List,,,,",
-        'Regions,Core Services,"By region",false,false,false,,Grid,Service,"Auth, API",Region,"US-East, EU-West"',
+        "Core Services,,The core,true,true,true,TWO_DECIMAL,List,,,,,Threshold,60",
+        'Regions,Core Services,"By region",false,false,false,,Grid,Service,"Auth, API",Region,"US-East, EU-West",Partial Outage,',
       ].join("\n"),
     );
 
@@ -590,6 +692,8 @@ describe("parseStatusPageGroupCsv — a fully populated file", () => {
         showUptimePercent: true,
         uptimePercentPrecision: UptimePrecision.TWO_DECIMAL,
         viewMode: StatusPageGroupViewMode.List,
+        statusAggregation: StatusPageGroupStatusAggregation.Threshold,
+        offlineThresholdPercent: 60,
       }),
       makeRow({
         line: 3,
@@ -604,6 +708,7 @@ describe("parseStatusPageGroupCsv — a fully populated file", () => {
         rowAxisValues: "Auth, API",
         columnAxisLabel: "Region",
         columnAxisValues: "US-East, EU-West",
+        statusAggregation: StatusPageGroupStatusAggregation.PartialOutage,
       }),
     ]);
   });
