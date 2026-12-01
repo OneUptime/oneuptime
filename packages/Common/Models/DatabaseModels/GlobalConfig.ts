@@ -2330,6 +2330,52 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public defaultAlertRetentionInDays?: number = undefined;
 
+  /*
+   * The server's limits on how long projects keep telemetry data (issue
+   * #11838, Admin Dashboard > Settings > Data Retention; Types/Telemetry/
+   * TelemetryRetentionLimits): the longest any project may keep logs, traces,
+   * metrics, profiles and security events (capped at ingest even for projects
+   * already set higher, unless the instance admin gave a project its own
+   * Project.maxTelemetryRetentionInDays exception), and where a new project
+   * starts (otherwise 15 days). Empty is no maximum, and 15 days for new
+   * projects. Written only by master admins, checked by GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Maximum Telemetry Retention (Days)",
+    description:
+      "The longest any project may keep telemetry (logs, traces, metrics, profiles and security events), in days, from 1 to 3,650. Projects set higher are held to this on ingest unless given a per-project exception. Empty (the default) is no maximum.",
+    example: 30,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public maxTelemetryRetentionInDays?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Default Telemetry Retention (Days)",
+    description:
+      "How many days new projects start keeping telemetry for, from 1 to 3,650. Cannot exceed the maximum telemetry retention. Empty (the default) is 15 days. Existing projects keep their own setting.",
+    example: 15,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public defaultTelemetryRetentionInDays?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -2748,13 +2794,54 @@ export default class GlobalConfig extends GlobalConfigModel {
   public postgresRetainedWalLimitInGb?: number = undefined;
 
   /*
-   * Telemetry ingestion budgets: the default every project gets, per signal
-   * (TelemetryIngestionBudget). A project's own budget, set by the master
-   * admin on the project (Project.<signal>DailyIngestionBudgetInGB), wins
-   * over these; an ingestion key's own budget subdivides the project's.
+   * Telemetry ingestion budgets: the default every project gets, across all
+   * signals combined (total) and per signal (TelemetryIngestionBudget). A
+   * project's own budget, set by the master admin on the project, wins over
+   * these; project admins can split a daily total by signal on their Usage
+   * page, and ingestion key, team and label budgets subdivide it further.
    * Empty is no limit, which is how every installation starts. Read by the
    * ingest path through TelemetryIngestionBudgetSettings' one-minute cache.
    */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Total Daily Budget (GB)",
+    description:
+      "The most telemetry across all signals combined each project may send in a budget day, in GB, counted decompressed as it arrives. A project's own total budget, set on its page, wins over this. Leave empty for no limit.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Total Rate Limit (MB per second)",
+    description:
+      "The fastest each project may send telemetry across all signals combined, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalIngestionRateLimitInMBPerSecond?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

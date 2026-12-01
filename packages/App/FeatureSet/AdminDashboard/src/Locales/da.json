@@ -342,8 +342,14 @@
         "dailyEditButton": "Rediger daglige budgetter",
         "rateCardTitle": "Hastighedsgrænser for dette projekt",
         "rateCardDescription": "Valgfrit. Dette projekts egen hastighedsgrænse for hvert signal i stedet for instansstandarden. Lad et signal stå tomt for instansstandarden, eller angiv 0 for ingen grænse.",
-        "rateEditButton": "Rediger hastighedsgrænser"
-      }
+        "rateEditButton": "Rediger hastighedsgrænser",
+        "totalCardTitle": "Samlet budget for dette projekt",
+        "totalCardDescription": "Dette projekts eget samlede budget på tværs af alle telemetrisignaler i stedet for instansstandarden. Lad stå tomt for instansstandarden, eller indtast 0 for ingen grænse.",
+        "totalEditButton": "Rediger samlet budget"
+      },
+      "telemetryRetentionCardTitle": "Grænse for telemetriopbevaring",
+      "telemetryRetentionCardDescription": "Valgfri projektundtagelse fra serverens maksimale telemetriopbevaring. Lad stå tomt for serverens maksimum, eller indtast 0 for ingen grænse.",
+      "telemetryRetentionEditButton": "Rediger opbevaringsgrænse"
     },
     "projectSubscription": {
       "title": "Projektabonnement",
@@ -675,7 +681,10 @@
         "metricEditButton": "Rediger indstillinger",
         "usageCardTitle": "Opbevaring af telemetriforbrug",
         "usageCardDescription": "Hvor længe hvert projekts daglige telemetriforbrug opbevares, med fakturering slået til eller fra.",
-        "usageEditButton": "Rediger opbevaring af telemetriforbrug"
+        "usageEditButton": "Rediger opbevaring af telemetriforbrug",
+        "telemetryCardTitle": "Telemetri",
+        "telemetryCardDescription": "Angiv en serverdækkende maksimal opbevaringstid for telemetri og standardopbevaring for nye projekter. Gælder for logfiler, spor, målinger, profiler og sikkerhedshændelser.",
+        "telemetryEditButton": "Rediger grænser for telemetriopbevaring"
       },
       "llmProviders": {
         "bannerTitle": "Har du brug for hjælp til at opsætte LLM-udbydere?",
@@ -693,7 +702,10 @@
         "resetEditButton": "Rediger advarsel og nulstilling",
         "rateCardTitle": "Standardhastighedsgrænser",
         "rateCardDescription": "Valgfrit. Det hurtigste, hvert projekt må sende hvert signal, så én spidsbelastning ikke kan bruge en dags budget op på få minutter. Hurtigere anmodninger besvares med 429 og prøves igen. Lad et signal stå tomt for ingen grænse.",
-        "rateEditButton": "Rediger standardhastighedsgrænser"
+        "rateEditButton": "Rediger standardhastighedsgrænser",
+        "totalCardTitle": "Standard samlet budget",
+        "totalCardDescription": "Valgfrit. Ét samlet dagligt budget og én hastighedsgrænse på tværs af alle telemetrisignaler for hvert projekt. Projektets egen indstilling vinder. Lad feltet stå tomt for ingen grænse.",
+        "totalEditButton": "Rediger standard samlet budget"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "Indtast en gyldig URL.",
   "Optional display text": "Valgfri visningstekst",
   "Remove image": "Fjern billede",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start en linje med #, -, 1., [] eller > efterfulgt af mellemrum for at formatere, mens du skriver."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start en linje med #, -, 1., [] eller > efterfulgt af mellemrum for at formatere, mens du skriver.",
+  "All Signals": "Alle signaler",
+  "Set by project admin": "Angivet af projektadministrator",
+  "All Signals (GB per day)": "Alle signaler (GB pr. dag)",
+  "All Signals (MB per second)": "Alle signaler (MB pr. sekund)",
+  "Maximum Telemetry Retention (Days)": "Maksimal telemetriopbevaring (dage)",
+  "Default Telemetry Retention (Days)": "Standard telemetriopbevaring (dage)",
+  "Server maximum": "Servermaksimum",
+  "15 (default)": "15 (standard)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "Den længste tid noget projekt må beholde logfiler, spor, målinger, profiler og sikkerhedshændelser. Lad stå tomt for ingen grænse.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "Hvad nye projekter starter med. Kan ikke overstige maksimum. Lad stå tomt for 15 dage.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "Lad stå tomt for at arve serverens maksimum, eller indtast 0 for ingen grænse for dette projekt."
 }

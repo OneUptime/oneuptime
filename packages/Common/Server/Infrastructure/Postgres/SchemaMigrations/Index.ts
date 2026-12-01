@@ -1251,6 +1251,7 @@ import { AddScheduledMaintenanceTemplateAffectedResources1809188140002 } from ".
 import { AddApiKeyIsEnabledAndLastUsedAt1809188150000 } from "./1809188150000-AddApiKeyIsEnabledAndLastUsedAt";
 import { AddInstanceIngestLossPeriod1809188160000 } from "./1809188160000-AddInstanceIngestLossPeriod";
 import { AddUserIsPasswordGenerated1809188170000 } from "./1809188170000-AddUserIsPasswordGenerated";
+import { AddTelemetryTotalBudgetsAndRetentionLimits1809188180000 } from "./1809188180000-AddTelemetryTotalBudgetsAndRetentionLimits";
 
 export default [
   InitialMigration,
@@ -2506,4 +2507,5 @@ export default [
   AddApiKeyIsEnabledAndLastUsedAt1809188150000,
   AddInstanceIngestLossPeriod1809188160000,
   AddUserIsPasswordGenerated1809188170000,
+  AddTelemetryTotalBudgetsAndRetentionLimits1809188180000,
 ];

@@ -89,4 +89,43 @@ describe("StatusHeroBanner component", () => {
     expect(banner).toHaveAttribute("data-status-kind", "not-monitored");
     expect(banner).toHaveTextContent("No resources are monitored");
   });
+
+  test("renders contextual subtitle, uptime caption, and outage callout badge cleanly", () => {
+    const { rerender } = render(
+      <StatusHeroBanner
+        id="overview-alert"
+        title="All Resources are Operational"
+        subtitle="All 10 services operating normally"
+        uptimeLabel="99.988% uptime"
+        uptimeCaption="Last 90 days"
+        color={new Color("#10b981")}
+        kind={StatusHeroBannerKind.Operational}
+      />,
+    );
+
+    expect(screen.getByTestId("status-hero-subtitle")).toHaveTextContent(
+      "All 10 services operating normally",
+    );
+    expect(screen.getByText("Last 90 days")).toBeInTheDocument();
+    expect(screen.queryByTestId("status-hero-badge")).toBeNull();
+
+    rerender(
+      <StatusHeroBanner
+        id="overview-alert"
+        title="Some Resources are Degraded"
+        subtitle="2 of 10 services impacted"
+        badgeText="1 active incident"
+        color={new Color("#f59e0b")}
+        kind={StatusHeroBannerKind.Degraded}
+      />,
+    );
+
+    expect(screen.getByTestId("status-hero-subtitle")).toHaveTextContent(
+      "2 of 10 services impacted",
+    );
+    expect(screen.getByTestId("status-hero-badge")).toHaveTextContent(
+      "1 active incident",
+    );
+    expect(screen.queryByTestId("status-hero-uptime")).toBeNull();
+  });
 });

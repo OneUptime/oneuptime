@@ -6,15 +6,23 @@ import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import Project from "../../../Models/DatabaseModels/Project";
 import ObjectID from "../../../Types/ObjectID";
 import {
+  getEmptyTelemetryIngestionBudgetTotalLimits,
   getTelemetryIngestionBudgetResetTime,
   getTelemetryIngestionBudgetTimezone,
   getTelemetryIngestionBudgetWarningPercent,
+  hasAnyTelemetryIngestionBudgetProjectSignalShare,
   hasAnyTelemetryIngestionBudgetSetting,
+  hasAnyTelemetryIngestionBudgetTotalSetting,
+  readTelemetryIngestionBudgetProjectSignalShares,
   readTelemetryIngestionBudgetStoredSettings,
-  TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
+  readTelemetryIngestionBudgetStoredTotalLimits,
+  TELEMETRY_INGESTION_BUDGET_INSTANCE_COLUMN_NAMES,
+  TELEMETRY_INGESTION_BUDGET_PROJECT_ALL_COLUMN_NAMES,
   TELEMETRY_INGESTION_BUDGET_RESET_TIME_COLUMN,
   TELEMETRY_INGESTION_BUDGET_RESET_TIMEZONE_COLUMN,
   TELEMETRY_INGESTION_BUDGET_WARNING_PERCENT_COLUMN,
+  TelemetryIngestionBudgetProjectSignalShares,
+  TelemetryIngestionBudgetStoredLimits,
   TelemetryIngestionBudgetStoredSettings,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
 
@@ -45,9 +53,21 @@ const FAILED_READ_LOG_INTERVAL_MS: number = 60 * 1000;
 export interface TelemetryIngestionBudgetInstanceSettings {
   // Every project's default limits; a project's override wins over them.
   budgets: TelemetryIngestionBudgetStoredSettings;
+  // Default total budget and rate across all signals combined (#11838).
+  total?: TelemetryIngestionBudgetStoredLimits | undefined;
   warningPercent: number;
   resetTime: string;
   timezone: string;
+}
+
+/*
+ * A project's stored ingestion budget overrides, extending the per-signal map
+ * with the project's total override and project-admin signal shares (#11838).
+ */
+export interface TelemetryIngestionBudgetProjectOverrides
+  extends TelemetryIngestionBudgetStoredSettings {
+  total?: TelemetryIngestionBudgetStoredLimits | undefined;
+  projectSignalShares?: TelemetryIngestionBudgetProjectSignalShares | undefined;
 }
 
 interface CachedInstanceSettings {
@@ -71,6 +91,7 @@ export const getDefaultTelemetryIngestionBudgetInstanceSettings: () => Telemetry
   (): TelemetryIngestionBudgetInstanceSettings => {
     return {
       budgets: readTelemetryIngestionBudgetStoredSettings(null),
+      total: getEmptyTelemetryIngestionBudgetTotalLimits(),
       warningPercent: getTelemetryIngestionBudgetWarningPercent(null),
       resetTime: getTelemetryIngestionBudgetResetTime(null),
       timezone: getTelemetryIngestionBudgetTimezone(null),
@@ -88,6 +109,7 @@ export const readTelemetryIngestionBudgetInstanceSettings: (
 
   return {
     budgets: readTelemetryIngestionBudgetStoredSettings(record),
+    total: readTelemetryIngestionBudgetStoredTotalLimits(record),
     warningPercent: getTelemetryIngestionBudgetWarningPercent(
       record[TELEMETRY_INGESTION_BUDGET_WARNING_PERCENT_COLUMN],
     ),
@@ -100,16 +122,50 @@ export const readTelemetryIngestionBudgetInstanceSettings: (
   };
 };
 
+// A project's overrides (admin signals, admin total, and project-admin signal shares).
+export const readTelemetryIngestionBudgetProjectOverrides: (
+  row: unknown,
+) => TelemetryIngestionBudgetProjectOverrides | null = (
+  row: unknown,
+): TelemetryIngestionBudgetProjectOverrides | null => {
+  const settings: TelemetryIngestionBudgetStoredSettings =
+    readTelemetryIngestionBudgetStoredSettings(row);
+  const total: TelemetryIngestionBudgetStoredLimits =
+    readTelemetryIngestionBudgetStoredTotalLimits(row);
+  const projectSignalShares: TelemetryIngestionBudgetProjectSignalShares =
+    readTelemetryIngestionBudgetProjectSignalShares(row);
+
+  if (
+    !hasAnyTelemetryIngestionBudgetSetting(settings) &&
+    !hasAnyTelemetryIngestionBudgetTotalSetting(total) &&
+    !hasAnyTelemetryIngestionBudgetProjectSignalShare(projectSignalShares)
+  ) {
+    return null;
+  }
+
+  const overrides: TelemetryIngestionBudgetProjectOverrides = {
+    ...settings,
+    ...(hasAnyTelemetryIngestionBudgetTotalSetting(total)
+      ? { total: total }
+      : {}),
+    ...(hasAnyTelemetryIngestionBudgetProjectSignalShare(projectSignalShares)
+      ? { projectSignalShares: projectSignalShares }
+      : {}),
+  };
+
+  return overrides;
+};
+
 export default class TelemetryIngestionBudgetSettings {
   private static instance: CachedInstanceSettings | null = null;
   private static instanceLoad: Promise<TelemetryIngestionBudgetInstanceSettings> | null =
     null;
 
-  private static projects: InMemoryTTLCache<TelemetryIngestionBudgetStoredSettings | null> =
+  private static projects: InMemoryTTLCache<TelemetryIngestionBudgetProjectOverrides | null> =
     new InMemoryTTLCache(PROJECT_CACHE_MAX_ENTRIES);
   private static projectLoads: Map<
     string,
-    Promise<TelemetryIngestionBudgetStoredSettings | null>
+    Promise<TelemetryIngestionBudgetProjectOverrides | null>
   > = new Map();
 
   private static failedReadLastLoggedAt: number = 0;
@@ -142,19 +198,19 @@ export default class TelemetryIngestionBudgetSettings {
   }
 
   /*
-   * A project's own overrides, or null when the instance admin set none for
-   * it - the common case, cached like any other answer.
+   * A project's own overrides, or null when nothing is set for it - the
+   * common case, cached like any other answer.
    */
   public static async getProjectOverrides(
     projectId: ObjectID,
     options?: { fresh?: boolean | undefined },
-  ): Promise<TelemetryIngestionBudgetStoredSettings | null> {
+  ): Promise<TelemetryIngestionBudgetProjectOverrides | null> {
     if (options?.fresh) {
       return this.loadProjectOverrides(projectId, { throwOnError: true });
     }
 
     const key: string = projectId.toString();
-    const cached: TelemetryIngestionBudgetStoredSettings | null | undefined =
+    const cached: TelemetryIngestionBudgetProjectOverrides | null | undefined =
       this.projects.get(key);
 
     if (cached !== undefined) {
@@ -162,7 +218,7 @@ export default class TelemetryIngestionBudgetSettings {
     }
 
     let load:
-      | Promise<TelemetryIngestionBudgetStoredSettings | null>
+      | Promise<TelemetryIngestionBudgetProjectOverrides | null>
       | undefined = this.projectLoads.get(key);
 
     if (!load) {
@@ -201,7 +257,7 @@ export default class TelemetryIngestionBudgetSettings {
       const row: GlobalConfig | null = await GlobalConfigService.findOneById({
         id: ObjectID.getZeroObjectID(),
         select: toSelect([
-          ...TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
+          ...TELEMETRY_INGESTION_BUDGET_INSTANCE_COLUMN_NAMES,
           TELEMETRY_INGESTION_BUDGET_WARNING_PERCENT_COLUMN,
           TELEMETRY_INGESTION_BUDGET_RESET_TIME_COLUMN,
           TELEMETRY_INGESTION_BUDGET_RESET_TIMEZONE_COLUMN,
@@ -240,20 +296,20 @@ export default class TelemetryIngestionBudgetSettings {
   private static async loadProjectOverrides(
     projectId: ObjectID,
     options?: { throwOnError?: boolean | undefined },
-  ): Promise<TelemetryIngestionBudgetStoredSettings | null> {
+  ): Promise<TelemetryIngestionBudgetProjectOverrides | null> {
     const key: string = projectId.toString();
 
     try {
       const row: Project | null = await ProjectService.findOneById({
         id: projectId,
-        select: toSelect(TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES) as never,
+        select: toSelect(
+          TELEMETRY_INGESTION_BUDGET_PROJECT_ALL_COLUMN_NAMES,
+        ) as never,
         props: { isRoot: true },
       });
 
-      const settings: TelemetryIngestionBudgetStoredSettings =
-        readTelemetryIngestionBudgetStoredSettings(row);
-      const overrides: TelemetryIngestionBudgetStoredSettings | null =
-        hasAnyTelemetryIngestionBudgetSetting(settings) ? settings : null;
+      const overrides: TelemetryIngestionBudgetProjectOverrides | null =
+        readTelemetryIngestionBudgetProjectOverrides(row);
 
       this.projects.set(
         key,

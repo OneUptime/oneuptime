@@ -62,7 +62,17 @@
     "noResourcesTitle": "अभी दिखाने के लिए कुछ नहीं है",
     "noResourcesDescription": "यह पृष्ठ अभी कोई सेवा नहीं दिखा रहा है।",
     "noResourcesPreviewDescription": "जब तक आप संसाधन नहीं जोड़ते, आगंतुकों को यही दिखता है।",
-    "noResourcesPreviewLink": "डैशबोर्ड में संसाधन जोड़ें"
+    "noResourcesPreviewLink": "डैशबोर्ड में संसाधन जोड़ें",
+    "heroOneServiceOperational": "1 सेवा सामान्य रूप से काम कर रही है",
+    "heroAllServicesOperational": "सभी {{count}} सेवाएँ सामान्य रूप से काम कर रही हैं",
+    "heroImpactedOfTotal": "{{total}} में से {{impacted}} सेवाएँ प्रभावित",
+    "heroOneActiveIncident": "1 सक्रिय घटना",
+    "heroActiveIncidentsCount": "{{count}} सक्रिय घटनाएँ",
+    "heroOneOngoingMaintenance": "1 चल रहा रखरखाव",
+    "heroOngoingMaintenanceCount": "{{count}} चल रहे रखरखाव",
+    "heroOneServiceImpacted": "1 सेवा प्रभावित",
+    "heroServicesImpactedCount": "{{count}} सेवाएँ प्रभावित",
+    "heroLastDays": "पिछले {{days}} दिन"
   },
   "eventItem": {
     "affectedResources": "प्रभावित संसाधन",

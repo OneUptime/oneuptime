@@ -62,7 +62,17 @@
     "noResourcesTitle": "暂无可显示的内容",
     "noResourcesDescription": "此页面尚未显示任何服务。",
     "noResourcesPreviewDescription": "在你添加资源之前，访问者看到的就是这条提示。",
-    "noResourcesPreviewLink": "在仪表板中添加资源"
+    "noResourcesPreviewLink": "在仪表板中添加资源",
+    "heroOneServiceOperational": "1 项服务运行正常",
+    "heroAllServicesOperational": "全部 {{count}} 项服务运行正常",
+    "heroImpactedOfTotal": "{{total}} 项服务中有 {{impacted}} 项受影响",
+    "heroOneActiveIncident": "1 起进行中的事件",
+    "heroActiveIncidentsCount": "{{count}} 起进行中的事件",
+    "heroOneOngoingMaintenance": "1 项进行中的维护",
+    "heroOngoingMaintenanceCount": "{{count}} 项进行中的维护",
+    "heroOneServiceImpacted": "1 项服务受影响",
+    "heroServicesImpactedCount": "{{count}} 项服务受影响",
+    "heroLastDays": "过去 {{days}} 天"
   },
   "eventItem": {
     "affectedResources": "受影响的资源",

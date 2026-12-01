@@ -55,6 +55,7 @@ import ProfilesAiSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/P
 import UsageHistory, {
   USAGE_MORE_SETTINGS_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/UsageHistory";
+import { PROJECT_SIGNAL_BUDGETS_CARD_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryIngestionBudget/ProjectSignalBudgetsCard";
 import { TEAM_LABEL_BUDGETS_CARD_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryIngestionBudget/TeamLabelBudgetsTable";
 import { TELEMETRY_USAGE_METRICS_CARD_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryUsage/TelemetryUsageMetricsSwitch";
 import EmbeddedStatus, {
@@ -627,6 +628,7 @@ const PAGES: Array<MoreSettingsPage> = [
     },
     sectionTestId: USAGE_MORE_SETTINGS_TEST_ID,
     sectionTitles: [
+      PROJECT_SIGNAL_BUDGETS_CARD_TITLE,
       TEAM_LABEL_BUDGETS_CARD_TITLE,
       TELEMETRY_USAGE_METRICS_CARD_TITLE,
     ],

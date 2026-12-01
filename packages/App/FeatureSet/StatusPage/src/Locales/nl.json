@@ -62,7 +62,17 @@
     "noResourcesTitle": "Nog niets te tonen",
     "noResourcesDescription": "Deze pagina toont nog geen diensten.",
     "noResourcesPreviewDescription": "Bezoekers zien deze melding totdat u middelen toevoegt.",
-    "noResourcesPreviewLink": "Middelen toevoegen in het dashboard"
+    "noResourcesPreviewLink": "Middelen toevoegen in het dashboard",
+    "heroOneServiceOperational": "1 dienst werkt normaal",
+    "heroAllServicesOperational": "Alle {{count}} diensten werken normaal",
+    "heroImpactedOfTotal": "{{impacted}} van {{total}} diensten getroffen",
+    "heroOneActiveIncident": "1 actief incident",
+    "heroActiveIncidentsCount": "{{count}} actieve incidenten",
+    "heroOneOngoingMaintenance": "1 lopend onderhoud",
+    "heroOngoingMaintenanceCount": "{{count}} lopende onderhoudswerkzaamheden",
+    "heroOneServiceImpacted": "1 dienst getroffen",
+    "heroServicesImpactedCount": "{{count}} diensten getroffen",
+    "heroLastDays": "Laatste {{days}} dagen"
   },
   "eventItem": {
     "affectedResources": "Getroffen bronnen",

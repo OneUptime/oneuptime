@@ -143,7 +143,20 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
         "utf8",
       ),
     );
-    const ruleHeaders: Array<string> = neutralCss
+    /*
+     * Strip @keyframes blocks (which are namespaced animations, not selectors)
+     * and unwrap @media wrappers so selectors inside media queries are checked
+     * with the same html[data-status-page-theme] scoping requirement.
+     */
+    const withoutKeyframes: string = neutralCss.replace(
+      /@keyframes\s+[\w-]+\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g,
+      "",
+    );
+    const unwrappedMedia: string = withoutKeyframes.replace(
+      /@media[^{]+\{([\s\S]*?\})\s*\}/g,
+      "$1",
+    );
+    const ruleHeaders: Array<string> = unwrappedMedia
       .split("}")
       .map((block: string): string => {
         return (block.split("{")[0] || "").trim();
@@ -309,6 +322,47 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
       expect(overviewItem).not.toHaveAttribute("aria-current", "page");
     },
   );
+
+  test("StatusPageNavBar scrolls the active tab into view for narrow horizontal strips", () => {
+    const scrollIntoViewMock: jest.Mock = jest.fn();
+    const originalScrollIntoView: typeof HTMLElement.prototype.scrollIntoView =
+      HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      Navigation.setLocation({
+        pathname: "/subscribe/email",
+        search: "",
+        hash: "",
+        state: null,
+        key: "test",
+      } as Location);
+
+      render(
+        <I18nextProvider i18n={translation}>
+          <StatusPageNavBar
+            show={true}
+            isPreview={false}
+            isPrivateStatusPage={false}
+            enableEmailSubscribers={true}
+            enableSMSSubscribers={false}
+            showIncidentsOnStatusPage={true}
+            showAnnouncementsOnStatusPage={true}
+            showScheduledMaintenanceEventsOnStatusPage={true}
+            showSubscriberPageOnStatusPage={true}
+          />
+        </I18nextProvider>,
+      );
+
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: "auto",
+        inline: "center",
+        block: "nearest",
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 
   test("StatusPageFooter wraps links compactly on mobile instead of stacking vertically", () => {
     const { container } = render(

@@ -62,7 +62,17 @@
     "noResourcesTitle": "Nada para mostrar ainda",
     "noResourcesDescription": "Esta página ainda não mostra nenhum serviço.",
     "noResourcesPreviewDescription": "Os visitantes veem este aviso até você adicionar recursos.",
-    "noResourcesPreviewLink": "Adicionar recursos no painel"
+    "noResourcesPreviewLink": "Adicionar recursos no painel",
+    "heroOneServiceOperational": "1 serviço operando normalmente",
+    "heroAllServicesOperational": "Todos os {{count}} serviços operando normalmente",
+    "heroImpactedOfTotal": "{{impacted}} de {{total}} serviços afetados",
+    "heroOneActiveIncident": "1 incidente ativo",
+    "heroActiveIncidentsCount": "{{count}} incidentes ativos",
+    "heroOneOngoingMaintenance": "1 manutenção em andamento",
+    "heroOngoingMaintenanceCount": "{{count}} manutenções em andamento",
+    "heroOneServiceImpacted": "1 serviço afetado",
+    "heroServicesImpactedCount": "{{count}} serviços afetados",
+    "heroLastDays": "Últimos {{days}} dias"
   },
   "eventItem": {
     "affectedResources": "Recursos afetados",

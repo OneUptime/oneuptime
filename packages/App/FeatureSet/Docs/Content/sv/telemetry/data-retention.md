@@ -39,6 +39,7 @@ I sin helhet läser OneUptime de här inställningarna i den här ordningen, och
 - **En ändring gäller för ny telemetri.** En post behåller datumet den stämplades med: en kortare lagring tar inte bort den tidigare, och en längre sparar den inte längre. Nya poster följer en ändring inom ungefär fem minuter.
 - **Undantag följer det de hittades i.** Ett undantag sparas lika länge som det span eller den loggpost det kom från. Session Replays har en egen lagring: se [Andra data med egen lagring](#andra-data-med-egen-lagring).
 - **Säkerhetshändelser lagras på samma sätt.** Detektionsregler, Kör på tidigare händelser och hunts läser bara så långt tillbaka som säkerhetshändelser lagras, och säger det där de skulle behöva mer: se [Säkerhetshändelser](/docs/telemetry/security-events).
+- **Serveromfattande maximal lagringstid.** På en egenhostad installation kan instansadministratören ange **Maximal telemetrilagring (dagar)** och **Standard telemetrilagring (dagar)** i Admin Dashboard (med valfria undantag per projekt). Nya poster överstiger aldrig gällande maxgräns, medan sparade inställningar lämnas orörda.
 
 ## Innan du börjar
 

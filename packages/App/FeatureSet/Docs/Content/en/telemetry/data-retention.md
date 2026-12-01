@@ -39,6 +39,7 @@ In full, OneUptime reads these settings in this order, and the first one set dec
 - **A change applies to new telemetry.** A record keeps the date it was stamped with: a shorter retention does not delete it sooner, and a longer one does not keep it longer. New records follow a change within about five minutes.
 - **Exceptions follow what they were found in.** An exception is kept as long as the span or log it came from. Session replays have a retention of their own: see [Other data with its own retention](#other-data-with-its-own-retention).
 - **Security events are kept the same way.** Detection rules, Run on Past Events and hunts read back only as far as security events are kept, and say so where they would need more: see [Security Events](/docs/telemetry/security-events).
+- **Server-wide maximum retention.** On a self-hosted installation, the instance admin can set **Maximum Telemetry Retention (Days)** and **Default Telemetry Retention (Days)** in the Admin Dashboard (with optional per-project exceptions). New records never exceed the effective maximum, while saved settings are kept untouched.
 
 ## Before you begin
 

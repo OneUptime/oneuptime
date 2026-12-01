@@ -52,6 +52,8 @@ describe("the words", () => {
     expect(TELEMETRY_INGESTION_BUDGET_SOURCE_LABELS).toEqual({
       [TelemetryIngestionBudgetLimitSource.Instance]: "Instance default",
       [TelemetryIngestionBudgetLimitSource.Project]: "Set for this project",
+      [TelemetryIngestionBudgetLimitSource.ProjectShare]:
+        "Set by project admin",
       [TelemetryIngestionBudgetLimitSource.IngestionKey]: "This key's own",
       // A team's or a label's own budget (#6386).
       [TelemetryIngestionBudgetLimitSource.Team]: "This team's own",

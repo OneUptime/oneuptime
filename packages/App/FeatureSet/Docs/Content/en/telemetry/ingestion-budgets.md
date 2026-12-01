@@ -25,6 +25,8 @@ flowchart TB
 
 - **Three levels.** The instance's default applies to every project. The instance admin can give one project a budget of its own instead, or no limit at all. A key's budget only subdivides its project's: it can be smaller, never larger.
 - **Five signals.** Logs, traces, metrics, profiles and security events each have a budget of their own. Session replays have limits of their own: see [Session Replay](/docs/telemetry/session-replay).
+- **Optional combined total budget.** An instance admin can set one daily budget and rate limit across all signals together on **Default Total Budget** or **Total Budget for This Project** (shown as the **All Signals** row and published under `signal` `total`).
+- **Project-admin signal splits.** Project Owners and Project Admins can cap individual signals inside their project's daily budget under **Signal Budgets** on the Usage page, so one noisy signal cannot use up the whole project budget.
 - **Bytes are counted decompressed.** A request counts the size of its body once decompressed, so compressing it does not change what it counts. A GB is 1024³ bytes, and an MB 1024² bytes.
 - **What arrives is counted, not what is stored.** Telemetry a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes later still counts, so a budget can read more than the [Telemetry Usage](/docs/telemetry/usage) page, which counts what was stored.
 - **The last request is stored whole.** A request that arrives while a budget still has room is stored in full, so a used-up budget can read a little over 100%.

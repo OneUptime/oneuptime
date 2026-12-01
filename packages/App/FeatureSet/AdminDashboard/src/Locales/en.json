@@ -342,8 +342,14 @@
         "dailyEditButton": "Edit Daily Budgets",
         "rateCardTitle": "Rate Limits for This Project",
         "rateCardDescription": "Optional. This project's own rate limit for each signal, in place of the instance default. Leave a signal empty for the instance default, or enter 0 for no limit.",
-        "rateEditButton": "Edit Rate Limits"
-      }
+        "rateEditButton": "Edit Rate Limits",
+        "totalCardTitle": "Total Budget for This Project",
+        "totalCardDescription": "This project's own combined budget across all telemetry signals, in place of the instance default. Leave empty for the instance default, or enter 0 for no limit.",
+        "totalEditButton": "Edit Total Budget"
+      },
+      "telemetryRetentionCardTitle": "Telemetry Data Retention Limit",
+      "telemetryRetentionCardDescription": "Optional per-project exception to the server-wide maximum telemetry retention. Leave empty for the server maximum, or enter 0 for no limit.",
+      "telemetryRetentionEditButton": "Edit Retention Limit"
     },
     "projectSubscription": {
       "title": "Project Subscription",
@@ -675,7 +681,10 @@
         "metricEditButton": "Edit Settings",
         "usageCardTitle": "Telemetry Usage Retention",
         "usageCardDescription": "How long each project's daily telemetry usage is kept, with billing on or off.",
-        "usageEditButton": "Edit Telemetry Usage Retention"
+        "usageEditButton": "Edit Telemetry Usage Retention",
+        "telemetryCardTitle": "Telemetry",
+        "telemetryCardDescription": "Set a server-wide maximum telemetry retention and the default retention for new projects. Applies to logs, traces, metrics, profiles and security events.",
+        "telemetryEditButton": "Edit Telemetry Retention Limits"
       },
       "llmProviders": {
         "bannerTitle": "Need help with setting up LLM Providers?",
@@ -693,7 +702,10 @@
         "resetEditButton": "Edit Warning and Reset",
         "rateCardTitle": "Default Rate Limits",
         "rateCardDescription": "Optional. The fastest every project may send each signal, so one burst cannot use up a day's budget in minutes. Faster requests are answered 429 and retried. Leave a signal empty for no limit.",
-        "rateEditButton": "Edit Default Rate Limits"
+        "rateEditButton": "Edit Default Rate Limits",
+        "totalCardTitle": "Default Total Budget",
+        "totalCardDescription": "Optional. One combined daily budget and rate limit across all telemetry signals for every project. A project's own setting wins. Leave empty for no limit.",
+        "totalEditButton": "Edit Default Total Budget"
       }
     },
     "telemetryUsage": {
@@ -4784,5 +4796,16 @@
   "Enter a valid URL.": "Enter a valid URL.",
   "Optional display text": "Optional display text",
   "Remove image": "Remove image",
-  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start a line with #, -, 1., [], or > followed by Space to format as you type."
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Start a line with #, -, 1., [], or > followed by Space to format as you type.",
+  "All Signals": "All Signals",
+  "Set by project admin": "Set by project admin",
+  "All Signals (GB per day)": "All Signals (GB per day)",
+  "All Signals (MB per second)": "All Signals (MB per second)",
+  "Maximum Telemetry Retention (Days)": "Maximum Telemetry Retention (Days)",
+  "Default Telemetry Retention (Days)": "Default Telemetry Retention (Days)",
+  "Server maximum": "Server maximum",
+  "15 (default)": "15 (default)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "Leave empty to inherit the server maximum, or enter 0 for no limit on this project."
 }

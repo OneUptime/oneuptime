@@ -98,6 +98,7 @@ export function resolveTelemetryRetentionInDays(input: {
   serviceRetentionInDays?: number | null;
   projectConfig?: TelemetryRetentionConfig | null;
   projectRetentionInDays?: number | null;
+  maxRetentionInDays?: number | null;
 }): number {
   const {
     pillar,
@@ -106,6 +107,7 @@ export function resolveTelemetryRetentionInDays(input: {
     serviceRetentionInDays,
     projectConfig,
     projectRetentionInDays,
+    maxRetentionInDays,
   } = input;
 
   const candidates: Array<number | null> = [
@@ -117,10 +119,16 @@ export function resolveTelemetryRetentionInDays(input: {
     pickPositive(projectRetentionInDays),
   ];
 
+  let resolved: number = HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS;
+
   for (const value of candidates) {
     if (value !== null) {
-      return value;
+      resolved = value;
+      break;
     }
   }
-  return HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS;
+
+  const max: number | null = pickPositive(maxRetentionInDays);
+
+  return max !== null ? Math.min(resolved, max) : resolved;
 }

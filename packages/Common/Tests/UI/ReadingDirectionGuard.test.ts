@@ -117,10 +117,6 @@ const KEPT_PHYSICAL_SIDES: Record<string, KeptPhysicalSides> = {
     reason:
       "The legend steps past the value axis, which the chart draws at the left in every language.",
   },
-  "packages/Common/UI/Components/EventHistoryList/EventHistoryDayList.tsx": {
-    count: 2,
-    reason: "The same on both sides (-10px each), so either way is one.",
-  },
   "packages/Common/UI/Components/Dropdown/Dropdown.tsx": {
     count: 2,
     reason: "The same on both sides (4px each), so either way is one.",

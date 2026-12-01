@@ -14,6 +14,7 @@ import ModelPage from "Common/UI/Components/Page/ModelPage";
 import SideMenuComponent from "./SideMenu";
 import { BILLING_ENABLED } from "Common/UI/Config";
 import DataResidencyUtil from "Common/Utils/Project/DataResidency";
+import { TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS } from "Common/Types/Telemetry/TelemetryRetentionLimits";
 import ProjectMilestonesCard from "../../../Components/ProjectMilestones/ProjectMilestonesCard";
 
 const Projects: FunctionComponent = (): ReactElement => {
@@ -103,6 +104,54 @@ const Projects: FunctionComponent = (): ReactElement => {
           projectId={modelId}
           title={t("pages.projectView.milestonesCardTitle")}
           description={t("pages.projectView.milestonesCardDescription")}
+        />
+
+        <CardModelDetail<Project>
+          name="Project Telemetry Data Retention Limit"
+          modelAPI={AdminModelAPI}
+          cardProps={{
+            title: t("pages.projectView.telemetryRetentionCardTitle"),
+            description: t(
+              "pages.projectView.telemetryRetentionCardDescription",
+            ),
+          }}
+          isEditable={true}
+          editButtonText={t("pages.projectView.telemetryRetentionEditButton")}
+          editModalTitle={t("pages.projectView.telemetryRetentionEditButton")}
+          formFields={[
+            {
+              field: {
+                maxTelemetryRetentionInDays: true,
+              },
+              title: "Maximum Telemetry Retention (Days)",
+              description:
+                "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.",
+              fieldType: FormFieldSchemaType.Number,
+              required: false,
+              hideColumnDescription: true,
+              placeholder: "Server maximum",
+              validation: {
+                minValue: 0,
+                maxValue: TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+              },
+            },
+          ]}
+          modelDetailProps={{
+            modelType: Project,
+            modelAPI: AdminModelAPI,
+            id: "model-detail-project-telemetry-retention-limit",
+            fields: [
+              {
+                field: {
+                  maxTelemetryRetentionInDays: true,
+                },
+                title: "Maximum Telemetry Retention (Days)",
+                fieldType: FieldType.Number,
+                placeholder: "Server maximum",
+              },
+            ],
+            modelId: modelId,
+          }}
         />
 
         {/*

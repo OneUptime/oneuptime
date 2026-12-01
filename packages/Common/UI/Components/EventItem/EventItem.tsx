@@ -6,7 +6,6 @@ import EventAttachmentList from "../AttachmentList/EventAttachmentList";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
-import { VeryLightGray } from "../../../Types/BrandColors";
 import Color from "../../../Types/Color";
 import OneUptimeDate from "../../../Types/Date";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -97,7 +96,7 @@ export const EVENT_ITEM_VIEW_LINK_CLASS_NAME: string =
 
 /*
  * Words that frame what the card says - "Affected resources" before the
- * resources' pills, the event's mini description - quieter than the text
+ * resources' chips, the event's mini description - quieter than the text
  * around them, and still read: gray-500 (4.8:1), where gray-400 was 2.5:1
  * (#9016).
  */
@@ -139,10 +138,20 @@ const EventItem: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  const hasAffectedResources: boolean = Boolean(
+    props.eventResourcesAffected && props.eventResourcesAffected.length > 0,
+  );
+  const hasRelatedEvents: boolean = Boolean(
+    props.relatedEvents && props.relatedEvents.items.length > 0,
+  );
+  const hasTimeline: boolean = Boolean(
+    props.eventTimeline && props.eventTimeline.length > 0,
+  );
+
   return (
-    <div className="mt-5 mb-5 bg-white shadow rounded-xl border-gray-100 p-5">
-      <div>
-        <div className="flex space-x-1">
+    <div className="my-4 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+      <div className="p-5 sm:p-6">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div>
             <Pill
               key={1}
@@ -172,19 +181,20 @@ const EventItem: FunctionComponent<ComponentProps> = (
             </div>
           )}
         </div>
-        <div className="mt-5">
+
+        <div className="mt-3">
           <h2
-            className={`active-event-box-body-title event-${props.eventType.toLowerCase()}-box-body-title`}
-            style={{
-              fontSize: props.isDetailItem ? "20px" : "16px",
-            }}
+            className={`font-semibold tracking-tight text-gray-900 active-event-box-body-title event-${props.eventType.toLowerCase()}-box-body-title ${
+              props.isDetailItem ? "text-lg sm:text-xl" : "text-base sm:text-lg"
+            }`}
           >
             {props.eventTitle}
           </h2>
         </div>
+
         {props.eventDescription && (
           <div
-            className={`mt-2 text-sm active-event-box-body-description event-${props.eventType.toLowerCase()}-box-body-description`}
+            className={`mt-2 text-sm text-gray-700 active-event-box-body-description event-${props.eventType.toLowerCase()}-box-body-description`}
           >
             <MarkdownViewer text={props.eventDescription || ""} />
           </div>
@@ -198,7 +208,7 @@ const EventItem: FunctionComponent<ComponentProps> = (
         )}
 
         {props.eventSecondDescription && (
-          <div className="mt-3 text-gray-500 text-sm active-event-box-body-second-description">
+          <div className="mt-2.5 text-sm text-gray-500 active-event-box-body-second-description">
             {props.eventSecondDescription}
           </div>
         )}
@@ -236,7 +246,7 @@ const EventItem: FunctionComponent<ComponentProps> = (
 
         {props.eventMiniDescription && (
           <div
-            className={`mt-3 ${EVENT_ITEM_QUIET_TEXT_CLASS_NAME} active-event-box-body-mini-description`}
+            className={`mt-2.5 ${EVENT_ITEM_QUIET_TEXT_CLASS_NAME} active-event-box-body-mini-description`}
           >
             {props.eventMiniDescription}
           </div>
@@ -271,96 +281,66 @@ const EventItem: FunctionComponent<ComponentProps> = (
           <></>
         )}
       </div>
-      <div>
-        {props.eventResourcesAffected &&
-          props.eventResourcesAffected?.length > 0 && (
-            <div
-              className="w-full border-t border-gray-200 mt-5 mb-5 -ml-5 -mr-5 -pr-5"
-              style={{ width: "calc(100% + 2.5em)" }}
-            ></div>
-          )}
 
-        {props.eventResourcesAffected &&
-        props.eventResourcesAffected?.length > 0 ? (
-          <div key={0}>
-            <div className="flex flex-wrap gap-y-4 space-x-1 active-event-box-body-reesources">
-              <div className={`${EVENT_ITEM_QUIET_TEXT_CLASS_NAME} mr-3 mt-1`}>
-                {t("eventItem.affectedResources", "Affected resources")}
-              </div>
-              {props.eventResourcesAffected?.map((item: string, i: number) => {
-                return (
-                  <Pill
-                    key={i}
-                    text={item}
-                    /*
-                     * A resource's name on the page, as its owner wrote it:
-                     * never looked up, so "Website" stays "Website" (#10767).
-                     */
-                    isUserContent={true}
-                    color={VeryLightGray}
-                  />
-                );
-              })}
-            </div>
+      {hasAffectedResources && (
+        <div className="border-t border-gray-100 px-5 py-3.5 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2 active-event-box-body-reesources">
+            <span className={EVENT_ITEM_QUIET_TEXT_CLASS_NAME}>
+              {t("eventItem.affectedResources", "Affected resources")}
+            </span>
+            {props.eventResourcesAffected?.map((item: string, i: number) => {
+              return (
+                <span
+                  key={i}
+                  className="inline-flex items-center rounded-md border border-gray-200 bg-gray-50 px-2.5 py-0.5 text-xs font-medium text-gray-700"
+                >
+                  {item}
+                </span>
+              );
+            })}
           </div>
-        ) : (
-          <></>
-        )}
+        </div>
+      )}
 
-        {props.relatedEvents && props.relatedEvents.items.length > 0 ? (
-          <>
-            <div
-              className="w-full border-t border-gray-200 mt-5 mb-4 -ms-5"
-              style={{ width: "calc(100% + 2.5em)" }}
-            ></div>
-            <EventItemRelatedEventsList relatedEvents={props.relatedEvents} />
-          </>
-        ) : (
-          <></>
-        )}
+      {hasRelatedEvents && props.relatedEvents && (
+        <div className="border-t border-gray-100 px-5 py-4 sm:px-6">
+          <EventItemRelatedEventsList relatedEvents={props.relatedEvents} />
+        </div>
+      )}
 
-        {props.eventTimeline && props.eventTimeline.length > 0 && (
-          <div
-            className={`w-full border-t border-gray-200 mt-5 -ml-5 ${
-              props.eventTimeline && props.eventTimeline.length > 0
-                ? "mb-5"
-                : "mb-0"
-            } -mr-5 -pr-5`}
-            style={{ width: "calc(100% + 2.5em)" }}
-          ></div>
-        )}
+      {hasTimeline && (
+        <div className="border-t border-gray-100 px-5 py-5 sm:px-6">
+          <div className="flow-root">
+            <ul role="list" className="space-y-0">
+              {props.eventTimeline.map((item: TimelineItem, i: number) => {
+                const isLast: boolean = i === props.eventTimeline.length - 1;
+                const nextIsHighlight: boolean = Boolean(
+                  !isLast && props.eventTimeline[i + 1]?.highlight,
+                );
 
-        <div className="flow-root">
-          <ul role="list" className="-mb-8">
-            {props.eventTimeline &&
-              props.eventTimeline.map((item: TimelineItem, i: number) => {
                 if (item.type === TimelineItemType.StateChange) {
                   return (
                     <li key={i}>
-                      <div className="relative pb-8">
-                        {i !== props.eventTimeline.length - 1 && (
+                      <div className={`relative ${isLast ? "pb-0" : "pb-6"}`}>
+                        {!isLast && !nextIsHighlight && (
                           <span
-                            className="absolute top-5 left-5 -ml-px h-full w-0.5 bg-gray-200"
+                            className="absolute left-4 top-8 -ml-px h-[calc(100%-2rem)] w-0.5 bg-gray-200"
                             aria-hidden="true"
                           ></span>
                         )}
-                        <div className="relative flex items-start space-x-3">
-                          <div>
-                            <div className="relative px-1">
-                              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 ring-8 ring-white">
-                                <Icon
-                                  icon={item.icon}
-                                  className="h-5 w-5 text-gray-500"
-                                  style={{
-                                    color: item.iconColor.toString(),
-                                  }}
-                                />
-                              </div>
-                            </div>
+                        <div className="relative flex items-start gap-3">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gray-100 ring-4 ring-white">
+                            <Icon
+                              icon={item.icon}
+                              className="h-4 w-4 text-gray-500"
+                              style={{
+                                color: item.iconColor.toString(),
+                              }}
+                            />
                           </div>
-                          <div className="min-w-0 flex-1 py-0">
+                          <div className="min-w-0 flex-1 pt-0.5">
                             <div
-                              className="text-sm leading-8 text-gray-500"
+                              className="text-sm leading-6 text-gray-600"
                               data-testid="event-item-state-change"
                             >
                               <TranslatedSentence
@@ -404,12 +384,10 @@ const EventItem: FunctionComponent<ComponentProps> = (
                                 }}
                               />
                             </div>
-                            <div>
-                              <span className="text-sm leading-8 text-gray-500 whitespace-nowrap">
-                                {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-                                  item.date,
-                                )}
-                              </span>
+                            <div className="mt-0.5 text-xs text-gray-500">
+                              {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                                item.date,
+                              )}
                             </div>
                           </div>
                         </div>
@@ -421,44 +399,46 @@ const EventItem: FunctionComponent<ComponentProps> = (
                 if (item.type === TimelineItemType.Note) {
                   return (
                     <li key={i}>
-                      <div className="relative pb-8">
-                        {i !== props.eventTimeline.length - 1 && (
+                      <div className={`relative ${isLast ? "pb-0" : "pb-6"}`}>
+                        {!isLast && !item.highlight && !nextIsHighlight && (
                           <span
-                            className="absolute top-5 left-5 -ml-px h-full w-0.5 bg-gray-200"
+                            className="absolute left-4 top-8 -ml-px h-[calc(100%-2rem)] w-0.5 bg-gray-200"
                             aria-hidden="true"
                           ></span>
                         )}
                         <div
-                          className={`relative flex items-start space-x-3 ${
+                          className={`relative flex items-start gap-3 ${
                             item.highlight
-                              ? "rounded-2xl border border-gray-200 bg-gray-50 px-4 py-4 shadow-sm"
+                              ? "rounded-xl border border-gray-200 bg-gray-50 p-4 sm:p-5"
                               : ""
                           }`}
                         >
                           {!item.highlight && (
-                            <div>
-                              <div className="relative px-1">
-                                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 ring-8 ring-white">
-                                  <Icon
-                                    icon={item.icon}
-                                    className="h-5 w-5 text-gray-500"
-                                    style={{
-                                      color: item.iconColor.toString(),
-                                    }}
-                                  />
-                                </div>
-                              </div>
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gray-100 ring-4 ring-white">
+                              <Icon
+                                icon={item.icon}
+                                className="h-4 w-4 text-gray-500"
+                                style={{
+                                  color: item.iconColor.toString(),
+                                }}
+                              />
                             </div>
                           )}
                           <div className="min-w-0 flex-1">
                             <div>
-                              <div className="text-sm">
+                              <div className="flex items-center gap-2 text-sm">
+                                {item.highlight && (
+                                  <Icon
+                                    icon={item.icon}
+                                    className="h-4 w-4 shrink-0 text-gray-500"
+                                  />
+                                )}
                                 <span
-                                  className={`font-medium ${
+                                  className={
                                     item.highlight
-                                      ? "text-base text-gray-900"
-                                      : "text-sm text-gray-900"
-                                  }`}
+                                      ? "text-base font-semibold text-gray-900"
+                                      : "text-sm font-medium text-gray-900"
+                                  }
                                 >
                                   {item.title
                                     ? item.title
@@ -475,7 +455,7 @@ const EventItem: FunctionComponent<ComponentProps> = (
                                * "posted on" and then the date (#8290).
                                */}
                               <p
-                                className="mt-0.5 text-sm text-gray-500"
+                                className="mt-0.5 text-xs text-gray-500"
                                 data-testid="event-item-posted-on"
                               >
                                 {t("eventItem.postedOnDate", {
@@ -518,36 +498,26 @@ const EventItem: FunctionComponent<ComponentProps> = (
 
                 return <></>;
               })}
-          </ul>
+            </ul>
+          </div>
         </div>
+      )}
 
-        {props.eventViewRoute && (
-          <div
-            className="w-full border-t border-gray-200 mt-5 mb-5 -ml-5 -mr-5 -pr-5"
-            style={{ width: "calc(100% + 2.5em)" }}
-          ></div>
-        )}
-
-        <div className="active-event-box-body-timestamp mt-5 flex justify-end">
-          {props.eventViewRoute ? (
-            <span>
-              <Link
-                className={EVENT_ITEM_VIEW_LINK_CLASS_NAME}
-                to={props.eventViewRoute}
-              >
-                <>
-                  {t("eventItem.view", {
-                    eventType: props.eventType,
-                    defaultValue: "View {{eventType}}",
-                  })}
-                </>
-              </Link>
-            </span>
-          ) : (
-            <></>
-          )}
+      {props.eventViewRoute && (
+        <div className="active-event-box-body-timestamp flex justify-end border-t border-gray-100 bg-gray-50 px-5 py-3 sm:px-6">
+          <Link
+            className={EVENT_ITEM_VIEW_LINK_CLASS_NAME}
+            to={props.eventViewRoute}
+          >
+            <>
+              {t("eventItem.view", {
+                eventType: props.eventType,
+                defaultValue: "View {{eventType}}",
+              })}
+            </>
+          </Link>
         </div>
-      </div>
+      )}
     </div>
   );
 };

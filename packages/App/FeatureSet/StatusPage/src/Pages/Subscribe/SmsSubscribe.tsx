@@ -301,6 +301,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
                 >
                   <Tabs
                     label={t("subscribe.sms.title")}
+                    wrap={true}
                     tabs={[
                       {
                         name: t("subscribe.newSubscription"),

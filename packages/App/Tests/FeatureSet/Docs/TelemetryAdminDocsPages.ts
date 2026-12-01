@@ -100,6 +100,9 @@ export const ADMIN_DASHBOARD_LABELS: Readonly<
     "Telemetry Usage Retention (Days)",
     // The limit on resolved incidents and alerts for every project (#6941).
     "Keep for at most",
+    // Server-wide telemetry retention maximum and new-project default (#11838).
+    "Maximum Telemetry Retention (Days)",
+    "Default Telemetry Retention (Days)",
   ],
 };
 
@@ -194,6 +197,8 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Exceptions follow what they were found in.",
     // What Security Events reads back to under this retention (issue #10432).
     "Security events are kept the same way.",
+    // Server-wide maximum and default telemetry retention (issue #11838).
+    "Server-wide maximum retention.",
     "A role that changes the project.",
     "For overrides, the Enterprise Edition or the Scale plan.",
     "On a self-hosted installation",
