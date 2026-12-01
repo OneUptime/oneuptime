@@ -70696,5 +70696,10 @@
   "Next year": "Следующий год",
   "Open date and time picker": "Открыть выбор даты и времени",
   "Open date picker": "Открыть выбор даты",
-  "Previous year": "Предыдущий год"
+  "Previous year": "Предыдущий год",
+  "Capture what happened and follow-up action items in a postmortem.": "Опишите произошедшее и последующие задачи в постмортеме.",
+  "Review the postmortem, action items, or status page publication.": "Просмотрите постмортем, список задач или публикацию на странице статуса.",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Этот инцидент разрешён. Автоматический черновик постмортема ожидает расшифровку звонка, или вы можете открыть постмортем сейчас.",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Этот инцидент разрешён. Опишите произошедшее, первопричину и последующие задачи, пока детали свежи в памяти.",
+  "Write a postmortem": "Написать постмортем"
 }

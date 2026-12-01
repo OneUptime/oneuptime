@@ -70696,5 +70696,10 @@
   "Next year": "来年",
   "Open date and time picker": "日時ピッカーを開く",
   "Open date picker": "日付ピッカーを開く",
-  "Previous year": "前年"
+  "Previous year": "前年",
+  "Capture what happened and follow-up action items in a postmortem.": "発生した事象とフォローアップのアクションアイテムをポストモーテムに記録します。",
+  "Review the postmortem, action items, or status page publication.": "ポストモーテム、アクションアイテム、またはステータスページでの公開を確認します。",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "このインシデントは解決しました。自動ポストモーテム下書きが通話の文字起こしを待っていますが、今すぐポストモーテムを開くこともできます。",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "このインシデントは解決しました。詳細が鮮明なうちに、発生した事象、根本原因、フォローアップのアクションアイテムを記録しましょう。",
+  "Write a postmortem": "ポストモーテムを作成"
 }

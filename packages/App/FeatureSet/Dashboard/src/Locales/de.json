@@ -70696,5 +70696,10 @@
   "Next year": "Nächstes Jahr",
   "Open date and time picker": "Datums- und Uhrzeitauswahl öffnen",
   "Open date picker": "Datumsauswahl öffnen",
-  "Previous year": "Vorheriges Jahr"
+  "Previous year": "Vorheriges Jahr",
+  "Capture what happened and follow-up action items in a postmortem.": "Halten Sie fest, was passiert ist, sowie nachfolgende Maßnahmen in einem Postmortem.",
+  "Review the postmortem, action items, or status page publication.": "Überprüfen Sie das Postmortem, die Maßnahmen oder die Veröffentlichung auf der Statusseite.",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Dieser Vorfall ist behoben. Ein automatischer Postmortem-Entwurf wartet auf das Gesprächstranskript, oder Sie können das Postmortem jetzt öffnen.",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Dieser Vorfall ist behoben. Halten Sie fest, was passiert ist, die Grundursache und nachfolgende Maßnahmen, solange die Details noch frisch sind.",
+  "Write a postmortem": "Postmortem schreiben"
 }

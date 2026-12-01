@@ -70696,5 +70696,10 @@
   "Next year": "Volgend jaar",
   "Open date and time picker": "Datum- en tijdkiezer openen",
   "Open date picker": "Datumkiezer openen",
-  "Previous year": "Vorig jaar"
+  "Previous year": "Vorig jaar",
+  "Capture what happened and follow-up action items in a postmortem.": "Leg vast wat er is gebeurd en welke vervolgacties nodig zijn in een postmortem.",
+  "Review the postmortem, action items, or status page publication.": "Bekijk het postmortem, de actiepunten of de publicatie op de statuspagina.",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Dit incident is opgelost. Een automatisch postmortem-concept wacht op het gesprekstranscript, of u kunt het postmortem nu openen.",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Dit incident is opgelost. Leg vast wat er is gebeurd, de hoofdoorzaak en de vervolgacties terwijl de details nog vers zijn.",
+  "Write a postmortem": "Een postmortem schrijven"
 }

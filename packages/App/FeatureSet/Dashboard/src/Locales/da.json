@@ -70696,5 +70696,10 @@
   "Next year": "Næste år",
   "Open date and time picker": "Åbn dato- og tidspunktsvælger",
   "Open date picker": "Åbn datovælger",
-  "Previous year": "Forrige år"
+  "Previous year": "Forrige år",
+  "Capture what happened and follow-up action items in a postmortem.": "Dokumentér, hvad der skete, og opfølgende handlinger i et postmortem.",
+  "Review the postmortem, action items, or status page publication.": "Gennemgå postmortem, handlingspunkter eller offentliggørelse på statussiden.",
+  "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Denne hændelse er løst. Et automatisk udkast til postmortem venter på opkaldets transskription, eller du kan åbne postmortem nu.",
+  "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Denne hændelse er løst. Dokumentér, hvad der skete, årsagen og opfølgende handlinger, mens detaljerne er friske.",
+  "Write a postmortem": "Skriv et postmortem"
 }

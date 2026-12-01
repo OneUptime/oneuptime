@@ -480,7 +480,7 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     expect(page.view).not.toContain("getLastTimelineDateForState");
   });
 
-  test("organizes cards into three tabs: Overview & Timeline, Telemetry & AI, and Resources & Runbooks", () => {
+  test("organizes cards into three tabs: Overview & Timeline, Telemetry & AI, and Runbooks", () => {
     const overviewOrder: Array<number> = [
       'name: "Overview & Timeline"',
       '<div className="min-w-0 xl:col-span-2">',
@@ -494,7 +494,7 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
       // The logs, traces or exceptions card (a metrics one comes just before).
       "<TelemetrySnapshotPanel",
       "<MonitorSummarySnapshotCard",
-      'name: "Resources & Runbooks"',
+      'name: "Runbooks"',
       "<EntityRunbooks",
     ].map((needle: string) => {
       return indexOfOrFail(page.view, needle);
@@ -769,6 +769,14 @@ describe("incident-only layout", () => {
     expect(view).toContain(
       "const isResolved: boolean = Boolean(durationEndDate);",
     );
+  });
+
+  test("resolved incidents prompt the responder to write or open the postmortem", () => {
+    const view: string = INCIDENT_PAGE.view;
+
+    expect(view).toContain("postmortemNote: true,");
+    expect(view).toContain("postmortemStatus: { name: true, color: true, },");
+    expect(view).toContain("{isResolved ? ( <IncidentPostmortemPromptCard");
   });
 
   test("the Affected Resources card shows the status the incident holds its monitors in", () => {

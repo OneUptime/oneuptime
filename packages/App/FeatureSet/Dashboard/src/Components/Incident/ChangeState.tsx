@@ -28,7 +28,11 @@ import React, {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
+import Navigation from "Common/UI/Utils/Navigation";
 import Toast from "Common/UI/Utils/Toast";
+import Route from "Common/Types/API/Route";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Exception from "Common/Types/Exception/Exception";
 import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -806,6 +810,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
             return model;
           }}
           onSuccess={async (): Promise<void> => {
+            const wasResolveTarget: boolean = isResolveTarget;
             setShowModal(false);
 
             try {
@@ -813,6 +818,34 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
               await fetchIncidentStateTimelines();
             } catch (err: unknown) {
               setError(API.getFriendlyMessage(err as Exception));
+            }
+
+            if (wasResolveTarget) {
+              const postmortemRoute: Route = RouteUtil.populateRouteParams(
+                RouteMap[PageMap.INCIDENT_VIEW_POSTMORTEM] as Route,
+                { modelId: props.incidentId },
+              );
+
+              Toast.success(
+                translator.translateText("Incident resolved") ||
+                  "Incident resolved",
+                {
+                  description:
+                    translator.translateText(
+                      "Capture what happened and follow-up action items in a postmortem.",
+                    ) ||
+                    "Capture what happened and follow-up action items in a postmortem.",
+                  action: {
+                    title:
+                      translator.translateText("Write Postmortem") ||
+                      "Write Postmortem",
+                    onClick: () => {
+                      Navigation.navigate(postmortemRoute);
+                    },
+                  },
+                  dataTestId: "incident-resolved-postmortem-toast",
+                },
+              );
             }
 
             props.onActionComplete();
