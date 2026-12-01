@@ -1316,7 +1316,7 @@ const MemberOnboardingGuidedSetup: FunctionComponent = (): ReactElement => {
                   <Button
                     title={connectLabel}
                     icon={isSlack ? IconProp.Slack : IconProp.MicrosoftTeams}
-                    buttonStyle={ButtonStyleType.PRIMARY}
+                    buttonStyle={ButtonStyleType.NORMAL}
                     isLoading={connectingWorkspace === connection.workspaceType}
                     dataTestId={`member-onboarding-connect-${isSlack ? "slack" : "teams"}`}
                     onClick={() => {
@@ -1529,7 +1529,25 @@ const MemberOnboardingGuidedSetup: FunctionComponent = (): ReactElement => {
         )}
 
         <div className={ACTIONS_CLASS_NAME}>
-          {!isAcknowledged && topSeverity && !testReachesNobody ? (
+          {isAcknowledged ? (
+            <Button
+              title={MEMBER_ONBOARDING_COPY.continueButton}
+              buttonStyle={ButtonStyleType.PRIMARY}
+              dataTestId="member-onboarding-test-continue"
+              onClick={() => {
+                advanceAfterStep(MemberOnboardingStepKey.TestPage, {
+                  testStatus: OnCallTestPageStatus.Acknowledged,
+                });
+              }}
+            />
+          ) : plan.isBlocked && plan.canSkip ? (
+            <Button
+              title={MEMBER_ONBOARDING_COPY.continueButton}
+              buttonStyle={ButtonStyleType.PRIMARY}
+              dataTestId="member-onboarding-test-skip"
+              onClick={skipTestPage}
+            />
+          ) : topSeverity && !testReachesNobody ? (
             <Button
               title={
                 executionLogId
@@ -1553,33 +1571,34 @@ const MemberOnboardingGuidedSetup: FunctionComponent = (): ReactElement => {
             <></>
           )}
 
-          {isAcknowledged ? (
+          {!isAcknowledged &&
+          plan.isBlocked &&
+          plan.canSkip &&
+          topSeverity &&
+          !testReachesNobody ? (
             <Button
-              title={MEMBER_ONBOARDING_COPY.continueButton}
-              buttonStyle={ButtonStyleType.PRIMARY}
-              dataTestId="member-onboarding-test-continue"
+              title={
+                executionLogId
+                  ? MEMBER_ONBOARDING_COPY.testSendAnother
+                  : MEMBER_ONBOARDING_COPY.testSendButton
+              }
+              icon={IconProp.BellRinging}
+              buttonStyle={ButtonStyleType.NORMAL}
+              isLoading={isSendingTest}
+              disabled={isPreviewLoading}
+              dataTestId="member-onboarding-send-test-page"
               onClick={() => {
-                advanceAfterStep(MemberOnboardingStepKey.TestPage, {
-                  testStatus: OnCallTestPageStatus.Acknowledged,
-                });
+                void sendSelfTestPage();
               }}
             />
           ) : (
             <></>
           )}
 
-          {plan.canSkip && !isAcknowledged ? (
+          {!isAcknowledged && !plan.isBlocked && plan.canSkip ? (
             <Button
-              title={
-                plan.isBlocked
-                  ? MEMBER_ONBOARDING_COPY.continueButton
-                  : MEMBER_ONBOARDING_COPY.skipForNow
-              }
-              buttonStyle={
-                plan.isBlocked
-                  ? ButtonStyleType.PRIMARY
-                  : ButtonStyleType.SECONDARY_LINK
-              }
+              title={MEMBER_ONBOARDING_COPY.skipForNow}
+              buttonStyle={ButtonStyleType.SECONDARY_LINK}
               dataTestId="member-onboarding-test-skip"
               onClick={skipTestPage}
             />
