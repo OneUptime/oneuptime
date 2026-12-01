@@ -36,6 +36,7 @@ const SCRIPT = path.join(
 const VERSION = "18.1.0";
 const GHCR = "ghcr.io/oneuptime/provider-oneuptime";
 const DOCKER_HUB = "docker.io/oneuptime/provider-oneuptime";
+const UPBOUND = "xpkg.upbound.io/oneuptime/provider-oneuptime";
 
 const scratchDirs = [];
 afterAll(() => {
@@ -144,7 +145,23 @@ function makeWorld() {
       return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
     },
 
-    publish({ sign = true, env = {} } = {}) {
+    /*
+     * The release's publish, to GHCR and Docker Hub, unless `registries`
+     * names others: the Upbound job's is ["--from", GHCR, "--repository",
+     * UPBOUND], with no --input, as the job reads none of the run's packages.
+     */
+    publish({
+      sign = true,
+      env = {},
+      registries = [
+        "--repository",
+        GHCR,
+        "--repository",
+        DOCKER_HUB,
+        "--input",
+        input,
+      ],
+    } = {}) {
       fs.writeFileSync(log, "");
       const result = spawnSync(
         "bash",
@@ -152,12 +169,7 @@ function makeWorld() {
           SCRIPT,
           "--version",
           VERSION,
-          "--repository",
-          GHCR,
-          "--repository",
-          DOCKER_HUB,
-          "--input",
-          input,
+          ...registries,
           ...(sign ? ["--sign"] : []),
         ],
         {
@@ -357,6 +369,194 @@ describe("a registry it cannot read", () => {
     );
     expect(result.pushes).toEqual([]);
     expect(world.digest(GHCR)).toBe(first);
+  });
+});
+
+// A package some earlier run published: its digest, and no files of it here.
+function publishedDigest(text) {
+  return `sha256:${crypto.createHash("sha256").update(text).digest("hex")}`;
+}
+
+describe("--from: a copy of a published package, as the Upbound job makes it", () => {
+  // The job's registries: no --input, as it reads none of the run's packages.
+  const UPBOUND_JOB_REGISTRIES = ["--from", GHCR, "--repository", UPBOUND];
+
+  test("GHCR's package is copied to Upbound by its digest, and only the copy is signed", () => {
+    const world = makeWorld();
+    const released = publishedDigest("the release's package");
+    world.published(GHCR, released);
+    world.published(DOCKER_HUB, released);
+
+    const result = world.publish({ registries: UPBOUND_JOB_REGISTRIES });
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.pushes).toEqual([]);
+    expect(result.copies).toEqual([
+      `docker buildx imagetools create --tag ${UPBOUND}:v${VERSION} ${GHCR}@${released}`,
+    ]);
+    expect(world.digest(UPBOUND)).toBe(released);
+    // GHCR and Docker Hub are only read: nothing is pushed or signed there.
+    expect(world.digest(GHCR)).toBe(released);
+    expect(world.digest(DOCKER_HUB)).toBe(released);
+    expect(result.signatures).toEqual([
+      `cosign sign --yes --recursive ${UPBOUND}@${released}`,
+    ]);
+    expect(result.stdout).toContain(
+      `${GHCR}:v${VERSION} is ${released}: that package is copied to each registry that lacks it.`,
+    );
+    expect(result.stdout).toContain(
+      `${UPBOUND}:v${VERSION} is not published yet.`,
+    );
+  });
+
+  test("this run's packages go nowhere, even when they are there to read", () => {
+    const world = makeWorld();
+    const released = publishedDigest("the release's package");
+    world.published(GHCR, released);
+    expect(world.build("this run's package, built again")).not.toBe(released);
+
+    const result = world.publish({
+      registries: [...UPBOUND_JOB_REGISTRIES, "--input", world.input],
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.pushes).toEqual([]);
+    expect(world.digest(UPBOUND)).toBe(released);
+  });
+
+  test("a version Upbound has already: nothing is copied, and it is signed again by that digest", () => {
+    const world = makeWorld();
+    const released = publishedDigest("the release's package");
+    world.published(GHCR, released);
+    world.published(UPBOUND, released);
+
+    const result = world.publish({ registries: UPBOUND_JOB_REGISTRIES });
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.pushes).toEqual([]);
+    expect(result.copies).toEqual([]);
+    expect(result.stdout).toContain(
+      `${UPBOUND}:v${VERSION} is published already (${released}): it is not pushed again.`,
+    );
+    expect(result.signatures).toEqual([
+      `cosign sign --yes --recursive ${UPBOUND}@${released}`,
+    ]);
+  });
+
+  test("Upbound holding another package of the version keeps it, and it says so", () => {
+    const world = makeWorld();
+    const released = publishedDigest("the release's package");
+    const other = publishedDigest("another package of the version");
+    world.published(GHCR, released);
+    world.published(UPBOUND, other);
+
+    const result = world.publish({ registries: UPBOUND_JOB_REGISTRIES });
+
+    expect(result.status).toBe(0);
+    expect(result.copies).toEqual([]);
+    expect(world.digest(UPBOUND)).toBe(other);
+    expect(world.digest(GHCR)).toBe(released);
+    expect(result.stdout).toContain(
+      `::warning title=Crossplane package::${UPBOUND}:v${VERSION} is ${other}, and ${GHCR}@${released} is another package of the same version. Both stay as they are: a published package is never changed.`,
+    );
+  });
+
+  test("the first --from registry that has the version is the one copied", () => {
+    const world = makeWorld();
+    const released = publishedDigest("the release's package");
+    world.published(DOCKER_HUB, released);
+
+    const result = world.publish({
+      registries: [
+        "--from",
+        GHCR,
+        "--from",
+        DOCKER_HUB,
+        "--repository",
+        UPBOUND,
+      ],
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`${GHCR}:v${VERSION} is not published.`);
+    expect(result.copies).toEqual([
+      `docker buildx imagetools create --tag ${UPBOUND}:v${VERSION} ${DOCKER_HUB}@${released}`,
+    ]);
+    expect(world.digest(GHCR)).toBeNull();
+  });
+
+  test("no --from registry has the version: nothing is pushed or copied anywhere, and it fails", () => {
+    const world = makeWorld();
+    world.build("this run's package");
+
+    const result = world.publish({
+      registries: [...UPBOUND_JOB_REGISTRIES, "--input", world.input],
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `No --from registry has v${VERSION}, so nothing was pushed: with --from, only a published package is copied.`,
+    );
+    expect(result.pushes).toEqual([]);
+    expect(result.copies).toEqual([]);
+    expect(result.signatures).toEqual([]);
+    expect(world.digest(UPBOUND)).toBeNull();
+  });
+
+  test("a --from registry it cannot read stops it before anything is copied", () => {
+    const world = makeWorld();
+    world.published(GHCR, publishedDigest("the release's package"));
+
+    const result = world.publish({
+      registries: UPBOUND_JOB_REGISTRIES,
+      env: { REGISTRY_REFUSES: "ghcr.io/" },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `Could not tell whether ${GHCR}:v${VERSION} is published, so nothing was pushed.`,
+    );
+    expect(result.copies).toEqual([]);
+    expect(result.signatures).toEqual([]);
+    expect(world.digest(UPBOUND)).toBeNull();
+  });
+
+  test("an Upbound registry that refuses the robot stops it, and GHCR keeps its package", () => {
+    const world = makeWorld();
+    const released = publishedDigest("the release's package");
+    world.published(GHCR, released);
+
+    const result = world.publish({
+      registries: UPBOUND_JOB_REGISTRIES,
+      env: { REGISTRY_REFUSES: "xpkg.upbound.io/" },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("401 Unauthorized");
+    expect(result.stderr).toContain(
+      `Could not tell whether ${UPBOUND}:v${VERSION} is published, so nothing was pushed.`,
+    );
+    expect(result.copies).toEqual([]);
+    expect(result.signatures).toEqual([]);
+    expect(world.digest(GHCR)).toBe(released);
+  });
+
+  test("a registry given with both --from and --repository is refused, before any registry is asked", () => {
+    const world = makeWorld();
+    world.published(GHCR, publishedDigest("the release's package"));
+
+    const result = world.publish({
+      registries: ["--from", GHCR, "--repository", GHCR],
+    });
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(
+      `${GHCR} is given with both --from and --repository: a --from registry is only read.`,
+    );
+    expect(result.copies).toEqual([]);
+    expect(result.signatures).toEqual([]);
   });
 });
 
