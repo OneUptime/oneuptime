@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "ポストモーテム、アクションアイテム、またはステータスページでの公開を確認します。",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "このインシデントは解決しました。自動ポストモーテム下書きが通話の文字起こしを待っていますが、今すぐポストモーテムを開くこともできます。",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "このインシデントは解決しました。詳細が鮮明なうちに、発生した事象、根本原因、フォローアップのアクションアイテムを記録しましょう。",
-  "Write a postmortem": "ポストモーテムを作成"
+  "Write a postmortem": "ポストモーテムを作成",
+  "Review Runbook Steps": "Runbook のステップを確認",
+  "Review the steps this runbook will run before starting it.": "開始する前に、この Runbook が実行するステップを確認してください。",
+  "Runbook started": "Runbook を開始しました",
+  "This runbook has no steps listed yet.": "この Runbook にはまだステップが登録されていません。",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "この Runbook にはインフラストラクチャ上でコマンドやスクリプトを実行するステップが含まれています。"
 }

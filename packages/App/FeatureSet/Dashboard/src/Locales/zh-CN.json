@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "查看事后分析、行动项或状态页发布设置。",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "此事件已解决。自动事后分析草稿正在等待通话文字记录，您也可以立即打开事后分析。",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "此事件已解决。趁细节清晰时记录发生的情况、根本原因及后续行动项。",
-  "Write a postmortem": "撰写事后分析"
+  "Write a postmortem": "撰写事后分析",
+  "Review Runbook Steps": "查看运行手册步骤",
+  "Review the steps this runbook will run before starting it.": "在启动之前，请查看此运行手册将执行的步骤。",
+  "Runbook started": "运行手册已启动",
+  "This runbook has no steps listed yet.": "此运行手册尚未列出任何步骤。",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "此运行手册包含在您的基础设施上运行命令或脚本的步骤。"
 }

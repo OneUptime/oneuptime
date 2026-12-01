@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "Bekijk het postmortem, de actiepunten of de publicatie op de statuspagina.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Dit incident is opgelost. Een automatisch postmortem-concept wacht op het gesprekstranscript, of u kunt het postmortem nu openen.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Dit incident is opgelost. Leg vast wat er is gebeurd, de hoofdoorzaak en de vervolgacties terwijl de details nog vers zijn.",
-  "Write a postmortem": "Een postmortem schrijven"
+  "Write a postmortem": "Een postmortem schrijven",
+  "Review Runbook Steps": "Runbook-stappen bekijken",
+  "Review the steps this runbook will run before starting it.": "Bekijk de stappen die dit runbook gaat uitvoeren voordat u het start.",
+  "Runbook started": "Runbook gestart",
+  "This runbook has no steps listed yet.": "Dit runbook heeft nog geen vermelde stappen.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Dit runbook bevat stappen die opdrachten of scripts uitvoeren op uw infrastructuur."
 }

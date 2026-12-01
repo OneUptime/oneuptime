@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "Revise el postmortem, las acciones de seguimiento o la publicación en la página de estado.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Este incidente está resuelto. Un borrador automático del postmortem está esperando la transcripción de la llamada, o puede abrir el postmortem ahora.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Este incidente está resuelto. Documente lo ocurrido, la causa raíz y las acciones de seguimiento mientras los detalles están recientes.",
-  "Write a postmortem": "Escribir un postmortem"
+  "Write a postmortem": "Escribir un postmortem",
+  "Review Runbook Steps": "Revisar pasos del runbook",
+  "Review the steps this runbook will run before starting it.": "Revise los pasos que ejecutará este runbook antes de iniciarlo.",
+  "Runbook started": "Runbook iniciado",
+  "This runbook has no steps listed yet.": "Este runbook aún no tiene pasos definidos.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Este runbook incluye pasos que ejecutan comandos o scripts en su infraestructura."
 }

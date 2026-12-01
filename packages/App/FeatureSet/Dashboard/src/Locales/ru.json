@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "Просмотрите постмортем, список задач или публикацию на странице статуса.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Этот инцидент разрешён. Автоматический черновик постмортема ожидает расшифровку звонка, или вы можете открыть постмортем сейчас.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Этот инцидент разрешён. Опишите произошедшее, первопричину и последующие задачи, пока детали свежи в памяти.",
-  "Write a postmortem": "Написать постмортем"
+  "Write a postmortem": "Написать постмортем",
+  "Review Runbook Steps": "Проверка шагов ранбука",
+  "Review the steps this runbook will run before starting it.": "Просмотрите шаги, которые выполнит этот ранбук, перед запуском.",
+  "Runbook started": "Ранбук запущен",
+  "This runbook has no steps listed yet.": "В этом ранбуке пока нет шагов.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Этот ранбук содержит шаги, выполняющие команды или скрипты в вашей инфраструктуре."
 }
