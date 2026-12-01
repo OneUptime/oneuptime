@@ -70634,5 +70634,20 @@
   "Minimal": "ミニマル",
   "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "フラットなモノクローム背景、極細ボーダー、洗練されたヒーロー表示。",
   "Compact": "コンパクト",
-  "High-density layout with tighter spacing so more services fit above the fold.": "余白を抑えた高密度レイアウトで、より多くのサービスを一覧表示。"
+  "High-density layout with tighter spacing so more services fit above the fold.": "余白を抑えた高密度レイアウトで、より多くのサービスを一覧表示。",
+  "Best status": "最良のステータス",
+  "Enter a whole number between 1 and 100.": "1から100までの整数を入力してください。",
+  "Matches the healthiest status, for redundant services with automatic failover.": "自動フェイルオーバーを備えた冗長サービス向けに、最も健全なステータスに一致させます。",
+  "Matches the worst status of any resource or sub-group inside.": "含まれるリソースまたはサブグループの中で最も悪いステータスに一致させます。",
+  "Offline at {{percent}}%": "{{percent}}%でオフライン",
+  "Offline threshold": "オフラインしきい値",
+  "Partial outage": "部分的な障害",
+  "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.": "このグループをオフラインとするためにオフラインである必要がある監視項目の割合（1〜100）。",
+  "Shows Degraded when some are offline, and Offline only when all are offline.": "一部がオフラインのときは劣化を表示し、すべてがオフラインのときのみオフラインを表示します。",
+  "Shows Offline once a percentage are offline, and Degraded below that.": "一定割合がオフラインになるとオフラインを表示し、それ未満では劣化を表示します。",
+  "Shows Offline once at least {{percent}}% are offline, and Degraded below that.": "{{percent}}%以上がオフラインになるとオフラインを表示し、それ未満では劣化を表示します。",
+  "Status Aggregation": "ステータス集約",
+  "Worst status": "最悪のステータス",
+  "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" は {{min}} から {{max}} の間の整数である必要があります。",
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent は statusAggregation が {{threshold}} の場合にのみ適用されます。"
 }

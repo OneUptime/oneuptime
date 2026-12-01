@@ -70634,5 +70634,20 @@
   "Minimal": "Минималистичный",
   "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "Чистый монохромный фон, тонкие границы и лаконичный заголовок.",
   "Compact": "Компактный",
-  "High-density layout with tighter spacing so more services fit above the fold.": "Плотная компоновка с уменьшенными отступами для большего числа сервисов."
+  "High-density layout with tighter spacing so more services fit above the fold.": "Плотная компоновка с уменьшенными отступами для большего числа сервисов.",
+  "Best status": "Лучший статус",
+  "Enter a whole number between 1 and 100.": "Введите целое число от 1 до 100.",
+  "Matches the healthiest status, for redundant services with automatic failover.": "Соответствует наиболее здоровому статусу для резервируемых сервисов с автоматическим переключением.",
+  "Matches the worst status of any resource or sub-group inside.": "Соответствует худшему статусу любого ресурса или подгруппы внутри.",
+  "Offline at {{percent}}%": "Офлайн при {{percent}}%",
+  "Offline threshold": "Порог офлайна",
+  "Partial outage": "Частичный сбой",
+  "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.": "Процент отслеживаемых элементов (от 1 до 100), которые должны быть офлайн, чтобы пометить группу как Офлайн.",
+  "Shows Degraded when some are offline, and Offline only when all are offline.": "Показывает Деградацию, когда часть офлайн, и Офлайн только когда все офлайн.",
+  "Shows Offline once a percentage are offline, and Degraded below that.": "Показывает Офлайн, как только указанный процент офлайн, и Деградацию ниже этого порога.",
+  "Shows Offline once at least {{percent}}% are offline, and Degraded below that.": "Показывает Офлайн, как только не менее {{percent}}% офлайн, и Деградацию ниже этого порога.",
+  "Status Aggregation": "Агрегация статусов",
+  "Worst status": "Худший статус",
+  "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" должно быть целым числом от {{min}} до {{max}}.",
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent применяется только если statusAggregation равно {{threshold}}."
 }

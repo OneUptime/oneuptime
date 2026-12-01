@@ -70634,5 +70634,20 @@
   "Minimal": "مینیمال",
   "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "بوم تک‌رنگ تخت، خطوط مرزی ظریف و سربرگ تحریریه.",
   "Compact": "فشرده",
-  "High-density layout with tighter spacing so more services fit above the fold.": "چیدمان پرتراکم با فاصله کمتر تا سرویس‌های بیشتری در نگاه اول دیده شوند."
+  "High-density layout with tighter spacing so more services fit above the fold.": "چیدمان پرتراکم با فاصله کمتر تا سرویس‌های بیشتری در نگاه اول دیده شوند.",
+  "Best status": "بهترین وضعیت",
+  "Enter a whole number between 1 and 100.": "یک عدد صحیح بین ۱ تا ۱۰۰ وارد کنید.",
+  "Matches the healthiest status, for redundant services with automatic failover.": "با سالم‌ترین وضعیت مطابقت دارد، برای سرویس‌های افزونه با جایگزینی خودکار.",
+  "Matches the worst status of any resource or sub-group inside.": "با بدترین وضعیت هر منبع یا زیرگروه داخلی مطابقت دارد.",
+  "Offline at {{percent}}%": "آفلاین در {{percent}}%",
+  "Offline threshold": "آستانه آفلاین",
+  "Partial outage": "قطعی جزئی",
+  "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.": "درصد موارد پایش‌شده (۱ تا ۱۰۰) که باید آفلاین باشند تا این گروه آفلاین علامت‌گذاری شود.",
+  "Shows Degraded when some are offline, and Offline only when all are offline.": "وقتی برخی آفلاین هستند، کاهش عملکرد و تنها وقتی همه آفلاین هستند، آفلاین نمایش می‌دهد.",
+  "Shows Offline once a percentage are offline, and Degraded below that.": "وقتی درصدی آفلاین شوند، آفلاین و زیر آن کاهش عملکرد نمایش می‌دهد.",
+  "Shows Offline once at least {{percent}}% are offline, and Degraded below that.": "وقتی دست‌کم {{percent}}% آفلاین شوند، آفلاین و زیر آن کاهش عملکرد نمایش می‌دهد.",
+  "Status Aggregation": "تجمیع وضعیت",
+  "Worst status": "بدترین وضعیت",
+  "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "مقدار offlineThresholdPercent \"{{value}}\" باید یک عدد صحیح بین {{min}} و {{max}} باشد.",
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent فقط زمانی اعمال می‌شود که statusAggregation برابر {{threshold}} باشد."
 }

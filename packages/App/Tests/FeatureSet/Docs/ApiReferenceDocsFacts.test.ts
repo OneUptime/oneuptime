@@ -1122,9 +1122,9 @@ describe("OneUptime API Reference: a request and its answer", () => {
 
   /*
    * #10319: a value that is not a name, but that a record holds alone - a
-   * domain, an identifier, a sign-on URL - is refused with codes of its own
-   * beside its sentence, and the field whose value is taken, which a client
-   * reads in place of the sentence.
+   * domain, an identifier, an API key's permission - is refused with codes of
+   * its own beside its sentence, and the field whose value is taken, which a
+   * client reads in place of the sentence.
    */
   it("names the codes a taken value is refused with, what each means, and the field beside them", () => {
     const section: string = englishSection(

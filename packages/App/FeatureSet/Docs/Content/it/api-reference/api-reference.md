@@ -280,7 +280,7 @@ I record che condividevano un nome prima che il progetto richiedesse nomi univoc
 
 #### Valori che un altro record ha già
 
-Anche alcuni valori che non sono un nome appartengono a un solo record ciascuno: il dominio di una pagina di stato, di una dashboard o di un modulo, un dominio del progetto, l'identificatore di un host o di un cluster Kubernetes, l'URL di accesso di un provider SSO e il permesso di una chiave API, tra gli altri. Una creazione, o un aggiornamento che ne cambia uno, verso un valore che ha già un altro record viene rifiutata con un `400` che lo dice:
+Anche alcuni valori che non sono un nome appartengono a un solo record ciascuno: il dominio di una pagina di stato, di una dashboard o di un modulo, un dominio del progetto, l'identificatore di un host o di un cluster Kubernetes e il permesso di una chiave API, tra gli altri. Una creazione, o un aggiornamento che ne cambia uno, verso un valore che ha già un altro record viene rifiutata con un `400` che lo dice:
 
 ```text
 Status Page Domain with the same fullDomain already exists.

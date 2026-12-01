@@ -5,13 +5,11 @@ import CloudMarketplace, {
 /*
  * WHERE ONEUPTIME IS SOLD ON THE CLOUD MARKETPLACES, AS DATA.
  *
- * AWS Marketplace and Microsoft Marketplace each sell two OneUptime
- * products, and Google Cloud Marketplace the second only:
+ * AWS Marketplace, Microsoft Marketplace and Google Cloud Marketplace each
+ * sell two OneUptime products:
  *
  * - OneUptime Cloud, which OneUptime runs, billed through the marketplace at
- *   the prices on /pricing (Common/Server/Utils/Marketplace/RELEASING.md).
- *   Not on Google Cloud Marketplace yet: its listing there is in Google's
- *   review (since 2026-11-19), and goes here once it is public;
+ *   the prices on /pricing (Common/Server/Utils/Marketplace/RELEASING.md);
  * - OneUptime Enterprise, which the buyer runs in their own Kubernetes
  *   cluster, billed per user by the hour, its marketplace subscription its
  *   license (SELF_HOSTED_RELEASING.md, /docs/installation/cloud-marketplaces).
@@ -55,8 +53,8 @@ export interface CloudMarketplaceEntry {
 }
 
 /*
- * The three marketplaces, in the order the page shows them. Seen on each
- * marketplace on 2026-10-21.
+ * The three marketplaces, in the order the page shows them. Seen on AWS and
+ * Microsoft on 2026-10-21, and on Google Cloud on 2026-12-01.
  */
 export const CloudMarketplaceEntries: ReadonlyArray<CloudMarketplaceEntry> = [
   {
@@ -96,11 +94,15 @@ export const CloudMarketplaceEntries: ReadonlyArray<CloudMarketplaceEntry> = [
     kubernetesService: "Google Kubernetes Engine",
     listingUrls: {
       /*
-       * No OneUptime Cloud yet: its listing is in Google's review, and goes
-       * here once it is public (RELEASING.md, "Google Cloud Marketplace").
-       * The Kubernetes app does not show on Google Cloud Marketplace yet.
+       * Both in the project oneuptime-marketplace, listed by HackerBay, Inc.:
+       * the SaaS product oneuptime-cloud ("OneUptime") and the Kubernetes app
+       * oneuptime-enterprise, each as Producer Portal's "View published
+       * product" links it, without its query. Public since 2026-12-01.
        */
-      enterprise: null,
+      cloud:
+        "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud",
+      enterprise:
+        "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise",
     },
   },
 ];

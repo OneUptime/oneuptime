@@ -524,8 +524,8 @@ describe("a kind whose model holds its name one of its kind (@UniqueColumnBy)", 
 
 /*
  * A TAKEN VALUE OF A UNIQUE COLUMN THAT IS NOT A NAME (#10319): a status
- * page's or a dashboard's domain, a host's identifier, an SSO provider's
- * sign-on URL. Refused in its words as before, now with the code a program
+ * page's or a dashboard's domain, a host's identifier, an API key's
+ * permission. Refused in its words as before, now with the code a program
  * tells a taken value by and the field: a domain moved from one Terraform
  * resource to another in one apply converges, as a name does.
  */
@@ -654,21 +654,29 @@ describe("a taken value of a unique column that is not a name", () => {
     expect(new ValueTakenException("Taken.").field).toBeNull();
   });
 
-  test("the columns are read off the models: the domains, identifiers and sign-on URLs among them", () => {
-    expect(
-      VALUE_KINDS.map((kind: ValueKind): string => {
+  test("the columns are read off the models: the domains, identifiers and permissions among them", () => {
+    const columnKeys: Array<string> = VALUE_KINDS.map(
+      (kind: ValueKind): string => {
         return `${nameOf(kind.type)}.${kind.column}`;
-      }),
-    ).toEqual(
+      },
+    );
+
+    expect(columnKeys).toEqual(
       expect.arrayContaining([
         "StatusPageDomain.fullDomain",
         "DashboardDomain.fullDomain",
         "Domain.domain",
         "Host.hostIdentifier",
         "KubernetesCluster.clusterIdentifier",
-        "ProjectSSO.signOnURL",
+        "ApiKeyPermission.permission",
       ]),
     );
+
+    // SAML sign-on URLs are shared across apps in tenant-wide IdPs (#5578).
+    expect(columnKeys).not.toContain("StatusPageSSO.signOnURL");
+    expect(columnKeys).not.toContain("DashboardSSO.signOnURL");
+    expect(columnKeys).not.toContain("FormSSO.signOnURL");
+    expect(columnKeys).not.toContain("ProjectSSO.signOnURL");
   });
 
   test.each(valueCases(VALUE_KINDS))(

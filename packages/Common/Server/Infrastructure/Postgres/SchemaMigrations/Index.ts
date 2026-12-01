@@ -1253,6 +1253,7 @@ import { AddInstanceIngestLossPeriod1809188160000 } from "./1809188160000-AddIns
 import { AddUserIsPasswordGenerated1809188170000 } from "./1809188170000-AddUserIsPasswordGenerated";
 import { AddTelemetryTotalBudgetsAndRetentionLimits1809188180000 } from "./1809188180000-AddTelemetryTotalBudgetsAndRetentionLimits";
 import { AddStatusPageVisualTheme1809188190000 } from "./1809188190000-AddStatusPageVisualTheme";
+import { AddStatusPageGroupStatusAggregation1809188200000 } from "./1809188200000-AddStatusPageGroupStatusAggregation";
 import { AddMemberOnboardingConfigAndState1809188300000 } from "./1809188300000-AddMemberOnboardingConfigAndState";
 
 export default [
@@ -2511,5 +2512,6 @@ export default [
   AddUserIsPasswordGenerated1809188170000,
   AddTelemetryTotalBudgetsAndRetentionLimits1809188180000,
   AddStatusPageVisualTheme1809188190000,
+  AddStatusPageGroupStatusAggregation1809188200000,
   AddMemberOnboardingConfigAndState1809188300000,
 ];

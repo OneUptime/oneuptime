@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Produktsida | Inte offentlig än: [kontakta oss](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Inte offentlig än: [kontakta oss](https://oneuptime.com/enterprise/demo) |
+| Produktsida | Inte offentlig än: [kontakta oss](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Körs på | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | Du installerar det med | Helm, från produktens register | Azure-portalen | Google Cloud-konsolen |
 | OneUptime rapporterar med | IAM-rollen för dess Kubernetes-tjänstkonto | Den hanterade identitet som Azure ger installationen | Den rapporteringshemlighet som Google Cloud Marketplace skapar för driftsättningen |

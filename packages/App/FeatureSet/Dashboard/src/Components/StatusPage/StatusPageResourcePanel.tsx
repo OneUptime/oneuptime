@@ -19,6 +19,10 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import StatusPageGroupStatusAggregation, {
+  parseStatusPageGroupStatusAggregation,
+  resolveOfflineThresholdPercent,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import Button, {
   ButtonSize,
@@ -42,6 +46,8 @@ import { getApiReferencePagePath } from "Common/Utils/ApiReferencePage";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import ResourceGrid from "Common/UI/Components/StatusPage/ResourceGrid";
 import ResourceList from "Common/UI/Components/StatusPage/ResourceList";
 import API from "Common/UI/Utils/API/API";
@@ -974,6 +980,65 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
           data-testid="status-page-resource-panel-uptime"
         >
           {translateString("Uptime %")}
+        </span>,
+      );
+    }
+
+    const aggregationMethod: StatusPageGroupStatusAggregation =
+      parseStatusPageGroupStatusAggregation(
+        props.statusPageGroup?.statusAggregation,
+      );
+
+    if (aggregationMethod !== StatusPageGroupStatusAggregation.WorstStatus) {
+      let chipLabel: string;
+      let chipTooltip: string;
+      let isTranslatedLabel: boolean = false;
+      let isTranslatedTooltip: boolean = false;
+
+      if (
+        aggregationMethod === StatusPageGroupStatusAggregation.PartialOutage
+      ) {
+        chipLabel = "Partial outage";
+        chipTooltip =
+          "Shows Degraded when some are offline, and Offline only when all are offline.";
+      } else if (
+        aggregationMethod === StatusPageGroupStatusAggregation.Threshold
+      ) {
+        const thresholdPercent: number = resolveOfflineThresholdPercent(
+          props.statusPageGroup?.offlineThresholdPercent,
+        );
+        chipLabel = translator.translateTemplate("Offline at {{percent}}%", {
+          percent: translator.formatNumber(thresholdPercent),
+        });
+        chipTooltip = translator.translateTemplate(
+          "Shows Offline once at least {{percent}}% are offline, and Degraded below that.",
+          {
+            percent: translator.formatNumber(thresholdPercent),
+          },
+        );
+        isTranslatedLabel = true;
+        isTranslatedTooltip = true;
+      } else {
+        chipLabel = "Best status";
+        chipTooltip =
+          "Matches the healthiest status, for redundant services with automatic failover.";
+      }
+
+      chips.push(
+        <span
+          key="status-aggregation"
+          className="flex-shrink-0"
+          data-testid="status-page-resource-panel-status-aggregation"
+        >
+          <Pill
+            size={PillSize.Small}
+            tone={PillTone.Neutral}
+            isDotHidden={true}
+            text={chipLabel}
+            isUserContent={isTranslatedLabel}
+            tooltip={chipTooltip}
+            isTooltipUserContent={isTranslatedTooltip}
+          />
         </span>,
       );
     }

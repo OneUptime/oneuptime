@@ -280,7 +280,7 @@ Datensätze, die sich einen Namen teilten, bevor das Projekt eindeutige Namen ve
 
 #### Werte, die schon ein anderer Datensatz hat
 
-Auch manche Werte, die kein Name sind, gehören jeweils nur einem Datensatz: die Domain einer Statusseite, eines Dashboards oder eines Formulars, eine Projekt-Domain, die Kennung eines Hosts oder eines Kubernetes-Clusters, die Anmelde-URL eines SSO-Anbieters und die Berechtigung eines API-Schlüssels, unter anderem. Ein Anlegen, oder ein Update, das einen davon ändert, auf einen Wert, den schon ein anderer Datensatz hat, wird mit einem `400` abgelehnt, der das sagt:
+Auch manche Werte, die kein Name sind, gehören jeweils nur einem Datensatz: die Domain einer Statusseite, eines Dashboards oder eines Formulars, eine Projekt-Domain, die Kennung eines Hosts oder eines Kubernetes-Clusters und die Berechtigung eines API-Schlüssels, unter anderem. Ein Anlegen, oder ein Update, das einen davon ändert, auf einen Wert, den schon ein anderer Datensatz hat, wird mit einem `400` abgelehnt, der das sagt:
 
 ```text
 Status Page Domain with the same fullDomain already exists.

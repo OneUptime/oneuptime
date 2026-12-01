@@ -280,7 +280,7 @@ Another monitor in this project is already called API Health Check, and the proj
 
 #### 다른 레코드가 이미 가진 값
 
-이름이 아닌 값 중에도 레코드마다 하나씩만 가질 수 있는 값이 있습니다. 상태 페이지, 대시보드, 양식의 도메인, 프로젝트 도메인, 호스트나 Kubernetes 클러스터의 식별자, SSO 공급자의 로그인 URL, API 키의 권한 등이 그렇습니다. 다른 레코드가 가진 값으로 만들거나, 그런 값을 바꾸는 업데이트는 그렇다고 알려 주는 `400`으로 거부됩니다.
+이름이 아닌 값 중에도 레코드마다 하나씩만 가질 수 있는 값이 있습니다. 상태 페이지, 대시보드, 양식의 도메인, 프로젝트 도메인, 호스트나 Kubernetes 클러스터의 식별자, API 키의 권한 등이 그렇습니다. 다른 레코드가 가진 값으로 만들거나, 그런 값을 바꾸는 업데이트는 그렇다고 알려 주는 `400`으로 거부됩니다.
 
 ```text
 Status Page Domain with the same fullDomain already exists.

@@ -15,6 +15,7 @@ import {
   RecentBlogPostLink,
 } from "../Utils/AIDiscovery";
 import { getResellersPageContent } from "../Utils/Resellers";
+import CloudMarketplace from "Common/Types/Marketplace/CloudMarketplace";
 import {
   CloudMarketplaceEntries,
   CloudMarketplaceEntry,
@@ -657,7 +658,9 @@ describe("the cloud marketplaces, for machines", () => {
       "- Microsoft Marketplace",
       "  - [OneUptime Cloud](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-cloud): Hosted by OneUptime",
       "  - [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise): Self-hosted on Azure Kubernetes Service",
-      "- Google Cloud Marketplace: coming soon",
+      "- Google Cloud Marketplace",
+      "  - [OneUptime Cloud](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud): Hosted by OneUptime",
+      "  - [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise): Self-hosted on Google Kubernetes Engine",
       "",
       "For annual pricing or a volume discount, ask for a private offer, which you accept on your marketplace: https://oneuptime.com/enterprise/demo",
       "",
@@ -677,6 +680,23 @@ describe("the cloud marketplaces, for machines", () => {
 
     expect(md.split("](https://aws.amazon.com/").length - 1).toBe(1);
     expect(md.split("](https://marketplace.microsoft.com/").length - 1).toBe(2);
+    expect(md.split("](https://console.cloud.google.com/").length - 1).toBe(2);
+  });
+
+  test("/resellers.md names a marketplace with no public listing on one line, coming soon", () => {
+    const md: string = resellersMarkdown(
+      CloudMarketplaceEntries.map(
+        (entry: CloudMarketplaceEntry): CloudMarketplaceEntry => {
+          return entry.marketplace === CloudMarketplace.GoogleCloud
+            ? { ...entry, listingUrls: { cloud: null, enterprise: null } }
+            : entry;
+        },
+      ),
+    );
+
+    expect(md).toContain(
+      "\n- Google Cloud Marketplace: coming soon\n\nFor annual pricing",
+    );
     expect(md).not.toContain("](https://console.cloud.google.com/");
   });
 
@@ -715,7 +735,7 @@ describe("the cloud marketplaces, for machines", () => {
   test("pricing markdown names OneUptime Cloud's public listings under the plans", () => {
     const md: string = generatePricingMarkdown(homeUrl);
     const line: string =
-      "Prefer to pay on your cloud bill? Buy OneUptime Cloud on [AWS Marketplace](https://aws.amazon.com/marketplace/pp/prodview-ttfnc3eqofayw) or [Microsoft Marketplace](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-cloud), at the same prices. Every marketplace: https://oneuptime.com/resellers#cloud-marketplaces";
+      "Prefer to pay on your cloud bill? Buy OneUptime Cloud on [AWS Marketplace](https://aws.amazon.com/marketplace/pp/prodview-ttfnc3eqofayw), [Microsoft Marketplace](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-cloud) or [Google Cloud Marketplace](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud), at the same prices. Every marketplace: https://oneuptime.com/resellers#cloud-marketplaces";
 
     expect(md).toContain(line);
     // After the plans, before the feature matrix.

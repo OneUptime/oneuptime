@@ -140,7 +140,7 @@ describe("the pricing page's line about the cloud marketplaces", () => {
 
   test("names OneUptime Cloud's public listings, and says they cost what the plans cost", () => {
     expect(textOf(line)).toBe(
-      "Prefer to pay on your cloud bill? Buy OneUptime Cloud on AWS Marketplace (opens in a new tab) or Microsoft Marketplace (opens in a new tab), at the same prices. See every marketplace →",
+      "Prefer to pay on your cloud bill? Buy OneUptime Cloud on AWS Marketplace (opens in a new tab), Microsoft Marketplace (opens in a new tab) or Google Cloud Marketplace (opens in a new tab), at the same prices. See every marketplace →",
     );
   });
 
@@ -181,7 +181,7 @@ describe("the pricing page's line about the cloud marketplaces", () => {
     );
   });
 
-  test("names AWS's and Microsoft's OneUptime Cloud listings as they link them", () => {
+  test("names AWS's, Microsoft's and Google's OneUptime Cloud listings as they link them", () => {
     expect(
       outboundLinksIn(line).map((link: HTMLAnchorElement) => {
         return link.getAttribute("href");
@@ -189,6 +189,7 @@ describe("the pricing page's line about the cloud marketplaces", () => {
     ).toEqual([
       "https://aws.amazon.com/marketplace/pp/prodview-ttfnc3eqofayw",
       "https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-cloud",
+      "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud",
     ]);
   });
 
@@ -332,7 +333,7 @@ describe("the self-hosted page's line about the cloud marketplaces", () => {
 
   test("names OneUptime Enterprise's public listings, its price, and that the buyer's subscription is their license", () => {
     expect(textOf(line)).toBe(
-      "Or buy it on Microsoft Marketplace (opens in a new tab) for $0.10 per user per hour, on your cloud bill. Your subscription is your license. How it works →",
+      "Or buy it on Microsoft Marketplace (opens in a new tab) or Google Cloud Marketplace (opens in a new tab) for $0.10 per user per hour, on your cloud bill. Your subscription is your license. How it works →",
     );
   });
 
@@ -368,6 +369,7 @@ describe("the self-hosted page's line about the cloud marketplaces", () => {
       }),
     ).toEqual([
       "https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise",
+      "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise",
     ]);
 
     for (const link of links) {
