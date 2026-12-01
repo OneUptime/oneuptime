@@ -51,9 +51,10 @@ const READERS: Array<Permission> = [
  *
  *   - one tool at a time: a mark names one tool of one server, and is made
  *     by a person signed in, never by an API key (ExternalMcpToolReadOnlyMarkService);
- *   - only a tool its server says nothing about, and nothing about which
- *     says it changes something (Types/AI/ExternalMcpServer/
- *     ExternalMcpToolReadOnlyMark);
+ *   - only a tool its server says nothing about (Types/AI/ExternalMcpServer/
+ *     ExternalMcpToolReadOnlyMark): a tool the server marks as changing or
+ *     destructive is taken at its word, and one whose name or arguments
+ *     suggest it may change something warns the admin before marking;
  *   - for the tool as OneUptime last read it: the fingerprint of its name,
  *     description and input schema (toolFingerprint), taken from the
  *     server's tools when it is made, never from the request. Every run

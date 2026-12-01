@@ -9,7 +9,7 @@ import {
 } from "../../../../../Server/Utils/AI/Mcp/McpClient";
 import {
   ExternalMcpToolForStatus,
-  ExternalMcpToolMarkRefusalKind,
+  ExternalMcpToolMarkCautionKind,
   ExternalMcpToolReadOnlyStatus,
   getExternalMcpToolReadOnlyStatus,
   isExternalMcpToolFingerprint,
@@ -338,7 +338,7 @@ describe("kAgent's tools, recorded twice", () => {
 });
 
 describe("what deciding a tool's status reads of a tool just read", () => {
-  test("its server's word, its fingerprint and why it can never be marked", () => {
+  test("its server's word, its fingerprint and its caution when its name or arguments suggest a change", () => {
     const shell: McpToolDescription = read({
       name: "shell",
       description: "Execute shell commands",
@@ -352,16 +352,16 @@ describe("what deciding a tool's status reads of a tool just read", () => {
       readsOnly: false,
       serverMarksAsChange: false,
       fingerprint: getMcpToolFingerprint(shell),
-      markRefusal: {
-        kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+      markCaution: {
+        kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
         word: "shell",
       },
     });
   });
 
-  test("a tool nothing refuses carries no refusal", () => {
+  test("a tool nothing cautions on carries no caution", () => {
     expect(
-      describeMcpToolForStatus(read(GET_RESOURCES)).markRefusal,
+      describeMcpToolForStatus(read(GET_RESOURCES)).markCaution,
     ).toBeUndefined();
   });
 });
