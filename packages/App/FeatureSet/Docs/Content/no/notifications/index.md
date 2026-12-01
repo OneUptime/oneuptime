@@ -43,7 +43,7 @@ De er atskilt med vilje. Å slå på alle kanaler i **Varslingsinnstillinger** t
 
 | Seksjon | Sider |
 | --- | --- |
-| **Kom i gang** | **Oppsettsjekkliste**: hva som gjenstår å sette opp, i den rekkefølgen som teller |
+| **Kom i gang** | **Veiledet onboarding**: en steg-for-steg-gjennomgang av hvordan OneUptime når deg; **Oppsettsjekkliste**: hva som gjenstår å sette opp, i den rekkefølgen som teller |
 | **Varsler og varslinger** | **Varslingsmetoder**, **Slik når man meg**, **Varslingsinnstillinger** og **E-postinnstillinger**, der du bestemmer hvor mange e-poster oppdateringene dine blir til |
 | **Tilkallinger og anrop** | **Vaktlogger**: hver gang du ble tilkalt i dette prosjektet, og hva som ble sendt; **Innkommende telefonnumre**: nummeret en policy for innkommende anrop ringer deg på |
 | **Profil og kalender** | **Kalenderfeed**: vaktene dine i kalenderappen din, og påminnelser før de starter; **Egendefinerte felt**: opplysninger prosjektet ditt ber medlemmene om |

@@ -43,7 +43,7 @@ Open **User Settings**, on the right of the bar under the top bar. Its side menu
 
 | Section | Pages |
 | --- | --- |
-| **Get Started** | **Setup Checklist**: what is left to set up, in the order it matters |
+| **Get Started** | **Guided Onboarding**: a step-by-step walkthrough of how OneUptime reaches you; **Setup Checklist**: what is left to set up, in the order it matters |
 | **Alerts & Notifications** | **Notification Methods**, **How to Reach Me**, **Notification Settings** and **Email Preferences**, which sets how many emails your updates add up to |
 | **Paging & Calls** | **On-Call Logs**: every time you were paged in this project, and what was sent; **Incoming Phone Numbers**: the number an incoming call policy rings you on |
 | **Profile & Calendar** | **Calendar Feed**: your shifts in your calendar app, and reminders before they start; **Custom Fields**: details your project asks its members for |
