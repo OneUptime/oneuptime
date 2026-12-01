@@ -300,43 +300,69 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
         );
       }
 
+      const statusColor: string =
+        props.currentStatus?.color?.toString() || Green.toString();
+
       return (
         <div
-          className="font-medium tabular-nums"
-          {...getStatusTextProps(
-            props.currentStatus?.color?.toString() || Green.toString(),
-          )}
+          className="inline-flex items-center gap-1.5 font-medium tabular-nums"
+          {...getStatusTextProps(statusColor)}
         >
-          {/* One phrase, the figure where the reader's language puts it (#8076). */}
-          {t("overview.uptimePercent", {
-            /*
-             * In the page's digits and percent sign (#8292); a dash when
-             * nothing was measured, as a group's rollup writes it.
-             */
-            percent:
-              uptimePercent === null
-                ? EMPTY_VALUE_MARK
-                : formatUptimePercentFigure(
-                    uptimePercent,
-                    i18n.resolvedLanguage || i18n.language || "en",
-                  ),
-          })}
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
+            style={{ backgroundColor: statusColor }}
+          />
+          <span>
+            {/* One phrase, the figure where the reader's language puts it (#8076). */}
+            {t("overview.uptimePercent", {
+              /*
+               * In the page's digits and percent sign (#8292); a dash when
+               * nothing was measured, as a group's rollup writes it.
+               */
+              percent:
+                uptimePercent === null
+                  ? EMPTY_VALUE_MARK
+                  : formatUptimePercentFigure(
+                      uptimePercent,
+                      i18n.resolvedLanguage || i18n.language || "en",
+                    ),
+            })}
+          </span>
         </div>
       );
     }
 
     if (props.showCurrentStatus) {
+      const statusLabel: string =
+        translateStatusName(
+          StateListType.MonitorStatus,
+          props.currentStatus?.name,
+        ) || t("overview.operational");
+      const statusColorObj: Color = props.currentStatus?.color || Green;
+
+      if (!props.currentStatus?.isOperationalState) {
+        return (
+          <Pill
+            text={statusLabel}
+            isUserContent={true}
+            color={statusColorObj}
+            style={{ fontSize: "12px" }}
+          />
+        );
+      }
+
       return (
         <div
-          className=""
-          {...getStatusTextProps(
-            props.currentStatus?.color?.toString() || Green.toString(),
-          )}
+          className="inline-flex items-center gap-1.5 font-medium"
+          {...getStatusTextProps(statusColorObj.toString())}
         >
-          {translateStatusName(
-            StateListType.MonitorStatus,
-            props.currentStatus?.name,
-          ) || t("overview.operational")}
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
+            style={{ backgroundColor: statusColorObj.toString() }}
+          />
+          <span>{statusLabel}</span>
         </div>
       );
     }
@@ -345,7 +371,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
   };
 
   return (
-    <div className={props.className}>
+    <div className={`status-page-resource-row ${props.className || ""}`}>
       <div>
         {/* Monitor header: keeps resource name and status aligned on one row on phones too */}
         <div
@@ -466,15 +492,16 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
       {/* Time labels: Visible on all screen sizes */}
       {props.showHistoryChart && props.showTimeAxisLabels !== false && (
         <div
-          className="text-xs sm:text-sm text-gray-500 mt-1 justify-between flex"
+          className="status-page-uptime-axis mt-1.5 flex items-center justify-between gap-3 text-xs font-medium text-gray-500"
           dir="ltr"
         >
-          <div>
+          <span className="shrink-0">
             {t("monitorOverview.daysAgo", {
               days: props.uptimeHistoryDays || 90,
             })}
-          </div>
-          <div>{t("monitorOverview.today")}</div>
+          </span>
+          <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
+          <span className="shrink-0">{t("monitorOverview.today")}</span>
         </div>
       )}
 

@@ -724,11 +724,12 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
     const hasMaintenance: boolean = dayMaintenance.length > 0;
 
     let className: string =
-      "h-20 flex-1 min-w-0 rounded-[1.5px] sm:rounded-[2px]";
+      "status-page-uptime-bar h-20 flex-1 min-w-0 rounded-[1.5px] sm:rounded-[3px]";
 
     if (props.height) {
       className =
-        "flex-1 min-w-0 rounded-[1.5px] sm:rounded-[2px] h-" + props.height;
+        "status-page-uptime-bar flex-1 min-w-0 rounded-[1.5px] sm:rounded-[3px] h-" +
+        props.height;
     }
 
     /*

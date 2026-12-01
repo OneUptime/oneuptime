@@ -2,6 +2,7 @@ import Icon from "../Icon/Icon";
 import Link from "../Link/Link";
 import MarkdownViewer from "../Markdown.tsx/LazyMarkdownViewer";
 import Pill from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import EventAttachmentList from "../AttachmentList/EventAttachmentList";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../../Types/API/Route";
@@ -149,7 +150,7 @@ const EventItem: FunctionComponent<ComponentProps> = (
   );
 
   return (
-    <div className="my-4 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+    <div className="status-page-card status-page-event-card my-4 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
       <div className="p-5 sm:p-6">
         <div className="flex flex-wrap items-center gap-1.5">
           <div>
@@ -290,12 +291,13 @@ const EventItem: FunctionComponent<ComponentProps> = (
             </span>
             {props.eventResourcesAffected?.map((item: string, i: number) => {
               return (
-                <span
+                <Pill
                   key={i}
-                  className="inline-flex items-center rounded-md border border-gray-200 bg-gray-50 px-2.5 py-0.5 text-xs font-medium text-gray-700"
-                >
-                  {item}
-                </span>
+                  text={item}
+                  tone={PillTone.Neutral}
+                  isDotHidden={true}
+                  isUserContent={true}
+                />
               );
             })}
           </div>
