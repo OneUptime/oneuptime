@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "この条件にはアクティブなインシデントがすでにあるため、新しいインシデントの作成をスキップしました。",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "{{reason}}のため、アラートの作成をスキップしました。このモニターのステータスは引き続き通常どおり更新され、未解決のアラートも引き続き自動解決されます。",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "アラートは作成しませんでした。この条件より前にある「{{criteria}}」が同じものをチェックしており、これにも一致したためです。同じチェックの 2 つの段階では、最初の段階からアラートが 1 件だけ作成されます。",
+  "Skipped creating an alert because the alert title is blank.": "アラートのタイトルが空のため、アラートの作成をスキップしました。",
   "Skipped creating an alert because the project has no alert severity configured.": "プロジェクトにアラートの重大度が設定されていないため、アラートの作成をスキップしました。",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "この系列のリソースが実施中の定期メンテナンスの時間枠内にあるため、アラートの作成をスキップしました。",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "この系列（{{series}}）のアラートは作成しませんでした。この条件より前にある「{{criteria}}」が同じものをチェックしており、この系列にも一致したためです。同じチェックの 2 つの段階に入った系列には、最初の段階からアラートが 1 件だけ作成されます。",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "{{reason}}のため、この系列のアラートの作成をスキップしました。このモニターのステータスは引き続き通常どおり更新され、未解決のアラートも引き続き自動解決されます。",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "インシデントは作成しませんでした。この条件より前にある「{{criteria}}」が同じものをチェックしており、これにも一致したためです。同じチェックの 2 つの段階では、最初の段階からインシデントが 1 件だけ作成されます。",
+  "Skipped creating an incident because the incident title is blank.": "インシデントのタイトルが空のため、インシデントの作成をスキップしました。",
   "Skipped creating an incident because the project has no incident severity configured.": "プロジェクトにインシデントの重大度が設定されていないため、インシデントの作成をスキップしました。",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "この系列のリソースが実施中の定期メンテナンスの時間枠内にあるため、インシデントの作成をスキップしました。",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "この系列（{{series}}）のインシデントは作成しませんでした。この条件より前にある「{{criteria}}」が同じものをチェックしており、この系列にも一致したためです。同じチェックの 2 つの段階に入った系列には、最初の段階からインシデントが 1 件だけ作成されます。",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "ポストモーテム、アクションアイテム、またはステータスページでの公開を確認します。",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "このインシデントは解決しました。自動ポストモーテム下書きが通話の文字起こしを待っていますが、今すぐポストモーテムを開くこともできます。",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "このインシデントは解決しました。詳細が鮮明なうちに、発生した事象、根本原因、フォローアップのアクションアイテムを記録しましょう。",
-  "Write a postmortem": "ポストモーテムを作成"
+  "Write a postmortem": "ポストモーテムを作成",
+  "Review Runbook Steps": "Runbook のステップを確認",
+  "Review the steps this runbook will run before starting it.": "開始する前に、この Runbook が実行するステップを確認してください。",
+  "Runbook started": "Runbook を開始しました",
+  "This runbook has no steps listed yet.": "この Runbook にはまだステップが登録されていません。",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "この Runbook にはインフラストラクチャ上でコマンドやスクリプトを実行するステップが含まれています。"
 }

@@ -8,7 +8,7 @@
  * Clients can connect with `?toolsets=core,incidents,monitors,telemetry` (or
  * `?toolsets=all` for the full catalog). When `?toolsets=` is omitted against
  * the full catalog, `tools/list` defaults to the curated `core` profile (<= 60
- * tools, < 50 KB) while keeping every tool callable by name for backward
+ * tools, < 60 KB) while keeping every tool callable by name for backward
  * compatibility. Passing `?toolsets=...` explicitly scopes both `tools/list`
  * and `tools/call`.
  */
@@ -147,8 +147,14 @@ const ALWAYS_INCLUDED_HELPER_TOOLS: ReadonlySet<string> = new Set<string>([
 
 /**
  * Curated `core` profile: covers everyday SRE workflows in <= 60 tools and
- * < 50 KB of `tools/list` payload so clients like Cursor, VS Code Copilot, and
+ * < 60 KB of `tools/list` payload so clients like Cursor, VS Code Copilot, and
  * Claude connect cleanly out of the box.
+ *
+ * The plugins (ChatGPT's, and the coding agent plugin for Cursor and Claude)
+ * connect to `/mcp` with no `?toolsets=`, and a client calls only the tools it
+ * is shown, so this is every tool a plugin can call. It holds each tool their
+ * skills and ChatGPT's review test cases call: ChatGPTPlugin.test.ts and
+ * CodingAgentPlugin.test.ts fail on one that is missing.
  */
 export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   // Discovery, orientation, setup health & docs (7)
@@ -160,11 +166,12 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "search_docs",
   "read_docs",
 
-  // Incidents (8)
+  // Incidents (9)
   "list_incidents",
   "get_incident",
   "create_incident",
   "count_incidents",
+  "list_incident_states",
   "list_incident_severities",
   "acknowledge_incident",
   "resolve_incident",
@@ -178,36 +185,43 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "resolve_alert",
   "add_alert_note",
 
-  // Monitors (6)
+  // Monitors (8)
   "list_monitors",
   "get_monitor",
   "count_monitors",
   "list_monitor_statuses",
   "list_monitor_logs",
+  "create_monitor",
   "set_up_website_monitoring",
+  "set_up_service_monitor",
 
-  // On-call & Teams (5)
+  // On-call, Teams & people (8)
   "list_on_call_duty_policies",
   "list_on_call_duty_policy_schedules",
   "list_teams",
   "who_is_told",
   "set_up_paging",
+  "add_to_on_call_policy",
+  "set_how_to_reach_me",
+  "invite_people",
 
-  // Status Pages, Maintenance & Public Status Pages (8)
+  // Status Pages, Maintenance & Public Status Pages (9)
   "list_status_pages",
   "get_status_page",
   "list_scheduled_maintenance_events",
   "publish_status_page",
+  "add_monitors_to_status_page",
   "get_public_status_page_overview",
   "get_public_status_page_incidents",
   "get_public_status_page_scheduled_maintenance",
   "get_public_status_page_announcements",
 
-  // Telemetry (4)
+  // Telemetry & changes (5)
   "list_logs",
   "list_spans",
   "list_metrics",
   "list_exception_instances",
+  "list_change_events",
 
   // SLOs, Services, Hosts, Workflows, Runbooks (5)
   "list_service_level_objectives",

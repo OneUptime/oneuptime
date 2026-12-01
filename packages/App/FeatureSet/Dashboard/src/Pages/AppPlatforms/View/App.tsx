@@ -537,6 +537,7 @@ const AppPlatformApp: FunctionComponent<
       name: CloudAppTabName.Traces,
       children: isScoped ? (
         <TracesViewer
+          offersCreateMonitor={true}
           attributeFilters={filters}
           attributeFilterDisplayKeys={filterDisplayKeys}
           attributeFilterDisplayValues={filterDisplayValues}

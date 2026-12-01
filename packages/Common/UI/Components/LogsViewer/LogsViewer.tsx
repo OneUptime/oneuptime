@@ -84,6 +84,7 @@ import { exportLogs, LogExportFormat } from "../../Utils/LogExport";
 import ProjectUtil from "../../Utils/Project";
 import TelemetryServiceUtil from "../../Utils/TelemetryService";
 import ObjectID from "../../../Types/ObjectID";
+import ServiceType from "../../../Types/Telemetry/ServiceType";
 import OneUptimeDate from "../../../Types/Date";
 import { withDateDisplayLanguage } from "../../../Types/DateLanguage";
 import useViewerTimeRangeZoom, {
@@ -172,6 +173,9 @@ export interface ComponentProps {
    * click/expand so the id can still link out (see LogsTable /
    * LogDetailsPanel).
    */
+  getEntityRoute?:
+    | ((log: Log, resolvedEntityType?: ServiceType) => Route | URL | undefined)
+    | undefined;
   resolveSpanRoute?:
     | ((spanId: string, log: Log) => Promise<Route | URL | undefined>)
     | undefined;
@@ -1770,6 +1774,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                         onClose={() => {
                           props.openedLog?.onClose();
                         }}
+                        getEntityRoute={props.getEntityRoute}
                         getTraceRoute={props.getTraceRoute}
                         getSpanRoute={props.getSpanRoute}
                         resolveSpanRoute={props.resolveSpanRoute}
@@ -1830,6 +1835,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                   onSortChange={handleSortChange}
                   selectedColumns={selectedColumns}
                   resizableColumns={resizableColumns}
+                  getEntityRoute={props.getEntityRoute}
                   getTraceRoute={props.getTraceRoute}
                   getSpanRoute={props.getSpanRoute}
                   resolveSpanRoute={props.resolveSpanRoute}
@@ -1844,6 +1850,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                         onClose={() => {
                           setSelectedLogId(null);
                         }}
+                        getEntityRoute={props.getEntityRoute}
                         getTraceRoute={props.getTraceRoute}
                         getSpanRoute={props.getSpanRoute}
                         resolveSpanRoute={props.resolveSpanRoute}

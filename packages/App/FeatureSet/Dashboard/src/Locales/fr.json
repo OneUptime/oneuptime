@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "Création d'un nouvel incident ignorée car un incident actif existe pour ce critère.",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "Création d'alertes ignorée car {{reason}}. Le statut de ce moniteur continue de se mettre à jour normalement ; les alertes ouvertes sont toujours résolues automatiquement.",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Création d'une alerte ignorée car « {{criteria}} », placé avant ce critère, vérifie la même chose et correspond aussi. Deux paliers d'une même vérification ouvrent une seule alerte, celle du premier.",
+  "Skipped creating an alert because the alert title is blank.": "Création de l'alerte ignorée car le titre de l'alerte est vide.",
   "Skipped creating an alert because the project has no alert severity configured.": "Création de l'alerte ignorée car aucune gravité d'alerte n'est configurée pour le projet.",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "Création de l'alerte ignorée car la ressource de cette série est dans une fenêtre de maintenance planifiée active.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Création d'une alerte ignorée pour cette série ({{series}}) car « {{criteria}} », placé avant ce critère, vérifie la même chose et y correspond aussi. Une série dans deux paliers d'une même vérification reçoit une seule alerte, celle du premier.",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "Création d'une alerte pour cette série ignorée car {{reason}}. Le statut de ce moniteur continue de se mettre à jour normalement ; les alertes ouvertes sont toujours résolues automatiquement.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Création d'un incident ignorée car « {{criteria}} », placé avant ce critère, vérifie la même chose et correspond aussi. Deux paliers d'une même vérification ouvrent un seul incident, celui du premier.",
+  "Skipped creating an incident because the incident title is blank.": "Création de l'incident ignorée car le titre de l'incident est vide.",
   "Skipped creating an incident because the project has no incident severity configured.": "Création de l'incident ignorée car aucune gravité d'incident n'est configurée pour le projet.",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "Création de l'incident ignorée car la ressource de cette série est dans une fenêtre de maintenance planifiée active.",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "Création d'un incident ignorée pour cette série ({{series}}) car « {{criteria}} », placé avant ce critère, vérifie la même chose et y correspond aussi. Une série dans deux paliers d'une même vérification reçoit un seul incident, celui du premier.",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "Consultez le post-mortem, les actions de suivi ou la publication sur la page de statut.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Cet incident est résolu. Un brouillon automatique de post-mortem attend la transcription de l’appel, ou vous pouvez ouvrir le post-mortem maintenant.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Cet incident est résolu. Consignez ce qui s’est passé, la cause racine et les actions de suivi pendant que les détails sont encore frais.",
-  "Write a postmortem": "Rédiger un post-mortem"
+  "Write a postmortem": "Rédiger un post-mortem",
+  "Review Runbook Steps": "Vérifier les étapes du runbook",
+  "Review the steps this runbook will run before starting it.": "Vérifiez les étapes que ce runbook exécutera avant de le démarrer.",
+  "Runbook started": "Runbook démarré",
+  "This runbook has no steps listed yet.": "Ce runbook ne comporte pas encore d’étapes.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Ce runbook comprend des étapes qui exécutent des commandes ou des scripts sur votre infrastructure."
 }

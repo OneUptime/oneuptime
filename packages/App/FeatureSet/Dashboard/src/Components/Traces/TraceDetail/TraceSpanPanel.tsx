@@ -66,6 +66,7 @@ import {
   SpanEventRow,
   SpanTiming,
   TraceServiceInfo,
+  UNKNOWN_SERVICE_NAME,
   buildAttributeSearchQuery,
   buildSpanEventRows,
   buildSpanShareUrl,
@@ -94,6 +95,7 @@ import SpanPodExceptions from "./SpanPodExceptions";
 import SpanPodLogs from "./SpanPodLogs";
 import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { getTraceServiceRoute } from "../../../Utils/TelemetryEntityRoute";
 
 export interface ComponentProps {
   traceId: string;
@@ -1172,6 +1174,11 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
     }
   };
 
+  const spanServiceRoute: Route | undefined =
+    props.service.name !== translator.translateTerm(UNKNOWN_SERVICE_NAME)
+      ? getTraceServiceRoute(props.service.id)
+      : undefined;
+
   return (
     <aside
       className="flex h-full min-h-0 flex-col overflow-hidden bg-white"
@@ -1188,7 +1195,17 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                   style={{ backgroundColor: props.service.color }}
                   aria-hidden="true"
                 />
-                {props.service.name}
+                {spanServiceRoute ? (
+                  <Link
+                    to={spanServiceRoute}
+                    className="hover:text-indigo-600 hover:underline"
+                    dataTestId="span-panel-service-link"
+                  >
+                    {props.service.name}
+                  </Link>
+                ) : (
+                  props.service.name
+                )}
               </span>
               {span.kind && (
                 <span>

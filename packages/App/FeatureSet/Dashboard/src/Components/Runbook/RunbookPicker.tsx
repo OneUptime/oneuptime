@@ -1,9 +1,12 @@
 import URL from "Common/Types/API/URL";
+import Route from "Common/Types/API/Route";
 import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import API from "Common/UI/Utils/API/API";
+import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -25,6 +28,13 @@ import {
   RUNNABLE_RUNBOOKS_PAGE_SIZE,
   getRunnableRunbooksQuery,
 } from "Common/Utils/Runbook/RunnableRunbooks";
+import { RunbookStep } from "Common/Types/Runbook/RunbookStep";
+import RunbookStepType, {
+  isRunnerExecutedStepType,
+} from "Common/Types/Runbook/RunbookStepType";
+import { stepRequiresApprovalBeforeRunning } from "Common/Types/Runbook/RunbookStepApproval";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import React, {
   Fragment,
   FunctionComponent,
@@ -45,6 +55,46 @@ export const RUNBOOK_PICKER_SEARCH_DEBOUNCE_MS: number = 250;
  */
 export const RUNBOOK_PICKER_RUN_CLASS_NAME: string = "shrink-0";
 
+function getRunbookSteps(runbook: Runbook): Array<RunbookStep> {
+  if (!Array.isArray(runbook.steps)) {
+    return [];
+  }
+
+  return (runbook.steps as unknown as Array<RunbookStep>)
+    .filter((step: RunbookStep): boolean => {
+      return Boolean(step && typeof step === "object");
+    })
+    .slice()
+    .sort((a: RunbookStep, b: RunbookStep): number => {
+      return (a.order ?? 0) - (b.order ?? 0);
+    });
+}
+
+function getStepTypeLabel(
+  stepType: RunbookStepType,
+  translator: Translator,
+): string {
+  switch (stepType) {
+    case RunbookStepType.Manual:
+      return translator.translateText("Manual") || "Manual";
+    case RunbookStepType.JavaScript:
+      return translator.translateText("JavaScript") || "JavaScript";
+    case RunbookStepType.HttpRequest:
+      return translator.translateText("HTTP request") || "HTTP request";
+    case RunbookStepType.Bash:
+      return translator.translateText("Bash") || "Bash";
+    case RunbookStepType.SSH:
+      return translator.translateText("SSH") || "SSH";
+    case RunbookStepType.Kubernetes:
+    case RunbookStepType.Kubectl:
+      return "kubectl";
+    case RunbookStepType.AI:
+      return translator.translateText("AI") || "AI";
+    default:
+      return String(stepType);
+  }
+}
+
 export interface ComponentProps {
   isOpen: boolean;
   onClose: () => void;
@@ -62,6 +112,8 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
   const [startingRunbookId, setStartingRunbookId] = useState<string | null>(
     null,
   );
+  // The runbook picked from the list to inspect its steps before starting.
+  const [previewRunbook, setPreviewRunbook] = useState<Runbook | null>(null);
   // The page of runbooks the last search found, by name, and how many match.
   const [runbooks, setRunbooks] = useState<Array<Runbook>>([]);
   const [matchCount, setMatchCount] = useState<number>(0);
@@ -121,7 +173,7 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
         }),
         limit: RUNNABLE_RUNBOOKS_PAGE_SIZE,
         skip: 0,
-        select: { _id: true, name: true, description: true },
+        select: { _id: true, name: true, description: true, steps: true },
         sort: { name: SortOrder.Ascending },
       });
 
@@ -150,10 +202,11 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
     }
   };
 
-  // Opened, it starts with nothing typed; closed, it forgets the search.
+  // Opened, it starts with nothing typed; closed, it forgets the search and preview.
   useEffect(() => {
     setPickerSearch("");
     setSearchedText("");
+    setPreviewRunbook(null);
   }, [props.isOpen]);
 
   // What is typed is searched once typing pauses.
@@ -198,9 +251,34 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
       if (result instanceof HTTPErrorResponse) {
         throw result;
       }
+
+      const executionIdRaw: unknown = result.data?.["runbookExecutionId"];
+      const executionId: string | null =
+        typeof executionIdRaw === "string" && executionIdRaw.trim().length > 0
+          ? executionIdRaw.trim()
+          : null;
+
+      setPreviewRunbook(null);
       props.onClose();
       if (props.onStarted) {
         props.onStarted();
+      }
+
+      Toast.success(
+        translator.translateText("Runbook started") || "Runbook started",
+        { dataTestId: "runbook-started-toast" },
+      );
+
+      if (executionId) {
+        const executionRoute: Route = RouteUtil.populateRouteParams(
+          RouteMap[PageMap.RUNBOOK_VIEW_EXECUTION] as Route,
+          {
+            modelId: new ObjectID(runbookId),
+            subModelId: new ObjectID(executionId),
+          },
+        );
+
+        Navigation.navigate(executionRoute);
       }
     } catch (err) {
       setError(API.getFriendlyMessage(err));
@@ -227,154 +305,299 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
     );
   }
 
+  const previewRunbookId: string = previewRunbook?._id?.toString() || "";
+  const previewSteps: Array<RunbookStep> = previewRunbook
+    ? getRunbookSteps(previewRunbook)
+    : [];
+  const previewHasRunnerSteps: boolean = previewSteps.some(
+    (step: RunbookStep): boolean => {
+      return isRunnerExecutedStepType(step.type);
+    },
+  );
+  const isPreviewStarting: boolean =
+    Boolean(previewRunbookId) && startingRunbookId === previewRunbookId;
+
   return (
     <Fragment>
-      <Modal
-        title="Run a Runbook"
-        description="Pick a runbook to run. It will be attached to this event so you can track it from here."
-        isLoading={false}
-        modalWidth={ModalWidth.Large}
-        onClose={() => {
-          props.onClose();
-        }}
-      >
-        <div className="space-y-3">
-          <div className="relative">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">
-              <Icon
-                icon={IconProp.Search}
-                size={SizeProp.Regular}
-                className="text-gray-400"
-              />
-            </span>
-            <input
-              data-unsaved-changes-ignore
-              type="text"
-              placeholder={translator.translateText("Search runbooks...")}
-              value={pickerSearch}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                setPickerSearch(e.target.value);
-              }}
-              className="block w-full rounded-md border border-gray-300 bg-white pl-10 pr-3 py-2 text-sm placeholder-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
-
-          {isLoadingRunbooks ? (
-            <div className="flex justify-center py-6">
-              <CardListSkeleton count={3} lines={1} />
-            </div>
-          ) : runbooks.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50 px-6 py-8 text-center">
-              <div className="mx-auto h-10 w-10 rounded-full bg-white border border-gray-200 flex items-center justify-center mb-3">
+      {previewRunbook ? (
+        <Modal
+          title="Review Runbook Steps"
+          description="Review the steps this runbook will run before starting it."
+          isLoading={isPreviewStarting}
+          disableSubmitButton={startingRunbookId !== null}
+          modalWidth={ModalWidth.Large}
+          closeButtonText="Back"
+          submitButtonText={isPreviewStarting ? "Starting..." : "Run Runbook"}
+          submitButtonStyleType={ButtonStyleType.PRIMARY}
+          onClose={() => {
+            if (startingRunbookId === null) {
+              setPreviewRunbook(null);
+            }
+          }}
+          onSubmit={() => {
+            if (previewRunbookId) {
+              void startRunbook(previewRunbookId);
+            }
+          }}
+        >
+          <div className="space-y-4" data-testid="runbook-picker-preview">
+            <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+              <div className="flex items-center gap-2">
                 <Icon
                   icon={IconProp.BookOpen}
                   size={SizeProp.Regular}
-                  className="text-gray-400"
+                  className="text-indigo-500 shrink-0"
+                />
+                <IsolatedLine
+                  as="span"
+                  text={
+                    previewRunbook.name ||
+                    translator.translateText("Untitled runbook") ||
+                    ""
+                  }
+                  className="text-sm font-semibold text-gray-900"
+                  dataTestId="runbook-picker-preview-name"
                 />
               </div>
-              <p className="text-sm font-medium text-gray-900">
-                {translator.translateText(
-                  hasRunbooks ? "No matches" : "No runbooks yet",
-                )}
-              </p>
-              <p className="text-xs text-gray-500 mt-1">
-                {translator.translateText(
-                  hasRunbooks
-                    ? "Try a different search term."
-                    : "Create a runbook first, then come back to attach one.",
-                )}
-              </p>
+              {previewRunbook.description ? (
+                <IsolatedLine
+                  as="p"
+                  text={previewRunbook.description}
+                  className="mt-1 text-xs text-gray-600"
+                  dataTestId="runbook-picker-preview-description"
+                />
+              ) : null}
             </div>
-          ) : (
-            <ul className="space-y-2 max-h-96 overflow-y-auto">
-              {runbooks.map((rb: Runbook) => {
-                const rbId: string = rb._id?.toString() || "";
-                const isStarting: boolean = startingRunbookId === rbId;
-                return (
-                  <li key={rbId}>
-                    <div className="flex items-start justify-between gap-3 rounded-lg border border-gray-200 bg-white px-4 py-3 hover:border-indigo-300 hover:shadow-sm transition">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <Icon
-                            icon={IconProp.BookOpen}
-                            size={SizeProp.Regular}
-                            className="text-indigo-500 shrink-0"
-                          />
-                          {/*
-                           * The runbook's name and description are the
-                           * project's own, read the way they are written
-                           * (IsolatedLine): cut short at their own end.
-                           */}
-                          <IsolatedLine
-                            as="span"
-                            text={
-                              rb.name ||
-                              translator.translateText("Untitled runbook") ||
-                              ""
-                            }
-                            className="text-sm font-semibold text-gray-900 truncate"
-                            dataTestId="runbook-picker-name"
+
+            {previewHasRunnerSteps ? (
+              <div
+                className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                role="note"
+                data-testid="runbook-picker-runner-warning"
+              >
+                <Icon
+                  icon={IconProp.Alert}
+                  size={SizeProp.Small}
+                  className="mt-0.5 shrink-0 text-amber-600"
+                />
+                <span>
+                  {translator.translateText(
+                    "This runbook includes steps that run commands or scripts on your infrastructure.",
+                  )}
+                </span>
+              </div>
+            ) : null}
+
+            {previewSteps.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                {translator.translateText(
+                  "This runbook has no steps listed yet.",
+                )}
+              </p>
+            ) : (
+              <ol
+                className="max-h-80 space-y-2 overflow-y-auto"
+                data-testid="runbook-picker-preview-steps"
+              >
+                {previewSteps.map(
+                  (step: RunbookStep, index: number): ReactElement => {
+                    const stepTitle: string =
+                      step.title?.trim() ||
+                      `${translator.translateText("Step") || "Step"} ${index + 1}`;
+                    const requiresApproval: boolean =
+                      stepRequiresApprovalBeforeRunning(step);
+
+                    return (
+                      <li
+                        key={step.id || String(index)}
+                        className="flex items-start justify-between gap-3 rounded-lg border border-gray-200 bg-white px-3.5 py-2.5"
+                        data-testid="runbook-picker-preview-step"
+                      >
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-xs font-medium text-gray-600">
+                            {index + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <IsolatedLine
+                              as="p"
+                              text={stepTitle}
+                              className="text-sm font-medium text-gray-900"
+                            />
+                            {step.description ? (
+                              <IsolatedLine
+                                as="p"
+                                text={step.description}
+                                className="mt-0.5 text-xs text-gray-500 line-clamp-2"
+                              />
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                          {requiresApproval ? (
+                            <span className="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+                              {translator.translateText("Needs approval")}
+                            </span>
+                          ) : null}
+                          <span className="rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
+                            {getStepTypeLabel(step.type, translator)}
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  },
+                )}
+              </ol>
+            )}
+          </div>
+        </Modal>
+      ) : (
+        <Modal
+          title="Run a Runbook"
+          description="Pick a runbook to run. It will be attached to this event so you can track it from here."
+          isLoading={false}
+          modalWidth={ModalWidth.Large}
+          onClose={() => {
+            props.onClose();
+          }}
+        >
+          <div className="space-y-3">
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">
+                <Icon
+                  icon={IconProp.Search}
+                  size={SizeProp.Regular}
+                  className="text-gray-400"
+                />
+              </span>
+              <input
+                data-unsaved-changes-ignore
+                type="text"
+                placeholder={translator.translateText("Search runbooks...")}
+                value={pickerSearch}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  setPickerSearch(e.target.value);
+                }}
+                className="block w-full rounded-md border border-gray-300 bg-white pl-10 pr-3 py-2 text-sm placeholder-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              />
+            </div>
+
+            {isLoadingRunbooks ? (
+              <div className="flex justify-center py-6">
+                <CardListSkeleton count={3} lines={1} />
+              </div>
+            ) : runbooks.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50 px-6 py-8 text-center">
+                <div className="mx-auto h-10 w-10 rounded-full bg-white border border-gray-200 flex items-center justify-center mb-3">
+                  <Icon
+                    icon={IconProp.BookOpen}
+                    size={SizeProp.Regular}
+                    className="text-gray-400"
+                  />
+                </div>
+                <p className="text-sm font-medium text-gray-900">
+                  {translator.translateText(
+                    hasRunbooks ? "No matches" : "No runbooks yet",
+                  )}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  {translator.translateText(
+                    hasRunbooks
+                      ? "Try a different search term."
+                      : "Create a runbook first, then come back to attach one.",
+                  )}
+                </p>
+              </div>
+            ) : (
+              <ul className="space-y-2 max-h-96 overflow-y-auto">
+                {runbooks.map((rb: Runbook) => {
+                  const rbId: string = rb._id?.toString() || "";
+                  const isStarting: boolean = startingRunbookId === rbId;
+                  return (
+                    <li key={rbId}>
+                      <div className="flex items-start justify-between gap-3 rounded-lg border border-gray-200 bg-white px-4 py-3 hover:border-indigo-300 hover:shadow-sm transition">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <Icon
+                              icon={IconProp.BookOpen}
+                              size={SizeProp.Regular}
+                              className="text-indigo-500 shrink-0"
+                            />
+                            {/*
+                             * The runbook's name and description are the
+                             * project's own, read the way they are written
+                             * (IsolatedLine): cut short at their own end.
+                             */}
+                            <IsolatedLine
+                              as="span"
+                              text={
+                                rb.name ||
+                                translator.translateText("Untitled runbook") ||
+                                ""
+                              }
+                              className="text-sm font-semibold text-gray-900 truncate"
+                              dataTestId="runbook-picker-name"
+                            />
+                          </div>
+                          {rb.description && (
+                            <IsolatedLine
+                              as="p"
+                              text={rb.description}
+                              className="text-xs text-gray-500 mt-1 line-clamp-2"
+                              dataTestId="runbook-picker-description"
+                            />
+                          )}
+                        </div>
+                        {/*
+                         * One Run per row, so a plain one: a filled button on
+                         * every row is as many "main actions" as there are
+                         * runbooks. It keeps its own width: a button is as
+                         * wide as its row on a phone, and beside the runbook
+                         * it took the whole row, so no runbook showed its
+                         * name or what it does.
+                         */}
+                        <div
+                          className={RUNBOOK_PICKER_RUN_CLASS_NAME}
+                          data-testid="runbook-picker-run"
+                        >
+                          <Button
+                            title={isStarting ? "Starting..." : "Run"}
+                            buttonStyle={ButtonStyleType.NORMAL}
+                            buttonSize={ButtonSize.Small}
+                            icon={IconProp.Play}
+                            onClick={() => {
+                              setPreviewRunbook(rb);
+                            }}
+                            disabled={startingRunbookId !== null}
                           />
                         </div>
-                        {rb.description && (
-                          <IsolatedLine
-                            as="p"
-                            text={rb.description}
-                            className="text-xs text-gray-500 mt-1 line-clamp-2"
-                            dataTestId="runbook-picker-description"
-                          />
-                        )}
                       </div>
-                      {/*
-                       * One Run per row, so a plain one: a filled button on
-                       * every row is as many "main actions" as there are
-                       * runbooks. It keeps its own width: a button is as
-                       * wide as its row on a phone, and beside the runbook
-                       * it took the whole row, so no runbook showed its
-                       * name or what it does.
-                       */}
-                      <div
-                        className={RUNBOOK_PICKER_RUN_CLASS_NAME}
-                        data-testid="runbook-picker-run"
-                      >
-                        <Button
-                          title={isStarting ? "Starting..." : "Run"}
-                          buttonStyle={ButtonStyleType.NORMAL}
-                          buttonSize={ButtonSize.Small}
-                          icon={IconProp.Play}
-                          onClick={() => {
-                            void startRunbook(rbId);
-                          }}
-                          disabled={startingRunbookId !== null}
-                        />
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
 
-          {/*
-           * More runbooks match than one read lists: how many, and how to
-           * find the rest - typing more of a name narrows them.
-           */}
-          {!isLoadingRunbooks && matchCount > runbooks.length ? (
-            <p
-              className="text-xs text-gray-500"
-              data-testid="runbook-picker-more"
-            >
-              {translator.translateTemplate(
-                "Showing {{shown}} of {{total}}. Type to narrow the list.",
-                {
-                  shown: translator.formatNumber(runbooks.length),
-                  total: translator.formatNumber(matchCount),
-                },
-              )}
-            </p>
-          ) : null}
-        </div>
-      </Modal>
+            {/*
+             * More runbooks match than one read lists: how many, and how to
+             * find the rest - typing more of a name narrows them.
+             */}
+            {!isLoadingRunbooks && matchCount > runbooks.length ? (
+              <p
+                className="text-xs text-gray-500"
+                data-testid="runbook-picker-more"
+              >
+                {translator.translateTemplate(
+                  "Showing {{shown}} of {{total}}. Type to narrow the list.",
+                  {
+                    shown: translator.formatNumber(runbooks.length),
+                    total: translator.formatNumber(matchCount),
+                  },
+                )}
+              </p>
+            ) : null}
+          </div>
+        </Modal>
+      )}
 
       {error ? (
         <ConfirmModal

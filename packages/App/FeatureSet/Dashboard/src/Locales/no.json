@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "Hoppet over oppretting av ny hendelse fordi det finnes en aktiv hendelse for dette kriteriet.",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "Hoppet over oppretting av varsler fordi {{reason}}. Statusen til denne monitoren oppdateres fortsatt som normalt; åpne varsler løses fortsatt automatisk.",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Hoppet over oppretting av varsel fordi «{{criteria}}», som står før dette kriteriet, sjekker det samme og også traff. To nivåer av samme sjekk åpner ett varsel, fra det første.",
+  "Skipped creating an alert because the alert title is blank.": "Hoppet over oppretting av varsel fordi varseltittelen er tom.",
   "Skipped creating an alert because the project has no alert severity configured.": "Hoppet over oppretting av varsel fordi prosjektet ikke har noen varselsalvor konfigurert.",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "Hoppet over oppretting av varsel fordi ressursen for denne serien er i et aktivt planlagt vedlikeholdsvindu.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Hoppet over oppretting av varsel for denne serien ({{series}}) fordi «{{criteria}}», som står før dette kriteriet, sjekker det samme og også traff den. En serie i to nivåer av samme sjekk får ett varsel, fra det første.",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "Hoppet over oppretting av varsel for denne serien fordi {{reason}}. Statusen til denne monitoren oppdateres fortsatt som normalt; åpne varsler løses fortsatt automatisk.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Hoppet over oppretting av hendelse fordi «{{criteria}}», som står før dette kriteriet, sjekker det samme og også traff. To nivåer av samme sjekk åpner én hendelse, fra det første.",
+  "Skipped creating an incident because the incident title is blank.": "Hoppet over oppretting av hendelse fordi hendelsestittelen er tom.",
   "Skipped creating an incident because the project has no incident severity configured.": "Hoppet over oppretting av hendelse fordi prosjektet ikke har noen hendelsesalvor konfigurert.",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "Hoppet over oppretting av hendelse fordi ressursen for denne serien er i et aktivt planlagt vedlikeholdsvindu.",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "Hoppet over oppretting av hendelse for denne serien ({{series}}) fordi «{{criteria}}», som står før dette kriteriet, sjekker det samme og også traff den. En serie i to nivåer av samme sjekk får én hendelse, fra det første.",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "Se gjennom postmortem, tiltakspunkter eller publisering på statussiden.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Denne hendelsen er løst. Et automatisk postmortem-utkast venter på samtaletranskripsjonen, eller du kan åpne postmortem nå.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Denne hendelsen er løst. Dokumenter hva som skjedde, rotårsaken og oppfølgingspunkter mens detaljene er ferske.",
-  "Write a postmortem": "Skriv et postmortem"
+  "Write a postmortem": "Skriv et postmortem",
+  "Review Runbook Steps": "Gjennomgå runbook-trinn",
+  "Review the steps this runbook will run before starting it.": "Gjennomgå trinnene denne runbooken skal kjøre før du starter den.",
+  "Runbook started": "Runbook startet",
+  "This runbook has no steps listed yet.": "Denne runbooken har ingen trinn oppført ennå.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Denne runbooken inneholder trinn som kjører kommandoer eller skript på infrastrukturen din."
 }

@@ -2,12 +2,21 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import IconProp from "Common/Types/Icon/IconProp";
+import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
 import Host from "Common/Models/DatabaseModels/Host";
 import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import ObjectID from "Common/Types/ObjectID";
 import Service from "Common/Models/DatabaseModels/Service";
+import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { JSONObject } from "Common/Types/JSON";
@@ -18,6 +27,11 @@ import {
   describeMissingLink,
   getLinkedResourceKindForEntityType,
 } from "./LinkedResource";
+import {
+  DatabaseEntityEndpoint,
+  getDatabaseEntityEndpoint,
+  resolveDatabaseServerIdForEndpoint,
+} from "./ResolveTypedRowLink";
 import EntityType from "Common/Types/Telemetry/EntityType";
 import { MANAGED_DEVICE_RESOURCE_TYPE } from "Common/Types/DeviceManagement/ManagedDeviceIdentity";
 import React, {
@@ -97,16 +111,30 @@ const resolveResourceId: ResolveFunction = async (
       return null;
     }
 
-    const result: ListResult<Service> = await ModelAPI.getList<Service>({
-      modelType: Service,
-      query: { projectId, name },
-      select: { _id: true },
-      sort: {},
-      skip: 0,
-      limit: 1,
-    });
+    const byTelemetryName: ListResult<Service> =
+      await ModelAPI.getList<Service>({
+        modelType: Service,
+        query: { projectId, telemetryServiceName: name },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
 
-    const id: string | undefined = result.data[0]?._id;
+    let id: string | undefined = byTelemetryName.data[0]?._id;
+
+    if (!id) {
+      const byName: ListResult<Service> = await ModelAPI.getList<Service>({
+        modelType: Service,
+        query: { projectId, name },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
+
+      id = byName.data[0]?._id;
+    }
 
     return id ? new ObjectID(id) : null;
   }
@@ -133,26 +161,260 @@ const resolveResourceId: ResolveFunction = async (
     return id ? new ObjectID(id) : null;
   }
 
-  const clusterIdentifier: string | undefined =
-    (identifying["k8s.cluster.name"] as string | undefined) || item.displayName;
+  if (kind === LinkedResourceKind.KubernetesCluster) {
+    const clusterIdentifier: string | undefined =
+      (identifying["k8s.cluster.name"] as string | undefined) ||
+      item.displayName;
 
-  if (!clusterIdentifier) {
-    return null;
+    if (!clusterIdentifier) {
+      return null;
+    }
+
+    const result: ListResult<KubernetesCluster> =
+      await ModelAPI.getList<KubernetesCluster>({
+        modelType: KubernetesCluster,
+        query: { projectId, clusterIdentifier },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
   }
 
-  const result: ListResult<KubernetesCluster> =
-    await ModelAPI.getList<KubernetesCluster>({
-      modelType: KubernetesCluster,
-      query: { projectId, clusterIdentifier },
+  if (kind === LinkedResourceKind.DockerHost) {
+    const hostIdentifier: string | undefined =
+      (identifying["host.name"] as string | undefined) || item.displayName;
+
+    if (!hostIdentifier) {
+      return null;
+    }
+
+    const result: ListResult<DockerHost> = await ModelAPI.getList<DockerHost>({
+      modelType: DockerHost,
+      query: { projectId, hostIdentifier },
       select: { _id: true },
       sort: {},
       skip: 0,
       limit: 1,
     });
 
-  const id: string | undefined = result.data[0]?._id;
+    const id: string | undefined = result.data[0]?._id;
 
-  return id ? new ObjectID(id) : null;
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.PodmanHost) {
+    const hostIdentifier: string | undefined =
+      (identifying["host.name"] as string | undefined) || item.displayName;
+
+    if (!hostIdentifier) {
+      return null;
+    }
+
+    const result: ListResult<PodmanHost> = await ModelAPI.getList<PodmanHost>({
+      modelType: PodmanHost,
+      query: { projectId, hostIdentifier },
+      select: { _id: true },
+      sort: {},
+      skip: 0,
+      limit: 1,
+    });
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.ProxmoxCluster) {
+    const name: string | undefined =
+      (identifying["proxmox.cluster.name"] as string | undefined) ||
+      item.displayName;
+
+    if (!name) {
+      return null;
+    }
+
+    const result: ListResult<ProxmoxCluster> =
+      await ModelAPI.getList<ProxmoxCluster>({
+        modelType: ProxmoxCluster,
+        query: { projectId, name },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.OpenStackCloud) {
+    const name: string | undefined =
+      (identifying["openstack.cloud.name"] as string | undefined) ||
+      item.displayName;
+
+    if (!name) {
+      return null;
+    }
+
+    const result: ListResult<OpenStackCloud> =
+      await ModelAPI.getList<OpenStackCloud>({
+        modelType: OpenStackCloud,
+        query: { projectId, name },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.VMwareVCenter) {
+    const name: string | undefined =
+      (identifying["vmware.vcenter.name"] as string | undefined) ||
+      item.displayName;
+
+    if (!name) {
+      return null;
+    }
+
+    const result: ListResult<VMwareVCenter> =
+      await ModelAPI.getList<VMwareVCenter>({
+        modelType: VMwareVCenter,
+        query: { projectId, name },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.XcpNgPool) {
+    const poolIdentifier: string | undefined =
+      (identifying["xcp_ng.pool.id"] as string | undefined) || item.displayName;
+
+    if (!poolIdentifier) {
+      return null;
+    }
+
+    const result: ListResult<XcpNgPool> = await ModelAPI.getList<XcpNgPool>({
+      modelType: XcpNgPool,
+      query: { projectId, poolIdentifier },
+      select: { _id: true },
+      sort: {},
+      skip: 0,
+      limit: 1,
+    });
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.CephCluster) {
+    const name: string | undefined =
+      (identifying["ceph.cluster.name"] as string | undefined) ||
+      item.displayName;
+
+    if (!name) {
+      return null;
+    }
+
+    const result: ListResult<CephCluster> = await ModelAPI.getList<CephCluster>(
+      {
+        modelType: CephCluster,
+        query: { projectId, name },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      },
+    );
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.StorageArray) {
+    const name: string | undefined =
+      (identifying["storage.array.name"] as string | undefined) ||
+      item.displayName;
+
+    if (!name) {
+      return null;
+    }
+
+    const result: ListResult<StorageArray> =
+      await ModelAPI.getList<StorageArray>({
+        modelType: StorageArray,
+        query: { projectId, name },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.DockerSwarmCluster) {
+    const name: string | undefined =
+      (identifying["docker.swarm.cluster.name"] as string | undefined) ||
+      item.displayName;
+
+    if (!name) {
+      return null;
+    }
+
+    const result: ListResult<DockerSwarmCluster> =
+      await ModelAPI.getList<DockerSwarmCluster>({
+        modelType: DockerSwarmCluster,
+        query: { projectId, name },
+        select: { _id: true },
+        sort: {},
+        skip: 0,
+        limit: 1,
+      });
+
+    const id: string | undefined = result.data[0]?._id;
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  if (kind === LinkedResourceKind.DatabaseServer) {
+    const endpoint: DatabaseEntityEndpoint | null = getDatabaseEntityEndpoint(
+      identifying,
+      (item.descriptiveAttributes || {}) as JSONObject,
+    );
+
+    if (!endpoint) {
+      return null;
+    }
+
+    const id: string | null = await resolveDatabaseServerIdForEndpoint({
+      projectId,
+      endpoint,
+    });
+
+    return id ? new ObjectID(id) : null;
+  }
+
+  return null;
 };
 
 const InventoryLinkedResource: FunctionComponent<ComponentProps> = (

@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "已略過建立新事件，因為此條件已有進行中的事件。",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "已略過建立警示，因為{{reason}}。此監測器的狀態仍會正常更新；未解決的警示仍會自動解決。",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "已略過建立警示，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也同樣相符。同一檢查的兩個級別只會開啟一則警示，來自第一個級別。",
+  "Skipped creating an alert because the alert title is blank.": "已略過建立警示，因為警示標題為空白。",
   "Skipped creating an alert because the project has no alert severity configured.": "已略過建立警示，因為專案未設定警示嚴重性。",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "已略過建立警示，因為此序列對應的資源正處於進行中的排定維護時段內。",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "已略過為此序列（{{series}}）建立警示，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也與它相符。處於同一檢查兩個級別的序列只會收到一則警示，來自第一個級別。",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "已略過為此序列建立警示，因為{{reason}}。此監測器的狀態仍會正常更新；未解決的警示仍會自動解決。",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "已略過建立事件，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也同樣相符。同一檢查的兩個級別只會開啟一個事件，來自第一個級別。",
+  "Skipped creating an incident because the incident title is blank.": "已略過建立事件，因為事件標題為空白。",
   "Skipped creating an incident because the project has no incident severity configured.": "已略過建立事件，因為專案未設定事件嚴重性。",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "已略過建立事件，因為此序列對應的資源正處於進行中的排定維護時段內。",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "已略過為此序列（{{series}}）建立事件，因為排在此條件之前的「{{criteria}}」檢查的是同一項內容，也與它相符。處於同一檢查兩個級別的序列只會收到一個事件，來自第一個級別。",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "檢視事後分析、行動項目或狀態頁面發佈設定。",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "此事件已解決。自動事後分析草稿正在等待通話逐字稿，您也可以立即開啟事後分析。",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "此事件已解決。趁細節仍清晰時記錄發生的情況、根本原因與後續行動項目。",
-  "Write a postmortem": "撰寫事後分析"
+  "Write a postmortem": "撰寫事後分析",
+  "Review Runbook Steps": "檢視運行手冊步驟",
+  "Review the steps this runbook will run before starting it.": "啟動前，請檢視此運行手冊將執行的步驟。",
+  "Runbook started": "運行手冊已啟動",
+  "This runbook has no steps listed yet.": "此運行手冊尚未列出任何步驟。",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "此運行手冊包含在您的基礎架構上執行命令或指令碼的步驟。"
 }

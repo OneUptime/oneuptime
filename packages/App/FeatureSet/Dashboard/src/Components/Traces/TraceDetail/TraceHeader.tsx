@@ -10,7 +10,9 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
 import DefinedTerm from "Common/UI/Components/Glossary/DefinedTerm";
+import Route from "Common/Types/API/Route";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import { ComposedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -31,6 +33,7 @@ import {
   getServiceInfo,
 } from "../../../Utils/TraceDetailPresentation";
 import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { getTraceServiceRoute } from "../../../Utils/TelemetryEntityRoute";
 
 export interface ComponentProps {
   traceId: string;
@@ -83,6 +86,10 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
         translator,
       )
     : null;
+  const rootServiceRoute: Route | undefined =
+    rootService && props.serviceInfoById.has(rootService.id)
+      ? getTraceServiceRoute(rootService.id)
+      : undefined;
   /*
    * How long ago it started, written in the language the "Started" sentence
    * is filled in: never a German time in an English sentence.
@@ -208,13 +215,26 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
                   isDotHidden={true}
                 />
               )}
-              {rootService && (
-                <Pill
-                  text={rootService.name}
-                  isUserContent={true}
-                  color={new Color(rootService.color)}
-                />
-              )}
+              {rootService &&
+                (rootServiceRoute ? (
+                  <Link
+                    to={rootServiceRoute}
+                    className="inline-flex transition-opacity hover:opacity-80"
+                    dataTestId="trace-root-service-link"
+                  >
+                    <Pill
+                      text={rootService.name}
+                      isUserContent={true}
+                      color={new Color(rootService.color)}
+                    />
+                  </Link>
+                ) : (
+                  <Pill
+                    text={rootService.name}
+                    isUserContent={true}
+                    color={new Color(rootService.color)}
+                  />
+                ))}
               {orphanNote && (
                 <Pill
                   text={orphanNote.label}

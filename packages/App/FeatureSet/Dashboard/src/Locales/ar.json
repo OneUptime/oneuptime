@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "تم تخطي إنشاء حادثة جديدة لوجود حادثة نشطة لهذا المعيار.",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "تم تخطي إنشاء التنبيهات لأن {{reason}}. لا تزال حالة هذه المراقبة تُحدَّث كالمعتاد؛ ولا تزال التنبيهات المفتوحة تُحل تلقائيًا.",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "تم تخطي إنشاء تنبيه لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق أيضًا. مستويان من الفحص نفسه يفتحان تنبيهًا واحدًا، من المستوى الأول.",
+  "Skipped creating an alert because the alert title is blank.": "تم تخطي إنشاء تنبيه لأن عنوان التنبيه فارغ.",
   "Skipped creating an alert because the project has no alert severity configured.": "تم تخطي إنشاء تنبيه لأنه لم تُعَدّ في المشروع أي خطورة للتنبيهات.",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "تم تخطي إنشاء تنبيه لأن مورد هذه السلسلة ضمن نافذة صيانة مجدولة نشطة.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "تم تخطي إنشاء تنبيه لهذه السلسلة ({{series}}) لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق معها أيضًا. السلسلة التي تقع في مستويين من الفحص نفسه تحصل على تنبيه واحد، من المستوى الأول.",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "تم تخطي إنشاء تنبيه لهذه السلسلة لأن {{reason}}. لا تزال حالة هذه المراقبة تُحدَّث كالمعتاد؛ ولا تزال التنبيهات المفتوحة تُحل تلقائيًا.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "تم تخطي إنشاء حادثة لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق أيضًا. مستويان من الفحص نفسه يفتحان حادثة واحدة، من المستوى الأول.",
+  "Skipped creating an incident because the incident title is blank.": "تم تخطي إنشاء حادثة لأن عنوان الحادثة فارغ.",
   "Skipped creating an incident because the project has no incident severity configured.": "تم تخطي إنشاء حادثة لأنه لم تُعَدّ في المشروع أي خطورة للحوادث.",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "تم تخطي إنشاء حادثة لأن مورد هذه السلسلة ضمن نافذة صيانة مجدولة نشطة.",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "تم تخطي إنشاء حادثة لهذه السلسلة ({{series}}) لأن «{{criteria}}»، المُدرج قبل هذا المعيار، يفحص الشيء نفسه وتطابق معها أيضًا. السلسلة التي تقع في مستويين من الفحص نفسه تحصل على حادثة واحدة، من المستوى الأول.",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "راجع تقرير ما بعد الحادث أو عناصر العمل أو النشر على صفحة الحالة.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "تم حل هذا الحادث. تنتظر مسودة تقرير ما بعد الحادث التلقائية نص المكالمة، أو يمكنك فتح تقرير ما بعد الحادث الآن.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "تم حل هذا الحادث. سجّل ما حدث والسبب الجذري وعناصر المتابعة بينما لا تزال التفاصيل واضحة.",
-  "Write a postmortem": "كتابة تقرير ما بعد الحادث"
+  "Write a postmortem": "كتابة تقرير ما بعد الحادث",
+  "Review Runbook Steps": "مراجعة خطوات دليل التشغيل",
+  "Review the steps this runbook will run before starting it.": "راجع الخطوات التي سينفذها دليل التشغيل هذا قبل بدئه.",
+  "Runbook started": "تم بدء دليل التشغيل",
+  "This runbook has no steps listed yet.": "لا توجد خطوات مدرجة في دليل التشغيل هذا بعد.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "يتضمن دليل التشغيل هذا خطوات تنفذ أوامر أو نصوصًا برمجية على بنيتك التحتية."
 }

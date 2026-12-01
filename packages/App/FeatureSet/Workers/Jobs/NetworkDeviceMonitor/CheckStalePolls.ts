@@ -61,10 +61,17 @@ import MonitorPauseState from "Common/Utils/Monitor/MonitorPauseState";
 export const JOB_NAME: string = "NetworkDeviceMonitor:CheckStalePolls";
 
 // Devices read per page.
-export const STALE_DEVICE_PAGE_SIZE: number = 1000;
+export const STALE_DEVICE_PAGE_SIZE: number = 200;
 
 // Monitors evaluated at once.
 export const STALE_POLL_EVALUATION_CONCURRENCY: number = 10;
+
+/*
+ * Completed evaluations buffered before stamping Redis. Flushing in small
+ * batches ensures a run that stops mid-page at its deadline (or encounters a
+ * transient failure later in the page) keeps its progress for the next run.
+ */
+export const STALE_POLL_REPORT_FLUSH_BATCH_SIZE: number = 25;
 
 // The columns of a device the stale check reads (StalePollDevice).
 const STALE_DEVICE_SELECT: {
@@ -124,9 +131,10 @@ export interface StalePollSweepResult {
 }
 
 /*
- * The run. It stops at the next page once its deadline passes - its time
- * limit, or its lock lost (RunCron, CronLock) - and the next run starts over;
- * what was reported stays reported.
+ * The run. It stops between pages and inside each page's evaluation loop once
+ * its deadline passes - its time limit, or its lock lost (RunCron, CronLock) -
+ * flushing completed spell stamps before returning so the next run skips what
+ * was already reported and makes steady progress through large backlogs.
  */
 export const checkStalePolls: (data: {
   now: Date;
@@ -224,13 +232,31 @@ export const checkStalePolls: (data: {
       });
     }
 
+    if (data.deadline.hasPassed()) {
+      result.stoppedAtDeadline = true;
+      return result;
+    }
+
+    const evaluations: Array<StaleEvaluation> = await findStaleEvaluations({
+      devices: devices,
+      now: data.now,
+      deadline: data.deadline,
+    });
+
+    if (data.deadline.hasPassed()) {
+      result.stoppedAtDeadline = true;
+      return result;
+    }
+
     await evaluateOncePerSpell({
-      evaluations: await findStaleEvaluations({
-        devices: devices,
-        now: data.now,
-      }),
+      evaluations: evaluations,
+      deadline: data.deadline,
       result: result,
     });
+
+    if (result.stoppedAtDeadline) {
+      return result;
+    }
 
     if (page.length < STALE_DEVICE_PAGE_SIZE) {
       break;
@@ -274,13 +300,31 @@ export const checkStalePolls: (data: {
       });
     }
 
+    if (data.deadline.hasPassed()) {
+      result.stoppedAtDeadline = true;
+      return result;
+    }
+
+    const evaluations: Array<StaleEvaluation> = await findStaleEvaluations({
+      devices: devices,
+      now: data.now,
+      deadline: data.deadline,
+    });
+
+    if (data.deadline.hasPassed()) {
+      result.stoppedAtDeadline = true;
+      return result;
+    }
+
     await evaluateOncePerSpell({
-      evaluations: await findStaleEvaluations({
-        devices: devices,
-        now: data.now,
-      }),
+      evaluations: evaluations,
+      deadline: data.deadline,
       result: result,
     });
+
+    if (result.stoppedAtDeadline) {
+      return result;
+    }
 
     if (rows.length < STALE_DEVICE_PAGE_SIZE) {
       break;
@@ -299,6 +343,7 @@ export const checkStalePolls: (data: {
 async function findStaleEvaluations(data: {
   devices: Map<string, WatchedDevice>;
   now: Date;
+  deadline: JobDeadline;
 }): Promise<Array<StaleEvaluation>> {
   const deviceIdsByProject: Map<string, Array<string>> = new Map();
 
@@ -314,6 +359,10 @@ async function findStaleEvaluations(data: {
   const evaluations: Array<StaleEvaluation> = [];
 
   for (const [projectId, deviceIds] of deviceIdsByProject) {
+    if (data.deadline.hasPassed()) {
+      break;
+    }
+
     const wanted: Set<string> = new Set(deviceIds);
 
     const monitors: Array<Monitor> =
@@ -391,14 +440,23 @@ async function findStaleEvaluations(data: {
 
 /*
  * Evaluates each monitor not yet evaluated for the spell its device is in,
- * a few at a time, and records the ones that went through. One that failed
- * is not recorded: the next run tries it again.
+ * a few at a time, and records the ones that went through in incremental
+ * batches. Stops pulling new evaluations as soon as the job's deadline passes
+ * and flushes every completed stamp before returning, so large backlogs drain
+ * across runs without overrunning the job's grace window. One that failed is
+ * not recorded: the next run tries it again.
  */
 async function evaluateOncePerSpell(data: {
   evaluations: Array<StaleEvaluation>;
+  deadline: JobDeadline;
   result: StalePollSweepResult;
 }): Promise<void> {
   if (data.evaluations.length === 0) {
+    return;
+  }
+
+  if (data.deadline.hasPassed()) {
+    data.result.stoppedAtDeadline = true;
     return;
   }
 
@@ -421,39 +479,94 @@ async function evaluateOncePerSpell(data: {
 
   data.result.alreadyReported += data.evaluations.length - due.length;
 
-  const done: Array<StalePollReport> = [];
+  if (due.length === 0) {
+    return;
+  }
+
+  if (data.deadline.hasPassed()) {
+    data.result.stoppedAtDeadline = true;
+    return;
+  }
+
+  let pendingReports: Array<StalePollReport> = [];
+  const inFlightFlushes: Set<Promise<void>> = new Set();
+
+  const flushReported: () => Promise<void> = async (): Promise<void> => {
+    if (pendingReports.length === 0) {
+      return;
+    }
+
+    const batch: Array<StalePollReport> = pendingReports;
+    pendingReports = [];
+
+    const flush: Promise<void> = (async (): Promise<void> => {
+      try {
+        await NetworkDeviceStalePollReports.markReported(batch);
+      } catch (err) {
+        // Not recorded: the next run evaluates them again, as before.
+        logger.error(
+          `${JOB_NAME}: could not record ${batch.length} stale poll report(s); they will be evaluated again on the next run.`,
+        );
+        logger.error(err);
+      }
+    })();
+
+    inFlightFlushes.add(flush);
+
+    try {
+      await flush;
+    } finally {
+      inFlightFlushes.delete(flush);
+    }
+  };
+
   let next: number = 0;
 
-  await Promise.all(
-    Array.from(
-      { length: Math.min(STALE_POLL_EVALUATION_CONCURRENCY, due.length) },
-      async (): Promise<void> => {
-        while (next < due.length) {
-          const evaluation: StaleEvaluation = due[next++]!;
-
-          const outcome: EvaluationOutcome = await evaluate(evaluation);
-
-          if (outcome === EvaluationOutcome.Evaluated) {
-            done.push(evaluation.report);
-            data.result.evaluated++;
-          } else if (outcome === EvaluationOutcome.Refused) {
-            data.result.refused++;
-          } else {
-            data.result.failed++;
-          }
-        }
-      },
-    ),
-  );
-
   try {
-    await NetworkDeviceStalePollReports.markReported(done);
-  } catch (err) {
-    // Not recorded: the next run evaluates them again, as before.
-    logger.error(
-      `${JOB_NAME}: could not record ${done.length} stale poll report(s); they will be evaluated again on the next run.`,
+    await Promise.all(
+      Array.from(
+        { length: Math.min(STALE_POLL_EVALUATION_CONCURRENCY, due.length) },
+        async (): Promise<void> => {
+          while (next < due.length) {
+            if (data.deadline.hasPassed()) {
+              data.result.stoppedAtDeadline = true;
+              break;
+            }
+
+            const evaluation: StaleEvaluation = due[next++]!;
+
+            const outcome: EvaluationOutcome = await evaluate(
+              evaluation,
+              data.deadline,
+            );
+
+            if (outcome === EvaluationOutcome.Evaluated) {
+              pendingReports.push(evaluation.report);
+              data.result.evaluated++;
+
+              if (pendingReports.length >= STALE_POLL_REPORT_FLUSH_BATCH_SIZE) {
+                await flushReported();
+              }
+            } else if (outcome === EvaluationOutcome.Refused) {
+              data.result.refused++;
+            } else if (outcome === EvaluationOutcome.StoppedAtDeadline) {
+              data.result.stoppedAtDeadline = true;
+              break;
+            } else {
+              data.result.failed++;
+            }
+          }
+        },
+      ),
     );
-    logger.error(err);
+  } finally {
+    await flushReported();
+
+    if (inFlightFlushes.size > 0) {
+      await Promise.allSettled(Array.from(inFlightFlushes));
+    }
+
+    await flushReported();
   }
 }
 
@@ -465,6 +578,8 @@ enum EvaluationOutcome {
    * after this run read it (logMonitorEvaluationError).
    */
   Refused = "Refused",
+  // The job's deadline passed before every step of this monitor ran.
+  StoppedAtDeadline = "StoppedAtDeadline",
   // A step failed some other way.
   Failed = "Failed",
 }
@@ -472,11 +587,15 @@ enum EvaluationOutcome {
 // Evaluates one monitor's steps for one device.
 async function evaluate(
   evaluation: StaleEvaluation,
+  deadline: JobDeadline,
 ): Promise<EvaluationOutcome> {
   const now: Date = OneUptimeDate.getCurrentDate();
   let outcome: EvaluationOutcome = EvaluationOutcome.Evaluated;
 
   for (const step of evaluation.steps) {
+    if (deadline.hasPassed()) {
+      return EvaluationOutcome.StoppedAtDeadline;
+    }
     /*
      * A poll that found the device unreachable, and says why: no walk ran,
      * so walk-based criteria see "not evaluated", and no echo came back,

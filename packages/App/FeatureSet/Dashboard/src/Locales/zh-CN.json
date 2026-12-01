@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "已跳过创建新事件，因为此条件已有活动事件。",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "已跳过创建警报，因为{{reason}}。此监视器的状态仍会正常更新；未解决的警报仍会自动解决。",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "已跳过创建警报，因为排在此条件之前的“{{criteria}}”检查的是同一项内容，也同样匹配。同一检查的两个级别只会打开一条警报，来自第一个级别。",
+  "Skipped creating an alert because the alert title is blank.": "已跳过创建警报，因为警报标题为空。",
   "Skipped creating an alert because the project has no alert severity configured.": "已跳过创建警报，因为项目未配置警报严重性。",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "已跳过创建警报，因为此序列对应的资源正处于进行中的计划维护窗口内。",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "已跳过为此序列（{{series}}）创建警报，因为排在此条件之前的“{{criteria}}”检查的是同一项内容，也与它匹配。处于同一检查两个级别的序列只会收到一条警报，来自第一个级别。",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "已跳过为此序列创建警报，因为{{reason}}。此监视器的状态仍会正常更新；未解决的警报仍会自动解决。",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "已跳过创建事件，因为排在此条件之前的“{{criteria}}”检查的是同一项内容，也同样匹配。同一检查的两个级别只会打开一个事件，来自第一个级别。",
+  "Skipped creating an incident because the incident title is blank.": "已跳过创建事件，因为事件标题为空。",
   "Skipped creating an incident because the project has no incident severity configured.": "已跳过创建事件，因为项目未配置事件严重性。",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "已跳过创建事件，因为此序列对应的资源正处于进行中的计划维护窗口内。",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "已跳过为此序列（{{series}}）创建事件，因为排在此条件之前的“{{criteria}}”检查的是同一项内容，也与它匹配。处于同一检查两个级别的序列只会收到一个事件，来自第一个级别。",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "查看事后分析、行动项或状态页发布设置。",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "此事件已解决。自动事后分析草稿正在等待通话文字记录，您也可以立即打开事后分析。",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "此事件已解决。趁细节清晰时记录发生的情况、根本原因及后续行动项。",
-  "Write a postmortem": "撰写事后分析"
+  "Write a postmortem": "撰写事后分析",
+  "Review Runbook Steps": "查看运行手册步骤",
+  "Review the steps this runbook will run before starting it.": "在启动之前，请查看此运行手册将执行的步骤。",
+  "Runbook started": "运行手册已启动",
+  "This runbook has no steps listed yet.": "此运行手册尚未列出任何步骤。",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "此运行手册包含在您的基础设施上运行命令或脚本的步骤。"
 }

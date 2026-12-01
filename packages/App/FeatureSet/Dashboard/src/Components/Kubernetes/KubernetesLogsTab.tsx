@@ -80,6 +80,7 @@ const KubernetesLogsTab: FunctionComponent<ComponentProps> = (
 
   return (
     <DashboardLogsViewer
+      offersCreateMonitor={true}
       id={
         props.podName
           ? `k8s-logs-${props.podName}`

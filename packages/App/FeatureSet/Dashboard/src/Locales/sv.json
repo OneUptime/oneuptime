@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "Hoppade över att skapa en ny incident eftersom det finns en aktiv incident för det här kriteriet.",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "Hoppade över att skapa larm eftersom {{reason}}. Den här monitorns status uppdateras fortfarande som vanligt; öppna larm löses fortfarande automatiskt.",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "Hoppade över att skapa ett larm eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade. Två nivåer av samma kontroll öppnar ett larm, från den första.",
+  "Skipped creating an alert because the alert title is blank.": "Hoppade över att skapa ett larm eftersom larmtiteln är tom.",
   "Skipped creating an alert because the project has no alert severity configured.": "Hoppade över att skapa ett larm eftersom projektet inte har något larmallvar konfigurerat.",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "Hoppade över att skapa ett larm eftersom resursen för den här serien är i ett aktivt schemalagt underhållsfönster.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "Hoppade över att skapa ett larm för den här serien ({{series}}) eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade den. En serie i två nivåer av samma kontroll får ett larm, från den första.",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "Hoppade över att skapa ett larm för den här serien eftersom {{reason}}. Den här monitorns status uppdateras fortfarande som vanligt; öppna larm löses fortfarande automatiskt.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "Hoppade över att skapa en incident eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade. Två nivåer av samma kontroll öppnar en incident, från den första.",
+  "Skipped creating an incident because the incident title is blank.": "Hoppade över att skapa en incident eftersom incidenttiteln är tom.",
   "Skipped creating an incident because the project has no incident severity configured.": "Hoppade över att skapa en incident eftersom projektet inte har något incidentallvar konfigurerat.",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "Hoppade över att skapa en incident eftersom resursen för den här serien är i ett aktivt schemalagt underhållsfönster.",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "Hoppade över att skapa en incident för den här serien ({{series}}) eftersom ”{{criteria}}”, som står före det här kriteriet, kontrollerar samma sak och också träffade den. En serie i två nivåer av samma kontroll får en incident, från den första.",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "Granska postmortem, åtgärdspunkter eller publicering på statussidan.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Denna incident är löst. Ett automatiskt utkast till postmortem väntar på samtalstranskriptet, eller så kan du öppna postmortem nu.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Denna incident är löst. Dokumentera vad som hände, grundorsaken och uppföljningsåtgärder medan detaljerna är färska.",
-  "Write a postmortem": "Skriv en postmortem"
+  "Write a postmortem": "Skriv en postmortem",
+  "Review Runbook Steps": "Granska runbook-steg",
+  "Review the steps this runbook will run before starting it.": "Granska de steg som den här runbooken kommer att köra innan du startar den.",
+  "Runbook started": "Runbook startad",
+  "This runbook has no steps listed yet.": "Den här runbooken har inga steg listade ännu.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Den här runbooken innehåller steg som kör kommandon eller skript på din infrastruktur."
 }

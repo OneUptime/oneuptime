@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "از ساخت حادثه جدید صرف‌نظر شد، زیرا برای این معیار یک حادثه فعال وجود دارد.",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "از ساخت هشدار صرف‌نظر شد، زیرا {{reason}}. وضعیت این مانیتور همچنان به‌طور عادی به‌روز می‌شود؛ هشدارهای باز همچنان به‌صورت خودکار برطرف می‌شوند.",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "از ساخت هشدار صرف‌نظر شد، زیرا «{{criteria}}» که پیش از این معیار آمده، همان چیز را بررسی می‌کند و آن هم مطابقت داشت. دو سطح از یک بررسی یک هشدار باز می‌کنند، از سطح اول.",
+  "Skipped creating an alert because the alert title is blank.": "از ساخت هشدار صرف‌نظر شد، زیرا عنوان هشدار خالی است.",
   "Skipped creating an alert because the project has no alert severity configured.": "از ساخت هشدار صرف‌نظر شد، زیرا در پروژه هیچ شدت هشداری پیکربندی نشده است.",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "از ساخت هشدار صرف‌نظر شد، زیرا منبع این سری در یک بازه فعال تعمیر و نگهداری زمان‌بندی‌شده است.",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "از ساخت هشدار برای این سری ({{series}}) صرف‌نظر شد، زیرا «{{criteria}}» که پیش از این معیار آمده، همان چیز را بررسی می‌کند و با این سری هم مطابقت داشت. سری‌ای که در دو سطح از یک بررسی باشد، یک هشدار می‌گیرد، از سطح اول.",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "از ساخت هشدار برای این سری صرف‌نظر شد، زیرا {{reason}}. وضعیت این مانیتور همچنان به‌طور عادی به‌روز می‌شود؛ هشدارهای باز همچنان به‌صورت خودکار برطرف می‌شوند.",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "از ساخت حادثه صرف‌نظر شد، زیرا «{{criteria}}» که پیش از این معیار آمده، همان چیز را بررسی می‌کند و آن هم مطابقت داشت. دو سطح از یک بررسی یک حادثه باز می‌کنند، از سطح اول.",
+  "Skipped creating an incident because the incident title is blank.": "از ساخت حادثه صرف‌نظر شد، زیرا عنوان حادثه خالی است.",
   "Skipped creating an incident because the project has no incident severity configured.": "از ساخت حادثه صرف‌نظر شد، زیرا در پروژه هیچ شدت حادثه‌ای پیکربندی نشده است.",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "از ساخت حادثه صرف‌نظر شد، زیرا منبع این سری در یک بازه فعال تعمیر و نگهداری زمان‌بندی‌شده است.",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "از ساخت حادثه برای این سری ({{series}}) صرف‌نظر شد، زیرا «{{criteria}}» که پیش از این معیار آمده، همان چیز را بررسی می‌کند و با این سری هم مطابقت داشت. سری‌ای که در دو سطح از یک بررسی باشد، یک حادثه می‌گیرد، از سطح اول.",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "گزارش پس از حادثه، موارد پیگیری یا انتشار در صفحه وضعیت را بررسی کنید.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "این حادثه برطرف شده است. پیش‌نویس خودکار گزارش پس از حادثه منتظر رونوشت تماس است، یا می‌توانید همین حالا گزارش پس از حادثه را باز کنید.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "این حادثه برطرف شده است. تا زمانی که جزئیات در ذهن شما تازه است، آنچه رخ داده، علت ریشه‌ای و موارد پیگیری را ثبت کنید.",
-  "Write a postmortem": "نوشتن گزارش پس از حادثه"
+  "Write a postmortem": "نوشتن گزارش پس از حادثه",
+  "Review Runbook Steps": "بررسی مراحل رانبوک",
+  "Review the steps this runbook will run before starting it.": "پیش از شروع، مراحلی را که این رانبوک اجرا می‌کند بررسی کنید.",
+  "Runbook started": "رانبوک شروع شد",
+  "This runbook has no steps listed yet.": "هنوز هیچ مرحله‌ای برای این رانبوک ثبت نشده است.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "این رانبوک شامل مراحلی است که دستورات یا اسکریپت‌هایی را روی زیرساخت شما اجرا می‌کنند."
 }

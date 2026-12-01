@@ -46826,11 +46826,13 @@
   "Skipped creating a new incident because an active incident exists for this criteria.": "नई घटना नहीं बनाई गई क्योंकि इस मानदंड के लिए एक सक्रिय घटना पहले से मौजूद है।",
   "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "अलर्ट बनाना छोड़ा गया क्योंकि {{reason}}। इस मॉनिटर की स्थिति अब भी सामान्य रूप से अपडेट होती है; खुले अलर्ट अब भी स्वतः सुलझते हैं।",
   "Skipped creating an alert because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one alert, from the first.": "अलर्ट नहीं बनाया गया क्योंकि इस मानदंड से पहले सूचीबद्ध “{{criteria}}” वही चीज़ जाँचता है और वह भी मेल खाया। एक ही जाँच के दो स्तर एक ही अलर्ट खोलते हैं, पहले स्तर से।",
+  "Skipped creating an alert because the alert title is blank.": "अलर्ट नहीं बनाया गया क्योंकि अलर्ट का शीर्षक खाली है।",
   "Skipped creating an alert because the project has no alert severity configured.": "अलर्ट नहीं बनाया गया क्योंकि प्रोजेक्ट में कोई अलर्ट गंभीरता कॉन्फ़िगर नहीं है।",
   "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.": "अलर्ट नहीं बनाया गया क्योंकि इस सीरीज़ का संसाधन एक सक्रिय अनुसूचित रखरखाव अवधि में है।",
   "Skipped creating an alert for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one alert, from the first.": "इस सीरीज़ ({{series}}) के लिए अलर्ट नहीं बनाया गया क्योंकि इस मानदंड से पहले सूचीबद्ध “{{criteria}}” वही चीज़ जाँचता है और यह सीरीज़ उससे भी मेल खाई। एक ही जाँच के दो स्तरों में आई सीरीज़ को एक ही अलर्ट मिलता है, पहले स्तर से।",
   "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.": "इस सीरीज़ के लिए अलर्ट नहीं बनाया गया क्योंकि {{reason}}। इस मॉनिटर की स्थिति अब भी सामान्य रूप से अपडेट होती है; खुले अलर्ट अब भी स्वतः सुलझते हैं।",
   "Skipped creating an incident because \"{{criteria}}\", listed before this criteria, checks the same thing and matched too. Two bands of one check open one incident, from the first.": "घटना नहीं बनाई गई क्योंकि इस मानदंड से पहले सूचीबद्ध “{{criteria}}” वही चीज़ जाँचता है और वह भी मेल खाया। एक ही जाँच के दो स्तर एक ही घटना खोलते हैं, पहले स्तर से।",
+  "Skipped creating an incident because the incident title is blank.": "घटना नहीं बनाई गई क्योंकि घटना का शीर्षक खाली है।",
   "Skipped creating an incident because the project has no incident severity configured.": "घटना नहीं बनाई गई क्योंकि प्रोजेक्ट में कोई घटना गंभीरता कॉन्फ़िगर नहीं है।",
   "Skipped creating an incident because the resource for this series is under an active scheduled maintenance window.": "घटना नहीं बनाई गई क्योंकि इस सीरीज़ का संसाधन एक सक्रिय अनुसूचित रखरखाव अवधि में है।",
   "Skipped creating an incident for this series ({{series}}) because \"{{criteria}}\", listed before this criteria, checks the same thing and matched it too. A series in two bands of one check gets one incident, from the first.": "इस सीरीज़ ({{series}}) के लिए घटना नहीं बनाई गई क्योंकि इस मानदंड से पहले सूचीबद्ध “{{criteria}}” वही चीज़ जाँचता है और यह सीरीज़ उससे भी मेल खाई। एक ही जाँच के दो स्तरों में आई सीरीज़ को एक ही घटना मिलती है, पहले स्तर से।",
@@ -70714,5 +70716,10 @@
   "Review the postmortem, action items, or status page publication.": "पोस्टमॉर्टम, कार्रवाई के बिंदुओं या स्टेटस पेज प्रकाशन की समीक्षा करें।",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "यह घटना हल हो गई है। स्वचालित पोस्टमॉर्टम ड्राफ्ट कॉल ट्रांसक्रिप्ट की प्रतीक्षा कर रहा है, या आप अभी पोस्टमॉर्टम खोल सकते हैं।",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "यह घटना हल हो गई है। विवरण ताज़ा रहने तक जो हुआ, मूल कारण और आगे की कार्रवाई के बिंदुओं को दर्ज करें।",
-  "Write a postmortem": "पोस्टमॉर्टम लिखें"
+  "Write a postmortem": "पोस्टमॉर्टम लिखें",
+  "Review Runbook Steps": "रनबुक चरणों की समीक्षा करें",
+  "Review the steps this runbook will run before starting it.": "शुरू करने से पहले उन चरणों की समीक्षा करें जिन्हें यह रनबुक चलाएगा।",
+  "Runbook started": "रनबुक शुरू हो गया",
+  "This runbook has no steps listed yet.": "इस रनबुक में अभी तक कोई चरण सूचीबद्ध नहीं हैं।",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "इस रनबुक में ऐसे चरण शामिल हैं जो आपके इन्फ्रास्ट्रक्चर पर कमांड या स्क्रिप्ट चलाते हैं।"
 }

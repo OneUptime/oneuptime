@@ -221,6 +221,7 @@ const CloudResourceLogs: FunctionComponent<
        * the filter.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={getCloudResourceLogsViewerId(modelId)}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.CloudMonitoredResource,

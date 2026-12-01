@@ -91,6 +91,7 @@ const DatabaseServerLogs: FunctionComponent<
         <></>
       )}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`database-server-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.DatabaseServer,
