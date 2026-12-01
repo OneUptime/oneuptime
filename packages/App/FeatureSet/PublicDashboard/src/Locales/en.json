@@ -123,5 +123,10 @@
   "Select date and time": "Select date and time",
   "Step": "Step",
   "Time": "Time",
-  "Today": "Today"
+  "Today": "Today",
+  "Refresh": "Refresh",
+  "Refresh now": "Refresh now",
+  "Updated {{time}}": "Updated {{time}}",
+  "Off": "Off",
+  "Default ({{value}})": "Default ({{value}})"
 }

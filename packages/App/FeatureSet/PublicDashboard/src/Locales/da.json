@@ -123,5 +123,10 @@
   "Select date and time": "Vælg dato og tidspunkt",
   "Step": "Trin",
   "Time": "Tid",
-  "Today": "I dag"
+  "Today": "I dag",
+  "Refresh": "Opdater",
+  "Refresh now": "Opdater nu",
+  "Updated {{time}}": "Opdateret {{time}}",
+  "Off": "Fra",
+  "Default ({{value}})": "Standard ({{value}})"
 }

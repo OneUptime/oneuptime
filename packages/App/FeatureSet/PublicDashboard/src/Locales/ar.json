@@ -123,5 +123,10 @@
   "Select date and time": "تحديد التاريخ والوقت",
   "Step": "الخطوة",
   "Time": "الوقت",
-  "Today": "اليوم"
+  "Today": "اليوم",
+  "Refresh": "تحديث",
+  "Refresh now": "التحديث الآن",
+  "Updated {{time}}": "آخر تحديث: {{time}}",
+  "Off": "إيقاف",
+  "Default ({{value}})": "الافتراضي ({{value}})"
 }

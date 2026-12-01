@@ -123,5 +123,10 @@
   "Select date and time": "Välj datum och tid",
   "Step": "Steg",
   "Time": "Tid",
-  "Today": "Idag"
+  "Today": "Idag",
+  "Refresh": "Uppdatera",
+  "Refresh now": "Uppdatera nu",
+  "Updated {{time}}": "Uppdaterad {{time}}",
+  "Off": "Av",
+  "Default ({{value}})": "Standard ({{value}})"
 }

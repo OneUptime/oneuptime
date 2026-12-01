@@ -123,5 +123,10 @@
   "Select date and time": "انتخاب تاریخ و زمان",
   "Step": "گام",
   "Time": "زمان",
-  "Today": "امروز"
+  "Today": "امروز",
+  "Refresh": "تازه‌سازی",
+  "Refresh now": "تازه‌سازی فوری",
+  "Updated {{time}}": "{{time}} به‌روزرسانی شد",
+  "Off": "خاموش",
+  "Default ({{value}})": "پیش‌فرض ({{value}})"
 }

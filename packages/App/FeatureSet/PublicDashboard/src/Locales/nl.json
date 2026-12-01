@@ -123,5 +123,10 @@
   "Select date and time": "Selecteer datum en tijd",
   "Step": "Stap",
   "Time": "Tijd",
-  "Today": "Vandaag"
+  "Today": "Vandaag",
+  "Refresh": "Vernieuwen",
+  "Refresh now": "Nu vernieuwen",
+  "Updated {{time}}": "Bijgewerkt {{time}}",
+  "Off": "Uit",
+  "Default ({{value}})": "Standaard ({{value}})"
 }

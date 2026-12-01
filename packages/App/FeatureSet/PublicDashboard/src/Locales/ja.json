@@ -123,5 +123,10 @@
   "Select date and time": "日時を選択",
   "Step": "ステップ",
   "Time": "時間",
-  "Today": "今日"
+  "Today": "今日",
+  "Refresh": "更新",
+  "Refresh now": "今すぐ更新",
+  "Updated {{time}}": "{{time}}に更新",
+  "Off": "オフ",
+  "Default ({{value}})": "デフォルト（{{value}}）"
 }

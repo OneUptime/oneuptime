@@ -123,5 +123,10 @@
   "Select date and time": "दिनांक और समय चुनें",
   "Step": "चरण",
   "Time": "समय",
-  "Today": "आज"
+  "Today": "आज",
+  "Refresh": "रिफ्रेश",
+  "Refresh now": "अभी रिफ्रेश करें",
+  "Updated {{time}}": "{{time}} अपडेट किया गया",
+  "Off": "बंद",
+  "Default ({{value}})": "डिफ़ॉल्ट ({{value}})"
 }

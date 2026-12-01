@@ -123,5 +123,10 @@
   "Select date and time": "날짜 및 시간 선택",
   "Step": "단계",
   "Time": "시간",
-  "Today": "오늘"
+  "Today": "오늘",
+  "Refresh": "새로고침",
+  "Refresh now": "지금 새로고침",
+  "Updated {{time}}": "{{time}} 업데이트됨",
+  "Off": "꺼짐",
+  "Default ({{value}})": "기본값 ({{value}})"
 }

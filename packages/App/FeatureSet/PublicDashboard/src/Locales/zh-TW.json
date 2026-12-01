@@ -123,5 +123,10 @@
   "Select date and time": "選擇日期與時間",
   "Step": "步驟",
   "Time": "時間",
-  "Today": "今天"
+  "Today": "今天",
+  "Refresh": "重新整理",
+  "Refresh now": "立即重新整理",
+  "Updated {{time}}": "{{time}}更新",
+  "Off": "關閉",
+  "Default ({{value}})": "預設（{{value}}）"
 }
