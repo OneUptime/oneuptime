@@ -45,11 +45,13 @@ import TelemetryIngestionBudgetSettings, {
   readTelemetryIngestionBudgetInstanceSettings,
   TELEMETRY_INGESTION_BUDGET_SETTINGS_TTL_MS,
   TelemetryIngestionBudgetInstanceSettings,
+  TelemetryIngestionBudgetProjectOverrides,
 } from "../../../../Server/Utils/Telemetry/TelemetryIngestionBudgetSettings";
 import ProductType from "../../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../../Types/ObjectID";
 import {
-  TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
+  TELEMETRY_INGESTION_BUDGET_INSTANCE_COLUMN_NAMES,
+  TELEMETRY_INGESTION_BUDGET_PROJECT_ALL_COLUMN_NAMES,
   TelemetryIngestionBudgetStoredSettings,
 } from "../../../../Types/Telemetry/TelemetryIngestionBudget";
 
@@ -165,7 +167,7 @@ describe("TelemetryIngestionBudgetSettings.getInstanceSettings", () => {
       Object.keys(call["select"] as Record<string, boolean>).sort(),
     ).toEqual(
       [
-        ...TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
+        ...TELEMETRY_INGESTION_BUDGET_INSTANCE_COLUMN_NAMES,
         "telemetryIngestionBudgetWarningPercent",
         "telemetryIngestionBudgetResetTime",
         "telemetryIngestionBudgetResetTimezone",
@@ -292,8 +294,26 @@ describe("TelemetryIngestionBudgetSettings.getProjectOverrides", () => {
       .calls[0]![0] as Record<string, unknown>;
     expect(
       Object.keys(call["select"] as Record<string, boolean>).sort(),
-    ).toEqual([...TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES].sort());
+    ).toEqual([...TELEMETRY_INGESTION_BUDGET_PROJECT_ALL_COLUMN_NAMES].sort());
     expect(call["props"]).toEqual({ isRoot: true });
+  });
+
+  test("reads project total budgets and project-admin signal shares", async () => {
+    projectRead.mockResolvedValueOnce({
+      totalDailyIngestionBudgetInGB: 25,
+      totalIngestionRateLimitInMBPerSecond: 10,
+      projectLogsDailyIngestionBudgetInGB: 8,
+    } as never);
+
+    const overrides: TelemetryIngestionBudgetProjectOverrides | null =
+      await TelemetryIngestionBudgetSettings.getProjectOverrides(PROJECT_A);
+
+    expect(overrides?.total).toEqual({
+      dailyBudgetInGB: 25,
+      rateLimitInMBPerSecond: 10,
+    });
+    expect(overrides?.projectSignalShares?.[ProductType.Logs]).toBe(8);
+    expect(overrides?.projectSignalShares?.[ProductType.Traces]).toBeNull();
   });
 
   test("a project's override, and 0 (no limit for this project) counts as one", async () => {
