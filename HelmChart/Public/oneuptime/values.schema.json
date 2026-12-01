@@ -4340,6 +4340,10 @@
                 "captureAiMessageContent": {
                     "type": "boolean",
                     "description": "Record the prompts and answers of OneUptime AI's own calls in this telemetry (OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT). Off by default: they hold incident details, logs and private Ask AI chats."
+                },
+                "skipAgentPodLogs": {
+                    "type": "boolean",
+                    "description": "While this exporter sends OneUptime's telemetry, annotate the pods that run OneUptime's code oneuptime.com/pod-logs: \"false\", so the OneUptime Kubernetes agent does not send their logs a second time. On by default."
                 }
             },
             "additionalProperties": false
