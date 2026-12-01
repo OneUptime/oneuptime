@@ -10,8 +10,11 @@
   var themeHead = (typeof statusPageTheme !== 'undefined' && statusPageTheme && statusPageTheme.setting)
     ? statusPageTheme
     : { setting: 'light', htmlClassName: '', colorScheme: 'light', themeColor: '#f9fafb' };
+  var styleHead = (typeof statusPageStyle !== 'undefined' && statusPageStyle)
+    ? statusPageStyle
+    : 'modern';
 %>
-<html lang="<%= typeof lang !== 'undefined' && lang ? lang : 'en' %>" dir="<%= typeof dir !== 'undefined' && dir === 'rtl' ? 'rtl' : 'ltr' %>"<% if (themeHead.htmlClassName) { %> class="<%= themeHead.htmlClassName %>"<% } %> data-status-page-theme="<%= themeHead.setting %>">
+<html lang="<%= typeof lang !== 'undefined' && lang ? lang : 'en' %>" dir="<%= typeof dir !== 'undefined' && dir === 'rtl' ? 'rtl' : 'ltr' %>"<% if (themeHead.htmlClassName) { %> class="<%= themeHead.htmlClassName %>"<% } %> data-status-page-theme="<%= themeHead.setting %>" data-status-page-style="<%= styleHead %>">
   <head>
     <meta charset="utf-8" />
     <%#

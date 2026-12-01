@@ -19,6 +19,10 @@ import StatusPageTheme, {
   parseStatusPageTheme,
   STATUS_PAGE_THEME_COLUMN,
 } from "Common/Types/StatusPage/StatusPageTheme";
+import StatusPageVisualTheme, {
+  parseStatusPageVisualTheme,
+  STATUS_PAGE_VISUAL_THEME_COLUMN,
+} from "Common/Types/StatusPage/StatusPageVisualTheme";
 
 export interface StatusPageData {
   id: string;
@@ -39,6 +43,7 @@ export interface StatusPageData {
    * is sent in it, so a dark page is dark before its first paint.
    */
   theme: StatusPageTheme;
+  visualTheme: StatusPageVisualTheme;
 }
 
 /*
@@ -171,6 +176,9 @@ export const getStatusPageData: (
         indexingFlag: seoData?.[SEARCH_ENGINE_INDEXING_FLAG_NAME],
       }),
       theme: parseStatusPageTheme(seoData?.[STATUS_PAGE_THEME_COLUMN]),
+      visualTheme: parseStatusPageVisualTheme(
+        seoData?.[STATUS_PAGE_VISUAL_THEME_COLUMN],
+      ),
     };
   } catch (err) {
     logger.error("Error getting status page data:", { service: "status-page" });

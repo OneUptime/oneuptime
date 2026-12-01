@@ -133,57 +133,60 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
     const neutralImportIndex: number = indexSource.indexOf(
       'import "./Styles/StatusPageNeutral.css";',
     );
+    const themesImportIndex: number = indexSource.indexOf(
+      'import "./Styles/StatusPageThemes.css";',
+    );
 
     expect(themeImportIndex).toBeGreaterThan(-1);
     expect(neutralImportIndex).toBeGreaterThan(themeImportIndex);
+    expect(themesImportIndex).toBeGreaterThan(neutralImportIndex);
 
-    const neutralCss: string = stripComments(
-      fs.readFileSync(
-        path.join(STATUS_PAGE_SRC, "Styles", "StatusPageNeutral.css"),
-        "utf8",
-      ),
-    );
-    /*
-     * Strip @keyframes blocks (which are namespaced animations, not selectors)
-     * and unwrap @media wrappers so selectors inside media queries are checked
-     * with the same html[data-status-page-theme] scoping requirement.
-     */
-    const withoutKeyframes: string = neutralCss.replace(
-      /@keyframes\s+[\w-]+\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g,
-      "",
-    );
-    const unwrappedMedia: string = withoutKeyframes.replace(
-      /@media[^{]+\{([\s\S]*?\})\s*\}/g,
-      "$1",
-    );
-    const ruleHeaders: Array<string> = unwrappedMedia
-      .split("}")
-      .map((block: string): string => {
-        return (block.split("{")[0] || "").trim();
-      })
-      .filter((header: string): boolean => {
-        return header.length > 0;
-      });
-
-    expect(ruleHeaders.length).toBeGreaterThan(10);
-
-    for (const header of ruleHeaders) {
-      const selectors: Array<string> = header
-        .split(",")
-        .map((selector: string): string => {
-          return selector.trim();
+    for (const cssFile of ["StatusPageNeutral.css", "StatusPageThemes.css"]) {
+      const cssSource: string = stripComments(
+        fs.readFileSync(path.join(STATUS_PAGE_SRC, "Styles", cssFile), "utf8"),
+      );
+      /*
+       * Strip @keyframes blocks (which are namespaced animations, not selectors)
+       * and unwrap @media wrappers so selectors inside media queries are checked
+       * with the same html[data-status-page-theme] scoping requirement.
+       */
+      const withoutKeyframes: string = cssSource.replace(
+        /@keyframes\s+[\w-]+\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g,
+        "",
+      );
+      const unwrappedMedia: string = withoutKeyframes.replace(
+        /@media[^{]+\{([\s\S]*?\})\s*\}/g,
+        "$1",
+      );
+      const ruleHeaders: Array<string> = unwrappedMedia
+        .split("}")
+        .map((block: string): string => {
+          return (block.split("{")[0] || "").trim();
         })
-        .filter((selector: string): boolean => {
-          return selector.length > 0;
+        .filter((header: string): boolean => {
+          return header.length > 0;
         });
 
-      for (const selector of selectors) {
-        // Every selector must stay scoped to public status pages so Dashboard/Accounts keep their branding.
-        if (selector.startsWith("html[data-status-page-theme]")) {
-          continue;
+      expect(ruleHeaders.length).toBeGreaterThan(10);
+
+      for (const header of ruleHeaders) {
+        const selectors: Array<string> = header
+          .split(",")
+          .map((selector: string): string => {
+            return selector.trim();
+          })
+          .filter((selector: string): boolean => {
+            return selector.length > 0;
+          });
+
+        for (const selector of selectors) {
+          // Every selector must stay scoped to public status pages so Dashboard/Accounts keep their branding.
+          if (selector.startsWith("html[data-status-page-theme]")) {
+            continue;
+          }
+          // Continuation lines inside :is(...) carry no html prefix of their own.
+          expect(header.startsWith("html[data-status-page-theme]")).toBe(true);
         }
-        // Continuation lines inside :is(...) carry no html prefix of their own.
-        expect(header.startsWith("html[data-status-page-theme]")).toBe(true);
       }
     }
   });
