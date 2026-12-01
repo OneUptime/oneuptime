@@ -1,5 +1,6 @@
-import type { AxiosResponse } from "axios";
+import type { AxiosError, AxiosResponse } from "axios";
 import apiClient from "./client";
+import { isRefusedSelect } from "./refusedSelect";
 import { toPlainText } from "../utils/text";
 import type { ColorField, NoteItem } from "./types";
 
@@ -44,6 +45,113 @@ export interface PublicNoteReachResult {
   nothingSentReason: PublicNoteReachReason | null;
   statusPageCount?: number;
   subscriberCount?: number;
+}
+
+export const INCIDENT_DECLARED_BY_HAND_KEY: string = "declaredByHand";
+
+export interface ProjectDeclareIncidentSettings {
+  isOnCallPolicyRequired: boolean;
+  isDeclaredByHandAcknowledged: boolean;
+}
+
+export const DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS: ProjectDeclareIncidentSettings =
+  {
+    isOnCallPolicyRequired: false,
+    isDeclaredByHandAcknowledged: false,
+  };
+
+export function isForbiddenError(err: unknown): boolean {
+  return (
+    Boolean(err) &&
+    typeof err === "object" &&
+    (err as AxiosError).isAxiosError === true &&
+    (err as AxiosError).response?.status === 403
+  );
+}
+
+function readEntityObject(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+
+  const obj: Record<string, unknown> = raw as Record<string, unknown>;
+  const nested: unknown = obj["data"];
+
+  if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+    return nested as Record<string, unknown>;
+  }
+
+  return obj;
+}
+
+/*
+ * Reads the project's declare-by-hand incident settings in one request
+ * (#11488 & #11137):
+ *   - requireOnCallPolicyWhenDeclaringIncident
+ *   - startIncidentsDeclaredByHandAcknowledged
+ *
+ * Older self-hosted servers reject unknown columns in `select` with 400
+ * (isRefusedSelect): fall back to selecting only the older column, and
+ * finally fail open to both false so declaring an incident is never blocked
+ * by an older server or transient read failure.
+ */
+export async function fetchProjectDeclareIncidentSettings(
+  projectId: string,
+): Promise<ProjectDeclareIncidentSettings> {
+  const url: string = `/api/project/${encodeURIComponent(projectId)}/get-item`;
+  const config: { headers: { tenantid: string } } = {
+    headers: { tenantid: projectId },
+  };
+
+  try {
+    const response: AxiosResponse = await apiClient.post(
+      url,
+      {
+        select: {
+          _id: true,
+          requireOnCallPolicyWhenDeclaringIncident: true,
+          startIncidentsDeclaredByHandAcknowledged: true,
+        },
+      },
+      config,
+    );
+
+    const row: Record<string, unknown> = readEntityObject(response.data);
+
+    return {
+      isOnCallPolicyRequired:
+        row["requireOnCallPolicyWhenDeclaringIncident"] === true,
+      isDeclaredByHandAcknowledged:
+        row["startIncidentsDeclaredByHandAcknowledged"] === true,
+    };
+  } catch (error: unknown) {
+    if (!isRefusedSelect(error)) {
+      return DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS;
+    }
+
+    try {
+      const response: AxiosResponse = await apiClient.post(
+        url,
+        {
+          select: {
+            _id: true,
+            startIncidentsDeclaredByHandAcknowledged: true,
+          },
+        },
+        config,
+      );
+
+      const row: Record<string, unknown> = readEntityObject(response.data);
+
+      return {
+        isOnCallPolicyRequired: false,
+        isDeclaredByHandAcknowledged:
+          row["startIncidentsDeclaredByHandAcknowledged"] === true,
+      };
+    } catch {
+      return DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS;
+    }
+  }
 }
 
 export interface CreateIncidentInput {
@@ -128,7 +236,12 @@ export async function createIncident(
 
   const response: AxiosResponse = await apiClient.post(
     "/api/incident",
-    { data },
+    {
+      data,
+      miscDataProps: {
+        [INCIDENT_DECLARED_BY_HAND_KEY]: true,
+      },
+    },
     {
       headers: { tenantid: projectId },
     },
