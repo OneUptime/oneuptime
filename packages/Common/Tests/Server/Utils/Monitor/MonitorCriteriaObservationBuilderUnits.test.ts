@@ -1041,6 +1041,60 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — networ
         }),
       ),
     ).toBe("Device did not answer ping (ICMP).");
+
+    /*
+     * Issue #11880: when pingResponse carries its own failureCause beside a
+     * successful (or failed) SNMP walk, surface why the ping failed instead
+     * of hiding it behind a generic sentence.
+     */
+    const okWalk: SnmpMonitorResponse = {
+      isOnline: true,
+      responseTimeInMs: 42,
+      failureCause: "",
+      oidResponses: [],
+    };
+
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpIsReachable,
+          isOnline: true,
+          failureCause: "",
+          snmpResponse: okWalk,
+          pingResponse: {
+            packetsSent: 0,
+            packetsReceived: 0,
+            packetLossPercent: 100,
+            isReachable: false,
+            failureCause: "No ICMP echo reply from 10.249.62.11 (2 sent)",
+          },
+        }),
+      ),
+    ).toBe(
+      "Device did not answer ping (ICMP): No ICMP echo reply from 10.249.62.11 (2 sent)",
+    );
+
+    // Probe-side ICMP privilege errors blame the probe, not the device.
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpIsReachable,
+          isOnline: true,
+          failureCause: "",
+          snmpResponse: okWalk,
+          pingResponse: {
+            packetsSent: 0,
+            packetsReceived: 0,
+            packetLossPercent: 100,
+            isReachable: false,
+            failureCause:
+              "ICMP ping is not usable on this probe: ping: socket: Operation not permitted",
+          },
+        }),
+      ),
+    ).toBe(
+      "The device's ping could not be sent from this probe: ICMP ping is not usable on this probe: ping: socket: Operation not permitted",
+    );
   });
 
   test("the ping's response time and loss read in milliseconds and percent", () => {

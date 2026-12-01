@@ -70722,5 +70722,7 @@
   "Runbook started": "Runbook démarré",
   "This runbook has no steps listed yet.": "Ce runbook ne comporte pas encore d’étapes.",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "Ce runbook comprend des étapes qui exécutent des commandes ou des scripts sur votre infrastructure.",
+  "ICMP Reachability": "Accessibilité ICMP",
+  "Ping Error": "Erreur de ping",
   "Looking to bring your own model for OneUptime AI?": "Vous souhaitez utiliser votre propre modèle pour OneUptime AI ?"
 }

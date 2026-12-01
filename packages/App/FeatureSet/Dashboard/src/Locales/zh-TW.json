@@ -70722,5 +70722,7 @@
   "Runbook started": "運行手冊已啟動",
   "This runbook has no steps listed yet.": "此運行手冊尚未列出任何步驟。",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "此運行手冊包含在您的基礎架構上執行命令或指令碼的步驟。",
+  "ICMP Reachability": "ICMP 可達性",
+  "Ping Error": "Ping 錯誤",
   "Looking to bring your own model for OneUptime AI?": "想為 OneUptime AI 使用自有模型？"
 }
