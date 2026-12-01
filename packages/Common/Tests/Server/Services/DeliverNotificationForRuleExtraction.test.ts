@@ -744,11 +744,13 @@ describe("UserNotificationRuleService - the deliverNotificationForRule extractio
         userCall: {
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
           userId: true,
         },
         userSms: {
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
           userId: true,
         },
         userWhatsApp: {
