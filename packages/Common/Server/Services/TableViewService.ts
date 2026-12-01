@@ -1,5 +1,6 @@
 import DatabaseService from "./DatabaseService";
 import TableView from "../../Models/DatabaseModels/TableView";
+import CountBy from "../Types/Database/CountBy";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
@@ -10,7 +11,26 @@ import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCom
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import { JSONObject } from "../../Types/JSON";
 import Permission from "../../Types/Permission";
+import PositiveNumber from "../../Types/PositiveNumber";
 import { isTableViewSharedWithProject } from "../../Types/TableView/TableViewState";
+
+const VISIBILITY_BATCH_SIZE: number = 200;
+const MAX_VISIBILITY_BATCHES: number = 50;
+
+function toNonNegativeInt(value: PositiveNumber | number | undefined): number {
+  if (value === undefined) {
+    return 0;
+  }
+
+  const numeric: number =
+    value instanceof PositiveNumber ? value.toNumber() : Number(value);
+
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return 0;
+  }
+
+  return Math.floor(numeric);
+}
 
 interface FindVisibilityCarryForward {
   addedCreatedByUserId: boolean;
@@ -18,8 +38,117 @@ interface FindVisibilityCarryForward {
 }
 
 export class Service extends DatabaseService<TableView> {
+  private rawCountByFindBy: WeakMap<FindBy<TableView>, number> = new WeakMap();
+
   public constructor() {
     super(TableView);
+  }
+
+  private needsCallerVisibilityFilter(
+    props: DatabaseCommonInteractionProps,
+  ): boolean {
+    return Boolean(!props.isRoot && !props.isMasterAdmin && props.userId);
+  }
+
+  public override async findBy(
+    findBy: FindBy<TableView>,
+  ): Promise<Array<TableView>> {
+    if (!this.needsCallerVisibilityFilter(findBy.props)) {
+      return super.findBy(findBy);
+    }
+
+    const requestedLimit: number = toNonNegativeInt(findBy.limit);
+    const requestedSkip: number = toNonNegativeInt(findBy.skip);
+
+    if (requestedLimit === 0) {
+      return [];
+    }
+
+    /*
+     * Visibility (project-shared OR created by caller) is enforced on the
+     * JSON `facets` column + `createdByUserId`. Filtering after a single
+     * SQL limit/skip silently hides views once a project accumulates more
+     * personal views across users than one page (#11894). Batch through
+     * super.findBy until we have enough visible rows to satisfy the caller's
+     * skip + limit (or reach the end of the table).
+     */
+    const neededVisible: number = requestedSkip + requestedLimit;
+    const batchSize: number = Math.max(requestedLimit, VISIBILITY_BATCH_SIZE);
+    const visible: Array<TableView> = [];
+    let rawSkip: number = 0;
+
+    for (
+      let batch: number = 0;
+      batch < MAX_VISIBILITY_BATCHES && visible.length < neededVisible;
+      batch++
+    ) {
+      const batchFindBy: FindBy<TableView> = {
+        ...findBy,
+        limit: batchSize,
+        skip: rawSkip,
+      };
+      const batchVisible: Array<TableView> = await super.findBy(batchFindBy);
+      visible.push(...batchVisible);
+
+      const rawCount: number =
+        this.rawCountByFindBy.get(batchFindBy) ?? batchVisible.length;
+
+      if (rawCount < batchSize) {
+        break;
+      }
+
+      rawSkip += batchSize;
+    }
+
+    return visible.slice(requestedSkip, neededVisible);
+  }
+
+  public override async countBy(
+    countBy: CountBy<TableView>,
+  ): Promise<PositiveNumber> {
+    if (!this.needsCallerVisibilityFilter(countBy.props)) {
+      return super.countBy(countBy);
+    }
+
+    const stopAbove: number | undefined =
+      countBy.upTo !== undefined ? countBy.upTo : undefined;
+    let visibleCount: number = 0;
+    let rawSkip: number = 0;
+
+    for (let batch: number = 0; batch < MAX_VISIBILITY_BATCHES; batch++) {
+      const batchFindBy: FindBy<TableView> = {
+        query: countBy.query,
+        select: {
+          _id: true,
+          createdByUserId: true,
+          facets: true,
+        },
+        sort: {},
+        limit: VISIBILITY_BATCH_SIZE,
+        skip: rawSkip,
+        props: countBy.props,
+        ...(countBy.useReadReplica !== undefined
+          ? { useReadReplica: countBy.useReadReplica }
+          : {}),
+      };
+      const batchVisible: Array<TableView> = await super.findBy(batchFindBy);
+      visibleCount += batchVisible.length;
+
+      if (stopAbove !== undefined && visibleCount > stopAbove) {
+        return new PositiveNumber(stopAbove + 1);
+      }
+
+      const rawCount: number =
+        this.rawCountByFindBy.get(batchFindBy) ?? batchVisible.length;
+
+      if (rawCount < VISIBILITY_BATCH_SIZE) {
+        break;
+      }
+
+      rawSkip += VISIBILITY_BATCH_SIZE;
+    }
+
+    return new PositiveNumber(visibleCount);
   }
 
   private canManageSharedViews(
@@ -83,6 +212,8 @@ export class Service extends DatabaseService<TableView> {
     if (props.isRoot || props.isMasterAdmin || !props.userId) {
       return { ...onFind, carryForward: items };
     }
+
+    this.rawCountByFindBy.set(onFind.findBy, items.length);
 
     const callerId: string = props.userId.toString();
     const visibilityMeta: FindVisibilityCarryForward | null =

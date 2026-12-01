@@ -435,6 +435,9 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
   const budgetsRoute: Route = RouteUtil.populateRouteParams(
     RouteMap[PageMap.LLM_BUDGETS] as Route,
   );
+  const llmProvidersRoute: Route = RouteUtil.populateRouteParams(
+    RouteMap[PageMap.SETTINGS_AI_LLM_PROVIDERS] as Route,
+  );
 
   /*
    * A way's path: every one stays mounted (its list keeps loading, its
@@ -544,6 +547,28 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
             ) : (
               <></>
             )}
+
+            <div
+              className="mt-4 flex flex-col gap-2 border-t border-gray-100 pt-3 text-sm text-gray-600 sm:flex-row sm:items-center sm:justify-between"
+              data-testid="llm-connect-byo-providers-note"
+            >
+              <span>
+                {translator.translateText(
+                  "Looking to bring your own model for OneUptime AI?",
+                )}
+              </span>
+              <button
+                type="button"
+                data-testid="llm-connect-byo-providers-link"
+                onClick={() => {
+                  Navigation.navigate(llmProvidersRoute);
+                }}
+                className="inline-flex flex-shrink-0 items-center gap-1 self-start font-medium text-indigo-600 hover:text-indigo-700 sm:self-auto"
+              >
+                {translator.translateText("Open LLM Providers")}
+                <Icon icon={IconProp.ChevronRight} className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </Card>
 

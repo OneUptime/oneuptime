@@ -70721,5 +70721,6 @@
   "Review the steps this runbook will run before starting it.": "시작하기 전에 이 런북이 실행할 단계를 검토하세요.",
   "Runbook started": "런북이 시작되었습니다",
   "This runbook has no steps listed yet.": "이 런북에는 아직 등록된 단계가 없습니다.",
-  "This runbook includes steps that run commands or scripts on your infrastructure.": "이 런북에는 인프라에서 명령이나 스크립트를 실행하는 단계가 포함되어 있습니다."
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "이 런북에는 인프라에서 명령이나 스크립트를 실행하는 단계가 포함되어 있습니다.",
+  "Looking to bring your own model for OneUptime AI?": "OneUptime AI에 자체 모델을 연결하시겠습니까?"
 }

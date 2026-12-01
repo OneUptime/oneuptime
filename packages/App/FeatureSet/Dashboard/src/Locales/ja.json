@@ -70721,5 +70721,6 @@
   "Review the steps this runbook will run before starting it.": "開始する前に、この Runbook が実行するステップを確認してください。",
   "Runbook started": "Runbook を開始しました",
   "This runbook has no steps listed yet.": "この Runbook にはまだステップが登録されていません。",
-  "This runbook includes steps that run commands or scripts on your infrastructure.": "この Runbook にはインフラストラクチャ上でコマンドやスクリプトを実行するステップが含まれています。"
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "この Runbook にはインフラストラクチャ上でコマンドやスクリプトを実行するステップが含まれています。",
+  "Looking to bring your own model for OneUptime AI?": "OneUptime AI に独自のモデルを利用しますか？"
 }

@@ -70721,5 +70721,6 @@
   "Review the steps this runbook will run before starting it.": "Gennemgå de trin, som denne runbook vil køre, før du starter den.",
   "Runbook started": "Runbook startet",
   "This runbook has no steps listed yet.": "Denne runbook har ingen trin angivet endnu.",
-  "This runbook includes steps that run commands or scripts on your infrastructure.": "Denne runbook indeholder trin, der kører kommandoer eller scripts på din infrastruktur."
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Denne runbook indeholder trin, der kører kommandoer eller scripts på din infrastruktur.",
+  "Looking to bring your own model for OneUptime AI?": "Vil du bruge din egen model til OneUptime AI?"
 }

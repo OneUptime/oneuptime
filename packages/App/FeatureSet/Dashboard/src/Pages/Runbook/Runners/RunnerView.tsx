@@ -74,6 +74,7 @@ const RunnerView: FunctionComponent<PageComponentProps> = (
 ): ReactElement => {
   const [modelId] = useState<ObjectID>(Navigation.getLastParamAsObjectID());
   const [agentKey, setAgentKey] = useState<string | null>(null);
+  const [detailRefresher, setDetailRefresher] = useState<boolean>(false);
   const [isRunnerLoaded, setIsRunnerLoaded] = useState<boolean>(false);
   /*
    * What the edit form leaves out: on a Runner the Kubernetes agent chart
@@ -304,6 +305,7 @@ const RunnerView: FunctionComponent<PageComponentProps> = (
     <Fragment>
       <CardModelDetail<Runner>
         name="Runner Details"
+        refresher={detailRefresher}
         cardProps={{
           title: "Runner Details",
           /*
@@ -672,8 +674,11 @@ const RunnerView: FunctionComponent<PageComponentProps> = (
 
       <ResetObjectID<Runner>
         modelType={Runner}
-        onUpdateComplete={async () => {
-          Navigation.reload();
+        onUpdateComplete={(updatedKey: ObjectID) => {
+          setAgentKey(updatedKey.toString());
+          setDetailRefresher((prev: boolean) => {
+            return !prev;
+          });
         }}
         fieldName={"key"}
         title={"Reset Runner Key"}

@@ -70721,5 +70721,6 @@
   "Review the steps this runbook will run before starting it.": "Vérifiez les étapes que ce runbook exécutera avant de le démarrer.",
   "Runbook started": "Runbook démarré",
   "This runbook has no steps listed yet.": "Ce runbook ne comporte pas encore d’étapes.",
-  "This runbook includes steps that run commands or scripts on your infrastructure.": "Ce runbook comprend des étapes qui exécutent des commandes ou des scripts sur votre infrastructure."
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Ce runbook comprend des étapes qui exécutent des commandes ou des scripts sur votre infrastructure.",
+  "Looking to bring your own model for OneUptime AI?": "Vous souhaitez utiliser votre propre modèle pour OneUptime AI ?"
 }

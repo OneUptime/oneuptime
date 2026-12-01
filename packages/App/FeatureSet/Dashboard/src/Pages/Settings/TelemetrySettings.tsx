@@ -22,7 +22,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import Project from "Common/Models/DatabaseModels/Project";
@@ -183,7 +183,7 @@ const TelemetrySettings: FunctionComponent<PageComponentProps> = (
           },
         ]}
         onSaveSuccess={() => {
-          Navigation.reload();
+          Toast.success(translator.translateText("Saved") || "Saved");
         }}
         modelDetailProps={{
           modelType: Project,

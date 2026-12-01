@@ -1,6 +1,8 @@
 import { describe, expect, jest, test } from "@jest/globals";
 import TableView from "../../../Models/DatabaseModels/TableView";
+import DatabaseService from "../../../Server/Services/DatabaseService";
 import { Service as TableViewServiceClass } from "../../../Server/Services/TableViewService";
+import CountBy from "../../../Server/Types/Database/CountBy";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
 import FindBy from "../../../Server/Types/Database/FindBy";
@@ -12,6 +14,7 @@ import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedExcept
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import PositiveNumber from "../../../Types/PositiveNumber";
 import {
   TABLE_VIEW_SEARCH_KEY,
   TABLE_VIEW_SHARED_KEY,
@@ -390,5 +393,110 @@ describe("TableViewService visibility and ownership enforcement", () => {
     ).resolves.toBeDefined();
 
     findHeldRowsSpy.mockRestore();
+  });
+
+  test("findBy and countBy paginate across visibility batches so caller views past hidden rows are never lost (#11894)", async () => {
+    const aliceProps: DatabaseCommonInteractionProps = makeProps(ALICE_ID, [
+      Permission.ProjectMember,
+    ]);
+
+    // 250 personal views by Bob followed by 3 visible views (2 Alice personal + 1 Bob shared).
+    const allRows: Array<TableView> = [];
+    for (let i: number = 0; i < 250; i++) {
+      allRows.push(
+        makeView({
+          id: `bob-${i}`,
+          name: `Bob View ${i}`,
+          createdByUserId: BOB_ID,
+        }),
+      );
+    }
+    allRows.push(
+      makeView({
+        id: "alice-1",
+        name: "Alice First",
+        createdByUserId: ALICE_ID,
+      }),
+      makeView({
+        id: "shared-1",
+        name: "Team Shared",
+        createdByUserId: BOB_ID,
+        shared: true,
+      }),
+      makeView({
+        id: "alice-2",
+        name: "Alice Second",
+        createdByUserId: ALICE_ID,
+      }),
+    );
+
+    const superFindBySpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DatabaseService.prototype, "findBy")
+      .mockImplementation(async (arg: unknown): Promise<Array<TableView>> => {
+        const call: FindBy<TableView> = arg as FindBy<TableView>;
+        const before: OnFind<TableView> =
+          await internalService.onBeforeFind(call);
+        const start: number = Number(call.skip || 0);
+        const take: number = Number(call.limit || 0);
+        const slice: Array<TableView> = allRows
+          .slice(start, start + take)
+          .map((row: TableView) => {
+            return makeView({
+              id: row._id?.toString() || "",
+              name: row.name || "",
+              createdByUserId: row.createdByUserId!,
+              shared: isTableViewSharedWithProject(row),
+            });
+          });
+        const after: OnFind<TableView> = await internalService.onFindSuccess(
+          before,
+          slice,
+        );
+        return after.carryForward as Array<TableView>;
+      });
+
+    try {
+      const page1: Array<TableView> = await service.findBy({
+        query: { tableId: "monitors" },
+        select: { _id: true, name: true },
+        limit: 2,
+        skip: 0,
+        props: aliceProps,
+      });
+      expect(
+        page1.map((v: TableView) => {
+          return v.name;
+        }),
+      ).toEqual(["Alice First", "Team Shared"]);
+
+      const page2: Array<TableView> = await service.findBy({
+        query: { tableId: "monitors" },
+        select: { _id: true, name: true },
+        limit: 2,
+        skip: 2,
+        props: aliceProps,
+      });
+      expect(
+        page2.map((v: TableView) => {
+          return v.name;
+        }),
+      ).toEqual(["Alice Second"]);
+
+      const countArg: CountBy<TableView> = {
+        query: { tableId: "monitors" },
+        props: aliceProps,
+      };
+      const visibleCount: PositiveNumber = await service.countBy(countArg);
+      expect(visibleCount.toNumber()).toBe(3);
+
+      const cappedCount: PositiveNumber = await service.countBy({
+        query: { tableId: "monitors" },
+        props: aliceProps,
+        upTo: 2,
+      });
+      expect(cappedCount.toNumber()).toBe(3);
+    } finally {
+      superFindBySpy.mockRestore();
+    }
   });
 });

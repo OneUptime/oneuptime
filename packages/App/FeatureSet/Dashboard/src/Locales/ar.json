@@ -70721,5 +70721,6 @@
   "Review the steps this runbook will run before starting it.": "راجع الخطوات التي سينفذها دليل التشغيل هذا قبل بدئه.",
   "Runbook started": "تم بدء دليل التشغيل",
   "This runbook has no steps listed yet.": "لا توجد خطوات مدرجة في دليل التشغيل هذا بعد.",
-  "This runbook includes steps that run commands or scripts on your infrastructure.": "يتضمن دليل التشغيل هذا خطوات تنفذ أوامر أو نصوصًا برمجية على بنيتك التحتية."
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "يتضمن دليل التشغيل هذا خطوات تنفذ أوامر أو نصوصًا برمجية على بنيتك التحتية.",
+  "Looking to bring your own model for OneUptime AI?": "هل تريد استخدام نموذجك الخاص مع OneUptime AI؟"
 }
