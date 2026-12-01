@@ -915,6 +915,35 @@ export default class MonitorAlert {
             ),
           });
 
+          if (!text.title.trim()) {
+            /*
+             * AlertService requires a non-blank title. Throwing here would fail
+             * the entire probe/telemetry ingest or stale-poll job — retrying
+             * forever over a misconfiguration the worker cannot fix (such as a
+             * recovery criteria left with Create Alerts enabled and an empty
+             * title). Skip this alert and log instead, matching missing severity.
+             */
+            logger.error(
+              `${input.monitor.id?.toString()} - Cannot create alert: rendered alert title is blank for criteria "${
+                input.criteriaInstance.data?.name
+              }". Skipping alert creation.`,
+            );
+
+            input.evaluationSummary?.events.push({
+              type: "alert-skipped",
+              ...EvaluationEventSeries.of(seriesFingerprint),
+              ...EvaluationEventText.from({
+                title: translatableSentence("Alert creation skipped"),
+                message: translatableSentence(
+                  "Skipped creating an alert because the alert title is blank.",
+                ),
+              }),
+              relatedCriteriaId: input.criteriaInstance.data?.id,
+              at: OneUptimeDate.getCurrentDate(),
+            });
+            continue;
+          }
+
           alert.title = text.title;
           alert.description = text.description;
 

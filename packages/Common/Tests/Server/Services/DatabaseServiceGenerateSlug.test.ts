@@ -153,6 +153,17 @@ describe("DatabaseService.generateSlug — the slug comes from the column the mo
     expect(slug!.startsWith("database-connection-failure")).toBe(false);
   });
 
+  test("a whitespace-only source column falls back to a unique random slug rather than an empty string", () => {
+    const incident: Incident = new Incident();
+    incident.title = "   \t\n  ";
+
+    const slug: string | undefined = slugFor(Incident, incident);
+
+    expect(slug).toBeDefined();
+    expect(slug).not.toBe("");
+    expect(slug).toMatch(/^[a-z0-9-]+-[\d]{10}$/);
+  });
+
   /*
    * Incident.title is varchar(500) against a varchar(100) slug, so pointing
    * the decorator at it is only safe because generateSlug clamps to the

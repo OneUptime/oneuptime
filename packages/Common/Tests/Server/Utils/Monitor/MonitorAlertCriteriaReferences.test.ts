@@ -25,6 +25,7 @@ import MonitorAlert from "../../../../Server/Utils/Monitor/MonitorAlert";
 import MonitorResourceContextUtil from "../../../../Server/Utils/Monitor/MonitorResourceContext";
 import Dictionary from "../../../../Types/Dictionary";
 import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
+import MonitorEvaluationSummary from "../../../../Types/Monitor/MonitorEvaluationSummary";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
@@ -379,4 +380,59 @@ describe("MonitorAlert drops criteria references the project cannot use", () => 
     expect(policyLookup).not.toHaveBeenCalled();
     expect(labelLookup).not.toHaveBeenCalled();
   });
+
+  it.each(["", "   ", "\n\t  "])(
+    "skips creating an alert without throwing when the rendered title is blank (%j)",
+    async (blankTitle: string) => {
+      const instance: MonitorCriteriaInstance = criteriaInstance({});
+      instance.data!.alerts = [
+        {
+          id: "blank-alert-template",
+          title: blankTitle,
+          description: "Recovery criteria left with Create Alerts enabled.",
+          alertSeverityId: SEVERITY_ID,
+          autoResolveAlert: false,
+        },
+        {
+          id: "valid-alert-template",
+          title: "Latency is still high",
+          description: "Follow-up alert with a valid title.",
+          alertSeverityId: SEVERITY_ID,
+          autoResolveAlert: false,
+        },
+      ];
+
+      const evaluationSummary: MonitorEvaluationSummary = {
+        evaluatedAt: new Date("2026-09-23T03:33:00.000Z"),
+        criteriaResults: [],
+        events: [],
+      };
+
+      await MonitorAlert.criteriaMetCreateAlertsAndUpdateMonitorStatus({
+        criteriaInstance: instance,
+        monitor: monitor(),
+        dataToProcess: dataToProcess,
+        rootCause: "Latency is above 1s",
+        autoResolveCriteriaInstanceIdAlertIdsDictionary: NO_AUTO_RESOLVE,
+        evaluationSummary: evaluationSummary,
+        props: {},
+      });
+
+      expect(createdAlerts).toHaveLength(1);
+      expect(createdAlerts[0]!.title).toBe("Latency is still high");
+      expect(
+        JSON.stringify((logger.error as unknown as jest.Mock).mock.calls),
+      ).toContain("rendered alert title is blank");
+      expect(evaluationSummary.events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "alert-skipped",
+            title: "Alert creation skipped",
+            message:
+              "Skipped creating an alert because the alert title is blank.",
+          }),
+        ]),
+      );
+    },
+  );
 });

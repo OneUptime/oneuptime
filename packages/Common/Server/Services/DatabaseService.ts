@@ -3478,9 +3478,16 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
 
     const source: JSONValue = (createBy.data as any)[slugifyColumn];
+    /*
+     * Treat whitespace-only sources the same as unset so Slug.getSlug falls
+     * back to a unique random slug instead of returning "" and colliding on a
+     * unique slug index.
+     */
+    const sourceText: string | null =
+      source && String(source).trim() ? String(source) : null;
 
     (createBy.data as any)[saveSlugToColumn] = Slug.getSlug(
-      source ? String(source) : null,
+      sourceText,
       this.getMaxLengthOfColumn(saveSlugToColumn),
     );
 
