@@ -6,6 +6,7 @@ import OnCallReadinessService, {
   ReadinessMethodType,
 } from "../../../Server/Services/OnCallReadinessService";
 import MailService from "../../../Server/Services/MailService";
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import UserCallService from "../../../Server/Services/UserCallService";
@@ -111,6 +112,7 @@ let smsMethodId: ObjectID;
 let teamMemberFindOneBy: jest.SpyInstance;
 let mailSpy: jest.SpyInstance;
 let clearCacheSpy: jest.SpyInstance;
+let allowUnverifiedAdminPhoneSpy: jest.SpyInstance;
 
 let emailFindBy: jest.SpyInstance;
 let smsFindBy: jest.SpyInstance;
@@ -298,6 +300,10 @@ beforeEach(() => {
     .mockImplementation((): void => {
       return undefined;
     });
+
+  allowUnverifiedAdminPhoneSpy = jest
+    .spyOn(GlobalConfigService, "getAllowUnverifiedAdminPhoneNotifications")
+    .mockResolvedValue(false);
 
   const owner: User = new User();
   owner._id = targetUserId.toString();
@@ -1215,5 +1221,132 @@ describe("the mail cannot break the write", () => {
      */
     expect(created.methodId).toBeDefined();
     expect(smsCreate).toHaveBeenCalled();
+  });
+});
+
+describe("admin provenance, self-hosted opt-in policy, and method replacement", () => {
+  test("stamps isAddedByAdmin and createdByUserId while leaving isVerified false", async () => {
+    smsFindBy.mockResolvedValue([] as never);
+
+    const created: AdminNotificationMethodView =
+      await UserNotificationMethodAdminService.addMethodForUser({
+        projectId: projectId,
+        targetUserId: targetUserId,
+        actorUserId: actorUserId,
+        methodType: "SMS",
+        value: RAW_PHONE,
+        props: props(),
+      });
+
+    const createdRow: UserSMS = (
+      smsCreate.mock.calls[0]![0] as { data: UserSMS }
+    ).data;
+    expect(createdRow.isAddedByAdmin).toBe(true);
+    expect(createdRow.createdByUserId?.toString()).toBe(actorUserId.toString());
+    expect(createdRow.isVerified).not.toBe(true);
+    expect(created.isAddedByAdmin).toBe(true);
+    expect(created.isVerified).toBe(false);
+    expect(created.isUsableUnverified).toBe(false);
+    expectNothingRawIn(created);
+  });
+
+  test("marks unverified admin-added SMS usable only when self-hosted policy is enabled, never self-added rows", async () => {
+    allowUnverifiedAdminPhoneSpy.mockResolvedValue(true);
+
+    const adminAddedRow: UserSMS = buildSmsRow();
+    adminAddedRow.isAddedByAdmin = true;
+    adminAddedRow.isVerified = false;
+
+    const selfAddedRow: UserSMS = new UserSMS();
+    selfAddedRow._id = ObjectID.generate().toString();
+    selfAddedRow.projectId = projectId;
+    selfAddedRow.userId = targetUserId;
+    selfAddedRow.phone = new Phone("+14155559999");
+    selfAddedRow.isAddedByAdmin = false;
+    selfAddedRow.isVerified = false;
+
+    smsFindBy.mockResolvedValue([adminAddedRow, selfAddedRow] as never);
+
+    const methods: Array<AdminNotificationMethodView> =
+      await UserNotificationMethodAdminService.listMethodsForUser({
+        projectId: projectId,
+        targetUserId: targetUserId,
+      });
+
+    const smsViews: Array<AdminNotificationMethodView> = methods.filter(
+      (m: AdminNotificationMethodView) => {
+        return m.methodType === ReadinessMethodType.SMS;
+      },
+    );
+
+    expect(smsViews).toHaveLength(2);
+    expect(smsViews[0]!.isAddedByAdmin).toBe(true);
+    expect(smsViews[0]!.isVerified).toBe(false);
+    expect(smsViews[0]!.isUsableUnverified).toBe(true);
+
+    expect(smsViews[1]!.isAddedByAdmin).toBe(false);
+    expect(smsViews[1]!.isVerified).toBe(false);
+    expect(smsViews[1]!.isUsableUnverified).toBe(false);
+  });
+
+  test("replaceMethodForUser creates replacement, repoints existing rules before deleting old row, emails owner, and masks output", async () => {
+    const newPhone: string = "+14155557777";
+    const replacementId: ObjectID = ObjectID.generate();
+
+    smsFindOneBy.mockResolvedValue(buildSmsRow() as never);
+    smsFindBy.mockResolvedValue([] as never);
+    smsCreate.mockImplementation(async (args: { data: UserSMS }) => {
+      const row: UserSMS = args.data;
+      row._id = replacementId.toString();
+      return row;
+    });
+
+    const ruleUpdateSpy: jest.SpyInstance = jest
+      .spyOn(UserNotificationRuleService, "updateBy")
+      .mockResolvedValue(undefined as never);
+
+    const replaced: AdminNotificationMethodView =
+      await UserNotificationMethodAdminService.replaceMethodForUser({
+        projectId: projectId,
+        targetUserId: targetUserId,
+        actorUserId: actorUserId,
+        methodType: "SMS",
+        methodId: smsMethodId,
+        value: newPhone,
+        props: props(),
+      });
+
+    expect(replaced.methodId.toString()).toBe(replacementId.toString());
+    expect(replaced.isVerified).toBe(false);
+    expect(replaced.isAddedByAdmin).toBe(true);
+    expect(everyStringIn(replaced).join(" || ")).not.toContain(newPhone);
+    expectNothingRawIn(replaced);
+
+    // Rules were repointed from old methodId to new replacementId before old row deletion.
+    expect(ruleUpdateSpy).toHaveBeenCalledTimes(1);
+    const repointArgs: any = ruleUpdateSpy.mock.calls[0]![0];
+    expect(repointArgs.query.projectId.toString()).toBe(projectId.toString());
+    expect(repointArgs.query.userId.toString()).toBe(targetUserId.toString());
+    expect(repointArgs.query.userSmsId.toString()).toBe(smsMethodId.toString());
+    expect(repointArgs.data.userSmsId.toString()).toBe(
+      replacementId.toString(),
+    );
+
+    expect(smsDelete).toHaveBeenCalledTimes(1);
+    expect(
+      ruleUpdateSpy.mock.invocationCallOrder[0]! <
+        smsDelete.mock.invocationCallOrder[0]!,
+    ).toBe(true);
+
+    // Flush the fire-and-forget owner notification email promise.
+    await new Promise((resolve: (value: unknown) => void) => {
+      setTimeout(resolve, 10);
+    });
+
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+    const mailArgs: any = mailSpy.mock.calls[0]![0];
+    expect(mailArgs.subject).toContain("updated");
+    expect(mailArgs.vars.message).not.toContain(newPhone);
+    expect(mailArgs.vars.message).not.toContain(RAW_PHONE);
   });
 });

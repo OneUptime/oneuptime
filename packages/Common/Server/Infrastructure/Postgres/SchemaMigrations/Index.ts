@@ -1256,6 +1256,7 @@ import { AddStatusPageVisualTheme1809188190000 } from "./1809188190000-AddStatus
 import { AddStatusPageGroupStatusAggregation1809188200000 } from "./1809188200000-AddStatusPageGroupStatusAggregation";
 import { AddMemberOnboardingConfigAndState1809188300000 } from "./1809188300000-AddMemberOnboardingConfigAndState";
 import { AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488 } from "./1809188311488-AddProjectRequireOnCallPolicyWhenDeclaringIncident";
+import { AddAdminUserProfileAndPhoneVerificationPolicy1809188400000 } from "./1809188400000-AddAdminUserProfileAndPhoneVerificationPolicy";
 
 export default [
   InitialMigration,
@@ -2516,4 +2517,5 @@ export default [
   AddStatusPageGroupStatusAggregation1809188200000,
   AddMemberOnboardingConfigAndState1809188300000,
   AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488,
+  AddAdminUserProfileAndPhoneVerificationPolicy1809188400000,
 ];

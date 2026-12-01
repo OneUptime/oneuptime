@@ -109,6 +109,7 @@ import OneUptimeDate from "../../Types/Date";
 import crypto from "crypto";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
 import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
+import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 
 // The server's two limits for each kind of resolved record (issue #6941).
 export interface ResolvedRecordRetentionLimitColumns {
@@ -438,6 +439,14 @@ export class Service extends DatabaseService<Model> {
     new InMemoryTTLCache(1);
   // As pushNotificationsTurnedOffGeneration, for sign-in links.
   private magicLinkLoginTurnedOffGeneration: number = 0;
+  /*
+   * This server's copy of whether unverified admin-added phone numbers may
+   * receive SMS/call alerts on a self-hosted install
+   * (GlobalConfig.allowUnverifiedAdminPhoneNotifications). Dropped on update.
+   */
+  private unverifiedAdminPhoneNotificationsCache: InMemoryTTLCache<boolean> =
+    new InMemoryTTLCache(1);
+  private unverifiedAdminPhoneNotificationsGeneration: number = 0;
 
   public constructor() {
     super(Model);
@@ -549,6 +558,51 @@ export class Service extends DatabaseService<Model> {
   public forgetPushNotificationsTurnedOff(): void {
     this.pushNotificationsTurnedOffGeneration++;
     this.pushNotificationsTurnedOffCache.clear();
+  }
+
+  /*
+   * Whether SMS and call notifications may be sent to unverified phone numbers
+   * added by an administrator (issue #11265). Always false on OneUptime Cloud
+   * (IsBillingEnabled), regardless of any value stored in GlobalConfig.
+   */
+  @CaptureSpan()
+  public async getAllowUnverifiedAdminPhoneNotifications(
+    isBillingEnabled: boolean = IsBillingEnabled,
+  ): Promise<boolean> {
+    if (isBillingEnabled) {
+      return false;
+    }
+
+    const key: string = "global";
+    const cached: boolean | undefined =
+      this.unverifiedAdminPhoneNotificationsCache.get(key);
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const generation: number = this.unverifiedAdminPhoneNotificationsGeneration;
+
+    const config: Model | null = await this.findOneBy({
+      query: {},
+      select: { allowUnverifiedAdminPhoneNotifications: true },
+      props: { isRoot: true },
+    });
+
+    const value: boolean = Boolean(
+      config?.allowUnverifiedAdminPhoneNotifications,
+    );
+
+    if (generation === this.unverifiedAdminPhoneNotificationsGeneration) {
+      this.unverifiedAdminPhoneNotificationsCache.set(key, value, 10_000);
+    }
+
+    return value;
+  }
+
+  public forgetAllowUnverifiedAdminPhoneNotifications(): void {
+    this.unverifiedAdminPhoneNotificationsGeneration++;
+    this.unverifiedAdminPhoneNotificationsCache.clear();
   }
 
   /*
@@ -2095,6 +2149,23 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Allowing SMS and voice call delivery to unverified admin-added phone
+   * numbers is only offered on self-hosted installations (never OneUptime
+   * Cloud with shared Twilio gateways).
+   */
+  private assertUnverifiedAdminPhoneNotificationsOffered(
+    data: CreateBy<Model>["data"] | UpdateBy<Model>["data"],
+  ): void {
+    const value: unknown = (
+      data as { allowUnverifiedAdminPhoneNotifications?: unknown }
+    ).allowUnverifiedAdminPhoneNotifications;
+
+    if (value === true && IsBillingEnabled) {
+      throw new BadDataException(ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE);
+    }
+  }
+
+  /*
    * What the server's Twilio account is used for (calls and SMS, SMS only
    * or calls only - Types/CallAndSMS/TwilioConfigUse) must be one of the
    * uses.
@@ -2373,6 +2444,7 @@ export class Service extends DatabaseService<Model> {
     this.assertTwilioUseIsValid(createBy.data);
     this.assertTwilioCallVoiceIsValid(createBy.data);
     this.assertProjectCallVoicesAreOffered(createBy.data);
+    this.assertUnverifiedAdminPhoneNotificationsOffered(createBy.data);
     this.assertCallAndSmsProviderIsValid(createBy.data);
     Service.assertSessionLengthsAreValid(createBy.data);
     Service.applyTelemetryIngestionBudgetRules(
@@ -2432,6 +2504,7 @@ export class Service extends DatabaseService<Model> {
     this.assertTwilioUseIsValid(updateBy.data);
     this.assertTwilioCallVoiceIsValid(updateBy.data);
     this.assertProjectCallVoicesAreOffered(updateBy.data);
+    this.assertUnverifiedAdminPhoneNotificationsOffered(updateBy.data);
     await this.assertTwilioNumbersKeptForUse(updateBy);
     this.assertCallAndSmsProviderIsValid(updateBy.data);
     Service.assertSessionLengthsAreValid(updateBy.data);
@@ -2733,6 +2806,28 @@ export class Service extends DatabaseService<Model> {
         .disableMagicLinkLogin !== undefined
     ) {
       this.forgetMagicLinkLoginTurnedOff();
+    }
+
+    if (
+      (
+        onUpdate.updateBy.data as {
+          allowUnverifiedAdminPhoneNotifications?: unknown;
+        }
+      ).allowUnverifiedAdminPhoneNotifications !== undefined
+    ) {
+      this.forgetAllowUnverifiedAdminPhoneNotifications();
+      const isAllowed: boolean = Boolean(
+        (
+          onUpdate.updateBy.data as {
+            allowUnverifiedAdminPhoneNotifications?: unknown;
+          }
+        ).allowUnverifiedAdminPhoneNotifications,
+      );
+      logger.info(
+        `GlobalConfig.allowUnverifiedAdminPhoneNotifications set to ${isAllowed} by ${
+          onUpdate.updateBy.props.userId?.toString() || "system"
+        }.`,
+      );
     }
 
     /*

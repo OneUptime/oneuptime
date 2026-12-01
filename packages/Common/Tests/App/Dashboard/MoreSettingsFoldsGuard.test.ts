@@ -222,6 +222,12 @@ const COVERED: Record<string, Coverage> = {
     suites: [MORE_SETTINGS_ONE_CARD, "WorkflowRunAsSettings.test.tsx"],
     drawnBy: "Pages/Workflow/View/Settings",
   },
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/Index.tsx":
+    {
+      suites: ["AdminCallSmsMoreSettings.test.tsx"],
+      drawnBy: "Pages/Settings/CallSMS/Index",
+      suitesDir: "packages/Common/Tests/App/AdminDashboard",
+    },
   "ee/AdminDashboard/SessionLength/SessionLengthSettingsPage.tsx": {
     suites: ["SessionLength/SessionLengthSettingsPage.test.tsx"],
     drawnBy: "AdminDashboard/SessionLength/SessionLengthSettingsPage",

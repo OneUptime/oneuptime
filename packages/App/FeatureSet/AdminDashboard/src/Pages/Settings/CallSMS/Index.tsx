@@ -4,6 +4,12 @@ import DashboardSideMenu from "../SideMenu";
 import CallAndSmsGatewayCard from "./CallAndSmsGatewayCard";
 import CallVoiceCard from "./CallVoiceCard";
 import ProjectCallVoicesCard from "./ProjectCallVoicesCard";
+import UnverifiedAdminPhonePolicyCard, {
+  UNVERIFIED_ADMIN_PHONE_POLICY_COPY,
+} from "./UnverifiedAdminPhonePolicyCard";
+import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
+import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
+import { BILLING_ENABLED } from "Common/UI/Config";
 import ServerTwilioEnvironmentCard, {
   ServerTwilioEnvironmentLoadingCard,
   ServerTwilioEnvironmentUnusedAlert,
@@ -34,7 +40,7 @@ import { PHONE_NUMBER_LIST_EXAMPLE } from "Common/Types/CallAndSMS/TwilioPhoneNu
 import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 /*
@@ -82,6 +88,10 @@ const usedFor: (
 
 const Settings: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
+  const [
+    allowUnverifiedAdminPhoneNotifications,
+    setAllowUnverifiedAdminPhoneNotifications,
+  ] = useState<boolean>(false);
   // Where SMS and calls stand, for the test card, read again after a save.
   const checklist: UseServerSetupChecklistResult = useServerSetupChecklist();
   /*
@@ -447,6 +457,28 @@ const Settings: FunctionComponent = (): ReactElement => {
        * the switch is drawn locked. Not on OneUptime Cloud.
        */}
       <ProjectCallVoicesCard environment={twilioEnvironment} />
+
+      {!BILLING_ENABLED ? (
+        <AdvancedPageSection
+          dataTestId="call-sms-more-settings"
+          description="Optional self-hosted delivery policies for administrator-entered phone numbers."
+          items={[
+            foldedSectionItem(UNVERIFIED_ADMIN_PHONE_POLICY_COPY.cardTitle, {
+              isSet: allowUnverifiedAdminPhoneNotifications,
+              value: "On",
+              translateValue: true,
+            }),
+          ]}
+        >
+          <UnverifiedAdminPhonePolicyCard
+            onChange={(isOn: boolean): void => {
+              setAllowUnverifiedAdminPhoneNotifications(isOn);
+            }}
+          />
+        </AdvancedPageSection>
+      ) : (
+        <></>
+      )}
     </Page>
   );
 };

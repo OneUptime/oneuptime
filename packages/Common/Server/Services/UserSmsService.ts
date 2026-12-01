@@ -3,6 +3,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete } from "../Types/Database/Hooks";
 import DatabaseService from "./DatabaseService";
+import GlobalConfigService from "./GlobalConfigService";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectService from "./ProjectService";
 import SmsService from "./SmsService";
@@ -164,18 +165,24 @@ export class Service extends DatabaseService<Model> {
     createdItem: Model,
   ): Promise<Model> {
     if (!createdItem.isVerified) {
-      /*
-       * The first code, or no number: one whose code could not be sent is
-       * taken out again and the add is refused with the reason.
-       */
-      await ChannelVerification.sendFirstCodeOrRemoveItem({
-        service: this,
-        itemId: createdItem.id!,
-        item: createdItem,
-        issueAndSend: async (): Promise<void> => {
-          await this.issueAndSendVerificationCode(createdItem);
-        },
-      });
+      const skipMandatoryVerificationCode: boolean =
+        Boolean(createdItem.isAddedByAdmin) &&
+        (await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications());
+
+      if (!skipMandatoryVerificationCode) {
+        /*
+         * The first code, or no number: one whose code could not be sent is
+         * taken out again and the add is refused with the reason.
+         */
+        await ChannelVerification.sendFirstCodeOrRemoveItem({
+          service: this,
+          itemId: createdItem.id!,
+          item: createdItem,
+          issueAndSend: async (): Promise<void> => {
+            await this.issueAndSendVerificationCode(createdItem);
+          },
+        });
+      }
     }
 
     return createdItem;

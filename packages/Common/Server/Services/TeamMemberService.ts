@@ -41,7 +41,10 @@ import TeamPermissionService from "./TeamPermissionService";
 import TeamService from "./TeamService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import UserCallService from "./UserCallService";
+import UserSmsService from "./UserSmsService";
 import UserService from "./UserService";
+import CallerPermission from "../Utils/Permission/CallerPermission";
 import { AccountsRoute } from "../../ServiceRoute";
 import Hostname from "../../Types/API/Hostname";
 import Protocol from "../../Types/API/Protocol";
@@ -74,6 +77,7 @@ import {
 } from "../../Types/Team/ResendInvitation";
 import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
 import ObjectID from "../../Types/ObjectID";
+import Phone from "../../Types/Phone";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import ProjectCountLimit from "../Utils/Database/ProjectCountLimit";
 import PositiveNumber from "../../Types/PositiveNumber";
@@ -82,6 +86,8 @@ import Project from "../../Models/DatabaseModels/Project";
 import Team from "../../Models/DatabaseModels/Team";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
 import User from "../../Models/DatabaseModels/User";
+import UserCall from "../../Models/DatabaseModels/UserCall";
+import UserSMS from "../../Models/DatabaseModels/UserSMS";
 import OnCallDutyPolicyTimeLogService from "./OnCallDutyPolicyTimeLogService";
 import OneUptimeDate from "../../Types/Date";
 import ProjectSCIMService from "./ProjectSCIMService";
@@ -231,6 +237,13 @@ export interface TeamMemberCreateCarryForward {
   invitationWindow: InvitationEmailWindowClaim | null;
   // Set once onCreateSuccess has started the email: nothing is given back after.
   isSending: boolean;
+  // Optional on-call phone supplied at invite time (staged only for brand-new or accepted members).
+  stagedOnCallPhone?:
+    | {
+        phone: Phone;
+        isNewUser: boolean;
+      }
+    | undefined;
 }
 
 /*
@@ -623,6 +636,13 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
         ? new Email(createBy.miscDataProps["email"] as string)
         : null;
 
+    const rawInvitedPhone: unknown = createBy.miscDataProps?.["phone"];
+    const trimmedInvitedPhone: string =
+      typeof rawInvitedPhone === "string" ? rawInvitedPhone.trim() : "";
+    const invitedPhone: Phone | null = trimmedInvitedPhone
+      ? new Phone(trimmedInvitedPhone)
+      : null;
+
     const userWithInvitedEmail: User | null = invitedEmail
       ? await UserService.findOneBy({
           query: {
@@ -865,6 +885,8 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
           user = await UserService.createByEmail({
             email: invitedEmail,
             name: nameValue ? new Name(nameValue) : undefined,
+            companyPhoneNumber: invitedPhone || undefined,
+            isCompanyPhoneNumberAddedByAdmin: Boolean(invitedPhone),
             // Record who invited this brand-new user, so it can be surfaced later.
             createdByUserId: createBy.props.userId,
             props: {
@@ -1015,6 +1037,13 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
        * request (sendPlannedInvitation, #10180) - and the name an account
        * nobody has claimed takes.
        */
+      if (invitedPhone) {
+        carryForward.stagedOnCallPhone = {
+          phone: invitedPhone,
+          isNewUser: isNewUser,
+        };
+      }
+
       if (invitedUser && (isEmailedNow || nameForUnclaimedAccount)) {
         carryForward.invitation = {
           user: invitedUser,
@@ -2525,6 +2554,23 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
       },
     });
 
+    const carryForward: TeamMemberCreateCarryForward | null =
+      TeamMemberService.readCarryForward(onCreate.carryForward);
+
+    if (
+      carryForward?.stagedOnCallPhone &&
+      createdItem.userId &&
+      (carryForward.stagedOnCallPhone.isNewUser ||
+        createdItem.hasAcceptedInvitation === true)
+    ) {
+      await this.stageAdminOnCallPhoneForMember({
+        projectId: onCreate.createBy.data.projectId || createdItem.projectId!,
+        userId: createdItem.userId,
+        phone: carryForward.stagedOnCallPhone.phone,
+        props: onCreate.createBy.props,
+      });
+    }
+
     /*
      * The membership is made: its invitation goes out now, in the
      * background. Last, so it starts as the request ends, and a create that
@@ -2534,6 +2580,119 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
     this.startPlannedInvitation(onCreate, createdItem);
 
     return createdItem;
+  }
+
+  /*
+   * Best-effort staging of admin-entered SMS and Call notification methods at
+   * invite time. Runs ONLY for brand-new accounts or accepted memberships and
+   * ONLY when the caller is authorized to manage user notification methods
+   * (ProjectOwner, ProjectAdmin, ManageProjectUserNotificationMethod, master
+   * admin, or root). Existing unaccepted accounts are never mutated.
+   */
+  @CaptureSpan()
+  private async stageAdminOnCallPhoneForMember(data: {
+    projectId: ObjectID;
+    userId: ObjectID;
+    phone: Phone;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<void> {
+    const canManageNotificationMethods: boolean = Boolean(
+      data.props.isRoot ||
+        data.props.isMasterAdmin ||
+        CallerPermission.holdsAnyOf(data.props, [
+          Permission.ProjectOwner,
+          Permission.ProjectAdmin,
+          Permission.ManageProjectUserNotificationMethod,
+        ]),
+    );
+
+    if (!canManageNotificationMethods) {
+      return;
+    }
+
+    try {
+      const project: Project | null = await ProjectService.findOneById({
+        id: data.projectId,
+        select: {
+          _id: true,
+          enableSmsNotifications: true,
+          enableCallNotifications: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!project) {
+        return;
+      }
+
+      if (project.enableSmsNotifications) {
+        const existingSms: UserSMS | null = await UserSmsService.findOneBy({
+          query: {
+            projectId: data.projectId,
+            userId: data.userId,
+            phone: data.phone,
+          },
+          select: { _id: true },
+          props: { isRoot: true },
+        });
+
+        if (!existingSms) {
+          const sms: UserSMS = new UserSMS();
+          sms.projectId = data.projectId;
+          sms.userId = data.userId;
+          sms.phone = data.phone;
+          sms.isVerified = false;
+          sms.isAddedByAdmin = true;
+          if (data.props.userId) {
+            sms.createdByUserId = data.props.userId;
+          }
+
+          await UserSmsService.create({
+            data: sms,
+            props: { isRoot: true },
+          });
+        }
+      }
+
+      if (project.enableCallNotifications) {
+        const existingCall: UserCall | null = await UserCallService.findOneBy({
+          query: {
+            projectId: data.projectId,
+            userId: data.userId,
+            phone: data.phone,
+          },
+          select: { _id: true },
+          props: { isRoot: true },
+        });
+
+        if (!existingCall) {
+          const call: UserCall = new UserCall();
+          call.projectId = data.projectId;
+          call.userId = data.userId;
+          call.phone = data.phone;
+          call.isVerified = false;
+          call.isAddedByAdmin = true;
+          if (data.props.userId) {
+            call.createdByUserId = data.props.userId;
+          }
+
+          await UserCallService.create({
+            data: call,
+            props: { isRoot: true },
+          });
+        }
+      }
+    } catch (err) {
+      logger.error(
+        err as Error,
+        {
+          projectId: data.projectId.toString(),
+          userId: data.userId.toString(),
+        } as LogAttributes,
+      );
+    }
   }
 
   /*

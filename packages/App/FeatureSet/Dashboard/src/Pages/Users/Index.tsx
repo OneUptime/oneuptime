@@ -18,7 +18,19 @@ import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
-import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
+import {
+  CustomElementProps,
+  FormFieldCollapsibleSection,
+} from "Common/UI/Components/Forms/Types/Field";
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import Permission from "Common/Types/Permission";
+import {
+  getProjectChannelState,
+  ProjectChannelState,
+  ProjectNotificationChannels,
+  useProjectNotificationChannels,
+} from "../../Components/NotificationMethods/ProjectNotificationChannels";
+import { ProjectNotificationChannel } from "../../Components/NotificationMethods/ProjectNotificationChannelsCopy";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import {
   drawInviteeEmailField,
@@ -210,6 +222,27 @@ const Users: FunctionComponent<PageComponentProps> = (
     setIsPreparingInvite(false);
     setShowInviteUserModal(true);
   };
+
+  const inviteMoreFieldsSection: FormFieldCollapsibleSection<TeamMember> =
+    React.useMemo(() => {
+      return getAdvancedFormSection<TeamMember>();
+    }, []);
+
+  const projectChannels: ProjectNotificationChannels =
+    useProjectNotificationChannels();
+
+  const canStageOnCallPhoneAtInvite: boolean =
+    PermissionGate.holdsAnyOf([
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ManageProjectUserNotificationMethod,
+    ]) &&
+    (getProjectChannelState(projectChannels, ProjectNotificationChannel.SMS) !==
+      ProjectChannelState.Off ||
+      getProjectChannelState(
+        projectChannels,
+        ProjectNotificationChannel.Call,
+      ) !== ProjectChannelState.Off);
 
   // One object per lookup, so re-renders while typing hand the form the same.
   const inviteInitialValues: FormValues<TeamMember> | undefined =
@@ -836,6 +869,24 @@ const Users: FunctionComponent<PageComponentProps> = (
                 },
                 placeholder: "Select a team",
               },
+              ...(canStageOnCallPhoneAtInvite
+                ? [
+                    {
+                      field: {
+                        user: true,
+                      },
+                      title: "On-Call Phone Number",
+                      description:
+                        "Stages SMS and Call numbers for new accounts or auto-accepted members. Existing accounts are left untouched until they join.",
+                      fieldType: FormFieldSchemaType.Phone,
+                      required: false,
+                      placeholder: "+14155550100",
+                      readsLeftToRight: true,
+                      overrideFieldKey: "phone",
+                      collapsibleSection: inviteMoreFieldsSection,
+                    },
+                  ]
+                : []),
             ],
             formType: FormType.Create,
           }}

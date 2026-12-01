@@ -3290,4 +3290,32 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public helpAndSupport?: JSONObject = undefined;
+
+  /*
+   * Self-hosted opt-in (issue #11265): whether SMS and voice call notifications
+   * may be delivered to phone numbers added by an administrator before the
+   * recipient completes OTP verification. Never enabled on OneUptime Cloud
+   * (IsBillingEnabled), and off by default everywhere. Unverified numbers are
+   * never marked isVerified = true; they remain visibly labeled as unverified
+   * and admin-provided until confirmed by the user.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Allow Unverified Admin Phone Notifications",
+    description:
+      "On self-hosted instances, allow on-call SMS and call notifications to phone numbers added by an administrator before the user verifies them. Unverified numbers stay labeled as unverified until confirmed.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public allowUnverifiedAdminPhoneNotifications?: boolean = undefined;
 }

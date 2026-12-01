@@ -371,6 +371,24 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     reason:
       "The edit dialog of a person's own Basic Info card, one page: the email, the name, the time zone, the time format and the language the card lists - five short fields, three of them pickers. Someone who opens Edit User came to change one of them; as steps they would first have to find which, and the time zone, the time format and the language, read together on the card, would sit apart.",
   },
+  {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/Index.tsx",
+    form: "ModelTable: Users",
+    reason:
+      "Create User asks for Full Name and Email, with optional Password, Phone Number, Timezone and Language folded under More fields (or Password open when the server cannot send email). Three short fields plus one optional fold fit cleanly on one page without a wizard.",
+  },
+  {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/View/Index.tsx",
+    form: "CardModelDetail: User",
+    reason:
+      "Edit User shows Name, Email and Email Verified, with optional Phone Number, Timezone and Language folded under More fields. Someone opening Edit User is editing one profile card and should not click Next to reach a single folded section.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/Users/Index.tsx`,
+    form: "ModelFormModal: Invite New User",
+    reason:
+      "Invite New User asks for Email, Name and Team, with an optional On-Call Phone Number folded under More fields for admins who can manage notification methods. Splitting a three-field invite dialog across steps would slow down every teammate invite.",
+  },
 ];
 
 /*

@@ -17,6 +17,7 @@ import MasterAdminAuthorization from "../Middleware/MasterAdminAuthorization";
 import TeamMemberService from "../Services/TeamMemberService";
 import UserAuthenticationStatus from "../../Types/UserAuthenticationStatus";
 import UserService, {
+  BulkUserProfileImportResult,
   Service as UserServiceType,
 } from "../Services/UserService";
 import CommonAPI from "./CommonAPI";
@@ -256,6 +257,53 @@ export default class UserAPI extends BaseAPI<User, UserServiceType> {
           return Response.sendJsonObjectResponse(req, res, {
             options: answer.options as JSONObject,
           });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * Bulk-updates (and optionally creates) user profiles from a CSV uploaded
+     * in Admin Dashboard > Users. Master-admin session only: every modified
+     * existing user is emailed with the fields changed, and phone numbers
+     * entered here are tracked as admin-added and never marked verified.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/bulk-update-profiles`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const body: JSONObject = UserAPI.getBodyObject(req);
+          const csvText: string | undefined = UserAPI.getBodyText(
+            body,
+            "csvText",
+          );
+
+          if (!csvText || !csvText.trim()) {
+            throw new BadDataException("CSV content is required.");
+          }
+
+          const createMissingUsers: boolean =
+            body["createMissingUsers"] === true;
+
+          const actorUserId: ObjectID =
+            await UserAPI.getMasterAdminSessionUserId(req);
+
+          const result: BulkUserProfileImportResult =
+            await UserService.bulkUpdateOrCreateProfiles({
+              csvText: csvText,
+              createMissingUsers: createMissingUsers,
+              actorUserId: actorUserId,
+            });
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            result as unknown as JSONObject,
+          );
         } catch (err) {
           return next(err);
         }
