@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "بازه‌های از دست رفتن دریافت داده نمونه",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "ثبت داخلی بازه‌های زمانی که این نمونه تله‌متری دریافت کرده اما نتوانسته آن را ذخیره کند.",
   "Is Password Generated": "آیا رمز عبور تولید شده است",
-  "Last Lost At": "آخرین زمان از دست رفتن"
+  "Last Lost At": "آخرین زمان از دست رفتن",
+  "I have checked this tool and know it only reads.": "این ابزار را بررسی کرده‌ام و می‌دانم که فقط می‌خواند.",
+  "It runs whatever its {{word}} argument says.": "هر چه آرگومان {{word}} آن بگوید اجرا می‌کند.",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "آرگومان {{argument}} آن می‌تواند «{{word}}» را از آن بخواهد.",
+  "Its {{word}} argument can make it change things.": "آرگومان {{word}} آن می‌تواند باعث شود چیزی را تغییر دهد.",
+  "This tool looks like it may change things": "به نظر می‌رسد این ابزار می‌تواند چیزی را تغییر دهد",
+  "“{{word}}” in its name suggests it may change things.": "«{{word}}» در نام آن نشان می‌دهد که ممکن است چیزی را تغییر دهد."
 }

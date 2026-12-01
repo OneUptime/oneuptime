@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "Périodes de perte d'ingestion de l'instance",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Enregistrement interne des périodes pendant lesquelles cette instance a reçu de la télémétrie qu'elle n'a pas pu stocker.",
   "Is Password Generated": "Mot de passe généré",
-  "Last Lost At": "Dernière perte le"
+  "Last Lost At": "Dernière perte le",
+  "I have checked this tool and know it only reads.": "J'ai vérifié cet outil et je sais qu'il ne fait que lire.",
+  "It runs whatever its {{word}} argument says.": "Il exécute tout ce que dit son argument {{word}}.",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "Son argument {{argument}} peut lui demander « {{word}} ».",
+  "Its {{word}} argument can make it change things.": "Son argument {{word}} peut l'amener à modifier des éléments.",
+  "This tool looks like it may change things": "Cet outil semble pouvoir modifier des éléments",
+  "“{{word}}” in its name suggests it may change things.": "« {{word}} » dans son nom suggère qu'il peut modifier des éléments."
 }

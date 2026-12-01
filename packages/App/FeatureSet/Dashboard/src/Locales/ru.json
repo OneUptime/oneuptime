@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "Периоды потери приёма экземпляра",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Внутренняя запись интервалов времени, когда этот экземпляр получал телеметрию, которую не смог сохранить.",
   "Is Password Generated": "Пароль сгенерирован",
-  "Last Lost At": "Последняя потеря"
+  "Last Lost At": "Последняя потеря",
+  "I have checked this tool and know it only reads.": "Я проверил этот инструмент и знаю, что он только читает.",
+  "It runs whatever its {{word}} argument says.": "Он выполняет всё, что указано в его аргументе {{word}}.",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "Его аргумент {{argument}} может потребовать «{{word}}».",
+  "Its {{word}} argument can make it change things.": "Его аргумент {{word}} может заставить его вносить изменения.",
+  "This tool looks like it may change things": "Похоже, этот инструмент может вносить изменения",
+  "“{{word}}” in its name suggests it may change things.": "«{{word}}» в его названии указывает на то, что он может вносить изменения."
 }

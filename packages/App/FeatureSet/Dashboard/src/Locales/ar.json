@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "فترات فقدان استيعاب النسخة",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "سجل داخلي للفترات الزمنية التي استقبلت فيها هذه النسخة بيانات القياس عن بُعد وتعذّر تخزينها.",
   "Is Password Generated": "هل كلمة المرور مُنشأة تلقائيًا",
-  "Last Lost At": "وقت آخر فقدان"
+  "Last Lost At": "وقت آخر فقدان",
+  "I have checked this tool and know it only reads.": "تحققتُ من هذه الأداة وأعرف أنها تقرأ فقط.",
+  "It runs whatever its {{word}} argument says.": "تشغّل أي شيء تحدده وسيطتها {{word}}.",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "يمكن لوسيطتها {{argument}} أن تطلب منها «{{word}}».",
+  "Its {{word}} argument can make it change things.": "يمكن لوسيطتها {{word}} أن تجعلها تغيّر أشياء.",
+  "This tool looks like it may change things": "يبدو أن هذه الأداة قد تغيّر أشياء",
+  "“{{word}}” in its name suggests it may change things.": "كلمة «{{word}}» في اسمها تشير إلى أنها قد تغيّر أشياء."
 }

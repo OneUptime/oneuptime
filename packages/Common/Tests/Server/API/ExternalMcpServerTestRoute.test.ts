@@ -337,9 +337,9 @@ describe("Test connection, by whoever may change the server", () => {
       expect(answer["serverVersion"]).toBe("1.4.0");
       expect(answer["transport"]).toBe("StreamableHttp");
       /*
-       * And what a Project Admin's read-only mark needs (#11081): each
-       * tool's fingerprint, the server's word, and why one can never be
-       * marked.
+       * And what a Project Admin's read-only mark needs (#11081, #11841):
+       * each tool's fingerprint, the server's word, and any caution to show
+       * before marking.
        */
       expect(answer["tools"]).toEqual([
         {
@@ -353,7 +353,7 @@ describe("Test connection, by whoever may change the server", () => {
           readsOnly: false,
           serverMarksAsChange: true,
           fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
-          markRefusal: { kind: "NameSaysItChanges", word: "reboot" },
+          markCaution: { kind: "NameSaysItChanges", word: "reboot" },
           argumentNames: [],
         },
       ]);

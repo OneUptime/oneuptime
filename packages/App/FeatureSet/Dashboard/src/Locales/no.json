@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "Perioder med tap av instansinntak",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Intern registrering av tidsrommene da denne instansen mottok telemetri den ikke kunne lagre.",
   "Is Password Generated": "Er passord generert",
-  "Last Lost At": "Sist tapt"
+  "Last Lost At": "Sist tapt",
+  "I have checked this tool and know it only reads.": "Jeg har sjekket dette verktøyet og vet at det bare leser.",
+  "It runs whatever its {{word}} argument says.": "Det kjører det argumentet {{word}} sier.",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "Argumentet {{argument}} kan be det om «{{word}}».",
+  "Its {{word}} argument can make it change things.": "Argumentet {{word}} kan få det til å endre ting.",
+  "This tool looks like it may change things": "Dette verktøyet ser ut til å kunne endre ting",
+  "“{{word}}” in its name suggests it may change things.": "«{{word}}» i navnet tyder på at det kan endre ting."
 }

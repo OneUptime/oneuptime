@@ -70255,5 +70255,11 @@
   "Instance Ingest Loss Periods": "इंस्टेंस इंजेशन हानि अवधियाँ",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "उन समयावधियों का आंतरिक रिकॉर्ड जब इस इंस्टेंस को ऐसा टेलीमेट्री डेटा प्राप्त हुआ जिसे वह संग्रहीत नहीं कर सका।",
   "Is Password Generated": "क्या पासवर्ड जनरेट किया गया है",
-  "Last Lost At": "अंतिम बार खोया गया समय"
+  "Last Lost At": "अंतिम बार खोया गया समय",
+  "I have checked this tool and know it only reads.": "मैंने इस टूल को जाँच लिया है और जानता हूँ कि यह केवल पढ़ता है।",
+  "It runs whatever its {{word}} argument says.": "यह वही चलाता है जो इसका {{word}} आर्ग्युमेंट कहता है।",
+  "Its {{argument}} argument can ask it to “{{word}}”.": "इसका {{argument}} आर्ग्युमेंट इससे “{{word}}” करवा सकता है।",
+  "Its {{word}} argument can make it change things.": "इसका {{word}} आर्ग्युमेंट इससे बदलाव करवा सकता है।",
+  "This tool looks like it may change things": "लगता है कि यह टूल बदलाव कर सकता है",
+  "“{{word}}” in its name suggests it may change things.": "इसके नाम में “{{word}}” से लगता है कि यह बदलाव कर सकता है।"
 }
