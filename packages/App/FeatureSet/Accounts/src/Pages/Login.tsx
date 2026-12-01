@@ -726,6 +726,18 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
       setTotpAuthList(totpAuthList);
       setWebAuthnList(webAuthnList);
       /*
+       * A user with a single TOTP authenticator app and no security keys has
+       * only one method to pick — open straight to the 6-digit code input
+       * instead of making them click through a 1-item picker (#11895).
+       */
+      if (totpAuthList.length === 1 && webAuthnList.length === 0) {
+        setSelectedTotpAuth(totpAuthList[0]);
+        setSelectedWebAuthn(undefined);
+      } else {
+        setSelectedTotpAuth(undefined);
+        setSelectedWebAuthn(undefined);
+      }
+      /*
        * Absent means "the server could not count them", which is
        * not the same as zero -- see `isKnownToHaveNoBackupCodes`.
        */
@@ -2572,20 +2584,25 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
           )}
 
           {!pendingLogin &&
-          (selectedTotpAuth || selectedWebAuthn || isUsingBackupCode) ? (
+          (isUsingBackupCode ||
+            (totpAuthList.length + webAuthnList.length > 1 &&
+              (selectedTotpAuth || selectedWebAuthn))) ? (
             <div className="text-muted mb-0 text-gray-500">
               <Link
                 onClick={() => {
-                  setSelectedTotpAuth(undefined);
+                  const isSingleTotpOnly: boolean =
+                    totpAuthList.length === 1 && webAuthnList.length === 0;
+                  setSelectedTotpAuth(
+                    isSingleTotpOnly ? totpAuthList[0] : undefined,
+                  );
                   setSelectedWebAuthn(undefined);
 
                   /*
                    * Cleared alongside the two selections so this one link
-                   * returns the user to the method picker from ANY of the
-                   * three challenge screens. Leaving it set would strand
-                   * somebody who opened the backup code form by mistake -- the
-                   * picker is hidden while it is true, so "go back" would
-                   * appear to do nothing.
+                   * returns the user to the method picker (or directly back
+                   * to their lone authenticator code input when they only
+                   * have one TOTP method). Leaving it set would strand
+                   * somebody who opened the backup code form by mistake.
                    */
                   setIsUsingBackupCode(false);
                   setTwoFactorAuthError("");
