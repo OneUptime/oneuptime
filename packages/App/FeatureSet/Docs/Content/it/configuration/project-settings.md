@@ -32,7 +32,7 @@ flowchart LR
 
 | Sezione | Pagine | Dove leggere di più |
 | --- | --- | --- |
-| **Base** | **Progetto**, **Prodotti**, **Etichette**, **Connetti sorgenti dati**, **Member Onboarding** | [I dettagli del progetto](#i-dettagli-del-progetto), [Nomi univoci](#nomi-univoci), [Prodotti](#prodotti), [Etichette](#etichette) |
+| **Base** | **Progetto**, **Prodotti**, **Etichette**, **Connetti sorgenti dati**, **Onboarding dei membri** | [I dettagli del progetto](#i-dettagli-del-progetto), [Nomi univoci](#nomi-univoci), [Prodotti](#prodotti), [Etichette](#etichette) |
 | **Area di lavoro** | **Slack**, **Microsoft Teams**, **Mattermost**, **Regole di notifica**, **Videochiamate** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videochiamate](/docs/workspace-connections/video-calls) |
 | **Telemetria e APM** | **Chiavi di acquisizione**, **Conservazione dei dati**, **Privacy e oscuramento**, **Utilizzo** | [Chiavi di acquisizione](/docs/telemetry/ingestion-keys), [Conservazione dei dati](/docs/telemetry/data-retention), [Filtri di scarto e regole di mascheramento](/docs/telemetry/drop-filters-and-scrub-rules), [Utilizzo della telemetria](/docs/telemetry/usage) |
 | **Notifiche** | **Canali di notifica**, **Log di notifica**, **App mobili** | [Notifiche](#notifiche) |

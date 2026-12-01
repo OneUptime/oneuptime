@@ -32,7 +32,7 @@ flowchart LR
 
 | Section | Pages | Où en lire plus |
 | --- | --- | --- |
-| **Basique** | **Projet**, **Produits**, **Étiquettes**, **Connecter des sources de données**, **Member Onboarding** | [Les détails du projet](#les-détails-du-projet), [Noms uniques](#noms-uniques), [Produits](#produits), [Étiquettes](#étiquettes) |
+| **Basique** | **Projet**, **Produits**, **Étiquettes**, **Connecter des sources de données**, **Intégration des membres** | [Les détails du projet](#les-détails-du-projet), [Noms uniques](#noms-uniques), [Produits](#produits), [Étiquettes](#étiquettes) |
 | **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost**, **Règles de notification**, **Appels vidéo** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Appels vidéo](/docs/workspace-connections/video-calls) |
 | **Télémétrie & APM** | **Clés d'ingestion**, **Rétention des données**, **Confidentialité et masquage**, **Utilisation** | [Clés d'ingestion](/docs/telemetry/ingestion-keys), [Rétention des données](/docs/telemetry/data-retention), [Filtres de suppression et règles de masquage](/docs/telemetry/drop-filters-and-scrub-rules), [Utilisation de la télémétrie](/docs/telemetry/usage) |
 | **Notifications** | **Canaux de notification**, **Journaux de notification**, **Applications mobiles** | [Notifications](#notifications) |
