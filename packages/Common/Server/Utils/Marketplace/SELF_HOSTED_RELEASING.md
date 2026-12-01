@@ -397,10 +397,10 @@ the maintainer's go-ahead: release `15.0` published again, which put the
 fixed deployer, runner and nginx in Marketplace's registry and so answers
 the security notice; the listing made public; and OneUptime Cloud's
 product, approved the evening before, published and made public the same
-way. **Left**: Google's answer on the console upgrade path (Known gaps);
-and, since Google approved the release without asking for more evidence,
-the test cluster (still running on 1 December, about USD 10 a day) deleted
-and the test order cancelled (step 9), with the maintainer's go-ahead. The
+way. Since Google approved the release without asking for more evidence,
+the test was cleaned up the same day with the maintainer's go-ahead: the
+test cluster deleted and the test order cancelled (step 9). **Left**:
+Google's answer on the console upgrade path (Known gaps). The
 same test billing account holds OneUptime Cloud's
 test purchase; since 18.0.0 (29 November), with
 [#11472](https://github.com/OneUptime/oneuptime/pull/11472), OneUptime
@@ -703,6 +703,22 @@ has its own product there, `oneuptime-cloud`, public since 1 December 2026
        --labels=goog-partner-solution=isol_plb32_001kf00001id1wxiar_kitw4d6nq4zmkxjfloixzbcne5jodjnp
      ```
 
+     Deleted on 1 December 2026, once Google had approved the release:
+     first the deployment's namespace, so that Kubernetes deletes the
+     `oneuptime-nginx` load balancer and the PostgreSQL and ClickHouse
+     volumes' disks (a cluster deleted with them in place can leave them
+     behind, still billed), then the cluster. Afterwards the project
+     had no cluster, disk, forwarding rule or target pool left:
+
+     ```bash
+     export KUBECONFIG="$(mktemp)"   # leaves your own kubectl context alone
+     gcloud container clusters get-credentials oneuptime-marketplace-test \
+       --zone=us-central1-a --project=oneuptime-marketplace
+     kubectl delete namespace oneuptime --wait=true --timeout=8m
+     gcloud container clusters delete oneuptime-marketplace-test \
+       --zone=us-central1-a --project=oneuptime-marketplace --quiet
+     ```
+
    - **The order and the deployment**, from Producer Portal's **Full
      preview**: buy the `enterprise` plan with the test billing account, then
      deploy onto the test cluster. Google cancelled the first three orders
@@ -727,6 +743,15 @@ has its own product there, `oneuptime-cloud`, public since 1 December 2026
      November 2026): published deployments pull from the repository
      Producer Portal names, which **Publish** copies into Marketplace's own
      registry (step 10), so nothing goes under `gcr.io`.
+
+     The order, `2bcd6e6e-74e6-4237-afd0-ecb686ff874c`, was cancelled on 1
+     December 2026 with the maintainer's go-ahead, the way OneUptime Cloud's
+     was ([RELEASING.md](RELEASING.md#google-cloud-marketplace), step 9):
+     **Marketplace** > **Your orders**, the test billing account
+     (`01C9BF-853BB8-B518E5`, "Cloud Billing"), the order's menu > **Cancel
+     order**, and its number typed to confirm. It shows **Canceled** at
+     once, and the account has no active order left. Another test needs a
+     new order and a new cluster.
    - **Hours to bill**: a new installation has no users, so it reports 0
      user-hours until the first one signs up. The test's admin signed up
      with `POST /identity/signup`, through `kubectl port-forward` to the
@@ -1789,6 +1814,8 @@ rejection, go-live and price change.
 | 2026-12-01 | Google      | Sales lead management on (`sales@`); Essential Contacts: `support@` on every category               | Agent      |
 | 2026-12-01 | Google      | Published again, with the go-ahead; made public (`allUsers` Service Consumer on the service)        | Agent      |
 | 2026-12-01 | Google      | Listing seen public from an account outside the project; the website and buyer guide link it        | Agent      |
+| 2026-12-01 | Google      | Test cleaned up (go-ahead): namespace, then cluster deleted; no disk or load balancer left          | Agent      |
+| 2026-12-01 | Google      | Test order 2bcd6e6e cancelled in Your orders (go-ahead): the test account has no active order       | Agent      |
 
 ## Notes for agents driving the browser
 
