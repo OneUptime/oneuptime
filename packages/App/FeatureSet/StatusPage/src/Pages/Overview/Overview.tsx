@@ -1167,12 +1167,13 @@ const Overview: FunctionComponent<PageComponentProps> = (
         data-testid="uptime-time-axis"
         dir="ltr"
       >
-        <div>
+        <span className="shrink-0">
           {t("monitorOverview.daysAgo", {
             days: uptimeHistoryDays,
           })}
-        </div>
-        <div>{t("monitorOverview.today")}</div>
+        </span>
+        <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
+        <span className="shrink-0">{t("monitorOverview.today")}</span>
       </div>
     );
   };
@@ -2777,31 +2778,47 @@ const Overview: FunctionComponent<PageComponentProps> = (
               </div>
             )}
 
-          {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
+          {(StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
             statusPageResourceCount: statusPageResources.length,
             statusPageGroupCount: resourceGroups.length,
-          }) && (
-            <LastUpdated
-              lastRefreshedAt={lastRefreshedAt}
-              isRefreshing={isRefreshing}
-              refreshError={refreshError}
-              onRefreshClick={() => {
-                refreshNow({ isSilent: true });
-              }}
-            />
-          )}
+          }) ||
+            StatusPageResourceSearchUtil.shouldShowSearch({
+              resourceCount: statusPageResources.length,
+              groupCount: resourceGroups.length,
+            })) && (
+            <div
+              data-testid="status-page-services-toolbar"
+              className="status-page-services-toolbar mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+            >
+              {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
+                statusPageResourceCount: statusPageResources.length,
+                statusPageGroupCount: resourceGroups.length,
+              }) && (
+                <LastUpdated
+                  lastRefreshedAt={lastRefreshedAt}
+                  isRefreshing={isRefreshing}
+                  refreshError={refreshError}
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:justify-start"
+                  onRefreshClick={() => {
+                    refreshNow({ isSilent: true });
+                  }}
+                />
+              )}
 
-          {StatusPageResourceSearchUtil.shouldShowSearch({
-            resourceCount: statusPageResources.length,
-            groupCount: resourceGroups.length,
-          }) && (
-            <ResourceSearchBox
-              value={searchQuery}
-              onChange={setSearchQuery}
-              matchedCount={searchResult.matchedResourceCount}
-              totalCount={searchResult.totalResourceCount}
-              isPending={searchQuery !== deferredSearchQuery}
-            />
+              {StatusPageResourceSearchUtil.shouldShowSearch({
+                resourceCount: statusPageResources.length,
+                groupCount: resourceGroups.length,
+              }) && (
+                <ResourceSearchBox
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  matchedCount={searchResult.matchedResourceCount}
+                  totalCount={searchResult.totalResourceCount}
+                  isPending={searchQuery !== deferredSearchQuery}
+                  className="w-full sm:w-72"
+                />
+              )}
+            </div>
           )}
 
           {/*

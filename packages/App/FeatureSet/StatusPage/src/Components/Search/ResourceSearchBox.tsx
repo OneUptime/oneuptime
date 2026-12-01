@@ -10,6 +10,7 @@ export interface ComponentProps {
   matchedCount: number;
   totalCount: number;
   isPending?: boolean | undefined;
+  className?: string | undefined;
 }
 
 /*
@@ -33,7 +34,7 @@ const ResourceSearchBox: FunctionComponent<ComponentProps> = (
   return (
     <div
       role="search"
-      className="mt-4"
+      className={props.className ?? "mt-4"}
       data-testid="status-page-resource-search"
     >
       <div className="relative">
@@ -72,7 +73,7 @@ const ResourceSearchBox: FunctionComponent<ComponentProps> = (
               props.onChange("");
             }
           }}
-          className="block w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-10 pr-11 text-sm text-gray-900 shadow-sm transition-colors placeholder:text-gray-400 hover:border-gray-300 focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-500 [&::-webkit-search-cancel-button]:appearance-none"
+          className="block w-full rounded-xl border border-gray-200 bg-white py-2 pl-10 pr-11 text-sm text-gray-900 shadow-sm transition-colors placeholder:text-gray-400 hover:border-gray-300 focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-500 [&::-webkit-search-cancel-button]:appearance-none"
         />
         {hasQuery && (
           <button
