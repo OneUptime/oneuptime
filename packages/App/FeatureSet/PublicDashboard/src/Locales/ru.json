@@ -123,5 +123,10 @@
   "Select date and time": "Выберите дату и время",
   "Step": "Шаг",
   "Time": "Время",
-  "Today": "Сегодня"
+  "Today": "Сегодня",
+  "Refresh": "Обновить",
+  "Refresh now": "Обновить сейчас",
+  "Updated {{time}}": "Обновлено {{time}}",
+  "Off": "Выключено",
+  "Default ({{value}})": "По умолчанию ({{value}})"
 }
