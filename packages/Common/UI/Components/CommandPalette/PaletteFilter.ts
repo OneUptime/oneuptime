@@ -120,6 +120,13 @@ const RANK_SCORES: Readonly<Record<PaletteMatchRank, number>> = {
 // A keyword that is exactly the query is worth more than one it starts.
 const KEYWORD_EXACT_BONUS: number = 8;
 
+/*
+ * A title made of the exact query words in another order ("policies on-call"
+ * -> "On-Call Policies") outranks a longer title with extra words ("Incident
+ * On-Call Policy"), while still ranking below a prefix match.
+ */
+const TITLE_EXACT_WORD_SET_BONUS: number = 4;
+
 // The query inside a keyword is weaker evidence than inside the title.
 const KEYWORD_SUBSTRING_PENALTY: number = 6;
 
@@ -430,6 +437,29 @@ const isSameWords: (text: PreparedText, query: PreparedQuery) => boolean = (
   );
 };
 
+/*
+ * The same words in any order, with no extra words left over: "policies
+ * on-call" covers all of "On-Call Policies", not "Incident On-Call Policy".
+ */
+const isSameWordSet: (text: PreparedText, query: PreparedQuery) => boolean = (
+  text: PreparedText,
+  query: PreparedQuery,
+): boolean => {
+  return (
+    text.words.length === query.words.length &&
+    text.words.every((word: string, index: number): boolean => {
+      return query.words.some((token: string, queryIndex: number): boolean => {
+        return isSameWord(
+          token,
+          word,
+          query.variants[queryIndex],
+          text.variants[index],
+        );
+      });
+    })
+  );
+};
+
 // How a name (a title, or a keyword) matches the whole query, or null.
 const matchName: (
   name: PreparedText,
@@ -595,17 +625,32 @@ const matchPreparedCommand: (data: {
 
   // The title, or one of its aliases, matched as the title.
   let bestTitleRank: PaletteMatchRank | null = null;
+  let bestTitleBonus: number = 0;
 
   for (const candidate of data.prepared.titles) {
     const rank: PaletteMatchRank | null = matchName(candidate, query);
 
-    if (rank !== null && (bestTitleRank === null || rank < bestTitleRank)) {
+    if (rank === null) {
+      continue;
+    }
+
+    const bonus: number =
+      rank === PaletteMatchRank.TitleWords && isSameWordSet(candidate, query)
+        ? TITLE_EXACT_WORD_SET_BONUS
+        : 0;
+
+    if (
+      bestTitleRank === null ||
+      rank < bestTitleRank ||
+      (rank === bestTitleRank && bonus > bestTitleBonus)
+    ) {
       bestTitleRank = rank;
+      bestTitleBonus = bonus;
     }
   }
 
   if (bestTitleRank !== null) {
-    return titleMatch(bestTitleRank);
+    return titleMatch(bestTitleRank, bestTitleBonus);
   }
 
   // Keywords: other names for the command, matched like a weaker title.
