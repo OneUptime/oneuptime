@@ -130,6 +130,7 @@ Open **Products → Security Events → Events**. The events show within a few s
 | `udm` | Google SecOps (Chronicle) UDM events (`metadata.event_type` and so on) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Google SecOps detections and alerts: SOAR webhooks and the detections stream | `secops-alert`, `detection` |
 | `crowdsec` | CrowdSec's alerts, as its `http` notification plugin sends them (see [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | NeuVector (SUSE Security) JSON webhook and syslog payloads: runtime threats, incidents, violations, CVE scan reports and compliance findings (see [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Any other JSON, read by common field names | None |
 
 Name the format with `?format=`, with the `x-oneuptime-security-event-format` header, or with a top-level `"format"` field. Leave it out, and each event's format is worked out on its own, so one webhook can mix detections with raw events.
@@ -268,6 +269,7 @@ It is kept as an Informational event, `oneuptime-probe-traffic`, naming the prob
 | Google Workspace | Sign-ins, Google's own findings, admin changes and app grants, and Drive sharing | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | What its firewall blocked, challenged and logged at the edge, as HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | The alerts its notification plugin sends, as Detection Findings, and bans of the addresses you block | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Container runtime alerts and CVE scan reports pushed via JSON webhook, plus container quarantine from playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - The product's own alerts at or above **Open Cases From** (**High and above** unless you choose another level, or **Never**) open [cases](/docs/telemetry/security-cases), grouped by the user, host or address they are about.
 - A connection reads records by the time the product created them, not by the time of the activity they describe. A SIEM rule that runs hourly creates detections long after the events it matched, and they are still imported.

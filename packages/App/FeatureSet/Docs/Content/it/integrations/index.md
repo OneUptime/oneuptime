@@ -63,6 +63,7 @@ Parti dall'alto della tabella: più un modo è in alto, meno c'è da mantenere.
 | [Google Workspace](/docs/integrations/google-workspace) | In entrata | Porta gli accessi, le modifiche degli amministratori e i rilevamenti di Google Workspace in Eventi di sicurezza. |
 | [Cloudflare](/docs/integrations/cloudflare) | In entrata | Porta ciò che il firewall di Cloudflare ha bloccato, sottoposto a challenge e registrato in Eventi di sicurezza, accanto a ciò che ha raggiunto la tua app. |
 | [CrowdSec](/docs/integrations/crowdsec) | In entrata | Porta gli alert di CrowdSec in Eventi di sicurezza, e banna in CrowdSec gli indirizzi che blocchi. |
+| [NeuVector](/docs/integrations/neuvector) | In entrata | Porta gli avvisi runtime sui container e i report di scansione CVE di NeuVector in Eventi di sicurezza, e mette in quarantena i container compromessi dai playbook. |
 
 ### Ticketing e gestione dei servizi IT
 

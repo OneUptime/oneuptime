@@ -130,6 +130,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | `udm` | رویدادهای UDM از Google SecOps (Chronicle) (`metadata.event_type` و مانند آن) | `chronicle`، `google-secops` |
 | `google-secops-alert` | تشخیص‌ها و هشدارهای Google SecOps: وب‌هوک‌های SOAR و جریان تشخیص‌ها | `secops-alert`، `detection` |
 | `crowdsec` | هشدارهای CrowdSec، همان‌گونه که افزونهٔ اعلان `http` آن می‌فرستد ( [CrowdSec](/docs/integrations/crowdsec) را ببینید) | `crowdsec-alert` |
+| `neuvector` | محتوای وب‌هوک JSON و syslog در NeuVector (SUSE Security): تهدیدهای زمان اجرا، حادثه‌ها، نقض‌ها، گزارش‌های اسکن CVE و یافته‌های انطباق ( [NeuVector](/docs/integrations/neuvector) را ببینید) | `neuvector-webhook` |
 | `generic` | هر JSON دیگری، که بر پایهٔ نام‌های رایج فیلدها خوانده می‌شود | ندارد |
 
 قالب را با `?format=` ، با هدر `x-oneuptime-security-event-format` ، یا با یک فیلد `"format"` در بالاترین سطح نام ببرید. اگر آن را نگذارید، قالب هر رویداد جداگانه تعیین می‌شود، پس یک وب‌هوک می‌تواند تشخیص‌ها را با رویدادهای خام درآمیزد.
@@ -268,6 +269,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | Google Workspace | ورودها، یافته‌های خود Google، تغییرات مدیریتی و دسترسی‌های داده‌شده به برنامه‌ها، و اشتراک‌گذاری در Drive | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | آنچه فایروالش در لبه مسدود کرد، به چالش کشید و ثبت کرد، به‌صورت HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | هشدارهایی که افزونهٔ اعلانش می‌فرستد، به‌صورت Detection Finding، و ممنوع‌کردن نشانی‌هایی که مسدود می‌کنید | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | هشدارهای زمان اجرای کانتینر و گزارش‌های اسکن CVE که از طریق وب‌هوک JSON ارسال می‌شوند، به‌همراه قرنطینهٔ کانتینر از طریق پلی‌بوک‌ها | [NeuVector](/docs/integrations/neuvector) |
 
 - هشدارهای خود محصول در سطح **بازکردن پرونده از** یا بالاتر از آن (**بالا و بالاتر** ، مگر اینکه سطح دیگری برگزینید، یا **هرگز** ) [پرونده](/docs/telemetry/security-cases) باز می‌کنند، که بر پایهٔ کاربر، میزبان یا نشانی‌ای که دربارهٔ آن‌اند گروه‌بندی می‌شوند.
 - یک اتصال رکوردها را بر پایهٔ زمانی می‌خواند که محصول آن‌ها را ساخته است، نه زمان فعالیتی که توصیف می‌کنند. قاعدهٔ SIEMی که ساعتی یک بار اجرا می‌شود، تشخیص‌ها را مدت‌ها پس از رویدادهایی که با آن‌ها تطابق داشته می‌سازد، و آن‌ها باز هم وارد می‌شوند.

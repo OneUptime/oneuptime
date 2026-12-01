@@ -130,6 +130,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | `udm` | Google SecOps（Chronicle）UDM 事件（`metadata.event_type` 等） | `chronicle`、`google-secops` |
 | `google-secops-alert` | Google SecOps 偵測和警示：SOAR Webhook 和偵測串流 | `secops-alert`、`detection` |
 | `crowdsec` | CrowdSec 的警示，即其 `http` 通知外掛程式傳送的內容（請參閱 [CrowdSec](/docs/integrations/crowdsec)） | `crowdsec-alert` |
+| `neuvector` | NeuVector（SUSE Security）的 JSON Webhook 與 syslog 承載資料：執行階段威脅、事件、違規、CVE 掃描報告與合規發現（請參閱 [NeuVector](/docs/integrations/neuvector)） | `neuvector-webhook` |
 | `generic` | 任何其他 JSON，依常見欄位名稱讀取 | 無 |
 
 可以用 `?format=`、`x-oneuptime-security-event-format` 標頭，或最上層的 `"format"` 欄位指定格式。不指定時，每個事件的格式會個別判斷，所以一個 Webhook 可以混合傳送偵測和原始事件。
@@ -268,6 +269,7 @@ Key Vault、儲存體帳戶和 Azure SQL 資料庫各自保留一份自己的稽
 | Google Workspace | 登入、Google 自身的偵測、管理員變更和應用程式授權，以及雲端硬碟中的共用 | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | 其防火牆在邊緣封鎖、質詢和記錄的請求，作為 HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | 其通知外掛程式傳送的警示，作為 Detection Finding，以及對你封鎖的位址的封鎖 | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | 透過 JSON Webhook 推送的容器執行階段警示與 CVE 掃描報告，以及透過劇本隔離容器 | [NeuVector](/docs/integrations/neuvector) |
 
 - 產品本身的警示，只要等級達到或高於 **開啟案例的起始嚴重程度**（預設為 **高及以上**，你也可以選擇其他等級或 **從未**），就會開啟 [案件](/docs/telemetry/security-cases)，並依它們涉及的使用者、主機或位址分組。
 - 連線依產品建立記錄的時間讀取記錄，而不是依記錄所描述活動的時間。每小時執行一次的 SIEM 規則會在它符合的事件之後很久才建立偵測，這些偵測仍然會被匯入。

@@ -130,6 +130,7 @@ Ouvrez **Produits → Événements de sécurité → Événements**. Les événe
 | `udm` | Événements UDM de Google SecOps (Chronicle) (`metadata.event_type` et ainsi de suite) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Détections et alertes de Google SecOps : webhooks SOAR et flux de détections | `secops-alert`, `detection` |
 | `crowdsec` | Alertes de CrowdSec, telles que son plugin de notification `http` les envoie (voir [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | Charges utiles de webhook JSON et syslog de NeuVector (SUSE Security) : menaces à l'exécution, incidents, violations, rapports d'analyse CVE et constats de conformité (voir [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Tout autre JSON, lu d'après des noms de champs courants | Aucun |
 
 Indiquez le format avec `?format=`, avec l'en-tête `x-oneuptime-security-event-format` ou avec un champ `"format"` de premier niveau. Si vous l'omettez, le format de chaque événement est déterminé séparément, si bien qu'un même webhook peut mêler détections et événements bruts.
@@ -268,6 +269,7 @@ Il est conservé comme un événement informatif, `oneuptime-probe-traffic`, qui
 | Google Workspace | Connexions, détections propres à Google, modifications d'administration et accès accordés aux applications, et partages Drive | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | Ce que son pare-feu a bloqué, soumis à un challenge et journalisé en périphérie, en HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | Les alertes que son plugin de notification envoie, comme Detection Findings, et le bannissement des adresses que vous bloquez | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Alertes d'exécution de conteneurs et rapports d'analyse CVE poussés par webhook JSON, ainsi que la mise en quarantaine de conteneurs depuis les playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - Les alertes propres au produit d'un niveau égal ou supérieur à **Ouvrir des dossiers à partir de** (**Élevé et au-dessus** sauf si vous choisissez un autre niveau, ou **Jamais**) ouvrent des [dossiers](/docs/telemetry/security-cases), regroupées selon l'utilisateur, l'hôte ou l'adresse qu'elles concernent.
 - Une connexion lit les enregistrements selon le moment où le produit les a créés, pas selon le moment de l'activité qu'ils décrivent. Une règle SIEM qui s'exécute toutes les heures crée des détections bien après les événements correspondants, et elles sont tout de même importées.

@@ -130,6 +130,7 @@ Der Endpunkt antwortet mit `200`, sobald die Ereignisse in der Warteschlange ste
 | `udm` | UDM-Ereignisse von Google SecOps (Chronicle) (`metadata.event_type` und so weiter) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Erkennungen und Warnungen von Google SecOps: SOAR-Webhooks und der Erkennungsstrom | `secops-alert`, `detection` |
 | `crowdsec` | Warnungen von CrowdSec, wie sein `http`-Benachrichtigungs-Plugin sie sendet (siehe [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | JSON-Webhook- und Syslog-Payloads von NeuVector (SUSE Security): Laufzeit-Bedrohungen, Vorfälle, Verstöße, CVE-Scanberichte und Compliance-Befunde (siehe [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Jedes andere JSON, gelesen anhand gängiger Feldnamen | Keine |
 
 Nennen Sie das Format mit `?format=`, mit dem Header `x-oneuptime-security-event-format` oder mit einem Feld `"format"` auf oberster Ebene. Lassen Sie es weg, wird das Format jedes Ereignisses einzeln ermittelt, sodass ein Webhook Erkennungen und rohe Ereignisse mischen kann.
@@ -268,6 +269,7 @@ Er wird als informatives Ereignis `oneuptime-probe-traffic` aufbewahrt, das die 
 | Google Workspace | Anmeldungen, die eigenen Erkennungen von Google, Admin-Änderungen und App-Freigaben, und Freigaben in Drive | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | Was die Firewall am Edge blockiert, mit einer Challenge geprüft und protokolliert hat, als HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | Die Warnungen, die sein Benachrichtigungs-Plugin sendet, als Detection Findings, und das Bannen der Adressen, die Sie sperren | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Container-Laufzeitwarnungen und CVE-Scanberichte per JSON-Webhook sowie Isolierung von Containern über Playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - Die eigenen Warnungen des Produkts ab der Stufe, die in **Fälle eröffnen ab** eingestellt ist (**Hoch und höher**, sofern Sie keine andere Stufe wählen, oder **Nie**), eröffnen [Fälle](/docs/telemetry/security-cases), gruppiert nach dem Benutzer, dem Host oder der Adresse, um die es jeweils geht.
 - Eine Verbindung liest Datensätze nach dem Zeitpunkt, zu dem das Produkt sie erstellt hat, nicht nach der Zeit der Aktivität, die sie beschreiben. Eine SIEM-Regel, die stündlich läuft, erstellt Erkennungen lange nach den Ereignissen, auf die sie passte, und diese werden trotzdem importiert.
