@@ -757,7 +757,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                   setVisibleResolvedCount(RESOLVED_INCIDENTS_PAGE_SIZE);
                 }
               }}
-              className="block w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-10 pr-10 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 [&::-webkit-search-cancel-button]:appearance-none"
+              className="block w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-10 pr-10 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-500 [&::-webkit-search-cancel-button]:appearance-none"
             />
             {searchQuery.trim().length > 0 ? (
               <button
