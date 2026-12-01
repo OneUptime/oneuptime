@@ -504,11 +504,11 @@ createuser -c <password> oneuptime all browse
 
 Gå til **Produkter → Infrastruktur → Lagerarrays → Forbindelser**, og klik på **Forbind HPE-array**. Angiv arrayets administrationsadresse (`https://alletra.example.com` til Primera eller Alletra 9000 på port 443, eller `https://3par.example.com:8080` til 3PAR StoreServ), brugernavnet og adgangskoden, og vælg sonden.
 
-### Test forbindelsen
+### Test WSAPI-forbindelsen
 
 **Test forbindelse** får sonden til at logge ind på `/api/v1/credentials`, kontrollere arrayets systemoplysninger, inventar og adgang til System Reporter og logge ud igen. Arrays præsenterer som standard et selvsigneret certifikat: testen viser det, og **Stol på dette certifikat** sætter dets SHA-256-fingeraftryk ind i formularen. Sammenlign først fingeraftrykket med arrayet med `showcert` eller `openssl s_client -connect <array>:443` (eller `:8080` på 3PAR).
 
-### Navngiv og forbind
+### Navngiv og forbind HPE-arrayet
 
 Giv forbindelsen et navn, eller behold værtsnavnet, og klik på **Forbind**. Dens side viser den første indsamling inden for få minutter og linker direkte til arrayet i **Lagerarrays**.
 :::
@@ -535,7 +535,7 @@ Sonden læser de dokumenterede WSAPI v1-endpoints (`/api/v1/system`, `/api/v1/ca
 **HPE Alletra 6000**, **HPE Alletra 5000** og **HPE Nimble Storage** (AF-, HF- og CS-serien med Nimble OS 5.0 eller nyere) kræver ingen agent eller sidecar-exporter: en OneUptime-sonde logger direkte ind på arraygruppens native Nimble OS REST API v1 (`/v1` på HTTPS-port **5392**) med en skrivebeskyttet `guest`-konto, indsamler kapacitet, inventar, 5-minutters volumenydeevne, hardwaretilstand, replikeringspartnere og aktive alarmer og sletter sit sessionstoken, når den er færdig.
 
 :::steps
-### Opret en skrivebeskyttet bruger
+### Opret en skrivebeskyttet Nimble-bruger
 
 Opret SSH-forbindelse til Nimble-gruppens administrations-IP som administrator (eller åbn **Administration → Security → Users** i Nimble-brugerfladen), og opret en dedikeret bruger med den indbyggede rolle `guest` (eller `operator`):
 
@@ -547,11 +547,11 @@ useradmin --add oneuptime --role guest --password
 
 Gå til **Produkter → Infrastruktur → Lagerarrays → Forbindelser**, og klik på **Forbind HPE Nimble**. Angiv gruppens administrationsadresse (`https://alletra6000.example.com:5392`; port `5392` tilføjes automatisk, hvis den udelades), brugernavnet og adgangskoden, og vælg sonden.
 
-### Test forbindelsen
+### Test Nimble-forbindelsen
 
 **Test forbindelse** får sonden til at logge ind via `/v1/tokens`, læse gruppen, medlemsarrays, puljer og volumener og slette sit sessionstoken. Arrays præsenterer som standard et selvsigneret certifikat: testen viser det, og **Stol på dette certifikat** sætter dets SHA-256-fingeraftryk ind i formularen. Sammenlign først fingeraftrykket med arrayet med `cert --list` eller `openssl s_client -connect <array>:5392`.
 
-### Navngiv og forbind
+### Navngiv og forbind Nimble-gruppen
 
 Giv forbindelsen et navn, eller behold værtsnavnet, og klik på **Forbind**. Dens side viser den første indsamling inden for få minutter og linker direkte til arraygruppen i **Lagerarrays**.
 :::

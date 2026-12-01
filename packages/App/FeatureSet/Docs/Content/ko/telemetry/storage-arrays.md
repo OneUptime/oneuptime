@@ -504,11 +504,11 @@ createuser -c <password> oneuptime all browse
 
 **제품 → 인프라 → 스토리지 어레이 → 연결**로 이동하여 **HPE 어레이 연결**을 클릭합니다. 어레이의 관리 주소(포트 443의 Primera 또는 Alletra 9000은 `https://alletra.example.com`, 3PAR StoreServ는 `https://3par.example.com:8080`), 사용자 이름, 비밀번호를 입력하고 프로브를 선택합니다.
 
-### 연결 테스트하기
+### WSAPI 연결 테스트하기
 
 **연결 테스트**를 누르면 프로브가 `/api/v1/credentials`에 로그인하여 어레이의 시스템 세부 정보, 인벤토리, System Reporter 접근 권한을 확인한 뒤 로그아웃합니다. 어레이는 기본적으로 자체 서명 인증서를 제공합니다. 테스트가 그 인증서를 보여 주고, **이 인증서 신뢰**를 누르면 SHA-256 지문이 양식에 입력됩니다. 먼저 `showcert` 또는 `openssl s_client -connect <array>:443`(3PAR에서는 `:8080`)으로 어레이의 지문과 대조해 확인하세요.
 
-### 이름을 지정하고 연결하기
+### HPE 어레이 이름 지정 및 연결하기
 
 연결에 이름을 지정하거나 호스트 이름을 그대로 두고 **연결**을 클릭합니다. 연결 페이지에는 몇 분 안에 첫 수집이 표시되며, **스토리지 어레이**의 해당 어레이로 바로 연결됩니다.
 :::
@@ -535,7 +535,7 @@ createuser -c <password> oneuptime all browse
 **HPE Alletra 6000**, **HPE Alletra 5000** 및 **HPE Nimble Storage**(Nimble OS 5.0 이상을 실행하는 AF, HF 및 CS 시리즈)에는 에이전트나 사이드카 익스포터가 필요 없습니다. OneUptime 프로브가 어레이 그룹의 네이티브 Nimble OS REST API v1(HTTPS 포트 **5392**의 `/v1`)에 읽기 전용 `guest` 계정으로 직접 로그인하여 용량, 인벤토리, 5분 단위 볼륨 성능, 하드웨어 상태, 복제 파트너 및 활성 경보를 수집하고, 완료되면 세션 토큰을 삭제합니다.
 
 :::steps
-### 읽기 전용 사용자 만들기
+### 읽기 전용 Nimble 사용자 만들기
 
 관리자로 Nimble 그룹 관리 IP에 SSH 접속하거나(또는 Nimble UI에서 **Administration → Security → Users**를 열어) 기본 제공 `guest` 역할(또는 `operator`)을 가진 전용 사용자를 만듭니다:
 
@@ -547,11 +547,11 @@ useradmin --add oneuptime --role guest --password
 
 **제품 → 인프라 → 스토리지 어레이 → 연결**로 이동하여 **HPE Nimble 연결**을 클릭합니다. 그룹 관리 주소(`https://alletra6000.example.com:5392`, 생략 시 포트 `5392`가 자동으로 추가됨), 사용자 이름, 비밀번호를 입력하고 프로브를 선택합니다.
 
-### 연결 테스트하기
+### Nimble 연결 테스트하기
 
 **연결 테스트**를 누르면 프로브가 `/v1/tokens`로 로그인하여 그룹, 구성원 어레이, 풀, 볼륨을 읽은 뒤 세션 토큰을 삭제합니다. 어레이는 기본적으로 자체 서명 인증서를 제공합니다. 테스트가 그 인증서를 보여 주고, **이 인증서 신뢰**를 누르면 SHA-256 지문이 양식에 입력됩니다. 먼저 `cert --list` 또는 `openssl s_client -connect <array>:5392`로 어레이의 지문과 대조해 확인하세요.
 
-### 이름을 지정하고 연결하기
+### Nimble 그룹 이름 지정 및 연결하기
 
 연결에 이름을 지정하거나 호스트 이름을 그대로 두고 **연결**을 클릭합니다. 연결 페이지에는 몇 분 안에 첫 수집이 표시되며, **스토리지 어레이**의 해당 어레이 그룹으로 바로 연결됩니다.
 :::

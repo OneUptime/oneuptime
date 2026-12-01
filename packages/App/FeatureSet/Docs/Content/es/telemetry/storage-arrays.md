@@ -504,11 +504,11 @@ createuser -c <password> oneuptime all browse
 
 Ve a **Productos → Infraestructura → Cabinas de almacenamiento → Conexiones** y haz clic en **Conectar cabina HPE**. Introduce la dirección de gestión de la cabina (`https://alletra.example.com` para Primera o Alletra 9000 en el puerto 443, o `https://3par.example.com:8080` para 3PAR StoreServ), el nombre de usuario y la contraseña, y elige la sonda.
 
-### Probar la conexión
+### Probar la conexión WSAPI
 
 **Probar conexión** hace que la sonda inicie sesión en `/api/v1/credentials`, inspeccione los detalles del sistema de la cabina, el inventario y el acceso a System Reporter, y cierre sesión. De forma predeterminada, las cabinas presentan un certificado autofirmado: la prueba lo muestra, y **Confiar en este certificado** pone su huella SHA-256 en el formulario. Comprueba primero la huella frente a la cabina con `showcert` o `openssl s_client -connect <array>:443` (o `:8080` en 3PAR).
 
-### Ponerle nombre y conectar
+### Poner nombre y conectar la cabina HPE
 
 Ponle un nombre a la conexión, o conserva el nombre de host, y haz clic en **Conectar**. Su página muestra la primera recopilación en pocos minutos y enlaza directamente con la cabina en **Cabinas de almacenamiento**.
 :::
@@ -535,7 +535,7 @@ La sonda lee los endpoints WSAPI v1 documentados (`/api/v1/system`, `/api/v1/cap
 **HPE Alletra 6000**, **HPE Alletra 5000** y **HPE Nimble Storage** (series AF, HF y CS con Nimble OS 5.0 o posterior) no necesitan agente ni exportador sidecar: una sonda de OneUptime inicia sesión directamente en la API REST v1 nativa de Nimble OS del grupo de cabinas (`/v1` en el puerto HTTPS **5392**) con una cuenta `guest` de solo lectura, recopila capacidad, inventario, rendimiento de volúmenes de 5 minutos, estado del hardware, socios de replicación y alarmas activas, y elimina su token de sesión al terminar.
 
 :::steps
-### Crear un usuario de solo lectura
+### Crear un usuario de solo lectura de Nimble
 
 Conéctate por SSH a la IP de gestión del grupo Nimble como administrador (o abre **Administration → Security → Users** en la interfaz de Nimble) y crea un usuario dedicado con el rol integrado `guest` (u `operator`):
 
@@ -547,11 +547,11 @@ useradmin --add oneuptime --role guest --password
 
 Ve a **Productos → Infraestructura → Cabinas de almacenamiento → Conexiones** y haz clic en **Conectar HPE Nimble**. Introduce la dirección de gestión del grupo (`https://alletra6000.example.com:5392`; el puerto `5392` se añade automáticamente si se omite), el nombre de usuario y la contraseña, y elige la sonda.
 
-### Probar la conexión
+### Probar la conexión de Nimble
 
 **Probar conexión** hace que la sonda inicie sesión a través de `/v1/tokens`, lea el grupo, las cabinas miembro, los pools y los volúmenes, y elimine su token de sesión. De forma predeterminada, las cabinas presentan un certificado autofirmado: la prueba lo muestra, y **Confiar en este certificado** pone su huella SHA-256 en el formulario. Comprueba primero la huella frente a la cabina con `cert --list` o `openssl s_client -connect <array>:5392`.
 
-### Ponerle nombre y conectar
+### Poner nombre y conectar el grupo Nimble
 
 Ponle un nombre a la conexión, o conserva el nombre de host, y haz clic en **Conectar**. Su página muestra la primera recopilación en pocos minutos y enlaza directamente con el grupo de cabinas en **Cabinas de almacenamiento**.
 :::

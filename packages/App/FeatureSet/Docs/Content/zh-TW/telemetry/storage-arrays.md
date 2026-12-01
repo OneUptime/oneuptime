@@ -504,11 +504,11 @@ createuser -c <password> oneuptime all browse
 
 前往 **產品 → 基礎設施 → 儲存陣列 → 連線**，然後按一下 **連線 HPE 陣列**。輸入陣列的管理位址（Primera 或 Alletra 9000 在連接埠 443 上使用 `https://alletra.example.com`，3PAR StoreServ 使用 `https://3par.example.com:8080`）、使用者名稱和密碼，然後選擇探測器。
 
-### 測試連線
+### 測試 WSAPI 連線
 
 **測試連線** 會讓探測器登入 `/api/v1/credentials`，檢查陣列的系統詳細資料、清單和 System Reporter 存取權限，然後登出。陣列預設會出示自我簽署憑證：測試會顯示該憑證，**信任此憑證** 會把它的 SHA-256 指紋填入表單。請先在陣列上核對該指紋，例如使用 `showcert` 或 `openssl s_client -connect <array>:443`（3PAR 上為 `:8080`）。
 
-### 命名並連線
+### 命名並連線 HPE 陣列
 
 為連線命名，或保留主機名稱，然後按一下 **連線**。幾分鐘內，它的頁面會顯示第一次收集，並直接連結到 **儲存陣列** 中的該陣列。
 :::
@@ -535,7 +535,7 @@ createuser -c <password> oneuptime all browse
 **HPE Alletra 6000**、**HPE Alletra 5000** 和 **HPE Nimble Storage**（執行 Nimble OS 5.0 或更新版本的 AF、HF 和 CS 系列）無需代理程式或 sidecar 匯出器：OneUptime 探測器會直接登入陣列群組原生的 Nimble OS REST API v1（`/v1`，位於 HTTPS 連接埠 **5392**），使用唯讀的 `guest` 帳戶，收集容量、清單、5 分鐘磁碟區效能、硬體健康狀況、複寫夥伴和作用中警報，完成後刪除其工作階段權杖。
 
 :::steps
-### 建立唯讀使用者
+### 建立 Nimble 唯讀使用者
 
 以管理員身分透過 SSH 登入 Nimble 群組管理 IP（或在 Nimble UI 中開啟 **Administration → Security → Users**），並建立一個具有內建 `guest` 角色（或 `operator`）的專用使用者：
 
@@ -547,11 +547,11 @@ useradmin --add oneuptime --role guest --password
 
 前往 **產品 → 基礎設施 → 儲存陣列 → 連線**，然後按一下 **連線 HPE Nimble**。輸入群組管理位址（`https://alletra6000.example.com:5392`；如省略連接埠，會自動加上 `5392`）、使用者名稱和密碼，然後選擇探測器。
 
-### 測試連線
+### 測試 Nimble 連線
 
 **測試連線** 會讓探測器透過 `/v1/tokens` 登入，讀取群組、成員陣列、儲存池和磁碟區，然後刪除其工作階段權杖。陣列預設會出示自我簽署憑證：測試會顯示該憑證，**信任此憑證** 會把它的 SHA-256 指紋填入表單。請先在陣列上核對該指紋，例如使用 `cert --list` 或 `openssl s_client -connect <array>:5392`。
 
-### 命名並連線
+### 命名並連線 Nimble 群組
 
 為連線命名，或保留主機名稱，然後按一下 **連線**。幾分鐘內，它的頁面會顯示第一次收集，並直接連結到 **儲存陣列** 中的該陣列群組。
 :::
