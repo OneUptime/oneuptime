@@ -143,9 +143,13 @@ test.describe("Telemetry ingestion key details", () => {
   };
 
   const clearListedOrigins: () => Promise<void> = async (): Promise<void> => {
-    const removeFirst: Locator = modal().getByTestId("remove-allowed-origin-0");
-    while ((await removeFirst.count()) > 0) {
-      await removeFirst.click();
+    const removeButtons: Locator = modal().locator(
+      '[data-testid^="remove-allowed-origin-"]',
+    );
+    while ((await removeButtons.count()) > 0) {
+      const count: number = await removeButtons.count();
+      await removeButtons.first().click();
+      await expect(removeButtons).toHaveCount(count - 1);
     }
   };
 
@@ -335,7 +339,7 @@ test.describe("Telemetry ingestion key details", () => {
     await addOrigin("not-a-valid-origin");
 
     await expect(
-      modal().getByText(/must include a scheme|not a valid origin/i),
+      modal().getByText(/must start with http:\/\/, https:\/\/ or app:\/\//i),
     ).toBeVisible();
 
     await modal().getByTestId("modal-footer-close-button").click();
