@@ -103,6 +103,9 @@ import MonitorType, {
 import ObjectID from "Common/Types/ObjectID";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
 import RollingTimeUtil from "Common/Types/RollingTime/RollingTimeUtil";
+import StatusPageGroupStatusAggregation, {
+  DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import Text from "Common/Types/Text";
@@ -3482,6 +3485,8 @@ describe("status page groups", () => {
       "Group Description",
       "Expand on Status Page by Default",
       "Show Current Group Status",
+      "Status Aggregation",
+      "Offline Threshold (%)",
       "Show Uptime %",
       "Select Uptime Precision",
     ]);
@@ -3524,6 +3529,25 @@ describe("status page groups", () => {
         `**${title}** (\`${column}\`) — ${on ? "on" : "off"} by default`,
       );
     }
+
+    expect(groupField("Status Aggregation").defaultValue).toBe(
+      "StatusPageGroupStatusAggregation.WorstStatus",
+    );
+    expect(group.getTableColumnMetadata("statusAggregation").defaultValue).toBe(
+      StatusPageGroupStatusAggregation.WorstStatus,
+    );
+    expect(groupField("Offline Threshold (%)").defaultValue).toBe(
+      "DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT",
+    );
+    expect(
+      group.getTableColumnMetadata("offlineThresholdPercent").defaultValue,
+    ).toBe(DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT);
+    expect(RESOURCES).toContain(
+      "**Status Aggregation** (`statusAggregation`) — **Worst status** by default",
+    );
+    expect(RESOURCES).toContain(
+      "**Offline Threshold (%)** (`offlineThresholdPercent`)",
+    );
 
     expect(groupField("Select Uptime Precision").defaultValue).toBe(
       "UptimePrecision.ONE_DECIMAL",
