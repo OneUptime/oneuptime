@@ -32,7 +32,7 @@ flowchart LR
 
 | Afsnit | Sider | Hvor du læser mere |
 | --- | --- | --- |
-| **Grundlæggende** | **Projekt**, **Produkter**, **Etiketter**, **Forbind datakilder** | [Projektets detaljer](#projektets-detaljer), [Unikke navne](#unikke-navne), [Produkter](#produkter), [Etiketter](#etiketter) |
+| **Grundlæggende** | **Projekt**, **Produkter**, **Etiketter**, **Forbind datakilder**, **Member Onboarding** | [Projektets detaljer](#projektets-detaljer), [Unikke navne](#unikke-navne), [Produkter](#produkter), [Etiketter](#etiketter) |
 | **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost**, **Meddelelse Regler**, **Videoopkald** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videoopkald](/docs/workspace-connections/video-calls) |
 | **Telemetri og APM** | **Indtagelsesnøgler**, **Dataopbevaring**, **Privatliv og rensning**, **Forbrug** | [Indtagelsesnøgler](/docs/telemetry/ingestion-keys), [Dataopbevaring](/docs/telemetry/data-retention), [Drop-filtre og scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetriforbrug](/docs/telemetry/usage) |
 | **Notifikationer** | **Notifikationskanaler**, **Notifikationslogs**, **Mobilapps** | [Notifikationer](#notifikationer) |

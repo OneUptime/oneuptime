@@ -32,7 +32,7 @@ flowchart LR
 
 | Abschnitt | Seiten | Wo Sie mehr lesen |
 | --- | --- | --- |
-| **Grundlegend** | **Projekt**, **Produkte**, **Beschriftungen**, **Datenquellen verbinden** | [Die Details des Projekts](#die-details-des-projekts), [Eindeutige Namen](#eindeutige-namen), [Produkte](#produkte), [Beschriftungen](#beschriftungen) |
+| **Grundlegend** | **Projekt**, **Produkte**, **Beschriftungen**, **Datenquellen verbinden**, **Member Onboarding** | [Die Details des Projekts](#die-details-des-projekts), [Eindeutige Namen](#eindeutige-namen), [Produkte](#produkte), [Beschriftungen](#beschriftungen) |
 | **Arbeitsbereich** | **Slack**, **Microsoft Teams**, **Mattermost**, **Benachrichtigungsregeln**, **Videoanrufe** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videoanrufe](/docs/workspace-connections/video-calls) |
 | **Telemetrie & APM** | **Ingestion-Schlüssel**, **Datenaufbewahrung**, **Datenschutz & Bereinigung**, **Nutzung** | [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys), [Datenaufbewahrung](/docs/telemetry/data-retention), [Drop-Filter & Scrub-Regeln](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetrie-Nutzung](/docs/telemetry/usage) |
 | **Benachrichtigungen** | **Benachrichtigungskanäle**, **Benachrichtigungsprotokolle**, **Mobile Apps** | [Benachrichtigungen](#benachrichtigungen) |

@@ -32,7 +32,7 @@ flowchart LR
 
 | Section | Pages | Where to read more |
 | --- | --- | --- |
-| **Basic** | **Project**, **Products**, **Labels**, **Connect Data Sources** | [The project's details](#the-projects-details), [Unique names](#unique-names), [Products](#products), [Labels](#labels) |
+| **Basic** | **Project**, **Products**, **Labels**, **Connect Data Sources**, **Member Onboarding** | [The project's details](#the-projects-details), [Unique names](#unique-names), [Products](#products), [Labels](#labels) |
 | **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost**, **Notification Rules**, **Video Calls** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Video Calls](/docs/workspace-connections/video-calls) |
 | **Telemetry & APM** | **Ingestion Keys**, **Data Retention**, **Privacy & Scrubbing**, **Usage** | [Ingestion Keys](/docs/telemetry/ingestion-keys), [Data Retention](/docs/telemetry/data-retention), [Drop Filters & Scrub Rules](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetry Usage](/docs/telemetry/usage) |
 | **Notifications** | **Notification Channels**, **Notification Logs**, **Mobile Apps** | [Notifications](#notifications) |

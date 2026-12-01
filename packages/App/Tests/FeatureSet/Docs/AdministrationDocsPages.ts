@@ -100,7 +100,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Sign In with SSO",
       "⋯",
     ],
-    [PROJECT_SETTINGS]: ["⋯"],
+    // Member Onboarding (#11879) stays here until Dashboard locales hold its key.
+    [PROJECT_SETTINGS]: ["⋯", "Member Onboarding"],
     [BILLING]: ["⋯"],
     [AUDIT_LOGS]: [],
     [AUDIT_LOG_EXPORT]: [],

@@ -32,7 +32,7 @@ flowchart LR
 
 | Avsnitt | Sidor | Läs mer |
 | --- | --- | --- |
-| **Grundläggande** | **Projekt**, **Produkter**, **Etiketter**, **Anslut datakällor** | [Projektets detaljer](#projektets-detaljer), [Unika namn](#unika-namn), [Produkter](#produkter), [Etiketter](#etiketter) |
+| **Grundläggande** | **Projekt**, **Produkter**, **Etiketter**, **Anslut datakällor**, **Member Onboarding** | [Projektets detaljer](#projektets-detaljer), [Unika namn](#unika-namn), [Produkter](#produkter), [Etiketter](#etiketter) |
 | **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost**, **Aviseringsregler**, **Videosamtal** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videosamtal](/docs/workspace-connections/video-calls) |
 | **Telemetri och APM** | **Intagningsnycklar**, **Datalagring**, **Integritet och rensning**, **Användning** | [Intagningsnycklar](/docs/telemetry/ingestion-keys), [Datalagring](/docs/telemetry/data-retention), [Drop-filter och scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetrianvändning](/docs/telemetry/usage) |
 | **Aviseringar** | **Aviseringskanaler**, **Aviseringsloggar**, **Mobilappar** | [Aviseringar](#aviseringar) |

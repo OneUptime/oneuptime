@@ -246,13 +246,14 @@ describe("the page is reachable", () => {
       'title: "Security"',
     );
 
-    // Products (#6814) and Connect Data Sources joined Basic.
+    // Products (#6814), Connect Data Sources (#11670) and Member Onboarding (#11879) joined Basic.
     expect(titlesIn(basic)).toEqual([
       "Basic",
       "Project",
       "Products",
       "Labels",
       "Connect Data Sources",
+      "Member Onboarding",
     ]);
     expect(basic).not.toContain(`PageMap.${PAGE_ID}]`);
 
@@ -366,6 +367,7 @@ describe("the page is reachable", () => {
       "Products",
       "Labels",
       "Connect Data Sources",
+      "Member Onboarding",
     ]);
     expect(
       SEARCH_ENTRIES.filter((candidate: PageSearchIndexEntry): boolean => {
