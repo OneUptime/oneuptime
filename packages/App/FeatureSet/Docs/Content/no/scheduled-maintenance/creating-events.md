@@ -75,7 +75,7 @@ To ting fyller ut skjemaet for deg underveis:
 
 ## Start fra en ressurs eller en mal
 
-På fanen **Planlagt vedlikehold** for en vert, en Kubernetes-, Proxmox-, Ceph- eller Docker Swarm-klynge, en Docker- eller Podman-vert, en vCenter, en XCP-ng-pool, en OpenStack-sky, et lagringssystem, en IoT-flåte, en database, en skyressurs, en tjeneste eller en nettverkslokasjon åpner **Opprett vedlikeholdshendelse** det samme skjemaet med den ressursen allerede valgt under **Andre berørte ressurser**, og fanen viser hendelsene som berører den. Fanen for et inventarelement velger verten, tjenesten eller Kubernetes-klyngen elementet peker på.
+På fanen **Planlagt vedlikehold** for en vert, en Kubernetes-, Proxmox-, Ceph- eller Docker Swarm-klynge, en Docker- eller Podman-vert, en vCenter, en XCP-ng-pool, en OpenStack-sky, et lagringssystem, en IoT-flåte, en database, en skyressurs, en tjeneste eller en nettverkslokasjon åpner **Opprett vedlikeholdshendelse** det samme skjemaet med den ressursen allerede valgt under **Andre berørte ressurser**, og fanen viser hendelsene som berører den. Fanen for et inventarelement velger den tilknyttede ressursen elementet peker på — en tjeneste, vert, Kubernetes-, Proxmox-, Ceph- eller Docker Swarm-klynge, Docker- eller Podman-vert, vCenter, XCP-ng-pool, OpenStack-sky, et lagringssystem, en database eller en skyressurs.
 
 **Opprett fra mal**, ved siden av opprettingsknappen, ber deg om å **Velg mal for planlagt vedlikehold** og åpner deretter skjemaet utfylt fra malen. Se [Maler og gjentakende hendelser](/docs/scheduled-maintenance/templates).
 
