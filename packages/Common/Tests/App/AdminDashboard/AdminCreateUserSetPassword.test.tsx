@@ -273,10 +273,42 @@ describe("Admin > Users > Create User", () => {
   });
 
   describe("the form asks only what it cannot work out", () => {
-    test("name first, then email, then the password nobody has to set", async () => {
+    test("name and email first, then optional password and profile fields folded under More fields", async () => {
       await renderPage();
 
-      expect(fieldNames()).toEqual(["name", "email", "password"]);
+      expect(fieldNames()).toEqual([
+        "name",
+        "email",
+        "password",
+        "companyPhoneNumber",
+        "timezone",
+        "language",
+      ]);
+
+      const fieldsByName: Map<string, Field<User>> = new Map(
+        formFields().map((field: Field<User>): [string, Field<User>] => {
+          return [Object.keys(field.field || {})[0] || "", field];
+        }),
+      );
+
+      for (const requiredName of ["name", "email"]) {
+        const field: Field<User> | undefined = fieldsByName.get(requiredName);
+        expect(field?.required).toBe(true);
+        expect(field?.collapsibleSection).toBeUndefined();
+      }
+
+      for (const optionalProfileField of [
+        "companyPhoneNumber",
+        "timezone",
+        "language",
+      ]) {
+        const field: Field<User> | undefined =
+          fieldsByName.get(optionalProfileField);
+        expect(field?.required).toBe(false);
+        expect(field?.collapsibleSection?.title).toBe(
+          MORE_FIELDS_SECTION_TITLE,
+        );
+      }
     });
 
     test("the password is optional, but anything typed is held to the one rule", async () => {
