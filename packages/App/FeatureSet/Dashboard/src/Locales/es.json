@@ -70721,5 +70721,7 @@
   "Review the steps this runbook will run before starting it.": "Revise los pasos que ejecutará este runbook antes de iniciarlo.",
   "Runbook started": "Runbook iniciado",
   "This runbook has no steps listed yet.": "Este runbook aún no tiene pasos definidos.",
-  "This runbook includes steps that run commands or scripts on your infrastructure.": "Este runbook incluye pasos que ejecutan comandos o scripts en su infraestructura."
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Este runbook incluye pasos que ejecutan comandos o scripts en su infraestructura.",
+  "ICMP Reachability": "Accesibilidad ICMP",
+  "Ping Error": "Error de ping"
 }

@@ -70721,5 +70721,7 @@
   "Review the steps this runbook will run before starting it.": "Просмотрите шаги, которые выполнит этот ранбук, перед запуском.",
   "Runbook started": "Ранбук запущен",
   "This runbook has no steps listed yet.": "В этом ранбуке пока нет шагов.",
-  "This runbook includes steps that run commands or scripts on your infrastructure.": "Этот ранбук содержит шаги, выполняющие команды или скрипты в вашей инфраструктуре."
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Этот ранбук содержит шаги, выполняющие команды или скрипты в вашей инфраструктуре.",
+  "ICMP Reachability": "Доступность ICMP",
+  "Ping Error": "Ошибка ping"
 }

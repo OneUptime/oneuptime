@@ -18,6 +18,7 @@ import MonitorType from "../../../Types/Monitor/MonitorType";
 import SyntheticMonitorResponse from "../../../Types/Monitor/SyntheticMonitors/SyntheticMonitorResponse";
 import ProbeMonitorResponse from "../../../Types/Probe/ProbeMonitorResponse";
 import CustomCodeMonitoringCriteria from "./Criteria/CustomCodeMonitorCriteria";
+import SnmpMonitorCriteria from "./Criteria/SnmpMonitorCriteria";
 import DataToProcess from "./DataToProcess";
 import JavaScriptExpressionValues from "./JavaScriptExpressionValues";
 import MonitorCriteriaDataExtractor from "./MonitorCriteriaDataExtractor";
@@ -140,6 +141,22 @@ export default class MonitorEvaluationEvidence {
 
       return MonitorEvaluationEvidence.readProbeCheck({
         ...input,
+        probeResponse: probeResponse,
+      });
+    }
+
+    if (input.monitorType === MonitorType.NetworkDevice) {
+      const probeResponse: ProbeMonitorResponse | null =
+        MonitorCriteriaDataExtractor.getProbeMonitorResponse(
+          input.dataToProcess,
+        );
+
+      if (!probeResponse) {
+        return {};
+      }
+
+      return MonitorEvaluationEvidence.readNetworkDeviceCheck({
+        criteriaFilter: input.criteriaFilter,
         probeResponse: probeResponse,
       });
     }
@@ -278,6 +295,58 @@ export default class MonitorEvaluationEvidence {
               includeResponseContent: input.includeResponseContent,
             })
           : {};
+      default:
+        return {};
+    }
+  }
+
+  /*
+   * A Network Device poll's reachability, walk and ICMP checks: structured
+   * values alongside the filter's observation sentence.
+   */
+  private static readNetworkDeviceCheck(input: {
+    criteriaFilter: CriteriaFilter;
+    probeResponse: ProbeMonitorResponse;
+  }): MonitorEvaluationFilterEvidence {
+    const probeResponse: ProbeMonitorResponse = input.probeResponse;
+
+    switch (input.criteriaFilter.checkOn) {
+      case CheckOn.SnmpIsOnline:
+        return MonitorEvaluationEvidence.withActual(
+          MonitorEvaluationEvidence.formatBoolean(probeResponse.isOnline),
+        );
+      case CheckOn.SnmpWalkIsSucceeding:
+        return MonitorEvaluationEvidence.withActual(
+          MonitorEvaluationEvidence.formatBoolean(
+            probeResponse.snmpResponse?.isOnline,
+          ),
+        );
+      case CheckOn.SnmpResponseTime:
+        return MonitorEvaluationEvidence.withMeasurement(
+          probeResponse.snmpResponse?.responseTimeInMs,
+          "ms",
+        );
+      case CheckOn.IcmpIsReachable:
+        return probeResponse.pingResponse
+          ? MonitorEvaluationEvidence.withActual(
+              MonitorEvaluationEvidence.formatBoolean(
+                SnmpMonitorCriteria.isIcmpReachable(probeResponse.pingResponse),
+              ),
+            )
+          : {};
+      case CheckOn.IcmpResponseTime:
+        return probeResponse.pingResponse &&
+          SnmpMonitorCriteria.isIcmpReachable(probeResponse.pingResponse)
+          ? MonitorEvaluationEvidence.withMeasurement(
+              probeResponse.pingResponse.avgRoundTripTimeInMs,
+              "ms",
+            )
+          : {};
+      case CheckOn.IcmpPacketLossPercent:
+        return MonitorEvaluationEvidence.withMeasurement(
+          probeResponse.pingResponse?.packetLossPercent,
+          "%",
+        );
       default:
         return {};
     }

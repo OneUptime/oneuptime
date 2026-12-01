@@ -2,7 +2,6 @@ import ArpEntry from "../../Types/Monitor/SnmpMonitor/ArpEntry";
 import CdpNeighbor from "../../Types/Monitor/SnmpMonitor/CdpNeighbor";
 import FdbEntry from "../../Types/Monitor/SnmpMonitor/FdbEntry";
 import LldpNeighbor from "../../Types/Monitor/SnmpMonitor/LldpNeighbor";
-import DeviceReachabilityUtil from "../NetworkDevice/DeviceReachabilityUtil";
 
 /*
  * Pure helpers that turn ONE device's ARP/FDB walk snapshot into endpoint
@@ -131,10 +130,12 @@ export interface EndpointExistingRowSnapshot {
  * Freshness is load-bearing: the map draws an endpoint "down", the Discovered
  * Devices list stops counting it, and the "Connected to" card stops matching
  * a device by its address once lastSeenAt is older than the walk window
- * (ENDPOINT_WALK_WINDOW_MS, the shared device staleness window at the default
- * interval - 60 minutes). Suppressing the refresh entirely would mark every
- * stable endpoint down, so the real bound is that stored lastSeenAt may lag
- * reality by at most (refresh window + poll interval).
+ * (ENDPOINT_WALK_WINDOW_MS, 60 minutes — sized independently of the shorter
+ * device stale-poll warning window so endpoint sightings stay current across
+ * slow walks and the 15-minute refresh cadence below). Suppressing the
+ * refresh entirely would mark every stable endpoint down, so the real bound
+ * is that stored lastSeenAt may lag reality by at most (refresh window + poll
+ * interval).
  *
  * It was a flat 5 minutes - the default poll interval itself - so every
  * ARP/FDB walk rewrote every endpoint it saw; then just under two polls, so
@@ -146,8 +147,7 @@ export interface EndpointExistingRowSnapshot {
  * less often than the window writes on every poll, as before, so the refresh
  * can never make an endpoint look gone.
  */
-export const ENDPOINT_WALK_WINDOW_MS: number =
-  DeviceReachabilityUtil.getStaleWindowInMinutes(undefined) * 60 * 1000;
+export const ENDPOINT_WALK_WINDOW_MS: number = 60 * 60 * 1000;
 
 export const ENDPOINT_LAST_SEEN_REFRESH_MS: number = 15 * 60 * 1000;
 

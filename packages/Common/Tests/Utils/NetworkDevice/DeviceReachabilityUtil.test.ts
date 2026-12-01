@@ -46,9 +46,9 @@ describe("the constants the rule is built from", () => {
     expect(DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES).toBe(5);
   });
 
-  test("ten missed polls, floored at an hour", () => {
-    expect(DEVICE_MISSED_POLL_ALLOWANCE).toBe(10);
-    expect(DEVICE_MIN_STALE_WINDOW_IN_MINUTES).toBe(60);
+  test("three missed polls, floored at ten minutes — matching NetworkDeviceStalePoll", () => {
+    expect(DEVICE_MISSED_POLL_ALLOWANCE).toBe(3);
+    expect(DEVICE_MIN_STALE_WINDOW_IN_MINUTES).toBe(10);
   });
 
   test("the enum carries the display strings the pills render", () => {
@@ -94,16 +94,17 @@ describe("DeviceReachabilityUtil.getPollingIntervalInMinutes", () => {
 });
 
 describe("DeviceReachabilityUtil.getStaleWindowInMinutes", () => {
-  test("short intervals get the one-hour floor, not ten times nothing", () => {
-    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(1)).toBe(60);
-    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(5)).toBe(60);
-    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(6)).toBe(60);
+  test("short intervals get the ten-minute floor, not three times nothing", () => {
+    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(1)).toBe(10);
+    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(2)).toBe(10);
+    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(3)).toBe(10);
   });
 
-  test("beyond six minutes the window scales with the device's own schedule", () => {
-    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(10)).toBe(100);
-    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(30)).toBe(300);
-    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(60)).toBe(600);
+  test("from four minutes up, the window scales with three polling intervals", () => {
+    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(5)).toBe(15);
+    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(10)).toBe(30);
+    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(30)).toBe(90);
+    expect(DeviceReachabilityUtil.getStaleWindowInMinutes(60)).toBe(180);
   });
 
   /*
@@ -259,8 +260,8 @@ describe("the polling pipeline stopped → still Up, but flagged stale", () => {
   test("a good verdict older than the stale window stays Up and is flagged", () => {
     const result: DeviceReachabilityResult = reachabilityOf({
       isReachable: true,
-      lastPolledAt: minutesAgo(61),
-      lastSeenAt: minutesAgo(61),
+      lastPolledAt: minutesAgo(37),
+      lastSeenAt: minutesAgo(37),
       pollingIntervalInMinutes: 5,
     });
 
@@ -272,7 +273,7 @@ describe("the polling pipeline stopped → still Up, but flagged stale", () => {
     expect(
       reachabilityOf({
         isReachable: true,
-        lastPolledAt: minutesAgo(60),
+        lastPolledAt: minutesAgo(15),
         pollingIntervalInMinutes: 5,
       }),
     ).toMatchObject({ status: NetworkDeviceReachability.Up, isStale: false });
@@ -280,27 +281,27 @@ describe("the polling pipeline stopped → still Up, but flagged stale", () => {
     expect(
       reachabilityOf({
         isReachable: true,
-        lastPolledAt: minutesAgo(60, 1),
+        lastPolledAt: minutesAgo(15, 1),
         pollingIntervalInMinutes: 5,
       }),
     ).toMatchObject({ status: NetworkDeviceReachability.Up, isStale: true });
   });
 
   test("the window follows the device's interval, so a slow device is not flagged early", () => {
-    // 30-minute interval -> 300-minute window: four hours is fine.
+    // 30-minute interval -> 90-minute window: 80 minutes is fine.
     expect(
       reachabilityOf({
         isReachable: true,
-        lastPolledAt: minutesAgo(240),
+        lastPolledAt: minutesAgo(80),
         pollingIntervalInMinutes: 30,
       }).isStale,
     ).toBe(false);
 
-    // Six hours is not.
+    // 100 minutes is not.
     expect(
       reachabilityOf({
         isReachable: true,
-        lastPolledAt: minutesAgo(360),
+        lastPolledAt: minutesAgo(100),
         pollingIntervalInMinutes: 30,
       }).isStale,
     ).toBe(true);
@@ -341,11 +342,11 @@ describe("the polling pipeline stopped → still Up, but flagged stale", () => {
     expect(
       reachabilityOf({ isReachable: true, pollingIntervalInMinutes: 30 })
         .staleWindowInMinutes,
-    ).toBe(300);
+    ).toBe(90);
     expect(
       reachabilityOf({ isReachable: true, pollingIntervalInMinutes: 5 })
         .staleWindowInMinutes,
-    ).toBe(60);
+    ).toBe(15);
   });
 
   /*
@@ -436,18 +437,18 @@ describe("rows with no recorded outcome fall back to freshness", () => {
     );
   });
 
-  test("a legacy row is judged against the same generous window", () => {
-    expect(statusOf({ lastSeenAt: minutesAgo(21) })).toBe(
+  test("a legacy row is judged against the shared stale window", () => {
+    expect(statusOf({ lastSeenAt: minutesAgo(14) })).toBe(
       NetworkDeviceReachability.Up,
     );
-    expect(statusOf({ lastSeenAt: minutesAgo(61) })).toBe(
+    expect(statusOf({ lastSeenAt: minutesAgo(16) })).toBe(
       NetworkDeviceReachability.Down,
     );
   });
 
   test("a legacy row's interval still sizes its window", () => {
     expect(
-      statusOf({ lastSeenAt: minutesAgo(200), pollingIntervalInMinutes: 30 }),
+      statusOf({ lastSeenAt: minutesAgo(80), pollingIntervalInMinutes: 30 }),
     ).toBe(NetworkDeviceReachability.Up);
   });
 });

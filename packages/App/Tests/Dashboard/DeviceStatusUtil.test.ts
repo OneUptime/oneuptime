@@ -143,8 +143,8 @@ describe("DEVICE_STATUS_SELECT", () => {
 
 describe("the constants the dashboard copy quotes", () => {
   test("are re-exported so a tooltip cannot drift from the rule", () => {
-    expect(DEVICE_MISSED_POLL_ALLOWANCE).toBe(10);
-    expect(DEVICE_MIN_STALE_WINDOW_IN_MINUTES).toBe(60);
+    expect(DEVICE_MISSED_POLL_ALLOWANCE).toBe(3);
+    expect(DEVICE_MIN_STALE_WINDOW_IN_MINUTES).toBe(10);
   });
 });
 
@@ -237,13 +237,11 @@ describe("DeviceStatusUtil.getStatus", () => {
   });
 
   /*
-   * The one that keeps the fix honest under a partial select: a page that
-   * forgets isReachable gets the legacy freshness answer, and this pins
-   * that it is at least the GENEROUS freshness answer rather than the
-   * 15-minute one the bug came from.
+   * A row written without isReachable falls back to the shared staleness
+   * window: recent contact stays Up, older contact reads Down.
    */
   test("a row with only lastSeenAt still falls back to freshness", () => {
-    expect(DeviceStatusUtil.getStatus({ lastSeenAt: minutesAgo(21) })).toBe(
+    expect(DeviceStatusUtil.getStatus({ lastSeenAt: minutesAgo(14) })).toBe(
       NetworkDeviceStatus.Up,
     );
     expect(DeviceStatusUtil.getStatus({ lastSeenAt: minutesAgo(180) })).toBe(
@@ -256,15 +254,15 @@ describe("DeviceStatusUtil.getReachability", () => {
   test("hands the pill everything it needs to explain itself", () => {
     const result: DeviceReachabilityResult = DeviceStatusUtil.getReachability({
       isReachable: true,
-      lastPolledAt: minutesAgo(180),
-      lastSeenAt: minutesAgo(180),
+      lastPolledAt: minutesAgo(37),
+      lastSeenAt: minutesAgo(37),
       pollingIntervalInMinutes: 5,
     });
 
     // The verdict stands; the amber "Stale" pill rides alongside it.
     expect(result.status).toBe(NetworkDeviceStatus.Up);
     expect(result.isStale).toBe(true);
-    expect(result.staleWindowInMinutes).toBe(60);
+    expect(result.staleWindowInMinutes).toBe(15);
     expect(result.lastContactAt).toBeInstanceOf(Date);
   });
 
@@ -286,10 +284,11 @@ describe("DeviceStatusUtil.getReachability", () => {
 });
 
 describe("DeviceStatusUtil.getStaleWindowInMinutes", () => {
-  test("scales with the device's own interval, floored at an hour", () => {
-    expect(DeviceStatusUtil.getStaleWindowInMinutes(5)).toBe(60);
-    expect(DeviceStatusUtil.getStaleWindowInMinutes(undefined)).toBe(60);
-    expect(DeviceStatusUtil.getStaleWindowInMinutes(30)).toBe(300);
+  test("scales with three intervals, floored at ten minutes", () => {
+    expect(DeviceStatusUtil.getStaleWindowInMinutes(1)).toBe(10);
+    expect(DeviceStatusUtil.getStaleWindowInMinutes(5)).toBe(15);
+    expect(DeviceStatusUtil.getStaleWindowInMinutes(undefined)).toBe(15);
+    expect(DeviceStatusUtil.getStaleWindowInMinutes(30)).toBe(90);
   });
 });
 

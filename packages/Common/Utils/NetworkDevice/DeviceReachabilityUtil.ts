@@ -56,18 +56,20 @@ export const DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES: number = 5;
  * re-create this bug at a longer timescale and put the pill permanently at
  * odds with the summary counts.
  *
- * Deliberately generous: a device that stops answering is marked
- * unreachable by the very next poll, so the only thing this flags is the
- * whole polling pipeline going silent (probe offline, claim loop wedged,
- * walk queue backed up). Ten missed cycles is unambiguous.
+ * Shared with NetworkDeviceStalePoll (three missed intervals, floored at ten
+ * minutes — 15 minutes at the default 5-minute interval) so the Devices list
+ * and Overview hero flag a device "Stale" at the exact same moment the
+ * stale-poll worker begins evaluating its Network Device monitors as
+ * unreachable (issue #11880), rather than leaving the device reading plain
+ * green "Up" for 45 minutes while its monitors are already Offline.
  */
-export const DEVICE_MISSED_POLL_ALLOWANCE: number = 10;
+export const DEVICE_MISSED_POLL_ALLOWANCE: number = 3;
 
 /*
  * Floor under the window above, so a device on a one-minute interval is not
- * declared out of contact after ten minutes of ordinary scheduling jitter.
+ * declared out of contact after three minutes of ordinary scheduling jitter.
  */
-export const DEVICE_MIN_STALE_WINDOW_IN_MINUTES: number = 60;
+export const DEVICE_MIN_STALE_WINDOW_IN_MINUTES: number = 10;
 
 // The columns this util reads. Every caller selects exactly these.
 export interface DeviceReachabilityInput {

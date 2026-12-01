@@ -863,6 +863,12 @@ export default class NetworkDeviceWalkUtil {
           ? 0
           : 100;
 
+    const isReachable: boolean = ping.isOnline === true;
+    const failureCause: string | undefined =
+      !isReachable && ping.failureCause?.trim()
+        ? ping.failureCause.trim()
+        : undefined;
+
     return {
       packetsSent: ping.packetsSent ?? 0,
       packetsReceived: ping.packetsReceived ?? 0,
@@ -876,7 +882,8 @@ export default class NetworkDeviceWalkUtil {
        * device's - ping OR the walk - and the ICMP criteria judge the ping
        * alone.
        */
-      isReachable: ping.isOnline === true,
+      isReachable: isReachable,
+      ...(failureCause ? { failureCause: failureCause } : {}),
     };
   }
 
