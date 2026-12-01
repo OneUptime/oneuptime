@@ -178,11 +178,10 @@ export interface ComponentProps<T extends GenericObject> {
    */
   isLastRow?: boolean | undefined;
   /*
-   * The rows scroll sideways (the columns are wider than the card): the
-   * Actions cell, which sticks at the right edge, is ruled off from the
-   * cells passing under it.
+   * Cells pass under the row's Actions cell, which sticks at the right
+   * edge: it is ruled off from them.
    */
-  isOverflowing?: boolean | undefined;
+  isStickyEndStuck?: boolean | undefined;
   /*
    * A cell after the columns, as the header draws one, to take the room
    * the columns a person sized leave (TableLayout).
@@ -1057,7 +1056,7 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                */
               const stickyClassName: string = isActions
                 ? ` ${TABLE_STICKY_END_BODY_CELL_CLASS_NAME}${
-                    props.isOverflowing
+                    props.isStickyEndStuck
                       ? ` ${TABLE_STUCK_END_CELL_CLASS_NAME}`
                       : ""
                   }`

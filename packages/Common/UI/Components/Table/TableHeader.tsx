@@ -117,10 +117,10 @@ export interface ComponentProps<T extends GenericObject> {
    */
   isSticky?: boolean | undefined;
   /*
-   * The rows scroll sideways: the Actions column's header is ruled off from
-   * the names that pass under it, as its cells are.
+   * Cells pass under the Actions column stuck at the right edge: its header
+   * is ruled off from them, as its cells are.
    */
-  isOverflowing?: boolean | undefined;
+  isStickyEndStuck?: boolean | undefined;
   // Each column's edge can be dragged; absent, the columns are the table's.
   columnResize?: TableHeaderColumnResize<T> | undefined;
   /*
@@ -437,7 +437,7 @@ const TableHeader: TableHeaderFunction = <T extends GenericObject>(
           const stickyCellClassName: string = isActions
             ? ` ${TABLE_STICKY_END_HEADER_CELL_CLASS_NAME}${
                 props.isSticky ? ` ${TABLE_STICKY_HEADER_TOP_CLASS_NAME}` : ""
-              }${props.isOverflowing ? ` ${TABLE_STUCK_END_CELL_CLASS_NAME}` : ""}`
+              }${props.isStickyEndStuck ? ` ${TABLE_STUCK_END_CELL_CLASS_NAME}` : ""}`
             : stickyClassName;
 
           return (

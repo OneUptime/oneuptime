@@ -778,7 +778,9 @@ const Table: TableFunction = <T extends GenericObject>(
       };
     }
 
-    const observer: ResizeObserver = new ResizeObserver(measureOverlapNextFrame);
+    const observer: ResizeObserver = new ResizeObserver(
+      measureOverlapNextFrame,
+    );
     observer.observe(box);
     observer.observe(table);
 
@@ -790,7 +792,12 @@ const Table: TableFunction = <T extends GenericObject>(
         window.cancelAnimationFrame(frame);
       }
     };
-  }, [scrollState.isOverflowing, isDrawnAsCards, props.data, drawnColumns.length]);
+  }, [
+    scrollState.isOverflowing,
+    isDrawnAsCards,
+    props.data,
+    drawnColumns.length,
+  ]);
 
   const isStickyEndStuck: boolean =
     scrollState.isOverflowing && hasStickyEndOverlap;
@@ -1170,7 +1177,7 @@ const Table: TableFunction = <T extends GenericObject>(
           itemsOnPage={props.itemsOnPage}
           isMobile={isDrawnAsCards}
           isPhone={isPhone}
-          isOverflowing={isStickyEndStuck}
+          isStickyEndStuck={isStickyEndStuck}
           hasEndFiller={hasEndFiller}
         />
       );
@@ -1211,7 +1218,7 @@ const Table: TableFunction = <T extends GenericObject>(
         dragDisabledReason={props.dragDisabledReason}
         dragColumnWidths={dragColumnWidths}
         isBulkActionsEnabled={isBulkActionsEnabled}
-        isOverflowing={isStickyEndStuck}
+        isStickyEndStuck={isStickyEndStuck}
         hasEndFiller={hasEndFiller}
         onItemSelected={(item: T) => {
           // set bulk selected items.
@@ -1566,7 +1573,7 @@ const Table: TableFunction = <T extends GenericObject>(
                   sortOrder={props.sortOrder}
                   isBulkActionsEnabled={isBulkActionsEnabled}
                   isSticky={scrollState.canStickHeader}
-                  isOverflowing={isStickyEndStuck}
+                  isStickyEndStuck={isStickyEndStuck}
                   columnResize={
                     isColumnResizeOn
                       ? {
