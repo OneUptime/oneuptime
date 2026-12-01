@@ -63,6 +63,7 @@ Beginnen Sie oben in der Tabelle: Je weiter oben ein Weg steht, desto weniger gi
 | [Google Workspace](/docs/integrations/google-workspace) | Eingehend | Bringt Google Workspace-Anmeldungen, Admin-Änderungen und Googles eigene Erkennungen in die Sicherheitsereignisse. |
 | [Cloudflare](/docs/integrations/cloudflare) | Eingehend | Bringt, was die Firewall von Cloudflare blockiert, mit einer Challenge geprüft und protokolliert hat, in die Sicherheitsereignisse, neben das, was Ihre App erreicht hat. |
 | [CrowdSec](/docs/integrations/crowdsec) | Eingehend | Bringt CrowdSec-Warnungen in die Sicherheitsereignisse und bannt in CrowdSec die Adressen, die Sie sperren. |
+| [NeuVector](/docs/integrations/neuvector) | Eingehend | Bringt Container-Laufzeitwarnungen und CVE-Scanberichte von NeuVector in die Sicherheitsereignisse und isoliert kompromittierte Container über Playbooks. |
 
 ### Ticket- und IT-Service-Management-Werkzeuge
 

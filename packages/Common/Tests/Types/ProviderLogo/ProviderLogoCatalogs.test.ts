@@ -290,6 +290,7 @@ describe("Security Events", () => {
           ProviderLogo.GoogleWorkspace,
         [SecurityEventConnectorProvider.Cloudflare]: ProviderLogo.Cloudflare,
         [SecurityEventConnectorProvider.CrowdSec]: ProviderLogo.CrowdSec,
+        [SecurityEventConnectorProvider.NeuVector]: ProviderLogo.NeuVector,
         [SecurityEventConnectorProvider.GoogleSecOps]:
           ProviderLogo.GoogleSecurityOperations,
       },

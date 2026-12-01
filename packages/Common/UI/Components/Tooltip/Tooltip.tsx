@@ -156,10 +156,6 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
     ? { theme: "light-border" }
     : {};
 
-  const animationProps: { animation: string } | Record<string, never> = isRich
-    ? { animation: "shift-away-subtle" }
-    : {};
-
   const keyboardFocusOnlyProps:
     | {
         onTrigger: (instance: unknown, event: Event) => void;
@@ -238,7 +234,8 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
       }
       maxWidth={isRich ? 380 : 350}
       delay={isRich ? [120, 80] : [0, 0]}
-      duration={[200, 150]}
+      duration={[150, 110]}
+      animation="shift-away-subtle"
       placement={props.placement || "top"}
       {...(props.fallbackPlacements && props.fallbackPlacements.length > 0
         ? {
@@ -255,7 +252,6 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
           }
         : {})}
       {...themeProps}
-      {...animationProps}
       {...keyboardFocusOnlyProps}
       aria={{
         content: props.isTriggerAlreadyDescribed ? null : "describedby",

@@ -117,7 +117,7 @@ describe("SecurityProtectedEntityService", () => {
           props: { isRoot: true },
         }),
       ).rejects.toThrow(
-        /a User, a Host, an IP Address, a Domain or a File Hash/,
+        /a User, a Host, a Container, an IP Address, a Domain or a File Hash/,
       );
     }
     await expect(
@@ -176,7 +176,9 @@ describe("SecurityProtectedEntityService", () => {
         ...rename,
         data: { entityType: SecurityEntityType.Process } as never,
       }),
-    ).rejects.toThrow(/a User, a Host, an IP Address, a Domain or a File Hash/);
+    ).rejects.toThrow(
+      /a User, a Host, a Container, an IP Address, a Domain or a File Hash/,
+    );
 
     // Made a domain, the host's pattern is read as a domain would be (#10346), and is none.
     await expect(

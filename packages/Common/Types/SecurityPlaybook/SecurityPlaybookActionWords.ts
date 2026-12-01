@@ -66,6 +66,9 @@ export const SECURITY_PLAYBOOK_ACTION_TITLE_WORDS: Readonly<
   [SecurityPlaybookActionType.IsolateDefenderDevice]: translationKey(
     "Isolate the device in Microsoft Defender",
   ),
+  [SecurityPlaybookActionType.QuarantineNeuVectorWorkload]: translationKey(
+    "Quarantine the container in NeuVector",
+  ),
   [SecurityPlaybookActionType.DisableEntraIdUser]: translationKey(
     "Disable the user in Microsoft Entra ID",
   ),
@@ -86,6 +89,9 @@ export const SECURITY_PLAYBOOK_ACTION_TITLE_WORDS: Readonly<
   ),
   [SecurityPlaybookActionType.ReleaseDefenderDevice]: translationKey(
     "Release the device in Microsoft Defender",
+  ),
+  [SecurityPlaybookActionType.UnquarantineNeuVectorWorkload]: translationKey(
+    "Release the container in NeuVector",
   ),
   [SecurityPlaybookActionType.EnableEntraIdUser]: translationKey(
     "Enable the user in Microsoft Entra ID",

@@ -570,9 +570,22 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
 
   const activeEntry: MenuEntry | undefined = entries[activeIndex];
 
-  // Play the open animation and focus the search box on mount.
+  // Play the open transition after the first paint, with a hidden-tab fallback.
   useEffect(() => {
-    setIsShown(true);
+    const open: () => void = (): void => {
+      setIsShown(true);
+    };
+
+    const frame: number = requestAnimationFrame(open);
+    const fallbackTimer: ReturnType<typeof setTimeout> = setTimeout(open, 80);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(fallbackTimer);
+    };
+  }, []);
+
+  useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
@@ -1043,7 +1056,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
               id={bodyId}
               className={`grid grid-cols-1 gap-3 ${
                 group.shownHubs.length > 1 ? "sm:grid-cols-2" : ""
-              } ${toggle ? "col-span-full px-3 pb-3 pt-1" : ""}`}
+              } ${toggle ? "col-span-full px-3 pb-3 pt-1 ou-animate-panel-in" : ""}`}
             >
               {group.shownHubs.map((hubGroup: MenuHubEntries): ReactElement => {
                 const hubTitle: string = getHubTitle(hubGroup.hub, tx);
@@ -1111,7 +1124,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
             <div
               id={bodyId}
               className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
-                toggle ? "col-span-full px-2 pb-2" : ""
+                toggle ? "col-span-full px-2 pb-2 ou-animate-panel-in" : ""
               }`}
             >
               {group.shownEntries.map((entry: ItemEntry) => {
@@ -1146,7 +1159,8 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     >
       {/* Backdrop */}
       <div
-        className={`fixed inset-0 bg-gray-900/50 backdrop-blur-sm transition-opacity duration-200 ${
+        data-testid="navbar-menu-backdrop"
+        className={`fixed inset-0 bg-gray-900/50 backdrop-blur-sm transition-opacity duration-150 ease-out motion-reduce:transition-none ${
           isShown ? "opacity-100" : "opacity-0"
         }`}
       />
@@ -1157,11 +1171,17 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         onClick={props.onClose}
       >
         <div className="flex min-h-full items-start justify-center p-4 sm:p-6">
+          {/*
+           * Once settled the panel carries no transform at all — a lingering
+           * scale or translate would make it a containing block for
+           * position:fixed descendants (the Modal invariant).
+           */}
           <div
-            className={`relative mt-[6vh] flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-gray-900/5 transition-all duration-200 ease-out ${
+            data-testid="navbar-menu-panel"
+            className={`relative mt-[6vh] flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-gray-900/5 transition duration-150 ease-out motion-reduce:transition-none ${
               isShown
-                ? "translate-y-0 scale-100 opacity-100"
-                : "translate-y-2 scale-[0.98] opacity-0"
+                ? "opacity-100"
+                : "translate-y-1.5 scale-[0.985] opacity-0"
             }`}
             style={{ maxHeight: "80vh" }}
             onClick={(event: React.MouseEvent<HTMLDivElement>) => {

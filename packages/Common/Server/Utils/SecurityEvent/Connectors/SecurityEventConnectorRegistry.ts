@@ -13,6 +13,7 @@ import MicrosoftEntraIdConnector from "./MicrosoftEntraId/MicrosoftEntraIdConnec
 import GoogleWorkspaceConnector from "./GoogleWorkspace/GoogleWorkspaceConnector";
 import CloudflareConnector from "./Cloudflare/CloudflareConnector";
 import CrowdSecConnector from "./CrowdSec/CrowdSecConnector";
+import NeuVectorConnector from "./NeuVector/NeuVectorConnector";
 
 /*
  * One connector instance per provider. Connectors are stateless (every
@@ -32,6 +33,7 @@ export default class SecurityEventConnectorRegistry {
     new GoogleWorkspaceConnector(),
     new CloudflareConnector(),
     new CrowdSecConnector(),
+    new NeuVectorConnector(),
     new GoogleSecOpsConnector(),
   ];
 

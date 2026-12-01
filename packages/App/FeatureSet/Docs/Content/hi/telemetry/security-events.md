@@ -130,6 +130,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | `udm` | Google SecOps (Chronicle) UDM इवेंट (`metadata.event_type` आदि) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Google SecOps की पहचान और अलर्ट: SOAR वेबहुक और पहचान स्ट्रीम | `secops-alert`, `detection` |
 | `crowdsec` | CrowdSec के अलर्ट, जैसे उसका `http` सूचना प्लगइन उन्हें भेजता है (देखें [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | NeuVector (SUSE Security) के JSON वेबहुक और syslog पेलोड: रनटाइम खतरे, घटनाएँ, उल्लंघन, CVE स्कैन रिपोर्ट और अनुपालन निष्कर्ष (देखें [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | कोई भी दूसरा JSON, आम फ़ील्ड नामों से पढ़ा जाता है | कोई नहीं |
 
 फ़ॉर्मेट `?format=` से, `x-oneuptime-security-event-format` हेडर से, या टॉप-लेवल `"format"` फ़ील्ड से बताएँ। इसे छोड़ दें, तो हर इवेंट का फ़ॉर्मेट अलग से तय होता है, इसलिए एक वेबहुक पहचानों को कच्चे इवेंट के साथ मिला सकता है।
@@ -268,6 +269,7 @@ Key Vault, स्टोरेज खाता और Azure SQL डेटाब�
 | Google Workspace | साइन-इन, Google की अपनी पहचानें, एडमिन बदलाव और ऐप को दी गई पहुंच, और Drive में शेयरिंग | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | उसके फ़ायरवॉल ने एज पर जो ब्लॉक किया, चुनौती दी और लॉग किया, HTTP Activity के रूप में | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | उसके सूचना प्लगइन से भेजे गए अलर्ट, Detection Findings के रूप में, और आपके ब्लॉक किए गए पतों के बैन | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | JSON वेबहुक के ज़रिए भेजे गए कंटेनर रनटाइम अलर्ट और CVE स्कैन रिपोर्ट, साथ ही प्लेबुक से कंटेनर क्वारंटीन | [NeuVector](/docs/integrations/neuvector) |
 
 - उत्पाद के अपने जो अलर्ट **केस इस स्तर से खोलें** के स्तर पर या उससे ऊपर हैं (डिफ़ॉल्ट रूप से **उच्च और ऊपर**, जब तक आप कोई दूसरा स्तर या **कभी नहीं** न चुनें), वे [केस](/docs/telemetry/security-cases) खोलते हैं, जो उस उपयोगकर्ता, होस्ट या पते के हिसाब से समूहित होते हैं जिसके बारे में वे हैं।
 - कनेक्शन रिकॉर्ड को उस समय के हिसाब से पढ़ता है जब उत्पाद ने उन्हें बनाया, न कि उस गतिविधि के समय से जिसका वे वर्णन करते हैं। हर घंटे चलने वाला SIEM नियम जिन इवेंट से मेल खाता है, उनके बहुत बाद पहचान बनाता है, और वे फिर भी आयात होती हैं।

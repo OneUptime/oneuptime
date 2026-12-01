@@ -865,10 +865,15 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
     borderClass = "border-dashed border-indigo-200";
   }
 
+  const widgetMotionClass: string = isActive
+    ? "ou-dashboard-widget-active"
+    : "ou-dashboard-widget";
+
   const className: string = isBorderlessHeading
-    ? "relative w-full h-full overflow-hidden"
+    ? `relative w-full h-full overflow-hidden ${widgetMotionClass}`
     : [
         "relative rounded-xl bg-white border overflow-hidden w-full h-full",
+        widgetMotionClass,
         borderClass,
         extraClass,
       ].join(" ");
@@ -1223,10 +1228,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       className={className}
       style={{
         boxShadow: cardShadow,
-        transform: isMoving ? "scale(1.02)" : "scale(1)",
-        transition: isActive
-          ? "transform 0.15s ease"
-          : "transform 0.15s ease, box-shadow 0.2s ease, border-color 0.2s ease",
+        transform: isMoving ? "scale(1.015)" : undefined,
       }}
       onMouseEnter={() => {
         setIsHovered(true);

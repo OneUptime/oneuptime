@@ -7000,7 +7000,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           {/* Label suggestion dropdown */}
           {showLabelDropdown && (
             <div
-              className="absolute left-0 right-0 top-full z-20 mt-1.5 origin-top overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg ring-1 ring-black/5 transition-all duration-150 animate-in fade-in slide-in-from-top-1"
+              className="absolute left-0 right-0 top-full z-20 mt-1.5 origin-top overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg ring-1 ring-black/5 ou-animate-menu-in"
               onMouseDown={(e: React.MouseEvent<HTMLDivElement>) => {
                 // Prevent input blur on dropdown clicks.
                 e.preventDefault();

@@ -1550,6 +1550,10 @@ const DocsNav: NavGroup[] = [
         url: "/docs/integrations/crowdsec",
       },
       {
+        title: "NeuVector",
+        url: "/docs/integrations/neuvector",
+      },
+      {
         title: "GitHub",
         url: "/docs/integrations/github",
       },

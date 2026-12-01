@@ -23,6 +23,13 @@ enum SecurityEventFormat {
    */
   CrowdSec = "crowdsec",
 
+  /*
+   * NeuVector (SUSE Security) JSON webhook and syslog payloads: runtime
+   * threats, network policy violations, process/file/privilege incidents,
+   * CVE scan reports, compliance findings and exposure reports (#11811).
+   */
+  NeuVector = "neuvector",
+
   // Anything else — best-effort field mapping.
   Generic = "generic",
 }

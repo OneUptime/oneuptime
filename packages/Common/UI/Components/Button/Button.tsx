@@ -570,9 +570,14 @@ const Button: FunctionComponent<ComponentProps> = ({
   /*
    * The one shared point every variant funnels through: hover/focus colour
    * changes ease in instead of snapping, at the same 150ms the other
-   * primitives use.
+   * primitives use. Enabled boxed buttons also carry a subtle active press
+   * cue (ou-pressable in Theme.css, zero transform at rest).
    */
   buttonStyleCssClass += ` transition-colors duration-150 ease-out`;
+
+  if (isBoxedButtonStyle(buttonStyle) && !isInert) {
+    buttonStyleCssClass += ` ou-pressable`;
+  }
 
   // A boxed button that is only its icon is a square round it.
   const isIconOnlyBox: boolean =

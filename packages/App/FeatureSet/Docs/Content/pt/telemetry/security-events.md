@@ -130,6 +130,7 @@ Abra **Produtos → Eventos de segurança → Eventos**. Os eventos aparecem em 
 | `udm` | Eventos UDM do Google SecOps (Chronicle) (`metadata.event_type` e assim por diante) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Detecções e alertas do Google SecOps: webhooks de SOAR e o fluxo de detecções | `secops-alert`, `detection` |
 | `crowdsec` | Alertas do CrowdSec, como o plugin de notificação `http` dele os envia (veja [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | Payloads de webhook JSON e syslog do NeuVector (SUSE Security): ameaças em tempo de execução, incidentes, violações, relatórios de varredura de CVE e descobertas de conformidade (veja [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Qualquer outro JSON, lido por nomes de campo comuns | Nenhum |
 
 Informe o formato com `?format=`, com o cabeçalho `x-oneuptime-security-event-format` ou com um campo `"format"` de nível superior. Se você o omitir, o formato de cada evento é descoberto separadamente, então um mesmo webhook pode misturar detecções com eventos brutos.
@@ -268,6 +269,7 @@ Ele é guardado como um evento informativo, `oneuptime-probe-traffic`, que nomei
 | Google Workspace | Logins, as detecções do próprio Google, mudanças de administração e acessos concedidos a aplicativos, e compartilhamentos no Drive | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | O que o firewall dela bloqueou, desafiou e registrou na borda, como HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | Os alertas que o plugin de notificação dele envia, como Detection Findings, e o banimento dos endereços que você bloqueia | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Alertas de tempo de execução de contêineres e relatórios de varredura de CVE enviados por webhook JSON, além de quarentena de contêineres a partir de playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - Os alertas do próprio produto no nível de **Abrir casos a partir de** ou acima (**Alta e acima**, a menos que você escolha outro nível, ou **Nunca**) abrem [casos](/docs/telemetry/security-cases), agrupados pelo usuário, host ou endereço de que tratam.
 - Uma conexão lê os registros pelo momento em que o produto os criou, não pelo momento da atividade que descrevem. Uma regra de SIEM que roda de hora em hora cria detecções muito depois dos eventos correspondentes, e mesmo assim elas são importadas.

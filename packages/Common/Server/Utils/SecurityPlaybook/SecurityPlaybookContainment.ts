@@ -42,6 +42,13 @@ import OktaResponseClient, {
   OktaContainmentOutcome,
   OktaUser,
 } from "../SecurityEvent/Response/OktaResponseClient";
+import NeuVectorConnector, {
+  NeuVectorControllerSettings,
+} from "../SecurityEvent/Connectors/NeuVector/NeuVectorConnector";
+import NeuVectorResponseClient, {
+  NeuVectorContainmentOutcome,
+  NeuVectorWorkloadLookupResult,
+} from "../SecurityEvent/Response/NeuVectorResponseClient";
 import type { PlaybookStepOutcome } from "./SecurityPlaybookActions";
 
 // The most users or hosts one containment step acts on.
@@ -65,6 +72,7 @@ export enum ProductContainmentHow {
   Disabled = "Disabled",
   NetworkContained = "NetworkContained",
   Isolated = "Isolated",
+  Quarantined = "Quarantined",
 }
 
 export interface ProductContainmentReading {
@@ -131,6 +139,7 @@ export const PRODUCT_NAMES: Partial<
   [SecurityEventConnectorProvider.GoogleWorkspace]: "Google Workspace",
   [SecurityEventConnectorProvider.CrowdStrikeFalcon]: "CrowdStrike Falcon",
   [SecurityEventConnectorProvider.MicrosoftDefenderXdr]: "Microsoft Defender",
+  [SecurityEventConnectorProvider.NeuVector]: "NeuVector",
 };
 
 // An org's own admin console, on Okta's domains: acme.okta.com's is acme-admin.okta.com.
@@ -190,6 +199,8 @@ function nounFor(entityType: SecurityEntityType | undefined): {
   switch (entityType) {
     case SecurityEntityType.User:
       return { one: "user", many: "users", aOne: "a user" };
+    case SecurityEntityType.Container:
+      return { one: "container", many: "containers", aOne: "a container" };
     case SecurityEntityType.IpAddress:
       return { one: "address", many: "addresses", aOne: "an address" };
     default:
@@ -634,6 +645,44 @@ export default class SecurityPlaybookContainment {
         };
       }
 
+      case SecurityEventConnectorProvider.NeuVector: {
+        const controller: NeuVectorControllerSettings | null =
+          NeuVectorConnector.readControllerSettings(data.settings);
+
+        if (!controller) {
+          throw new Error(
+            "This NeuVector connection has no Controller URL configured.",
+          );
+        }
+
+        const client: NeuVectorResponseClient =
+          NeuVectorConnector.buildClientFor(controller, transport);
+
+        try {
+          const found: NeuVectorWorkloadLookupResult =
+            await client.findWorkload(value);
+
+          if (found.status !== "found") {
+            return notFound;
+          }
+
+          const isQuarantined: boolean = found.workload.state === "quarantined";
+
+          return {
+            provider,
+            containment: isQuarantined
+              ? ProductContainment.Contained
+              : ProductContainment.NotContained,
+            ...(isQuarantined
+              ? { how: ProductContainmentHow.Quarantined }
+              : {}),
+            since: null,
+          };
+        } finally {
+          await client.close();
+        }
+      }
+
       default:
         throw new Error(
           `OneUptime cannot read an account or a host in ${provider}.`,
@@ -965,6 +1014,8 @@ export default class SecurityPlaybookContainment {
         return await this.actInEntraId(data);
       case SecurityEventConnectorProvider.GoogleWorkspace:
         return await this.actInGoogleWorkspace(data);
+      case SecurityEventConnectorProvider.NeuVector:
+        return await this.actInNeuVector(data);
       default:
         throw new Error("This product cannot contain anything yet.");
     }
@@ -1304,6 +1355,102 @@ export default class SecurityPlaybookContainment {
           detail: errorMessage(error),
         });
       }
+    }
+
+    return outcomes;
+  }
+
+  /*
+   * Quarantine or release a container / Kubernetes pod workload in NeuVector.
+   * Requires the connection's optional Controller URL and API credentials;
+   * refuses ambiguous bare names matching multiple pods across namespaces.
+   */
+  private static async actInNeuVector(data: {
+    definition: SecurityPlaybookActionDefinition;
+    settings: SecurityConnectorSettings;
+    values: Array<string>;
+    transport: ConnectorTransport;
+  }): Promise<Map<string, ContainmentTargetOutcome>> {
+    const controller: NeuVectorControllerSettings | null =
+      NeuVectorConnector.readControllerSettings(data.settings);
+
+    if (!controller) {
+      throw new Error(
+        "Add the Controller URL and API key on this NeuVector connection before quarantining containers.",
+      );
+    }
+
+    const client: NeuVectorResponseClient = NeuVectorConnector.buildClientFor(
+      controller,
+      data.transport,
+    );
+    const isRelease: boolean =
+      data.definition.type ===
+      SecurityPlaybookActionType.UnquarantineNeuVectorWorkload;
+    const outcomes: Map<string, ContainmentTargetOutcome> = new Map();
+
+    try {
+      for (const value of data.values) {
+        try {
+          const found: NeuVectorWorkloadLookupResult =
+            await client.findWorkload(value);
+
+          if (found.status === "not-found") {
+            outcomes.set(value, {
+              state: SecurityPlaybookTargetState.NotFound,
+              detail: "not found in NeuVector",
+            });
+            continue;
+          }
+
+          if (found.status === "exited") {
+            outcomes.set(value, {
+              state: SecurityPlaybookTargetState.NotFound,
+              detail: "already exited in NeuVector",
+            });
+            continue;
+          }
+
+          if (found.status === "ambiguous") {
+            const nsNote: string =
+              found.namespaces.length > 0
+                ? ` (${found.namespaces.join(", ")})`
+                : "";
+
+            outcomes.set(value, {
+              state: SecurityPlaybookTargetState.Failed,
+              detail: `matches ${found.matchCount} pods${nsNote}; include the namespace (namespace/pod) to quarantine one`,
+            });
+            continue;
+          }
+
+          const outcome: NeuVectorContainmentOutcome = isRelease
+            ? await client.unquarantineWorkload(found.workload)
+            : await client.quarantineWorkload(found.workload);
+
+          outcomes.set(
+            value,
+            outcome === NeuVectorContainmentOutcome.AlreadyDone
+              ? {
+                  state: SecurityPlaybookTargetState.AlreadyDone,
+                  detail: isRelease ? "not quarantined" : "already quarantined",
+                }
+              : {
+                  state: SecurityPlaybookTargetState.Done,
+                  detail: isRelease
+                    ? "released from quarantine"
+                    : "quarantined",
+                },
+          );
+        } catch (error) {
+          outcomes.set(value, {
+            state: SecurityPlaybookTargetState.Failed,
+            detail: errorMessage(error),
+          });
+        }
+      }
+    } finally {
+      await client.close();
     }
 
     return outcomes;
