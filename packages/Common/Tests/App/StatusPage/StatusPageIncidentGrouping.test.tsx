@@ -407,7 +407,7 @@ function cardOf(title: string): HTMLElement {
     throw new Error(`No card is titled ${title}`);
   }
 
-  return heading.closest(".shadow") as HTMLElement;
+  return heading.closest(".rounded-xl") as HTMLElement;
 }
 
 function relatedTitles(card: HTMLElement): Array<string> {
