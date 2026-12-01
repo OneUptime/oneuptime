@@ -150,6 +150,40 @@ export const PROBE_NETWORK_DEVICE_POLL_CONCURRENCY: number =
     min: 1,
   });
 
+/*
+ * Client-side batching for network device poll results reported to
+ * POST /probe/network-device/response/ingest-batch (#11922). Coalesces up to
+ * PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE completed device polls (or flushes
+ * after PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS or once the estimated
+ * payload reaches the batch byte cap, whichever comes first) into one HTTP
+ * request, cutting App ingress overhead and Redis round trips while
+ * automatically falling back to /probe/network-device/response/ingest against
+ * an older server during rolling upgrades.
+ */
+export const PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE"],
+    defaultValue: 25,
+    min: 1,
+    max: 100,
+  });
+
+export const PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS"],
+    defaultValue: 500,
+    min: 0,
+    max: 10000,
+  });
+
+export const PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE"],
+    defaultValue: 1000,
+    min: 1,
+    max: 20000,
+  });
+
 export const HOSTNAME: string = process.env["HOSTNAME"] || "localhost";
 
 export const PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: number =
