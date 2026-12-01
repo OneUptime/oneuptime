@@ -67,7 +67,7 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
   const navigation: MyPagesNavProp = useNavigation<MyPagesNavProp>();
 
   const { pages, isLoading, isError, refetch } = useMyOnCallPages();
-  const [filter, setFilter] = useState<PageFilter>("all");
+  const [filter, setFilter] = useState<PageFilter>("unacknowledged");
 
   const visiblePages: OnCallPageItem[] = useMemo(() => {
     if (filter === "all") {
@@ -261,19 +261,19 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
         }
         message={
           unacknowledgedCount === 0
-            ? "You can review your notification history below."
-            : "Use the unacknowledged filter to focus on pages that have not been answered."
+            ? "Switch to All to review your notification history."
+            : "Showing pages that still need a response. Switch to All for full history."
         }
         style={{ marginBottom: spacing.lg }}
       />
       <SegmentedControl<PageFilter>
         style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
         segments={[
-          { key: "all", label: `All (${pages.length})` },
           {
             key: "unacknowledged",
             label: `Unacknowledged (${unacknowledgedCount})`,
           },
+          { key: "all", label: `All (${pages.length})` },
         ]}
         selected={filter}
         onSelect={(key: PageFilter) => {
@@ -293,6 +293,11 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
               icon="success"
               title="All caught up"
               subtitle="Every page in this list has been acknowledged."
+              actionLabel="Show All Pages"
+              onAction={() => {
+                selectionFeedback();
+                setFilter("all");
+              }}
             />
           </Card>
         ) : (

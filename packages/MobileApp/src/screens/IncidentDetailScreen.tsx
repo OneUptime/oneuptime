@@ -7,6 +7,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useTheme } from "../theme";
 import { spacing } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
@@ -47,7 +48,11 @@ import {
   getAcknowledgedState,
   isAcknowledgedById,
 } from "../utils/acknowledgedState";
-import type { IncidentsStackParamList } from "../navigation/types";
+import type {
+  IncidentsStackParamList,
+  MainTabParamList,
+} from "../navigation/types";
+import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
 import AddNoteModal, { type NoteVisibility } from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
@@ -65,6 +70,7 @@ import {
   ResponseActions,
   ResponseGuidance,
   ResponseInfoRow,
+  ResponseMonitorsRow,
   ResponseSection,
   describeResponseAge,
   getResponseStage,
@@ -89,7 +95,7 @@ import {
   isPagedAgain,
 } from "../oncall/pagedActions";
 import { getObserverPageGuidance } from "../oncall/observerPage";
-import type { IncidentItem, IncidentState, NamedEntity } from "../api/types";
+import type { IncidentItem, IncidentState } from "../api/types";
 
 type Props = NativeStackScreenProps<IncidentsStackParamList, "IncidentDetail">;
 
@@ -407,6 +413,27 @@ export default function IncidentDetailScreen({
       setNoteModalVisible(true);
     }, []);
 
+  const handleOpenMonitor: (monitorId: string) => void = useCallback(
+    (monitorId: string): void => {
+      const parent: BottomTabNavigationProp<MainTabParamList> | undefined =
+        navigation?.getParent?.<BottomTabNavigationProp<MainTabParamList>>();
+
+      if (!parent) {
+        return;
+      }
+
+      parent.navigate("Monitors", {
+        screen: "MonitorDetail",
+        initial: false,
+        params: {
+          monitorId,
+          projectId,
+        },
+      });
+    },
+    [navigation, projectId],
+  );
+
   /*
    * The loading, failed and missing states share the page's gutters so the
    * layout does not jump when the incident lands.
@@ -696,6 +723,42 @@ export default function IncidentDetailScreen({
             openNoteModal("public");
           }}
         />
+        <GradientButton
+          testID="incident-open-web-button"
+          label="Open in Web"
+          accessibilityLabel="Open incident in web browser"
+          icon="open-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            void openRecordInWeb({
+              kind: "incident",
+              projectId,
+              recordId: incidentId,
+            });
+          }}
+        />
+        <GradientButton
+          testID="incident-share-button"
+          label="Share"
+          accessibilityLabel="Share incident link"
+          icon="share-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            void shareRecord({
+              kind: "incident",
+              projectId,
+              recordId: incidentId,
+              title: incident.title,
+              number:
+                incident.incidentNumberWithPrefix ||
+                (incident.incidentNumber
+                  ? `#${incident.incidentNumber}`
+                  : undefined),
+            });
+          }}
+        />
       </View>
       {descriptionText ? (
         <ResponseSection title="Description" iconName="document-text-outline">
@@ -714,13 +777,10 @@ export default function IncidentDetailScreen({
           value={formatDateTime(incident.createdAt)}
         />
         {incident.monitors?.length > 0 ? (
-          <ResponseInfoRow
+          <ResponseMonitorsRow
             label="Monitors"
-            value={incident.monitors
-              .map((monitor: NamedEntity) => {
-                return monitor.name;
-              })
-              .join(", ")}
+            monitors={incident.monitors}
+            onPressMonitor={handleOpenMonitor}
           />
         ) : null}
         <RecordOwnersAndLabels
