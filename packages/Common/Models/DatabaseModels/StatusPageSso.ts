@@ -252,7 +252,7 @@ export default class StatusPageSSO extends BaseModel {
     type: ColumnType.ShortText,
     length: ColumnLength.ShortText,
   })
-  @UniqueColumnBy("projectId")
+  @UniqueColumnBy("statusPageId")
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -383,12 +383,17 @@ export default class StatusPageSSO extends BaseModel {
     description:
       "Your identity provider's single sign-on URL, where visitors are sent to sign in.",
   })
+  /*
+   * Not unique: tenant-wide SAML identity providers (such as Microsoft Entra
+   * ID, Keycloak and ADFS) share one sign-on URL across every application in
+   * the tenant. Each provider is already scoped by its own Entity ID and
+   * Reply URL (/:statusPageId/:statusPageSsoId).
+   */
   @Column({
     nullable: false,
     type: ColumnType.LongURL,
     transformer: URL.getDatabaseTransformer(),
   })
-  @UniqueColumnBy("projectId")
   public signOnURL?: URL = undefined;
 
   @ColumnAccessControl({

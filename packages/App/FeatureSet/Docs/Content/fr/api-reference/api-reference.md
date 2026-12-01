@@ -280,7 +280,7 @@ Les enregistrements qui partageaient un nom avant que le projet exige des noms u
 
 #### Des valeurs qu'un autre enregistrement porte déjà
 
-Certaines valeurs qui ne sont pas un nom appartiennent aussi à un seul enregistrement chacune : le domaine d'une page d'état, d'un tableau de bord ou d'un formulaire, un domaine de projet, l'identifiant d'un hôte ou d'un cluster Kubernetes, l'URL de connexion d'un fournisseur SSO et la permission d'une clé d'API, entre autres. Une création, ou une mise à jour qui change l'une d'elles, vers une valeur que porte déjà un autre enregistrement est refusée par un `400` qui le dit :
+Certaines valeurs qui ne sont pas un nom appartiennent aussi à un seul enregistrement chacune : le domaine d'une page d'état, d'un tableau de bord ou d'un formulaire, un domaine de projet, l'identifiant d'un hôte ou d'un cluster Kubernetes et la permission d'une clé d'API, entre autres. Une création, ou une mise à jour qui change l'une d'elles, vers une valeur que porte déjà un autre enregistrement est refusée par un `400` qui le dit :
 
 ```text
 Status Page Domain with the same fullDomain already exists.

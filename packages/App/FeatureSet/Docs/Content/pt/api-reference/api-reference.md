@@ -280,7 +280,7 @@ Registros que compartilhavam um nome antes de o projeto exigir nomes únicos o m
 
 #### Valores que outro registro já tem
 
-Alguns valores que não são um nome também pertencem a um só registro cada: o domínio de uma página de status, de um painel ou de um formulário, um domínio do projeto, o identificador de um host ou de um cluster Kubernetes, a URL de login de um provedor de SSO e a permissão de uma chave de API, entre outros. Uma criação, ou uma atualização que muda um deles, para um valor que outro registro já tem é recusada com um `400` que diz isso:
+Alguns valores que não são um nome também pertencem a um só registro cada: o domínio de uma página de status, de um painel ou de um formulário, um domínio do projeto, o identificador de um host ou de um cluster Kubernetes e a permissão de uma chave de API, entre outros. Uma criação, ou uma atualização que muda um deles, para um valor que outro registro já tem é recusada com um `400` que diz isso:
 
 ```text
 Status Page Domain with the same fullDomain already exists.

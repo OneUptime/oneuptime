@@ -280,7 +280,7 @@ Records die een naam deelden voordat het project unieke namen vereiste, houden d
 
 #### Waarden die een ander record al heeft
 
-Ook sommige waarden die geen naam zijn, horen bij één record elk: het domein van een statuspagina, een dashboard of een formulier, een projectdomein, de identificatie van een host of een Kubernetes-cluster, de aanmeld-URL van een SSO-provider en de machtiging van een API-sleutel, onder andere. Aanmaken, of een update die er een wijzigt, naar een waarde die een ander record al heeft, wordt geweigerd met een `400` die dat zegt:
+Ook sommige waarden die geen naam zijn, horen bij één record elk: het domein van een statuspagina, een dashboard of een formulier, een projectdomein, de identificatie van een host of een Kubernetes-cluster en de machtiging van een API-sleutel, onder andere. Aanmaken, of een update die er een wijzigt, naar een waarde die een ander record al heeft, wordt geweigerd met een `400` die dat zegt:
 
 ```text
 Status Page Domain with the same fullDomain already exists.
