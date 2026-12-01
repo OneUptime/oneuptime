@@ -437,7 +437,7 @@ const HPE_WSAPI_METRIC_DEFINITIONS: Array<StorageArrayMetricDefinition> = [
     id: IDS.hostActivePaths,
     friendlyName: translationKey("Host Active Paths"),
     description: translationKey(
-      "Number of active Fibre Channel and iSCSI initiator paths logged in for each host, by its host label.",
+      "Number of active Fibre Channel and iSCSI initiator paths connected for each host, by its host label.",
     ),
     metricName: M.hostActivePaths,
     category: "Hosts",
