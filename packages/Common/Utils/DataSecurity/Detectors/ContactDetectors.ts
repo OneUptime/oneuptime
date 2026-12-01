@@ -134,7 +134,16 @@ export function isTestEmail(email: string): boolean {
  * are one value, to a fingerprint, an allowed value and a test value alike.
  */
 function normalizeEmail(value: string): string {
-  return PercentDecodedText.readableOf(value).normalize("NFC").toLowerCase();
+  const decoded: string =
+    value.indexOf("%") !== -1 ? PercentDecodedText.readableOf(value) : value;
+
+  for (let index: number = 0; index < decoded.length; index++) {
+    if (decoded.charCodeAt(index) >= 0x80) {
+      return decoded.normalize("NFC").toLowerCase();
+    }
+  }
+
+  return decoded.toLowerCase();
 }
 
 const emailDetector: DataTypeDetector = {

@@ -557,6 +557,18 @@ export default class LogScrubEngine {
           )
         : new Set<string>();
 
+    if (heldAsText.size > 0) {
+      const attrs: JSONObject = logRow["attributes"] as JSONObject;
+
+      for (const key of heldAsText) {
+        const heldValue: unknown = attrs[key];
+
+        if (typeof heldValue === "string" && heldValue.length > 0) {
+          jsonTexts.rememberJson(heldValue);
+        }
+      }
+    }
+
     /*
      * The Sensitive Attribute Keys rules read the keys of a structured
      * body before any rule changes its text, so they read the keys as they

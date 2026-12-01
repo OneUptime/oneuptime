@@ -118,11 +118,6 @@ import {
  * its words looks for them only around its candidates.
  */
 
-// Every match of a built-in pattern in a text, as String.prototype.replace finds them.
-function patternRanges(pattern: RegExp, text: string): Array<TextRange> {
-  return scrubRegExpFromBuiltIn(pattern).matchRanges(text);
-}
-
 const EMAIL_PATTERN: RegExp =
   SCRUB_RULE_BUILT_IN_PATTERNS[LogScrubPatternType.Email]!;
 const CREDIT_CARD_PATTERN: RegExp =
@@ -132,8 +127,38 @@ const PHONE_NUMBER_PATTERN: RegExp =
 const SSN_PATTERN: RegExp =
   SCRUB_RULE_BUILT_IN_PATTERNS[LogScrubPatternType.SSN]!;
 
-// The fullwidth commercial at, which an address typed in fullwidth is written with (#11385).
-const FULLWIDTH_AT_SIGN: string = "\uFF20";
+const EMAIL_SCRUB_REGEX: ScrubRegExp = scrubRegExpFromBuiltIn(EMAIL_PATTERN);
+const CREDIT_CARD_SCRUB_REGEX: ScrubRegExp =
+  scrubRegExpFromBuiltIn(CREDIT_CARD_PATTERN);
+const PHONE_NUMBER_SCRUB_REGEX: ScrubRegExp =
+  scrubRegExpFromBuiltIn(PHONE_NUMBER_PATTERN);
+const SSN_SCRUB_REGEX: ScrubRegExp = scrubRegExpFromBuiltIn(SSN_PATTERN);
+
+/*
+ * Whether a text holds at least `minDigits` ASCII digits, or a character that
+ * can read as digits ("%" escape or a non-ASCII script's digit, U+0660+): a
+ * cheap single-pass check that skips texts with too few digits to hold a card,
+ * phone or Social Security number.
+ */
+function hasEnoughDigitsOrSpecial(text: string, minDigits: number): boolean {
+  let digits: number = 0;
+
+  for (let index: number = 0; index < text.length; index++) {
+    const code: number = text.charCodeAt(index);
+
+    if (code >= 0x30 && code <= 0x39) {
+      digits++;
+
+      if (digits >= minDigits) {
+        return true;
+      }
+    } else if (code === 0x25 || code >= 0x0660) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /*
  * Every reading an email address is read in: as written, with its
@@ -152,14 +177,50 @@ const EVERY_READING_OF_AN_ADDRESS: ReadingNeeds = {
  * detectors find, ranges two of them share made one.
  */
 export function findEmailAddressRanges(text: string): Array<TextRange> {
-  // No "@", no escape one could be written as (%40) and no fullwidth one: no address.
-  if (
-    !text ||
-    (text.indexOf("@") === -1 &&
-      text.indexOf("%") === -1 &&
-      text.indexOf(FULLWIDTH_AT_SIGN) === -1)
-  ) {
+  if (!text) {
     return [];
+  }
+
+  // Single-pass scan for "@", "%", "+", fullwidth "@", non-ASCII and "--" (punycode xn--).
+  let hasAt: boolean = false;
+  let hasPercentOrPlus: boolean = false;
+  let hasNonAscii: boolean = false;
+  let hasFullwidthAt: boolean = false;
+  let hasDoubleDash: boolean = false;
+  let prevCode: number = 0;
+
+  for (let index: number = 0; index < text.length; index++) {
+    const code: number = text.charCodeAt(index);
+
+    if (code === 0x40) {
+      hasAt = true;
+    } else if (code === 0x25 || code === 0x2b) {
+      hasPercentOrPlus = true;
+    } else if (code >= 0x80) {
+      hasNonAscii = true;
+
+      if (code === 0xff20) {
+        hasFullwidthAt = true;
+      }
+    } else if (code === 0x2d && prevCode === 0x2d) {
+      hasDoubleDash = true;
+    }
+
+    prevCode = code;
+  }
+
+  // No "@", no escape one could be written as (%40) and no fullwidth one: no address.
+  if (!hasAt && !hasPercentOrPlus && !hasFullwidthAt) {
+    return [];
+  }
+
+  /*
+   * On pure ASCII with no "%", no "+" and no "--" (so no punycode TLD such as
+   * .xn--p1ai), the text has only one reading (as written) and both email
+   * detectors are strict subsets of EMAIL_PATTERN.
+   */
+  if (!hasNonAscii && !hasPercentOrPlus && !hasDoubleDash) {
+    return EMAIL_SCRUB_REGEX.matchRanges(text);
   }
 
   const readings: TextReadings = new TextReadings(text);
@@ -169,7 +230,7 @@ export function findEmailAddressRanges(text: string): Array<TextRange> {
       text,
       needs: EVERY_READING_OF_AN_ADDRESS,
       findIn: (reading: string): Array<TextRange> => {
-        return patternRanges(EMAIL_PATTERN, reading);
+        return EMAIL_SCRUB_REGEX.matchRanges(reading);
       },
       readings,
     }),
@@ -207,7 +268,7 @@ export function findCardNumberRanges(
   text: string,
   hintedDataTypeIds?: ReadonlySet<string> | undefined,
 ): Array<TextRange> {
-  if (!text) {
+  if (!text || !hasEnoughDigitsOrSpecial(text, 12)) {
     return [];
   }
 
@@ -218,7 +279,7 @@ export function findCardNumberRanges(
       text,
       needs: EVERY_READING_OF_A_NUMBER,
       findIn: (reading: string): Array<TextRange> => {
-        return patternRanges(CREDIT_CARD_PATTERN, reading);
+        return CREDIT_CARD_SCRUB_REGEX.matchRanges(reading);
       },
       readings,
     }),
@@ -243,7 +304,9 @@ export function findPhoneNumberRanges(
   text: string,
   hintedDataTypeIds?: ReadonlySet<string> | undefined,
 ): Array<TextRange> {
-  if (!text) {
+  const minDigits: number = hintedDataTypeIds?.has("phone-number") ? 2 : 8;
+
+  if (!text || !hasEnoughDigitsOrSpecial(text, minDigits)) {
     return [];
   }
 
@@ -254,7 +317,7 @@ export function findPhoneNumberRanges(
       text,
       needs: EVERY_READING_OF_A_NUMBER,
       findIn: (reading: string): Array<TextRange> => {
-        return patternRanges(PHONE_NUMBER_PATTERN, reading);
+        return PHONE_NUMBER_SCRUB_REGEX.matchRanges(reading);
       },
       readings,
     }),
@@ -276,7 +339,7 @@ export function findSsnRanges(
   text: string,
   hintedDataTypeIds?: ReadonlySet<string> | undefined,
 ): Array<TextRange> {
-  if (!text) {
+  if (!text || !hasEnoughDigitsOrSpecial(text, 9)) {
     return [];
   }
 
@@ -287,7 +350,7 @@ export function findSsnRanges(
       text,
       needs: EVERY_READING_OF_A_NUMBER,
       findIn: (reading: string): Array<TextRange> => {
-        return patternRanges(SSN_PATTERN, reading);
+        return SSN_SCRUB_REGEX.matchRanges(reading);
       },
       readings,
     }),
@@ -511,12 +574,44 @@ function readsUnderKey(data: {
       return null;
     }
 
+    for (const [keyText, keyRanges] of placed.entries()) {
+      if (keyRanges.length > 1) {
+        placed.set(keyText, mergeRanges(keyRanges));
+      }
+    }
+
     return {
       findRanges: (text: string): Array<TextRange> => {
         const own: Array<TextRange> = data.findRanges(text);
         const inStoredText: Array<TextRange> | undefined = placed.get(text);
 
-        return inStoredText ? mergeRanges([...own, ...inStoredText]) : own;
+        if (!inStoredText) {
+          return own;
+        }
+
+        if (own.length === 0) {
+          return inStoredText;
+        }
+
+        if (own.length === inStoredText.length) {
+          let same: boolean = true;
+
+          for (let index: number = 0; index < own.length; index++) {
+            if (
+              own[index]![0] !== inStoredText[index]![0] ||
+              own[index]![1] !== inStoredText[index]![1]
+            ) {
+              same = false;
+              break;
+            }
+          }
+
+          if (same) {
+            return own;
+          }
+        }
+
+        return mergeRanges([...own, ...inStoredText]);
       },
       // Only what was found on a number's characters: never the type's own pattern (#11500).
       findNumberRanges:

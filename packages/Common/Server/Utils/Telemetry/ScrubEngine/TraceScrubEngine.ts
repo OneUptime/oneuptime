@@ -808,6 +808,22 @@ export default class TraceScrubEngine {
     // Which of the span's texts are JSON, worked out once for every rule.
     const jsonTexts: ScrubJsonTexts = new ScrubJsonTexts();
 
+    for (const [map, keys] of held.heldAsText.entries()) {
+      if (keys.size === 0 || !map || typeof map !== "object") {
+        continue;
+      }
+
+      const attrs: JSONObject = map as JSONObject;
+
+      for (const key of keys) {
+        const heldValue: unknown = attrs[key];
+
+        if (typeof heldValue === "string" && heldValue.length > 0) {
+          jsonTexts.rememberJson(heldValue);
+        }
+      }
+    }
+
     /*
      * Each Sensitive Attribute Keys rule reads the JSON texts the span's,
      * its events' and its links' attributes hold (#8993) within what their
