@@ -558,7 +558,9 @@ export function readCpg(raw: JSONObject): HpeWsapiCpg | null {
 
   const layout: JSONObject | null = isJsonObject(raw["LDLayout"])
     ? (raw["LDLayout"] as JSONObject)
-    : null;
+    : sdGrowth && isJsonObject(sdGrowth["LDLayout"])
+      ? (sdGrowth["LDLayout"] as JSONObject)
+      : null;
   const raidType: string | null = layout
     ? mapEnumOrNull(layout["RAIDType"], RAID_TYPES)
     : null;
@@ -745,7 +747,8 @@ export function readNodes(
 
   if (rawNodes && rawNodes.length > 0) {
     for (const raw of rawNodes) {
-      const nodeId: number | null = toNumber(raw["id"]) ?? toNumber(raw["node"]);
+      const nodeId: number | null =
+        toNumber(raw["id"]) ?? toNumber(raw["node"]);
       if (nodeId === null) {
         continue;
       }
@@ -766,7 +769,8 @@ export function readNodes(
           status = system.onlineNodes.includes(nodeId) ? "online" : "offline";
         }
       }
-      const isOffline: boolean = status !== "online" && status !== "ok" && status !== "normal";
+      const isOffline: boolean =
+        status !== "online" && status !== "ok" && status !== "normal";
       const cpu: number | null =
         cpuByNode.get(String(nodeId)) ?? cpuByNode.get(name) ?? null;
 
@@ -826,7 +830,8 @@ export function readDisk(raw: JSONObject): HpeWsapiDisk | null {
     const pos: JSONObject = raw["position"] as JSONObject;
     const cage: string | null = toText(pos["cage"]);
     const mag: string | null = toText(pos["sled"]) ?? toText(pos["magazine"]);
-    const diskPos: string | null = toText(pos["diskPos"]) ?? toText(pos["disk"]);
+    const diskPos: string | null =
+      toText(pos["diskPos"]) ?? toText(pos["disk"]);
     if (cage !== null) {
       position = [cage, mag, diskPos].filter(Boolean).join(":");
     }
@@ -918,7 +923,10 @@ export function readPort(
   );
   const mode: string | null = mapEnumOrNull(raw["mode"], PORT_MODES);
   const portType: string | null = mapEnumOrNull(raw["type"], PORT_TYPES);
-  const protocol: string | null = mapEnumOrNull(raw["protocol"], PORT_PROTOCOLS);
+  const protocol: string | null = mapEnumOrNull(
+    raw["protocol"],
+    PORT_PROTOCOLS,
+  );
 
   // Free ports (type 3 / "Free") are unconfigured and expected to be offline.
   const isFree: boolean = (portType || "").toLowerCase() === "free";

@@ -130,7 +130,8 @@ export class HpeWsapiPoller implements StorageArrayPoller {
     };
     this.collectionTimeoutInMs =
       options?.collectionTimeoutInMs ?? HPE_WSAPI_COLLECTION_TIMEOUT_IN_MS;
-    this.testTimeoutInMs = options?.testTimeoutInMs ?? HPE_WSAPI_TEST_TIMEOUT_IN_MS;
+    this.testTimeoutInMs =
+      options?.testTimeoutInMs ?? HPE_WSAPI_TEST_TIMEOUT_IN_MS;
     this.maxPayloadBytes =
       options?.maxPayloadBytes ?? STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES;
   }

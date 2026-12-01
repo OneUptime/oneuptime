@@ -315,8 +315,7 @@ function readNode(series: StorageArraySeries): boolean {
   if (!series.metricName.startsWith("hpewsapi_node_")) {
     return false;
   }
-  const node: string | null =
-    series.label(L.node) || series.label(L.component);
+  const node: string | null = series.label(L.node) || series.label(L.component);
   if (!node) {
     return true;
   }
@@ -350,8 +349,7 @@ function readDisk(series: StorageArraySeries): boolean {
   if (!series.metricName.startsWith("hpewsapi_disk_")) {
     return false;
   }
-  const disk: string | null =
-    series.label(L.disk) || series.label(L.component);
+  const disk: string | null = series.label(L.disk) || series.label(L.component);
   if (!disk) {
     return true;
   }
@@ -393,8 +391,7 @@ function readPort(series: StorageArraySeries): boolean {
   if (!series.metricName.startsWith("hpewsapi_port_")) {
     return false;
   }
-  const port: string | null =
-    series.label(L.port) || series.label(L.component);
+  const port: string | null = series.label(L.port) || series.label(L.component);
   if (!port) {
     return true;
   }
