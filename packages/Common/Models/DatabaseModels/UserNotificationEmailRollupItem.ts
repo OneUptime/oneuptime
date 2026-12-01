@@ -12,6 +12,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import RollupCategory from "../../Types/NotificationSetting/NotificationEmailRollupCategory";
@@ -88,6 +89,17 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * sweep is global by design, so it cannot be scoped by projectId.
  */
 @Index(["sentAt", "createdAt"])
+/*
+ * Partial covering index for the pending flush discovery scan
+ * (`WHERE "sentAt" IS NULL AND "deletedAt" IS NULL ORDER BY "createdAt" ASC`),
+ * owned by AddEmailRollupPendingFlushIndex1809188310000:
+ *   ("createdAt", "_id") INCLUDE ("projectId", "userId", "toEmail")
+ *   WHERE "sentAt" IS NULL AND "deletedAt" IS NULL
+ * Enables an index-only scan when millions of rows are pending during an alert
+ * storm. TypeORM's @Index decorator cannot express INCLUDE (...), so
+ * UNSYNCHRONIZED_INDEX keeps the schema builder from dropping it.
+ */
+@Index("IDX_email_rollup_pending_flush", ["createdAt"], UNSYNCHRONIZED_INDEX)
 /*
  * The read-back index. A flush stamps its claimed rows and then re-reads them
  * BY BATCH, so the replica renders exactly the rows it wrote and never a row

@@ -25,6 +25,7 @@ import MonitorIncident from "../../../../Server/Utils/Monitor/MonitorIncident";
 import MonitorResourceContextUtil from "../../../../Server/Utils/Monitor/MonitorResourceContext";
 import Dictionary from "../../../../Types/Dictionary";
 import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
+import MonitorEvaluationSummary from "../../../../Types/Monitor/MonitorEvaluationSummary";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
@@ -363,5 +364,168 @@ describe("MonitorIncident drops criteria references the project cannot use", () 
     expect(createdIncidents[0]!.labels).toEqual([]);
     expect(policyLookup).not.toHaveBeenCalled();
     expect(labelLookup).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "   ", "\n\t  "])(
+    "skips creating an incident without throwing when the rendered title is blank (%j)",
+    async (blankTitle: string) => {
+      const instance: MonitorCriteriaInstance = criteriaInstance({});
+      instance.data!.incidents = [
+        {
+          id: "blank-incident-template",
+          title: blankTitle,
+          description: "Recovery criteria left with Create Incidents enabled.",
+          incidentSeverityId: SEVERITY_ID,
+          autoResolveIncident: false,
+        },
+        {
+          id: "valid-incident-template",
+          title: "Latency is still high",
+          description: "Follow-up incident with a valid title.",
+          incidentSeverityId: SEVERITY_ID,
+          autoResolveIncident: false,
+        },
+      ];
+
+      const evaluationSummary: MonitorEvaluationSummary = {
+        evaluatedAt: new Date("2026-09-23T03:33:00.000Z"),
+        criteriaResults: [],
+        events: [],
+      };
+
+      await MonitorIncident.criteriaMetCreateIncidentsAndUpdateMonitorStatus({
+        criteriaInstance: instance,
+        monitor: monitor(),
+        dataToProcess: dataToProcess,
+        rootCause: "Latency is above 1s",
+        autoResolveCriteriaInstanceIdIncidentIdsDictionary: NO_AUTO_RESOLVE,
+        evaluationSummary: evaluationSummary,
+        props: {},
+      });
+
+      expect(createdIncidents).toHaveLength(1);
+      expect(createdIncidents[0]!.title).toBe("Latency is still high");
+      expect(
+        JSON.stringify((logger.error as unknown as jest.Mock).mock.calls),
+      ).toContain("rendered incident title is blank");
+      expect(evaluationSummary.events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "incident-skipped",
+            title: "Incident creation skipped",
+            message:
+              "Skipped creating an incident because the incident title is blank.",
+          }),
+        ]),
+      );
+    },
+  );
+
+  it("skips incident creation when a template expression renders to blank or whitespace", async () => {
+    const instance: MonitorCriteriaInstance = criteriaInstance({});
+    instance.data!.incidents = [
+      {
+        id: "blank-rendered-incident-template",
+        title: "  {{responseBody}}  ",
+        description: "Ping recovery criteria with blank rendered title.",
+        incidentSeverityId: SEVERITY_ID,
+        autoResolveIncident: false,
+      },
+    ];
+
+    const websiteMonitor: Monitor = monitor();
+    websiteMonitor.monitorType = MonitorType.Website;
+
+    const responseWithEmptyBody: ProbeMonitorResponse = {
+      projectId: PROJECT_ID,
+      monitorId: MONITOR_ID,
+      monitoredAt: new Date("2026-09-23T03:33:00.000Z"),
+      responseBody: "  \t ",
+    } as unknown as ProbeMonitorResponse;
+
+    const evaluationSummary: MonitorEvaluationSummary = {
+      evaluatedAt: new Date("2026-09-23T03:33:00.000Z"),
+      criteriaResults: [],
+      events: [],
+    };
+
+    await MonitorIncident.criteriaMetCreateIncidentsAndUpdateMonitorStatus({
+      criteriaInstance: instance,
+      monitor: websiteMonitor,
+      dataToProcess: responseWithEmptyBody,
+      rootCause: "Device recovered",
+      autoResolveCriteriaInstanceIdIncidentIdsDictionary: NO_AUTO_RESOLVE,
+      evaluationSummary: evaluationSummary,
+      props: {},
+    });
+
+    expect(createdIncidents).toHaveLength(0);
+    expect(evaluationSummary.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "incident-skipped",
+          message:
+            "Skipped creating an incident because the incident title is blank.",
+        }),
+      ]),
+    );
+  });
+
+  it("skips multiple blank incident templates cleanly even when evaluationSummary is omitted", async () => {
+    const instance: MonitorCriteriaInstance = criteriaInstance({});
+    instance.data!.incidents = [
+      {
+        id: "blank-1",
+        title: "",
+        description: "First blank incident.",
+        incidentSeverityId: SEVERITY_ID,
+        autoResolveIncident: false,
+      },
+      {
+        id: "blank-2",
+        title: "\r\n   ",
+        description: "Second blank incident.",
+        incidentSeverityId: SEVERITY_ID,
+        autoResolveIncident: false,
+      },
+    ];
+
+    await expect(
+      MonitorIncident.criteriaMetCreateIncidentsAndUpdateMonitorStatus({
+        criteriaInstance: instance,
+        monitor: monitor(),
+        dataToProcess: dataToProcess,
+        rootCause: "Latency is above 1s",
+        autoResolveCriteriaInstanceIdIncidentIdsDictionary: NO_AUTO_RESOLVE,
+        props: {},
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(createdIncidents).toHaveLength(0);
+    expect(
+      (logger.error as unknown as jest.Mock).mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return String(call[0]).includes("rendered incident title is blank");
+        },
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("still creates an incident when the title has surrounding whitespace around real text", async () => {
+    const instance: MonitorCriteriaInstance = criteriaInstance({});
+    instance.data!.incidents = [
+      {
+        id: "padded-title-incident",
+        title: "  Outage detected  ",
+        description: "Valid title with whitespace padding.",
+        incidentSeverityId: SEVERITY_ID,
+        autoResolveIncident: false,
+      },
+    ];
+
+    await openIncident(instance);
+
+    expect(createdIncidents).toHaveLength(1);
+    expect(createdIncidents[0]!.title?.trim()).toBe("Outage detected");
   });
 });

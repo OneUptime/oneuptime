@@ -153,6 +153,50 @@ describe("DatabaseService.generateSlug — the slug comes from the column the mo
     expect(slug!.startsWith("database-connection-failure")).toBe(false);
   });
 
+  test.each(["", " ", "   \t\n  ", "\r\n\u00A0  "])(
+    "a blank or whitespace-only source column (%j) falls back to a unique random slug rather than an empty string",
+    (blankTitle: string) => {
+      const incident: Incident = new Incident();
+      incident.title = blankTitle;
+
+      const slug: string | undefined = slugFor(Incident, incident);
+
+      expect(slug).toBeDefined();
+      expect(slug).not.toBe("");
+      expect(slug!.length).toBeLessThanOrEqual(ColumnLength.Slug);
+      expect(slug).toMatch(/^[a-z0-9-]+-[\d]{10}$/);
+    },
+  );
+
+  test("two records with whitespace-only source columns receive distinct random slugs", () => {
+    const first: Incident = new Incident();
+    first.title = "   ";
+
+    const second: Incident = new Incident();
+    second.title = "\t\n";
+
+    const firstSlug: string | undefined = slugFor(Incident, first);
+    const secondSlug: string | undefined = slugFor(Incident, second);
+
+    expect(firstSlug).toBeDefined();
+    expect(secondSlug).toBeDefined();
+    expect(firstSlug).not.toBe("");
+    expect(secondSlug).not.toBe("");
+    expect(firstSlug).not.toBe(secondSlug);
+  });
+
+  test("a punctuation-only source column still produces a non-empty unique slug within the column ceiling", () => {
+    const incident: Incident = new Incident();
+    incident.title = "!!!@@@...";
+
+    const slug: string | undefined = slugFor(Incident, incident);
+
+    expect(slug).toBeDefined();
+    expect(slug).not.toBe("");
+    expect(slug!.length).toBeLessThanOrEqual(ColumnLength.Slug);
+    expect(slug).toMatch(/-[\d]{10}$/);
+  });
+
   /*
    * Incident.title is varchar(500) against a varchar(100) slug, so pointing
    * the decorator at it is only safe because generateSlug clamps to the
