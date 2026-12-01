@@ -23,6 +23,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
+import StatusPageGroupStatusAggregationUtil from "../../../Utils/StatusPage/GroupStatusAggregation";
 import StatusPageResourceUptimeUtil from "../../../Utils/StatusPage/ResourceUptime";
 import UptimeUtil from "../../../Utils/Uptime/UptimeUtil";
 import Overview from "../../../../App/FeatureSet/StatusPage/src/Pages/Overview/Overview";
@@ -655,7 +656,7 @@ describe("Status page overview - searching a large page with uptime history", ()
       typeof StatusPageResourceUptimeUtil.calculateAvgUptimePercentOfStatusPageGroup
     >;
     groupStatus: SpyInstance<
-      typeof StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus
+      typeof StatusPageGroupStatusAggregationUtil.computeGroupStatuses
     >;
     overallUptime: SpyInstance<
       typeof StatusPageResourceUptimeUtil.calculateAvgUptimePercentageOfAllResources
@@ -673,8 +674,8 @@ describe("Status page overview - searching a large page with uptime history", ()
         "calculateAvgUptimePercentOfStatusPageGroup",
       ),
       groupStatus: jest.spyOn(
-        StatusPageResourceUptimeUtil,
-        "getCurrentStatusPageGroupStatus",
+        StatusPageGroupStatusAggregationUtil,
+        "computeGroupStatuses",
       ),
       overallUptime: jest.spyOn(
         StatusPageResourceUptimeUtil,
@@ -756,6 +757,7 @@ describe("Status page overview - searching a large page with uptime history", ()
     );
     expect(screen.getAllByTestId("status-page-group-header")).toHaveLength(5);
     expect(work.groupUptime).toHaveBeenCalled();
+    expect(work.groupStatus).toHaveBeenCalled();
     expect(work.overallUptime).toHaveBeenCalled();
     expect(work.events).toHaveBeenCalled();
 
