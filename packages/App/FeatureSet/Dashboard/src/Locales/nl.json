@@ -7206,7 +7206,7 @@
   "Body format": "Indeling van de body",
   "Body of the email": "Inhoud van de e-mail",
   "Boiler room temperature sensor": "Boiler room temperature sensor",
-  "Bold": "Vet",
+  "Bold": "Uitgesproken",
   "Bolivia": "Bolivia",
   "Bonaire, Sint Eustatius and Saba": "Bonaire, Sint Eustatius and Saba",
   "Boolean": "Booleaans",
@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} pool",
   "{{count}} replication partner": "{{count}} replicatiepartner",
   "{{count}} replication partners": "{{count}} replicatiepartners",
-  "{{count}} replication partners_one": "{{count}} replicatiepartner"
+  "{{count}} replication partners_one": "{{count}} replicatiepartner",
+  "Page Style": "Paginastijl",
+  "Choose a curated layout and visual theme for your status page.": "Kies een verzorgde indeling en visueel thema voor je statuspagina.",
+  "Status page visual theme": "Visueel thema van statuspagina",
+  "Modern": "Modern",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "Duidelijke kopbalk, subtiel getinte statushero met halo en omrande kaarten.",
+  "Full-color semantic status hero banner with prominent cover framing.": "Volledig gekleurde semantische statusbanner met prominente omslag.",
+  "Minimal": "Minimaal",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "Strak monochroom canvas, fijne haarlijnen en redactionele hero.",
+  "Compact": "Compact",
+  "High-density layout with tighter spacing so more services fit above the fold.": "Hoge informatiedichtheid met compactere ruimte voor meer zichtbare diensten."
 }

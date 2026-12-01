@@ -47,6 +47,7 @@ import {
 import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
 import StatusPageReportPeriodType from "../../Types/StatusPage/StatusPageReportPeriodType";
 import StatusPageTheme from "../../Types/StatusPage/StatusPageTheme";
+import StatusPageVisualTheme from "../../Types/StatusPage/StatusPageVisualTheme";
 import { DEFAULT_STATUS_PAGE_LANGUAGE } from "../../Types/StatusPage/StatusPageLanguage";
 
 @OperationalResource()
@@ -2959,6 +2960,56 @@ export default class StatusPage extends BaseModel {
     default: StatusPageTheme.Light,
   })
   public theme?: StatusPageTheme = undefined;
+
+  /*
+   * Visual design style of the public status page (Modern, Bold, Minimal, or
+   * Compact), independent of its Light / Dark / System color scheme. Free on
+   * every plan.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(StatusPageVisualTheme),
+    title: "Page Style",
+    required: false,
+    defaultValue: StatusPageVisualTheme.Modern,
+    description:
+      "The visual design theme of the public status page: Modern, Bold, Minimal, or Compact.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    default: StatusPageVisualTheme.Modern,
+  })
+  public visualTheme?: StatusPageVisualTheme = undefined;
 
   /*
    * The monitor statuses that count as downtime on the page: a setting, which

@@ -7206,7 +7206,7 @@
   "Body format": "本文の形式",
   "Body of the email": "メールの本文",
   "Boiler room temperature sensor": "ボイラー室の温度センサー",
-  "Bold": "太字",
+  "Bold": "ボールド",
   "Bolivia": "ボリビア",
   "Bonaire, Sint Eustatius and Saba": "ボネール、シント・ユースタティウスおよびサバ",
   "Boolean": "ブール値",
@@ -70624,5 +70624,15 @@
   "{{count}} pool": "プール {{count}} 個",
   "{{count}} replication partner": "レプリケーションパートナー {{count}} 件",
   "{{count}} replication partners": "レプリケーションパートナー {{count}} 件",
-  "{{count}} replication partners_one": "レプリケーションパートナー {{count}} 件"
+  "{{count}} replication partners_one": "レプリケーションパートナー {{count}} 件",
+  "Page Style": "ページスタイル",
+  "Choose a curated layout and visual theme for your status page.": "ステータスページのレイアウトとビジュアルテーマを選択します。",
+  "Status page visual theme": "ステータスページのビジュアルテーマ",
+  "Modern": "モダン",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "立体感のあるヘッダー、柔らかなティントのステータスヒーロー、枠付きカード。",
+  "Full-color semantic status hero banner with prominent cover framing.": "全面カラーのセマンティックステータスバナーと印象的なカバー表示。",
+  "Minimal": "ミニマル",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "フラットなモノクローム背景、極細ボーダー、洗練されたヒーロー表示。",
+  "Compact": "コンパクト",
+  "High-density layout with tighter spacing so more services fit above the fold.": "余白を抑えた高密度レイアウトで、より多くのサービスを一覧表示。"
 }

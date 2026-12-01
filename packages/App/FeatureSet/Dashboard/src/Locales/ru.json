@@ -7206,7 +7206,7 @@
   "Body format": "Формат тела",
   "Body of the email": "Текст письма",
   "Boiler room temperature sensor": "Boiler room temperature sensor",
-  "Bold": "Полужирный",
+  "Bold": "Яркий",
   "Bolivia": "Bolivia",
   "Bonaire, Sint Eustatius and Saba": "Bonaire, Sint Eustatius and Saba",
   "Boolean": "Логический",
@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} пул",
   "{{count}} replication partner": "{{count}} партнёр репликации",
   "{{count}} replication partners": "Партнёров репликации: {{count}}",
-  "{{count}} replication partners_one": "{{count}} партнёр репликации"
+  "{{count}} replication partners_one": "{{count}} партнёр репликации",
+  "Page Style": "Стиль страницы",
+  "Choose a curated layout and visual theme for your status page.": "Выберите продуманный макет и визуальную тему для страницы статуса.",
+  "Status page visual theme": "Визуальная тема страницы статуса",
+  "Modern": "Современный",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "Выразительная шапка, мягко тонированный блок статуса с ореолом и карточки.",
+  "Full-color semantic status hero banner with prominent cover framing.": "Полноцветный семантический баннер статуса с акцентной обложкой.",
+  "Minimal": "Минималистичный",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "Чистый монохромный фон, тонкие границы и лаконичный заголовок.",
+  "Compact": "Компактный",
+  "High-density layout with tighter spacing so more services fit above the fold.": "Плотная компоновка с уменьшенными отступами для большего числа сервисов."
 }

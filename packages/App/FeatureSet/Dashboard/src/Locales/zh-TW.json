@@ -7206,7 +7206,7 @@
   "Body format": "內文格式",
   "Body of the email": "郵件內文",
   "Boiler room temperature sensor": "Boiler room temperature sensor",
-  "Bold": "粗體",
+  "Bold": "醒目",
   "Bolivia": "Bolivia",
   "Bonaire, Sint Eustatius and Saba": "Bonaire, Sint Eustatius and Saba",
   "Boolean": "布林值",
@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} 個儲存池",
   "{{count}} replication partner": "{{count}} 個複寫夥伴",
   "{{count}} replication partners": "{{count}} 個複寫夥伴",
-  "{{count}} replication partners_one": "{{count}} 個複寫夥伴"
+  "{{count}} replication partners_one": "{{count}} 個複寫夥伴",
+  "Page Style": "頁面風格",
+  "Choose a curated layout and visual theme for your status page.": "為您的狀態頁選擇精選版面與視覺主題。",
+  "Status page visual theme": "狀態頁視覺主題",
+  "Modern": "現代",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "分層頂部列、柔和底色與光環狀態橫幅及邊框卡片。",
+  "Full-color semantic status hero banner with prominent cover framing.": "全彩語意狀態橫幅與突出的封面視覺框架。",
+  "Minimal": "極簡",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "純淨單色畫布、精細細線邊框與編輯風格頂部橫幅。",
+  "Compact": "緊湊",
+  "High-density layout with tighter spacing so more services fit above the fold.": "高密度緊湊間距版面，首屏呈現更多服務。"
 }

@@ -25,6 +25,10 @@ import StatusPageTheme, {
   parseStatusPageTheme,
   STATUS_PAGE_THEME_COLUMN,
 } from "Common/Types/StatusPage/StatusPageTheme";
+import StatusPageVisualTheme, {
+  parseStatusPageVisualTheme,
+  STATUS_PAGE_VISUAL_THEME_COLUMN,
+} from "Common/Types/StatusPage/StatusPageVisualTheme";
 import { createHash } from "crypto";
 
 export interface StatusPageData {
@@ -45,6 +49,7 @@ export interface StatusPageData {
    * is sent in it, so a dark page is dark before its first paint.
    */
   theme: StatusPageTheme;
+  visualTheme: StatusPageVisualTheme;
   /*
    * The language first-time visitors read the page in, as the /seo API
    * reads the page's column; null when it did not say. The page's HTML is
@@ -171,6 +176,9 @@ export const getStatusPageData: (
         indexingFlag: seoData?.[SEARCH_ENGINE_INDEXING_FLAG_NAME],
       }),
       theme: parseStatusPageTheme(seoData?.[STATUS_PAGE_THEME_COLUMN]),
+      visualTheme: parseStatusPageVisualTheme(
+        seoData?.[STATUS_PAGE_VISUAL_THEME_COLUMN],
+      ),
       defaultLanguage: (seoData?.["defaultLanguage"] as string | null) || null,
     };
   } catch (err) {

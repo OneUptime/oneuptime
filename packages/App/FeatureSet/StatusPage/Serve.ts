@@ -32,6 +32,10 @@ import {
   getStatusPageThemeHead,
   STATUS_PAGE_THEME_FALLBACK,
 } from "Common/Types/StatusPage/StatusPageTheme";
+import {
+  getStatusPageStyleHeadSetting,
+  STATUS_PAGE_VISUAL_THEME_FALLBACK,
+} from "Common/Types/StatusPage/StatusPageVisualTheme";
 
 export const APP_NAME: string = "status-page";
 
@@ -115,6 +119,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
               statusPageData.isSearchEngineIndexingEnabled,
             // The page's theme, applied before its first paint.
             statusPageTheme: getStatusPageThemeHead(statusPageData.theme),
+            statusPageStyle: getStatusPageStyleHeadSetting(
+              statusPageData.visualTheme,
+            ),
           };
         }
 
@@ -149,6 +156,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
            * starts from. The app reads the page's own theme once it loads.
            */
           statusPageTheme: getStatusPageThemeHead(STATUS_PAGE_THEME_FALLBACK),
+          statusPageStyle: getStatusPageStyleHeadSetting(
+            STATUS_PAGE_VISUAL_THEME_FALLBACK,
+          ),
         };
       },
     });

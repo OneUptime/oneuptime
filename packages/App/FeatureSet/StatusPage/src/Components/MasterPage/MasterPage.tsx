@@ -57,6 +57,7 @@ import StatusPagePrivateUser from "Common/Models/DatabaseModels/StatusPagePrivat
 import { applyStatusPageLanguageSettings } from "../../Utils/i18n";
 import StatusPageThemeUtil from "../../Utils/StatusPageTheme";
 import { parseStatusPageTheme } from "Common/Types/StatusPage/StatusPageTheme";
+import { parseStatusPageVisualTheme } from "Common/Types/StatusPage/StatusPageVisualTheme";
 import PublicPageTheme from "Common/Types/Theme/PublicPageTheme";
 
 /*
@@ -362,6 +363,9 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
        * HTML in when it could read them, and the light page otherwise.
        */
       StatusPageThemeUtil.setPageTheme(parseStatusPageTheme(statusPage.theme));
+      StatusPageThemeUtil.setVisualTheme(
+        parseStatusPageVisualTheme(statusPage.visualTheme),
+      );
 
       // Apply language settings (default language + enabled languages).
       applyStatusPageLanguageSettings({
@@ -582,39 +586,33 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
             </main>
           </div>
           {!canRenderCustomHtml || !footerHtml ? (
-            <div className="status-page-footer-band mt-auto w-full border-t border-gray-200 bg-white">
-              <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
-                <Footer
-                  hidePoweredByOneUptimeBranding={
-                    hidePoweredByOneUptimeBranding
-                  }
-                  enabledLanguages={statusPage?.enabledLanguages || null}
-                  isPrivateStatusPage={props.isPrivateStatusPage}
-                  isPreview={props.isPreview}
-                  className="w-full"
-                  innerClassName="w-full gap-4 py-6 md:flex md:items-center md:justify-between"
-                  copyrightClassName="mt-5 md:order-1 md:mt-0"
-                  copyright={
-                    (JSONFunctions.getJSONValueInPath(
-                      masterPageData || {},
-                      "statusPage.copyrightText",
-                    ) as string) || ""
-                  }
-                  links={(
-                    (JSONFunctions.getJSONValueInPath(
-                      masterPageData || {},
-                      "footerLinks",
-                    ) as Array<JSONObject>) || []
-                  ).map((link: JSONObject) => {
-                    return {
-                      title: link["title"] as string,
-                      to: link["link"] as URL,
-                      openInNewTab: true,
-                    };
-                  })}
-                />
-              </div>
-            </div>
+            <Footer
+              hidePoweredByOneUptimeBranding={hidePoweredByOneUptimeBranding}
+              enabledLanguages={statusPage?.enabledLanguages || null}
+              isPrivateStatusPage={props.isPrivateStatusPage}
+              isPreview={props.isPreview}
+              className="status-page-footer-band mt-auto w-full border-t border-gray-200 bg-white"
+              innerClassName="mx-auto w-full max-w-5xl gap-4 px-4 py-6 sm:px-6 md:flex md:items-center md:justify-between"
+              copyrightClassName="mt-5 md:order-1 md:mt-0"
+              copyright={
+                (JSONFunctions.getJSONValueInPath(
+                  masterPageData || {},
+                  "statusPage.copyrightText",
+                ) as string) || ""
+              }
+              links={(
+                (JSONFunctions.getJSONValueInPath(
+                  masterPageData || {},
+                  "footerLinks",
+                ) as Array<JSONObject>) || []
+              ).map((link: JSONObject) => {
+                return {
+                  title: link["title"] as string,
+                  to: link["link"] as URL,
+                  openInNewTab: true,
+                };
+              })}
+            />
           ) : (
             <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
               <div

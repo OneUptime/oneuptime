@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} पूल",
   "{{count}} replication partner": "{{count}} रेप्लिकेशन पार्टनर",
   "{{count}} replication partners": "{{count}} रेप्लिकेशन पार्टनर",
-  "{{count}} replication partners_one": "{{count}} रेप्लिकेशन पार्टनर"
+  "{{count}} replication partners_one": "{{count}} रेप्लिकेशन पार्टनर",
+  "Page Style": "पेज शैली",
+  "Choose a curated layout and visual theme for your status page.": "अपने स्थिति पृष्ठ के लिए एक चुनिंदा लेआउट और विज़ुअल थीम चुनें।",
+  "Status page visual theme": "स्थिति पृष्ठ विज़ुअल थीम",
+  "Modern": "आधुनिक",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "उभरा हुआ हेडर, हल्के रंग का स्टेटस हीरो और बॉर्डर वाले कार्ड।",
+  "Full-color semantic status hero banner with prominent cover framing.": "पूर्ण रंग का सिमैंटिक स्टेटस हीरो बैनर और प्रमुख कवर फ्रेमिंग।",
+  "Minimal": "मिनिमल",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "शुद्ध मोनोक्रोम कैनवास, बारीक बॉर्डर और एडिटोरियल हीरो।",
+  "Compact": "कॉम्पैक्ट",
+  "High-density layout with tighter spacing so more services fit above the fold.": "कम स्पेसिंग के साथ उच्च-घनत्व लेआउट ताकि अधिक सेवाएँ एक साथ दिखें।"
 }

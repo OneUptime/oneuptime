@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} استخر",
   "{{count}} replication partner": "{{count}} همتای تکثیر",
   "{{count}} replication partners": "{{count}} همتای تکثیر",
-  "{{count}} replication partners_one": "{{count}} همتای تکثیر"
+  "{{count}} replication partners_one": "{{count}} همتای تکثیر",
+  "Page Style": "سبک صفحه",
+  "Choose a curated layout and visual theme for your status page.": "چیدمان و پوسته بصری منتخب را برای صفحه وضعیت خود انتخاب کنید.",
+  "Status page visual theme": "پوسته بصری صفحه وضعیت",
+  "Modern": "مدرن",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "سربرگ برجسته، بنر وضعیت با سایه ملایم و هاله زنده و کارت‌های قاب‌دار.",
+  "Full-color semantic status hero banner with prominent cover framing.": "بنر وضعیت تمام‌رنگی با قاب‌بندی برجسته تصویر کاور.",
+  "Minimal": "مینیمال",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "بوم تک‌رنگ تخت، خطوط مرزی ظریف و سربرگ تحریریه.",
+  "Compact": "فشرده",
+  "High-density layout with tighter spacing so more services fit above the fold.": "چیدمان پرتراکم با فاصله کمتر تا سرویس‌های بیشتری در نگاه اول دیده شوند."
 }

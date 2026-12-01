@@ -7206,7 +7206,7 @@
   "Body format": "Format för innehåll",
   "Body of the email": "E-postmeddelandets brödtext",
   "Boiler room temperature sensor": "Boiler room temperature sensor",
-  "Bold": "Fet",
+  "Bold": "Djärv",
   "Bolivia": "Bolivia",
   "Bonaire, Sint Eustatius and Saba": "Bonaire, Sint Eustatius and Saba",
   "Boolean": "Boolesk",
@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} pool",
   "{{count}} replication partner": "{{count}} replikeringspartner",
   "{{count}} replication partners": "{{count}} replikeringspartner",
-  "{{count}} replication partners_one": "{{count}} replikeringspartner"
+  "{{count}} replication partners_one": "{{count}} replikeringspartner",
+  "Page Style": "Sidstil",
+  "Choose a curated layout and visual theme for your status page.": "Välj en genomarbetad layout och ett visuellt tema för din statussida.",
+  "Status page visual theme": "Statussidans visuella tema",
+  "Modern": "Modern",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "Tydlig sidhuvudsyta, mjukt tonad statushero med halo och inramade kort.",
+  "Full-color semantic status hero banner with prominent cover framing.": "Fullfärgad semantisk statusbanner med framträdande omslagsbild.",
+  "Minimal": "Minimalistisk",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "Ren monokrom yta, tunna hårlinjer och redaktionell hero.",
+  "Compact": "Kompakt",
+  "High-density layout with tighter spacing so more services fit above the fold.": "Hög täthet med tätare avstånd så att fler tjänster syns direkt."
 }

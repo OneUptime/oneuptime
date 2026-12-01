@@ -1252,6 +1252,7 @@ import { AddApiKeyIsEnabledAndLastUsedAt1809188150000 } from "./1809188150000-Ad
 import { AddInstanceIngestLossPeriod1809188160000 } from "./1809188160000-AddInstanceIngestLossPeriod";
 import { AddUserIsPasswordGenerated1809188170000 } from "./1809188170000-AddUserIsPasswordGenerated";
 import { AddTelemetryTotalBudgetsAndRetentionLimits1809188180000 } from "./1809188180000-AddTelemetryTotalBudgetsAndRetentionLimits";
+import { AddStatusPageVisualTheme1809188190000 } from "./1809188190000-AddStatusPageVisualTheme";
 
 export default [
   InitialMigration,
@@ -2508,4 +2509,5 @@ export default [
   AddInstanceIngestLossPeriod1809188160000,
   AddUserIsPasswordGenerated1809188170000,
   AddTelemetryTotalBudgetsAndRetentionLimits1809188180000,
+  AddStatusPageVisualTheme1809188190000,
 ];
