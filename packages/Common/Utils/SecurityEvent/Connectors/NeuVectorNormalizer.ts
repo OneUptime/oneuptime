@@ -326,38 +326,45 @@ function mapNeuVectorActionToStatus(action: string): string {
   }
 }
 
+const THREAT_EXPLOIT_PATTERN: RegExp =
+  /sql|xss|rce|remote\.code|struts|log4j|shellshock|injection|deserial|cve-/;
+const THREAT_DOS_PATTERN: RegExp = /ddos|dos|flood|slowloris|syn\.flood/;
+const THREAT_TUNNEL_PATTERN: RegExp =
+  /dns\.tunnel|tunnel|c2|beacon|botnet|backdoor/;
+const THREAT_RECON_PATTERN: RegExp = /scan|sweep|recon|probe|enumerat/;
+const THREAT_BRUTE_PATTERN: RegExp = /brute|ssh\.|rdp\.|password|credential/;
+const THREAT_EXFIL_PATTERN: RegExp = /dlp|exfil|credit\.card|ssn|secret/;
+const THREAT_EXEC_PATTERN: RegExp =
+  /reverse\.shell|webshell|exec|bash|sh\.|command/;
+
 function inferThreatMitre(name: string, sensor: string): NeuVectorMitreMapping {
   const combined: string = `${name} ${sensor}`.toLowerCase();
 
-  if (
-    /sql|xss|rce|remote\.code|struts|log4j|shellshock|injection|deserial|cve-/.test(
-      combined,
-    )
-  ) {
+  if (THREAT_EXPLOIT_PATTERN.test(combined)) {
     return { tactics: ["TA0001"], techniques: ["T1190"] };
   }
 
-  if (/ddos|dos|flood|slowloris|syn\.flood/.test(combined)) {
+  if (THREAT_DOS_PATTERN.test(combined)) {
     return { tactics: ["TA0040"], techniques: ["T1498"] };
   }
 
-  if (/dns\.tunnel|tunnel|c2|beacon|botnet|backdoor/.test(combined)) {
+  if (THREAT_TUNNEL_PATTERN.test(combined)) {
     return { tactics: ["TA0011"], techniques: ["T1572"] };
   }
 
-  if (/scan|sweep|recon|probe|enumerat/.test(combined)) {
+  if (THREAT_RECON_PATTERN.test(combined)) {
     return { tactics: ["TA0007"], techniques: ["T1046"] };
   }
 
-  if (/brute|ssh\.|rdp\.|password|credential/.test(combined)) {
+  if (THREAT_BRUTE_PATTERN.test(combined)) {
     return { tactics: ["TA0006"], techniques: ["T1110"] };
   }
 
-  if (/dlp|exfil|credit\.card|ssn|secret/.test(combined)) {
+  if (THREAT_EXFIL_PATTERN.test(combined)) {
     return { tactics: ["TA0010"], techniques: ["T1041"] };
   }
 
-  if (/reverse\.shell|webshell|exec|bash|sh\.|command/.test(combined)) {
+  if (THREAT_EXEC_PATTERN.test(combined)) {
     return { tactics: ["TA0002"], techniques: ["T1059"] };
   }
 
@@ -385,6 +392,15 @@ function readClusterName(payload: JSONObject): string {
     readString(payload, "cluster_name").trim() ||
     readString(payload, "cluster").trim()
   );
+}
+
+function neuVectorEventUid(prefix: string, seed: string): string {
+  const hash: string = contentHashEventUid({
+    prefix,
+    seed,
+  }).replace(/^sha256:/, "");
+
+  return `${prefix}:${hash}`;
 }
 
 function writeWorkloadAttributes(
@@ -634,9 +650,7 @@ export default class NeuVectorNormalizer {
     );
   }
 
-  public static normalize(
-    payload: JSONObject,
-  ): NormalizedSecurityEvent | null {
+  public static normalize(payload: JSONObject): NormalizedSecurityEvent | null {
     if (!isNeuVectorEvent(payload)) {
       return null;
     }
@@ -795,7 +809,7 @@ export default class NeuVectorNormalizer {
     const rawId: string = readString(payload, "id").trim();
     const eventUid: string = rawId
       ? `neuvector:threat:${rawId}`
-      : contentHashEventUid(
+      : neuVectorEventUid(
           "neuvector:threat",
           `${cluster}|${hostName}|${name}|${clientIp}|${serverIp}|${time.toISOString()}`,
         );
@@ -948,7 +962,7 @@ export default class NeuVectorNormalizer {
     const rawId: string = readString(payload, "id").trim();
     const eventUid: string = rawId
       ? `neuvector:violation:${rawId}`
-      : contentHashEventUid(
+      : neuVectorEventUid(
           "neuvector:violation",
           `${cluster}|${hostName}|${fromLabel}|${toLabel}|${serverPort}|${time.toISOString()}`,
         );
@@ -1109,7 +1123,7 @@ export default class NeuVectorNormalizer {
     const rawId: string = readString(payload, "id").trim();
     const eventUid: string = rawId
       ? `neuvector:incident:${rawId}`
-      : contentHashEventUid(
+      : neuVectorEventUid(
           "neuvector:incident",
           `${cluster}|${hostName}|${workload.entity}|${name}|${procPath}|${filePath}|${time.toISOString()}`,
         );
@@ -1289,7 +1303,7 @@ export default class NeuVectorNormalizer {
       rawMessage ||
       `${name}${targetLabel ? ` for ${targetLabel}` : ""}: ${criticalCount} critical, ${highCount} high, ${mediumCount} medium CVEs`;
 
-    const eventUid: string = contentHashEventUid(
+    const eventUid: string = neuVectorEventUid(
       "neuvector:vuln",
       `${name}|${cluster}|${hostName}|${workload.id || workload.entity || image}|${time.toISOString()}|${criticalCount}|${highCount}|${mediumCount}`,
     );
@@ -1309,7 +1323,8 @@ export default class NeuVectorNormalizer {
       activityName: name,
       severityId: OcsfSeverityId[severity],
       severityName: severity,
-      statusName: criticalCount + highCount + mediumCount > 0 ? "Found" : "Clean",
+      statusName:
+        criticalCount + highCount + mediumCount > 0 ? "Found" : "Clean",
       message,
       vendorName: NEUVECTOR_VENDOR_NAME,
       productName: NEUVECTOR_PRODUCT_NAME,
@@ -1383,7 +1398,7 @@ export default class NeuVectorNormalizer {
         ? `${name}: ${items.slice(0, 5).join(", ")}`
         : `${name}${workload.entity ? ` on ${workload.entity}` : hostName ? ` on ${hostName}` : ""}`);
 
-    const eventUid: string = contentHashEventUid(
+    const eventUid: string = neuVectorEventUid(
       "neuvector:compliance",
       `${name}|${cluster}|${hostName}|${workload.entity}|${items.join(",")}|${time.toISOString()}`,
     );
@@ -1468,7 +1483,7 @@ export default class NeuVectorNormalizer {
       readString(payload, "message").trim() ||
       `${name}${image ? ` for ${image}` : ""}`;
 
-    const eventUid: string = contentHashEventUid(
+    const eventUid: string = neuVectorEventUid(
       "neuvector:admission",
       `${name}|${cluster}|${user}|${image}|${message}|${time.toISOString()}`,
     );
@@ -1518,11 +1533,15 @@ export default class NeuVectorNormalizer {
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const rawEntries: JSONValue = readValue(payload, "entries");
-    const entries: Array<JSONObject> = Array.isArray(rawEntries)
-      ? rawEntries.filter((entry: JSONValue): entry is JSONObject => {
-          return isObject(entry);
-        })
-      : [];
+    const entries: Array<JSONObject> = [];
+
+    if (Array.isArray(rawEntries)) {
+      for (const entry of rawEntries) {
+        if (isObject(entry)) {
+          entries.push(entry);
+        }
+      }
+    }
 
     let ingressCount: number = 0;
     let egressCount: number = 0;
@@ -1609,7 +1628,7 @@ export default class NeuVectorNormalizer {
     }
 
     const message: string = `NeuVector Exposure Report${cluster ? ` (${cluster})` : ""}: ${ingressCount} ingress, ${egressCount} egress exposed endpoints across ${services.size} services`;
-    const eventUid: string = contentHashEventUid(
+    const eventUid: string = neuVectorEventUid(
       "neuvector:exposure",
       `${cluster}|${time.toISOString()}|${entries.length}|${ingressCount}|${egressCount}`,
     );
@@ -1702,7 +1721,7 @@ export default class NeuVectorNormalizer {
     const message: string =
       readString(payload, "message").trim() ||
       `${name}${workload.entity ? ` (${workload.entity})` : ""}`;
-    const eventUid: string = contentHashEventUid(
+    const eventUid: string = neuVectorEventUid(
       "neuvector:event",
       `${name}|${cluster}|${hostName}|${workload.id}|${user}|${time.toISOString()}`,
     );
@@ -1717,9 +1736,10 @@ export default class NeuVectorNormalizer {
       activityName: name,
       severityId: OcsfSeverityId[severity],
       severityName: severity,
-      statusName: name.includes("Failed") || name.includes("Denied")
-        ? "Failure"
-        : "Success",
+      statusName:
+        name.includes("Failed") || name.includes("Denied")
+          ? "Failure"
+          : "Success",
       message,
       vendorName: NEUVECTOR_VENDOR_NAME,
       productName: NEUVECTOR_PRODUCT_NAME,

@@ -272,7 +272,7 @@ const NeuVectorSendAlertsModal: FunctionComponent<ComponentProps> = (
                     textToBeCopied={row.value}
                     label={say(translationKey("Copy"))}
                     size="sm"
-                    variant="outline"
+                    variant="soft"
                   />
                 ) : (
                   <></>

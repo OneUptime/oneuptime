@@ -1437,7 +1437,9 @@ export default class SecurityPlaybookContainment {
                 }
               : {
                   state: SecurityPlaybookTargetState.Done,
-                  detail: isRelease ? "released from quarantine" : "quarantined",
+                  detail: isRelease
+                    ? "released from quarantine"
+                    : "quarantined",
                 },
           );
         } catch (error) {

@@ -130,6 +130,8 @@ export function normalizeNeuVectorControllerUrl(raw: string): string {
   return `${parsed.protocol}//${parsed.host}${pathname}`;
 }
 
+const WHITESPACE_PATTERN: RegExp = /\s/;
+
 export function validateNeuVectorApiKey(raw: string): string {
   const trimmed: string = (raw || "").trim();
   const colon: number = trimmed.indexOf(":");
@@ -139,7 +141,7 @@ export function validateNeuVectorApiKey(raw: string): string {
     colon <= 0 ||
     colon === trimmed.length - 1 ||
     trimmed.indexOf(":", colon + 1) !== -1 ||
-    /\s/.test(trimmed)
+    WHITESPACE_PATTERN.test(trimmed)
   ) {
     throw new BadDataException(
       "API key must be in NeuVector's name:secret format (with no spaces), copied when creating the API key in NeuVector.",
@@ -334,7 +336,7 @@ export default class NeuVectorResponseClient {
     this.username = (options.username || "").trim();
     this.password = (options.password || "").trim();
     this.tls = options.caCertificate?.trim()
-      ? { caCertificate: options.caCertificate.trim() }
+      ? { ca: options.caCertificate.trim() }
       : undefined;
     this.transport = options.transport;
 
@@ -361,7 +363,7 @@ export default class NeuVectorResponseClient {
   private describeTransportError(error: unknown, step: string): APIException {
     const code: string | undefined = getRequestErrorCode(error);
 
-    if (code && UNTRUSTED_CERTIFICATE_CODES.has(code)) {
+    if (code && UNTRUSTED_CERTIFICATE_CODES.includes(code)) {
       return withRequestErrorCause(
         new APIException(
           `${step} failed because the NeuVector controller's TLS certificate is not trusted. Paste your cluster or private CA certificate under CA certificate.`,
@@ -370,7 +372,7 @@ export default class NeuVectorResponseClient {
       );
     }
 
-    if (code && DATED_CERTIFICATE_CODES.has(code)) {
+    if (code && DATED_CERTIFICATE_CODES.includes(code)) {
       return withRequestErrorCause(
         new APIException(
           `${step} failed because the NeuVector controller's TLS certificate is expired or not yet valid.`,
@@ -379,10 +381,22 @@ export default class NeuVectorResponseClient {
       );
     }
 
-    if (code && UNVERIFIED_CERTIFICATE_CODES.has(code)) {
+    if (
+      code === "ERR_TLS_CERT_ALTNAME_INVALID" ||
+      code === "ERR_TLS_CERT_ALTNAME_FORMAT"
+    ) {
       return withRequestErrorCause(
         new APIException(
           `${step} failed because the NeuVector controller's TLS certificate does not match the Controller URL hostname.`,
+        ),
+        error,
+      );
+    }
+
+    if (code && UNVERIFIED_CERTIFICATE_CODES.includes(code)) {
+      return withRequestErrorCause(
+        new APIException(
+          `${step} failed because the NeuVector controller's TLS certificate could not be verified (${code}).`,
         ),
         error,
       );
@@ -512,7 +526,10 @@ export default class NeuVectorResponseClient {
     }
   }
 
-  private authHintForStatus(statusCode: number, needsWrite: boolean): string | undefined {
+  private authHintForStatus(
+    statusCode: number,
+    needsWrite: boolean,
+  ): string | undefined {
     if (statusCode === 401) {
       return this.apiKey
         ? "Check that the NeuVector API key (name:secret) is valid and has not expired."
