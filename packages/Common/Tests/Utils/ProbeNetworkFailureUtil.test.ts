@@ -3,6 +3,10 @@ import ProbeNetworkFailureUtil, {
   ProbeNetworkFailureKind,
   ProbeNetworkOperation,
 } from "../../Utils/ProbeNetworkFailureUtil";
+import {
+  ProbeFailureCause,
+  writeProbeFailureCause,
+} from "../../Utils/Monitor/ProbeFailureCauses";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -884,6 +888,16 @@ describe("ProbeNetworkFailureUtil.isProbeSideCause", () => {
         ),
       ).toBe(true);
     }
+  });
+
+  test("PingIcmpNotUsable is recognised as a probe-side cause", () => {
+    expect(
+      ProbeNetworkFailureUtil.isProbeSideCause(
+        writeProbeFailureCause(ProbeFailureCause.PingIcmpNotUsable, {
+          output: "ping: socket: Operation not permitted",
+        }),
+      ),
+    ).toBe(true);
   });
 
   test.each([

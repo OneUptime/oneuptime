@@ -634,6 +634,55 @@ describe("NetworkDeviceWalkUtil.processWalkResult — ping-first polling", () =>
     expect(response.pingResponse?.packetLossPercent).toBe(100);
     // Unreachable by ICMP, and Up: Offline is "neither answered" (#11071).
     expect(response.pingResponse?.isReachable).toBe(false);
+    /*
+     * Issue #11880: keep the ping's own failure cause on pingResponse even
+     * when the walk succeeded so ICMP-only criteria observations and the
+     * monitor summary say why the ping failed while top-level failureCause
+     * stays empty.
+     */
+    expect(response.pingResponse?.failureCause).toBe("Request timed out");
+  });
+
+  test("snmp mode, ping succeeded: pingResponse omits failureCause", async () => {
+    mockPipeline({
+      monitors: [buildMonitor({ steps: [buildStep(DEVICE_ID)] })],
+    });
+
+    await runPoll({
+      isOnline: true,
+      pollMode: "snmp",
+      pingResponse: { ...OK_PING, failureCause: "ignored" },
+      snmpResponse: buildSnmpResponse(),
+    });
+
+    const response: ProbeMonitorResponse = synthesized();
+    expect(response.pingResponse?.isReachable).toBe(true);
+    expect(response.pingResponse?.failureCause).toBeUndefined();
+  });
+
+  test("snmp mode, probe cannot use ICMP while walk succeeds: preserves probe-side ping failureCause on pingResponse", async () => {
+    mockPipeline({
+      monitors: [buildMonitor({ steps: [buildStep(DEVICE_ID)] })],
+    });
+    const icmpUnusable: string =
+      "ICMP ping is not usable on this probe: ping: socket: Operation not permitted";
+
+    await runPoll({
+      isOnline: true,
+      pollMode: "snmp",
+      pingResponse: {
+        isOnline: false,
+        packetLossPercent: 100,
+        failureCause: icmpUnusable,
+      },
+      snmpResponse: buildSnmpResponse(),
+    });
+
+    const response: ProbeMonitorResponse = synthesized();
+    expect(response.isOnline).toBe(true);
+    expect(response.failureCause).toBe("");
+    expect(response.pingResponse?.isReachable).toBe(false);
+    expect(response.pingResponse?.failureCause).toBe(icmpUnusable);
   });
 
   test("snmp mode, both failed: Down, the walk's cause first, the ping's when the walk has none", async () => {

@@ -2367,13 +2367,17 @@ export default class MonitorCriteriaObservationBuilder {
       }
 
       /*
-       * The poll's cause is the ping's own only when no walk ran beside it
-       * (a ping-only poll, or no poll at all - NetworkDeviceStalePoll): a
-       * walk's cause, when there was a walk, is about SNMP.
+       * Prefer the ping's own cause (carried on pingResponse even beside a
+       * successful or failed SNMP walk). Fall back to the poll's cause only
+       * when no walk ran beside it (a ping-only poll, or no poll at all -
+       * NetworkDeviceStalePoll): a walk's cause, when there was a walk, is
+       * about SNMP.
        */
-      const cause: string | undefined = probeResponse?.snmpResponse
-        ? undefined
-        : probeResponse?.failureCause || undefined;
+      const cause: string | undefined =
+        ping.failureCause?.trim() ||
+        (probeResponse?.snmpResponse
+          ? undefined
+          : probeResponse?.failureCause || undefined);
 
       if (cause && ProbeNetworkFailureUtil.isProbeSideCause(cause)) {
         return `The device's ping could not be sent from this probe: ${cause}`;

@@ -987,6 +987,138 @@ describe("a filter judged over a time window", () => {
   });
 });
 
+describe("Network Device evaluation evidence", () => {
+  test("reads ICMP reachability, response time, packet loss and SNMP poll evidence", async () => {
+    const snmpUpPingDown: ProbeMonitorResponse = probeCheck({
+      isOnline: true,
+      snmpResponse: {
+        isOnline: true,
+        responseTimeInMs: 42.345,
+        failureCause: "",
+        oidResponses: [],
+      },
+      pingResponse: {
+        packetsSent: 0,
+        packetsReceived: 0,
+        packetLossPercent: 100,
+        isReachable: false,
+        failureCause: "No ICMP echo reply from 10.249.62.11 (2 sent)",
+      },
+    });
+
+    await expect(
+      MonitorEvaluationEvidence.read({
+        monitorType: MonitorType.NetworkDevice,
+        criteriaFilter: {
+          checkOn: CheckOn.IcmpIsReachable,
+          filterType: FilterType.False,
+        },
+        dataToProcess: snmpUpPingDown,
+        includeResponseContent: true,
+      }),
+    ).resolves.toEqual({ actual: "false" });
+
+    await expect(
+      MonitorEvaluationEvidence.read({
+        monitorType: MonitorType.NetworkDevice,
+        criteriaFilter: {
+          checkOn: CheckOn.IcmpPacketLossPercent,
+          filterType: FilterType.EqualTo,
+          value: 100,
+        },
+        dataToProcess: snmpUpPingDown,
+        includeResponseContent: true,
+      }),
+    ).resolves.toEqual({
+      actual: "100%",
+      actualNumber: 100,
+      actualUnit: "%",
+    });
+
+    // No echo answered -> no response time measurement.
+    await expect(
+      MonitorEvaluationEvidence.read({
+        monitorType: MonitorType.NetworkDevice,
+        criteriaFilter: {
+          checkOn: CheckOn.IcmpResponseTime,
+          filterType: FilterType.GreaterThan,
+          value: 100,
+        },
+        dataToProcess: snmpUpPingDown,
+        includeResponseContent: true,
+      }),
+    ).resolves.toEqual({});
+
+    await expect(
+      MonitorEvaluationEvidence.read({
+        monitorType: MonitorType.NetworkDevice,
+        criteriaFilter: {
+          checkOn: CheckOn.SnmpIsOnline,
+          filterType: FilterType.True,
+        },
+        dataToProcess: snmpUpPingDown,
+        includeResponseContent: true,
+      }),
+    ).resolves.toEqual({ actual: "true" });
+
+    await expect(
+      MonitorEvaluationEvidence.read({
+        monitorType: MonitorType.NetworkDevice,
+        criteriaFilter: {
+          checkOn: CheckOn.SnmpWalkIsSucceeding,
+          filterType: FilterType.True,
+        },
+        dataToProcess: snmpUpPingDown,
+        includeResponseContent: true,
+      }),
+    ).resolves.toEqual({ actual: "true" });
+
+    await expect(
+      MonitorEvaluationEvidence.read({
+        monitorType: MonitorType.NetworkDevice,
+        criteriaFilter: {
+          checkOn: CheckOn.SnmpResponseTime,
+          filterType: FilterType.GreaterThan,
+          value: 10,
+        },
+        dataToProcess: snmpUpPingDown,
+        includeResponseContent: true,
+      }),
+    ).resolves.toEqual({
+      actual: "42.35 ms",
+      actualNumber: 42.35,
+      actualUnit: "ms",
+    });
+
+    // When ICMP answered, ICMP Response Time reports the measured RTT.
+    await expect(
+      MonitorEvaluationEvidence.read({
+        monitorType: MonitorType.NetworkDevice,
+        criteriaFilter: {
+          checkOn: CheckOn.IcmpResponseTime,
+          filterType: FilterType.GreaterThan,
+          value: 10,
+        },
+        dataToProcess: probeCheck({
+          isOnline: true,
+          pingResponse: {
+            packetsSent: 2,
+            packetsReceived: 2,
+            packetLossPercent: 0,
+            avgRoundTripTimeInMs: 14.567,
+            isReachable: true,
+          },
+        }),
+        includeResponseContent: true,
+      }),
+    ).resolves.toEqual({
+      actual: "14.57 ms",
+      actualNumber: 14.57,
+      actualUnit: "ms",
+    });
+  });
+});
+
 describe("the size limit", () => {
   function bulkyDetails(): MonitorEvaluationDetails {
     return {
