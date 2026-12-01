@@ -218,11 +218,16 @@ const HpeNimblePlatform: StorageArrayPlatform = {
     { prefix: "hpenimble_shelf_", kind: HPE_NIMBLE_SHELF_KIND },
     { prefix: "hpenimble_port_", kind: HPE_NIMBLE_PORT_KIND },
   ],
+  /*
+   * StorageArrayStatusUtil and getUnhealthyHardwareStatuses union every
+   * platform's words across the product, so "down" stays neutral here as on
+   * PowerStore, ONTAP and PowerScale (uncabled ports report "down"): a
+   * configured Nimble port that drops its link emits hpenimble_port_offline.
+   */
   componentStatuses: {
     critical: [
       ...STORAGE_ARRAY_COMPONENT_STATUSES.critical,
       "offline",
-      "down",
       "unreachable",
       "faulty",
       "t_fail",
