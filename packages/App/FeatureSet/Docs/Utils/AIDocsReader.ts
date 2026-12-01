@@ -409,6 +409,82 @@ const NOT_A_WORD_OR_HYPHEN: RegExp = /[^\p{L}\p{M}\p{N}-]+/u;
 const ONLY_DIGITS: RegExp = /^\p{N}+$/u;
 // A hyphenated word of more parts than this (an id, a version) is not read joined.
 const MOST_JOINED_PARTS: number = 4;
+// Strip URLs before scanning for dotted config keys so hostnames do not bloat the index.
+const URL_TEXT: RegExp = /https?:\/\/\S+/gi;
+const SNAKE_IDENTIFIER: RegExp = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
+const DOTTED_IDENTIFIER: RegExp =
+  /(?<![a-z0-9_./:-])[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+(?![a-z0-9_./-])/g;
+const IGNORED_DOTTED_SUFFIXES: ReadonlySet<string> = new Set<string>([
+  "com",
+  "org",
+  "net",
+  "io",
+  "edu",
+  "gov",
+  "png",
+  "svg",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "ico",
+]);
+const MIN_CODE_IDENTIFIER_LENGTH: number = 3;
+const MAX_CODE_IDENTIFIER_LENGTH: number = 80;
+
+/*
+ * Exact technical identifiers inside prose or fenced code blocks (#11893):
+ * environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`), snake_case config
+ * keys (`database_host`), and dotted Helm/OTel attribute paths
+ * (`clickhouse.enabled`, `k8s.pod.name`, `resourceSpecs.enabled`).
+ *
+ * Emitted in lowercase alongside normal word tokens so searching an exact
+ * env var or Helm key boosts the exact page defining it, while ordinary
+ * prose searches stay identical.
+ */
+export const extractDocsCodeIdentifiers: (text: string) => Array<string> = (
+  text: string,
+): Array<string> => {
+  if (!text || (!text.includes("_") && !text.includes("."))) {
+    return [];
+  }
+
+  const normalized: string = text
+    .normalize("NFKC")
+    .replace(URL_TEXT, " ")
+    .toLowerCase();
+  const identifiers: Array<string> = [];
+
+  for (const match of normalized.matchAll(SNAKE_IDENTIFIER)) {
+    const token: string = match[0]!;
+    if (
+      token.length >= MIN_CODE_IDENTIFIER_LENGTH &&
+      token.length <= MAX_CODE_IDENTIFIER_LENGTH
+    ) {
+      identifiers.push(token);
+    }
+  }
+
+  for (const match of normalized.matchAll(DOTTED_IDENTIFIER)) {
+    const token: string = match[0]!;
+    if (
+      token.length < MIN_CODE_IDENTIFIER_LENGTH ||
+      token.length > MAX_CODE_IDENTIFIER_LENGTH
+    ) {
+      continue;
+    }
+
+    const parts: Array<string> = token.split(".");
+    const lastPart: string = parts[parts.length - 1] || "";
+    if (IGNORED_DOTTED_SUFFIXES.has(lastPart)) {
+      continue;
+    }
+
+    identifiers.push(token);
+  }
+
+  return identifiers;
+};
 
 /*
  * The words of what was typed or written, as they come: each run of
@@ -675,6 +751,8 @@ export const tokenizeForDocs: (
 
     terms.push(...joinedWords(words, language));
   }
+
+  terms.push(...extractDocsCodeIdentifiers(text));
 
   return terms;
 };

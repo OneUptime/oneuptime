@@ -74,11 +74,20 @@
          var next = order[(order.indexOf(theme.preference()) + 1) % order.length];
          try {
             window.localStorage.setItem(theme.key, next);
-            /* The legacy key would otherwise win on the next page load. */
+            /* The legacy keys would otherwise win or drift across tabs. */
+            if (theme.legacyKey) {
+               window.localStorage.removeItem(theme.legacyKey);
+            }
             window.localStorage.removeItem('isDarkMode');
          } catch (error) { /* Storage blocked: the change lasts for this page. */ }
          theme.apply();
          describe();
+      });
+
+      window.addEventListener('storage', function (event) {
+         if (!event || !event.key || event.key === theme.key || event.key === theme.legacyKey || event.key === 'isDarkMode') {
+            describe();
+         }
       });
 
       describe();

@@ -3,6 +3,7 @@ import DocsAIReader, {
   AIDocsIndexedSection,
   AIDocsLanguageIndex,
   cutQuestionWords,
+  extractDocsCodeIdentifiers,
   splitDocsWords,
   tokenizeForDocs,
 } from "./AIDocsReader";
@@ -548,6 +549,37 @@ export default class DocsSearch {
     });
 
     DocsSearch.addCompounds(index, words);
+
+    /*
+     * Exact code identifiers (env vars like OTEL_EXPORTER_OTLP_ENDPOINT and
+     * dotted Helm/OTel keys like clickhouse.enabled) are indexed whole
+     * alongside their words (#11893). Adding the exact identifier word when
+     * present in the index puts pages defining that exact variable or key
+     * ahead of pages that merely mention its words in prose.
+     */
+    for (const identifier of Array.from(
+      new Set<string>(extractDocsCodeIdentifiers(query)),
+    )) {
+      const alternatives: Array<DocsQueryAlternative> = [];
+
+      if (index.vocabulary.has(identifier)) {
+        addAlternative(alternatives, [identifier], 1);
+      }
+
+      if (isTyping || alternatives.length === 0) {
+        DocsSearch.addByUse(
+          alternatives,
+          index.vocabulary.startingWith(identifier, MOST_WORD_STARTS),
+          (): number => {
+            return WORD_START_WEIGHT;
+          },
+        );
+      }
+
+      if (alternatives.length > 0) {
+        words.push({ typed: identifier, alternatives });
+      }
+    }
 
     /*
      * A verb's first part (DOCS_SEARCH_SEPARABLE_PARTICLES) is found in the

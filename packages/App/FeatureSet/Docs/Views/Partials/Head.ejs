@@ -3,8 +3,10 @@
 <script>
     /*
      * Theme bootstrap. Runs before anything paints so a reader who chose the
-     * dark theme never sees a white flash on navigation. Stored choice wins;
-     * with no stored choice we follow the operating system.
+     * dark theme never sees a white flash on navigation. Shares the Dashboard
+     * storage key (`oneuptime-dashboard-theme`) so switching themes in
+     * Dashboard, Accounts, Docs, or API Reference stays in sync; falls back to
+     * the legacy `oneuptime-docs-theme` key and then to the operating system.
      */
     (function () {
         /*
@@ -12,15 +14,69 @@
          * paint (see "Tabs" in style.css) instead of every panel at once.
          */
         document.documentElement.classList.add('docs-js');
-        try {
-            var stored = window.localStorage.getItem('oneuptime-docs-theme');
-            var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-            var isDark = stored === 'dark' || (stored !== 'light' && prefersDark);
-            document.documentElement.classList.toggle('dark', isDark);
-            document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
-        } catch (e) {
-            /* Private browsing with storage disabled — fall back to light. */
+
+        var STORAGE_KEY = 'oneuptime-dashboard-theme';
+        var LEGACY_KEY = 'oneuptime-docs-theme';
+
+        window.__docsTheme = {
+            key: STORAGE_KEY,
+            legacyKey: LEGACY_KEY,
+            preference: function () {
+                try {
+                    var stored = window.localStorage.getItem(STORAGE_KEY);
+                    if (stored === 'light' || stored === 'dark' || stored === 'system') {
+                        return stored;
+                    }
+                    var legacy = window.localStorage.getItem(LEGACY_KEY);
+                    if (legacy === 'light' || legacy === 'dark' || legacy === 'system') {
+                        return legacy;
+                    }
+                } catch (e) {
+                    /* Private browsing with storage disabled — fall back to system. */
+                }
+                return 'system';
+            },
+            resolved: function () {
+                var preference = window.__docsTheme.preference();
+                if (preference !== 'system') {
+                    return preference;
+                }
+                return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+            },
+            apply: function (notify) {
+                var root = document.documentElement;
+                var wasDark = root.classList.contains('dark');
+                var resolved = window.__docsTheme.resolved();
+                var isDark = resolved === 'dark';
+                root.classList.toggle('dark', isDark);
+                root.style.colorScheme = resolved;
+                root.setAttribute('data-theme', resolved);
+                root.setAttribute('data-theme-preference', window.__docsTheme.preference());
+                if (notify && wasDark !== isDark && typeof window.CustomEvent === 'function') {
+                    window.dispatchEvent(new window.CustomEvent('docs:themechange', { detail: { dark: isDark } }));
+                }
+            }
+        };
+
+        window.__docsTheme.apply(false);
+
+        if (window.matchMedia) {
+            var media = window.matchMedia('(prefers-color-scheme: dark)');
+            if (media && typeof media.addEventListener === 'function') {
+                media.addEventListener('change', function () {
+                    if (window.__docsTheme.preference() === 'system') {
+                        window.__docsTheme.apply(true);
+                    }
+                });
+            }
         }
+
+        /* Keep Docs in sync when another tab (e.g. Dashboard or API Reference) changes the theme. */
+        window.addEventListener('storage', function (event) {
+            if (!event || !event.key || event.key === STORAGE_KEY || event.key === LEGACY_KEY) {
+                window.__docsTheme.apply(true);
+            }
+        });
     })();
 </script>
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
