@@ -6,6 +6,8 @@
 
 با Dell PowerScale (`dell.powerscale`) هم کار می‌کند، بر پایه سری‌های `powerscale_*` از Dell.
 
+با HPE 3PAR / Primera / Alletra (`hpe.3par`) هم کار می‌کند، بر پایه سری‌های `hpewsapi_*` در OneUptime که از راه Web Services API در HPE خوانده می‌شوند.
+
 :::cards
 - [ساخت مانیتور](#ساخت-یک-مانیتور-آرایه-ذخیرهسازی): شش گام در داشبورد.
 - [قالب‌ها](#قالبهای-هشدار-آماده): هشدارهای آماده، یک حادثه به ازای هر حجم، میزبان، دستگاه اختصاصی یا قطعه.
@@ -17,7 +19,7 @@
 
 عامل آرایه ذخیره‌سازی در OneUptime روی ماشینی اجرا می‌شود که به رابط مدیریتی آرایه دسترسی دارد. متریک‌های آرایه را با یک توکن API فقط‌خواندنی می‌خواند (متریک‌های یک PowerScale را از راه SNMP، با یک community فقط‌خواندنی یا کاربر SNMPv3)، روی آن‌ها نام آرایه، `storage.array.name`، و پلتفرم آن، `storage.system`، را برچسب می‌زند و آن‌ها را از راه OTLP به OneUptime می‌فرستد. نخستین داده آرایه را ثبت می‌کند.
 
-برای Dell PowerMax (`dell.powermax`) به عامل نیازی نیست: یک پراب OneUptime هر ۵ دقیقه با یک حساب فقط‌خواندنی به Unisphere for PowerMax وارد می‌شود و هر آرایه‌ای را که آن Unisphere مدیریت می‌کند به همین شیوه می‌فرستد، با نامی برگرفته از Symmetrix ID آن تا وقتی نامش را تغییر دهید ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+برای Dell PowerMax (`dell.powermax`) به عامل نیازی نیست: یک پراب OneUptime هر ۵ دقیقه با یک حساب فقط‌خواندنی به Unisphere for PowerMax وارد می‌شود و هر آرایه‌ای را که آن Unisphere مدیریت می‌کند به همین شیوه می‌فرستد، با نامی برگرفته از Symmetrix ID آن تا وقتی نامش را تغییر دهید ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). یک آرایه HPE 3PAR / Primera / Alletra (`hpe.3par`) نیز به همین شیوه از راه WSAPI با یک کاربر فقط‌خواندنی `browse` کار می‌کند ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)).
 
 مانیتور آرایه ذخیره‌سازی به یک آرایه وابسته است. هر دقیقه پرس‌وجوی خود را روی متریک‌های آن آرایه اجرا می‌کند و نتیجه را با معیارهایش مقایسه می‌کند.
 
@@ -39,7 +41,7 @@ flowchart TB
 
 - **عامل آرایه ذخیره‌سازی را نصب کنید**، جایی که از راه HTTPS به آرایه دسترسی دارد، با توکن API کاربری که نقش **readonly** آرایه را دارد. [راهنمای عامل آرایه ذخیره‌سازی](/docs/telemetry/storage-arrays) کاربر، توکن و نصب را پوشش می‌دهد، از راه `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY`، `STORAGE_ARRAY_NAME`، و نشانی و توکن آرایه (`PURE_FA_ENDPOINT` و `PURE_FA_API_TOKEN`، یا `PURE_FB_ENDPOINT` و `PURE_FB_API_TOKEN`)، یا برای ONTAP نشانی خوشه و یک کاربر REST فقط‌خواندنی (`NETAPP_ONTAP_ENDPOINT`، `NETAPP_ONTAP_USERNAME` و `NETAPP_ONTAP_PASSWORD`).
 - **بررسی کنید آرایه ثبت شده باشد.** حدود یک دقیقه پس از نخستین خراش، با نام `STORAGE_ARRAY_NAME` عامل زیر **محصولات ← زیرساخت ← آرایه‌های ذخیره‌سازی ← همه آرایه‌های ذخیره‌سازی** پدیدار می‌شود.
-- **برای یک Dell PowerMax**، به‌جای آن، Unisphere for PowerMax مدیریت‌کننده آن را زیر **محصولات ← زیرساخت ← آرایه‌های ذخیره‌سازی ← اتصال‌ها** متصل کنید، همان‌طور که [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) توضیح می‌دهد.
+- **برای یک Dell PowerMax یا HPE 3PAR / Primera / Alletra**، به‌جای آن، سرور یا آرایه را زیر **محصولات ← زیرساخت ← آرایه‌های ذخیره‌سازی ← اتصال‌ها** متصل کنید، همان‌طور که [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) و [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) توضیح می‌دهند.
 
 ## ساخت یک مانیتور آرایه ذخیره‌سازی
 
@@ -81,10 +83,10 @@ flowchart TB
 | فیلد | زبانه | چه می‌کند |
 | --- | --- | --- |
 | **آرایه ذخیره‌سازی** | همه | الزامی. هر پرس‌وجو را به `resource.storage.array.name` محدود می‌کند، پس دو آرایه که هر دو حجمی به نام `vol-01` دارند هرگز با هم قاطی نمی‌شوند. |
-| **حجم** | Custom Metric، پیشرفته | یک حجم: روی FlashArray بر پایه برچسب `name`، مانند `vol-db-01` (حجمی که در یک پاد یا یک گروه حجم است `pod::volume` یا `group/volume` نام دارد)؛ روی ONTAP بر پایه برچسب `volume`، که ممکن است در دو SVM یکسان باشد؛ روی PowerMax بر پایه برچسب `volume`، یعنی شناسه دستگاه آن مانند `00847`. |
-| **میزبان** | Custom Metric، پیشرفته | فقط FlashArray. یک میزبان آن‌طور که آرایه می‌شناسدش، بر پایه برچسب `host`، مانند `esxi-01`. |
+| **حجم** | Custom Metric، پیشرفته | یک حجم: روی FlashArray بر پایه برچسب `name`، مانند `vol-db-01` (حجمی که در یک پاد یا یک گروه حجم است `pod::volume` یا `group/volume` نام دارد)؛ روی ONTAP بر پایه برچسب `volume`، که ممکن است در دو SVM یکسان باشد؛ روی PowerMax بر پایه برچسب `volume`، یعنی شناسه دستگاه آن مانند `00847`؛ روی HPE 3PAR / Primera / Alletra بر پایه برچسب `volume`. |
+| **میزبان** | Custom Metric، پیشرفته | FlashArray و HPE 3PAR / Primera / Alletra. یک میزبان آن‌طور که آرایه می‌شناسدش، بر پایه برچسب `host`، مانند `esxi-01`. |
 | **پاد** | Custom Metric، پیشرفته | فقط FlashArray. یک پاد ActiveCluster یا ActiveDR، بر پایه برچسب `name`، یا `local_pod` روی سری‌های پیوند replica. |
-| **قطعه سخت‌افزاری** | Custom Metric، پیشرفته | یک قطعه سخت‌افزاری، مانند `CH0.BAY1` یا `CT0`: برچسب `component_name` روی FlashArray، `name` روی FlashBlade، روی ONTAP برچسبی که سری‌هایش آن را با آن نام می‌برند (`node`، `disk`، `shelf` یا `port`)، و `component` روی PowerMax، یعنی یک دایرکتور مانند `FA-1D` یا یک پورت مانند `FA-1D:4`. روی PowerScale، یک گره با برچسب `node`، مانند `ps-prod-2`. |
+| **قطعه سخت‌افزاری** | Custom Metric، پیشرفته | یک قطعه سخت‌افزاری، مانند `CH0.BAY1` یا `CT0`: برچسب `component_name` روی FlashArray، `name` روی FlashBlade، روی ONTAP برچسبی که سری‌هایش آن را با آن نام می‌برند (`node`، `disk`، `shelf` یا `port`)، و `component` روی PowerMax (یک دایرکتور مانند `FA-1D` یا یک پورت مانند `FA-1D:4`) و HPE 3PAR / Primera / Alletra (یک گره، درایو فیزیکی یا پورت `node:slot:port`). روی PowerScale، یک گره با برچسب `node`، مانند `ps-prod-2`. |
 | **سامانه فایل** | Custom Metric، پیشرفته | FlashBlade و PowerScale. یک سیستم فایل بر پایه برچسب `name` روی FlashBlade؛ یک سهمیه بر پایه برچسب `quota` روی PowerScale، مانند `/ifs/data/home`. |
 | **باکت** | Custom Metric، پیشرفته | فقط FlashBlade. یک باکت ذخیره‌سازی شیء، بر پایه برچسب `name`. |
 | **متریک آرایه ذخیره‌سازی** | Custom Metric | یک متریک از [فهرست](#متریکهای-جمعآوریشده). فرم فیلتر برچسبی را که به آن معنا می‌دهد اضافه می‌کند و آن را بر پایه شیئی که توصیف می‌کند گروه‌بندی می‌کند، پس هر حجم، میزبان یا قطعه جداگانه سنجیده می‌شود. |
@@ -138,7 +140,7 @@ NetApp Harvest هر سری را `netapp_<object>_<counter>` نام می‌گذا
 
 ## قالب‌های هشدار آماده
 
-OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای FlashArray، ۸ قالب برای FlashBlade، ۱۶ قالب برای PowerStore، ۳۱ قالب برای ONTAP، ۱۳ قالب برای PowerMax و ۱۳ قالب برای PowerScale – و فهرست **هشدار برای چه** قالب‌های پلتفرم آرایه را ارائه می‌دهد. هر کدام یک مانیتور کامل می‌سازد: پرس‌وجوی متریک، فیلترهای برچسب آن، یک گروه‌بندی بر پایه برچسب خود شیء، یک معیار که فعال می‌شود و یکی که بهبود می‌یابد. آستانه‌ها نقطه شروع‌اند و می‌توانید ویرایششان کنید.
+OneUptime در مجموع ۱۰۸ قالب دارد – ۱۲ قالب برای FlashArray، ۸ قالب برای FlashBlade، ۱۶ قالب برای PowerStore، ۳۱ قالب برای ONTAP، ۱۳ قالب برای PowerMax، ۱۳ قالب برای PowerScale و ۱۵ قالب برای 3PAR / Primera / Alletra – و فهرست **هشدار برای چه** قالب‌های پلتفرم آرایه را ارائه می‌دهد. هر کدام یک مانیتور کامل می‌سازد: پرس‌وجوی متریک، فیلترهای برچسب آن، یک گروه‌بندی بر پایه برچسب خود شیء، یک معیار که فعال می‌شود و یکی که بهبود می‌یابد. آستانه‌ها نقطه شروع‌اند و می‌توانید ویرایششان کنید.
 
 یک معیار فقط وقتی فعال می‌شود که شرط برای **همه** مقدارهای پنجره‌اش برقرار باشد، جز معیار قالب‌های EMS در ONTAP: Harvest هر رویداد را فقط برای یک پیمایش صادر می‌کند، پس یک خوانش کافی است. مانیتوری که بر پایه آستانه ظرفیت، تأخیر، عقب‌ماندگی یا نسبت فعال شده، فقط ۱۰٪ آن‌سوی آن بهبود می‌یابد، تا مقداری که حول آستانه نوسان دارد مدام جابه‌جا نشود. قالب‌های هشدار، سخت‌افزار و اتصال وقتی فعال می‌شوند که وضعیتی در تمام پنجره ۵ دقیقه‌ای‌شان دیده شده باشد، و حدود ۵ دقیقه پس از برطرف شدن آن بهبود می‌یابند.
 
@@ -275,6 +277,26 @@ OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای Flas
 | Quota Full | ظرفیت | بحرانی | `powerscale_quota_used_percent`، Max به ازای هر `quota`، ۵ دقیقه گذشته | ≥ ۱۰۰ – نوشتن زیر مسیر سهمیه در حد سخت شکست می‌خورد. یک حادثه به ازای هر سهمیه؛ در < ۹۰ بهبود می‌یابد |
 | High Protocol Latency | کارایی | هشدار | `powerscale_protocol_latency_microseconds`، Max به ازای هر `protocol`، ۱۰ دقیقه گذشته | > ۲۰۰۰۰ µs (۲۰ ms) روی کندترین گره. یک حادثه به ازای هر پروتکل؛ در ≤ ۱۸۰۰۰ بهبود می‌یابد |
 
+### 3PAR / Primera / Alletra
+
+| قالب | دسته | شدت | چه چیزی را پایش می‌کند | چه وقت فعال می‌شود |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | در دسترس بودن | بحرانی | `hpewsapi_array_info`، Count، ۱۰ دقیقه گذشته | در تمام پنجره هیچ داده‌ای نیست – پراب دیگر آرایه را جمع‌آوری نمی‌کند: اتصال آن شکست می‌خورد (صفحه آن زیر **اتصال‌ها** دلیلش را می‌گوید)، پراب قطع است، یا WSAPI دیگر پاسخ نمی‌دهد؛ با رسیدن دوباره داده بهبود می‌یابد |
+| Critical HPE Array Alert | سلامت آرایه | بحرانی | `hpewsapi_alert_open` با فیلتر `severity=critical`، Max به ازای هر `description`، ۱۰ دقیقه گذشته | > ۰ – آرایه یک هشدار باز و تأییدنشده با شدت Fatal، Critical یا Major دارد. یک حادثه به ازای هر هشدار؛ وقتی هشدار برطرف یا تأیید شود بهبود می‌یابد |
+| Warning HPE Array Alert | سلامت آرایه | هشدار | `hpewsapi_alert_open` با فیلتر `severity=warning`، Max به ازای هر `description`، ۱۰ دقیقه گذشته | > ۰ – آرایه یک هشدار باز و تأییدنشده با شدت Minor یا Degraded دارد. یک حادثه به ازای هر هشدار؛ وقتی هشدار برطرف یا تأیید شود بهبود می‌یابد |
+| Controller Node Offline | سخت‌افزار | بحرانی | `hpewsapi_node_offline`، Max به ازای هر `component`، ۱۰ دقیقه گذشته | > ۰ – یک گره کنترلر آفلاین، دچار افت یا خراب است که افزونگی حافظه نهان و مسیرهای میزبان را روی آن گره از بین می‌برد. یک حادثه به ازای هر گره کنترلر؛ وقتی گره دوباره آنلاین شود بهبود می‌یابد |
+| Physical Drive Failed or Degraded | سخت‌افزار | بحرانی | `hpewsapi_disk_unhealthy`، Max به ازای هر `component`، ۱۰ دقیقه گذشته | > ۰ – یک درایو فیزیکی دچار افت یا خراب است. یک حادثه به ازای هر درایو؛ وقتی درایو به وضعیت عادی برگردد بهبود می‌یابد |
+| Port Down | سخت‌افزار | هشدار | `hpewsapi_port_offline`، Max به ازای هر `component`، ۱۰ دقیقه گذشته | > ۰ – یک پورت پیکربندی‌شده میزبان، دیسک یا Remote Copy آماده نیست. پورت‌های آزاد نادیده گرفته می‌شوند. یک حادثه به ازای هر پورت؛ وقتی پورت دوباره آماده شود بهبود می‌یابد |
+| CPG Degraded or Failed | سلامت آرایه | بحرانی | `hpewsapi_cpg_not_normal`، Max به ازای هر `cpg`، ۱۰ دقیقه گذشته | > ۰ – یک Common Provisioning Group دچار افت یا خراب است. یک حادثه به ازای هر CPG؛ وقتی وضعیت عادی گزارش کند بهبود می‌یابد |
+| Array Capacity Above 80% | ظرفیت | هشدار | `hpewsapi_array_capacity_used_percent`، Max، ۱۵ دقیقه گذشته | > ۸۰ – آرایه در سراسر لایه‌های درایو خود در حال پر شدن است؛ در ≤ ۷۲ بهبود می‌یابد |
+| Array Capacity Above 90% | ظرفیت | بحرانی | `hpewsapi_array_capacity_used_percent`، Max، ۱۵ دقیقه گذشته | > ۹۰ – وقتی chunkletهای آزاد تمام شوند، حجم‌های thin دیگر نوشتن نمی‌پذیرند؛ در ≤ ۸۱ بهبود می‌یابد |
+| Failed Physical Capacity Detected | سخت‌افزار | بحرانی | `hpewsapi_array_capacity_failed_bytes`، Max، ۱۰ دقیقه گذشته | > ۰ – آرایه ظرفیت غیرقابل دسترس ناشی از درایوها یا chunkletهای خراب را گزارش می‌دهد؛ در ≤ ۰ بهبود می‌یابد |
+| CPG Growth Limit Above 80% | ظرفیت | هشدار | `hpewsapi_cpg_capacity_used_percent`، Max به ازای هر `cpg`، ۱۵ دقیقه گذشته | > ۸۰ – یک Common Provisioning Group بیش از ۸۰٪ حد رشد خود را مصرف کرده است. یک حادثه به ازای هر CPG؛ در ≤ ۷۲ بهبود می‌یابد |
+| Remote Copy Group Not Replicating | تکثیر | بحرانی | `hpewsapi_rcg_not_healthy`، Max به ازای هر `rcg`، ۱۰ دقیقه گذشته | > ۰ – یک گروه Remote Copy متوقف، failsafe، در حال ثبت گزارش، ناهمگام یا منقضی است. یک حادثه به ازای هر گروه؛ وقتی تکثیر سالم شود بهبود می‌یابد |
+| High Read Latency | کارایی | هشدار | `hpewsapi_array_latency_usec` با فیلتر `operation=read`، Avg، ۱۵ دقیقه گذشته | > ۵۰۰۰ µs (۵ ms) – میانگین خواندن‌های میزبان در کل آرایه بیش از ۵ ms است؛ در ≤ ۴۵۰۰ بهبود می‌یابد |
+| High Write Latency | کارایی | هشدار | `hpewsapi_array_latency_usec` با فیلتر `operation=write`، Avg، ۱۵ دقیقه گذشته | > ۵۰۰۰ µs (۵ ms) – میانگین نوشتن‌های میزبان در کل آرایه بیش از ۵ ms است؛ در ≤ ۴۵۰۰ بهبود می‌یابد |
+| High Controller CPU Utilization | کارایی | هشدار | `hpewsapi_array_cpu_busy_percent`، Avg، ۱۵ دقیقه گذشته | > ۸۵ – اوج استفاده CPU گره کنترلر بالای ۸۵٪ مشغولی می‌ماند؛ در ≤ ۷۶٫۵ بهبود می‌یابد |
+
 **شدت** برچسبی است که فهرست انتخاب نشان می‌دهد. حادثه و هشداری که یک قالب می‌سازد از شدیدترین شدت حادثه و هشدار پروژه شما شروع می‌شوند؛ آن‌ها را در معیارها تغییر دهید.
 
 - **Array Stopped Reporting** سری هویتی پلتفرم را می‌شمارد (`purefa_info` یا `purefb_info`، که هر نقطه پایانی‌ای که عامل می‌خراشد در هر خراش صادر می‌کند، یا `powermax_array_info`، که هر جمع‌آوری PowerMax می‌نویسد)؛ سری هویتی یک PowerScale، `powerscale_cluster_health` است که پرس‌وجوی عامل از خوشه هر دقیقه می‌فرستد. وقتی داده قطع شود، قالب‌های دیگر چیزی برای مقایسه ندارند و آخرین وضعیت خود را نگه می‌دارند، پس این همان قالبی است که به شما خبر می‌دهد.
@@ -305,6 +327,9 @@ OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای Flas
 | `powermax_array_performance_collection` | — | PowerMax | `count` | مقدار ۱ یعنی Unisphere داده‌های کارایی ۵ دقیقه‌ای آرایه را جمع‌آوری می‌کند و ۰ یعنی نمی‌کند. وقتی خاموش است، OneUptime همچنان موجودی و هشدارهای آرایه را فهرست می‌کند، اما نموداری از کارایی نمی‌کشد. آن را در Unisphere در Settings > Performance > System Registrations روشن کنید |
 | `powerscale_cluster_health` | — | PowerScale | — | سلامتی که OneFS برای خوشه گزارش می‌دهد: ۰ یعنی OK، ۱ یعنی نیاز به توجه، ۲ یعنی ازکارافتاده و ۳ یعنی نامعتبر. بیشینه را بگیرید تا هر تغییری را ببینید |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | چند گره از گره‌های خوشه آفلاین‌اند؛ برچسب `offline_nodes` شماره‌های منطقی این گره‌ها را فهرست می‌کند |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | یک سری برای هر هشدار باز و تأییدنشده‌ای که آرایه از راه WSAPI گزارش می‌دهد (مقدار ۱)، از Minor به بالا، با برچسب‌های `severity`، `component`، `message_code` و `description` |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | مقدار ۱ وقتی داده‌های کارایی با تفکیک‌پذیری بالای System Reporter از آرایه خوانده شدند، ۰ وقتی در دسترس نیست یا نمونه‌ای برنگرداند |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | یک سری برای هر Common Provisioning Group که وضعیتش دچار افت یا خراب است (مقدار ۱)، بر پایه برچسب `cpg` آن |
 
 ### ظرفیت
 
@@ -346,6 +371,16 @@ OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای Flas
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | اندازه `/ifs` در کل خوشه |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | مصرف هر سهمیه به‌صورت سهمی از حد سخت آن، یا از حد نرم آن وقتی حد سخت ندارد (برچسب `limit` می‌گوید کدام) – بر پایه `quota` گروه‌بندی کنید |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | آنچه هر سهمیه در خود دارد، آن‌طور که OneFS آن را به حساب سهمیه می‌گذارد |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | سهمی از کل ظرفیت قابل استفاده آرایه که هم‌اکنون تخصیص داده شده است، به درصد |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | ظرفیت کل آرایه در سراسر همه لایه‌های درایو، به بایت |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | ظرفیت تخصیص‌یافته در سراسر حجم‌ها، CPGها و فراداده‌های سیستم، به بایت |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | ظرفیت آزاد تخصیص‌نیافته باقی‌مانده روی آرایه، به بایت |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | ظرفیت فیزیکی غیرقابل دسترس به‌دلیل درایوها یا chunkletهای خراب، به بایت |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | نسبت ترکیبی یکتاسازی و فشرده‌سازی گزارش‌شده توسط آرایه |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | نسبت فشرده‌سازی تخصیص نازک و تشخیص صفر گزارش‌شده توسط آرایه |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | سهمی از حد رشد (یا اندازه استخر تخصیص‌یافته) هر Common Provisioning Group که هم‌اکنون مصرف شده است، بر پایه برچسب `cpg` آن |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | فضای مصرف‌شده در هر Common Provisioning Group در سراسر تخصیص‌های کاربر، اسنپ‌شات و مدیریت، بر پایه برچسب `cpg` آن |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | کل فضای تخصیص‌یافته به هر Common Provisioning Group، بر پایه برچسب `cpg` آن |
 
 ### کارایی
 
@@ -413,6 +448,13 @@ OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای Flas
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | عملیات در هر ثانیه به تفکیک پروتکل روی هر گره؛ بیشینه پرکارترین گره است |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | بایت‌هایی که کلاینت‌ها در هر ثانیه از راه هر پروتکل به هر گره می‌فرستند: نوشتن‌ها و درخواست‌ها |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | بایت‌هایی که در هر ثانیه از راه هر پروتکل از هر گره به کلاینت‌ها فرستاده می‌شوند: خواندن‌ها و پاسخ‌ها |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | میانگین وزن‌دار بر پایه IOPS از زمان سرویس خواندن میزبان در کل آرایه، به میکروثانیه، از System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | میانگین وزن‌دار بر پایه IOPS از زمان سرویس نوشتن میزبان در کل آرایه، به میکروثانیه، از System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | کل عملیات خواندن میزبان در ثانیه در سراسر آرایه، از System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | کل عملیات نوشتن میزبان در ثانیه در سراسر آرایه، از System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | بایت در ثانیه‌ای که میزبان‌ها از آرایه می‌خوانند، از System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | بایت در ثانیه‌ای که میزبان‌ها روی آرایه می‌نویسند، از System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | اوج استفاده CPU گره‌های کنترلر در سراسر آرایه، به درصد، از System Reporter |
 
 ### حجم‌ها
 
@@ -481,6 +523,13 @@ OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای Flas
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | میانگین زمان یک I/O برای هر حجم، به میکروثانیه، بر پایه برچسب volume آن. Unisphere آن را فقط برای حجم‌های گروه‌های ذخیره‌سازی گزارش می‌کند که برای جمع‌آوری بی‌درنگ ثبت شده‌اند |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | I/Oهای میزبان در ثانیه برای هر حجم، بر پایه برچسب volume آن، برای حجم‌های گروه‌های ذخیره‌سازی ثبت‌شده برای جمع‌آوری بی‌درنگ |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | ظرفیتی که هر حجم مصرف می‌کند، به بایت، بر پایه برچسب volume آن |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | میانگین زمان سرویس خواندن برای هر حجم مجازی، به میکروثانیه، بر پایه برچسب `volume` آن |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | میانگین زمان سرویس نوشتن برای هر حجم مجازی، به میکروثانیه، بر پایه برچسب `volume` آن |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | I/Oهای خواندن در ثانیه برای هر حجم مجازی، بر پایه برچسب `volume` آن |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | I/Oهای نوشتن در ثانیه برای هر حجم مجازی، بر پایه برچسب `volume` آن |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | بایت در ثانیه خوانده‌شده از هر حجم مجازی، بر پایه برچسب `volume` آن |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | بایت در ثانیه نوشته‌شده در هر حجم مجازی، بر پایه برچسب `volume` آن |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | فضای مصرف‌شده توسط هر حجم مجازی در سراسر فضای کاربر، اسنپ‌شات و مدیریت، بر پایه برچسب `volume` آن |
 
 ### میزبان‌ها
 
@@ -491,6 +540,7 @@ OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای Flas
 | `purefa_host_performance_latency_usec` | `dimension=usec_per_write_op` | FlashArray | `µs` | میانگین تأخیر نوشتن که هر میزبان می‌بیند |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | عملیات خواندن در ثانیه هر میزبان |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | عملیات نوشتن در ثانیه هر میزبان |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | تعداد مسیرهای فعال آغازگر Fibre Channel و iSCSI واردشده برای هر میزبان، بر پایه برچسب `host` آن |
 
 ### تکثیر
 
@@ -511,6 +561,7 @@ OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای Flas
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | میزان عقب بودن نسخه دوردست هر گروه SRDF ناهمگام، به ثانیه، بر پایه برچسب srdf_group آن. یک failover در این لحظه نوشتن‌های همین مدت را از دست می‌دهد |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | بایت در ثانیه‌ای که هر گروه SRDF به آرایه دوردست خود می‌فرستد، بر پایه برچسب srdf_group آن |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | میانگین زمانی که طول می‌کشد تا یک نوشتن تکثیرشده به آرایه دوردست برسد، برای هر گروه SRDF، به میکروثانیه، بر پایه برچسب srdf_group آن |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | یک سری برای هر گروه Remote Copy که وضعیتش متوقف، failsafe یا در حال ثبت گزارش است، یا وضعیت همگام‌سازی‌اش ناهمگام یا منقضی است (مقدار ۱)، بر پایه برچسب `rcg` آن |
 
 ### سخت‌افزار
 
@@ -580,6 +631,15 @@ OneUptime در مجموع ۹۳ قالب دارد – ۱۲ قالب برای Flas
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | خوانش هر حسگر دما روی هر گره؛ بیشینه هر گره داغ‌ترین حسگر آن است |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | سرعت هر فن روی هر گره؛ کمینه فنی را که کند می‌شود پیدا می‌کند |
 | `powerscale_interface_status` | — | PowerScale | — | وضعیت هر پورت گره: ۱ یعنی برقرار، ۲ یعنی قطع، ۷ یعنی لایه زیر پورت قطع است (بدون لینک)؛ `admin_status` برای پورتی که باید برقرار باشد ۱ است |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | یک سری برای هر گره کنترلر که آفلاین، دچار افت یا خراب است (مقدار ۱)، بر پایه برچسب `component` آن |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | میزان مشغولی CPU برای هر گره کنترلر، به درصد، بر پایه برچسب `component` آن |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | یک سری برای هر درایو فیزیکی که وضعیتش دچار افت یا خراب است (مقدار ۱)، بر پایه برچسب `component` آن |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | دمای گزارش‌شده برای هر درایو فیزیکی، به درجه سانتی‌گراد، بر پایه برچسب `component` آن |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | یک سری برای هر پورت پیکربندی‌شده میزبان، دیسک یا Remote Copy که وضعیت پیوند آن آماده نیست (مقدار ۱)، بر پایه برچسب `component` آن (پورت‌های آزاد نادیده گرفته می‌شوند) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | میزان مشغولی برای هر پورت کنترلر، به درصد، بر پایه برچسب `component` آن |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | کل عملیات I/O در ثانیه از راه هر پورت کنترلر، بر پایه برچسب `component` آن |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | بایت در ثانیه خوانده‌شده از راه هر پورت کنترلر، بر پایه برچسب `component` آن |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | بایت در ثانیه نوشته‌شده از راه هر پورت کنترلر، بر پایه برچسب `component` آن |
 
 ### سامانه‌های فایل
 

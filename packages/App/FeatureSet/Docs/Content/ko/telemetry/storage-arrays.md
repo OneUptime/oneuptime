@@ -8,6 +8,7 @@ OneUptime Storage Array 에이전트는 스토리지 어레이를 모니터링�
 - [에이전트가 수집하는 항목](#에이전트가-수집하는-것): 모든 엔드포인트와, 그것으로 만드는 페이지.
 - [여러 어레이 모니터링](#여러-어레이-모니터링): 어레이마다 에이전트 하나, 머신 한 대에서.
 - [Dell PowerMax](#dell-powermax): 에이전트 불필요. 프로브가 Unisphere 뒤의 모든 어레이를 읽습니다.
+- [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): 에이전트 불필요. 프로브가 HPE의 Web Services API(WSAPI)로 어레이를 읽습니다.
 - [문제 해결](#문제-해결): 진단 스크립트와 일반적인 문제.
 :::
 
@@ -27,6 +28,8 @@ Storage Arrays는 모든 벤더에서 같은 방식으로 동작하는 제품입
 ONTAP에는 자체 메트릭 엔드포인트가 없으므로, 에이전트는 NetApp의 오픈 소스 익스포터인 Harvest를 Collector 옆에서 실행합니다. Harvest는 클러스터의 REST API를 읽고 읽은 내용을 Compose 네트워크에서 제공하며, 모든 시리즈의 이름은 `netapp_<object>_<counter>` 형식입니다. Collector는 이를 스크레이프해 전달합니다. Harvest는 클러스터에 절대 쓰지 않으며, NetApp으로 보내는 AutoSupport 보고는 꺼져 있습니다.
 
 **Dell PowerMax**(`dell.powermax`)에는 에이전트가 필요 없습니다. OneUptime 프로브가 읽기 전용 계정으로 Unisphere for PowerMax가 관리하는 모든 어레이를 읽습니다. [Dell PowerMax](#dell-powermax)를 참고하세요.
+
+**HPE 3PAR / Primera / Alletra**(`hpe.3par`)에도 에이전트가 필요 없습니다. OneUptime 프로브가 어레이의 Web Services API(WSAPI v1, `/api/v1`)에 읽기 전용 `browse` 계정으로 로그인합니다. [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra)를 참고하세요.
 
 Pure Storage는 2026년 2월에 이름을 **Everpure**로 바꿨습니다. FlashArray, FlashBlade, Purity는 이름을 유지했고 `purefa_*` 및 `purefb_*` 메트릭도 그대로이므로, 이 페이지의 모든 내용은 어느 이름으로 판매된 어레이에도 적용됩니다.
 
@@ -476,6 +479,54 @@ Unisphere for PowerMax의 **Settings → Users and Groups**에서 로컬 사용�
 - **어레이당 스토리지 그룹 최대 5,000개와 볼륨 최대 10,000개**, 그리고 수집당 새 경고 200개(나머지는 다음 수집에서 들어옵니다). 목록이 잘리면 연결 페이지에 그렇게 표시됩니다.
 - **Unisphere 10.1과 10.2**는 읽기 전용 계정에 포트나 SRDF 그룹을 보여 주지 않습니다. 프로브는 디렉터를 하나씩 읽고, SRDF 그룹은 스토리지 그룹에서 가져오며, 그 사실을 표시합니다.
 
+## HPE 3PAR / Primera / Alletra
+
+HPE 3PAR StoreServ, HPE Primera, HPE Alletra 9000에는 에이전트가 필요 없습니다. OneUptime 프로브가 5분마다 어레이의 Web Services API(WSAPI v1, `/api/v1`)에 읽기 전용 `browse` 사용자로 로그인하고, 수집이 끝날 때마다 로그아웃합니다. 어레이는 **스토리지 어레이**에 시스템 이름 또는 일련번호로 표시되며, 이름은 바꿀 수 있습니다. 비밀번호는 암호화되어 저장되고, 다시는 표시되지 않으며, 선택한 프로브에만 전송됩니다.
+
+- **WSAPI가 활성화된 HPE 3PAR OS 3.2.2 이상, HPE Primera OS 4.x 또는 HPE Alletra 9000 OS 9.x**(및 WSAPI가 노출된 Alletra Storage MP). **HPE Alletra 6000 및 5000**은 WSAPI가 아니라 Nimble OS(포트 5392)를 실행하므로 이 연결에서는 지원하지 않습니다.
+- **어레이의 WSAPI 포트에 연결할 수 있는 프로브**. 보통 관리 네트워크에 있는 [사용자 지정 프로브](/docs/probe/custom-probe)이며, Primera와 Alletra 9000은 TCP **443**, 3PAR StoreServ는 TCP **8080**입니다. OneUptime Cloud에서는 공유 프로브가 스토리지 비밀번호를 받지 않으므로, 프로젝트 자체의 프로브를 선택하세요.
+- **모든 도메인에서 `browse` 역할을 가진 읽기 전용 사용자**. OneUptime은 어레이를 절대 변경하지 않습니다.
+
+:::steps
+### 읽기 전용 사용자 만들기 및 WSAPI 확인하기
+
+관리자로 어레이에 SSH 접속해 WSAPI가 활성화되어 있는지 확인하고(`showwsapi`), 기본 제공 `browse` 역할을 가진 로컬 사용자를 만듭니다(또는 HPE SSMC에서 디렉터리 그룹을 `browse`에 매핑합니다):
+
+```bash
+showwsapi
+createuser -c <password> oneuptime all browse
+```
+
+### HPE 어레이 연결하기
+
+**제품 → 인프라 → 스토리지 어레이 → 연결**로 이동하여 **HPE 어레이 연결**을 클릭합니다. 어레이의 관리 주소(포트 443의 Primera 또는 Alletra 9000은 `https://alletra.example.com`, 3PAR StoreServ는 `https://3par.example.com:8080`), 사용자 이름, 비밀번호를 입력하고 프로브를 선택합니다.
+
+### 연결 테스트하기
+
+**연결 테스트**를 누르면 프로브가 `/api/v1/credentials`에 로그인하여 어레이의 시스템 세부 정보, 인벤토리, System Reporter 접근 권한을 확인한 뒤 로그아웃합니다. 어레이는 기본적으로 자체 서명 인증서를 제공합니다. 테스트가 그 인증서를 보여 주고, **이 인증서 신뢰**를 누르면 SHA-256 지문이 양식에 입력됩니다. 먼저 `showcert` 또는 `openssl s_client -connect <array>:443`(3PAR에서는 `:8080`)으로 어레이의 지문과 대조해 확인하세요.
+
+### 이름을 지정하고 연결하기
+
+연결에 이름을 지정하거나 호스트 이름을 그대로 두고 **연결**을 클릭합니다. 연결 페이지에는 몇 분 안에 첫 수집이 표시되며, **스토리지 어레이**의 해당 어레이로 바로 연결됩니다.
+:::
+
+프로브는 문서화된 WSAPI v1 엔드포인트(`/api/v1/system`, `/api/v1/capacity`, `/api/v1/cpgs`, `/api/v1/volumes`, `/api/v1/hosts`, `/api/v1/vluns`, `/api/v1/ports`, `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups`, `/api/v1/alerts`, 그리고 사용 가능한 경우 System Reporter 고해상도 통계)를 읽고 다음 시리즈를 기록합니다:
+
+| 시리즈 | 담긴 내용 |
+| --- | --- |
+| `hpewsapi_array_*` | 어레이: 모델, 일련번호, OS 버전, 전체·할당·여유·장애 용량, 데이터 절감률 및 압축률, System Reporter 가용성, 그리고 IOPS 가중 지연 시간, IOPS, 처리량, 최대 컨트롤러 CPU |
+| `hpewsapi_alert_open` | 어레이가 보고하는 미확인 경고마다 시리즈 하나(값 1), Minor 이상이며 `severity`, `component`, `message_code`, `description` 레이블 포함 |
+| `hpewsapi_cpg_*` | 각 공통 프로비저닝 그룹(CPG): 할당 및 사용 공간, 증가 한도 사용률, 그리고 성능 저하 또는 장애 상태인 동안의 `hpewsapi_cpg_not_normal` |
+| `hpewsapi_volume_*` | 각 가상 볼륨: 프로비저닝 및 사용 공간, 그리고 System Reporter의 읽기/쓰기 지연 시간, IOPS, 처리량 |
+| `hpewsapi_host_*` | 각 호스트: 페르소나, 활성 이니시에이터 경로, 내보낸 볼륨 수 |
+| `hpewsapi_node_*` | 각 컨트롤러 노드: 온라인 상태, 마스터 역할, CPU 사용률, 그리고 온라인이 아닌 동안의 `hpewsapi_node_offline` |
+| `hpewsapi_disk_*` | 각 물리 드라이브: 미디어 유형, 용량, 온도, 모델, 펌웨어, 그리고 성능 저하 또는 장애 상태인 동안의 `hpewsapi_disk_unhealthy` |
+| `hpewsapi_port_*` | 각 컨트롤러 포트(`node:slot:port`): 프로토콜, 링크 상태, 속도, IOPS, 처리량, 사용률, 그리고 사용 중인 구성 포트가 준비되지 않은 동안의 `hpewsapi_port_offline` |
+| `hpewsapi_rcg_*` | 각 Remote Copy 복제 그룹: 대상, 모드, 동기화 상태, 그리고 중지·페일세이프·로깅·오래된 상태인 동안의 `hpewsapi_rcg_not_healthy` |
+
+- **5분 또는 10분마다**: System Reporter는 5분 단위 고해상도 샘플을 기록하므로, 5분마다(또는 **추가 필드**에서 10분마다) 폴링하면 어레이와 깔끔하게 맞습니다.
+- **이전 3PAR OS 릴리스**: `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` 또는 System Reporter 엔드포인트가 `404`나 `403`을 반환하면, 프로브는 연결 페이지에 경고를 기록하고 지원되는 모든 엔드포인트는 계속 수집합니다.
+
 ## Dell PowerScale
 
 에이전트는 Dell PowerScale(Isilon) 클러스터를 SNMP로, Dell의 ISILON-MIB에서, Collector 자체의 SNMP 리시버로 읽습니다. API 토큰이 필요 없고, Collector 옆에서 실행되는 것도 없습니다. 클러스터 하나가 스토리지 어레이 하나이며, 그 노드, 할당량, 드라이브, 센서, 포트가 인벤토리입니다.
@@ -616,6 +667,10 @@ Unisphere는 어레이에 대한 역할이 없는 계정에 `403`을 반환합�
 
 :::details PowerMax에 응답 시간이나 IOPS가 표시되지 않음
 Unisphere가 어레이의 성능을 수집하지 않거나, 계정에 **PerfMonitor**가 없습니다. 어느 쪽인지는 연결 페이지에 표시됩니다. **Settings → Performance → System Registrations**에서 **Diagnostic** 수집을 켜세요. 볼륨의 값과 스토리지 그룹의 5초 단위 값을 보려면 그 스토리지 그룹을 같은 곳에서 **Real Time**에도 등록해야 합니다.
+:::
+
+:::details HPE 3PAR, Primera 또는 Alletra 연결에서 로그인이 거부되거나 성능이 표시되지 않음
+어레이에서 `showwsapi`로 WSAPI가 실행 중인지 확인하고 포트를 점검하세요. Primera와 Alletra 9000은 기본적으로 HTTPS **443**에서 수신 대기하고, 3PAR StoreServ는 HTTPS **8080**(`https://<array>:8080`)에서 수신 대기합니다. 사용자에게 모든 도메인에 걸친 기본 제공 `browse` 역할을 부여하세요. 인벤토리는 표시되는데 지연 시간, IOPS 또는 CPU 차트가 없다면 어레이에서 System Reporter가 활성화되어 있는지 확인하세요. **HPE Alletra 6000 / 5000**은 WSAPI가 아니라 Nimble OS를 실행하므로 이 연결에서 지원하지 않습니다.
 :::
 
 ## 다음 단계
