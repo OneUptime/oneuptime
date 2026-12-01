@@ -9,8 +9,10 @@ import {
   HorizontalBox,
   TABLE_STICKY_END_ATTRIBUTE,
   TABLE_STICKY_END_FOCUS_GAP_IN_PX,
+  getHorizontalOverlapInPx,
   getStickyEndCellOf,
   getStickyEndScrollDelta,
+  isStickyEndOverContent,
   revealFromStickyEnd,
 } from "../../../../UI/Components/Table/TableStickyEndFocus";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
@@ -211,6 +213,96 @@ function rectOf(box: HorizontalBox): RectFunction {
     } as DOMRect;
   };
 }
+
+describe("whether a cell passes under the stuck Actions column", () => {
+  function drawHeader(): {
+    table: HTMLTableElement;
+    before: HTMLTableCellElement;
+    sticky: HTMLTableCellElement;
+  } {
+    document.body.innerHTML = `
+      <table>
+        <thead><tr>
+          <th id="before">Labels</th>
+          <th id="sticky" ${TABLE_STICKY_END_ATTRIBUTE}="true">Actions</th>
+        </tr></thead>
+      </table>
+    `;
+
+    return {
+      table: document.querySelector("table") as HTMLTableElement,
+      before: document.getElementById("before") as HTMLTableCellElement,
+      sticky: document.getElementById("sticky") as HTMLTableCellElement,
+    };
+  }
+
+  test("horizontal overlap is the room two boxes share", () => {
+    expect(
+      getHorizontalOverlapInPx(
+        { left: 100, right: 240 },
+        { left: 200, right: 320 },
+      ),
+    ).toBe(40);
+    expect(
+      getHorizontalOverlapInPx(
+        { left: 100, right: 200 },
+        { left: 200, right: 320 },
+      ),
+    ).toBe(0);
+  });
+
+  test("the header cell beside it overlapping it means content is underneath", () => {
+    const drawn: ReturnType<typeof drawHeader> = drawHeader();
+    drawn.before.getBoundingClientRect = rectOf({ left: 400, right: 520 });
+    drawn.sticky.getBoundingClientRect = rectOf({ left: 480, right: 600 });
+
+    expect(isStickyEndOverContent(drawn.table)).toBe(true);
+  });
+
+  test("a column earlier in the row can be the one underneath while the next column is still out of sight", () => {
+    document.body.innerHTML = `
+      <table>
+        <thead><tr>
+          <th id="name">Name</th>
+          <th id="labels">Labels</th>
+          <th id="owner">Owner</th>
+          <th id="sticky" ${TABLE_STICKY_END_ATTRIBUTE}="true">Actions</th>
+        </tr></thead>
+      </table>
+    `;
+
+    const table: HTMLTableElement = document.querySelector(
+      "table",
+    ) as HTMLTableElement;
+    const byId: (id: string) => HTMLTableCellElement = (
+      id: string,
+    ): HTMLTableCellElement => {
+      return document.getElementById(id) as HTMLTableCellElement;
+    };
+
+    byId("name").getBoundingClientRect = rectOf({ left: 100, right: 300 });
+    byId("labels").getBoundingClientRect = rectOf({ left: 450, right: 520 });
+    // The column beside Actions is still off to the right, not the one underneath.
+    byId("owner").getBoundingClientRect = rectOf({ left: 700, right: 820 });
+    byId("sticky").getBoundingClientRect = rectOf({ left: 480, right: 600 });
+
+    expect(isStickyEndOverContent(table)).toBe(true);
+  });
+
+  test("only touching it at the scroll's end means nothing is underneath", () => {
+    const drawn: ReturnType<typeof drawHeader> = drawHeader();
+    drawn.before.getBoundingClientRect = rectOf({ left: 380, right: 480 });
+    drawn.sticky.getBoundingClientRect = rectOf({ left: 480, right: 600 });
+
+    expect(isStickyEndOverContent(drawn.table)).toBe(false);
+  });
+
+  test("nothing laid out yet keeps the column ruled off", () => {
+    const drawn: ReturnType<typeof drawHeader> = drawHeader();
+
+    expect(isStickyEndOverContent(drawn.table)).toBe(true);
+  });
+});
 
 /*
  * A table drawn by hand: a box, a header row and a body row, each with a
