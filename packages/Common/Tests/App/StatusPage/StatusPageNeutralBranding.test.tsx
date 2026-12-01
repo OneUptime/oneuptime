@@ -310,6 +310,47 @@ describe("Status Page universal neutral branding (no OneUptime indigo leaks)", (
     },
   );
 
+  test("StatusPageNavBar scrolls the active tab into view for narrow horizontal strips", () => {
+    const scrollIntoViewMock: jest.Mock = jest.fn();
+    const originalScrollIntoView: typeof HTMLElement.prototype.scrollIntoView =
+      HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      Navigation.setLocation({
+        pathname: "/subscribe/email",
+        search: "",
+        hash: "",
+        state: null,
+        key: "test",
+      } as Location);
+
+      render(
+        <I18nextProvider i18n={translation}>
+          <StatusPageNavBar
+            show={true}
+            isPreview={false}
+            isPrivateStatusPage={false}
+            enableEmailSubscribers={true}
+            enableSMSSubscribers={false}
+            showIncidentsOnStatusPage={true}
+            showAnnouncementsOnStatusPage={true}
+            showScheduledMaintenanceEventsOnStatusPage={true}
+            showSubscriberPageOnStatusPage={true}
+          />
+        </I18nextProvider>,
+      );
+
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: "auto",
+        inline: "center",
+        block: "nearest",
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
   test("StatusPageFooter wraps links compactly on mobile instead of stacking vertically", () => {
     const { container } = render(
       <I18nextProvider i18n={translation}>
