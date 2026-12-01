@@ -70662,5 +70662,7 @@
   "Status Aggregation": "Agrégation du statut",
   "Worst status": "Pire statut",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" doit être un nombre entier entre {{min}} et {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent s'applique uniquement lorsque statusAggregation est {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent s'applique uniquement lorsque statusAggregation est {{threshold}}.",
+  "Incident On-Call Policy": "Politique d’astreinte des incidents",
+  "Require an On-Call Policy": "Exiger une politique d’astreinte"
 }

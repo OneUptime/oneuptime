@@ -70662,5 +70662,7 @@
   "Status Aggregation": "Агрегация статусов",
   "Worst status": "Худший статус",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" должно быть целым числом от {{min}} до {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent применяется только если statusAggregation равно {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent применяется только если statusAggregation равно {{threshold}}.",
+  "Incident On-Call Policy": "Политика дежурства для инцидентов",
+  "Require an On-Call Policy": "Требовать политику дежурства"
 }

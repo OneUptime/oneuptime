@@ -94,8 +94,7 @@ export default class IncidentOnCallPolicyRequirementReader {
       });
 
       return {
-        isDeclaredByHandAcknowledged:
-          IncidentDeclaredByHandStart.isOn(project),
+        isDeclaredByHandAcknowledged: IncidentDeclaredByHandStart.isOn(project),
         isOnCallPolicyRequired: IncidentOnCallPolicyRequirement.isOn(project),
       };
     } catch (err) {
@@ -158,7 +157,10 @@ export default class IncidentOnCallPolicyRequirementReader {
   public static async assertCanTurnOn(data: {
     projectIds: ReadonlyArray<ObjectID>;
     written: Partial<
-      Record<typeof REQUIRE_ON_CALL_POLICY_WHEN_DECLARING_INCIDENT_COLUMN, unknown>
+      Record<
+        typeof REQUIRE_ON_CALL_POLICY_WHEN_DECLARING_INCIDENT_COLUMN,
+        unknown
+      >
     >;
   }): Promise<void> {
     if (

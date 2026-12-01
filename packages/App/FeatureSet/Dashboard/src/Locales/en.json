@@ -70662,5 +70662,7 @@
   "Status Aggregation": "Status Aggregation",
   "Worst status": "Worst status",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent only applies when statusAggregation is {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.",
+  "Incident On-Call Policy": "Incident On-Call Policy",
+  "Require an On-Call Policy": "Require an On-Call Policy"
 }

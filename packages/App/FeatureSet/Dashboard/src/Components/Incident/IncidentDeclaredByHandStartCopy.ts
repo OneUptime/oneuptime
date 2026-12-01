@@ -87,10 +87,14 @@ export const INITIAL_STATE_DESCRIPTION_STARTS_ACKNOWLEDGED: string =
   );
 
 // What Initial State says under it, for where the project starts these.
-export const getInitialStateDescription: (isSwitchOn: boolean) => string = (
+export const getInitialStateDescription: (
   isSwitchOn: boolean,
+  isOnCallPolicyRequired?: boolean,
+) => string = (
+  isSwitchOn: boolean,
+  isOnCallPolicyRequired?: boolean,
 ): string => {
-  return isSwitchOn
+  return isSwitchOn && !isOnCallPolicyRequired
     ? INITIAL_STATE_DESCRIPTION_STARTS_ACKNOWLEDGED
     : INITIAL_STATE_DESCRIPTION;
 };

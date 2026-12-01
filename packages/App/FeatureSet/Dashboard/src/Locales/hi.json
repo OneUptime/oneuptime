@@ -70662,5 +70662,7 @@
   "Status Aggregation": "स्थिति एकत्रीकरण",
   "Worst status": "सबसे खराब स्थिति",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" {{min}} और {{max}} के बीच एक पूर्ण संख्या होनी चाहिए।",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent केवल तभी लागू होता है जब statusAggregation {{threshold}} हो।"
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent केवल तभी लागू होता है जब statusAggregation {{threshold}} हो।",
+  "Incident On-Call Policy": "घटना ऑन-कॉल नीति",
+  "Require an On-Call Policy": "ऑन-कॉल नीति अनिवार्य करें"
 }

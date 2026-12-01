@@ -70662,5 +70662,7 @@
   "Status Aggregation": "狀態彙總",
   "Worst status": "最差狀態",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" 必須是 {{min}} 到 {{max}} 之間的整數。",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent 僅在 statusAggregation 為 {{threshold}} 時適用。"
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent 僅在 statusAggregation 為 {{threshold}} 時適用。",
+  "Incident On-Call Policy": "事件值班策略",
+  "Require an On-Call Policy": "要求選擇值班策略"
 }

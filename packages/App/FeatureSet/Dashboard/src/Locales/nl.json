@@ -70662,5 +70662,7 @@
   "Status Aggregation": "Statusaggregatie",
   "Worst status": "Slechtste status",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" moet een geheel getal tussen {{min}} en {{max}} zijn.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent geldt alleen wanneer statusAggregation {{threshold}} is."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent geldt alleen wanneer statusAggregation {{threshold}} is.",
+  "Incident On-Call Policy": "Incident-oproepbeleid",
+  "Require an On-Call Policy": "Een oproepbeleid vereisen"
 }

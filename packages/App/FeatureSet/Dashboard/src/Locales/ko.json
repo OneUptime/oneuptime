@@ -70662,5 +70662,7 @@
   "Status Aggregation": "상태 집계",
   "Worst status": "최악 상태",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\"는 {{min}}에서 {{max}} 사이의 정수여야 합니다.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent는 statusAggregation이 {{threshold}}인 경우에만 적용됩니다."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent는 statusAggregation이 {{threshold}}인 경우에만 적용됩니다.",
+  "Incident On-Call Policy": "인시던트 온콜 정책",
+  "Require an On-Call Policy": "온콜 정책 필수 지정"
 }

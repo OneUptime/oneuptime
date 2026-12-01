@@ -125,6 +125,9 @@ import { getIncidentCreatedPreviewRequest } from "../../Components/Incident/Subs
 import useDeclareIncidentDefaults, {
   DeclareIncidentDefaults,
 } from "../../Components/Incident/useDeclareIncidentDefaults";
+import useIncidentStatesForOnCallPolicyRequirement, {
+  IncidentStatesForOnCallPolicyRequirement,
+} from "../../Components/Incident/useIncidentStatesForOnCallPolicyRequirement";
 import { getNotifyBoxDescription } from "../../Components/Incident/NewIncidentNotifyDefaultCopy";
 import {
   getInitialStateDescription,
@@ -696,72 +699,12 @@ const IncidentCreate: FunctionComponent<
    * (or template's) Initial State starts already acknowledged or resolved
    * (which never pages on-call and leaves On-Call Policy optional).
    */
-  const [incidentStates, setIncidentStates] = useState<Array<IncidentState>>(
-    [],
-  );
-  const [hasLoadedIncidentStates, setHasLoadedIncidentStates] =
-    useState<boolean>(false);
-
-  useEffect(() => {
-    if (!declareDefaults.isOnCallPolicyRequired) {
-      setIncidentStates([]);
-      setHasLoadedIncidentStates(false);
-      return;
-    }
-
-    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-
-    if (!projectId) {
-      setIncidentStates([]);
-      setHasLoadedIncidentStates(true);
-      return;
-    }
-
-    let isCurrent: boolean = true;
-
-    const loadStates: () => Promise<void> = async (): Promise<void> => {
-      try {
-        const result: ListResult<IncidentState> =
-          await ModelAPI.getList<IncidentState>({
-            modelType: IncidentState,
-            query: {
-              projectId: projectId,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            select: {
-              _id: true,
-              order: true,
-              isCreatedState: true,
-              isAcknowledgedState: true,
-              isResolvedState: true,
-            },
-            sort: {
-              order: SortOrder.Ascending,
-            },
-          });
-
-        if (isCurrent) {
-          setIncidentStates(result.data || []);
-        }
-      } catch {
-        // Unable to read states: fall back to Open and let the server decide.
-        if (isCurrent) {
-          setIncidentStates([]);
-        }
-      }
-
-      if (isCurrent) {
-        setHasLoadedIncidentStates(true);
-      }
-    };
-
-    void loadStates();
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [declareDefaults.isOnCallPolicyRequired]);
+  const incidentStatesForRequirement: IncidentStatesForOnCallPolicyRequirement =
+    useIncidentStatesForOnCallPolicyRequirement(
+      declareDefaults.isOnCallPolicyRequired,
+    );
+  const incidentStates: Array<IncidentState> =
+    incidentStatesForRequirement.incidentStates;
 
   const canReadOnCallPolicies: PermissionGateResult = PermissionGate.check(
     new OnCallDutyPolicy(),
@@ -1712,7 +1655,7 @@ const IncidentCreate: FunctionComponent<
     isLoadingCustomFieldDefinitions ||
     recordToCreateFrom.isLoading ||
     declareDefaults.isLoading ||
-    (declareDefaults.isOnCallPolicyRequired && !hasLoadedIncidentStates);
+    incidentStatesForRequirement.isLoading;
 
   return (
     <Fragment>
@@ -2123,7 +2066,8 @@ const IncidentCreate: FunctionComponent<
                   title: "Initial State",
                   stepId: "incident-details",
                   description: getInitialStateDescription(
-                    isDeclaredByHandAcknowledgedActive,
+                    declareDefaults.isDeclaredByHandAcknowledged,
+                    declareDefaults.isOnCallPolicyRequired,
                   ),
                   glossaryTerm: GlossaryTerm.State,
                   fieldType: FormFieldSchemaType.Dropdown,

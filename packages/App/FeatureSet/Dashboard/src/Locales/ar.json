@@ -70662,5 +70662,7 @@
   "Status Aggregation": "تجميع الحالة",
   "Worst status": "أسوأ حالة",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "يجب أن يكون offlineThresholdPercent \"{{value}}\" عددًا صحيحًا بين {{min}} و{{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "ينطبق offlineThresholdPercent فقط عندما يكون statusAggregation هو {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "ينطبق offlineThresholdPercent فقط عندما يكون statusAggregation هو {{threshold}}.",
+  "Incident On-Call Policy": "سياسة المناوبة للحوادث",
+  "Require an On-Call Policy": "طلب سياسة مناوبة"
 }

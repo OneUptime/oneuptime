@@ -1297,8 +1297,9 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<OnCallDutyPolicy>,
   ): Promise<OnUpdate<OnCallDutyPolicy>> {
-    const result: OnUpdate<OnCallDutyPolicy> =
-      await super.onBeforeUpdate(updateBy);
+    const result: OnUpdate<OnCallDutyPolicy> = await super.onBeforeUpdate(
+      updateBy,
+    );
 
     if (updateBy.data.isArchived === true) {
       const updating: Array<OnCallDutyPolicy> =

@@ -70662,5 +70662,7 @@
   "Status Aggregation": "تجمیع وضعیت",
   "Worst status": "بدترین وضعیت",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "مقدار offlineThresholdPercent \"{{value}}\" باید یک عدد صحیح بین {{min}} و {{max}} باشد.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent فقط زمانی اعمال می‌شود که statusAggregation برابر {{threshold}} باشد."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent فقط زمانی اعمال می‌شود که statusAggregation برابر {{threshold}} باشد.",
+  "Incident On-Call Policy": "سیاست آنکال حادثه",
+  "Require an On-Call Policy": "الزامی کردن سیاست آنکال"
 }

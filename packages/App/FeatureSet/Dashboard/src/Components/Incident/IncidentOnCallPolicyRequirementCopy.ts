@@ -45,7 +45,7 @@ export interface IncidentOnCallPolicyRequirementSettingCopy {
 export const INCIDENT_ON_CALL_POLICY_REQUIREMENT_SETTING_COPY: IncidentOnCallPolicyRequirementSettingCopy =
   {
     column: REQUIRE_ON_CALL_POLICY_WHEN_DECLARING_INCIDENT_COLUMN,
-    cardTitle: translationKey("On-Call Policy"),
+    cardTitle: translationKey("Require an On-Call Policy"),
     cardDescription: translationKey(
       "Choose whether anyone declaring an open incident in OneUptime, Slack or Microsoft Teams must pick at least one on-call policy.",
     ),

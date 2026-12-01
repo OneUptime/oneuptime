@@ -79,10 +79,7 @@ export default class IncidentOnCallPolicyRequirement {
    * never blocked when OneUptime cannot tell.
    */
   public static isOn(
-    project:
-      | RequireOnCallPolicyWhenDeclaringIncidentSetting
-      | null
-      | undefined,
+    project: RequireOnCallPolicyWhenDeclaringIncidentSetting | null | undefined,
   ): boolean {
     return (
       project?.[REQUIRE_ON_CALL_POLICY_WHEN_DECLARING_INCIDENT_COLUMN] === true
@@ -97,7 +94,9 @@ export default class IncidentOnCallPolicyRequirement {
   public static isRequiredForDeclaration(
     check: IncidentOnCallPolicyRequirementCheck,
   ): boolean {
-    return check.isSwitchOn && StartingStageUtil.pagesOnCall(check.startingStage);
+    return (
+      check.isSwitchOn && StartingStageUtil.pagesOnCall(check.startingStage)
+    );
   }
 
   /*

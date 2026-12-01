@@ -70662,5 +70662,7 @@
   "Status Aggregation": "Statusaggregering",
   "Worst status": "Sämsta status",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" måste vara ett heltal mellan {{min}} och {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent gäller bara när statusAggregation är {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent gäller bara när statusAggregation är {{threshold}}.",
+  "Incident On-Call Policy": "Beredskapspolicy för incidenter",
+  "Require an On-Call Policy": "Kräv en beredskapspolicy"
 }

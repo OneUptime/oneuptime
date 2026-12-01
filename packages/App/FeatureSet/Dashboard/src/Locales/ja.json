@@ -70662,5 +70662,7 @@
   "Status Aggregation": "ステータス集約",
   "Worst status": "最悪のステータス",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" は {{min}} から {{max}} の間の整数である必要があります。",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent は statusAggregation が {{threshold}} の場合にのみ適用されます。"
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent は statusAggregation が {{threshold}} の場合にのみ適用されます。",
+  "Incident On-Call Policy": "インシデントのオンコールポリシー",
+  "Require an On-Call Policy": "オンコールポリシーを必須にする"
 }

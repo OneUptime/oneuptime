@@ -70662,5 +70662,7 @@
   "Status Aggregation": "Agregação de status",
   "Worst status": "Pior status",
   "offlineThresholdPercent \"{{value}}\" must be a whole number between {{min}} and {{max}}.": "offlineThresholdPercent \"{{value}}\" deve ser um número inteiro entre {{min}} e {{max}}.",
-  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent se aplica somente quando statusAggregation é {{threshold}}."
+  "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.": "offlineThresholdPercent se aplica somente quando statusAggregation é {{threshold}}.",
+  "Incident On-Call Policy": "Política de plantão de incidentes",
+  "Require an On-Call Policy": "Exigir uma política de plantão"
 }
