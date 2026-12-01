@@ -32,6 +32,7 @@ import {
   TABLE_STICKY_HEADER_CELL_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
 } from "../../../../UI/Components/Table/TableLayout";
+import { TABLE_STICKY_END_ATTRIBUTE } from "../../../../UI/Components/Table/TableStickyEndFocus";
 import TableEmptyValue, {
   TABLE_EMPTY_VALUE_TEST_ID,
 } from "../../../../UI/Components/Table/TableEmptyValue";
@@ -383,6 +384,71 @@ describe("a table wider than its card", () => {
         within(actionsCell).getByRole("button", { name: "View" }),
       ).toBeInTheDocument();
     }
+  });
+
+  test("drops the rule and shadow once no cell passes under its Actions column", () => {
+    let isScrolledToEnd: boolean = false;
+    const original: () => DOMRect = HTMLElement.prototype.getBoundingClientRect;
+    const rect: (left: number, right: number) => DOMRect = (
+      left: number,
+      right: number,
+    ): DOMRect => {
+      return {
+        left,
+        right,
+        width: right - left,
+        height: 40,
+        top: 0,
+        bottom: 40,
+        x: left,
+        y: 0,
+        toJSON: (): unknown => {
+          return {};
+        },
+      } as DOMRect;
+    };
+
+    jest
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement): DOMRect {
+        if (this.tagName === "TABLE") {
+          return { width: 1986 } as DOMRect;
+        }
+
+        if (this.getAttribute("data-testid") === "table-scroll") {
+          return { width: 1214 } as DOMRect;
+        }
+
+        if (
+          this.tagName === "TH" &&
+          this.hasAttribute(TABLE_STICKY_END_ATTRIBUTE)
+        ) {
+          return rect(1000, 1100);
+        }
+
+        if (
+          this.tagName === "TH" &&
+          this.nextElementSibling?.hasAttribute(TABLE_STICKY_END_ATTRIBUTE)
+        ) {
+          // Passing under the stuck column first; only touching it at the end.
+          return isScrolledToEnd ? rect(900, 1000) : rect(950, 1050);
+        }
+
+        return original.call(this);
+      });
+
+    renderTable();
+
+    const actions: HTMLElement = headerCell("Actions");
+    const box: HTMLElement = screen.getByTestId("table-scroll");
+
+    expect(actions).toHaveClass("border-l");
+
+    isScrolledToEnd = true;
+    fireEvent.scroll(box);
+
+    expect(actions).not.toHaveClass("border-l");
+    expect(bodyRows()[0]!.lastElementChild).not.toHaveClass("border-l");
   });
 
   test("while its first page loads, the Actions placeholder sticks at the card's edge too, under the header's stuck cell", () => {
