@@ -6144,7 +6144,9 @@ test.describe("a cloud resource's streamed Logs", () => {
 
       const first: Locator = logRows(page).first();
       await expect(first).toBeVisible();
-      await expect(first).toContainText("Nov");
+      await expect(first).toContainText(
+        /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}, \d{2}:\d{2}\b/,
+      );
       await expect(sideMenu(page)).toBeVisible();
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       await shoot(page, `resource-logs-${width}`);
