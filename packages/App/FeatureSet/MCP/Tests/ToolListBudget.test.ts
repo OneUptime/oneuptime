@@ -153,11 +153,28 @@ import ModelType from "../Types/ModelType";
  */
 const MAX_TOOLS_LIST_BYTES: number = 357_000;
 
-// The budget for the default curated `core` profile served at `/mcp`.
-const MAX_CORE_TOOLS_LIST_BYTES: number = 50_000;
+/*
+ * The budget for the default curated `core` profile served at `/mcp`. 60,000
+ * on 2026-12-01 (#11909): the ChatGPT and coding agent plugins connect to
+ * `/mcp` with no ?toolsets=, so core is every tool they can call, and it
+ * lacked eight that their skills and ChatGPT's review test cases call
+ * (list_incident_states, create_monitor, set_up_service_monitor,
+ * add_monitors_to_status_page, add_to_on_call_policy, set_how_to_reach_me,
+ * invite_people and list_change_events). They took core from 46,749 bytes to
+ * 58,042. Staying under 50,000 meant cutting 8,000 bytes from descriptions
+ * that the full catalog serves too.
+ */
+const MAX_CORE_TOOLS_LIST_BYTES: number = 60_000;
 
-// The most any one tool may take of it.
-const MAX_TOOL_BYTES: number = 5_000;
+/*
+ * The most any one tool may take of it. 5,500 on 2026-12-01 (#11910): a
+ * create or update tool names and types every field of its model, so a
+ * client can check a call, and Status Page has more fields than any other
+ * model (76). Its visualTheme field (#11871: a type, a default and four
+ * values, 95 bytes) took create_status_page to 5,078 bytes and
+ * update_status_page to 5,043, with no description left to trim.
+ */
+const MAX_TOOL_BYTES: number = 5_500;
 
 const LIST_OR_COUNT_TOOL: RegExp = /^(list|count)_/;
 

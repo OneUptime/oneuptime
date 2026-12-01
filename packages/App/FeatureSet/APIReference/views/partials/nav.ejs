@@ -16,6 +16,7 @@
    var referenceSupportUrl = referenceLinks ? referenceLinks.supportUrl : '/support';
    var isReferenceSupportOwn = Boolean(referenceSupportUrl) && referenceSupportUrl !== '/support';
    var isReferenceGitHubShown = !referenceLinks || referenceLinks.isGitHubShown !== false;
+   var referenceDocsUrl = (typeof lang !== 'undefined' && lang && lang !== 'en') ? ('/docs/' + lang) : '/docs';
 -%>
 
 <%# ---------------------------------------------------------------- top bar -%>
@@ -54,6 +55,7 @@
       <nav class="max-xl:hidden xl:block" aria-label="<%= t('ui.siteLinksAria') %>">
          <ul role="list" class="flex items-center gap-5">
             <li><a class="text-sm font-medium text-ink-subtle transition-colors hover:text-ink" href="/"><%= t('ui.home') %></a></li>
+            <li><a class="text-sm font-medium text-ink-subtle transition-colors hover:text-ink" data-reference-docs href="<%= referenceDocsUrl %>"><%= t('ui.docs') %></a></li>
             <% if (referenceChat) { %>
             <li><a class="text-sm font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
                   data-reference-chat="<%= referenceChat.isOneUptime ? 'oneuptime' : 'own' %>"
@@ -163,6 +165,8 @@
          </select>
       </div>
       <% } %>
+      <a href="<%= referenceDocsUrl %>" data-reference-docs-mobile
+         class="flex w-full items-center justify-center rounded-lg border border-line bg-surface-soft px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface"><%= t('ui.docs') %></a>
       <a href="/dashboard"
          class="flex w-full items-center justify-center rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-contrast shadow-sm transition-colors hover:bg-accent-strong"><%= t('ui.signIn') %></a>
    </div>
