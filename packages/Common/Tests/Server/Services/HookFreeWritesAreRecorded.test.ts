@@ -795,6 +795,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
       Why.Automation,
   },
   /*
+   * A Cron Job monitor's latest run (start, finish, result, exit code,
+   * duration), folded in from each ping its job sends as the ping arrives.
+   * Nobody changed the monitor: its job reported a run.
+   */
+  "packages/Common/Server/Utils/Monitor/CronJobPing.ts": {
+    "CronJobPing.record Monitor": Why.Reported,
+  },
+  /*
    * When an Incoming Request monitor last got a request with, and without, a
    * valid incoming request secret (#8498): what its senders sent, stamped as
    * it arrives, at most every five minutes.
