@@ -422,8 +422,14 @@ export const getTelemetryEvaluationDueAt: (data: {
 };
 
 /*
- * Waits until `atMs`, or until the deadline passes, whichever is first.
- * Returns at once for a time already past.
+ * Waits until `atMs` on the wall clock (Date.now), or until the deadline
+ * passes, whichever is first. Returns at once for a time already past.
+ * Loops until Date.now() reaches `atMs` because Node's setTimeout schedules
+ * on libuv's monotonic millisecond clock, which can wake up 1 ms before
+ * Date.now() reaches `atMs` when the two clocks' sub-millisecond phases
+ * differ (or NTP slews): dispatching 1 ms early would let
+ * getTelemetryEvaluationWindowEnd clamp dueAt back by 1 ms and break
+ * window tiling (#11248).
  */
 const waitUntil: (data: {
   atMs: number;
@@ -432,27 +438,29 @@ const waitUntil: (data: {
   atMs: number;
   deadline: JobDeadline;
 }): Promise<void> => {
-  const waitMs: number = data.atMs - OneUptimeDate.getCurrentDate().getTime();
+  while (!data.deadline.hasPassed()) {
+    const waitMs: number = data.atMs - OneUptimeDate.getCurrentDate().getTime();
 
-  if (waitMs <= 0 || data.deadline.hasPassed()) {
-    return;
-  }
+    if (waitMs <= 0) {
+      return;
+    }
 
-  await new Promise<void>((resolve: () => void) => {
-    let stopListening: () => void = (): void => {
-      // Replaced once the deadline is listened to, below.
-    };
+    await new Promise<void>((resolve: () => void) => {
+      let stopListening: () => void = (): void => {
+        // Replaced once the deadline is listened to, below.
+      };
 
-    const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-      stopListening();
-      resolve();
-    }, waitMs);
+      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+        stopListening();
+        resolve();
+      }, waitMs);
 
-    stopListening = data.deadline.onPassed((): void => {
-      clearTimeout(timer);
-      resolve();
+      stopListening = data.deadline.onPassed((): void => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
-  });
+  }
 };
 
 /*
