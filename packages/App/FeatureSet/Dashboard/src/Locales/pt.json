@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "Períodos de perda de ingestão da instância",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Registro interno dos intervalos de tempo em que esta instância recebeu telemetria que não conseguiu armazenar.",
   "Is Password Generated": "Senha gerada",
-  "Last Lost At": "Última perda em"
+  "Last Lost At": "Última perda em",
+  "Pick at least one lead time above to receive reminders.": "Escolha pelo menos uma antecedência acima para receber lembretes.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "Lembretes antes de um turno, com a antecedência que escolher abaixo.",
+  "Sent at a handoff when you become next in line, even days ahead.": "Enviado em uma passagem de turno assim que você se torna o próximo, mesmo dias antes."
 }

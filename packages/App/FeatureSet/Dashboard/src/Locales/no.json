@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "Perioder med tap av instansinntak",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Intern registrering av tidsrommene da denne instansen mottok telemetri den ikke kunne lagre.",
   "Is Password Generated": "Er passord generert",
-  "Last Lost At": "Sist tapt"
+  "Last Lost At": "Sist tapt",
+  "Pick at least one lead time above to receive reminders.": "Velg minst ett forvarsel ovenfor for å motta påminnelser.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "Påminnelser før en vakt, med forvarslene du velger nedenfor.",
+  "Sent at a handoff when you become next in line, even days ahead.": "Sendes ved et vaktskifte så snart du blir den neste i køen, selv dager i forveien."
 }

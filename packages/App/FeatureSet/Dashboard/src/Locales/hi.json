@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "इंस्टेंस इंजेशन हानि अवधियाँ",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "उन समयावधियों का आंतरिक रिकॉर्ड जब इस इंस्टेंस को ऐसा टेलीमेट्री डेटा प्राप्त हुआ जिसे वह संग्रहीत नहीं कर सका।",
   "Is Password Generated": "क्या पासवर्ड जनरेट किया गया है",
-  "Last Lost At": "अंतिम बार खोया गया समय"
+  "Last Lost At": "अंतिम बार खोया गया समय",
+  "Pick at least one lead time above to receive reminders.": "रिमाइंडर पाने के लिए ऊपर कम से कम एक समय-पूर्व अंतराल चुनें।",
+  "Reminders ahead of a shift, at the lead times you pick below.": "नीचे आपके चुने समय-पूर्व अंतराल पर शिफ्ट से पहले रिमाइंडर।",
+  "Sent at a handoff when you become next in line, even days ahead.": "हैंडऑफ़ पर आपके अगली बारी में आते ही भेजा जाता है, भले ही शिफ्ट कई दिन बाद हो।"
 }

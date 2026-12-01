@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "インスタンス取り込み欠損期間一覧",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "このインスタンスが保存できなかったテレメトリを受信した期間の内部記録です。",
   "Is Password Generated": "生成されたパスワードか",
-  "Last Lost At": "最終欠損日時"
+  "Last Lost At": "最終欠損日時",
+  "Pick at least one lead time above to receive reminders.": "リマインダーを受け取るには、上で少なくとも1つの時間を選んでください。",
+  "Reminders ahead of a shift, at the lead times you pick below.": "下で選んだ時間にシフト前のリマインダーを送ります。",
+  "Sent at a handoff when you become next in line, even days ahead.": "交代時に次の担当者になった時点で送信されます（数日前の場合もあります）。"
 }

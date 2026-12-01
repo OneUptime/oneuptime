@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "بازه‌های از دست رفتن دریافت داده نمونه",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "ثبت داخلی بازه‌های زمانی که این نمونه تله‌متری دریافت کرده اما نتوانسته آن را ذخیره کند.",
   "Is Password Generated": "آیا رمز عبور تولید شده است",
-  "Last Lost At": "آخرین زمان از دست رفتن"
+  "Last Lost At": "آخرین زمان از دست رفتن",
+  "Pick at least one lead time above to receive reminders.": "برای دریافت یادآوری، دست‌کم یک فاصله زمانی در بالا انتخاب کنید.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "یادآوری پیش از یک نوبت، با فاصله‌های زمانی‌ای که در پایین انتخاب می‌کنید.",
+  "Sent at a handoff when you become next in line, even days ahead.": "به محض تحویل نوبت و قرار گرفتن در صف بعدی ارسال می‌شود، حتی روزها پیش از شروع نوبت."
 }

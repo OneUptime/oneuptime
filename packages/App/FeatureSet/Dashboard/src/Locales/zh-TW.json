@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "執行個體擷取遺失期間清單",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "記錄此執行個體接收到但無法儲存的遙測資料之時間區段的內部記錄。",
   "Is Password Generated": "是否為產生的密碼",
-  "Last Lost At": "最後遺失時間"
+  "Last Lost At": "最後遺失時間",
+  "Pick at least one lead time above to receive reminders.": "請在上方至少選擇一個提前時間以接收提醒。",
+  "Reminders ahead of a shift, at the lead times you pick below.": "在班次前依您在下方選擇的提前時間發送提醒。",
+  "Sent at a handoff when you become next in line, even days ahead.": "在交班成為下一順位時立即發送，即使距離班次還有數天。"
 }

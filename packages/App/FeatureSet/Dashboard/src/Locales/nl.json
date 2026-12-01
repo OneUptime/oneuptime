@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "Perioden met ingestieverlies van instantie",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Interne registratie van de tijdvakken waarin deze instantie telemetrie ontving die niet kon worden opgeslagen.",
   "Is Password Generated": "Is wachtwoord gegenereerd",
-  "Last Lost At": "Laatst verloren op"
+  "Last Lost At": "Laatst verloren op",
+  "Pick at least one lead time above to receive reminders.": "Kies hierboven minstens één vooraankondigingstijd om herinneringen te ontvangen.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "Herinneringen vóór een dienst, met de vooraankondigingstijden die u hieronder kiest.",
+  "Sent at a handoff when you become next in line, even days ahead.": "Verzonden bij een overdracht zodra u de volgende bent, zelfs dagen van tevoren."
 }

@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "Instance Ingest Loss Periods",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "Internal record of the stretches of time this instance received telemetry it could not store.",
   "Is Password Generated": "Is Password Generated",
-  "Last Lost At": "Last Lost At"
+  "Last Lost At": "Last Lost At",
+  "Pick at least one lead time above to receive reminders.": "Pick at least one lead time above to receive reminders.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "Reminders ahead of a shift, at the lead times you pick below.",
+  "Sent at a handoff when you become next in line, even days ahead.": "Sent at a handoff when you become next in line, even days ahead."
 }

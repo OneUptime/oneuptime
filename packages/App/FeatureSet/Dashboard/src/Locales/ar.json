@@ -70255,5 +70255,8 @@
   "Instance Ingest Loss Periods": "فترات فقدان استيعاب النسخة",
   "Internal record of the stretches of time this instance received telemetry it could not store.": "سجل داخلي للفترات الزمنية التي استقبلت فيها هذه النسخة بيانات القياس عن بُعد وتعذّر تخزينها.",
   "Is Password Generated": "هل كلمة المرور مُنشأة تلقائيًا",
-  "Last Lost At": "وقت آخر فقدان"
+  "Last Lost At": "وقت آخر فقدان",
+  "Pick at least one lead time above to receive reminders.": "اختر موعداً مسبقاً واحداً على الأقل أعلاه لتلقّي التذكيرات.",
+  "Reminders ahead of a shift, at the lead times you pick below.": "تذكيرات قبل النوبة، في المواعيد المسبقة التي تختارها أدناه.",
+  "Sent at a handoff when you become next in line, even days ahead.": "يُرسل عند تسليم النوبة فور أن تصبح التالي في الدور، حتى لو كان ذلك قبل أيام."
 }
