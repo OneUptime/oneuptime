@@ -651,14 +651,22 @@ describe("UserNotificationRuleService.executeNotificationRuleItem", () => {
          * set to Standard keeps waking them through Do Not Disturb.
          */
         pushNotificationLevel: true,
+        /*
+         * Call and SMS also ask for isAddedByAdmin: under the self-hosted
+         * admin-added phone verification policy (#11911), delivery can reach an
+         * unverified phone only when an admin added it. Dropped, it reads as
+         * undefined and every admin-added unverified phone is silently skipped.
+         */
         userCall: {
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
           userId: true,
         },
         userSms: {
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
           userId: true,
         },
         userWhatsApp: {
