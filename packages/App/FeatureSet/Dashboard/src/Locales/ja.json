@@ -70723,5 +70723,6 @@
   "This runbook has no steps listed yet.": "この Runbook にはまだステップが登録されていません。",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "この Runbook にはインフラストラクチャ上でコマンドやスクリプトを実行するステップが含まれています。",
   "ICMP Reachability": "ICMP 到達性",
-  "Ping Error": "Ping エラー"
+  "Ping Error": "Ping エラー",
+  "Looking to bring your own model for OneUptime AI?": "OneUptime AI に独自のモデルを利用しますか？"
 }

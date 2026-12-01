@@ -70723,5 +70723,6 @@
   "This runbook has no steps listed yet.": "이 런북에는 아직 등록된 단계가 없습니다.",
   "This runbook includes steps that run commands or scripts on your infrastructure.": "이 런북에는 인프라에서 명령이나 스크립트를 실행하는 단계가 포함되어 있습니다.",
   "ICMP Reachability": "ICMP 연결 가능성",
-  "Ping Error": "Ping 오류"
+  "Ping Error": "Ping 오류",
+  "Looking to bring your own model for OneUptime AI?": "OneUptime AI에 자체 모델을 연결하시겠습니까?"
 }

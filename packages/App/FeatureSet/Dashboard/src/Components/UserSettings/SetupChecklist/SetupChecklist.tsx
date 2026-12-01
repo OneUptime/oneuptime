@@ -3,7 +3,6 @@ import {
   SetupHeadlineStatus,
   SetupSection,
   SetupStep,
-  SetupStepStatus,
 } from "./ChecklistModel";
 import SetupChecklistTile from "./SetupChecklistTile";
 import SendTestPageButton from "../../OnCallTestPage/SendTestPageButton";
@@ -344,23 +343,3 @@ const SetupChecklist: FunctionComponent<ComponentProps> = (
 };
 
 export default SetupChecklist;
-
-/*
- * Re-exported so a caller can ask "is there anything outstanding?" without
- * reaching into the model module. Used by nothing today; kept out of the
- * component so a future banner elsewhere in the product cannot end up with its
- * own definition of "outstanding".
- */
-export type HasOutstandingStepsFunction = (
-  checklist: SetupChecklistData,
-) => boolean;
-
-export const hasOutstandingSteps: HasOutstandingStepsFunction = (
-  checklist: SetupChecklistData,
-): boolean => {
-  return checklist.sections.some((section: SetupSection): boolean => {
-    return section.steps.some((step: SetupStep): boolean => {
-      return step.status === SetupStepStatus.Incomplete;
-    });
-  });
-};

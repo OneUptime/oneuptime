@@ -795,9 +795,9 @@ const Users: FunctionComponent<PageComponentProps> = (
             setShowInviteUserModal(false);
           }}
           formProps={{
-            name: "Create New Project",
+            name: "Invite New User",
             modelType: TeamMember,
-            id: "create-project-from",
+            id: "invite-user-form",
             fields: [
               {
                 field: {
