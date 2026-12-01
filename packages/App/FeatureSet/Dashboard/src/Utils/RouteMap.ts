@@ -1545,6 +1545,7 @@ export const IncidentsRoutePath: Dictionary<string> = {
     "settings/subscriber-notifications",
   [PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]:
     "settings/episode-membership",
+  [PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]: "settings/on-call-policy",
   [PageMap.INCIDENTS_SETTINGS_NUMBERING]: "settings/numbering",
   [PageMap.INCIDENTS_SETTINGS_RETENTION]: "settings/data-retention",
 
@@ -3142,6 +3143,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]
     }`,
   ),
 

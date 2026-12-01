@@ -116,3 +116,15 @@ export const NO_POLICY_STARTS_ACKNOWLEDGED_NOTE: string = translationKey(
 
 export const NO_POLICY_STARTS_ACKNOWLEDGED_NOTE_TEST_ID: string =
   "incident-create-starts-acknowledged-note";
+
+// Under the switch on Incident State while the project also requires an on-call policy on declare (#11488).
+export const OVERRIDDEN_BY_REQUIRE_ON_CALL_POLICY_NOTE: string = translationKey(
+  "This setting has no effect while Require an on-call policy when declaring an incident is on, because every open incident declared by hand pages an on-call policy.",
+);
+
+export const OPEN_ON_CALL_POLICY_SETTINGS_LINK: string = translationKey(
+  "On-Call Policy settings",
+);
+
+export const OVERRIDDEN_BY_REQUIRE_ON_CALL_POLICY_NOTE_TEST_ID: string =
+  "incident-start-declared-by-hand-acknowledged-overridden-note";

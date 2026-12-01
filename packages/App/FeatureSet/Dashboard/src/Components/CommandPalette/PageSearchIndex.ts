@@ -1673,6 +1673,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             ],
           },
           {
+            page: PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY,
+            title: "On-Call Policy",
+            icon: IconProp.Call,
+            keywords: [
+              "require on-call policy",
+              "mandatory on-call policy",
+              "on-call policy required",
+              "declare incident",
+              "incidents declared by hand",
+            ],
+            settings: ["Require an on-call policy when declaring an incident"],
+          },
+          {
             page: PageMap.INCIDENTS_SETTINGS_NUMBERING,
             title: "Numbering",
             icon: IconProp.Hashtag,
