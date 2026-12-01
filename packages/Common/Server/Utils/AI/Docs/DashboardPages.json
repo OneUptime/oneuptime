@@ -271,6 +271,51 @@
     "kind": "page"
   },
   {
+    "title": "Member Onboarding",
+    "where": [
+      "Project Settings",
+      "Basic"
+    ],
+    "keywords": [
+      "guided onboarding",
+      "new member",
+      "onboarding flow",
+      "welcome instructions"
+    ],
+    "path": "/dashboard/:projectId/settings/member-onboarding",
+    "kind": "page"
+  },
+  {
+    "title": "Automatic Member Onboarding",
+    "where": [
+      "Project Settings",
+      "Basic",
+      "Member Onboarding"
+    ],
+    "path": "/dashboard/:projectId/settings/member-onboarding",
+    "kind": "setting"
+  },
+  {
+    "title": "Onboarding Steps",
+    "where": [
+      "Project Settings",
+      "Basic",
+      "Member Onboarding"
+    ],
+    "path": "/dashboard/:projectId/settings/member-onboarding",
+    "kind": "setting"
+  },
+  {
+    "title": "Team Welcome Instructions",
+    "where": [
+      "Project Settings",
+      "Basic",
+      "Member Onboarding"
+    ],
+    "path": "/dashboard/:projectId/settings/member-onboarding",
+    "kind": "setting"
+  },
+  {
     "title": "Slack",
     "where": [
       "Project Settings",
@@ -445,6 +490,16 @@
   },
   {
     "title": "Telemetry Usage History",
+    "where": [
+      "Project Settings",
+      "Telemetry & APM",
+      "Usage"
+    ],
+    "path": "/dashboard/:projectId/settings/usage-history",
+    "kind": "setting"
+  },
+  {
+    "title": "Signal Budgets",
     "where": [
       "Project Settings",
       "Telemetry & APM",
@@ -2374,6 +2429,31 @@
     ],
     "path": "/dashboard/:projectId/incidents/settings/episode-membership",
     "kind": "page"
+  },
+  {
+    "title": "Incident On-Call Policy",
+    "where": [
+      "Incidents",
+      "Settings"
+    ],
+    "keywords": [
+      "mandatory on-call policy",
+      "on-call policy required",
+      "declare incident",
+      "incidents declared by hand"
+    ],
+    "path": "/dashboard/:projectId/incidents/settings/on-call-policy",
+    "kind": "page"
+  },
+  {
+    "title": "Require an On-Call Policy",
+    "where": [
+      "Incidents",
+      "Settings",
+      "Incident On-Call Policy"
+    ],
+    "path": "/dashboard/:projectId/incidents/settings/on-call-policy",
+    "kind": "setting"
   },
   {
     "title": "Numbering",
@@ -9001,6 +9081,17 @@
       "powermax",
       "dell",
       "connect unisphere",
+      "hpe",
+      "3par",
+      "primera",
+      "alletra",
+      "alletra 6000",
+      "alletra 5000",
+      "nimble",
+      "nimble storage",
+      "wsapi",
+      "connect hpe array",
+      "connect hpe nimble",
       "storage connections"
     ],
     "path": "/dashboard/:projectId/storage-arrays/connections",
@@ -10418,6 +10509,20 @@
       "cursor"
     ],
     "path": "/dashboard/:projectId/teams/developer/ai-assistants",
+    "kind": "page"
+  },
+  {
+    "title": "Guided Onboarding",
+    "where": [
+      "User Settings",
+      "Get Started"
+    ],
+    "keywords": [
+      "get started",
+      "member onboarding",
+      "new member setup"
+    ],
+    "path": "/dashboard/:projectId/user-settings/onboarding",
     "kind": "page"
   },
   {
