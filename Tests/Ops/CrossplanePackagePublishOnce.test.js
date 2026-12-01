@@ -11,6 +11,12 @@
  * after the one re-run, and read-version, which refuses a published version,
  * is not run again).
  *
+ * The Upbound Marketplace lists only packages on Upbound's registry (#6618),
+ * so the release copies GHCR's package there too, with --from: by digest,
+ * never this run's packages, and only once publish-crossplane-provider has
+ * published it. Until a maintainer sets its secrets that job is skipped with
+ * a notice, and nothing waits for it, so it never holds a release back.
+ *
  * The script runs here against stand-ins: `docker buildx imagetools` reads
  * and copies tags in a registry kept in a directory, `crossplane xpkg push`
  * pushes a package whose digest is that of the files pushed, and `cosign`
@@ -25,6 +31,7 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
+const { needsOf } = require("./Utils/ReleaseWorkflow");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = path.join(
@@ -581,5 +588,223 @@ describe("the release", () => {
     expect(command).toContain(
       '--version "${{needs.read-version.outputs.major_minor}}"',
     );
+  });
+});
+
+/*
+ * A release.yml step's script, run the way the step runs it (bash -e), with
+ * nothing in its environment but PATH and what the test hands it.
+ */
+function runStepScript(script, env) {
+  const result = spawnSync("bash", ["--norc", "-e", "-c", script], {
+    encoding: "utf8",
+    timeout: 60000,
+    env: { PATH: process.env.PATH, ...env },
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  return result;
+}
+
+describe("the release's copy on the Upbound Marketplace", () => {
+  const UPBOUND_JOB = "publish-crossplane-provider-to-upbound";
+  const UPBOUND_SECRETS = ["UPBOUND_ROBOT_ACCESS_ID", "UPBOUND_ROBOT_TOKEN"];
+  const PUBLISH_GATE = "steps.secrets.outputs.publish == 'true'";
+  const GUIDE = "Scripts/CrossplaneProvider/RELEASING.md";
+  const jobs = yaml.load(
+    fs.readFileSync(
+      path.join(REPO_ROOT, ".github", "workflows", "release.yml"),
+      "utf8",
+    ),
+  ).jobs;
+  const job = jobs[UPBOUND_JOB];
+  const steps = job.steps;
+  const check = steps[0];
+
+  function stepNamed(name) {
+    return (
+      steps.find((step) => {
+        return step.name === name;
+      }) || {}
+    );
+  }
+
+  function command(step) {
+    return String(step.run || "").replace(/\\\n\s*/g, " ");
+  }
+
+  const login = stepNamed("Login to the Upbound registry");
+  const copy = stepNamed("Copy GHCR's package to Upbound and sign it");
+
+  test("checks its secrets, checks out, logs in, installs cosign and copies, in that order (the checks below are not vacuous)", () => {
+    expect(
+      steps.map((step) => {
+        return step.name || step.uses;
+      }),
+    ).toEqual([
+      "Check the publishing secrets",
+      "Checkout code",
+      "Login to the Upbound registry",
+      "Install cosign",
+      "Copy GHCR's package to Upbound and sign it",
+    ]);
+  });
+
+  test("runs only for `release`, once publish-crossplane-provider has the package on GHCR and Docker Hub", () => {
+    expect(needsOf(job)).toEqual([
+      "read-version",
+      "publish-crossplane-provider",
+    ]);
+    expect(job.if).toBe("github.ref == 'refs/heads/release'");
+  });
+
+  test("nothing waits for it, so its failure holds no other job back", () => {
+    expect(
+      Object.keys(jobs).filter((name) => {
+        return needsOf(jobs[name]).includes(UPBOUND_JOB);
+      }),
+    ).toEqual([]);
+  });
+
+  test("copies GHCR's package to Upbound, signed, and writes to no other registry", () => {
+    const run = command(copy);
+    const values = (flag) => {
+      return Array.from(run.matchAll(new RegExp(`${flag} (\\S+)`, "g"))).map(
+        (match) => {
+          return match[1];
+        },
+      );
+    };
+
+    expect(run).toContain(
+      "bash ./Scripts/CrossplaneProvider/publish-package.sh",
+    );
+    expect(values("--from")).toEqual([GHCR]);
+    expect(values("--repository")).toEqual([UPBOUND]);
+    expect(run).toContain("--sign");
+    expect(run).toContain(
+      '--version "${{needs.read-version.outputs.major_minor}}"',
+    );
+    // It reads none of the run's packages, so a re-run needs no artifact.
+    expect(run).not.toContain("--input");
+    // An OIDC token for cosign, and no write to this repository's packages.
+    expect(job.permissions).toEqual({ contents: "read", "id-token": "write" });
+  });
+
+  test("checks its secrets first, and every later step runs only when both are set", () => {
+    expect(check.id).toBe("secrets");
+    expect(Object.keys(check.env).sort()).toEqual([...UPBOUND_SECRETS].sort());
+    for (const secret of UPBOUND_SECRETS) {
+      expect(check.env[secret]).toBe(`\${{ secrets.${secret} }}`);
+    }
+    for (const step of steps.slice(1)) {
+      expect({ step: step.name || step.uses, if: step.if }).toEqual({
+        step: step.name || step.uses,
+        if: PUBLISH_GATE,
+      });
+    }
+  });
+
+  test("is skipped with a notice naming what is missing, not failed, while a secret is not set, and publishes once both are", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "crossplane-upbound-"));
+    scratchDirs.push(work);
+    let runs = 0;
+    const outcome = (values) => {
+      runs += 1;
+      const output = path.join(work, `output-${runs}`);
+      const result = runStepScript(check.run, {
+        GITHUB_OUTPUT: output,
+        ...values,
+      });
+      expect(result.status).toBe(0);
+      const printed = `${result.stdout}${result.stderr}`;
+      // A secret's value is never printed, only the names of those unset.
+      for (const value of Object.values(values)) {
+        if (value) {
+          expect(printed).not.toContain(value);
+        }
+      }
+      return {
+        output: fs.readFileSync(output, "utf8").trim(),
+        notice: /^::notice title=Upbound Marketplace skipped::/m.test(
+          result.stdout,
+        ),
+        printed,
+      };
+    };
+    const both = {
+      UPBOUND_ROBOT_ACCESS_ID: "robot-access-id-value",
+      UPBOUND_ROBOT_TOKEN: "robot-token-value",
+    };
+
+    expect(outcome(both)).toEqual({
+      output: "publish=true",
+      notice: false,
+      printed: "",
+    });
+    for (const secret of UPBOUND_SECRETS) {
+      // Actions hands an unset secret to the step as an empty value.
+      const { printed, ...result } = outcome({ ...both, [secret]: "" });
+      expect({ missing: secret, ...result }).toEqual({
+        missing: secret,
+        output: "publish=false",
+        notice: true,
+      });
+      expect(printed).toContain(secret);
+      expect(printed).toContain(GUIDE);
+    }
+    const none = outcome({});
+    expect(none.output).toBe("publish=false");
+    for (const secret of UPBOUND_SECRETS) {
+      expect(none.printed).toContain(secret);
+    }
+  });
+
+  test("logs in to Upbound's registry as the robot, its token on stdin, and hands the secrets to commands only through env", () => {
+    expect(login.env).toEqual(check.env);
+    expect(command(login)).toContain(
+      `printf '%s' "$UPBOUND_ROBOT_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry xpkg.upbound.io --username "$UPBOUND_ROBOT_ACCESS_ID"`,
+    );
+    expect(UPBOUND.startsWith("xpkg.upbound.io/")).toBe(true);
+    for (const step of steps) {
+      expect(String(step.run || "")).not.toContain("secrets.");
+    }
+  });
+
+  test("signs with the cosign installer publish-crossplane-provider pins, so the two move together", () => {
+    const installer = (someJob) => {
+      return someJob.steps.find((step) => {
+        return String(step.uses || "").startsWith("sigstore/cosign-installer@");
+      });
+    };
+
+    expect(installer(job).uses).toBe(
+      installer(jobs["publish-crossplane-provider"]).uses,
+    );
+  });
+
+  test("checks out the scripts its steps run, and nothing else", () => {
+    const checkout = stepNamed("Checkout code");
+
+    expect(checkout.uses).toBe("actions/checkout@v4");
+    expect(
+      String(checkout.with["sparse-checkout"])
+        .trim()
+        .split("\n")
+        .map((line) => {
+          return line.trim();
+        }),
+    ).toEqual(["Scripts/CrossplaneProvider", "Scripts/GHA"]);
+  });
+
+  test("the guide its notice names says how to set both secrets, and where the package goes", () => {
+    const guide = fs.readFileSync(path.join(REPO_ROOT, GUIDE), "utf8");
+
+    for (const secret of UPBOUND_SECRETS) {
+      expect(guide).toContain(secret);
+    }
+    expect(guide).toContain(UPBOUND);
+    expect(guide).toContain(UPBOUND_JOB);
   });
 });
