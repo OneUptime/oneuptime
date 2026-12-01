@@ -381,6 +381,15 @@ jobs:
           go vet ./...
           go test -trimpath ./...
 
+      # release.yml strips the compiled provider binary before uploading the
+      # shared artifact, so when inputs.provider_artifact is used and
+      # "Generate Terraform provider" was skipped, compile the binary here
+      # before validate-docs-examples.sh runs against it.
+      - name: Build pre-generated Terraform provider
+        if: ${{ inputs.provider_artifact != '' }}
+        working-directory: Terraform/terraform-provider-oneuptime
+        run: go build -o terraform-provider-oneuptime
+
       # Every "Example Usage" block on the provider's registry pages, validated
       # against the provider just built, by both engines. An example with a
       # renamed attribute, a value of the wrong type or a missing required

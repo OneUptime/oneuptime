@@ -1404,6 +1404,10 @@ jobs:
         with:
           name: terraform-provider-generated-${{ github.run_id }}
           path: Terraform/
+          # .goreleaser.yml is a dotfile required by terraform-provider-build
+          # and publish-terraform-provider; upload-artifact@v4 excludes hidden
+          # files by default.
+          include-hidden-files: true
           if-no-files-found: error
           overwrite: true
           retention-days: 1
