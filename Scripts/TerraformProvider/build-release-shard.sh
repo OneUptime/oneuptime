@@ -3,7 +3,7 @@
 # Builds a shard (subset of OS/arch targets) of the generated Terraform
 # provider using GoReleaser and the exact `.goreleaser.yml` the generator
 # emitted. Used by release.yml's parallel `terraform-provider-build` matrix so
-# the 19 release targets cross-compile across 4 runners in ~14 minutes (in
+# the 18 release targets cross-compile across 4 runners in ~14 minutes (in
 # parallel with terraform-provider-e2e) instead of ~57 minutes sequentially
 # after E2E finishes.
 #
