@@ -17,6 +17,7 @@ import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -381,20 +382,20 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
                             {row.email}
                           </td>
                           <td className="px-3 py-1.5 text-gray-700">
-                            {row.name || "-"}
+                            {row.name || <TableEmptyValue />}
                           </td>
                           <td className="px-3 py-1.5 text-gray-700">
                             {row.phone ? (
                               <PhoneNumberText phoneNumber={row.phone} />
                             ) : (
-                              "-"
+                              <TableEmptyValue />
                             )}
                           </td>
                           <td className="px-3 py-1.5 text-gray-700">
-                            {row.timezone || "-"}
+                            {row.timezone || <TableEmptyValue />}
                           </td>
                           <td className="px-3 py-1.5 text-gray-700">
-                            {row.language || "-"}
+                            {row.language || <TableEmptyValue />}
                           </td>
                         </tr>
                       );
