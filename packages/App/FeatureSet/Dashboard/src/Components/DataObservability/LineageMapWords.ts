@@ -136,8 +136,15 @@ export function getLineageMapNodeSubtitle(
     case DataLineageMapNodeKind.Dashboard:
       return node.tool || translator.translateText(DASHBOARD) || DASHBOARD;
     case DataLineageMapNodeKind.Dataset:
-      // Its workspace, as Power BI groups it; or what it is.
-      return node.workspace || translator.translateText(DATASET) || DATASET;
+      // Its tool and workspace (or schema/model), as its BI tool groups it; or what it is.
+      return (
+        formatInline(
+          [node.tool || "", node.workspace || ""].filter(Boolean),
+          translator,
+        ) ||
+        translator.translateText(DATASET) ||
+        DATASET
+      );
     case DataLineageMapNodeKind.Source:
       // What it is: SQL Server, SharePoint, Excel file.
       return (

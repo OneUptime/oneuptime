@@ -50,6 +50,13 @@ const GOES_TO: string = translationKey("Goes to");
 const NOTHING_UPSTREAM: string = translationKey(
   "Nothing on the map writes or feeds it.",
 );
+const UNWATCHED_DATABASE_UPSTREAM: string = translationKey(
+  "This database is not watched by OneUptime yet, so its tables and upstream lineage are not shown.",
+);
+const EXTERNAL_SOURCE_UPSTREAM: string = translationKey(
+  "External data source outside watched databases, so upstream lineage stops here.",
+);
+const NOT_WATCHED: string = translationKey("Not watched");
 const NOTHING_DOWNSTREAM: string = translationKey(
   "Nothing on the map reads it or is built from it.",
 );
@@ -79,6 +86,17 @@ function nodeStatus(
 ): ReactElement {
   if (node.kind === DataLineageMapNodeKind.Pipeline) {
     return getRunStatePill(node.lastRunState || undefined, PillSize.Small);
+  }
+
+  if (node.kind === DataLineageMapNodeKind.Source) {
+    return (
+      <Pill
+        key="not-watched"
+        text={NOT_WATCHED}
+        color={Gray500}
+        size={PillSize.Small}
+      />
+    );
   }
 
   if (node.kind !== DataLineageMapNodeKind.Table) {
@@ -296,7 +314,12 @@ const LineageMapDetails: FunctionComponent<ComponentProps> = (
       <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
         {section({
           title: COMES_FROM,
-          empty: NOTHING_UPSTREAM,
+          empty:
+            node.kind === DataLineageMapNodeKind.Source
+              ? node.isDatabaseSource
+                ? UNWATCHED_DATABASE_UPSTREAM
+                : EXTERNAL_SOURCE_UPSTREAM
+              : NOTHING_UPSTREAM,
           cards: before,
           further: Math.max(0, props.trace.upstream.size - before.length),
           more: MORE_UPSTREAM,
