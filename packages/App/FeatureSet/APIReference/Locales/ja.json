@@ -2,6 +2,7 @@
   "ui": {
     "apiReference": "APIリファレンス",
     "home": "ホーム",
+    "docs": "ドキュメント",
     "slack": "Slack",
     "microsoftTeams": "Microsoft Teams",
     "chat": "チャット",
