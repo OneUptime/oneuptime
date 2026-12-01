@@ -989,7 +989,7 @@ describe("a filter judged over a time window", () => {
 
 describe("Network Device evaluation evidence", () => {
   test("reads ICMP reachability, response time, packet loss and SNMP poll evidence", async () => {
-    const snmpUpPingDown: ProbeMonitorResponse = probeCheck({
+    const snmpUpPingDown: DataToProcess = probeCheck({
       isOnline: true,
       snmpResponse: {
         isOnline: true,
@@ -1012,6 +1012,7 @@ describe("Network Device evaluation evidence", () => {
         criteriaFilter: {
           checkOn: CheckOn.IcmpIsReachable,
           filterType: FilterType.False,
+          value: undefined,
         },
         dataToProcess: snmpUpPingDown,
         includeResponseContent: true,
@@ -1055,6 +1056,7 @@ describe("Network Device evaluation evidence", () => {
         criteriaFilter: {
           checkOn: CheckOn.SnmpIsOnline,
           filterType: FilterType.True,
+          value: undefined,
         },
         dataToProcess: snmpUpPingDown,
         includeResponseContent: true,
@@ -1067,6 +1069,7 @@ describe("Network Device evaluation evidence", () => {
         criteriaFilter: {
           checkOn: CheckOn.SnmpWalkIsSucceeding,
           filterType: FilterType.True,
+          value: undefined,
         },
         dataToProcess: snmpUpPingDown,
         includeResponseContent: true,

@@ -12,6 +12,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock } from "jest-mock";
 
 jest.mock("../../../Server/Infrastructure/Redis", () => {
   return {
@@ -24,17 +25,17 @@ jest.mock("../../../Server/Infrastructure/Redis", () => {
 });
 
 type MockBullQueue = {
-  getRepeatableJobs: jest.Mock;
-  removeRepeatableByKey: jest.Mock;
-  getJob: jest.Mock;
-  clean: jest.Mock;
-  add: jest.Mock;
-  addBulk: jest.Mock;
-  getWaitingCount: jest.Mock;
-  getDelayedCount: jest.Mock;
-  getActiveCount: jest.Mock;
-  getJobSchedulersCount: jest.Mock;
-  client: Promise<{ on: jest.Mock }>;
+  getRepeatableJobs: Mock;
+  removeRepeatableByKey: Mock;
+  getJob: Mock;
+  clean: Mock;
+  add: Mock;
+  addBulk: Mock;
+  getWaitingCount: Mock;
+  getDelayedCount: Mock;
+  getActiveCount: Mock;
+  getJobSchedulersCount: Mock;
+  client: Promise<{ on: Mock }>;
 };
 
 const mockBullQueueInstances: Map<string, MockBullQueue> = new Map<
