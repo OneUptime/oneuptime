@@ -53,7 +53,7 @@ export const INCIDENT_ON_CALL_POLICY_REQUIREMENT_SETTING_COPY: IncidentOnCallPol
       "Require an on-call policy when declaring an incident",
     ),
     switchOnDescription: translationKey(
-      "Every open incident declared by hand must pick at least one on-call policy, or use a template that sets one. Recording an already acknowledged or resolved incident still leaves it optional, and monitors, rules, workflows and the API are not affected.",
+      "Open incidents declared by hand need an on-call policy. Acknowledged or resolved incidents, monitors, rules, workflows and the API are unaffected.",
     ),
     switchOffDescription: translationKey(
       "Selecting an on-call policy when declaring an incident is optional. On-call rules can still page automatically.",
