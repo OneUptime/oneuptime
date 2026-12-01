@@ -561,7 +561,7 @@ useradmin --add oneuptime --role guest --password
 | シリーズ | 格納される内容 |
 | --- | --- |
 | `hpenimble_array_*` | アレイグループ: モデル、シリアル番号、Nimble OS バージョン、使用可能・使用済み・空き・スナップショット容量、データ削減率・圧縮率・重複排除率、5 分間の IOPS 加重平均レイテンシ、IOPS、スループット |
-| `hpenimble_alarm_open` | オープンな未確認アラーム (警告または重大) ごとに 1 シリーズ (値は 1)。`severity`、`category`、`object_name`、`description` ラベル付き |
+| `hpenimble_alarm_open` | オープンな未確認アラーム (警告または重大) ごとのシリーズ (値は 1)。`severity`、`category`、`object_name`、`description` ラベル付き |
 | `hpenimble_pool_*` | 各ストレージプール: 使用可能容量、使用済みバイト数、使用率 (パーセント)、ボリューム数 |
 | `hpenimble_volume_*` | 各ボリューム: プロビジョニングサイズ、圧縮後の使用済み容量およびスナップショット容量、データ削減率、5 分間平均の読み取り/書き込みレイテンシ、IOPS、スループット |
 | `hpenimble_host_*` | 各イニシエーターグループ: アクセスプロトコル (`FC` または `iSCSI`)、登録済みイニシエーター数、マップ済みボリューム数 |
