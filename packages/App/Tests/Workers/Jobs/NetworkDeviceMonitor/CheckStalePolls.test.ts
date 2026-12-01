@@ -166,6 +166,8 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
   JOB_NAME,
   STALE_DEVICE_PAGE_SIZE,
+  STALE_POLL_EVALUATION_CONCURRENCY,
+  STALE_POLL_REPORT_FLUSH_BATCH_SIZE,
 } from "../../../../FeatureSet/Workers/Jobs/NetworkDeviceMonitor/CheckStalePolls";
 
 const deviceFindBy: jest.Mock =
@@ -826,5 +828,178 @@ describe("NetworkDeviceMonitor:CheckStalePolls", () => {
 
     expect(monitorResource).toHaveBeenCalledTimes(1);
     expect(mockedLogger.error).toHaveBeenCalled();
+  });
+
+  test("a deadline that passes mid-page stops evaluating, stamps completed monitors, and the next run finishes the rest", async () => {
+    const totalDevices: number = STALE_POLL_EVALUATION_CONCURRENCY * 4;
+    devices = Array.from({ length: totalDevices }, () => {
+      return device({ lastPolledAt: minutesAgo(45) });
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    const deadline: JobDeadline = new JobDeadline();
+    let started: number = 0;
+
+    monitorResource.mockImplementation(async () => {
+      started++;
+      if (started === 3) {
+        deadline.end();
+      }
+      return {};
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    const evaluatedFirstRun: number = monitorResource.mock.calls.length;
+    /*
+     * Only the workers already in flight when the deadline passed finish; the
+     * remaining items in the page are never started.
+     */
+    expect(evaluatedFirstRun).toBeGreaterThanOrEqual(3);
+    expect(evaluatedFirstRun).toBeLessThan(totalDevices);
+    expect(goneRows).not.toHaveBeenCalled();
+
+    // Completed evaluations from the interrupted page were checkpointed.
+    expect(mockStamps.size).toBe(evaluatedFirstRun);
+
+    const summary: string | undefined = mockedLogger.debug.mock.calls
+      .map((call: Array<unknown>): string => {
+        return String(call[0]);
+      })
+      .find((line: string): boolean => {
+        return line.includes("whose polls may have stopped");
+      });
+
+    expect(summary).toContain("stopped at the job's deadline");
+
+    // Next run skips already-checkpointed monitors and evaluates only the rest.
+    monitorResource.mockClear();
+    monitorResource.mockResolvedValue({});
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(
+      totalDevices - evaluatedFirstRun,
+    );
+    expect(mockStamps.size).toBe(totalDevices);
+  });
+
+  test("completed stale-poll stamps are flushed incrementally in bounded batches within a page", async () => {
+    const totalDevices: number = STALE_POLL_REPORT_FLUSH_BATCH_SIZE * 2 + 10;
+    devices = Array.from({ length: totalDevices }, () => {
+      return device({ lastPolledAt: minutesAgo(45) });
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(totalDevices);
+    expect(markReported.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+    const stampedTotal: number = markReported.mock.calls.reduce(
+      (sum: number, call: Array<unknown>): number => {
+        return sum + (call[0] as Array<unknown>).length;
+      },
+      0,
+    );
+
+    expect(stampedTotal).toBe(totalDevices);
+    expect(mockStamps.size).toBe(totalDevices);
+  });
+
+  test("a deadline that passes between steps of a multi-step monitor stops without stamping it as fully evaluated", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(45) });
+    devices = [stale];
+    monitors = [
+      monitorWith(
+        deviceStep({ deviceId: stale.id!.toString() }),
+        deviceStep({ deviceId: stale.id!.toString() }),
+      ),
+    ];
+
+    const deadline: JobDeadline = new JobDeadline();
+    monitorResource.mockImplementationOnce(async () => {
+      deadline.end();
+      return {};
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(monitorResource).toHaveBeenCalledTimes(1);
+    expect(mockStamps.size).toBe(0);
+
+    // Next run evaluates both steps and records the monitor.
+    monitorResource.mockClear();
+    monitorResource.mockResolvedValue({});
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(2);
+    expect(mockStamps.size).toBe(1);
+  });
+
+  test("a deadline that passes mid-page during gone-device evaluation stops and checkpoints completed monitors", async () => {
+    const totalGone: number = STALE_POLL_EVALUATION_CONCURRENCY * 3;
+    const rows: Array<{
+      id: ObjectID;
+      monitorId: ObjectID;
+      networkDeviceId: ObjectID;
+      projectId: ObjectID;
+    }> = [];
+
+    for (let i: number = 0; i < totalGone; i++) {
+      const goneDeviceId: ObjectID = ObjectID.generate();
+      const monitor: Monitor = monitorWith(
+        deviceStep({ deviceId: goneDeviceId.toString() }),
+      );
+      monitors.push(monitor);
+      rows.push({
+        id: ObjectID.generate(),
+        monitorId: monitor.id!,
+        networkDeviceId: goneDeviceId,
+        projectId: PROJECT_ID,
+      });
+    }
+
+    goneRows.mockImplementation(async (args: { afterId?: ObjectID }) => {
+      return args.afterId ? [] : rows;
+    });
+
+    const deadline: JobDeadline = new JobDeadline();
+    let started: number = 0;
+
+    monitorResource.mockImplementation(async () => {
+      started++;
+      if (started === 2) {
+        deadline.end();
+      }
+      return {};
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    const evaluatedFirstRun: number = monitorResource.mock.calls.length;
+    expect(evaluatedFirstRun).toBeGreaterThanOrEqual(2);
+    expect(evaluatedFirstRun).toBeLessThan(totalGone);
+    expect(mockStamps.size).toBe(evaluatedFirstRun);
+
+    monitorResource.mockClear();
+    monitorResource.mockResolvedValue({});
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(
+      totalGone - evaluatedFirstRun,
+    );
+    expect(mockStamps.size).toBe(totalGone);
+  });
+
+  test("keeps page size bounded so one page cannot monopolize the worker window", () => {
+    expect(STALE_DEVICE_PAGE_SIZE).toBe(200);
+    expect(STALE_POLL_REPORT_FLUSH_BATCH_SIZE).toBe(25);
   });
 });
