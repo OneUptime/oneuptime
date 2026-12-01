@@ -46,6 +46,7 @@ const MonitorOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
+      showDuplicateButton={true}
       createEditModalWidth={ModalWidth.Large}
       cardProps={{
         title: "Monitor Owner Rules",

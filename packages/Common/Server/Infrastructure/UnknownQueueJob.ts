@@ -1,6 +1,7 @@
 import { QueueJob, QueueName } from "./Queue";
 import { AppVersion } from "../EnvironmentConfig";
 import logger from "../Utils/Logger";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import { DelayedError, UnrecoverableError } from "bullmq";
 
 /*
@@ -32,7 +33,11 @@ export default class UnknownQueueJob {
   // One warning per job name (or type) every this often, per process.
   public static readonly WARN_EVERY_MS: number = 15 * 60 * 1000;
 
-  private static lastWarnedAt: Map<string, number> = new Map<string, number>();
+  private static readonly MAX_WARNED_KEYS: number = 5_000;
+  private static lastWarnedAt: OldestKeyMap<string, number> = new OldestKeyMap<
+    string,
+    number
+  >();
 
   // "OneUptime 14.0.99", or what to say when the release is not known.
   public static describeRelease(release: string | null | undefined): string {
@@ -59,6 +64,16 @@ export default class UnknownQueueJob {
 
     if (lastWarnedAt !== undefined && now - lastWarnedAt < this.WARN_EVERY_MS) {
       return;
+    }
+
+    if (
+      this.lastWarnedAt.size >= this.MAX_WARNED_KEYS &&
+      !this.lastWarnedAt.has(key)
+    ) {
+      const oldest: string | undefined = this.lastWarnedAt.oldestKey();
+      if (oldest !== undefined) {
+        this.lastWarnedAt.delete(oldest);
+      }
     }
 
     this.lastWarnedAt.set(key, now);

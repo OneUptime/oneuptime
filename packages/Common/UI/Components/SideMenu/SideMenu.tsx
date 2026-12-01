@@ -62,6 +62,8 @@ export interface SideMenuItemProps {
   link: Link;
   // Use a different route for selection when the link target also changes query state.
   activeRoute?: Link["to"] | undefined;
+  // Additional routes (such as preserved tab deep links) that also light this entry.
+  activeRoutes?: Array<Link["to"]> | undefined;
   showAlert?: boolean;
   showWarning?: boolean;
   badge?: number;
@@ -70,6 +72,8 @@ export interface SideMenuItemProps {
   badgeLabel?: string | undefined;
   icon?: IconProp;
   className?: string;
+  groupLabel?: string | undefined;
+  subtitle?: string | undefined;
   subItemLink?: Link | undefined;
   subItemIcon?: IconProp;
   // For CountModelSideMenuItem support
@@ -266,9 +270,11 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const isEntryLit: (entry: {
     link?: Link | undefined;
     activeRoute?: Link["to"] | undefined;
+    activeRoutes?: Array<Link["to"]> | undefined;
   }) => boolean = (entry: {
     link?: Link | undefined;
     activeRoute?: Link["to"] | undefined;
+    activeRoutes?: Array<Link["to"]> | undefined;
   }): boolean => {
     const matchRoute: Link["to"] | undefined =
       entry.activeRoute || entry.link?.to;
@@ -276,6 +282,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     return Boolean(
       entry.link &&
         ((matchRoute && Navigation.isOnThisPage(matchRoute)) ||
+          entry.activeRoutes?.some((route: Link["to"]): boolean => {
+            return Navigation.isOnThisPage(route);
+          }) ||
           isRowListLink(entry.link, rowList)),
     );
   };
@@ -731,6 +740,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                       key={`section-${sectionIndex}-item-${itemIndex}`}
                       link={item.link}
                       activeRoute={item.activeRoute}
+                      activeRoutes={item.activeRoutes}
                       showAlert={item.showAlert}
                       showWarning={item.showWarning}
                       badge={item.badge}
@@ -738,6 +748,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                       badgeLabel={item.badgeLabel}
                       icon={item.icon}
                       className={item.className}
+                      groupLabel={item.groupLabel}
+                      subtitle={item.subtitle}
                       subItemLink={item.subItemLink}
                       subItemIcon={item.subItemIcon}
                     />
@@ -776,6 +788,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               key={`item-${itemIndex}`}
               link={item.link}
               activeRoute={item.activeRoute}
+              activeRoutes={item.activeRoutes}
               showAlert={item.showAlert}
               showWarning={item.showWarning}
               badge={item.badge}
@@ -783,6 +796,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               badgeLabel={item.badgeLabel}
               icon={item.icon}
               className={item.className}
+              groupLabel={item.groupLabel}
+              subtitle={item.subtitle}
               subItemLink={item.subItemLink}
               subItemIcon={item.subItemIcon}
             />,

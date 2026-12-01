@@ -13,19 +13,18 @@ import {
   TelemetryIngestionBudgetRefusalKind,
   TelemetryIngestionBudgetScope,
   TelemetryIngestionBudgetSignal,
+  TelemetryIngestionQueueRefusalKind,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
 
 /*
- * SHEDDING ONE PROJECT'S FLOOD, NOT EVERYONE'S TELEMETRY (2026-11-27).
+ * SHEDDING ONE PROJECT'S FLOOD, NOT EVERYONE'S TELEMETRY (2026-11-27, #11744).
  *
- * Everything sent to OneUptime waits on the one Telemetry queue in Valkey
- * until a worker stores it: the job in BullMQ, its body beside it
- * (TelemetryBodyStore). On 2026-11-27 one project's metrics flood was about
- * 93% of that queue. The queue grew to 700,000 jobs and Valkey to 35 GB,
- * Valkey's one thread saturated, the probes' API timed out on its cache
- * reads, and a restart of Valkey lost every job in it: every other
- * project's telemetry and the probes' check results too. The only lever was
- * DISABLE_TELEMETRY_INGESTION, which drops everyone's data.
+ * Everything sent to OneUptime waits on its telemetry queue in Valkey until a
+ * worker stores it: bulk telemetry on QueueName.Telemetry (logs, traces,
+ * metrics, profiles, syslog, fluent, security events, product analytics,
+ * Kubernetes cost) and session replay chunks on QueueName.SessionReplay.
+ * Monitoring work lives on its own isolated queues (QueueName.MonitorIngest
+ * and QueueName.TelemetryMonitorEvaluation) and is never refused here.
  *
  * So the ingest refuses, with an answer the sender retries, telemetry that
  * the queue cannot take without harm:
@@ -46,18 +45,18 @@ import {
  *     the Worker and Workflow queues, the caches. Monitoring work is never
  *     refused here, and without a maxmemory there is no share to measure.
  *
- * How it knows. Bulk telemetry waits in the queue's prioritized set
- * (TELEMETRY_BULK_JOB_PRIORITY in TelemetryQueueService), and every job id
- * there starts with its type and its project: "metrics-<projectId>-...". A
- * process that takes telemetry counts that set (ZCARD) every
- * REFRESH_INTERVAL_MS, and, when it holds more than one project may, reads
- * a random sample of its ids (ZRANDMEMBER): a project's share of the
- * sample, times the size of the set, is about how many of its batches wait.
- * With INFO memory, that is at most three commands per process every ten
- * seconds, never one per request: a request is decided in memory, from the
- * last read. Nothing is counted on enqueue and taken back on completion, so
- * nothing can drift: a job that was lost, purged or is being retried is
- * simply not in the next sample.
+ * How it knows. Every queued telemetry job id starts with its type and its
+ * project: "metrics-<projectId>-...", "session-replay-<projectId>-...",
+ * "product-analytics-events-<projectId>-...", "kubernetes-cost-<projectId>-...".
+ * A process that takes telemetry counts QueueName.Telemetry's wait list
+ * (LLEN, plus legacy prioritized ZCARD during rolling upgrades) and
+ * QueueName.SessionReplay's wait list (LLEN) every REFRESH_INTERVAL_MS, and
+ * when a queue holds enough jobs to reach a project's limit, reads a bounded
+ * sample of its ids (LRANGE head+tail for wait lists, ZRANDMEMBER for any
+ * legacy prioritized set): a project's share of the sample, times the size
+ * of the queue, is about how many of its batches wait. With INFO memory, that
+ * is at most a handful of O(1) commands per process every ten seconds, never
+ * one per request: a request is decided in memory, from the last read.
  *
  * It fails open. While Valkey cannot be read, nothing is refused here - a
  * Valkey that is down refuses the enqueue on its own - and a read older
@@ -147,14 +146,56 @@ export function readTelemetryIngestSheddingSettingsFromEnv(): TelemetryIngestShe
   };
 }
 
+export type TelemetryIngestSheddingSignal =
+  | TelemetryIngestionBudgetSignal
+  | ProductType.SessionReplay
+  | "product-analytics-events"
+  | "kubernetes-cost";
+
+const EXTRA_SIGNAL_SLUGS: Dictionary<string> = {
+  [ProductType.SessionReplay]: "session-replay",
+  "product-analytics-events": "product-analytics-events",
+  "kubernetes-cost": "kubernetes-cost",
+};
+
+const EXTRA_SIGNAL_WORDS: Dictionary<string> = {
+  [ProductType.SessionReplay]: "session replay",
+  "product-analytics-events": "product analytics events",
+  "kubernetes-cost": "Kubernetes cost reports",
+};
+
+export const getTelemetryIngestSheddingSignalSlug: (
+  signal: TelemetryIngestSheddingSignal,
+) => string = (signal: TelemetryIngestSheddingSignal): string => {
+  if (Object.prototype.hasOwnProperty.call(EXTRA_SIGNAL_SLUGS, signal)) {
+    return EXTRA_SIGNAL_SLUGS[signal]!;
+  }
+
+  return getTelemetryIngestionBudgetSignalSlug(
+    signal as TelemetryIngestionBudgetSignal,
+  );
+};
+
+export const getTelemetryIngestSheddingSignalWords: (
+  signal: TelemetryIngestSheddingSignal,
+) => string = (signal: TelemetryIngestSheddingSignal): string => {
+  if (Object.prototype.hasOwnProperty.call(EXTRA_SIGNAL_WORDS, signal)) {
+    return EXTRA_SIGNAL_WORDS[signal]!;
+  }
+
+  return getTelemetryIngestionBudgetSignalWords(
+    signal as TelemetryIngestionBudgetSignal,
+  );
+};
+
 /*
- * The signal of each type of job that has one, by the type the job id
- * starts with (TelemetryQueueService's TelemetryType values; the App's
- * TelemetryIngestShedding parity test holds the two together). Session
- * replay, product analytics and Kubernetes cost wait in the same set and
- * count towards its size, but have budgets and limits of their own.
+ * The signal of each bulk telemetry job type, by the prefix the job id starts
+ * with (TelemetryQueueService's job ids and TelemetryType values; the App's
+ * TelemetryIngestShedding parity test holds the two together). Covers all
+ * bulk signals including SessionReplay, ProductAnalyticsEvents, and
+ * KubernetesCostIngest (#11744).
  */
-const SIGNAL_BY_JOB_TYPE: Dictionary<TelemetryIngestionBudgetSignal> = {
+const SIGNAL_BY_JOB_TYPE: Dictionary<TelemetryIngestSheddingSignal> = {
   logs: ProductType.Logs,
   syslog: ProductType.Logs,
   fluentlogs: ProductType.Logs,
@@ -162,11 +203,15 @@ const SIGNAL_BY_JOB_TYPE: Dictionary<TelemetryIngestionBudgetSignal> = {
   metrics: ProductType.Metrics,
   profiles: ProductType.Profiles,
   "security-events": ProductType.SecurityEvents,
+  "session-replay": ProductType.SessionReplay,
+  "product-analytics-events": "product-analytics-events",
+  "kubernetes-cost": "kubernetes-cost",
+  "kubernetes-cost-ingest": "kubernetes-cost",
 };
 
 export function getTelemetryIngestSheddingSignalForJobType(
   jobType: string,
-): TelemetryIngestionBudgetSignal | null {
+): TelemetryIngestSheddingSignal | null {
   return Object.prototype.hasOwnProperty.call(SIGNAL_BY_JOB_TYPE, jobType)
     ? SIGNAL_BY_JOB_TYPE[jobType]!
     : null;
@@ -178,7 +223,7 @@ const QUEUED_JOB_ID_PATTERN: RegExp =
 
 export interface QueuedTelemetryJob {
   projectId: string;
-  signal: TelemetryIngestionBudgetSignal;
+  signal: TelemetryIngestSheddingSignal;
 }
 
 // The project and signal of a queued job, or null for a job without both.
@@ -191,7 +236,7 @@ export function parseQueuedTelemetryJobId(
     return null;
   }
 
-  const signal: TelemetryIngestionBudgetSignal | null =
+  const signal: TelemetryIngestSheddingSignal | null =
     getTelemetryIngestSheddingSignalForJobType(match[1]!);
 
   if (!signal) {
@@ -203,12 +248,12 @@ export function parseQueuedTelemetryJobId(
 
 export const getTelemetryIngestSheddingKey: (
   projectId: string,
-  signal: TelemetryIngestionBudgetSignal,
+  signal: TelemetryIngestSheddingSignal,
 ) => string = (
   projectId: string,
-  signal: TelemetryIngestionBudgetSignal,
+  signal: TelemetryIngestSheddingSignal,
 ): string => {
-  return `${projectId.toLowerCase()}:${getTelemetryIngestionBudgetSignalSlug(signal)}`;
+  return `${projectId.toLowerCase()}:${getTelemetryIngestSheddingSignalSlug(signal)}`;
 };
 
 export interface QueuedBatchesEstimate extends QueuedTelemetryJob {
@@ -357,6 +402,67 @@ const formatCount: (count: number) => string = (count: number): string => {
   return Math.round(count).toLocaleString("en-US");
 };
 
+/*
+ * Sample up to `sampleSize` job ids from a BullMQ wait list (Redis LIST) in
+ * O(sampleSize) time: all entries when the list fits within the sample, or
+ * half from the head (newest arrivals) and half from the tail (oldest waiting)
+ * when larger, so a huge backlog is never scanned end-to-end.
+ */
+async function sampleWaitListJobIds(data: {
+  client: ClientType;
+  key: string;
+  queuedBatches: number;
+  sampleSize: number;
+}): Promise<Array<string>> {
+  if (
+    data.queuedBatches <= 0 ||
+    data.sampleSize <= 0 ||
+    typeof data.client.lrange !== "function"
+  ) {
+    return [];
+  }
+
+  if (data.queuedBatches <= data.sampleSize) {
+    return (await data.client.lrange(data.key, 0, -1)) || [];
+  }
+
+  const headCount: number = Math.floor(data.sampleSize / 2);
+  const tailCount: number = data.sampleSize - headCount;
+
+  const [head, tail]: [Array<string>, Array<string>] = await Promise.all([
+    headCount > 0 ? data.client.lrange(data.key, 0, headCount - 1) : [],
+    tailCount > 0 ? data.client.lrange(data.key, -tailCount, -1) : [],
+  ]);
+
+  return [...(head || []), ...(tail || [])];
+}
+
+// Merge per-(project, signal) estimates collected across multiple queue sources.
+function mergeQueuedBatchEstimates(
+  lists: Array<Array<QueuedBatchesEstimate>>,
+): Array<QueuedBatchesEstimate> {
+  const merged: Map<string, QueuedBatchesEstimate> = new Map();
+
+  for (const list of lists) {
+    for (const estimate of list) {
+      const key: string = getTelemetryIngestSheddingKey(
+        estimate.projectId,
+        estimate.signal,
+      );
+      const existing: QueuedBatchesEstimate | undefined = merged.get(key);
+
+      if (existing) {
+        existing.sampleHits += estimate.sampleHits;
+        existing.estimatedQueuedBatches += estimate.estimatedQueuedBatches;
+      } else {
+        merged.set(key, { ...estimate });
+      }
+    }
+  }
+
+  return Array.from(merged.values());
+}
+
 export default class TelemetryIngestShedding {
   private static settings: TelemetryIngestSheddingSettings =
     readTelemetryIngestSheddingSettingsFromEnv();
@@ -377,7 +483,7 @@ export default class TelemetryIngestShedding {
    */
   public static getRefusal(data: {
     projectId: ObjectID | string;
-    signal: TelemetryIngestionBudgetSignal;
+    signal: TelemetryIngestSheddingSignal;
     nowMs?: number | undefined;
   }): TelemetryIngestionBudgetRefusal | null {
     const nowMs: number = data.nowMs ?? Date.now();
@@ -390,11 +496,12 @@ export default class TelemetryIngestShedding {
       return null;
     }
 
-    const words: string = getTelemetryIngestionBudgetSignalWords(data.signal);
+    const words: string = getTelemetryIngestSheddingSignalWords(data.signal);
     const retryAfterSeconds: number = this.settings.retryAfterSeconds;
 
     if (state.isValkeyOverMemoryLimit) {
       return this.toRefusal({
+        kind: TelemetryIngestionBudgetRefusalKind.QueueFull,
         signal: data.signal,
         nowMs: nowMs,
         message: `OneUptime's telemetry queue is nearly full, so it is not taking ${words} for now. Retry in ${retryAfterSeconds} seconds.`,
@@ -411,6 +518,7 @@ export default class TelemetryIngestShedding {
     }
 
     return this.toRefusal({
+      kind: TelemetryIngestionBudgetRefusalKind.QueueBacklogged,
       signal: data.signal,
       nowMs: nowMs,
       message: `OneUptime has not yet stored the ${words} this project already sent: about ${formatCount(
@@ -436,36 +544,125 @@ export default class TelemetryIngestShedding {
         return;
       }
 
-      const prioritizedKey: string = Queue.getQueue(QueueName.Telemetry).toKey(
-        "prioritized",
+      const telemetryQueue: ReturnType<typeof Queue.getQueue> = Queue.getQueue(
+        QueueName.Telemetry,
       );
+      const sessionReplayQueue: ReturnType<typeof Queue.getQueue> =
+        Queue.getQueue(QueueName.SessionReplay);
 
-      const [memoryInfo, queuedBatches]: [string, number] = await Promise.all([
+      const telemetryWaitKey: string = telemetryQueue.toKey("wait");
+      const telemetryPrioritizedKey: string =
+        telemetryQueue.toKey("prioritized");
+      const sessionReplayWaitKey: string = sessionReplayQueue.toKey("wait");
+
+      const readListLength: (key: string) => Promise<number> = async (
+        key: string,
+      ): Promise<number> => {
+        if (typeof client.llen !== "function") {
+          return 0;
+        }
+
+        return (await client.llen(key)) || 0;
+      };
+
+      const readZsetLength: (key: string) => Promise<number> = async (
+        key: string,
+      ): Promise<number> => {
+        if (typeof client.zcard !== "function") {
+          return 0;
+        }
+
+        return (await client.zcard(key)) || 0;
+      };
+
+      const [
+        memoryInfo,
+        telemetryWaitCount,
+        telemetryPrioritizedCount,
+        sessionReplayWaitCount,
+      ]: [string, number, number, number] = await Promise.all([
         settings.valkeyMemoryLimitPercent > 0
           ? client.info("memory")
           : Promise.resolve(""),
         settings.projectQueueLimit > 0
-          ? client.zcard(prioritizedKey)
+          ? readListLength(telemetryWaitKey)
+          : Promise.resolve(0),
+        settings.projectQueueLimit > 0
+          ? readZsetLength(telemetryPrioritizedKey)
+          : Promise.resolve(0),
+        settings.projectQueueLimit > 0
+          ? readListLength(sessionReplayWaitKey)
           : Promise.resolve(0),
       ]);
 
-      let estimates: Array<QueuedBatchesEstimate> = [];
+      const sampleThreshold: number =
+        settings.projectQueueLimit * RELEASE_SHARE_OF_LIMIT;
+      const estimateGroups: Array<Array<QueuedBatchesEstimate>> = [];
 
-      // No project can have more waiting than the whole set.
-      if (
-        settings.projectQueueLimit > 0 &&
-        queuedBatches >= settings.projectQueueLimit * RELEASE_SHARE_OF_LIMIT
-      ) {
-        const sampledJobIds: Array<string> = await client.zrandmember(
-          prioritizedKey,
-          settings.sampleSize,
-        );
+      if (settings.projectQueueLimit > 0) {
+        const sampleTasks: Array<Promise<Array<QueuedBatchesEstimate>>> = [];
 
-        estimates = estimateQueuedBatches({
-          sampledJobIds: sampledJobIds,
-          queuedBatches: queuedBatches,
-        });
+        /*
+         * Bulk telemetry now lives in QueueName.Telemetry's wait list (no
+         * priority ZSET overhead), while older pods during a rolling deploy
+         * still enqueue into the prioritized ZSET. Sample either (or both)
+         * whenever their combined depth reaches the release threshold.
+         */
+        if (telemetryWaitCount + telemetryPrioritizedCount >= sampleThreshold) {
+          if (telemetryWaitCount > 0) {
+            sampleTasks.push(
+              sampleWaitListJobIds({
+                client: client,
+                key: telemetryWaitKey,
+                queuedBatches: telemetryWaitCount,
+                sampleSize: settings.sampleSize,
+              }).then((sampledJobIds: Array<string>) => {
+                return estimateQueuedBatches({
+                  sampledJobIds: sampledJobIds,
+                  queuedBatches: telemetryWaitCount,
+                });
+              }),
+            );
+          }
+
+          if (telemetryPrioritizedCount > 0) {
+            sampleTasks.push(
+              client
+                .zrandmember(telemetryPrioritizedKey, settings.sampleSize)
+                .then((sampledJobIds: Array<string>) => {
+                  return estimateQueuedBatches({
+                    sampledJobIds: sampledJobIds || [],
+                    queuedBatches: telemetryPrioritizedCount,
+                  });
+                }),
+            );
+          }
+        }
+
+        // Session replay has its own isolated queue (QueueName.SessionReplay).
+        if (sessionReplayWaitCount >= sampleThreshold) {
+          sampleTasks.push(
+            sampleWaitListJobIds({
+              client: client,
+              key: sessionReplayWaitKey,
+              queuedBatches: sessionReplayWaitCount,
+              sampleSize: settings.sampleSize,
+            }).then((sampledJobIds: Array<string>) => {
+              return estimateQueuedBatches({
+                sampledJobIds: sampledJobIds,
+                queuedBatches: sessionReplayWaitCount,
+              });
+            }),
+          );
+        }
+
+        if (sampleTasks.length > 0) {
+          estimateGroups.push(...(await Promise.all(sampleTasks)));
+        }
       }
+
+      const estimates: Array<QueuedBatchesEstimate> =
+        mergeQueuedBatchEstimates(estimateGroups);
 
       const next: SheddingState = {
         refusedProjects: decideRefusedProjects({
@@ -531,16 +728,17 @@ export default class TelemetryIngestShedding {
   }
 
   private static toRefusal(data: {
-    signal: TelemetryIngestionBudgetSignal;
+    kind: TelemetryIngestionQueueRefusalKind;
+    signal: TelemetryIngestSheddingSignal;
     nowMs: number;
     message: string;
   }): TelemetryIngestionBudgetRefusal {
     const retryAfterSeconds: number = this.settings.retryAfterSeconds;
 
     return {
-      kind: TelemetryIngestionBudgetRefusalKind.QueueBacklogged,
+      kind: data.kind,
       scope: TelemetryIngestionBudgetScope.Project,
-      signal: data.signal,
+      signal: data.signal as TelemetryIngestionBudgetSignal,
       message: data.message,
       retryAfterSeconds: retryAfterSeconds,
       resetsAt: new Date(data.nowMs + retryAfterSeconds * 1000),
@@ -564,7 +762,7 @@ export default class TelemetryIngestShedding {
     for (const [key, estimate] of next.refusedProjects) {
       if (!previous.refusedProjects.has(key)) {
         logger.error(
-          `TelemetryIngestShedding: refusing ${getTelemetryIngestionBudgetSignalWords(
+          `TelemetryIngestShedding: refusing ${getTelemetryIngestSheddingSignalWords(
             estimate.signal,
           )} of project ${estimate.projectId}: about ${formatCount(
             estimate.estimatedQueuedBatches,
@@ -578,7 +776,7 @@ export default class TelemetryIngestShedding {
     for (const [key, estimate] of previous.refusedProjects) {
       if (!next.refusedProjects.has(key)) {
         logger.info(
-          `TelemetryIngestShedding: taking ${getTelemetryIngestionBudgetSignalWords(
+          `TelemetryIngestShedding: taking ${getTelemetryIngestSheddingSignalWords(
             estimate.signal,
           )} of project ${estimate.projectId} again: the workers caught up with it.`,
         );

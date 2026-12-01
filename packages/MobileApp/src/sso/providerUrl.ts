@@ -81,3 +81,19 @@ export function buildSsoLoginUrl(
 
   return `${base}/identity/${target.kind}/${target.providerId}?mobile=true`;
 }
+
+export type OAuthSignInProvider = "google" | "microsoft";
+
+/**
+ * Returns the URL that starts a Google or Microsoft OAuth sign-in in the
+ * system auth browser, flagged with `mobile=true` so the server completes
+ * via the PKCE mobile hand-off (`oneuptime://sso-callback`).
+ */
+export function buildOAuthSignInUrl(
+  serverUrl: string,
+  provider: OAuthSignInProvider,
+): string {
+  const base: string = normalizeServerUrl(serverUrl);
+
+  return `${base}/identity/${provider}/sign-in?mobile=true`;
+}

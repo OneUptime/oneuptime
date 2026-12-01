@@ -10,6 +10,7 @@ import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Where visitors find a status page or a public dashboard, in real Chromium,
@@ -174,8 +175,10 @@ async function expectRowsInside(
   where: string,
   cardLocator?: Locator | undefined,
 ): Promise<void> {
-  const list: Box = await box(page.getByTestId("public-addresses"));
-  const card: Box = await box(cardLocator || page.getByTestId("card").first());
+  const [list, card] = (await boxesInOneFrame([
+    page.getByTestId("public-addresses"),
+    cardLocator || page.getByTestId("card").first(),
+  ])) as [FrameBox, FrameBox];
 
   expect(list.x, where).toBeGreaterThanOrEqual(card.x);
   expect(list.x + list.width, where).toBeLessThanOrEqual(
@@ -478,12 +481,10 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
     ).toHaveCount(0);
 
     // The Copy link and DNS Setup buttons are one size, lined up.
-    const copy: Box = await box(
+    const [copy, dnsSetup] = (await boxesInOneFrame([
       live.getByRole("button", { name: "Copy link to status.acme.com" }),
-    );
-    const dnsSetup: Box = await box(
       row(page, "status-eu.acme.com").getByTestId("public-address-dns-setup"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(copy.height - dnsSetup.height)).toBeLessThanOrEqual(1);
     expect(
       Math.abs(copy.x + copy.width - (dnsSetup.x + dnsSetup.width)),
@@ -591,10 +592,10 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
 
     // Copy link sits under the address, lined up with its text.
     const live: Locator = row(page, "status.acme.com");
-    const address: Box = await box(live.locator("span[title]"));
-    const copy: Box = await box(
+    const [address, copy] = (await boxesInOneFrame([
+      live.locator("span[title]"),
       live.getByRole("button", { name: "Copy link to status.acme.com" }),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(copy.y).toBeGreaterThanOrEqual(address.y + address.height);
     expect(Math.abs(copy.x - address.x)).toBeLessThanOrEqual(1);
@@ -612,11 +613,11 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
 
     // From sm up it is beside the address, at the row's right.
     await page.setViewportSize({ width: 1280, height: 900 });
-    const wideAddress: Box = await box(live.getByRole("link"));
-    const wideCopy: Box = await box(
+    const [wideAddress, wideCopy, wideRow] = (await boxesInOneFrame([
+      live.getByRole("link"),
       live.getByRole("button", { name: "Copy link to status.acme.com" }),
-    );
-    const wideRow: Box = await box(live);
+      live,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(wideCopy.x).toBeGreaterThan(wideAddress.x + wideAddress.width);
     expect(
@@ -641,9 +642,11 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
 
     const live: Locator = row(page, "status.acme.com");
     const link: Locator = live.getByRole("link");
-    const linkBox: Box = await box(link);
-    const words: Box = await box(live.locator("span[title]"));
-    const rowBox: Box = await box(live);
+    const [linkBox, words, rowBox] = (await boxesInOneFrame([
+      link,
+      live.locator("span[title]"),
+      live,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // The link ends with its words and their icon, far from the row's end.
     expect(linkBox.width).toBeLessThan(words.width + 40);
@@ -687,8 +690,10 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
     expect(ring).toContain("inset");
     expect(ring).toContain("rgb(99, 102, 241)");
 
-    const focusedBox: Box = await box(link);
-    const whatItIs: Box = await box(live.getByText("Custom domain"));
+    const [focusedBox, whatItIs] = (await boxesInOneFrame([
+      link,
+      live.getByText("Custom domain"),
+    ])) as [FrameBox, FrameBox];
 
     expect(focusedBox.y + focusedBox.height).toBeLessThanOrEqual(
       whatItIs.y + 0.5,
@@ -717,11 +722,11 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
         line.getByRole("link", { name: "Change access" }),
       ).toHaveAttribute("href", `${STATUS_PAGE}/authentication-settings`);
 
-      const list: Box = await box(page.getByTestId("public-addresses"));
-      const note: Box = await box(line);
-      const add: Box = await box(
+      const [list, note, add] = (await boxesInOneFrame([
+        page.getByTestId("public-addresses"),
+        line,
         page.getByTestId("public-addresses-add-custom-domain"),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect(note.y).toBeGreaterThanOrEqual(list.y + list.height);
       expect(add.y).toBeGreaterThanOrEqual(note.y + note.height);
@@ -1141,8 +1146,10 @@ test.describe("a form's Share page: the Share Link card", () => {
 
     await expect(turnedOff).toBeVisible();
 
-    const list: Box = await box(card.getByTestId("public-addresses"));
-    const alert: Box = await box(turnedOff);
+    const [list, alert] = (await boxesInOneFrame([
+      card.getByTestId("public-addresses"),
+      turnedOff,
+    ])) as [FrameBox, FrameBox];
 
     expect(alert.y).toBeGreaterThanOrEqual(list.y + list.height);
 

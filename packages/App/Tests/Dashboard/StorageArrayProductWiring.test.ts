@@ -837,7 +837,7 @@ describe("the install guide is wired to the shipped agent", () => {
   test("it never ships a placeholder ingestion key or URL in the .env file", () => {
     expect(markdownSource).toContain("`ONEUPTIME_URL=${data.oneuptimeUrl}`");
     expect(markdownSource).toContain(
-      "`ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}`",
+      "`ONEUPTIME_INGESTION_KEY=${data.apiKey}`",
     );
     expect(markdownSource).not.toContain("your-telemetry-ingestion-key");
   });
@@ -853,7 +853,7 @@ describe("the install guide is wired to the shipped agent", () => {
   test("the guide documents every agent environment variable", () => {
     for (const variable of [
       "ONEUPTIME_URL",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "STORAGE_ARRAY_NAME",
       "STORAGE_SYSTEM",
       "STORAGE_ARRAY_COLLECTOR_CONFIG",

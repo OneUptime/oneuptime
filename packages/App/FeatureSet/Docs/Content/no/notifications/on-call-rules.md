@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekrefter"] -.->|"stopper resten"| third
 ```
 
-De fleste meldinger kan bekrefte tilkallingen: e-post, SMS og meldinger i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har en bekreftelseslenke, og et anrop ber deg trykke 1. Kan du ikke ta en tilkalling, kan du eskalere den fra de samme meldingene, og et anrop ber deg trykke 2: policyen varsler neste nivå med en gang, og du blir ikke varslet om det igjen. Se [Eskaler en varsling](/docs/on-call/escalation-rules#eskaler-en-varsling). Hver tilkalling du får, står under **Brukerinnstillinger → Vaktlogger**, der **Vis tidslinje** viser hver sendte melding og om den ble levert.
+De fleste meldinger kan bekrefte tilkallingen: e-post, SMS og meldinger i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har en bekreftelseslenke, og et anrop ber deg trykke 1. Kan du ikke ta en tilkalling, kan du eskalere den fra de samme meldingene, og et anrop ber deg trykke 2: policyen varsler neste nivå med en gang, og du blir ikke varslet om det igjen. Se [Eskaler en varsling](/docs/on-call/escalation-rules#eskaler-en-varsling). Hver tilkalling du får, står under **Brukerinnstillinger → Vaktlogger**, der **Vis tidslinje** viser hver sendte melding og hva som ble av den, slik varslingsloggen sier det: **Levert** for en SMS som operatøren har levert, **Lest** for en WhatsApp-melding du har åpnet, og **Ringer** mens et anrop fortsatt ringer.
 
 ### Hva et anrop sier
 
@@ -49,6 +49,8 @@ Trykker du på en tast anropet ikke tilbød, for eksempel 3, # eller *, sier anr
 Anropet nevner prosjektet ditt. Et anrop som ikke hører til et prosjekt, for eksempel en verifiseringskode, nevner OneUptime eller navnet den selvhostede installasjonen din bruker. En tittel på mer enn omtrent 100 tegn kortes ned etter et helt ord, og OneUptime tar vare på hele tittelen. Bokstavene i et nummer som `INC-42` sies én om gangen, slik at stemmen aldri leser dem som et ord.
 
 Et anrop er på språket du bruker OneUptime på når Twilio-kontoen det går ut gjennom, bruker en av OneUptimes stemmer: alt det sier, svarene på tastene dine medregnet, med en stemme på språket ditt, en kvinnestemme hvis kontoens stemme er en kvinnestemme, og en mannsstemme hvis den er en mannsstemme. Tastene er de samme: 1 for å bekrefte, 2 for å eskalere. Et anrop gjennom en konto som beholder standardstemmen sin, er på engelsk, og det samme er et anrop til noen som bruker OneUptime på persisk, som ingen stemme snakker: se [Stemmen anropene bruker](/docs/self-hosted/twilio-integration#stemmen-anropene-bruker).
+
+Anropet som verifiserer telefonnummeret ditt, er også på språket ditt: det sier koden sin ett siffer om gangen, med en pause mellom sifrene, tre ganger. Det samme gjelder SMS-en med verifiseringskoden din: koden står til slutt som vanlige sifre, og den får plass i én SMS uansett språk. Et anrop gjennom installasjonens egen [SMS- og anropsgateway](/docs/self-hosted/sms-and-call-gateway) får ordene sine på språket ditt, og gatewayen velger stemmen.
 
 ## Én rekkefølge for alt
 

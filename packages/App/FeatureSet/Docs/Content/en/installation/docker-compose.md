@@ -97,6 +97,19 @@ On a new Ubuntu, Debian or RHEL-based server, one command can run the steps belo
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### Standalone quickstart (no clone, no Node.js)
+
+If you already have Docker with the Compose v2 plugin and want to start OneUptime without cloning the repository or installing Node.js on the host, download the standalone `compose.quickstart.yml` file and start it directly:
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+On first boot, `init-secrets` generates random 256-bit secrets into persisted Docker volumes so restarts reuse them automatically, and ClickHouse configuration is embedded directly inside the Compose file. To set a custom `HOST`, HTTPS, ports, or your own secrets, place a standard `.env` file beside `compose.quickstart.yml` and run `docker compose -f compose.quickstart.yml up -d` again.
+
+### Full repository install
+
 :::steps
 ### Clone the release branch
 
@@ -205,9 +218,10 @@ Set these values in `config.env`:
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` has to be a domain name: OneUptime cannot get a certificate for an IP address or for `localhost`.
+`HOST` has to be a domain name: OneUptime cannot get a certificate for an IP address or for `localhost`. `npm start` automatically generates `LETS_ENCRYPT_ACCOUNT_KEY` when left empty, and `LETS_ENCRYPT_NOTIFICATION_EMAIL` receives Let's Encrypt renewal notices.
 
 #### Restart with the new settings
 
@@ -307,8 +321,8 @@ server {
     location /mcp {
         proxy_pass http://127.0.0.1:8080;
         proxy_buffering off;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
     }
 }
 ```
@@ -381,7 +395,7 @@ Docker Compose runs one copy of every service on one server, which suits small t
 | **Visitor addresses** | The **OneUptime Health** page of the Admin Dashboard does not say that several people sign in from one address. See [Visitor addresses](#visitor-addresses). |
 | **Backups** | PostgreSQL is backed up every day and the copies leave the server. See [Back up and restore](#back-up-and-restore). |
 | **Email** | A mail server is set up under **Settings > Notifications > Emails** in the Admin Dashboard, so OneUptime can send invitations and notifications. See [SMTP](/docs/emails/smtp). |
-| **Disk** | Free space is watched. ClickHouse grows with the telemetry you keep (see [Sizing & Capacity Planning](/docs/installation/sizing)); each container's log is capped at 1000 MB. |
+| **Disk** | Free space is watched. ClickHouse grows with the telemetry you keep (see [Sizing & Capacity Planning](/docs/installation/sizing)); each container's log is capped at 50 MB (3 rotated files). |
 | **Updates** | OneUptime is updated at least once a week. Releases ship often. See [Update OneUptime](#update-oneuptime). |
 | **High availability** | If you need it, move to the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) on Kubernetes. |
 
@@ -405,7 +419,7 @@ PostgreSQL holds everything you configure: monitors, incidents, status pages, us
 :::steps
 ### Give the backup script the database password
 
-In `config.env`, set `DATABASE_BACKUP_PASSWORD` to the value of `DATABASE_PASSWORD`. The script reads `config.env` as plain text, so the `${DATABASE_PASSWORD}` it ships with is never filled in.
+Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWORD` automatically (or set a dedicated backup user password if PostgreSQL runs externally).
 
 ### Run the backup
 
@@ -413,7 +427,7 @@ In `config.env`, set `DATABASE_BACKUP_PASSWORD` to the value of `DATABASE_PASSWO
 npm run backup
 ```
 
-It asks for your sudo password and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier. Run it at least once a day.
+It runs Docker directly without `sudo` and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
 
 Each run tells OneUptime how it went, so Server Setup in the Admin Dashboard shows when the last backup finished, and says so when a backup failed or the last one is more than a week old. A run whose dump failed says so and ends with an error, so a cron job can tell.
 
@@ -441,9 +455,12 @@ services:
 Put the server's own private address in place of `10.0.0.5`, never a public one, and first give PostgreSQL a password of its own (see [Change the database password](#change-the-database-password)). Then run `npm start`, and PostgreSQL also answers on port 5401 of that address.
 :::
 
-ClickHouse keeps your telemetry in the `oneuptime_clickhouse` Docker volume, and no script backs it up. If you need to keep that telemetry, back up the volume with a ClickHouse tool such as [clickhouse-backup](https://github.com/Altinity/clickhouse-backup), or copy it while OneUptime is stopped.
+ClickHouse keeps your telemetry in the `oneuptime_clickhouse` Docker volume. To back up ClickHouse alongside PostgreSQL:
 
-To restore PostgreSQL, set the `DATABASE_RESTORE_*` values in `config.env`: `DATABASE_RESTORE_PASSWORD` to the value of `DATABASE_PASSWORD`, as for backups, and `DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `bash restore.sh`. The database it restores into has to exist already; on a running installation it does.
+- **Small instances**: pass `--with-clickhouse` (`npm run backup -- --with-clickhouse`, or set `BACKUP_CLICKHOUSE=true` in `config.env`) to export each ClickHouse table to `Backups/clickhouse-<day>/`.
+- **Large telemetry volumes (native `BACKUP DATABASE`)**: set `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` to a ClickHouse backup target such as `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` or `Disk('backups', 'clickhouse-{DAY}')`, and run `npm run backup -- --clickhouse-native-backup` (or set `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse writes directly to object storage or the backup disk without streaming rows through stdout; `{DAY}` and `{TIMESTAMP}` placeholders are expanded automatically.
+
+To restore PostgreSQL, keep PostgreSQL running, set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`), and set `DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already; on a running installation it does.
 
 > [!CAUTION]
 > `restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.
@@ -455,7 +472,7 @@ Many servers run OneUptime for one job, such as watching websites and publishing
 - **Presets** set every switch in one click: **Monitoring and status pages** keeps Monitors, Incidents, On-Call, Status Pages and Scheduled Maintenance; **Incident response** adds Alerts, SLOs, Workflows and Runbooks; **Everything** keeps every product. **Choose products one by one** switches a single product. Users, Teams and Project Settings are always on.
 - A product that is off is gone from every project's **Products** menu, from Home and from Search, and **Project Settings > Products** shows it as switched off. A link to one of its pages says the product is switched off on this server and who can switch it on.
 - The API, workflows and the Slack, Microsoft Teams and Mattermost apps refuse to create, change or delete the product's records, and Ask AI leaves it out. Reading still works, because products that stay on show records of others: an incident names its monitors.
-- OneUptime AI starts no work on the product: no investigation, postmortem draft, fix, code fix or insight. While Runbooks is off, a runbook still runs by its own schedule, webhook and rules, and nothing else starts one: not a person, auto-remediation, OneUptime AI or a security playbook.
+- OneUptime AI starts no work on the product: no investigation, postmortem draft, fix, code fix or insight. While Runbooks is off, a runbook still runs by its own schedule, webhook and rules, and nothing else starts one: not a person, auto-remediation, OneUptime AI, a security playbook or a workflow.
 - Nothing is deleted, and what already runs keeps running: monitors keep checking, published status pages stay up, and telemetry keeps arriving unless you also stop ingestion. A product switched on again comes back as it was.
 
 To set the products as code, set `SERVER_PRODUCTS` in `config.env` (Helm: `products.onThisServer`) to `everything`, `monitoring-and-status-pages`, `incident-response`, or the products to keep on by key, such as `monitors,incidents,on-call,status-pages`. It is a starting value: once an admin saves **Settings > Products**, what they saved applies.
@@ -499,6 +516,36 @@ After those 30 minutes, PostgreSQL's data took 163 MiB and ClickHouse's 452 MiB,
 So this profile runs on a server with 4 CPU cores and 6 GB of memory, with room for the system, Docker and an update. nginx in `ingress` starts one worker per core, so on a server with more cores it uses more: about 510 MiB on 32 cores.
 
 With its default settings, one probe checks up to 50 monitors at once: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) of 10 monitors each (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). It asks for more as soon as it has room, so it is not limited to 50 monitors a minute: measured with 252 Website, API and Port monitors that check every minute, it checked each of them every minute. The probe of release 15.0.0 asked only once a minute, so it checked at most 50 monitors a minute: for the 100 monitors to be checked every minute, the measurement above set `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` in `config.env`. A probe that falls behind says so on OneUptime Health in the Admin Dashboard: raise either setting in `config.env` so it checks more at once.
+
+## Low-RAM and scale profiles
+
+Two Compose overlay files ship alongside `docker-compose.yml` to size OneUptime for constrained hosts or multi-core servers without editing the base file.
+
+### Low-RAM overlay (4–8 GB servers)
+
+Layer `docker-compose.low-ram.yml` to cap container memory, tune PostgreSQL (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), cap Valkey (`VALKEY_MAX_MEMORY=256mb`) and ClickHouse mark caches (`64 MiB` / `32 MiB`), disable telemetry ingestion, and skip `global-runner`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### Scale overlay and opt-in profiles (16+ GB servers)
+
+Layer `docker-compose.scale.yml` to raise PostgreSQL, ClickHouse, and Valkey memory limits and optionally isolate dedicated `worker`, `telemetry-writer`, and `pgbouncer` tiers using Docker Compose profiles:
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| Profile | What it adds | Matching `config.env` settings |
+| --- | --- | --- |
+| `worker` | Dedicated BullMQ queue workers (`WORKER_REPLICAS`, default `2`). | Set `DISABLE_QUEUE_WORKERS=true` so `app` only serves API/UI/ingest. |
+| `telemetry-writer` | Fixed-size ClickHouse fan-in writer tier (`TELEMETRY_WRITER_REPLICAS`, default `2`). | Set `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
+| `pgbouncer` | PgBouncer transaction connection pooler on internal port `6432`. | Set `DATABASE_HOST=pgbouncer` and `DATABASE_PORT=6432`. |
+
+You can also fine-tune datastore limits directly in `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, and `VALKEY_MAX_MEMORY`.
 
 ## Update OneUptime
 

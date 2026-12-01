@@ -34,15 +34,18 @@ Pure Storage ने फ़रवरी 2026 में अपना नाम ब
 
 ```mermaid title="ऐरे से OneUptime तक"
 flowchart TB
-    collector["कलेक्टर"] -->|"FlashArray,<br/>Purity//FA 6.7+"| array["ऐरे,<br/>पोर्ट 443"]
+    collector["कलेक्टर"] -->|"FlashArray,<br/>Purity//FA<br/>6.7+"| array["ऐरे,<br/>पोर्ट 443"]
     collector -->|"पुराना FlashArray,<br/>FlashBlade"| exporter["Pure का<br/>एक्सपोर्टर"]
     exporter -->|"API टोकन"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"केवल-पढ़ने वाला उपयोगकर्ता,<br/>REST API"| cluster["क्लस्टर,<br/>पोर्ट 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale:<br/>हर नोड,<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Dell का<br/>एक्सपोर्टर"]
+    dell -->|"उपयोगकर्ता नाम<br/>और पासवर्ड,<br/>REST API"| powerstore["PowerStore<br/>क्लस्टर,<br/>पोर्ट 443"]
+    powerstore -->|"syslog,<br/>पोर्ट 5514"| syslog["syslog<br/>कलेक्टर"]
     syslog -->|"OTLP"| oneuptime
 ```
 
@@ -141,7 +144,7 @@ curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-con
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 STORAGE_ARRAY_NAME=my-storage-array
 STORAGE_SYSTEM=purestorage.flasharray
 STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml
@@ -181,7 +184,7 @@ curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-res
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 STORAGE_ARRAY_NAME=ontap-prod-01
 STORAGE_SYSTEM=netapp.ontap
 STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.netapp-ontap.yaml
@@ -235,7 +238,7 @@ Dell का एक्सपोर्टर न होस्ट रिपोर�
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `STORAGE_ARRAY_NAME` | हाँ | वह नाम जिससे ऐरे OneUptime में रजिस्टर होता है, हर मेट्रिक पर `storage.array.name` रिसोर्स एट्रिब्यूट के रूप में लगाया गया। इसे स्थिर रखें: बाद में बदलने से एक दूसरा ऐरे रजिस्टर होता है। इसके बिना कलेक्टर शुरू होने से इनकार करता है। |
 | `STORAGE_SYSTEM` | नहीं | प्लेटफ़ॉर्म, `storage.system` रिसोर्स एट्रिब्यूट के रूप में लगाया गया: `purestorage.flasharray`, `purestorage.flashblade` या `netapp.ontap`। डिफ़ॉल्ट `purestorage.flasharray` है। |
 | `STORAGE_ARRAY_COLLECTOR_CONFIG` | नहीं | साथ आने वाला कौन-सा कलेक्टर कॉन्फ़िगरेशन चलता है: `otel-collector-config.yaml` (FlashArray, नेटिव: डिफ़ॉल्ट), `otel-collector-config.flasharray-exporter.yaml` (पुराना FlashArray), `otel-collector-config.flashblade.yaml` (FlashBlade) या `otel-collector-config.netapp-ontap.yaml` (ONTAP)। |
@@ -399,6 +402,14 @@ curl -fsSLO https://oneuptime.com/install/storage-array-agent/docker-compose.yml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.flasharray-exporter.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.flashblade.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.powerstore.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/powerstore-exporter.Dockerfile
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/powerstore-syslog.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.netapp-ontap.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest.yml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-rest.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-keyperf.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-restperf.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.powerscale.yaml
 docker compose pull
 docker compose up -d --force-recreate

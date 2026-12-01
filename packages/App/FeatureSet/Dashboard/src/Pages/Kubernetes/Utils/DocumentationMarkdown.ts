@@ -206,7 +206,7 @@ function helmInstallCommand(data: {
     `  --namespace ${KUBERNETES_AGENT_HELM_NAMESPACE}`,
     "  --create-namespace",
     `  --set oneuptime.url="${data.oneuptimeUrl}"`,
-    `  --set oneuptime.apiKey="${data.apiKey}"`,
+    `  --set oneuptime.ingestionKey="${data.apiKey}"`,
     `  --set clusterName="${data.clusterName}"`,
     `  ${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}`,
     ...data.flags.map((flag: string): string => {
@@ -534,7 +534,7 @@ ${codeBlock("output", expected.listing)}
 
 ${expected.explanation}${sccCheck} Once they are \`Running\`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.
 
-**Kubernetes AI agent (on by default, read-only).** The \`${KUBERNETES_AGENT_HELM_RELEASE}-ai-agent\` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — \`get\`, \`describe\`, \`logs\`, \`events\`, \`top\` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with \`${KUBERNETES_AI_INVESTIGATION_OPT_OUT_FLAG}\` instead of \`${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}\`.`,
+**Kubernetes AI agent (on by default, read-only).** The \`${KUBERNETES_AGENT_HELM_RELEASE}-ai-agent\` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — \`get\`, \`describe\`, \`logs\`, \`events\`, \`top\` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with \`${KUBERNETES_AI_INVESTIGATION_OPT_OUT_FLAG}\` instead of \`${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}\`.`,
   };
 }
 

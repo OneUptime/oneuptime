@@ -3,7 +3,7 @@
 AI vragen is de chat van OneUptime over de gegevens van je project. Vraag naar logs, traces, metrieken, uitzonderingen, incidenten, waarschuwingen, monitoren, bereikbaarheidsdiensten, statuspagina's, SLO's, runbooks of workflows: de chat bevraagt je project live, onderbouwt elke bewering met een bron en handelt voor je wanneer je dat toestaat.
 
 :::cards
-- [AI vragen openen](#ai-vragen-openen): Vanuit de kopbalk, het toetsenbord, een grafiek of het productmenu.
+- [AI vragen openen](#ai-vragen-openen): Vanuit de kopbalk, het toetsenbord, een grafiek of een gesprekslink.
 - [Wat hij kan zien](#wat-hij-kan-zien): De gegevens die hij leest om je te antwoorden.
 - [Acties en machtigingsmodi](#acties-en-machtigingsmodi): Kies of hij mag handelen en wanneer hij eerst vraagt.
 - [Acties gebeuren als jij](#acties-gebeuren-als-jij): Jouw machtigingen, jouw naam bij elke wijziging.
@@ -39,7 +39,7 @@ Een antwoord op 'hoe doe ik' eindigt met een knop die de pagina van uw project o
 | Elke pagina | Klik op **AI vragen** in de kopbalk, of druk op `Ctrl` + `I` (`Cmd` + `I` op een Mac). Terwijl je in een tekstvak of editor typt, blijven die toetsen de cursiefsneltoets van de editor. |
 | Het opdrachtenpalet | Druk op `Ctrl` + `K` (`Cmd` + `K` op een Mac) en kies **AI vragen**. |
 | Een foutpatroon in de logs, of de bevindingen van een grafiek | Klik op **Uitleggen met AI**: AI vragen opent met het bewijs als een vraag die je kunt aanpassen voordat je hem verstuurt. |
-| Het productmenu | Open **Producten → AI → AI vragen**. AI vragen opent naast de pagina waarop je was. Elk gesprek heeft een eigen adres, zodat je het als bladwijzer kunt bewaren en ernaar kunt terugkeren. |
+| Een gesprekslink | Open een opgeslagen gespreksadres (`/ai/chat`). AI vragen opent naast de pagina waarop je was. Elk gesprek heeft een eigen adres, zodat je het als bladwijzer kunt bewaren en ernaar kunt terugkeren. |
 
 AI vragen opent aan de zijkant van het venster, en de pagina maakt er ruimte voor: er verdwijnt niets achter, dus je kunt op de pagina verder werken, naar andere pagina's gaan en opnieuw vragen. Sleep de rand om hem breder of smaller te maken. Druk erin op `Esc`, of klik nogmaals op **AI vragen**, om de pagina het hele venster terug te geven. Terwijl hij open is, gaat `Ctrl` + `I` (`Cmd` + `I` op een Mac) van de pagina naar het vak waarin je typt, en sluit hem van daaruit. Het gesprek blijft waar je het liet: open AI vragen opnieuw om verder te gaan. Sluit je hem terwijl hij nog antwoordt, dan zegt een melding in de hoek wanneer het antwoord klaar is, en opent die het. Op een tablet of telefoon, waar geen ruimte is voor beide, opent hij boven de pagina, en op een telefoon vult hij het hele scherm.
 
@@ -106,7 +106,7 @@ Wat AI vragen kan doen als een modus het toestaat:
 - Een codewijziging voorstellen: committen op een nieuwe branch van een repository op GitHub, GitLab, Forgejo of Gitea en een pull request openen (een merge request op GitLab). Zie [Codewijzigingen](#codewijzigingen).
 - Een pull request die AI vragen opent, wordt in OneUptime alleen gelezen door wie elk privé-incident en elke privéwaarschuwing mag lezen die hij bevat: degene waarover AI vragen werd gevraagd, elke die het in de chat opende en een uit een lijst waarvan de pull request de titel citeert. De pull request zelf wordt gelezen door iedereen met toegang tot de repository.
 
-Vraag om een incident als gebruikers geraakt worden, en om een waarschuwing als iets eerst de aandacht van je team nodig heeft, zoals het geheugen van een host dat blijft stijgen. Beide worden één keer aangemaakt en bewaken niets: om elke keer gewaarschuwd te worden als het geheugen van een host boven 75% komt, maak je een [host-monitor](/docs/monitor/host-monitor#kant-en-klare-waarschuwingssjablonen) vanuit zijn geheugensjabloon, met 75% als drempel. AI vragen stelt website- en API-monitoren in, en de aanbevolen monitoren van een service (zie [Dingen instellen](#dingen-instellen)). Vraag je om een andere soort, dan zegt het dat, controleert het de huidige waarde en biedt het aan een waarschuwing aan te maken als die er al boven zit.
+Vraag om een incident als gebruikers geraakt worden, en om een waarschuwing als iets eerst de aandacht van je team nodig heeft, zoals het geheugen van een host dat blijft stijgen. Beide worden één keer aangemaakt en bewaken niets: om elke keer gewaarschuwd te worden als het geheugen van een host boven 75% komt, maak je een [host-monitor](/docs/monitor/host-monitor#kant-en-klare-waarschuwingssjablonen) vanuit zijn geheugensjabloon, met 75% als drempel. AI vragen stelt website- en API-monitoren, SSL-certificaat-, TCP-poort-, ping-, metrische en logmonitoren in, en de aanbevolen monitoren van een service (zie [Dingen instellen](#dingen-instellen)). Vraag je om een andere soort, dan zegt het dat, controleert het de huidige waarde en biedt het aan een waarschuwing aan te maken als die er al boven zit.
 
 ## Acties gebeuren als jij
 

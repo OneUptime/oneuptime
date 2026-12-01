@@ -1,4 +1,4 @@
-# Agents de runbook
+# Runners
 
 Un **agent de runbook**, que le tableau de bord appelle **Agent Runbook** (le Runner), est un petit processus auto-hébergé qui exécute les étapes JavaScript, Bash, SSH et kubectl de vos runbooks **dans votre propre infrastructure**. Le Worker OneUptime n'exécute jamais vos scripts : il les met en file, et l'agent Runbook choisi par l'auteur de l'étape prend chacun en charge, l'exécute et renvoie le résultat. Cette page s'adresse à qui installe et exploite les agents Runbook. Une étape qui ne choisit aucun agent s'exécute sur l'[agent Runbook par défaut du projet](#lagent-runbook-par-défaut-du-projet), si vous en avez défini un ; une étape JavaScript s'exécute sinon sur un [agent Runbook global](#agents-runbook-globaux), l'un de ceux qu'OneUptime fait tourner pour chaque projet.
 
@@ -126,6 +126,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   -d oneuptime/runner:release
+```
+
+Chaque instance de OneUptime sert le script d'installation de sa propre version : la commande ci-dessous le télécharge depuis `https://oneuptime.com`, donc sur une instance auto-hébergée, remplacez cette adresse par votre URL. Le script d'installation est d'abord enregistré sous `install.sh`, pour que vous puissiez le lire avant de l'exécuter.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Vérifier que l'agent est connecté

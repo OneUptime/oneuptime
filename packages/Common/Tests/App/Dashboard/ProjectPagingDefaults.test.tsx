@@ -32,6 +32,8 @@ const getItemMock: MockFunction = getJestMockFunction();
 const updateByIdMock: MockFunction = getJestMockFunction();
 const canUpdateMock: MockFunction = getJestMockFunction();
 const sendEventMock: MockFunction = getJestMockFunction();
+const projectCanSendMock: MockFunction = getJestMockFunction();
+const isMasterAdminMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -85,6 +87,26 @@ jest.mock("../../../UI/Utils/ProductEvents", () => {
   };
 });
 
+jest.mock("../../../UI/Utils/ServerSending", () => {
+  return {
+    __esModule: true,
+    useProjectCanSend: () => {
+      return projectCanSendMock();
+    },
+  };
+});
+
+jest.mock("../../../UI/Utils/User", () => {
+  return {
+    __esModule: true,
+    default: {
+      isMasterAdmin: () => {
+        return isMasterAdminMock();
+      },
+    },
+  };
+});
+
 jest.mock("react-i18next", () => {
   return {
     useTranslation: () => {
@@ -116,6 +138,13 @@ import {
 } from "../../../Types/NotificationRule/PagingLadderDefault";
 import ObjectID from "../../../Types/ObjectID";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import {
+  DEFAULT_LADDER_NOT_SENT_COPY,
+  NOT_SENT_RIGHT_NOW,
+  STEPS_NOT_SENT_NOW_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/StepsNotSentNow";
+import { ServerCannotSendChannel } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/ServerCannotSendPanel";
+import { PROJECT_CAN_SEND_EVERYTHING } from "../../../Types/ServerSending/ProjectCanSend";
 import { FOLDED_SECTION_ON } from "../../../UI/Components/FoldedSection/FoldedSectionItem";
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -164,11 +193,15 @@ beforeEach(() => {
   updateByIdMock.mockReset();
   canUpdateMock.mockReset();
   sendEventMock.mockReset();
+  projectCanSendMock.mockReset();
+  isMasterAdminMock.mockReset();
   stepCounts = [];
 
   getItemMock.mockResolvedValue({ defaultPagingLadder: STORED } as never);
   updateByIdMock.mockResolvedValue({} as never);
   canUpdateMock.mockReturnValue(true as never);
+  projectCanSendMock.mockReturnValue({ ...PROJECT_CAN_SEND_EVERYTHING });
+  isMasterAdminMock.mockReturnValue(false);
 });
 
 afterEach(() => {
@@ -367,6 +400,101 @@ describe("the default ladder card", () => {
 
     await screen.findByText(/The server did not answer/);
     expect(screen.queryByTestId("paging-ladder")).toBeNull();
+  });
+
+  test("marks an SMS step and shows the default-ladder notice when this server can't send SMS (#9473)", async () => {
+    projectCanSendMock.mockReturnValue({
+      email: true,
+      sms: false,
+      call: true,
+    });
+
+    await renderCard();
+
+    const marks: Array<HTMLElement> = screen.getAllByTestId(
+      "paging-ladder-not-sent-now-mark",
+    );
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toHaveTextContent(NOT_SENT_RIGHT_NOW);
+
+    const smsStep: HTMLElement = screen
+      .getAllByTestId("paging-ladder-step")
+      .find((step: HTMLElement): boolean => {
+        return Boolean(step.textContent?.includes("SMS"));
+      })!;
+    expect(
+      within(smsStep).getByTestId("paging-ladder-not-sent-now-mark"),
+    ).toBeInTheDocument();
+
+    const notice: HTMLElement = screen.getByTestId(
+      `${STEPS_NOT_SENT_NOW_TEST_ID}-sms`,
+    );
+    expect(notice).toHaveTextContent(
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.SMS].member,
+    );
+    expect(notice).not.toHaveTextContent("these numbers");
+  });
+
+  test("marks both SMS and call steps with one combined notice and Admin Dashboard link for a master admin (#9473)", async () => {
+    isMasterAdminMock.mockReturnValue(true);
+    projectCanSendMock.mockReturnValue({
+      email: true,
+      sms: false,
+      call: false,
+    });
+
+    await renderCard();
+
+    expect(
+      screen.getAllByTestId("paging-ladder-not-sent-now-mark"),
+    ).toHaveLength(2);
+    expect(
+      screen.getByTestId(`${STEPS_NOT_SENT_NOW_TEST_ID}-sms-and-call`),
+    ).toHaveTextContent(DEFAULT_LADDER_NOT_SENT_COPY["sms-and-call"].admin);
+    expect(
+      screen.getByTestId(`${STEPS_NOT_SENT_NOW_TEST_ID}-fix`),
+    ).toBeInTheDocument();
+  });
+
+  test("marks an email step when this server can't send email (#9473)", async () => {
+    getItemMock.mockResolvedValue({
+      defaultPagingLadder: [
+        { channel: OnCallPageChannel.Email, notifyAfterMinutes: 0 },
+      ],
+    } as never);
+    projectCanSendMock.mockReturnValue({
+      email: false,
+      sms: true,
+      call: true,
+    });
+
+    await renderCard();
+
+    expect(
+      screen.getAllByTestId("paging-ladder-not-sent-now-mark"),
+    ).toHaveLength(1);
+    expect(
+      screen.getByTestId(`${STEPS_NOT_SENT_NOW_TEST_ID}-email`),
+    ).toHaveTextContent(
+      DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Email].member,
+    );
+  });
+
+  test("marks nothing while the server sending answer is unknown or yes (#9473)", async () => {
+    projectCanSendMock.mockReturnValue(null);
+
+    await renderCard();
+
+    expect(screen.queryByTestId("paging-ladder-not-sent-now-mark")).toBeNull();
+    expect(screen.queryByTestId(STEPS_NOT_SENT_NOW_TEST_ID)).toBeNull();
+
+    cleanup();
+    projectCanSendMock.mockReturnValue({ ...PROJECT_CAN_SEND_EVERYTHING });
+
+    await renderCard();
+
+    expect(screen.queryByTestId("paging-ladder-not-sent-now-mark")).toBeNull();
+    expect(screen.queryByTestId(STEPS_NOT_SENT_NOW_TEST_ID)).toBeNull();
   });
 });
 

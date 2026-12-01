@@ -34,15 +34,18 @@ Ein Cluster von **Dell PowerScale** wird anders gelesen: Der Agent fragt jeden s
 
 ```mermaid title="Vom Array zu OneUptime"
 flowchart TB
-    collector["Collector"] -->|"FlashArray,<br/>Purity//FA 6.7+"| array["Das Array,<br/>Port 443"]
+    collector["Collector"] -->|"FlashArray,<br/>Purity//FA<br/>6.7+"| array["Das Array,<br/>Port 443"]
     collector -->|"älteres FlashArray,<br/>FlashBlade"| exporter["Exporter<br/>von Pure"]
     exporter -->|"API-Token"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"schreibgeschützter Benutzer,<br/>REST-API"| cluster["Der Cluster,<br/>Port 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale:<br/>jeder Knoten,<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Exporter<br/>von Dell"]
+    dell -->|"Benutzername<br/>und Passwort,<br/>REST-API"| powerstore["PowerStore-<br/>Cluster,<br/>Port 443"]
+    powerstore -->|"Syslog,<br/>Port 5514"| syslog["Syslog-<br/>Collector"]
     syslog -->|"OTLP"| oneuptime
 ```
 
@@ -141,7 +144,7 @@ Legen Sie daneben eine Datei `.env` an. Sie enthält das API-Token; schützen Si
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 STORAGE_ARRAY_NAME=my-storage-array
 STORAGE_SYSTEM=purestorage.flasharray
 STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml
@@ -181,7 +184,7 @@ und verwenden Sie diese `.env`. Setzen Sie das Passwort wie hier in einfache Anf
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 STORAGE_ARRAY_NAME=ontap-prod-01
 STORAGE_SYSTEM=netapp.ontap
 STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.netapp-ontap.yaml
@@ -235,7 +238,7 @@ Das Installationsskript schreibt diese nach `/opt/oneuptime-storage-array-agent/
 | Variable | Erforderlich | Beschreibung |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Ihre OneUptime-URL, etwa `https://oneuptime.com` oder Ihre selbst gehostete Instanz. Verwenden Sie `http://` und ihren Port, wenn die Instanz nur HTTP spricht. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
 | `STORAGE_ARRAY_NAME` | Ja | Der Name, unter dem sich das Array in OneUptime registriert, an jede Metrik als Ressourcenattribut `storage.array.name` gehängt. Halten Sie ihn stabil: Eine spätere Änderung registriert ein zweites Array. Ohne ihn startet der Collector nicht. |
 | `STORAGE_SYSTEM` | Nein | Die Plattform, angehängt als Ressourcenattribut `storage.system`: `purestorage.flasharray`, `purestorage.flashblade` oder `netapp.ontap`. Standard ist `purestorage.flasharray`. |
 | `STORAGE_ARRAY_COLLECTOR_CONFIG` | Nein | Welche mitgelieferte Collector-Konfiguration läuft: `otel-collector-config.yaml` (FlashArray, nativ: der Standard), `otel-collector-config.flasharray-exporter.yaml` (älteres FlashArray), `otel-collector-config.flashblade.yaml` (FlashBlade) oder `otel-collector-config.netapp-ontap.yaml` (ONTAP). |
@@ -399,6 +402,14 @@ curl -fsSLO https://oneuptime.com/install/storage-array-agent/docker-compose.yml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.flasharray-exporter.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.flashblade.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.powerstore.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/powerstore-exporter.Dockerfile
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/powerstore-syslog.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.netapp-ontap.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest.yml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-rest.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-keyperf.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-restperf.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.powerscale.yaml
 docker compose pull
 docker compose up -d --force-recreate

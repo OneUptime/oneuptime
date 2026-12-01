@@ -77,7 +77,7 @@ function dashboardIn(
       },
     },
     interpolation: { escapeValue: false },
-    initImmediate: false,
+    initAsync: false,
   });
 
   instances.set(id, instance);

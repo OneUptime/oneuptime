@@ -207,7 +207,7 @@ describe("the PowerScale guide", () => {
       `STORAGE_ARRAY_COLLECTOR_CONFIG=${POWERSCALE_COLLECTOR_CONFIG}`,
     );
     expect(command).toContain("STORAGE_ARRAY_NAME=ps-prod");
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
     expect(codeBlocks(script, "bash")).toEqual([command]);
     expect(script).toContain("It registers the array as **`ps-prod`**");
   });
@@ -280,7 +280,7 @@ describe("the PowerScale guide", () => {
     });
     expect(names).toEqual([
       "ONEUPTIME_URL",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "STORAGE_ARRAY_NAME",
       "STORAGE_SYSTEM",
       "STORAGE_ARRAY_COLLECTOR_CONFIG",
@@ -477,7 +477,7 @@ describe("the PowerScale guide", () => {
       "Docker Compose",
     );
     expect(compose).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(compose).toContain(
       `Pick an ingestion key in step 1 to fill in \`${SETUP_GUIDE_API_KEY_PLACEHOLDER}\`.`,

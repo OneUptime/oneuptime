@@ -724,6 +724,42 @@ describe("against a local server", () => {
     assert.strictEqual(response.kind, "transient");
     assert.match(response.message, /No answer from OneUptime .* within 150ms/);
   });
+
+  test("post with gzip: true gzips payloads > 1 KB and leaves <= 1 KB uncompressed", async () => {
+    server.setDefault("/data-observability/result", {
+      json: { accepted: true },
+    });
+
+    const smallRes: IngestResponse = await client.post(
+      "/data-observability/result",
+      {
+        agentId: CREDENTIALS.agentId,
+        agentKey: CREDENTIALS.agentKey,
+        summary: "tiny",
+      },
+      { gzip: true },
+    );
+    assert.strictEqual(smallRes.kind, "ok");
+
+    const largeRes: IngestResponse = await client.post(
+      "/data-observability/result",
+      {
+        agentId: CREDENTIALS.agentId,
+        agentKey: CREDENTIALS.agentKey,
+        payload: "x".repeat(2048),
+      },
+      { gzip: true },
+    );
+    assert.strictEqual(largeRes.kind, "ok");
+
+    const reqs: Array<RecordedRequest> = server.requestsTo(
+      "/data-observability/result",
+    );
+    assert.strictEqual(reqs.length, 2);
+    assert.strictEqual(reqs[0]!.headers["content-encoding"], undefined);
+    assert.strictEqual(reqs[1]!.headers["content-encoding"], "gzip");
+    assert.strictEqual(reqs[1]!.body["payload"], "x".repeat(2048));
+  });
 });
 
 describe("unreachable servers", () => {

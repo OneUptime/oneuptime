@@ -5,6 +5,7 @@ import ComponentMetadata, {
   ComponentInputType,
   ComponentType,
 } from "./../Component";
+import { RETRY_ARGUMENTS } from "./RetryConfig";
 import { translationKey } from "../../Translator";
 
 const components: Array<ComponentMetadata> = [
@@ -18,13 +19,24 @@ const components: Array<ComponentMetadata> = [
     componentType: ComponentType.Component,
     arguments: [
       {
+        id: "channel-name",
+        name: translationKey("Connected Slack Channel"),
+        description: translationKey(
+          "Pick a channel from your connected Slack workspace, or enter a channel name or ID. Leave blank to use a Slack Incoming Webhook URL below.",
+        ),
+        type: ComponentInputType.Text,
+        required: false,
+        placeholder: "#incidents",
+      },
+      {
         id: "webhook-url",
         name: translationKey("Slack Incoming Webhook URL"),
         description: translationKey(
-          "Need help creating a webhook? Check docs here: https://api.slack.com/messaging/webhooks",
+          "Used when no connected Slack channel is selected. Need help creating a webhook? Check docs here: https://api.slack.com/messaging/webhooks",
         ),
         type: ComponentInputType.URL,
         required: true,
+        notRequiredWhen: { argumentId: "channel-name" },
         isSensitive: true,
         placeholder:
           "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX",
@@ -47,6 +59,7 @@ const components: Array<ComponentMetadata> = [
         required: true,
         placeholder: "Test Slack message from OneUptime",
       },
+      ...RETRY_ARGUMENTS,
     ],
     returnValues: [
       {

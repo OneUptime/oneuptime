@@ -111,12 +111,13 @@ const PAGES = [
     // 2026-11-04: 791,036 bytes, loading code, Markdown and file fields only for a form that has one (#5619).
     // 2026-11-11: 775,116 bytes, hashing with crypto-js's SHA-256 alone, and loading the rules that set code apart in Arabic and Persian sentences only for those languages.
     // 2026-11-16: 725,918 bytes (787,368 on main that day, 1.1 KiB under 770 KiB), reading JSON without every monitor type (#8821), loading a rule's condition builder only for a rule's form, and reading billing and the daily check-in from the page's configuration rather than the server's (#7615).
-    ceiling: 725 * KIB,
+    // 2026-11-30: 744,902 bytes (727.4 KiB), and the ceiling raised to ~2% above it. Already at 724.5 KiB (0.5 KiB under 725 KiB) on main; moving i18next 23.16.8 -> 27.2.10 and react-i18next 15.7.4 -> 18.0.3 for GHSA-6jcc-5g8w-32mx (#10871) added ~2.9 KiB gzipped across every frontend.
+    ceiling: 745 * KIB,
   },
   {
     frontend: "StatusPage",
     page: "a status page",
-    route: "src/Pages/AllPages.tsx",
+    route: "src/Pages/Overview/Overview.tsx",
     // 2026-11-03: 1,362,136 bytes.
     // 2026-11-03: 1,271,934 bytes, loading the reader's language only (#5614).
     // 2026-11-03: 1,101,030 bytes, loading what it does not draw with where it is used (#5619).

@@ -38,8 +38,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 変数 | 必須 | 説明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | はい | OneUptime インスタンスの URL (例: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | テレメトリ取り込みキー (ステップ 1 で選んだもの) |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | はい | テレメトリ取り込みキー (ステップ 1 で選んだもの) |",
   "| `CEPH_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `ceph`) |":
     "| `CEPH_CLUSTER_NAME` | はい | OneUptime に表示されるクラスターの識別子。すべてのメトリクスにリソース属性 `ceph.cluster.name` として付きます。変えないでください。変更すると新しいクラスターとして登録されます (既定値: `ceph`) |",
   "| `CEPH_MGR_ENDPOINTS` | Yes | Comma-separated `host:port` list of **all** mgr daemons, wrapped in square brackets, e.g. `[ceph-mon-1:9283,ceph-mon-2:9283]`. The install script adds the brackets for you |":
@@ -139,8 +139,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.":
     "- `CEPH_MGR_ENDPOINTS` に **すべて** の mgr デーモンを、カンマ区切りで角かっこに囲んで列挙します。角かっこがないと、コレクターはリスト全体を 1 つの無効なターゲットとして読みます。",
   "Start the agent:": "エージェントを起動します:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_API_KEY>` に入ります。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_INGESTION_KEY>` に入ります。",
   "Docker Compose also starts **`oneuptime-ceph-ai-agent`**, the OneUptime AI agent. It waits for a Ceph client of its own — see **OneUptime AI agent** under Advanced, or delete its service from `docker-compose.yml` if you do not use OneUptime AI.":
     "Docker Compose は OneUptime AI エージェントである **`oneuptime-ceph-ai-agent`** も起動します。専用の Ceph クライアントを待ちます。「詳細」の **OneUptime AI エージェント** を参照するか、OneUptime AI を使わない場合は `docker-compose.yml` からそのサービスを削除してください。",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
@@ -161,6 +161,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "- これは **`ceph-1`** 用のエージェントをインストールします。`CEPH_CLUSTER_NAME` は正確にそのままにしてください。変えると、データは新しいクラスターとして登録されます。",
   "The cluster's identity comes from `CEPH_CLUSTER_NAME`, stamped on every metric as `ceph.cluster.name`. This cluster is **`ceph-1`**. Fix it in `.env` and apply it with `docker compose up -d` in the folder with `docker-compose.yml` — note that a new name registers a new cluster.":
     "クラスターの識別は `CEPH_CLUSTER_NAME` から来ており、すべてのメトリクスに `ceph.cluster.name` として付きます。このクラスターは **`ceph-1`** です。`.env` で修正し、`docker-compose.yml` のあるフォルダーで `docker compose up -d` を実行して適用します。新しい名前は新しいクラスターとして登録されることに注意してください。",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | いいえ | コレクターのコンテナー名 (既定: `oneuptime-ceph-agent`)。同じマシン上の 2 つ目のクラスターのエージェントには専用の名前が必要です。設定しない場合、インストールスクリプトは新しいエージェントのコンテナーにそのフォルダーにちなんだ名前を付け、スクリプトを再実行してもその名前を維持します |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-ceph-ai-agent-cluster2` beside `oneuptime-ceph-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | いいえ | AI エージェントのコンテナー名 (既定: `oneuptime-ceph-ai-agent`)。設定しない場合、インストールスクリプトは 2 つ目のクラスターの AI エージェントにそのコレクターにちなんだ名前を付け (`oneuptime-ceph-ai-agent-cluster2` を `oneuptime-ceph-agent-cluster2` の隣に)、スクリプトを再実行してもその名前を維持します |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "1 つのエージェントは 1 つのクラスターを読み取ります。2 つ目のクラスターには、専用のフォルダーに専用のコンテナー名で 2 つ目のエージェントをインストールします。2 つのコンテナーが同じ名前を使うことはできません:",
+  "The script names the containers after the folder, such as `oneuptime-ceph-agent-cluster2`, unless you set their variables, such as `CEPH_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "変数 (`CEPH_AGENT_CONTAINER_NAME` など) を設定しない場合、スクリプトはフォルダーにちなんでコンテナーに `oneuptime-ceph-agent-cluster2` のような名前を付けます。その名前はそのエージェントの `.env` に保存されるため、同じ `INSTALL_DIR` でスクリプトを再実行してエージェントをアップグレードしても維持されます。また、`docker-compose.yml` で `container_name` を以前編集したエージェントも、その名前を維持します。",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "フォルダーにはそれぞれ専用の名前を付けてください。Docker Compose はプロジェクトにフォルダー名だけにちなんだ名前を付けるため、別の場所ですでにエージェントを実行しているフォルダーと同じ名前のフォルダーはスクリプトが拒否します。フォルダーは `-d` で診断スクリプトに渡します。",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | いいえ | コレクターのコンテナー名 (既定: `oneuptime-ceph-agent`)。同じマシン上の 2 つ目のクラスターのエージェントには専用の名前が必要です |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | いいえ | AI エージェントのコンテナー名 (既定: `oneuptime-ceph-ai-agent`)。同じマシン上の 2 つ目のクラスターのエージェントには専用の名前が必要です |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "1 つのエージェントは 1 つのクラスターを読み取ります。2 つ目のクラスターには、専用のフォルダーに専用のコンテナー名で 2 つ目のエージェントを用意します。2 つのコンテナーが同じ名前を使うことはできません。名前はそのエージェントの `.env` で設定します:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "フォルダーにはそれぞれ専用の名前を付けてください。Docker Compose はプロジェクトにフォルダー名だけにちなんだ名前を付けるため、同じ名前の 2 つ目のフォルダーは最初のエージェントのコンテナーを置き換えてしまいます。名前は `docker-compose.yml` に書かないでください。このファイルはアップグレードで置き換えられます。",
 };
 
 export default TRANSLATION;

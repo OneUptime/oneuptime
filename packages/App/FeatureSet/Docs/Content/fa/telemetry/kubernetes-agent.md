@@ -3,7 +3,7 @@
 عامل Kubernetes در OneUptime یک چارت Helm است که متریک‌ها، رویدادها و لاگ‌های پاد خوشه شما را، و با eBPF ترِیس‌ها، متریک‌های درخواست، گراف سرویس و جریان‌های شبکه هر پاد را، بدون تغییر کد و بدون SDK گردآوری می‌کند. [عامل هوش مصنوعی Kubernetes](#عامل-هوش-مصنوعی-kubernetes) را هم اجرا می‌کند که به OneUptime AI اجازه می‌دهد هنگام بررسی یک حادثه یا هشدار، `kubectl` فقط‌خواندنی اجرا کند. یک `helm install` آن را سر جایش می‌گذارد؛ [مانیتورهای Kubernetes](/docs/monitor/kubernetes-monitor) بر پایه آنچه می‌فرستد هشدار می‌دهند.
 
 > [!NOTE]
-> این صفحه مرجع کامل عامل است. نخستین بار است که آن را نصب می‌کنید؟ [عامل Kubernetes (نصب با Helm)](/docs/monitor/kubernetes-agent) این کار را گام‌به‌گام و با یک پیش‌تنظیم برای پلتفرم شما انجام می‌دهد.
+> این صفحه مرجع کامل اصلی Helm chart عامل Kubernetes وان‌آپتایم است. برای نخستین بار نصبش می‌کنید؟ [عامل Kubernetes (نصب با Helm)](/docs/monitor/kubernetes-agent) همین چارت را مرحله‌به‌مرحله با پیش‌تنظیم پلتفرم شما آموزش می‌دهد.
 
 :::cards
 - [نصب عامل](#نصب-عامل): چهار گام با Helm.
@@ -68,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true
 ```
@@ -78,7 +78,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=gke-autopilot
@@ -89,7 +89,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=eks-fargate
@@ -100,7 +100,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=openshift
@@ -400,7 +400,7 @@ kubectl create job --from=cronjob/kubernetes-agent-kube-bench-workers kube-bench
 
 ### نگه داشتن کلید دریافت داده در یک Secret
 
-`--set oneuptime.apiKey` کلید را در مقدارهای انتشار نگه می‌دارد، که Helm آن‌ها را با هر بازبینی ذخیره می‌کند. برای اینکه کلید در آن‌ها نباشد، آن را در یک Secret در namespace عامل، زیر `api-key`، بگذارید و به‌جایش نام همان Secret را بدهید:
+`--set oneuptime.ingestionKey` (یا نام قدیمی `--set oneuptime.apiKey`) کلید را در مقدارهای انتشار نگه می‌دارد، که Helm آن‌ها را با هر بازبینی ذخیره می‌کند. برای اینکه کلید در آن‌ها نباشد، آن را در یک Secret در namespace عامل، زیر `api-key`، بگذارید و به‌جایش نام همان Secret را بدهید:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -409,11 +409,11 @@ kubectl create secret generic oneuptime-ingestion-key \
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
-  --set oneuptime.apiKey="" \
+  --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-سپس همه بارهای کاری عامل کلید را از همان Secret می‌خوانند، و چارت Secret خودش را نمی‌سازد. `oneuptime.apiKey` یا `oneuptime.existingSecretName` را تنظیم کنید، نه هر دو را: چارت این دو را با هم نمی‌پذیرد. این Secret را هر ابزاری که Secret می‌نویسد می‌تواند فراهم کند، مانند External Secrets Operator.
+سپس همه بارهای کاری عامل کلید را از همان Secret می‌خوانند، و چارت Secret خودش را نمی‌سازد. `oneuptime.ingestionKey` (یا نام قدیمی `oneuptime.apiKey`) یا `oneuptime.existingSecretName` را تنظیم کنید، نه هر دو را: چارت این دو را با هم نمی‌پذیرد. این Secret را هر ابزاری که Secret می‌نویسد می‌تواند فراهم کند، مانند External Secrets Operator.
 
 ### پالایش بر پایه namespace
 
@@ -435,7 +435,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production","staging"],"scopes":["podLogs","ebpfDiscovery"]}]'
 ```
@@ -612,7 +612,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set logs.enabled=false
 ```
@@ -744,7 +744,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="prod" \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -810,7 +810,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set ebpf.enabled=false
 ```
@@ -836,7 +836,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 وقتی حادثه یا هشداری روی این خوشه رخ می‌دهد، OneUptime AI آن را بررسی می‌کند. **عامل هوش مصنوعی Kubernetes** در چارت به آن یک ترمینال می‌دهد: `kubectl` فقط‌خواندنی را همان‌طور اجرا می‌کند که یک مهندس آماده‌به‌خدمت اجرا می‌کرد (پاد ناسالم را توصیف می‌کند، رویدادهایش را می‌خواند، لاگ‌های کانتینری را که از کار می‌افتد دنبال می‌کند، ظرفیت گره را بررسی می‌کند) و هر فرمان را در صفحه حادثه نقل می‌کند.
 
-عامل **به‌طور پیش‌فرض روشن** و **فقط‌خواندنی** است: یک Deployment کوچک (`kubernetes-agent-ai-agent`، برچسب پاد `component=ai-agent`، ایمیج `oneuptime/kubernetes-ai-agent`) که ServiceAccount آن فقط می‌تواند بخواند. با همان `oneuptime.apiKey` و `clusterName` که کالکتور به کار می‌برد خود را ثبت می‌کند، پس چیزی برای راه‌اندازی در داشبورد نیست: صفحه **عامل هوش مصنوعی** خوشه (Kubernetes > خوشه > هوش مصنوعی > عامل) در یک دقیقه آن را وصل‌شده نشان می‌دهد، و **آزمایش اتصال** در منوی **⋯** کنار همان وضعیت، `kubectl version` و `kubectl auth can-i --list` را از راه آن اجرا می‌کند. هر کاری که هوش مصنوعی با آن کرده در صفحه **گزارش‌های هوش مصنوعی** خوشه (هوش مصنوعی > لاگ‌ها) است، و آنچه درباره خوشه دانستنی است — مشکلاتی که مدام برمی‌گردند و چرایی‌شان، گره یا بار کاری پشت بیشترشان، آنچه هوش مصنوعی اصلاح کرده — در صفحه **بینش‌های هوش مصنوعی** (هوش مصنوعی > Insights). عامل یک kubectl ثابت‌شده (v1.36.7) با خود دارد. Runner نیست و هرگز زیر Runbooks > Runners دیده نمی‌شود: OneUptime هرگز اعتبارنامه‌ای به آن نمی‌دهد، هرگز runbookی روی آن اجرا نمی‌کند، و هرگز به‌عنوان Runner فرمان یک قاعدهٔ هوش مصنوعی پذیرفته نمی‌شود.
+عامل **به‌طور پیش‌فرض روشن** و **فقط‌خواندنی** است: یک Deployment کوچک (`kubernetes-agent-ai-agent`، برچسب پاد `component=ai-agent`، ایمیج `oneuptime/kubernetes-ai-agent`) که ServiceAccount آن فقط می‌تواند بخواند. با همان `oneuptime.ingestionKey` (یا نام قدیمی `oneuptime.apiKey`) و `clusterName` که کالکتور به کار می‌برد خود را ثبت می‌کند، پس چیزی برای راه‌اندازی در داشبورد نیست: صفحه **عامل هوش مصنوعی** خوشه (Kubernetes > خوشه > هوش مصنوعی > عامل) در یک دقیقه آن را وصل‌شده نشان می‌دهد، و **آزمایش اتصال** در منوی **⋯** کنار همان وضعیت، `kubectl version` و `kubectl auth can-i --list` را از راه آن اجرا می‌کند. هر کاری که هوش مصنوعی با آن کرده در صفحه **گزارش‌های هوش مصنوعی** خوشه (هوش مصنوعی > لاگ‌ها) است، و آنچه درباره خوشه دانستنی است — مشکلاتی که مدام برمی‌گردند و چرایی‌شان، گره یا بار کاری پشت بیشترشان، آنچه هوش مصنوعی اصلاح کرده — در صفحه **بینش‌های هوش مصنوعی** (هوش مصنوعی > Insights). عامل یک kubectl ثابت‌شده (v1.36.7) با خود دارد. Runner نیست و هرگز زیر Runbooks > Runners دیده نمی‌شود: OneUptime هرگز اعتبارنامه‌ای به آن نمی‌دهد، هرگز runbookی روی آن اجرا نمی‌کند، و هرگز به‌عنوان Runner فرمان یک قاعدهٔ هوش مصنوعی پذیرفته نمی‌شود.
 
 روی عاملی که پیش از وجود عامل هوش مصنوعی نصب شده، نخست نمایه چارت خود را تازه کنید و سپس به‌روزرسانی کنید (روی OneUptime خودمیزبان، نخست OneUptime را به‌روز کنید — ببینید [به‌روزرسانی عامل](#بهروزرسانی-عامل)):
 
@@ -903,7 +903,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | مقدار | پیش‌فرض | چه می‌کند |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | عامل هوش مصنوعی Kubernetes را با RBAC فقط‌خواندنی (برای کل خوشه) اجرا می‌کند. `false` آن را برمی‌دارد. |
+| `aiAgent.enabled` | `false` | عامل هوش مصنوعی Kubernetes را با RBAC فقط‌خواندنی (برای کل خوشه) اجرا می‌کند. `false` آن را برمی‌دارد. |
 | `aiAgent.investigation` | تنظیم‌نشده (`true`) | اینکه OneUptime AI هنگام بررسی `kubectl` فقط‌خواندنی اجرا کند. صفحه عامل هوش مصنوعی خوشه آن را فقط‌خواندنی نشان می‌دهد. |
 | `aiAgent.fixes` | تنظیم‌نشده (`off`) | `off`، `ask-for-approval`، `automatic` یا `bypass-approval`. هر سطحی جز `off` فعل‌های نوشتن پایین را می‌دهد. صفحه عامل هوش مصنوعی خوشه آن را فقط‌خواندنی نشان می‌دهد. |
 | `aiAgent.remediation.enabled` | `false` | با آمدن `aiAgent.fixes` منسوخ شده و فقط تا وقتی آن تنظیم‌نشده است خوانده می‌شود. فعل‌های نوشتنی را هم می‌دهد که اصلاح‌های OneUptime AI به کار می‌برند: patch/update روی Deployments، StatefulSets، DaemonSets، ReplicaSets (و زیرمنبع scale آن‌ها)، Jobs، CronJobs، Pods و HPAها؛ create روی Jobs و HPAها؛ delete فقط روی Pods و Jobs. هرگز Secrets، `exec`، `attach`، `port-forward`، CRDها یا نوشتن RBAC را نمی‌دهد، پس تغییر هر نوع دیگری — حذف یک Deployment، برچسب زدن به یک Service یا ConfigMap — حتی پس از تأیید با `Forbidden` شکست می‌خورد. |
@@ -1123,7 +1123,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | سری‌های جریان شبکه را دو برابر می‌کند |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | کارهای برداشت Prometheus بیشتر |
 
-در عوض، مشاهده‌پذیری هزینه (`cost.enabled`) به‌طور پیش‌فرض روشن است: سه پاد کوچک، یک سطر هزینه ساعتی برای هر کانتینر، و برداشت یک سری قیمت برای هر گره، حجم و متعادل‌کننده بار. اگر از آن استفاده نمی‌کنید، با `--set cost.enabled=false` خاموشش کنید.
+مشاهده‌پذیری هزینه (`cost.enabled`) نیز به‌طور پیش‌فرض خاموش است: روشن کردن آن سه پاد کوچک، یک سطر هزینه ساعتی برای هر کانتینر و برداشت یک سری قیمت برای هر گره، حجم و متعادل‌کننده بار اضافه می‌کند. هر زمان نیاز داشتید با `--set cost.enabled=auto` (یا `--set profile=full`) روشنش کنید.
 
 ### به‌جای کنار گذاشتن، ترِیس‌ها را نمونه‌برداری کنید
 
@@ -1232,7 +1232,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 3. از OneUptime بپرسید که آیا کلید شما پذیرفته می‌شود (`200` یعنی معتبر، `401` یعنی ناشناخته یا باطل‌شده):
 
 ```bash
-curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/validate
+curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/v1/validate
 ```
 
 4. اگر پاسخ `401` بود، کلید انتشار شما نادرست است یا باطل شده. یک کلید زنده را از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** کپی کنید و آن را مستقر کنید:
@@ -1240,7 +1240,7 @@ curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/val
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --reset-then-reuse-values \
-  --set oneuptime.apiKey=<LIVE_KEY>
+  --set oneuptime.ingestionKey=<LIVE_KEY>
 ```
 
 5. بررسی کنید که `oneuptime.url` درست است و خوشه از راه شبکه به آن می‌رسد.

@@ -7,6 +7,7 @@ import SideMenu, {
 } from "Common/UI/Components/SideMenu/SideMenu";
 import { BILLING_ENABLED } from "Common/UI/Config";
 import { getMobileAppOffer } from "Common/Types/HelpAndSupport/HelpAndSupport";
+import { translationKey } from "Common/Types/Translator";
 import { useHelpAndSupport } from "Common/UI/Utils/HelpAndSupport";
 import React, { ReactElement } from "react";
 
@@ -59,6 +60,19 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.Label,
         },
+        /*
+         * Unified Connect / Data Sources hub (#11670): one entry point to
+         * connect any infrastructure, telemetry, cloud, or chat integration.
+         */
+        {
+          link: {
+            title: "Connect Data Sources",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_CONNECT] as Route,
+            ),
+          },
+          icon: IconProp.Link,
+        },
       ],
     },
     {
@@ -93,6 +107,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
         },
         {
           link: {
+            title: "Notification Rules",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route,
+            ),
+          },
+          icon: IconProp.Bell,
+        },
+        {
+          link: {
             title: "Video Calls",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_VIDEO_CALLS] as Route,
@@ -123,6 +146,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
             ),
           },
           icon: IconProp.Settings,
+        },
+        {
+          link: {
+            title: "Privacy & Scrubbing",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES] as Route,
+            ),
+          },
+          icon: IconProp.ShieldCheck,
         },
         /*
          * How much telemetry the project sends, with billing on or off: it
@@ -185,10 +217,11 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
       title: "AI",
       items: [
         /*
-         * First, and outside the billing-only items below: the project's AI
-         * switches must be reachable on every install.
+         * General & Guardrails: the project's AI switches and limits, always
+         * reachable on every install.
          */
         {
+          groupLabel: translationKey("General & Guardrails"),
           link: {
             title: "AI Features",
             to: RouteUtil.populateRouteParams(
@@ -197,23 +230,20 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.Sparkles,
         },
+        /*
+         * Models & Credits: the LLM providers powering OneUptime AI and, when
+         * billing is on, the project's AI credits balance.
+         */
         {
+          groupLabel: translationKey("Models & Credits"),
           link: {
             title: "LLM Providers",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_AI_LLM_PROVIDERS] as Route,
             ),
           },
+          subtitle: "Models powering OneUptime AI",
           icon: IconProp.Brain,
-        },
-        {
-          link: {
-            title: "External MCP Servers",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS] as Route,
-            ),
-          },
-          icon: IconProp.PuzzlePiece,
         },
         ...(BILLING_ENABLED
           ? [
@@ -228,7 +258,38 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               },
             ]
           : []),
+        /*
+         * MCP: Inbound vs Outbound — clearly separating OneUptime's own MCP
+         * Server (inbound: external AI clients connect here) from External MCP
+         * Servers (outbound: tools OneUptime AI calls).
+         */
         {
+          groupLabel: translationKey("MCP: Inbound & Outbound"),
+          link: {
+            title: "MCP Server",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_MCP_SERVER] as Route,
+            ),
+          },
+          subtitle: "Inbound — connect external AI clients",
+          icon: IconProp.Terminal,
+        },
+        {
+          link: {
+            title: "External MCP Servers",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS] as Route,
+            ),
+          },
+          subtitle: "Outbound — tools for OneUptime AI",
+          icon: IconProp.PuzzlePiece,
+        },
+        /*
+         * Outcomes & Activity: measured AI results first, then the full record
+         * of every OneUptime AI call behind them.
+         */
+        {
+          groupLabel: translationKey("Outcomes & Activity"),
           link: {
             title: "AI Results",
             to: RouteUtil.populateRouteParams(
@@ -239,21 +300,12 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
         },
         {
           link: {
-            title: "AI Logs",
+            title: "AI Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.Logs,
-        },
-        {
-          link: {
-            title: "MCP Server",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SETTINGS_MCP_SERVER] as Route,
-            ),
-          },
-          icon: IconProp.Terminal,
+          icon: IconProp.QueueList,
         },
       ],
     },
@@ -317,11 +369,11 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.Refresh,
         },
-      ],
-    },
-    {
-      title: "Audit Logs",
-      items: [
+        /*
+         * Audit Logs, its retention settings, and its export streams share one
+         * tabbed page under Security while keeping all three URLs as tab deep
+         * links.
+         */
         {
           link: {
             title: "Audit Logs",
@@ -329,25 +381,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
-        },
-        {
-          link: {
-            title: "Settings",
-            to: RouteUtil.populateRouteParams(
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_AUDIT_LOGS_SETTINGS] as Route,
             ),
-          },
-          icon: IconProp.Settings,
-        },
-        {
-          link: {
-            title: "Export",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_AUDIT_LOGS_EXPORT] as Route,
             ),
-          },
-          icon: IconProp.DocumentArrowUp,
+          ],
+          icon: IconProp.List,
         },
       ],
     },
@@ -374,10 +416,17 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
     },
   ];
 
-  // Conditionally add Billing section
+  // Conditionally add Billing section directly before Security.
   if (BILLING_ENABLED) {
-    // Insert Billing section before Security (second to last)
-    sections.splice(-2, 0, {
+    const securityIndex: number = sections.findIndex(
+      (section: SideMenuSectionProps): boolean => {
+        return section.title === "Security";
+      },
+    );
+    const insertIndex: number =
+      securityIndex >= 0 ? securityIndex : Math.max(sections.length - 1, 0);
+
+    sections.splice(insertIndex, 0, {
       title: "Billing and Invoices",
       defaultCollapsed: true,
       items: [

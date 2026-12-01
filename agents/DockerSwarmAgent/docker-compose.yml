@@ -22,7 +22,7 @@ services:
       - swarm-inventory:/var/log
     environment: &collector-environment
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_SERVICE_TOKEN=${ONEUPTIME_SERVICE_TOKEN}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}
       - DOCKER_SWARM_CLUSTER_NAME=${DOCKER_SWARM_CLUSTER_NAME:-docker-swarm}
       # This node's name, stamped as docker.swarm.node.name on its containers'
       # metrics and logs (a Docker Swarm monitor's Node Name filter matches
@@ -55,7 +55,7 @@ services:
       # beside an agent that reports less. Raise it with any change to this
       # file, the collector config or inventory-snapshot.sh, and set it back
       # to the collector's version when `image:` moves on.
-      - APP_VERSION=${APP_VERSION:-0.165.1}
+      - APP_VERSION=${APP_VERSION:-0.165.2}
       # Log operators of your own, for a format the agent does not read: one
       # collector (stanza) operator each, as JSON, which install.sh writes
       # into .env. Named without a value, each is passed only when set, as an
@@ -153,7 +153,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_SERVICE_TOKEN=${ONEUPTIME_SERVICE_TOKEN}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker-swarm
       - DOCKER_SWARM_CLUSTER_NAME=${DOCKER_SWARM_CLUSTER_NAME:-docker-swarm}
       # "true" lets OneUptime AI apply fixes; anything else keeps it read-only.

@@ -653,7 +653,6 @@ const signUp: (page: Page) => Promise<void> = async (
   await page.getByTestId("email").fill("jane@gmail.com");
   await page.getByTestId("name").fill("Jane Doe");
   await page.getByTestId("password").fill("correct-horse-battery");
-  await page.getByTestId("confirmPassword").fill("correct-horse-battery");
   await page.getByTestId("Sign Up").click();
 };
 

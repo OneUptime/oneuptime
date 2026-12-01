@@ -650,7 +650,7 @@ describe("every grant and scope a read accepts narrows the records it reaches", 
           type: DatabaseRequestType.Delete,
         }),
       ).rejects.toThrow(
-        "because DeleteAllOperationalResources is in your team's permission block list",
+        "because Delete All Operational Resources is in your team's permission block list",
       );
     });
 

@@ -18,12 +18,14 @@ import InstanceHealthLogService from "./InstanceHealthLogService";
 import ServerEmailLogService from "./ServerEmailLogService";
 import ProductFeedbackService from "./ProductFeedbackService";
 import InstanceReceivingPeriodService from "./InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService from "./InstanceIngestLossPeriodService";
 import InstanceTokenSigningKeyService from "./InstanceTokenSigningKeyService";
 import InstanceSamlSigningKeyService from "./InstanceSamlSigningKeyService";
 import DomainService from "./DomainService";
 import EmailLogService from "./EmailLogService";
 import EmailVerificationTokenService from "./EmailVerificationTokenService";
 import FileService from "./FileService";
+import ShownImageService from "./ShownImageService";
 import IncidentCustomFieldService from "./IncidentCustomFieldService";
 import IncidentOnCallRuleService from "./IncidentOnCallRuleService";
 import IncidentOnCallRuleOwningTeamService from "./IncidentOnCallRuleOwningTeamService";
@@ -35,6 +37,8 @@ import IncidentLabelRuleService from "./IncidentLabelRuleService";
 import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import FormService from "./FormService";
 import FormSubmissionService from "./FormSubmissionService";
+import FormSubmissionFollowerService from "./FormSubmissionFollowerService";
+import FormSubmissionMessageService from "./FormSubmissionMessageService";
 import FormDomainService from "./FormDomainService";
 import FormPrivateUserService from "./FormPrivateUserService";
 import FormPrivateUserSessionService from "./FormPrivateUserSessionService";
@@ -140,6 +144,7 @@ import VMwareVCenterService from "./VMwareVCenterService";
 import VMwareResourceService from "./VMwareResourceService";
 import VMwareVCenterLabelRuleService from "./VMwareVCenterLabelRuleService";
 import VMwareHealthSettingService from "./VMwareHealthSettingService";
+import VMwareHealthRuleOverrideService from "./VMwareHealthRuleOverrideService";
 import VMwareVCenterOwnerRuleService from "./VMwareVCenterOwnerRuleService";
 import VMwareVCenterOwnerTeamService from "./VMwareVCenterOwnerTeamService";
 import VMwareVCenterOwnerUserService from "./VMwareVCenterOwnerUserService";
@@ -168,6 +173,7 @@ import MessageQueueLabelRuleService from "./MessageQueueLabelRuleService";
 import MessageQueueOwnerRuleService from "./MessageQueueOwnerRuleService";
 import MessageQueueOwnerTeamService from "./MessageQueueOwnerTeamService";
 import MessageQueueOwnerUserService from "./MessageQueueOwnerUserService";
+import LlmLogService from "./LlmLogService";
 import LlmProviderService from "./LlmProviderService";
 import DataSourceService from "./DataSourceService";
 import AuditLogService from "./AuditLogService";
@@ -408,6 +414,7 @@ import TelemetryDsymService from "./TelemetryDsymService";
 import InventoryItemService from "./InventoryItemService";
 import InventoryItemCustomFieldService from "./InventoryItemCustomFieldService";
 import InventoryItemRelationshipService from "./InventoryItemRelationshipService";
+import ServiceCustomFieldService from "./ServiceCustomFieldService";
 import ExceptionInstanceService from "./ExceptionInstanceService";
 import KubernetesCostAllocationService from "./KubernetesCostAllocationService";
 import CloudCostService from "./CloudCostService";
@@ -717,6 +724,7 @@ const services: Array<BaseService> = [
   ServerEmailLogService,
   ProductFeedbackService,
   InstanceReceivingPeriodService,
+  InstanceIngestLossPeriodService,
   InstanceTokenSigningKeyService,
   InstanceSamlSigningKeyService,
   DomainService,
@@ -725,6 +733,8 @@ const services: Array<BaseService> = [
   EmailVerificationTokenService,
 
   FileService,
+  // Which records show each inline image (#11478).
+  ShownImageService,
 
   IncidentCustomFieldService,
   IncidentOnCallRuleService,
@@ -740,6 +750,8 @@ const services: Array<BaseService> = [
   IncidentTemplateOwnerUserService,
   FormService,
   FormSubmissionService,
+  FormSubmissionFollowerService,
+  FormSubmissionMessageService,
   FormDomainService,
   FormPrivateUserService,
   /*
@@ -859,6 +871,7 @@ const services: Array<BaseService> = [
   VMwareResourceService,
   VMwareVCenterLabelRuleService,
   VMwareHealthSettingService,
+  VMwareHealthRuleOverrideService,
   VMwareVCenterOwnerRuleService,
   VMwareVCenterOwnerTeamService,
   VMwareVCenterOwnerUserService,
@@ -874,6 +887,11 @@ const services: Array<BaseService> = [
   MessageQueueOwnerRuleService,
   MessageQueueOwnerTeamService,
   MessageQueueOwnerUserService,
+  /*
+   * AI Logs are purged after 30 days on OneUptime Cloud (#10828): the
+   * hard-delete jobs read only this list.
+   */
+  LlmLogService,
   LlmProviderService,
   DataSourceService,
 
@@ -1076,6 +1094,7 @@ const services: Array<BaseService> = [
   InventoryItemService,
   InventoryItemCustomFieldService,
   InventoryItemRelationshipService,
+  ServiceCustomFieldService,
 
   // scheduled maintenance templates
   ScheduledMaintenanceTemplateService,

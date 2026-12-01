@@ -604,7 +604,7 @@ describe("the contract aggregateBy's own comments claim", () => {
       "setFindOptions({ where: query as any })",
     );
     expect(AGGREGATE_BY_BODY).toContain(
-      "this.buildAggregateScope(checkReadPermissionType.query)",
+      "this.buildAggregateScope(checkReadPermissionType.query, repository)",
     );
 
     const HANDS_THE_QUERY_OBJECT_TO_WHERE: RegExp =

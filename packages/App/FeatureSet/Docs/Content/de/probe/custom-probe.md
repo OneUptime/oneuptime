@@ -50,6 +50,8 @@ Projektinhaber und Projektadministratoren können auch auf die Sonde klicken: Di
 
 Starten Sie sie auf dem gewählten Rechner, mit der ID und dem Schlüssel der Sonde. Wenn Sie OneUptime selbst hosten, setzen Sie `ONEUPTIME_URL` auf die URL Ihrer Installation statt auf `https://oneuptime.com`.
 
+Jede OneUptime-Instanz stellt das Installationsskript für ihre eigene Version bereit: Der folgende Befehl lädt es von `https://oneuptime.com` herunter, ersetzen Sie es bei einem selbst gehosteten OneUptime also durch Ihre URL. Das Installationsskript wird zuerst als `install.sh` gespeichert, damit Sie es vor dem Ausführen lesen können.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Wenden Sie sie dann mit `kubectl apply -f oneuptime-probe.yaml` an.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Mit Host-Networking (`--network host`, `network_mode: host`) nutzt die Sonde das Netzwerk des Hosts selbst, IPv6 eingeschlossen. Lesen Sie [IPv6-Ziele überwachen](#ipv6-ziele-überwachen), bevor Sie sie ohne Host-Networking starten.
@@ -128,7 +138,7 @@ Monitore, die Sonden nicht prüfen (Manuell, Eingehende Anfrage, Eingehende E-Ma
 :::
 
 > [!TIP]
-> Eine Sonde, die private Adressen wie `http://10.0.0.5/health` prüfen soll, braucht `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonden lehnen private Adressen ab, bis Sie sie erlauben: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
+> Eine Sonde, die private Adressen wie `http://10.0.0.5/health` prüfen soll, braucht `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonden lehnen private Adressen ab, bis Sie sie erlauben: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access). Wenn Sie keine passive Syslog- oder Flow-Erfassung auf Host-Ports benötigen, setzen Sie `PROBE_SYSLOG_RECEIVER_ENABLED=false` und `PROBE_NETFLOW_RECEIVER_ENABLED=false` (oder nutzen Sie das `/install/probe`-Skript Ihres Servers, das sie standardmäßig deaktiviert).
 
 ## Eine Sonde aktualisieren
 
@@ -333,8 +343,8 @@ Die Sonde liest ihre Einstellungen beim Start aus ihrer Umgebung: Ändern Sie ei
 
 | Variable | Standard | Was sie bewirkt |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Wie viele Stapel von Monitoren die Sonde gleichzeitig prüft. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Wie viele Monitore in einem Stapel sind. |
+| `PROBE_MONITORING_WORKERS` | `10` | Wie viele Stapel von Monitoren die Sonde gleichzeitig prüft. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Wie viele Monitore in einem Stapel sind. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Wiederholungen nach dem ersten Versuch einer fehlgeschlagenen Monitorprüfung, wenn ein Schritt keine eigene Anzahl setzt, also bis zu 4 Versuche. `0` schaltet Wiederholungen aus. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist für die Prüfung eines Monitors, nach der die Prüfung aufgegeben und im nächsten Zyklus wiederholt wird. Der Standard wächst, wenn das Zeitlimit für synthetische Skripte erhöht wird, damit ein Skript nie abgeschnitten wird. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Zeitlimit für Skripte synthetischer Monitore, in Millisekunden. |
@@ -354,6 +364,9 @@ Die Grenzen, in denen ein synthetischer Monitor läuft (wie viele gleichzeitig l
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Frist für jede Anfrage, die die Sonde an OneUptime sendet. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Für Anfragen an OneUptime, die länger dauern, eine Warnung protokollieren. |
 | `PROBE_HOST_IP_ADDRESSES` | keiner | Die IP-Adressen des Hosts, durch Kommas getrennt, für eine Sonde ohne Host-Netzwerk: bei jeder Meldung neben den eigenen Adressen der Sonde aufgelistet. Siehe [Die Sonde starten](#die-sonde-starten). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maximale Anzahl an Prüfergebnissen, die die Sonde in einer Batch-Anfrage an OneUptime bündelt, von 1 bis 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale Wartezeit in Millisekunden, bevor die Sonde einen Teil-Batch sendet, von 0 bis 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximale Anzahl ungesendeter Prüfergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 50000. |
 
 ### Netzwerk-Discovery
 
@@ -440,9 +453,11 @@ Auch auf der Serverseite von OneUptime wird eine Sondenanfrage protokolliert, di
 
 ### Eine Sonde ist im Rückstand
 
-Eine Sonde ist **Im Rückstand**, wenn ihre Monitore mehr als eine Minute über ihre Prüfzeit hinaus warten und deshalb seltener geprüft werden als eingestellt. Ihr **Status** in der Tabelle **Benutzerdefinierte Sonden** zeigt dann **Im Rückstand**, und ihre Seite nennt unter **Monitorprüfungen**, seit wann. Für die Sonden, die ein selbst gehostetes OneUptime selbst betreibt, steht es unter OneUptime-Zustand im Admin-Dashboard. Dasselbe gilt für die Netzwerkgeräte, die sie abfragt: Wenn sie mehr als eine Minute über ihre Abfragezeit hinaus warten, zeigt ihr **Status** ebenfalls **Im Rückstand**, und ihre Seite zeigt **Netzwerkgeräte-Abfragen** mit der Angabe, seit wann. Master-Administratoren werden benachrichtigt, wenn eine globale Sonde in Rückstand gerät, und ein [Sondenstatus-Monitor](/docs/monitor/probe-status-monitor) kann eine Warnung auslösen, wenn eine Ihrer Sonden in Rückstand gerät.
+Eine Sonde ist **Im Rückstand**, wenn ihre Monitore mehr als eine Minute über ihre Prüfzeit hinaus warten und deshalb seltener geprüft werden als eingestellt. Ihr **Status** in der Tabelle **Benutzerdefinierte Sonden** zeigt dann, wie weit sie im Rückstand ist, etwa 15 Minuten: so lange hat ihr am längsten wartender Monitor über seine Prüfzeit hinaus gewartet. Ihre Seite nennt unter **Monitorprüfungen** dasselbe, dazu seit wann. Für die Sonden, die ein selbst gehostetes OneUptime selbst betreibt, steht es auch unter OneUptime-Zustand im Admin-Dashboard, mit der Angabe, wie weit und seit wann. Dasselbe gilt für die Netzwerkgeräte, die sie abfragt: Wenn sie mehr als eine Minute über ihre Abfragezeit hinaus warten, zeigt ihr **Status** ebenfalls **Im Rückstand**, und ihre Seite zeigt **Netzwerkgeräte-Abfragen** mit der Angabe, wie weit und seit wann. Master-Administratoren werden benachrichtigt, wenn eine globale Sonde in Rückstand gerät, und ein [Sondenstatus-Monitor](/docs/monitor/probe-status-monitor) kann eine Warnung auslösen, wenn eine Ihrer Sonden in Rückstand gerät.
 
-Eine Sonde prüft bis zu `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` Monitore gleichzeitig, mit ihren Standardwerten 10, und fragt nach weiteren, sobald sie Platz hat. Sie gerät in Rückstand, wenn mehr Monitore fällig sind, als sie prüfen kann, etwa wenn viele ihrer Prüfungen bis zum Timeout laufen. So holt sie auf:
+Eine Sonde kann auch in Rückstand geraten, weil OneUptime ihr ihre Arbeit nicht übergibt: Die App-Replikate von OneUptime lehnen die meisten Arbeitsanfragen der Sonden als ausgelastet ab, und alle Sonden geraten zugleich in Rückstand. Ihre Seite sagt das dann, dazu seit wann, statt was an der Sonde zu ändern ist. An der Sonde muss nichts geändert werden, und sie holt auf, sobald OneUptime die Arbeit wieder verteilt. Bei einem selbst gehosteten OneUptime nennt OneUptime-Zustand im Admin-Dashboard diese App-Replikate und sagt, was zu tun ist, zuerst, sie neu zu starten. Master-Administratoren werden über ihre [Ausfallbenachrichtigungen](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen) benachrichtigt, und jedes dieser Replikate schreibt eine Zeile `Probe alarm:` in sein Log.
+
+Eine Sonde prüft bis zu `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` Monitore gleichzeitig, mit ihren Standardwerten 10, und fragt nach weiteren, sobald sie Platz hat. Sie fragt jede Minute zum selben Zeitpunkt nach ihren Monitoren, und wenn das Abarbeiten des Fälligen bis in die nächste Minute reicht, fragt sie von da an früher in der Minute, sodass ihre Monitore weiterhin jede Minute geprüft werden. Sie gerät in Rückstand, wenn mehr Monitore fällig sind, als sie prüfen kann, etwa wenn viele ihrer Prüfungen bis zum Timeout laufen. So holt sie auf:
 
 - Aktualisieren Sie die Sonde. Eine ältere Sonde fragt nur einmal pro Minute nach ihren Monitoren und prüft daher höchstens `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` Monitore pro Minute.
 - Lassen Sie sie mehr Monitore gleichzeitig prüfen: Erhöhen Sie `PROBE_MONITORING_WORKERS` und starten Sie die Sonde neu. Für die Sonden, die ein selbst gehostetes OneUptime betreibt, ist das `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` mit Docker Compose oder `monitoringWorkers` der Sonde in den Werten des Helm-Charts.

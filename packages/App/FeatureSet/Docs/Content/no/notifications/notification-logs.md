@@ -25,6 +25,8 @@ Hver status er et merke der fargen viser hvor meldingen er:
 
 Pek på en status, trykk på den, eller gå til den med Tab-tasten, så sier den hva den betyr og hva som kommer etterpå. **Vis statusmelding** i radens meny viser hva leverandøren svarte, som meldingens ID eller hvorfor den mislyktes. Filteret **Status** på hver fane viser hver status fanen kan vise, i den rekkefølgen en melding går gjennom dem.
 
+Kortet **Hvem fikk beskjed** i oversikten for en hendelse eller et varsel, resultatet av et testoppkall og dine **Vaktlogger** viser statusen til hver melding på samme måte, i de samme fargene: Et anrop som fortsatt ringer, står også der som **Ringer**, aldri som **Sendt**, en SMS som operatøren har levert, står som **Levert**, og en WhatsApp-melding som er åpnet, står som **Lest**. Under en melding som mislyktes eller ikke ble besvart, forteller kortet "Hvem fikk beskjed" og resultatet av et testoppkall på språket ditt hvorfor: hva feilkoden betyr og hva du kan gjøre, med koden lenket til Twilios side, eller hvordan anropet endte.
+
 ## SMS
 
 ```mermaid title="Statusene til en SMS, fra OneUptime til telefonen"
@@ -40,7 +42,7 @@ flowchart TB
 | **Sender** | OneUptime har gitt SMS-en til Twilio, som sender den videre til operatøren. |
 | **Sendt** | Operatøren har godtatt SMS-en. Den går til **Levert** eller **Ikke levert** så snart operatøren melder tilbake. |
 | **Levert** | Operatøren har bekreftet at SMS-en nådde telefonen. Det er den siste statusen for en SMS som kom frem. |
-| **Ikke levert** | Operatøren kunne ikke levere den. **Feilkode** forteller hvorfor: `30003` er en telefon som er avslått eller utenfor dekning, `30005` et nummer som ikke finnes, `30006` en fasttelefon, og `30007` en melding som operatøren filtrerte. |
+| **Ikke levert** | Operatøren kunne ikke levere den. **Feilkode** forteller hvorfor, og hva koden betyr. |
 | **Mislyktes** | Twilio kunne ikke sende den. **Feilkode** forteller hvorfor. |
 | **Feil** | Den ble ikke sendt, for eksempel fordi SMS er slått av for prosjektet, eller fordi Twilio avviste nummeret. **Vis statusmelding** forteller hvorfor. |
 | **For lav saldo** | Den ble ikke sendt: Prosjektets saldo var for lav til å betale for den. |
@@ -49,6 +51,33 @@ flowchart TB
 En SMS som serverens egen SMS- og anropsgateway tok imot, blir stående på **Sendt**, i grønt: Gatewayen melder ikke om levering, så det er dens siste status.
 
 Twilio melder hver endring til OneUptime så snart den skjer, signert med auth-tokenet til kontoen SMS-en gikk ut fra, og OneUptime avviser enhver melding som ikke kommer fra Twilio. Derfor må Twilio kunne nå serveren din: se [Twilio-integrasjon](/docs/self-hosted/twilio-integration).
+
+### Feilkoder
+
+Hver kode under **Feilkode** åpner Twilios side om koden, som viser hva som kan forårsake den. Under kodene en SMS oftest mislykkes med, forteller loggen på én linje hva de betyr, og kortet "Hvem fikk beskjed" og resultatet av et testoppkall forteller også hva du kan gjøre:
+
+| Kode | Hva det betyr | Hva du kan gjøre |
+| --- | --- | --- |
+| `20003` | Twilio godtok ikke påloggingsinformasjonen til kontoen. | Sjekk konto-SID og autentiseringstoken for Twilio-kontoen som ble brukt til sendingen. |
+| `21211` | Nummeret er ikke et gyldig telefonnummer. | Sjekk nummeret med landskode under varslingsmetodene til mottakeren. |
+| `21408` | Twilio-kontoen har ikke lov til å sende SMS til dette landet. | Tillat SMS til dette landet i de geografiske tillatelsene til Twilio-kontoen. |
+| `21606` | Avsendernummeret kan ikke sende SMS for denne Twilio-kontoen. | Send fra et nummer på Twilio-kontoen som kan sende SMS. |
+| `21608` | En Twilio-prøvekonto kan bare sende til numre som er verifisert i den. | Verifiser nummeret i Twilio-kontoen, eller oppgrader kontoen. |
+| `21610` | Mottakeren svarte STOP, så Twilio sender ikke lenger SMS til vedkommende fra dette nummeret. | Mottakeren kan svare START til avsendernummeret for å få SMS fra det igjen. |
+| `21612` | Avsendernummeret kan ikke nå dette nummeret. | Send fra et nummer som kan nå dette nummeret, for eksempel et fra samme land. |
+| `21614` | Nummeret er ikke et mobilnummer, men for eksempel en fasttelefon. | Bruk et mobilnummer for SMS, eller ring mottakeren. |
+| `30001` | For mange SMS-er ble sendt på én gang, og køen hos Twilio ble overfylt. | Prøv igjen om litt, eller send færre SMS-er om gangen. |
+| `30002` | Twilio-kontoen ble suspendert før SMS-en gikk ut. | Be Twilio om å gjenopprette kontoen. |
+| `30003` | Telefonen er avslått eller utenfor dekning. | Nå mottakeren på en annen måte, eller prøv igjen når telefonen er slått på igjen. |
+| `30004` | Nummeret er blokkert fra å motta SMS-en. | Be mottakeren om å oppheve blokkeringen av avsendernummeret, eller nå vedkommende på en annen måte. |
+| `30005` | Nummeret er ukjent og finnes kanskje ikke lenger. | Sjekk nummeret under varslingsmetodene til mottakeren. |
+| `30006` | Nummeret kan ikke motta SMS, for eksempel fordi det er en fasttelefon. | Bruk et mobilnummer for SMS, eller ring mottakeren. |
+| `30007` | Twilio eller operatøren filtrerte SMS-en som spam. | Registrer avsendernummeret hos Twilio for landet det sender til, så operatørene stoler på det. |
+| `30008` | Operatøren kunne ikke levere SMS-en og sa ikke hvorfor. | Prøv igjen. Hvis det fortsetter å feile, kontakt Twilio-support. |
+| `30032` | Det avsendende gratisnummeret er ikke verifisert ennå. | Verifiser gratisnummeret i Twilio-konsollen. |
+| `30034` | Avsendernummeret er ikke registrert for A2P 10DLC, som operatører i USA krever. | Registrer avsendernummeret for A2P 10DLC i Twilio-konsollen. |
+
+En kode som ikke er Twilios, som HTTP-statusen SMS- og anropsgatewayen din svarte med, vises som den er.
 
 ## Anrop
 

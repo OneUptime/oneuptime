@@ -6,9 +6,13 @@ import {
 import EventName from "../../Utils/EventName";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { getOffProductOfPath } from "../../Utils/ProjectProducts/ProductOfRoute";
+import {
+  getOffProductOfPath,
+  getProductsOfPath,
+} from "../../Utils/ProjectProducts/ProductOfRoute";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
+import ProductKey from "Common/Types/Product/ProductKey";
 import { ServerProductsOff } from "Common/Types/Product/ServerProducts";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -139,19 +143,52 @@ const isOfProductOff: (
   );
 };
 
-// The actions these gates allow, but those of a product off on the server.
+/*
+ * Whether an action belongs to a product hidden for this project (#11666):
+ * hiding a product removes its quick-create shortcut from Home while keeping
+ * its pages reachable via More products and Search.
+ */
+const isOfHiddenProduct: (
+  definition: QuickActionDefinition,
+  hiddenProducts: ReadonlyArray<ProductKey>,
+) => boolean = (
+  definition: QuickActionDefinition,
+  hiddenProducts: ReadonlyArray<ProductKey>,
+): boolean => {
+  if (hiddenProducts.length === 0) {
+    return false;
+  }
+
+  const route: Route | undefined = RouteMap[definition.pageMap];
+
+  if (!route) {
+    return false;
+  }
+
+  return getProductsOfPath(route.toString()).some(
+    (product: ProductKey): boolean => {
+      return hiddenProducts.includes(product);
+    },
+  );
+};
+
+// The actions these gates allow, excluding products off on the server or hidden.
 export const getHomeQuickActions: (
   gates: PaletteCreateActionGates,
   offOnServer?: ServerProductsOff,
+  hiddenProducts?: ReadonlyArray<ProductKey>,
 ) => HomeQuickActions = (
   gates: PaletteCreateActionGates,
   offOnServer: ServerProductsOff = {},
+  hiddenProducts: ReadonlyArray<ProductKey> = [],
 ): HomeQuickActions => {
   const isOffered: (definition: QuickActionDefinition) => boolean = (
     definition: QuickActionDefinition,
   ): boolean => {
     return (
-      definition.isAllowed(gates) && !isOfProductOff(definition, offOnServer)
+      definition.isAllowed(gates) &&
+      !isOfProductOff(definition, offOnServer) &&
+      !isOfHiddenProduct(definition, hiddenProducts)
     );
   };
 
@@ -196,6 +233,7 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
   const actions: HomeQuickActions = getHomeQuickActions(
     props.gates,
     products.answer.offOnServer || {},
+    products.answer.hidden || [],
   );
 
   const openSearch: () => void = (): void => {
@@ -326,6 +364,26 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
           className="max-sm:hidden sm:inline-flex"
         />
       </button>
+      <AppLink
+        to={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.HOME_CONNECT] as Route,
+        )}
+        onNavigateComplete={() => {
+          UiAnalytics.capture("dashboard/home/quick-action", {
+            projectId: props.projectId,
+            action: "connect-data-sources",
+          });
+        }}
+        className={ACTION_BUTTON_CLASS_NAME}
+        dataTestId="home-connect-button"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <Icon icon={IconProp.Link} className="h-4 w-4 flex-none" />
+          <span className="whitespace-nowrap">
+            {translator.translateText("Connect")}
+          </span>
+        </span>
+      </AppLink>
       {hasActions ? (
         <div
           data-testid="home-quick-actions"

@@ -1,19 +1,21 @@
-import { StatusPageApiInternalUrl } from "Common/Server/EnvironmentConfig";
+import StatusPageAPI, {
+  PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL,
+} from "Common/Server/API/StatusPageAPI";
 import { StatusPageApiRoute } from "Common/ServiceRoute";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
-import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
-import HTTPResponse from "Common/Types/API/HTTPResponse";
-import URL from "Common/Types/API/URL";
+import Response from "Common/Server/Utils/Response";
 import { JSONObject } from "Common/Types/JSON";
-import API from "Common/Utils/API";
+import ObjectID from "Common/Types/ObjectID";
 import applyStatusPageRobotsHeader from "Common/Server/Utils/StatusPageSearchEngineIndexing";
 import applyPublicPageNotFound, {
   PUBLIC_PAGE_NOT_FOUND,
   PublicPageNotFound,
 } from "Common/Server/Utils/PublicPageNotFound";
-import StatusPageRssFeed from "Common/Server/Utils/StatusPage/StatusPageRssFeed";
+import StatusPageRssFeed, {
+  StatusPageRssShownLists,
+} from "Common/Server/Utils/StatusPage/StatusPageRssFeed";
 import {
   SEARCH_ENGINE_INDEXING_FLAG_NAME,
   isSearchEngineIndexingAllowed,
@@ -23,6 +25,7 @@ import StatusPageTheme, {
   parseStatusPageTheme,
   STATUS_PAGE_THEME_COLUMN,
 } from "Common/Types/StatusPage/StatusPageTheme";
+import { createHash } from "crypto";
 
 export interface StatusPageData {
   id: string;
@@ -104,44 +107,36 @@ export const getStatusPageData: (
       "Status Page lets you see real-time information about the status of our services.";
 
     /*
-     * The /seo API resolves an id or a custom domain, so preview URLs
-     * (/status-page/:statusPageId) go through it too, for the page's title
-     * and description. A preview URL is never indexed whatever the owner's
-     * setting says, so the lookup does not decide that for it.
+     * Direct in-process cached lookup via StatusPageAPI (no HTTP self-loopback
+     * inside the combined App container). Resolves an id or a custom domain
+     * through the same BlockedProjectStatusPages and seoCache path as /seo.
      */
     logger.debug(
-      `Pinging the API with statusPageIdOrDomain: ${statusPageIdOrDomain}`,
+      `Reading status page SEO in-process for statusPageIdOrDomain: ${statusPageIdOrDomain}`,
       { service: "frontend" },
     );
-    const response: HTTPErrorResponse | HTTPResponse<JSONObject> =
-      await API.get({
-        url: URL.fromString(StatusPageApiInternalUrl.toString()).addRoute(
-          `/seo/${statusPageIdOrDomain}`,
-        ),
-      });
 
     let seoData: JSONObject | null = null;
+
+    const seoResult:
+      | { status: "ok"; data: JSONObject; statusPageId: ObjectID }
+      | { status: "not_found" }
+      | { status: "error" } =
+      await StatusPageAPI.getSeoByIdOrDomain(statusPageIdOrDomain);
 
     /*
      * Not found is an answer, not a failed lookup: the page is served as not
      * found, on a preview URL too, where the id alone could render it.
      */
-    if (response instanceof HTTPErrorResponse && response.statusCode === 404) {
+    if (seoResult.status === "not_found") {
       logger.debug("The status page API knows no such page", {
         service: "frontend",
       });
       return PUBLIC_PAGE_NOT_FOUND;
     }
 
-    if (response instanceof HTTPErrorResponse) {
-      logger.debug(`Received error response from API: ${response}`, {
-        service: "frontend",
-      });
-    } else {
-      logger.debug("Successfully received response from API", {
-        service: "frontend",
-      });
-      seoData = response.data || null;
+    if (seoResult.status === "ok") {
+      seoData = seoResult.data || null;
     }
 
     if (isPreview) {
@@ -223,19 +218,86 @@ export const handleRSS: (
       ? `${req.protocol}://${req.get("host")}/status-page/${statusPageId}`
       : `${req.protocol}://${req.get("host")}`;
 
+    const feedUrl: string = `${req.protocol}://${req.get("host")}${req.path}`;
+
     /*
      * The page's incidents, announcements and scheduled maintenance, read
-     * as the reader may read them and dated as the page dates them
-     * (StatusPageRssFeed).
+     * directly in-process via StatusPageAPI's cached list readers (zero HTTP
+     * self-loopback) and dated as the page dates them (StatusPageRssFeed).
      */
-    const rssXml: string = await StatusPageRssFeed.build({
+    const renderFeedWithLists: (lists: StatusPageRssShownLists) => string = (
+      lists: StatusPageRssShownLists,
+    ): string => {
+      return StatusPageRssFeed.render({
+        title: title,
+        description: description,
+        baseUrl: baseUrl,
+        feedUrl: feedUrl,
+        items: StatusPageRssFeed.buildItems({
+          lists: lists,
+          baseUrl: baseUrl,
+        }),
+      });
+    };
+
+    let rssXml: string;
+    let etag: string | null = null;
+    let isPublicCacheable: boolean = false;
+
+    const shown: {
+      lists: StatusPageRssShownLists;
+      isPublicCacheable: boolean;
+    } = await StatusPageAPI.getRssShownLists({
       req: req,
-      statusPageId: statusPageId,
-      title: title,
-      description: description,
-      baseUrl: baseUrl,
-      feedUrl: `${req.protocol}://${req.get("host")}${req.path}`,
+      statusPageId: ObjectID.isValidUUID(statusPageId)
+        ? new ObjectID(statusPageId)
+        : statusPageId,
     });
+
+    isPublicCacheable =
+      shown.isPublicCacheable && ObjectID.isValidUUID(statusPageId);
+
+    if (isPublicCacheable) {
+      const pageObjectId: ObjectID = new ObjectID(statusPageId);
+      const variant: string = createHash("sha256")
+        .update(`${baseUrl}|${feedUrl}|${title}|${description}`, "utf8")
+        .digest("hex")
+        .slice(0, 16);
+
+      const cached: { xml: string; etag: string } =
+        await StatusPageAPI.getCachedPublicRssXml({
+          statusPageId: pageObjectId,
+          variant: variant,
+          render: async (): Promise<string> => {
+            return renderFeedWithLists(shown.lists);
+          },
+        });
+
+      rssXml = cached.xml;
+      etag = cached.etag;
+    } else {
+      rssXml = renderFeedWithLists(shown.lists);
+    }
+
+    if (isPublicCacheable && etag) {
+      if (typeof res.removeHeader === "function") {
+        res.removeHeader("Pragma");
+        res.removeHeader("Expires");
+      }
+      res.set("Cache-Control", PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL);
+      res.set("ETag", etag);
+
+      if (Response.isETagMatched(req, etag)) {
+        if (typeof res.end === "function") {
+          res.status(304).end();
+        } else {
+          res.status(304).send("");
+        }
+        return;
+      }
+    } else {
+      res.set("Cache-Control", "no-store, no-cache, must-revalidate");
+    }
 
     res.set("Content-Type", "application/rss+xml");
     res.send(rssXml);

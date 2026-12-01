@@ -578,6 +578,7 @@ async function notifyOwnersOfStateChange(data: {
             OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
               date: alertStateTimeline.createdAt!,
               timezones: user.timezone ? [user.timezone] : [],
+              use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
             }),
           alertSeverity: alert.alertSeverity!.name!,
           ...EmailColorUtil.getTemplateVariables(

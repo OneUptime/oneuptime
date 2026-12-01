@@ -45,11 +45,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  *
  * Because a form lets people outside the team page on-call and schedule
  * maintenance, building one takes the project's owners and admins, or the
- * Form permissions given on purpose - not a domain's member tier. A form
- * that creates alerts takes permission to create alerts too (FormService,
- * #10760). Everyone who can read incidents, alerts or scheduled
- * maintenance can read forms, and so their links: a link is meant to be
- * passed around.
+ * Form permissions given on purpose - not a domain's member tier. Setting
+ * a form up also takes permission to create the kind of record it creates
+ * (FormService, #10760, #10943). Everyone who can read incidents, alerts or
+ * scheduled maintenance can read forms, and so their links: a link is meant
+ * to be passed around.
  *
  * The link is /accounts/form/<shareKey>. shareKey is minted by FormService
  * on create - never taken from the request - and form editors can replace it
@@ -276,7 +276,7 @@ export default class Form extends BaseModel {
     allowedValues: Object.values(FormTargetType),
     title: "Creates",
     description:
-      "What each submission creates: Incident, Alert, or ScheduledMaintenance (a maintenance event). A form that creates alerts takes permission to create alerts to set up.",
+      "What each submission creates: Incident, Alert, or ScheduledMaintenance (a maintenance event). Setting up a form also takes permission to create the kind of record it creates.",
     defaultValue: DEFAULT_FORM_TARGET_TYPE,
     example: FormTargetType.Incident,
   })
@@ -418,6 +418,37 @@ export default class Form extends BaseModel {
     type: ColumnType.Markdown,
   })
   public successMessage?: string = undefined;
+
+  /*
+   * Follow-ups (Common/Types/Form/FormFollowUp): the person who submits the
+   * form is emailed a private link to what they sent, reads its state and
+   * its conversation with the team on the form's page, writes to the team
+   * there and adds others to follow it; a responder answers from the
+   * record's page. On for a new form; the forms made before follow-ups
+   * existed were left off by the migration that added them, since their
+   * submitters were told nothing would be sent to them.
+   */
+  @ColumnAccessControl({
+    create: [...CREATE_PERMISSIONS],
+    read: [...READ_PERMISSIONS],
+    update: [...UPDATE_PERMISSIONS],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Boolean,
+    title: "Follow-Ups",
+    description:
+      "Whether the people who submit the form can follow what they sent: they are emailed a private link to it, can read its state and write to your team there, and can add others; your team replies from the record's page.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public enableFollowUps?: boolean = undefined;
 
   @ColumnAccessControl({
     create: [...CREATE_PERMISSIONS],

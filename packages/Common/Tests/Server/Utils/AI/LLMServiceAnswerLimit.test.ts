@@ -189,19 +189,56 @@ async function startProvider(): Promise<{
 async function completionError(
   config: LLMProviderConfig,
   retries: number = 2,
+  timeoutInMs: number = 20000,
 ): Promise<Error> {
   try {
     await LLMService.getCompletion({
       llmProviderConfig: config,
       messages: [{ role: "user", content: "hi" }],
       requestRetries: retries,
-      requestTimeoutInMs: 20000,
+      requestTimeoutInMs: timeoutInMs,
     });
   } catch (error) {
     return error as Error;
   }
 
   throw new Error("The completion succeeded.");
+}
+
+/*
+ * A handler that sends 200 OK headers right away and then trickles one byte
+ * every `intervalInMs`, forever — never idle long enough for an idle socket
+ * timeout, and far too small to ever hit the 16 MB byte limit (#8970).
+ */
+function answerByTrickleForever(stream: Stream, intervalInMs: number = 40) {
+  let markClosed: () => void = (): void => {};
+  stream.closed = new Promise<void>((resolve: () => void) => {
+    markClosed = resolve;
+  });
+
+  return (
+    _request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): void => {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.write('{"choices":[{"message":{"content":"');
+    stream.bytesWritten += 35;
+
+    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+      if (response.destroyed || response.writableEnded) {
+        clearInterval(timer);
+        return;
+      }
+
+      response.write("a");
+      stream.bytesWritten += 1;
+    }, intervalInMs);
+
+    response.on("close", () => {
+      clearInterval(timer);
+      markClosed();
+    });
+  };
 }
 
 function expectNoAddress(message: string, server: LocalHttpServer): void {
@@ -392,5 +429,179 @@ describe("Test LLM Provider says what happened", () => {
     );
 
     expect(text.startsWith(`${subject} was larger than 16\u00A0MB`)).toBe(true);
+  });
+});
+
+/*
+ * AN ANSWER THAT TRICKLES PAST THE RESPONSE TIMEOUT IS CUT OFF (#8970).
+ *
+ * Axios's `timeout` is a wall-clock deadline only until response headers
+ * arrive, and an idle socket timeout after that. Without a per-attempt hard
+ * deadline, a server that writes headers immediately and then one byte every
+ * few seconds could hold a request open for days without ever hitting the
+ * 16 MB cap.
+ */
+describe("an answer that trickles past the Response Timeout (#8970)", () => {
+  test.each(PROVIDERS)(
+    "$name: fails with a sentence after one attempt and closes the connection",
+    async (provider: ProviderCase) => {
+      const { server, origin } = await startProvider();
+      const stream: Stream = { bytesWritten: 0, closed: Promise.resolve() };
+      server.handler = answerByTrickleForever(stream, 40);
+
+      const startedAt: number = Date.now();
+      const error: Error = await completionError(
+        provider.config(origin),
+        2,
+        1000,
+      );
+      const elapsedInMs: number = Date.now() - startedAt;
+
+      expect(error).toBeInstanceOf(APIException);
+      expect(error.message).toBe(
+        `${provider.providerName} API request failed: the LLM provider did not finish answering within 1 second.`,
+      );
+      expectNoAddress(error.message, server);
+      expect(elapsedInMs).toBeLessThan(3000);
+      expect(server.requests).toHaveLength(1);
+
+      await stream.closed;
+      expect(stream.bytesWritten).toBeGreaterThan(35);
+    },
+  );
+
+  test("reports whole seconds cleanly when the timeout is at least one second, and Test LLM Provider formats it without the address", async () => {
+    const { server, origin } = await startProvider();
+    const stream: Stream = { bytesWritten: 0, closed: Promise.resolve() };
+    server.handler = answerByTrickleForever(stream, 100);
+
+    const error: Error = await completionError(
+      PROVIDERS[0]!.config(origin),
+      1,
+      1000,
+    );
+
+    expect(error).toBeInstanceOf(APIException);
+    expect(error.message).toBe(
+      "OpenAICompatible API request failed: the LLM provider did not finish answering within 1 second.",
+    );
+    expectNoAddress(error.message, server);
+
+    const described: string = LlmProviderTestFailure.describe(
+      error,
+      LlmType.OpenAICompatible,
+    );
+    expect(described).toContain(
+      "the LLM provider did not finish answering within 1 second",
+    );
+    expectNoAddress(described, server);
+
+    await stream.closed;
+  });
+
+  test("a slow trickling answer that finishes inside the Response Timeout completes", async () => {
+    const { server, origin } = await startProvider();
+    const body: string = openAiCompletionOfSize(256);
+
+    server.handler = (
+      _request: http.IncomingMessage,
+      response: http.ServerResponse,
+    ): void => {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      let offset: number = 0;
+      const chunkSize: number = 64;
+
+      const timer: ReturnType<typeof setInterval> = setInterval(() => {
+        if (response.destroyed || response.writableEnded) {
+          clearInterval(timer);
+          return;
+        }
+
+        const next: string = body.slice(offset, offset + chunkSize);
+        offset += chunkSize;
+
+        if (offset >= body.length) {
+          clearInterval(timer);
+          response.end(next);
+          return;
+        }
+
+        response.write(next);
+      }, 40);
+
+      response.on("close", () => {
+        clearInterval(timer);
+      });
+    };
+
+    const completion: LLMCompletionResponse = await LLMService.getCompletion({
+      llmProviderConfig: PROVIDERS[0]!.config(origin),
+      messages: [{ role: "user", content: "hi" }],
+      requestRetries: 0,
+      requestTimeoutInMs: 2000,
+    });
+
+    expect(completion.content).toMatch(/^a+$/);
+  });
+
+  test("a trickling models list is cut off too when Model Name is left blank", async () => {
+    LLMService.clearServedModelCache();
+    const { server, origin } = await startProvider();
+    const stream: Stream = { bytesWritten: 0, closed: Promise.resolve() };
+    server.handler = answerByTrickleForever(stream, 40);
+
+    const error: Error = await completionError(
+      {
+        llmType: LlmType.OpenAICompatible,
+        baseUrl: `${origin}/v1`,
+      },
+      1,
+      1000,
+    );
+
+    expect(error).toBeInstanceOf(APIException);
+    expect(error.message).toBe(
+      "OpenAICompatible API request failed: the LLM provider did not finish answering within 1 second.",
+    );
+    expectNoAddress(error.message, server);
+    expect(
+      server.requests.map((request: { url: string }) => {
+        return request.url;
+      }),
+    ).toEqual(["/v1/models"]);
+    await stream.closed;
+  });
+
+  test("a silent provider that never sends headers still fails with 'did not respond'", async () => {
+    const { server, origin } = await startProvider();
+    const timers: Array<http.ServerResponse> = [];
+
+    server.handler = (
+      _request: http.IncomingMessage,
+      response: http.ServerResponse,
+    ): void => {
+      // Never write headers.
+      timers.push(response);
+    };
+
+    try {
+      const error: Error = await completionError(
+        PROVIDERS[0]!.config(origin),
+        0,
+        250,
+      );
+
+      expect(error).toBeInstanceOf(APIException);
+      expect(error.message).toBe(
+        "OpenAICompatible API request failed: the LLM provider did not respond within 250 ms.",
+      );
+      expectNoAddress(error.message, server);
+    } finally {
+      for (const response of timers) {
+        if (!response.destroyed) {
+          response.destroy();
+        }
+      }
+    }
   });
 });

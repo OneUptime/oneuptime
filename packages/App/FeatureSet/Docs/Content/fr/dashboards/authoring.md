@@ -37,11 +37,13 @@ Les modèles, selon la catégorie sous laquelle le sélecteur les range :
 
 | Catégorie | Modèles |
 | --- | --- |
-| Surveillance et APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Surveillance et APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Réponse aux incidents | Incident Dashboard, Alert Dashboard |
 | Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recommandés** contient Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard et Metrics Dashboard. Un modèle est un point de départ, pas un lien : une fois le tableau de bord créé, modifiez-le comme vous voulez. Le modèle ne le met plus à jour ensuite.
+
+Chaque modèle d'infrastructure n'affiche que son propre genre de ressource, par le [Type de ressource](/docs/dashboards/variables#telemetry-attribute) de sa variable : un Docker Swarm Dashboard dans un projet sans swarm reste vide, et le dit, plutôt que d'afficher les conteneurs et les journaux de tout le reste.
 
 ## Modifier et enregistrer
 
@@ -78,7 +80,7 @@ Cliquez dessus. Le widget se place au premier emplacement libre de la grille qui
 
 ### Définir ce qu'il affiche
 
-La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Terminé**.
+La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Appliquer** pour conserver vos modifications ou sur **Annuler** pour annuler les modifications de ce widget.
 
 ### Le mettre en place
 

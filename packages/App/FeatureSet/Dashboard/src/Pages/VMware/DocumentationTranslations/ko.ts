@@ -54,8 +54,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 변수 | 필수 | 설명 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 예 | OneUptime 인스턴스의 URL(예: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | 텔레메트리 수집 키, 1단계에서 선택한 키 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 예 | 텔레메트리 수집 키, 1단계에서 선택한 키 |",
   "| `VMWARE_VCENTER_NAME` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the `vmware.vcenter.name` resource attribute. Keep it stable — changing it registers a new vCenter (default: `vmware-vcenter`) |":
     "| `VMWARE_VCENTER_NAME` | 예 | 이 vCenter가 OneUptime에 등록되는 이름. 모든 메트릭에 `vmware.vcenter.name` 리소스 속성으로 찍힙니다. 바꾸지 마세요. 바꾸면 새 vCenter로 등록됩니다(기본값: `vmware-vcenter`) |",
   "| `VCENTER_ENDPOINT` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** `/sdk`, e.g. `https://vcsa.example.com` |":
@@ -93,7 +93,7 @@ const TRANSLATION: SetupGuideTranslation = {
   "| **Resource pool** | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `.memory.usage{type}` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted{type}` |":
     "| **리소스 풀** | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `.memory.usage{type}` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted{type}` |",
   "Datapoint attributes (`{...}` above) are what you filter and group by in monitor criteria: `direction` (`read`/`write`, `transmitted`/`received`), `disk_state` (`available`/`used`), `status` (`red`/`yellow`/`green`/`gray`), `effective` (`true`/`false`), `power_state` (`on`/`off`/`standby`/`suspended`/`unknown`), `object` (the NIC or disk instance), `cpu_reservation_type` (`total`/`used`) and `type`. In OneUptime, resource attributes are `resource.`-prefixed (`resource.vcenter.host.name`) and datapoint attributes are bare (`disk_state`). Units are the receiver's own: MHz for CPU usage and capacity, `%` for utilization and CPU readiness, MiB for host/VM/resource-pool memory, bytes for cluster and datacenter memory and all disk space, `ms` for disk latency and `µs` for vSAN latency.":
-    "데이터 포인트 속성(위의 `{...}`)은 모니터 조건에서 필터링하고 그룹화하는 기준입니다: `direction`(`read`/`write`, `transmitted`/`received`), `disk_state`(`available`/`used`), `status`(`red`/`yellow`/`green`/`gray`), `effective`(`true`/`false`), `power_state`(`on`/`off`/`standby`/`suspended`/`unknown`), `object`(NIC 또는 디스크 인스턴스), `cpu_reservation_type`(`total`/`used`), `type`. OneUptime에서 리소스 속성에는 `resource.` 접두사가 붙고(`resource.vcenter.host.name`) 데이터 포인트 속성은 접두사 없이 씁니다(`disk_state`). 단위는 리시버 고유의 것으로, CPU 사용량과 용량은 MHz, 사용률과 CPU 준비 상태는 `%`, 호스트·VM·리소스 풀 메모리는 MiB, 클러스터와 데이터센터 메모리 및 모든 디스크 공간은 바이트, 디스크 지연 시간은 `ms`, vSAN 지연 시간은 `µs`입니다.",
+    "데이터 포인트 속성(위의 `{...}`)은 모니터 기준에서 필터링하고 그룹화하는 대상입니다: `direction`(`read`/`write`, `transmitted`/`received`), `disk_state`(`available`/`used`), `status`(`red`/`yellow`/`green`/`gray`), `effective`(`true`/`false`), `power_state`(`on`/`off`/`standby`/`suspended`/`unknown`), `object`(NIC 또는 디스크 인스턴스), `cpu_reservation_type`(`total`/`used`), `type`. OneUptime에서 리소스 속성에는 `resource.` 접두사가 붙고(`resource.vcenter.host.name`) 데이터 포인트 속성은 접두사 없이 씁니다(`disk_state`). 단위는 리시버 고유의 것으로, CPU 사용량과 용량은 MHz, 사용률과 CPU 준비 상태는 `%`, 호스트·VM·리소스 풀 메모리는 MiB, 클러스터와 데이터센터 메모리 및 모든 디스크 공간은 바이트, 디스크 지연 시간은 `ms`, vSAN 지연 시간은 `µs`입니다.",
   "The receiver does not export a per-VM power-state metric. Instead it emits `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is *powered on*; one that reported only memory and disk usage is *powered off* (or suspended — vSphere does not tell them apart here). This inference reads a whole collection at a time, which is why the shipped `batch` processor has a large `send_batch_size` and deliberately no `send_batch_max_size`: a collection split across two exports would zero inventory counts and flip VMs to off. Keep the batch settings as shipped.":
     "리시버는 VM별 전원 상태 메트릭을 내보내지 않습니다. 대신 `vcenter.vm.cpu.*`를 **전원이 켜진 VM에 대해서만** 내보내므로, OneUptime은 각 수집에 도착한 내용으로 상태를 추론합니다. CPU 메트릭을 보고한 VM은 *켜짐*, 메모리와 디스크 사용량만 보고한 VM은 *꺼짐*(또는 일시 중단. vSphere는 여기서 둘을 구분하지 않습니다)입니다. 이 추론은 한 번의 수집 전체를 한꺼번에 읽기 때문에, 함께 제공되는 `batch` 프로세서는 `send_batch_size`가 크고 의도적으로 `send_batch_max_size`가 없습니다. 한 번의 수집이 두 번의 내보내기로 나뉘면 인벤토리 수가 0이 되고 VM이 꺼짐으로 바뀝니다. batch 설정은 제공된 그대로 두세요.",
   "By default the agent ships **metrics only** — the Logs tab of the vCenter dashboard stays empty until you enable a log receiver. The shipped config contains a commented-out `syslog` receiver pair (TCP and UDP on port 5514, RFC 3164 — ESXi's native format) wired to a commented `logs` pipeline that stamps `vmware.vcenter.name` so the logs land on this vCenter.":
@@ -182,8 +182,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `VCENTER_INSECURE_SKIP_VERIFY=true`는 vCenter의 기본 자체 서명(VMCA) 인증서를 받아들입니다.",
   "It holds a password, so make it private, then start the agent:":
     "비밀번호가 들어 있으므로 파일을 비공개로 만든 다음 에이전트를 시작하세요:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "에이전트는 `docker-compose.yml` 옆의 `.env` 파일에서 이 값들을 읽습니다. 값을 바꾼 뒤에는 `docker-compose.yml`이 있는 폴더에서 `docker compose up -d`로 적용하세요.",
   "| `VCENTER_PASSWORD` | Yes | That user's password. If it contains `$`, `#`, spaces or quotes, single-quote it in `.env` — see **vCenter rejects the login** under Troubleshooting |":
@@ -273,6 +273,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "vCenter의 식별 이름은 `VMWARE_VCENTER_NAME`에서 오며, 모든 메트릭에 `vmware.vcenter.name`으로 찍힙니다. `/opt/oneuptime-vmware-agent/.env`에서 고치고 `sudo systemctl restart oneuptime-vmware-agent`로 적용하세요. 새 이름을 쓰면 새 vCenter로 등록된다는 점에 유의하세요.",
   "The vCenter identity comes from `VMWARE_VCENTER_NAME`, stamped on every metric as `vmware.vcenter.name`. This vCenter is **`vcenter-1`**. Fix it in `/opt/oneuptime-vmware-agent/.env` and apply it with `sudo systemctl restart oneuptime-vmware-agent` — note that a new name registers a new vCenter.":
     "vCenter의 식별 이름은 `VMWARE_VCENTER_NAME`에서 오며, 모든 메트릭에 `vmware.vcenter.name`으로 찍힙니다. 이 vCenter의 이름은 **`vcenter-1`** 입니다. `/opt/oneuptime-vmware-agent/.env`에서 고치고 `sudo systemctl restart oneuptime-vmware-agent`로 적용하세요. 새 이름을 쓰면 새 vCenter로 등록된다는 점에 유의하세요.",
+  "| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-vmware-agent`). A second vCenter's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `VMWARE_AGENT_CONTAINER_NAME` | 아니요 | 컬렉터의 컨테이너 이름(기본값: `oneuptime-vmware-agent`). 같은 머신에 있는 두 번째 vCenter의 에이전트에는 고유한 이름이 필요합니다. 설치 스크립트는 이 값을 설정하지 않으면 새 에이전트의 컨테이너 이름을 폴더 이름을 따서 짓고, 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-vmware-ai-agent`). The install script names a second vCenter's AI agent after its collector (`oneuptime-vmware-ai-agent-vcenter2` beside `oneuptime-vmware-agent-vcenter2`) unless you set it, and keeps it when you run the script again |":
+    "| `VMWARE_AI_AGENT_CONTAINER_NAME` | 아니요 | AI 에이전트의 컨테이너 이름(기본값: `oneuptime-vmware-ai-agent`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 vCenter의 AI 에이전트 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-vmware-ai-agent-vcenter2`, 컬렉터 `oneuptime-vmware-agent-vcenter2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "One agent reads one vCenter. For a second vCenter, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "에이전트 하나는 vCenter 하나를 읽습니다. 두 번째 vCenter에는 별도 폴더에 고유한 컨테이너 이름으로 두 번째 에이전트를 설치하세요. 두 컨테이너는 이름을 공유할 수 없습니다:",
+  "The script names the containers after the folder, such as `oneuptime-vmware-agent-vcenter2`, unless you set their variables, such as `VMWARE_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "변수(예: `VMWARE_AGENT_CONTAINER_NAME`)를 설정하지 않으면 스크립트가 폴더 이름을 따서 컨테이너 이름을 짓습니다(예: `oneuptime-vmware-agent-vcenter2`). 스크립트는 그 이름을 해당 에이전트의 `.env`에 보관하므로, 같은 `INSTALL_DIR`로 스크립트를 다시 실행해 에이전트를 업그레이드해도 이름이 유지되며, `docker-compose.yml`에서 `container_name`을 직접 수정한 적이 있는 에이전트도 그 이름을 유지합니다.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "폴더마다 고유한 이름을 붙이세요. Docker Compose는 폴더 이름만으로 프로젝트 이름을 짓기 때문에, 스크립트는 다른 곳에서 이미 에이전트를 실행 중인 폴더와 같은 이름의 폴더를 거부합니다. 진단 스크립트에는 `-d`로 폴더를 넘기세요.",
+  "| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-vmware-agent`). A second vCenter's agent on the same machine needs one of its own |":
+    "| `VMWARE_AGENT_CONTAINER_NAME` | 아니요 | 컬렉터의 컨테이너 이름(기본값: `oneuptime-vmware-agent`). 같은 머신에 있는 두 번째 vCenter의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-vmware-ai-agent`). A second vCenter's agent on the same machine needs one of its own |":
+    "| `VMWARE_AI_AGENT_CONTAINER_NAME` | 아니요 | AI 에이전트의 컨테이너 이름(기본값: `oneuptime-vmware-ai-agent`). 같은 머신에 있는 두 번째 vCenter의 에이전트에는 고유한 이름이 필요합니다 |",
+  "One agent reads one vCenter. For a second vCenter, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "에이전트 하나는 vCenter 하나를 읽습니다. 두 번째 vCenter에는 별도 폴더에 고유한 컨테이너 이름으로 두 번째 에이전트를 구성하세요. 두 컨테이너는 이름을 공유할 수 없습니다. 이름은 그 에이전트의 `.env`에 설정하세요:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "폴더마다 고유한 이름을 붙이세요. Docker Compose는 폴더 이름만으로 프로젝트 이름을 짓기 때문에, 같은 이름의 두 번째 폴더는 첫 번째 에이전트의 컨테이너를 대체합니다. 이름은 `docker-compose.yml`에 넣지 마세요. 업그레이드가 이 파일을 대체합니다.",
 };
 
 export default TRANSLATION;

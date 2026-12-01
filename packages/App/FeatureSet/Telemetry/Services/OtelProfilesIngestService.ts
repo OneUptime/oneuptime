@@ -1,4 +1,6 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import {
   TelemetryServiceMetadata,
   getScalarEntityKeyColumns,
@@ -264,15 +266,15 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
 
       if (!resourceProfiles || !Array.isArray(resourceProfiles)) {
         /*
-         * Nothing to ingest. Reached when the out-of-band body was lost
-         * (TTL elapsed before the worker ran — decodeFromQueue returns {})
-         * or the payload genuinely carried no resourceProfiles. Skip, do NOT
+         * Nothing to ingest: the payload carried no resourceProfiles (a
+         * body that expired before the worker ran fails its job
+         * instead, with TelemetryBodyMissingError). Skip, do NOT
          * throw: this runs in the worker after the 200 was already sent, so
          * throwing only burns retries (the body won't reappear) and masks
          * the real first-attempt error behind "Invalid resourceProfiles format".
          */
         logger.warn(
-          "No resourceProfiles to ingest (empty or lost body); skipping batch.",
+          "No resourceProfiles to ingest (empty body); skipping batch.",
         );
         logger.warn(getLogAttributesFromRequest(req as RequestLike));
         return;
@@ -335,55 +337,62 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
             );
 
           /*
-           * Auto-discover host / docker host / k8s cluster from
-           * resource attributes. The eBPF profiler is a host-level
-           * agent, so most batches without an explicit service.name
-           * carry a host signal and need to land on the Host row
-           * rather than synthesising a phantom `host/<name>` Service.
+           * Auto-discover host / docker host / k8s cluster / serverless /
+           * cloud / RUM from resource attributes. Run all six independent
+           * discoveries concurrently first, then resolve Host with the
+           * discovered container/cluster IDs (2 waves instead of 7 serial
+           * round-trips).
            */
-          const kubernetesClusterId: ObjectID | null =
-            await this.autoDiscoverKubernetesCluster({
-              projectId: (req as TelemetryRequest).projectId,
+          const reqProjectId: ObjectID = (req as TelemetryRequest).projectId;
+          const [
+            kubernetesClusterId,
+            dockerHostId,
+            podmanHostId,
+            serverlessFunctionId,
+            cloudResourceId,
+            rumApplicationId,
+          ]: [
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+          ] = await Promise.all([
+            this.autoDiscoverKubernetesCluster({
+              projectId: reqProjectId,
               attributes: resourceAttributes_raw,
-            });
-
-          const dockerHostId: ObjectID | null =
-            await this.autoDiscoverDockerHost({
-              projectId: (req as TelemetryRequest).projectId,
+            }),
+            this.autoDiscoverDockerHost({
+              projectId: reqProjectId,
               attributes: resourceAttributes_raw,
-            });
-
-          const podmanHostId: ObjectID | null =
-            await this.autoDiscoverPodmanHost({
-              projectId: (req as TelemetryRequest).projectId,
+            }),
+            this.autoDiscoverPodmanHost({
+              projectId: reqProjectId,
               attributes: resourceAttributes_raw,
-            });
+            }),
+            this.autoDiscoverServerless({
+              projectId: reqProjectId,
+              attributes: resourceAttributes_raw,
+            }),
+            this.autoDiscoverCloudResource({
+              projectId: reqProjectId,
+              attributes: resourceAttributes_raw,
+              signal: CloudAppTelemetrySignal.Profiles,
+            }),
+            this.autoDiscoverRum({
+              projectId: reqProjectId,
+              attributes: resourceAttributes_raw,
+            }),
+          ]);
 
           const hostId: ObjectID | null = await this.autoDiscoverHost({
-            projectId: (req as TelemetryRequest).projectId,
+            projectId: reqProjectId,
             attributes: resourceAttributes_raw,
             hasInfraSignal: false,
             dockerHostId,
             podmanHostId,
             kubernetesClusterId,
-          });
-
-          const serverlessFunctionId: ObjectID | null =
-            await this.autoDiscoverServerless({
-              projectId: (req as TelemetryRequest).projectId,
-              attributes: resourceAttributes_raw,
-            });
-
-          const cloudResourceId: ObjectID | null =
-            await this.autoDiscoverCloudResource({
-              projectId: (req as TelemetryRequest).projectId,
-              attributes: resourceAttributes_raw,
-              signal: CloudAppTelemetrySignal.Profiles,
-            });
-
-          const rumApplicationId: ObjectID | null = await this.autoDiscoverRum({
-            projectId: (req as TelemetryRequest).projectId,
-            attributes: resourceAttributes_raw,
           });
 
           const resolvedServiceMetadata: TelemetryServiceMetadata =
@@ -644,6 +653,25 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
                   let firstSampleTraceId: string = "";
                   let firstSampleSpanId: string = "";
 
+                  /*
+                   * Memoize resolved stack frames and their SHA-256 hash per
+                   * profile: CPU and memory profiles routinely emit thousands
+                   * of samples referencing the same few dozen unique stacks,
+                   * so caching avoids redundant location/function table walks
+                   * and repeated SHA-256 hashing.
+                   */
+                  type CachedResolvedStack = {
+                    frames: Array<string>;
+                    frameTypes: Array<string>;
+                    stacktraceHash: string;
+                  };
+                  const stackIndexCache: Map<number, CachedResolvedStack> =
+                    new Map();
+                  const legacyStackRangeCache: Map<
+                    string,
+                    CachedResolvedStack
+                  > = new Map();
+
                   for (const sample of samples) {
                     try {
                       if (eventLoopBudget.isSpent()) {
@@ -652,22 +680,65 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
 
                       const sampleObj: JSONObject = sample as JSONObject;
 
+                      const rawStackIndex: number | undefined = sampleObj[
+                        "stackIndex"
+                      ] as number | undefined;
+                      const hasValidStackIndex: boolean =
+                        rawStackIndex !== undefined &&
+                        rawStackIndex >= 0 &&
+                        rawStackIndex < stackTable.length;
+
+                      let cachedStack: CachedResolvedStack | undefined =
+                        undefined;
+                      let legacyRangeKey: string | undefined = undefined;
+
+                      if (hasValidStackIndex) {
+                        cachedStack = stackIndexCache.get(rawStackIndex!);
+                      } else {
+                        const startIdx: number =
+                          (sampleObj["locationsStartIndex"] as number) || 0;
+                        const rangeLen: number =
+                          (sampleObj["locationsLength"] as number) || 0;
+                        legacyRangeKey = `${startIdx}:${rangeLen}`;
+                        cachedStack = legacyStackRangeCache.get(legacyRangeKey);
+                      }
+
+                      if (!cachedStack) {
+                        const resolved: {
+                          frames: Array<string>;
+                          frameTypes: Array<string>;
+                        } = this.resolveStackFrames({
+                          sample: sampleObj,
+                          stackTable: stackTable,
+                          locationTable: locationTable,
+                          functionTable: functionTable,
+                          stringTable: stringTable,
+                          attributeTable: attributeTable,
+                        });
+                        const hash: string = crypto
+                          .createHash("sha256")
+                          .update(resolved.frames.join("|"))
+                          .digest("hex");
+                        cachedStack = {
+                          frames: resolved.frames,
+                          frameTypes: resolved.frameTypes,
+                          stacktraceHash: hash,
+                        };
+                        if (hasValidStackIndex) {
+                          stackIndexCache.set(rawStackIndex!, cachedStack);
+                        } else if (legacyRangeKey !== undefined) {
+                          legacyStackRangeCache.set(
+                            legacyRangeKey,
+                            cachedStack,
+                          );
+                        }
+                      }
+
                       const resolvedStack: {
                         frames: Array<string>;
                         frameTypes: Array<string>;
-                      } = this.resolveStackFrames({
-                        sample: sampleObj,
-                        stackTable: stackTable,
-                        locationTable: locationTable,
-                        functionTable: functionTable,
-                        stringTable: stringTable,
-                        attributeTable: attributeTable,
-                      });
-
-                      const stacktraceHash: string = crypto
-                        .createHash("sha256")
-                        .update(resolvedStack.frames.join("|"))
-                        .digest("hex");
+                      } = cachedStack;
+                      const stacktraceHash: string = cachedStack.stacktraceHash;
 
                       /*
                        * Resolve trace/span correlation from link table.
@@ -967,6 +1038,17 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       if (totalProfilesProcessed === 0) {
         logger.warn("No valid profiles were processed from the request");
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalProfilesProcessed, {
+          "telemetry.signal": "profiles",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalProfilesProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       logger.debug(

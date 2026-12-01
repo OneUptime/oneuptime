@@ -39,8 +39,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Переменная | Обязательна | Описание |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Да | URL вашего экземпляра OneUptime (например, `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма телеметрии, выбранный на шаге 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма телеметрии, выбранный на шаге 1 |",
   "| `CEPH_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `ceph`) |":
     "| `CEPH_CLUSTER_NAME` | Да | Идентификатор кластера, отображаемый в OneUptime. Ставится на каждую метрику как атрибут ресурса `ceph.cluster.name`. Не меняйте его: при изменении регистрируется новый кластер (по умолчанию: `ceph`) |",
   "| `CEPH_MGR_ENDPOINTS` | Yes | Comma-separated `host:port` list of **all** mgr daemons, wrapped in square brackets, e.g. `[ceph-mon-1:9283,ceph-mon-2:9283]`. The install script adds the brackets for you |":
@@ -140,8 +140,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.":
     "- Перечислите **каждый** демон mgr в `CEPH_MGR_ENDPOINTS` через запятую и в квадратных скобках: без скобок коллектор читает весь список как одну недопустимую цель.",
   "Start the agent:": "Запустите агент:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Выберите ключ приёма на шаге 1, чтобы подставить `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Выберите ключ приёма на шаге 1, чтобы подставить `<YOUR_INGESTION_KEY>`.",
   "Docker Compose also starts **`oneuptime-ceph-ai-agent`**, the OneUptime AI agent. It waits for a Ceph client of its own — see **OneUptime AI agent** under Advanced, or delete its service from `docker-compose.yml` if you do not use OneUptime AI.":
     "Docker Compose также запускает **`oneuptime-ceph-ai-agent`**, ИИ-агент OneUptime. Он ждёт собственный клиент Ceph; см. **ИИ-агент OneUptime** в разделе Расширенный или удалите его службу из `docker-compose.yml`, если вы не пользуетесь ИИ OneUptime.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
@@ -162,6 +162,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "- Это устанавливает агент для **`ceph-1`**: оставьте `CEPH_CLUSTER_NAME` ровно таким, как есть, иначе данные зарегистрируются как новый кластер.",
   "The cluster's identity comes from `CEPH_CLUSTER_NAME`, stamped on every metric as `ceph.cluster.name`. This cluster is **`ceph-1`**. Fix it in `.env` and apply it with `docker compose up -d` in the folder with `docker-compose.yml` — note that a new name registers a new cluster.":
     "Идентичность кластера задаёт `CEPH_CLUSTER_NAME`, проставляемый на каждую метрику как `ceph.cluster.name`. Этот кластер называется **`ceph-1`**. Исправьте его в `.env` и примените командой `docker compose up -d` в папке с `docker-compose.yml`; учтите, что новое имя регистрирует новый кластер.",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | Нет | Имя контейнера коллектора (по умолчанию — `oneuptime-ceph-agent`). Агенту второго кластера на той же машине нужны собственные имена: если переменные не заданы, скрипт установки называет контейнеры нового агента по его папке и сохраняет эти имена при повторном запуске скрипта |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-ceph-ai-agent-cluster2` beside `oneuptime-ceph-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | Нет | Имя контейнера ИИ-агента (по умолчанию — `oneuptime-ceph-ai-agent`). Если переменная не задана, скрипт установки называет ИИ-агента второго кластера по его коллектору (`oneuptime-ceph-ai-agent-cluster2` рядом с `oneuptime-ceph-agent-cluster2`) и сохраняет это имя при повторном запуске скрипта |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "Один агент читает один кластер. Для второго кластера установите второй агент в отдельную папку, с собственными именами контейнеров, так как два контейнера не могут носить одно имя:",
+  "The script names the containers after the folder, such as `oneuptime-ceph-agent-cluster2`, unless you set their variables, such as `CEPH_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "Скрипт называет контейнеры по папке, например `oneuptime-ceph-agent-cluster2`, если не заданы их переменные, например `CEPH_AGENT_CONTAINER_NAME`. Он записывает имена в `.env` этого агента, поэтому имена сохраняются при повторном запуске скрипта с тем же `INSTALL_DIR` для обновления агента, а агент, чей `container_name` вы когда-то изменили в `docker-compose.yml`, сохраняет это имя.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "Дайте каждой папке собственное имя: Docker Compose называет проект только по его папке, поэтому скрипт отказывается от папки с тем же именем, что и папка, в которой где-то уже работает агент. Передайте папку диагностическому скрипту с помощью `-d`.",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | Нет | Имя контейнера коллектора (по умолчанию — `oneuptime-ceph-agent`). Агенту второго кластера на той же машине нужно собственное имя |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | Нет | Имя контейнера ИИ-агента (по умолчанию — `oneuptime-ceph-ai-agent`). Агенту второго кластера на той же машине нужно собственное имя |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "Один агент читает один кластер. Для второго кластера настройте второй агент в отдельной папке, с собственными именами контейнеров, так как два контейнера не могут носить одно имя. Задайте их в `.env` этого агента:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "Дайте каждой папке собственное имя: Docker Compose называет проект только по его папке, поэтому вторая папка с тем же именем заменила бы контейнеры первого агента. Не задавайте имена в `docker-compose.yml`, который заменяется при обновлении.",
 };
 
 export default TRANSLATION;

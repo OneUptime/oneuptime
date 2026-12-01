@@ -254,6 +254,23 @@
     "kind": "page"
   },
   {
+    "title": "Connect Data Sources",
+    "where": [
+      "Project Settings",
+      "Basic"
+    ],
+    "keywords": [
+      "connect",
+      "data sources",
+      "integrations",
+      "add data source",
+      "install agent",
+      "setup guide"
+    ],
+    "path": "/dashboard/:projectId/settings/connect",
+    "kind": "page"
+  },
+  {
     "title": "Slack",
     "where": [
       "Project Settings",
@@ -294,6 +311,23 @@
       "chat"
     ],
     "path": "/dashboard/:projectId/settings/mattermost-integration",
+    "kind": "page"
+  },
+  {
+    "title": "Notification Rules",
+    "where": [
+      "Project Settings",
+      "Workspace"
+    ],
+    "keywords": [
+      "workspace notification rules",
+      "slack rules",
+      "teams rules",
+      "mattermost rules",
+      "chat notification rules",
+      "channel rules"
+    ],
+    "path": "/dashboard/:projectId/settings/workspace-notification-rules",
     "kind": "page"
   },
   {
@@ -375,6 +409,25 @@
     "kind": "setting"
   },
   {
+    "title": "Privacy & Scrubbing",
+    "where": [
+      "Project Settings",
+      "Telemetry & APM"
+    ],
+    "keywords": [
+      "scrub rules",
+      "scrubbing rules",
+      "privacy",
+      "pii",
+      "redact",
+      "mask sensitive data",
+      "drop rules",
+      "telemetry privacy"
+    ],
+    "path": "/dashboard/:projectId/settings/telemetry-privacy-rules",
+    "kind": "page"
+  },
+  {
     "title": "Usage",
     "where": [
       "Project Settings",
@@ -410,6 +463,7 @@
       "sms",
       "phone call",
       "whatsapp",
+      "server notification defaults",
       "telegram",
       "custom smtp",
       "email server",
@@ -786,7 +840,8 @@
       "claude",
       "gpt",
       "model provider",
-      "ai provider"
+      "ai provider",
+      "server ai default"
     ],
     "path": "/dashboard/:projectId/settings/llm-providers",
     "kind": "page"
@@ -800,23 +855,6 @@
     ],
     "path": "/dashboard/:projectId/settings/llm-providers",
     "kind": "setting"
-  },
-  {
-    "title": "External MCP Servers",
-    "where": [
-      "Project Settings",
-      "AI"
-    ],
-    "keywords": [
-      "mcp tools",
-      "model context protocol",
-      "aws",
-      "azure",
-      "github",
-      "ai tools"
-    ],
-    "path": "/dashboard/:projectId/settings/external-mcp-servers",
-    "kind": "page"
   },
   {
     "title": "AI Credits",
@@ -855,35 +893,6 @@
     "billing": true
   },
   {
-    "title": "AI Results",
-    "where": [
-      "Project Settings",
-      "AI"
-    ],
-    "keywords": [
-      "pages avoided",
-      "fixes verified",
-      "root causes confirmed",
-      "ai quality",
-      "ai outcomes"
-    ],
-    "path": "/dashboard/:projectId/settings/ai-results",
-    "kind": "page"
-  },
-  {
-    "title": "AI Logs",
-    "where": [
-      "Project Settings",
-      "AI"
-    ],
-    "keywords": [
-      "llm logs",
-      "ai usage"
-    ],
-    "path": "/dashboard/:projectId/settings/ai-logs",
-    "kind": "page"
-  },
-  {
     "title": "MCP Server",
     "where": [
       "Project Settings",
@@ -891,6 +900,7 @@
     ],
     "keywords": [
       "model context protocol",
+      "inbound mcp",
       "cursor",
       "ai assistant"
     ],
@@ -916,6 +926,54 @@
     ],
     "path": "/dashboard/:projectId/settings/mcp-server",
     "kind": "setting"
+  },
+  {
+    "title": "External MCP Servers",
+    "where": [
+      "Project Settings",
+      "AI"
+    ],
+    "keywords": [
+      "mcp tools",
+      "outbound mcp",
+      "model context protocol",
+      "aws",
+      "azure",
+      "github",
+      "ai tools"
+    ],
+    "path": "/dashboard/:projectId/settings/external-mcp-servers",
+    "kind": "page"
+  },
+  {
+    "title": "AI Results",
+    "where": [
+      "Project Settings",
+      "AI"
+    ],
+    "keywords": [
+      "pages avoided",
+      "fixes verified",
+      "root causes confirmed",
+      "ai quality",
+      "ai outcomes"
+    ],
+    "path": "/dashboard/:projectId/settings/ai-results",
+    "kind": "page"
+  },
+  {
+    "title": "AI Activity",
+    "where": [
+      "Project Settings",
+      "AI"
+    ],
+    "keywords": [
+      "ai logs",
+      "llm logs",
+      "ai usage"
+    ],
+    "path": "/dashboard/:projectId/settings/ai-logs",
+    "kind": "page"
   },
   {
     "title": "Domains",
@@ -1366,7 +1424,8 @@
   {
     "title": "Audit Logs",
     "where": [
-      "Project Settings"
+      "Project Settings",
+      "Security"
     ],
     "keywords": [
       "activity log",
@@ -1377,10 +1436,10 @@
     "kind": "page"
   },
   {
-    "title": "Settings",
+    "title": "Audit Logs Settings",
     "where": [
       "Project Settings",
-      "Audit Logs"
+      "Security"
     ],
     "keywords": [
       "audit log settings",
@@ -1390,24 +1449,13 @@
     "kind": "page"
   },
   {
-    "title": "Audit Logs Settings",
+    "title": "Audit Log Export",
     "where": [
       "Project Settings",
-      "Audit Logs",
-      "Settings"
-    ],
-    "path": "/dashboard/:projectId/settings/audit-logs/settings",
-    "kind": "setting"
-  },
-  {
-    "title": "Export",
-    "where": [
-      "Project Settings",
-      "Audit Logs"
+      "Security"
     ],
     "keywords": [
       "export audit logs",
-      "audit log export",
       "s3",
       "siem",
       "syslog"
@@ -1419,8 +1467,8 @@
     "title": "Export Audit Logs",
     "where": [
       "Project Settings",
-      "Audit Logs",
-      "Export"
+      "Security",
+      "Audit Log Export"
     ],
     "path": "/dashboard/:projectId/settings/audit-logs/export",
     "kind": "setting"
@@ -1453,6 +1501,47 @@
       "configuration problems"
     ],
     "path": "/dashboard/:projectId/home/setup-health",
+    "kind": "page"
+  },
+  {
+    "title": "Connect / Data Sources",
+    "where": [
+      "Home"
+    ],
+    "keywords": [
+      "connect",
+      "data sources",
+      "add source",
+      "servers",
+      "kubernetes",
+      "aws",
+      "azure",
+      "gcp",
+      "docker",
+      "vmware",
+      "proxmox",
+      "databases",
+      "opentelemetry"
+    ],
+    "path": "/dashboard/:projectId/connect",
+    "kind": "page"
+  },
+  {
+    "title": "Connect your servers, Kubernetes or cloud",
+    "where": [
+      "Home"
+    ],
+    "keywords": [
+      "infrastructure guided setup",
+      "infrastructure setup",
+      "connect server",
+      "connect host",
+      "connect kubernetes",
+      "connect cloud",
+      "connect docker",
+      "guided setup"
+    ],
+    "path": "/dashboard/:projectId/infrastructure/setup",
     "kind": "page"
   },
   {
@@ -1641,13 +1730,15 @@
     "kind": "page"
   },
   {
-    "title": "Secrets",
+    "title": "Outbound Monitor Secrets",
     "where": [
       "Monitors",
       "Settings"
     ],
     "keywords": [
+      "secrets",
       "monitor secrets",
+      "outbound secrets",
       "credentials",
       "passwords"
     ],
@@ -1655,12 +1746,14 @@
     "kind": "page"
   },
   {
-    "title": "Incoming Request Secrets",
+    "title": "Inbound Webhook Secrets",
     "where": [
       "Monitors",
       "Settings"
     ],
     "keywords": [
+      "incoming request secrets",
+      "inbound secrets",
       "webhook secret",
       "heartbeat secret",
       "x-oneuptime-secret",
@@ -1674,7 +1767,7 @@
     "where": [
       "Monitors",
       "Settings",
-      "Incoming Request Secrets"
+      "Inbound Webhook Secrets"
     ],
     "path": "/dashboard/:projectId/monitors/settings/incoming-request-secrets",
     "kind": "setting"
@@ -1684,7 +1777,7 @@
     "where": [
       "Monitors",
       "Settings",
-      "Incoming Request Secrets"
+      "Inbound Webhook Secrets"
     ],
     "path": "/dashboard/:projectId/monitors/settings/incoming-request-secrets",
     "kind": "setting"
@@ -1694,7 +1787,7 @@
     "where": [
       "Monitors",
       "Settings",
-      "Incoming Request Secrets"
+      "Inbound Webhook Secrets"
     ],
     "path": "/dashboard/:projectId/monitors/settings/incoming-request-secrets",
     "kind": "setting"
@@ -1922,6 +2015,23 @@
       "mattermost notifications"
     ],
     "path": "/dashboard/:projectId/incidents/workspace-connection-mattermost",
+    "kind": "page"
+  },
+  {
+    "title": "All Rules",
+    "where": [
+      "Incidents",
+      "Rules"
+    ],
+    "keywords": [
+      "rule simulator",
+      "test rules",
+      "execution order",
+      "routing rules",
+      "automation rules",
+      "dry run"
+    ],
+    "path": "/dashboard/:projectId/incidents/settings/all-rules",
     "kind": "page"
   },
   {
@@ -2175,6 +2285,42 @@
     "kind": "page"
   },
   {
+    "title": "States & Severities",
+    "where": [
+      "Incidents",
+      "Settings"
+    ],
+    "keywords": [
+      "incident lifecycle"
+    ],
+    "path": "/dashboard/:projectId/incidents/settings/lifecycle",
+    "kind": "page"
+  },
+  {
+    "title": "Templates & Notes",
+    "where": [
+      "Incidents",
+      "Settings"
+    ],
+    "keywords": [
+      "templates and notes"
+    ],
+    "path": "/dashboard/:projectId/incidents/settings/templates-and-notes",
+    "kind": "page"
+  },
+  {
+    "title": "Fields & Workflow",
+    "where": [
+      "Incidents",
+      "Settings"
+    ],
+    "keywords": [
+      "fields and workflow"
+    ],
+    "path": "/dashboard/:projectId/incidents/settings/fields-and-workflow",
+    "kind": "page"
+  },
+  {
     "title": "Public Note Approval",
     "where": [
       "Incidents",
@@ -2286,7 +2432,7 @@
     "kind": "page"
   },
   {
-    "title": "Logs",
+    "title": "Activity",
     "where": [
       "Incidents",
       "AI"
@@ -2475,6 +2621,25 @@
     "kind": "page"
   },
   {
+    "title": "All Rules",
+    "where": [
+      "Alerts",
+      "Rules"
+    ],
+    "keywords": [
+      "rule simulator",
+      "test rules",
+      "execution order",
+      "routing rules",
+      "automation rules",
+      "alert suppression",
+      "silencing",
+      "dry run"
+    ],
+    "path": "/dashboard/:projectId/alerts/settings/all-rules",
+    "kind": "page"
+  },
+  {
     "title": "Grouping Rules",
     "where": [
       "Alerts",
@@ -2588,6 +2753,30 @@
       "rule changes"
     ],
     "path": "/dashboard/:projectId/alerts/settings/rules-audit-logs",
+    "kind": "page"
+  },
+  {
+    "title": "States & Severities",
+    "where": [
+      "Alerts",
+      "Settings"
+    ],
+    "keywords": [
+      "alert lifecycle"
+    ],
+    "path": "/dashboard/:projectId/alerts/settings/lifecycle",
+    "kind": "page"
+  },
+  {
+    "title": "Templates & Fields",
+    "where": [
+      "Alerts",
+      "Settings"
+    ],
+    "keywords": [
+      "templates and fields"
+    ],
+    "path": "/dashboard/:projectId/alerts/settings/templates-and-fields",
     "kind": "page"
   },
   {
@@ -2719,7 +2908,7 @@
     "kind": "page"
   },
   {
-    "title": "Logs",
+    "title": "Activity",
     "where": [
       "Alerts",
       "AI"
@@ -3854,7 +4043,9 @@
     ],
     "keywords": [
       "drop logs",
-      "reduce log volume"
+      "reduce log volume",
+      "drop & sampling",
+      "sampling"
     ],
     "path": "/dashboard/:projectId/logs/settings/drop-filters",
     "kind": "page"
@@ -3868,7 +4059,9 @@
     "keywords": [
       "pii",
       "redact",
-      "mask sensitive data"
+      "mask sensitive data",
+      "scrubbing rules",
+      "privacy"
     ],
     "path": "/dashboard/:projectId/logs/settings/scrub-rules",
     "kind": "page"
@@ -3992,7 +4185,11 @@
     ],
     "keywords": [
       "metric pipelines",
-      "drop metrics"
+      "drop metrics",
+      "drop & sampling",
+      "scrubbing rules",
+      "privacy",
+      "pii"
     ],
     "path": "/dashboard/:projectId/metrics/settings/pipeline-rules",
     "kind": "page"
@@ -4029,7 +4226,7 @@
     "kind": "page"
   },
   {
-    "title": "Logs",
+    "title": "Activity",
     "where": [
       "Metrics",
       "AI"
@@ -4114,7 +4311,8 @@
     ],
     "keywords": [
       "drop spans",
-      "sampling"
+      "sampling",
+      "drop & sampling"
     ],
     "path": "/dashboard/:projectId/traces/settings/drop-filters",
     "kind": "page"
@@ -4128,7 +4326,9 @@
     "keywords": [
       "pii",
       "redact",
-      "mask sensitive data"
+      "mask sensitive data",
+      "scrubbing rules",
+      "privacy"
     ],
     "path": "/dashboard/:projectId/traces/settings/scrub-rules",
     "kind": "page"
@@ -4164,7 +4364,7 @@
     "kind": "page"
   },
   {
-    "title": "Logs",
+    "title": "Activity",
     "where": [
       "Traces",
       "AI"
@@ -4234,7 +4434,7 @@
     "kind": "page"
   },
   {
-    "title": "Logs",
+    "title": "Activity",
     "where": [
       "Profiles",
       "AI"
@@ -4301,6 +4501,21 @@
     "kind": "page"
   },
   {
+    "title": "Source Maps",
+    "where": [
+      "Exceptions"
+    ],
+    "keywords": [
+      "sourcemaps",
+      "unminify",
+      "stack trace",
+      "minified",
+      "settings"
+    ],
+    "path": "/dashboard/:projectId/exceptions/settings/source-maps",
+    "kind": "page"
+  },
+  {
     "title": "Setup Guide",
     "where": [
       "Exceptions"
@@ -4331,7 +4546,7 @@
     "kind": "page"
   },
   {
-    "title": "Logs",
+    "title": "Activity",
     "where": [
       "Exceptions",
       "AI"
@@ -4363,7 +4578,7 @@
   {
     "title": "Conversations",
     "where": [
-      "AI / LLM"
+      "LLM Observability"
     ],
     "keywords": [
       "chats",
@@ -4379,7 +4594,7 @@
   {
     "title": "Calls",
     "where": [
-      "AI / LLM"
+      "LLM Observability"
     ],
     "keywords": [
       "llm calls",
@@ -4392,7 +4607,7 @@
   {
     "title": "Usage",
     "where": [
-      "AI / LLM"
+      "LLM Observability"
     ],
     "keywords": [
       "tokens",
@@ -4404,7 +4619,7 @@
   {
     "title": "Alerts",
     "where": [
-      "AI / LLM"
+      "LLM Observability"
     ],
     "keywords": [
       "ai alerts",
@@ -4419,7 +4634,7 @@
   {
     "title": "Budgets",
     "where": [
-      "AI / LLM"
+      "LLM Observability"
     ],
     "keywords": [
       "llm spend limit"
@@ -4430,7 +4645,7 @@
   {
     "title": "Pricing",
     "where": [
-      "AI / LLM"
+      "LLM Observability"
     ],
     "keywords": [
       "model prices",
@@ -4442,7 +4657,7 @@
   {
     "title": "Connect",
     "where": [
-      "AI / LLM"
+      "LLM Observability"
     ],
     "keywords": [
       "setup guide",
@@ -5807,6 +6022,27 @@
     "kind": "page"
   },
   {
+    "title": "Fleet",
+    "where": [
+      "Inventory"
+    ],
+    "keywords": [
+      "agents",
+      "collectors",
+      "probes",
+      "runners",
+      "connections",
+      "fleet console",
+      "opamp",
+      "outdated agents",
+      "disconnected agents",
+      "heartbeat",
+      "upgrade agent"
+    ],
+    "path": "/dashboard/:projectId/inventory/fleet",
+    "kind": "page"
+  },
+  {
     "title": "Managed Devices",
     "where": [
       "Inventory"
@@ -6049,6 +6285,15 @@
       "rule changes"
     ],
     "path": "/dashboard/:projectId/service/settings/rules-audit-logs",
+    "kind": "page"
+  },
+  {
+    "title": "Custom Fields",
+    "where": [
+      "Services",
+      "Settings"
+    ],
+    "path": "/dashboard/:projectId/service/settings/custom-fields",
     "kind": "page"
   },
   {
@@ -8290,7 +8535,11 @@
       "swapped memory",
       "memory swapping",
       "cpu ready",
-      "ballooning"
+      "ballooning",
+      "health rule overrides",
+      "cluster thresholds",
+      "host thresholds",
+      "evaluation period"
     ],
     "path": "/dashboard/:projectId/vmware/settings/health-rules",
     "kind": "page"
@@ -8337,6 +8586,16 @@
   },
   {
     "title": "Resource Pool Swapping",
+    "where": [
+      "VMware",
+      "Settings",
+      "Health Rules"
+    ],
+    "path": "/dashboard/:projectId/vmware/settings/health-rules",
+    "kind": "setting"
+  },
+  {
+    "title": "Overrides",
     "where": [
       "VMware",
       "Settings",
@@ -10508,7 +10767,10 @@
       "my email",
       "feedback",
       "survey",
-      "stop asking"
+      "stop asking",
+      "12-hour clock",
+      "24-hour clock",
+      "my notifications & on-call"
     ],
     "path": "/dashboard/user-profile/overview",
     "kind": "page"
@@ -10535,6 +10797,16 @@
   },
   {
     "title": "Timezone",
+    "where": [
+      "User Profile",
+      "Basic",
+      "Overview"
+    ],
+    "path": "/dashboard/user-profile/overview",
+    "kind": "setting"
+  },
+  {
+    "title": "Time Format",
     "where": [
       "User Profile",
       "Basic",

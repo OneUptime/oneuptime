@@ -6,6 +6,8 @@ import "./Jobs/HardDelete/HardDeleteItemsInDatabase";
 import "./Jobs/PresentedKeys/ProtectAtRest";
 // The credentials the upgrade left as written: encrypted in place a day later (#9266).
 import "./Jobs/CredentialsAtRest/EncryptInPlace";
+// The images shown by records a server of the release before saved while the upgrade rolled out: recorded a day later (#11554).
+import "./Jobs/ShownImages/RecordMissedDuringUpgrade";
 // Incidents
 import "./Jobs/Incident/SendNotificationToSubscribers";
 import "./Jobs/Incident/SendPostmortemNotificationToSubscribers";
@@ -620,7 +622,12 @@ import {
   QueueDashboardSecret,
   RunDatabaseMigrationsOnBoot,
 } from "Common/Server/EnvironmentConfig";
-import { AI_INVESTIGATION_CONCURRENCY, WORKER_CONCURRENCY } from "./Config";
+import {
+  AI_INVESTIGATION_CONCURRENCY,
+  WORKER_CONCURRENCY,
+  WORKER_CRITICAL_CONCURRENCY,
+  WORKER_NOTIFICATIONS_CONCURRENCY,
+} from "./Config";
 import MetricsAPI from "./API/Metrics";
 import EnterpriseLoader from "../../Utils/EnterpriseLoader";
 
@@ -741,7 +748,7 @@ const WorkersFeatureSet: FeatureSet = {
        */
       if (DisableQueueWorkers) {
         logger.info(
-          "DISABLE_QUEUE_WORKERS=true — Worker queue consumer not registered (api role).",
+          "DISABLE_QUEUE_WORKERS=true — Worker queue consumers not registered (api role).",
           { service: "workers" },
         );
       } else {
@@ -752,9 +759,58 @@ const WorkersFeatureSet: FeatureSet = {
 
             logger.debug("Running Job: " + name, { service: "workers" });
 
-            await runWorkerJob(job, token);
+            await runWorkerJob(job, token, QueueName.Worker);
           },
-          { concurrency: WORKER_CONCURRENCY },
+          {
+            concurrency: WORKER_CONCURRENCY,
+            lockDuration: 5 * 60 * 1000,
+          },
+        );
+
+        /*
+         * Isolated worker for life-critical crons (on-call paging, escalations,
+         * heartbeats, SLA checks) so slow batch jobs or fan-out bursts never
+         * head-of-line block alerting (#11749).
+         */
+        QueueWorker.getWorker(
+          QueueName.WorkerCritical,
+          async (job: QueueJob, token?: string) => {
+            const name: string = job.name;
+
+            logger.debug("Running Critical Job: " + name, {
+              service: "workers",
+            });
+
+            await runWorkerJob(job, token, QueueName.WorkerCritical);
+          },
+          {
+            concurrency: WORKER_CRITICAL_CONCURRENCY,
+            lockDuration: 2 * 60 * 1000,
+            drainDelay: 5,
+          },
+        );
+
+        /*
+         * Isolated worker for StatusPage subscriber fan-outs, reports, and
+         * notification rollups so 100k+ fan-out chunks never stall crons or
+         * paging (#11749).
+         */
+        QueueWorker.getWorker(
+          QueueName.WorkerNotifications,
+          async (job: QueueJob, token?: string) => {
+            const name: string = job.name;
+
+            logger.debug("Running Notification Job: " + name, {
+              service: "workers",
+            });
+
+            await runWorkerJob(job, token, QueueName.WorkerNotifications);
+          },
+          {
+            concurrency: WORKER_NOTIFICATIONS_CONCURRENCY,
+            lockDuration: 5 * 60 * 1000,
+            drainDelay: 10,
+          },
         );
 
         /*
@@ -773,7 +829,7 @@ const WorkersFeatureSet: FeatureSet = {
               job.data as unknown as MarketingEvent,
             );
           },
-          { concurrency: 10 },
+          { concurrency: 10, drainDelay: 15 },
         );
 
         /*

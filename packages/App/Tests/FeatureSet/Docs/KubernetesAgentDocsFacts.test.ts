@@ -176,7 +176,7 @@ const DEFAULTS: Array<{ option: string; page: string; chart: unknown }> = [
   },
   { option: "ebpf.trackRequestHeaders", page: "on", chart: true },
   { option: "ebpf.logToTraceCorrelation", page: "`false`", chart: false },
-  { option: "ebpf.enabled", page: "`true`", chart: true },
+  { option: "ebpf.enabled", page: "`false`", chart: false },
   { option: "ebpf.image.tag", page: "`v0.14.0`", chart: "v0.14.0" },
   { option: "ebpf.autoTargetExe", page: "`*`", chart: "*" },
   { option: "ebpf.logLevel", page: "`info`", chart: "info" },
@@ -199,8 +199,8 @@ const DEFAULTS: Array<{ option: string; page: string; chart: unknown }> = [
   { option: "csi.enabled", page: "off", chart: false },
   { option: "coreDns.enabled", page: "off", chart: false },
   { option: "controlPlane.enabled", page: "off", chart: false },
-  // On by default, except with the gke-autopilot and eks-fargate presets (#9548).
-  { option: "cost.enabled", page: "`auto`", chart: "auto" },
+  // Off by default for a lightweight install; opt in with cost.enabled=auto or profile=full.
+  { option: "cost.enabled", page: "`false`", chart: false },
   { option: "preset", page: "(empty: `standard`)", chart: "" },
   { option: "oneuptime.labels", page: "`{}`", chart: {} },
   { option: "filters.logs.minSeverity", page: '`""`', chart: "" },
@@ -210,7 +210,7 @@ const DEFAULTS: Array<{ option: string; page: string; chart: unknown }> = [
   { option: "logs.mode", page: "(from `preset`)", chart: "" },
   { option: "logs.windowsPods.enabled", page: "`false`", chart: false },
   { option: "logs.api.replicas", page: "`1`", chart: 1 },
-  { option: "aiAgent.enabled", page: "`true`", chart: true },
+  { option: "aiAgent.enabled", page: "`false`", chart: false },
 ];
 
 describe("Kubernetes Agent (Helm install), against the chart", () => {
@@ -518,7 +518,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
         'define "kubernetes-agent.privilegedPodsAllowed" -}}\n{{- $preset := default "" .Values.preset -}}\n{{- if or (eq $preset "gke-autopilot") (eq $preset "eks-fargate") (eq $preset "openshift-restricted") -}}\nfalse',
       );
       expect(helpers).toContain(
-        '{{- if and ((.Values.ebpf | default dict).enabled) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',
+        '{{- if and (or ((.Values.ebpf | default dict).enabled) (eq (default "" .Values.profile) "full")) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',
       );
       expect(helpers).toContain(
         '{{- if and ((.Values.profiling | default dict).enabled) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',
@@ -605,7 +605,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
     const valuesText: string = chartFile("values.yaml");
 
     expect(valuesText).toContain(
-      "Telemetry ingestion key from OneUptime (Project Settings > Telemetry &\n  # APM > Ingestion Keys). The agent sends it as the x-oneuptime-token",
+      "Telemetry ingestion key from OneUptime (Project Settings > Telemetry &\n  # APM > Ingestion Keys). Preferred alias for apiKey — the agent sends it as\n  # the x-oneuptime-token",
     );
     expect(english).toContain(
       "Create one in OneUptime under **Project Settings → Telemetry & APM → Ingestion Keys**. The agent sends it as the `x-oneuptime-token` header, so a project API key does not work here.",
@@ -734,19 +734,19 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       expect(onByDefault).toEqual({
         "Cluster collector": "Yes",
         "Node collector": "Yes",
-        "eBPF instrumentation (OBI)": "Yes",
-        "Kubernetes AI agent": "Yes",
+        "eBPF instrumentation (OBI)": "No",
+        "Kubernetes AI agent": "No",
         "Cost engine and poller":
-          "Yes, except with the `gke-autopilot` and `eks-fargate` presets",
+          "No (when turned on, runs except with the `gke-autopilot` and `eks-fargate` presets)",
         "Log tailer":
           "With the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets",
         "eBPF profiler": "No",
         "kube-state-metrics": "No",
       });
-      expect(valueAt("ebpf.enabled")).toBe(true);
-      expect(valueAt("aiAgent.enabled")).toBe(true);
-      // auto: on, except with the two presets (kubernetes-agent.costEnabled).
-      expect(valueAt("cost.enabled")).toBe("auto");
+      expect(valueAt("ebpf.enabled")).toBe(false);
+      expect(valueAt("aiAgent.enabled")).toBe(false);
+      // Off by default; opt in with cost.enabled=auto or profile=full.
+      expect(valueAt("cost.enabled")).toBe(false);
       expect(chartFile("templates/_helpers.tpl")).toContain(
         '{{- ternary "false" "true" (or (eq $preset "gke-autopilot") (eq $preset "eks-fargate")) -}}',
       );

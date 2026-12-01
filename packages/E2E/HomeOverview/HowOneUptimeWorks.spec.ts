@@ -229,7 +229,9 @@ test.describe("Help starts with learning", () => {
       "Quickstart",
       "How OneUptime works",
       "Glossary",
+      "Which One Do I Use?",
       "Documentation",
+      "API Reference",
     ]);
     await expect(learn.locator("a").nth(0)).toHaveAttribute(
       "href",

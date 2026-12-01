@@ -9,20 +9,11 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import LayerCard from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerCard";
-import LayerConfigForm, {
-  withDaysShown,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm";
+import { withDaysShown } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm";
 import { hasWeeklyWindowsToCheck } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerSummary";
 import RestrictionTimesFieldElement, {
   getShownDay,
@@ -547,10 +538,10 @@ describe("RestrictionTimesFieldElement: a window's menus show the days it is on 
 });
 
 describe("Save Layer stores the days a window shows", () => {
-  async function renderLayerForm(
+  function buildLayer(
     restrictionTimes: RestrictionTimes,
     timezone: string,
-  ): Promise<void> {
+  ): OnCallDutyPolicyScheduleLayer {
     const response: JSONObject = JSON.parse(
       JSON.stringify(
         JSONFunctions.serialize({
@@ -564,45 +555,21 @@ describe("Save Layer stores the days a window shows", () => {
       ),
     );
 
-    loadedLayer = BaseModel.fromJSONObject(
+    return BaseModel.fromJSONObject(
       JSONFunctions.deserialize(response),
       OnCallDutyPolicyScheduleLayer,
-    );
-
-    const layer: OnCallDutyPolicyScheduleLayer =
-      new OnCallDutyPolicyScheduleLayer();
-    layer.id = LAYER_ID;
-
-    await act(async (): Promise<void> => {
-      render(
-        <LayerConfigForm
-          layer={layer}
-          timezone={timezone}
-          onLayerChange={getJestMockFunction()}
-        />,
-      );
-    });
-
-    await screen.findByRole("button", { name: "Save Layer" });
+    ) as OnCallDutyPolicyScheduleLayer;
   }
 
-  async function save(): Promise<OnCallDutyPolicyScheduleLayer> {
-    await act(async (): Promise<void> => {
-      fireEvent.click(screen.getByRole("button", { name: "Save Layer" }));
-    });
-
-    await waitFor(() => {
-      expect(savedRequests).toHaveLength(1);
-    });
-
-    return savedRequests[0]!.model as OnCallDutyPolicyScheduleLayer;
-  }
-
-  test("a save that touches nothing stores a window to check with the days it is on call, and the same moments, so it pages as before", async () => {
+  test("a save that touches nothing stores a window to check with the days it is on call, and the same moments, so it pages as before", () => {
     const original: RestrictionTimes = movedByAZoneChange();
+    const layer: OnCallDutyPolicyScheduleLayer = buildLayer(original, NEW_YORK);
 
-    await renderLayerForm(original, NEW_YORK);
-    const written: OnCallDutyPolicyScheduleLayer = await save();
+    // Unified save stamps the days shown in the schedule timezone via withDaysShown.
+    const written: OnCallDutyPolicyScheduleLayer = withDaysShown(
+      layer,
+      NEW_YORK,
+    );
 
     const window: WeeklyResctriction = RestrictionTimes.fromJSON(
       written.restrictionTimes!,
@@ -618,11 +585,14 @@ describe("Save Layer stores the days a window shows", () => {
     );
   });
 
-  test("a layer whose windows are on their days is saved exactly as it was", async () => {
+  test("a layer whose windows are on their days is saved exactly as it was", () => {
     const saved: JSONObject = asJSON(onItsDays());
+    const layer: OnCallDutyPolicyScheduleLayer = buildLayer(
+      onItsDays(),
+      WARSAW,
+    );
 
-    await renderLayerForm(onItsDays(), WARSAW);
-    const written: OnCallDutyPolicyScheduleLayer = await save();
+    const written: OnCallDutyPolicyScheduleLayer = withDaysShown(layer, WARSAW);
 
     expect(asJSON(written.restrictionTimes!)).toEqual(saved);
   });

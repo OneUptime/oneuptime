@@ -29,33 +29,36 @@ postgresql:
   enabled: true
   image:
     repository: postgres
-    tag: "latest"
+    tag: "15"
     pullPolicy: IfNotPresent
   auth:
-    username: oneuptime
     database: oneuptimedb
     # Auto-generated if not provided
-    password:
-  architecture: standalone
+    postgresPassword:
+    # Or read the password from an existing Secret (recommended for GitOps)
+    existingSecret:
+      name:
+      passwordKey:
   primary:
     service:
       type: ClusterIP
       ports:
         postgresql: "5432"
-    terminationGracePeriodSeconds: 0
+    terminationGracePeriodSeconds: 60
     persistence:
       enabled: true
       size: 25Gi
       storageClass: ""
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-  resources: {}
-  # Optional PostgreSQL configuration
-  # configuration: |-
-  #   max_connections = 500
-  #   shared_buffers = 128MB
-  #   effective_cache_size = 4GB
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    resources: {}
+    # Optional PostgreSQL configuration (shared_buffers = 25% RAM and
+    # effective_cache_size = 60% RAM are auto-derived once resources.limits.memory is set)
+    # configuration: |-
+    #   max_connections = 500
+    #   shared_buffers = 256MB
+    #   effective_cache_size = 3GB
 ```
 
 ### External
@@ -136,8 +139,10 @@ standby is briefly unavailable.
 
 **Read scaling.** The operator also creates `<release>-postgresql-cnpg-ro`
 (load-balanced across replicas) and `<release>-postgresql-cnpg-r` (any instance).
-Point read-heavy/reporting workloads at `-ro`; the OneUptime app itself uses the
-`-rw` (primary) endpoint.
+When `postgresOperator.cnpg.instances > 1`, this chart automatically wires
+`DATABASE_READ_REPLICA_HOST` and `DATABASE_READ_REPLICA_PORT` to `-ro` for
+runtime pods (control explicitly with `postgresOperator.cnpg.readReplica.enabled`,
+or configure `externalPostgres.readReplica` for external PostgreSQL).
 
 **Backups.** Enable scheduled, online volume-snapshot backups — native, with no
 object store or extra components:
@@ -285,8 +290,18 @@ externalValkey:
     name:
     passwordKey:   # key in the secret holding the password
   database:
+  # Optional Redis/Valkey Sentinel HA configuration:
+  sentinel:
+    enabled: false
+    nodes: []         # e.g. ["sentinel-0:26379", "sentinel-1:26379", "sentinel-2:26379"]
+    masterName: ""    # e.g. "mymaster"
+    password: ""
+    existingSecret:
+      name: ""
+      passwordKey: sentinel-password
   tls:
     enabled: false
+    sentinelMode: false
     ca:       # required when tls.enabled is true
     cert:     # optional
     key:      # optional
@@ -314,7 +329,7 @@ clickhouse:
     tag: "26.7.38.18"
     pullPolicy: IfNotPresent
   service:
-    type: LoadBalancer
+    type: ClusterIP
     ports:
       http: "8123"
       tcp: "9000"
@@ -330,6 +345,34 @@ clickhouse:
   affinity: {}
   resources: {}
 ```
+
+### S3 / GCS / Azure Cold Tiering
+
+Both the built-in ClickHouse (`clickhouse.tieredStorage`) and the Altinity
+operator (`clickhouseOperator.altinity.storage`) support hot/cold tiered storage
+to S3 (or S3-compatible stores like MinIO/R2), Google Cloud Storage, or Azure
+Blob Storage. Recent data stays on fast local SSDs (`hot`), while older parts
+move automatically to object storage (`cold`) once free local disk falls below
+`moveFactor` (default `0.2`), backed by an optional local read cache:
+
+```yaml
+clickhouse: # or clickhouseOperator.altinity (using key `storage:`)
+  tieredStorage:
+    enabled: true
+    type: s3 # s3 | gcs | azure
+    policyName: hot_to_cold
+    moveFactor: "0.2"
+    setAsDefaultPolicy: true
+    cache:
+      enabled: true
+      maxSize: 10Gi
+    s3:
+      endpoint: "https://my-bucket.s3.us-east-1.amazonaws.com/clickhouse/"
+      useEnvironmentCredentials: true # IAM role / IRSA, or set false + existingSecret.name
+```
+
+Credentials are injected via environment variables (`from_env`), never stored in
+plaintext ConfigMaps or ClickHouseInstallation specs.
 
 ### Operator-managed (high availability)
 
@@ -395,6 +438,10 @@ externalClickhouse:
     name:
     passwordKey:   # key in the secret holding the password
   database:
+  # Optional dedicated read-replica endpoint (CLICKHOUSE_READ_HOST / CLICKHOUSE_READ_PORT)
+  readReplica:
+    host: ""
+    port: ""
   tls:
     enabled: false
     ca:       # required when tls.enabled is true

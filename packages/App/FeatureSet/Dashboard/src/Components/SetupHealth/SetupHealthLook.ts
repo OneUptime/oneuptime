@@ -105,6 +105,8 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.MonitorAlertsPageNobody]: IconProp.AltGlobe,
   [SetupHealthCheck.PolicyHasNoEscalationRules]: IconProp.Call,
   [SetupHealthCheck.PolicyReachesNobody]: IconProp.Call,
+  [SetupHealthCheck.PolicyLaterLevelReachesNobody]: IconProp.Call,
+  [SetupHealthCheck.PolicyBrokenRepeatLoop]: IconProp.Call,
   [SetupHealthCheck.ResponderCannotBePaged]: IconProp.User,
   // A phone method the project asks people on call for (#7449).
   [SetupHealthCheck.ResponderHasNoPhone]: IconProp.DevicePhoneMobile,
@@ -126,6 +128,17 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.WorkspaceNotUsed]: IconProp.Chat,
   [SetupHealthCheck.TelemetryNotWatched]: IconProp.Logs,
   [SetupHealthCheck.IngestionKeyNeverUsed]: IconProp.Key,
+  [SetupHealthCheck.ProbeDisconnected]: IconProp.Signal,
+  [SetupHealthCheck.ProbeOutdated]: IconProp.Signal,
+  [SetupHealthCheck.RunnerDisconnected]: IconProp.CommandLine,
+  [SetupHealthCheck.RunnerOutdated]: IconProp.CommandLine,
+  [SetupHealthCheck.HostDisconnected]: IconProp.CPUChip,
+  [SetupHealthCheck.KubernetesClusterDisconnected]: IconProp.Cube,
+  [SetupHealthCheck.DockerHostDisconnected]: IconProp.SquareStack,
+  [SetupHealthCheck.CloudConnectionFailed]: IconProp.Cloud,
+  [SetupHealthCheck.SecurityEventConnectionFailed]: IconProp.ShieldCheck,
+  [SetupHealthCheck.DataConnectionFailed]: IconProp.Database,
+  [SetupHealthCheck.AgentOutdated]: IconProp.ArrowPath,
 };
 
 // What the server cannot send: an email, an SMS, a call.
@@ -176,4 +189,12 @@ export const RECORD_ICONS: Readonly<Record<SetupHealthRecordKind, IconProp>> = {
   [SetupHealthRecordKind.Team]: IconProp.Team,
   [SetupHealthRecordKind.IncidentOwnerRule]: IconProp.User,
   [SetupHealthRecordKind.AlertOwnerRule]: IconProp.User,
+  [SetupHealthRecordKind.Probe]: IconProp.Signal,
+  [SetupHealthRecordKind.Runner]: IconProp.CommandLine,
+  [SetupHealthRecordKind.Host]: IconProp.CPUChip,
+  [SetupHealthRecordKind.KubernetesCluster]: IconProp.Cube,
+  [SetupHealthRecordKind.DockerHost]: IconProp.SquareStack,
+  [SetupHealthRecordKind.CloudConnection]: IconProp.Cloud,
+  [SetupHealthRecordKind.SecurityEventConnection]: IconProp.ShieldCheck,
+  [SetupHealthRecordKind.DataBiConnection]: IconProp.Database,
 };

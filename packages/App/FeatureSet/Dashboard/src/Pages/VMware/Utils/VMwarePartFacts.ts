@@ -10,6 +10,7 @@ import {
 } from "Common/Types/VMware/VMwareHealthRules";
 import {
   VMWARE_HOST_SATURATION_PERCENT,
+  VMwareHealthRulesInput,
   VMwareHostState,
   assessVMwareHost,
   findVMwareDatacenter,
@@ -52,6 +53,8 @@ export const VMWARE_VIRTUAL_MACHINE_ALERT_TEMPLATE_IDS: Array<string> = [
   "vmware-vm-memory-swapping",
   "vmware-vm-memory-ballooning",
   "vmware-vm-cpu-ready-contention",
+  // Memory left in the swap file, past 1 GiB (#11468): not swapping now.
+  "vmware-vm-swapped-memory-high",
   "vmware-vm-cpu-saturation",
   "vmware-vm-memory-saturation",
   "vmware-vm-disk-latency-high",
@@ -333,7 +336,7 @@ export function sortVMwareHostsForGlance(data: {
   hosts: Array<VMwareResource>;
   datacenters: Array<VMwareResource>;
   now: Date;
-  rules?: VMwareHealthRules | undefined;
+  rules?: VMwareHealthRulesInput | undefined;
 }): Array<VMwareResource> {
   const rankOf: (host: VMwareResource) => number = (
     host: VMwareResource,

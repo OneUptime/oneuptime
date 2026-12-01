@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: нет данных, инцидентов: {{total}}",
     "dayLabelMonitoringOff": "{{date}}: не отслеживалось",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: не отслеживалось, инцидентов: {{total}}",
+    "dayLabelPausedByIncident": "{{date}}: приостановлено инцидентом",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: приостановлено инцидентом, инцидентов: {{total}}",
+    "dayLabelPausedForMaintenance": "{{date}}: приостановлено на плановое обслуживание",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: приостановлено на плановое обслуживание, инцидентов: {{total}}",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: приостановлено инцидентом и плановым обслуживанием",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: приостановлено инцидентом и плановым обслуживанием, инцидентов: {{total}}",
     "uptime": "Доступность",
     "noMonitoringData": "Нет данных мониторинга за этот день",
     "monitoringOffOnThisDay": "В этот день не отслеживалось",
     "monitoringOffFor": "Не отслеживалось: {{duration}}",
+    "pausedByIncidentOnThisDay": "В этот день отслеживание было приостановлено инцидентом",
+    "pausedForMaintenanceOnThisDay": "В этот день отслеживание было приостановлено на плановое обслуживание",
+    "pausedByIncidentAndMaintenanceOnThisDay": "В этот день отслеживание было приостановлено инцидентом и плановым обслуживанием",
+    "pausedByIncidentFor": "Приостановлено инцидентом: {{duration}}",
+    "pausedForMaintenanceFor": "Приостановлено на плановое обслуживание: {{duration}}",
+    "pausedByIncidentAndMaintenanceFor": "Приостановлено инцидентом и плановым обслуживанием: {{duration}}",
     "incidents": "Инциденты",
     "noIncidents": "Инцидентов нет",
     "noIncidentsDescription": "В этот день инциденты не зафиксированы.",
@@ -125,7 +137,16 @@
     "declaredAtTime": "Зарегистрирован {{time}}",
     "report": "Отчёт об инциденте",
     "notFound": "Проверьте ссылку или откройте вкладку «Инциденты» на этой странице.",
-    "notFoundTitle": "Инцидент не найден"
+    "notFoundTitle": "Инцидент не найден",
+    "searchLabel": "Поиск инцидентов",
+    "searchPlaceholder": "Поиск инцидентов",
+    "filterByResourceLabel": "Фильтр по ресурсу",
+    "allResources": "Все ресурсы",
+    "clearFilters": "Сбросить фильтры",
+    "noMatchingTitle": "Подходящих инцидентов не найдено",
+    "noMatchingDescription": "Попробуйте изменить поисковый запрос или фильтр ресурсов.",
+    "loadOlder": "Загрузить более старые инциденты",
+    "showingCount": "Показано {{shown}} из {{total}}"
   },
   "announcements": {
     "title": "Объявления",
@@ -187,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "Подписаться по электронной почте",
@@ -238,7 +260,9 @@
       "description": "Все наши обновления будут отправлены в виде JSON POST-запросов на этот URL webhook.",
       "webhookUrl": "URL webhook",
       "webhookUrlDescription": "При каждом событии страницы статуса на этот URL будет отправлен JSON POST-запрос.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Введите URL вебхука, с которым вы оформили подписку",
+      "manageDescription": "Мы отправим ссылку для управления подпиской на этот URL вебхука."
     },
     "resources": {
       "all": "Подписаться на все ресурсы",
@@ -267,7 +291,10 @@
       "title": "Подтвердить подписку",
       "success": "Подписка успешно подтверждена",
       "linkNotValid": "Срок действия этой ссылки для подтверждения подписки истёк, или она недействительна. Ссылка действует 24 часа после отправки. Чтобы получить новую, подпишитесь снова.",
-      "subscribeAgain": "Подписаться снова"
+      "subscribeAgain": "Подписаться снова",
+      "successTitle": "Подписка подтверждена",
+      "returnToStatusPage": "Вернуться на страницу статуса",
+      "managePreferences": "Управление настройками"
     },
     "unsubscribe": {
       "title": "Отписаться",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Работает на OneUptime"
+    "poweredBy": "Работает на OneUptime",
+    "rssFeed": "RSS-лента"
   },
   "statusNames": {
     "identified": "Выявлен",

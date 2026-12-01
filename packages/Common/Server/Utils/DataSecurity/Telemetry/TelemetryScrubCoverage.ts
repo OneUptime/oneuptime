@@ -1,3 +1,4 @@
+import DataStoreFinding from "../../../../Models/DatabaseModels/DataStoreFinding";
 import LogScrubRule from "../../../../Models/DatabaseModels/LogScrubRule";
 import MetricPipelineRule from "../../../../Models/DatabaseModels/MetricPipelineRule";
 import Service from "../../../../Models/DatabaseModels/Service";
@@ -39,7 +40,6 @@ import MetricPipelineRuleFilterCondition, {
 import MetricPipelineRuleType from "../../../../Types/Metrics/MetricPipelineRuleType";
 import ObjectID from "../../../../Types/ObjectID";
 import {
-  checkScrubRuleCustomRegex,
   DATA_TYPE_OF_SCRUB_PATTERN_TYPE,
   doesScrubRuleScrubNothing,
   LOG_SCRUB_FIELDS,
@@ -48,8 +48,6 @@ import {
   LOG_SCRUB_RULE_DEFAULTS,
   SCRUB_RULE_CUSTOM_PATTERN_TYPE,
   SCRUB_RULE_SENSITIVE_KEYS_PATTERN_TYPE,
-  ScrubRuleCustomRegexCheck,
-  ScrubRuleCustomRegexProblem,
   TRACE_SCRUB_FIELDS,
   TRACE_SCRUB_PATTERN_TYPES,
   TRACE_SCRUB_RULE_DEFAULTS,
@@ -75,12 +73,16 @@ import TraceScrubField from "../../../../Types/Trace/TraceScrubField";
 import { isCustomDataTypeId } from "../../../../Utils/DataSecurity/CustomDataTypeDetector";
 import { DataTypeDetector } from "../../../../Utils/DataSecurity/Detector";
 import { getBuiltInDetectorsOf } from "../../../../Utils/DataSecurity/Detectors/Index";
-import { PatternProblemReason } from "../../../../Utils/LinearRegExp/PatternProblem";
 import { CORRELATION_ID_ATTRIBUTE_KEYS } from "../../../../Utils/Telemetry/CorrelationIdAttributes";
 import {
   compileScrubRuleReading,
   findSecurityEventsLosses,
 } from "../../../../Utils/Telemetry/ScrubRuleFieldReads";
+import {
+  buildScrubPatternForDataType,
+  getScrubPatternOfDataType,
+} from "../../../../Utils/Telemetry/ScrubPatternOfDataType";
+import DataStoreFindingService from "../../../Services/DataStoreFindingService";
 import LogScrubRuleService from "../../../Services/LogScrubRuleService";
 import MetricPipelineRuleService from "../../../Services/MetricPipelineRuleService";
 import ServiceService from "../../../Services/ServiceService";
@@ -101,6 +103,15 @@ export type {
   ScrubRuleSignal,
   ScrubTarget,
 } from "../../../../Types/DataSecurity/TelemetryScrubTarget";
+
+// The pattern Scrub It makes for a type, worked out where the engines read it too (#11565).
+export {
+  buildScrubPatternForDataType,
+  getScrubPatternOfDataType,
+  MAX_SCRUB_PATTERN_LENGTH,
+  relaxLongRepeats,
+} from "../../../../Utils/Telemetry/ScrubPatternOfDataType";
+export type { ScrubPatternOfDataType } from "../../../../Utils/Telemetry/ScrubPatternOfDataType";
 
 /*
  * WHETHER A SCRUB RULE ALREADY HIDES WHAT A TELEMETRY FINDING FOUND - AND
@@ -230,6 +241,17 @@ export interface TelemetryFindingReference {
   location: string;
   // The service the store is the telemetry of: a metric rule may be its own.
   serviceId?: ObjectID | string | null | undefined;
+  /*
+   * How the finding's values were found (#11502), as its row says: some
+   * only beside the words that name their type or under its location's
+   * name (DataStoreFinding.isFoundByContext), and some by the
+   * names-and-addresses model (isFoundByModel). A Custom Regex rule made
+   * from the type's shapes hides neither (isFindingHiddenByTypePattern).
+   * Left out, or null, it is not known: taken as found so, where the type
+   * can be.
+   */
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
 }
 
 // The metric pipeline rule types that hide an attribute's value.
@@ -309,6 +331,8 @@ const MASKED_PATTERN_TYPES: ReadonlySet<string> = new Set([
   LogScrubPatternType.CreditCard,
   LogScrubPatternType.SSN,
   LogScrubPatternType.PhoneNumber,
+  LogScrubPatternType.PostalCode,
+  LogScrubPatternType.Coordinates,
 ]);
 
 // What the name of every rule "Scrub it" makes starts with.
@@ -320,14 +344,10 @@ export const DATA_SECURITY_SCRUB_RULE_NAME_PREFIX: string = "Data Security: ";
  */
 const MAX_RULE_NAME_LENGTH: number = ColumnLength.ShortText;
 const MAX_RULE_DESCRIPTION_LENGTH: number = 500;
-export const MAX_SCRUB_PATTERN_LENGTH: number = 500;
 
 // A metric pipeline rule's name and attribute key (character varying(100)).
 const MAX_METRIC_RULE_NAME_LENGTH: number = 100;
 export const MAX_METRIC_RULE_ATTRIBUTE_KEY_LENGTH: number = 100;
-
-// A count {n,m} wider than this is made open {n,} when a pattern is too large to run.
-const MAX_KEPT_REPEAT: number = 64;
 
 // Whether ingest runs a rule over a part of the record.
 function ruleScrubsField(
@@ -408,6 +428,8 @@ export const METRIC_PATTERN_TYPE_OF_DATA_TYPE: ReadonlyMap<string, string> =
     ["credit-card-number", LogScrubPatternType.CreditCard],
     ["phone-number", LogScrubPatternType.PhoneNumber],
     ["us-ssn", LogScrubPatternType.SSN],
+    ["postal-code", LogScrubPatternType.PostalCode],
+    ["geolocation", LogScrubPatternType.Coordinates],
   ]);
 
 /*
@@ -417,9 +439,35 @@ export const METRIC_PATTERN_TYPE_OF_DATA_TYPE: ReadonlyMap<string, string> =
  * (buildScrubPatternForDataType), so the label keeps its other values - or
  * none, where no pattern can find the type: then every value under the key
  * is redacted, since the key's name, or the words around the values, are
- * what say it holds the type.
+ * what say it holds the type. And none for a finding the type's shape does
+ * not find whole (#11502): some of its values were found only by their
+ * words or the key's name - nine digits beside "ITIN", an ITIN alone under
+ * `taxpayer.itin` - or by the names-and-addresses model, or it never said
+ * (`foundBy` left out), for a type that can be. The key is then what says
+ * the label holds the type, as for a type no pattern finds.
  */
 export function buildMetricScrubFilters(
+  dataTypeId: string,
+  attributeKey: string,
+  foundBy: Pick<
+    TelemetryFindingReference,
+    "isFoundByContext" | "isFoundByModel"
+  > = {},
+): Array<MetricPipelineRuleFilterCondition> {
+  const filters: Array<MetricPipelineRuleFilterCondition> =
+    getMetricScrubFiltersOfType(dataTypeId, attributeKey);
+
+  return hidesWhatTheFindingFound(filters, { ...foundBy, dataTypeId })
+    ? filters
+    : [];
+}
+
+/*
+ * The filters a metric rule for a data type under a key has when it finds
+ * the type by its pattern: its Pattern Type, or a Matches Regex filter of
+ * the type's own pattern - or none, where no pattern can find the type.
+ */
+function getMetricScrubFiltersOfType(
   dataTypeId: string,
   attributeKey: string,
 ): Array<MetricPipelineRuleFilterCondition> {
@@ -492,18 +540,41 @@ function metricRuleCovers(
     return true;
   }
 
-  const scrubItFilters: Array<string> = buildMetricScrubFilters(
-    finding.dataTypeId,
-    target.key,
-  ).map(filterText);
+  const scrubItFilters: Array<MetricPipelineRuleFilterCondition> =
+    getMetricScrubFiltersOfType(finding.dataTypeId, target.key);
+  const scrubItTexts: Array<string> = scrubItFilters.map(filterText);
 
   return (
-    scrubItFilters.length > 0 &&
-    filters.length === scrubItFilters.length &&
+    scrubItTexts.length > 0 &&
+    filters.length === scrubItTexts.length &&
     filters.map(filterText).every((text: string, index: number): boolean => {
-      return text === scrubItFilters[index];
-    })
+      return text === scrubItTexts[index];
+    }) &&
+    hidesWhatTheFindingFound(scrubItFilters, finding)
   );
+}
+
+/*
+ * Whether the filters Scrub It gives a metric rule let it hide what a
+ * finding found: a Matches Pattern Type filter's built-in pattern finds
+ * what the detectors find, a Matches Regex filter of the type's own
+ * pattern only what its shapes find (isFindingHiddenByTypePattern,
+ * #11502).
+ */
+function hidesWhatTheFindingFound(
+  filters: ReadonlyArray<MetricPipelineRuleFilterCondition>,
+  finding: Pick<
+    TelemetryFindingReference,
+    "dataTypeId" | "isFoundByContext" | "isFoundByModel"
+  >,
+): boolean {
+  return filters.every((filter: MetricPipelineRuleFilterCondition): boolean => {
+    return (
+      filter.conditionType !==
+        MetricPipelineRuleFilterConditionType.MatchesRegex ||
+      isFindingHiddenByTypePattern(finding)
+    );
+  });
 }
 
 /*
@@ -584,7 +655,13 @@ function dropRuleCovers(
     filters.length === dropFilters.length &&
     filters.map(filterText).every((text: string, index: number): boolean => {
       return text === filterText(dropFilters[index]!);
-    })
+    }) &&
+    /*
+     * A name's pattern finds what the type's shapes find there: an
+     * instrument's name holds no IPv6 address or email address the pattern
+     * leaves out, but a ZIP code beside "zip" is no shape at all (#11502).
+     */
+    isFoundByShapeAlone(finding)
   );
 }
 
@@ -643,10 +720,19 @@ function ruleCovers(
     return false;
   }
 
+  /*
+   * The type's own pattern, as Scrub It made it - for a finding it finds
+   * whole: none of whose values were found only by their words, their
+   * key or the model, which the pattern does not read (#11502).
+   */
   if (rule.patternType === SCRUB_RULE_CUSTOM_PATTERN_TYPE) {
     const pattern: string | null = buildScrubPatternForDataType(dataTypeId);
 
-    return pattern !== null && rule.customRegex === pattern;
+    return (
+      pattern !== null &&
+      rule.customRegex === pattern &&
+      isFindingHiddenByTypePattern(finding)
+    );
   }
 
   return DATA_TYPE_OF_SCRUB_PATTERN_TYPE[rule.patternType] === dataTypeId;
@@ -679,6 +765,80 @@ export function isFindingScrubbed(
   finding: TelemetryFindingReference,
 ): boolean {
   return findCoveringScrubRule(coverage, finding) !== null;
+}
+
+/*
+ * Whether a log or trace rule not yet made - Scrub It's candidate - would
+ * cover a finding once enabled, for every service: what the rule is
+ * chosen by where it cannot be proven (#11502).
+ */
+export function doesScrubRuleCover(
+  rule: {
+    signal: ScrubRuleSignal;
+    patternType: string;
+    customRegex?: string | undefined;
+    fieldsToScrub: string;
+    attributeKeys?: Array<string> | undefined;
+  },
+  finding: TelemetryFindingReference,
+): boolean {
+  const covering: CoveringScrubRule = {
+    id: "",
+    name: "",
+    signal: rule.signal,
+    patternType: rule.patternType,
+    customRegex: rule.customRegex,
+    fieldsToScrub: rule.fieldsToScrub,
+  };
+
+  if ((rule.attributeKeys || []).length > 0) {
+    covering.attributeKeys = [...rule.attributeKeys!];
+  }
+
+  return findCoveringScrubRule({ rules: [covering] }, finding) !== null;
+}
+
+// How a finding's values were found, as its row says (#11502).
+export type FindingFoundBy = Pick<
+  TelemetryFindingReference,
+  "isFoundByContext" | "isFoundByModel"
+>;
+
+/*
+ * How a finding's values were found, read from its row by id - or nothing
+ * known, for none named or one that is gone, which coverage reads as found
+ * only by what is around them where its type can be (#11502).
+ */
+export async function readFindingFoundBy(data: {
+  projectId: ObjectID;
+  findingId?: string | null | undefined;
+}): Promise<FindingFoundBy> {
+  if (!data.findingId || !ObjectID.isValidUUID(data.findingId)) {
+    return {};
+  }
+
+  const finding: DataStoreFinding | null =
+    await DataStoreFindingService.findOneBy({
+      query: { _id: data.findingId, projectId: data.projectId },
+      select: { _id: true, isFoundByContext: true, isFoundByModel: true },
+      props: { isRoot: true },
+    });
+
+  return finding ? readFoundByOf(finding) : {};
+}
+
+// How a finding row's values were found, as coverage reads it (#11502).
+export function readFoundByOf(finding: {
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
+}): FindingFoundBy {
+  return {
+    isFoundByContext:
+      typeof finding.isFoundByContext === "boolean"
+        ? finding.isFoundByContext
+        : null,
+    isFoundByModel: finding.isFoundByModel === true,
+  };
 }
 
 /*
@@ -954,188 +1114,82 @@ export async function getScrubCoverage(
 }
 
 /*
- * A detector's pattern with every count wider than MAX_KEPT_REPEAT made
- * open: {2,8000} becomes {2,}. A count is written once and compiled to as
- * many steps as it allows, which the linear-time matcher refuses past a
- * size; open, it is a loop. It matches longer runs than the detector did,
- * which a scrub rule may: the run still ends where the detector's own
- * look-arounds end it. Counts inside a character class or escaped are left
- * alone.
+ * Whether a type is found by more than its shape: one of its detectors
+ * needs a word beside a value, or takes a whole value of its shape under a
+ * field whose name names the type (fieldValuePattern) - a US ZIP code
+ * beside "zip", a "123" under `cvv`. Then a finding of it may hold values
+ * no pattern of the type's shapes finds (#11502).
  */
-export function relaxLongRepeats(source: string): string {
-  let relaxed: string = "";
-  let inClass: boolean = false;
+const foundByContextTypes: Map<string, boolean> = new Map();
 
-  for (let index: number = 0; index < source.length; index++) {
-    const character: string = source[index] as string;
+export function canBeFoundByContext(dataTypeId: string): boolean {
+  let known: boolean | undefined = foundByContextTypes.get(dataTypeId);
 
-    if (character === "\\") {
-      relaxed += source.slice(index, index + 2);
-      index++;
-      continue;
-    }
-
-    if (inClass) {
-      inClass = character !== "]";
-      relaxed += character;
-      continue;
-    }
-
-    if (character === "[") {
-      inClass = true;
-      relaxed += character;
-      continue;
-    }
-
-    if (character === "{") {
-      const close: number = source.indexOf("}", index);
-      const body: string = close > index ? source.slice(index + 1, close) : "";
-      const comma: number = body.indexOf(",");
-      const low: string = comma > 0 ? body.slice(0, comma) : "";
-      const high: string = comma > 0 ? body.slice(comma + 1) : "";
-
-      if (
-        isDigits(low) &&
-        isDigits(high) &&
-        Number(high) - Number(low) > MAX_KEPT_REPEAT
-      ) {
-        relaxed += `{${low},}`;
-        index = close;
-        continue;
-      }
-    }
-
-    relaxed += character;
+  if (known === undefined) {
+    known = getBuiltInDetectorsOf(dataTypeId).some(
+      (detector: DataTypeDetector): boolean => {
+        return (
+          Boolean(detector.requiresContext) ||
+          detector.fieldValuePattern !== undefined
+        );
+      },
+    );
+    foundByContextTypes.set(dataTypeId, known);
   }
 
-  return relaxed;
+  return known;
 }
 
-function isDigits(text: string): boolean {
-  if (text.length === 0 || text.length > 6) {
+/*
+ * WHETHER THE PATTERN SCRUB IT MAKES FOR A TYPE HIDES WHAT A FINDING FOUND
+ * (#11502).
+ *
+ * The Custom Regex rule Scrub It makes for a type with no built-in pattern
+ * is made of the type's detectors that need no context: a UK and a
+ * Canadian postcode, a coordinate pair, an ITIN in its groups. Data
+ * Security finds more of some types, which that pattern keeps: a US ZIP
+ * code beside "zip" or under `address.zip`, a lone coordinate beside
+ * "lat", nine digits beside "ITIN", a whole "123" under `cvv`, and a
+ * street address the names-and-addresses model reads. So the rule - or a
+ * metric rule filtered by the same pattern - counts for a finding only
+ * when its pattern holds every such detector of the type and the finding
+ * says none of its values was found otherwise: not by the model
+ * (isFoundByModel), and not only by what is around them
+ * (isFoundByContext), which a finding written before it was kept does not
+ * say, and is then taken as found so where its type can be.
+ */
+export function isFindingHiddenByTypePattern(
+  finding: Pick<
+    TelemetryFindingReference,
+    "dataTypeId" | "isFoundByContext" | "isFoundByModel"
+  >,
+): boolean {
+  return (
+    getScrubPatternOfDataType(finding.dataTypeId).isWhole &&
+    isFoundByShapeAlone(finding)
+  );
+}
+
+/*
+ * Whether every value of a finding was found by its type's shape alone:
+ * none by the names-and-addresses model, and none only by the words
+ * around it or the key it is under - known not to have been, or of a type
+ * that never is (#11502).
+ */
+export function isFoundByShapeAlone(
+  finding: Pick<
+    TelemetryFindingReference,
+    "dataTypeId" | "isFoundByContext" | "isFoundByModel"
+  >,
+): boolean {
+  if (finding.isFoundByModel === true) {
     return false;
   }
 
-  for (let index: number = 0; index < text.length; index++) {
-    const code: number = text.charCodeAt(index);
-
-    if (code < 48 || code > 57) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-/*
- * One detector's pattern as a scrub rule's custom pattern runs it: with no
- * flags of its own (ingest compiles every custom pattern with "g" alone), so
- * an i, m or s the detector needs becomes a modifier group (?i:...) - or
- * null when it cannot run there: a back-reference, a u flag.
- */
-function toScrubPatternPiece(detector: DataTypeDetector): string | null {
-  const flags: string = detector.pattern.flags.replace("g", "");
-  let modifiers: string = "";
-
-  for (const flag of flags) {
-    if (flag === "i" || flag === "m" || flag === "s") {
-      modifiers += flag;
-    } else if (flag !== "d") {
-      return null;
-    }
-  }
-
-  const source: string = detector.pattern.source;
-  const piece: string = modifiers ? `(?${modifiers}:${source})` : source;
-  const check: ScrubRuleCustomRegexCheck | null =
-    checkScrubRuleCustomRegex(piece);
-
-  if (check === null) {
-    return piece;
-  }
-
-  if (
-    check.problem === ScrubRuleCustomRegexProblem.CannotRun &&
-    check.cannotRunReason === PatternProblemReason.TooLarge
-  ) {
-    const relaxed: string = relaxLongRepeats(piece);
-
-    return checkScrubRuleCustomRegex(relaxed) === null ? relaxed : null;
-  }
-
-  return null;
-}
-
-const scrubPatterns: Map<string, string | null> = new Map();
-
-/*
- * The custom pattern "Scrub it" makes for a built-in data type, or null when
- * none can be made: the type is found by field names alone (a person's
- * name), or only by the words around it - nine digits are a routing number
- * only beside "routing" - which a scrub rule cannot read, so its pattern
- * alone would scrub far more than the type; or it is a document's marking
- * ("Confidential"), and hiding the word would not hide the document. Made
- * of the type's detectors that need no context, surest first, as many as
- * fit the rule's 500 characters, and checked the way the rule is checked
- * when it is saved (checkScrubRuleCustomRegex). A detector's checksum
- * cannot be a pattern: the rule scrubs every value of the type's shape.
- */
-export function buildScrubPatternForDataType(
-  dataTypeId: string,
-): string | null {
-  if (scrubPatterns.has(dataTypeId)) {
-    return scrubPatterns.get(dataTypeId) ?? null;
-  }
-
-  if (
-    getBuiltInDataType(dataTypeId)?.category ===
-    DataCategory.BusinessConfidential
-  ) {
-    scrubPatterns.set(dataTypeId, null);
-    return null;
-  }
-
-  const detectors: Array<DataTypeDetector> = getBuiltInDetectorsOf(dataTypeId)
-    .filter((detector: DataTypeDetector): boolean => {
-      return !detector.requiresContext;
-    })
-    .sort((a: DataTypeDetector, b: DataTypeDetector): number => {
-      return b.specificity - a.specificity;
-    });
-
-  const pieces: Array<string> = [];
-  let pattern: string | null = null;
-
-  for (const detector of detectors) {
-    const piece: string | null = toScrubPatternPiece(detector);
-
-    if (piece === null) {
-      continue;
-    }
-
-    const candidate: string =
-      pieces.length === 0
-        ? piece
-        : [...pieces, piece]
-            .map((part: string): string => {
-              return `(?:${part})`;
-            })
-            .join("|");
-
-    if (
-      candidate.length > MAX_SCRUB_PATTERN_LENGTH ||
-      checkScrubRuleCustomRegex(candidate) !== null
-    ) {
-      continue;
-    }
-
-    pieces.push(piece);
-    pattern = candidate;
-  }
-
-  scrubPatterns.set(dataTypeId, pattern);
-
-  return pattern;
+  return (
+    !canBeFoundByContext(finding.dataTypeId) ||
+    finding.isFoundByContext === false
+  );
 }
 
 // The rule Scrub It makes for a finding: what it finds, does, and where in the record.
@@ -1691,6 +1745,9 @@ export function buildMetricScrubRule(data: {
   target: ScrubTarget;
   // What the rule calls the type (nameTypeForRule); the catalog's name when left out.
   dataTypeName?: string | undefined;
+  // How the finding was found, as its row says (buildMetricScrubFilters, #11502).
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
 }): MetricPipelineRule {
   const key: string = data.target.key || "";
   const serviceId: string = data.serviceId ? data.serviceId.toString() : "";
@@ -1708,7 +1765,10 @@ export function buildMetricScrubRule(data: {
   }
 
   const filters: Array<MetricPipelineRuleFilterCondition> =
-    buildMetricScrubFilters(data.dataTypeId, key);
+    buildMetricScrubFilters(data.dataTypeId, key, {
+      isFoundByContext: data.isFoundByContext,
+      isFoundByModel: data.isFoundByModel,
+    });
   const dataTypeName: string =
     data.dataTypeName || dataTypeNameOf(data.dataTypeId);
   const name: string = cut(
@@ -1749,6 +1809,9 @@ async function createMetricScrubRule(data: {
   dataTypeName?: string | null | undefined;
   location: string;
   target: ScrubTarget;
+  // How the finding was found: what the rule's filter is made from (#11502).
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
 }): Promise<CreatedScrubRule> {
   // Refused before anything is read for a rule that cannot be made.
   let rule: MetricPipelineRule = buildMetricScrubRule({
@@ -1788,12 +1851,29 @@ export function getMetricDropUnavailableReason(data: {
   location: string | null | undefined;
   dataTypeId: string;
   serviceId?: ObjectID | string | null | undefined;
+  // How the finding was found, as its row says (#11502).
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
 }): DataSecurityDropMetricUnavailableReason | null {
   if (!isMetricNameFinding(data.kind, data.location)) {
     return DataSecurityDropMetricUnavailableReason.NotAMetricName;
   }
 
-  if (!buildMetricDropFilters((data.dataTypeId || "").trim())) {
+  const dataTypeId: string = (data.dataTypeId || "").trim();
+
+  /*
+   * No pattern finds the type - or none finds what this finding found
+   * (#11502): a ZIP code in a name beside "zip" is no shape of a postcode
+   * the pattern knows, so no rule could tell those metrics apart either.
+   */
+  if (
+    !buildMetricDropFilters(dataTypeId) ||
+    !isFoundByShapeAlone({
+      dataTypeId,
+      isFoundByContext: data.isFoundByContext,
+      isFoundByModel: data.isFoundByModel,
+    })
+  ) {
     return DataSecurityDropMetricUnavailableReason.NoPattern;
   }
 
@@ -1828,6 +1908,9 @@ export function buildMetricDropRule(data: {
   kind: DataStoreKind;
   dataTypeId: string;
   location: string;
+  // How the finding was found, as its row says (#11502).
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
 }): MetricPipelineRule {
   const reason: DataSecurityDropMetricUnavailableReason | null =
     getMetricDropUnavailableReason(data);
@@ -1873,6 +1956,9 @@ export async function createDropRuleForFinding(data: {
   dataTypeId: string;
   location: string;
   serviceId?: ObjectID | string | null | undefined;
+  // How the finding was found, as its row says (#11502).
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
 }): Promise<{ ruleId: string; ruleName: string; isNew: boolean }> {
   const location: string = (data.location || "").trim();
   const dataTypeId: string = (data.dataTypeId || "").trim();
@@ -1883,7 +1969,14 @@ export async function createDropRuleForFinding(data: {
   });
   const existing: CoveringScrubRule | null = findCoveringScrubRule(
     await getScrubCoverage(data.projectId),
-    { kind: data.kind, dataTypeId, location, serviceId: data.serviceId },
+    {
+      kind: data.kind,
+      dataTypeId,
+      location,
+      serviceId: data.serviceId,
+      isFoundByContext: data.isFoundByContext,
+      isFoundByModel: data.isFoundByModel,
+    },
   );
 
   if (existing) {
@@ -1985,6 +2078,9 @@ export async function previewScrubRuleForFinding(data: {
   location: string;
   serviceId?: ObjectID | string | null | undefined;
   storeKey?: string | null | undefined;
+  // How the finding was found, as its row says (#11502).
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
 }): Promise<ScrubRulePreview> {
   const scrubbable: {
     location: string;
@@ -2000,6 +2096,8 @@ export async function previewScrubRuleForFinding(data: {
       dataTypeId: scrubbable.dataTypeId,
       location: scrubbable.location,
       target: scrubbable.target,
+      isFoundByContext: data.isFoundByContext,
+      isFoundByModel: data.isFoundByModel,
       dataTypeName: isCustomDataTypeId(scrubbable.dataTypeId)
         ? await nameTypeForRule({
             projectId: data.projectId,
@@ -2137,6 +2235,9 @@ export async function createScrubRuleForFinding(data: {
   serviceId?: ObjectID | string | null | undefined;
   // The store's key, which names its service for a store kept without one.
   storeKey?: string | null | undefined;
+  // How the finding was found, as its row says (#11502).
+  isFoundByContext?: boolean | null | undefined;
+  isFoundByModel?: boolean | null | undefined;
 }): Promise<CreatedScrubRule> {
   const {
     location,
@@ -2152,6 +2253,8 @@ export async function createScrubRuleForFinding(data: {
       dataTypeId,
       location,
       serviceId: readFindingServiceId(data) || data.serviceId,
+      isFoundByContext: data.isFoundByContext,
+      isFoundByModel: data.isFoundByModel,
     },
   );
 

@@ -896,7 +896,7 @@ describe("a policy's pages", () => {
       "Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx",
     );
     const order: Array<number> = [
-      overview.indexOf('title: "On-Call Policy Details"'),
+      overview.indexOf('data-testid="on-call-policy-hero"'),
       overview.indexOf("<OnCallPolicySummary"),
       overview.indexOf("<ResponderReadinessCard"),
       overview.indexOf("<OnCallDutyPolicyFeedElement"),
@@ -957,7 +957,13 @@ describe("a policy's pages", () => {
       ),
     ).toContain("<NotificationLogsTabs");
 
-    for (const channel of ["Email", "SMS", "Call", "Push"]) {
+    // A phone call and a push notification, by keys of their own (#11418).
+    for (const channel of [
+      "Email",
+      "SMS",
+      "Call (phone call)",
+      "Push (push notification)",
+    ]) {
       expect(tabs).toContain(`name: "${channel}"`);
     }
 

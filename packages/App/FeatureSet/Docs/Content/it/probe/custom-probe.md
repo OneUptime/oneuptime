@@ -50,6 +50,8 @@ I Proprietari del progetto e gli Amministratori del progetto possono anche fare 
 
 Avviala sulla macchina scelta, con l'ID e la chiave della sonda. Se ospiti OneUptime in proprio, imposta `ONEUPTIME_URL` sull'URL della tua installazione invece di `https://oneuptime.com`.
 
+Ogni istanza di OneUptime serve lo script di installazione della propria release: il comando qui sotto lo scarica da `https://oneuptime.com`, quindi su un'istanza self-hosted sostituisci questo indirizzo con il tuo URL. Lo script di installazione viene prima salvato come `install.sh`, così puoi leggerlo prima di eseguirlo.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Poi applicala con `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 La rete dell'host (`--network host`, `network_mode: host`) permette alla sonda di usare la rete dell'host stesso, IPv6 compreso. Leggi [Monitorare destinazioni IPv6](#monitorare-destinazioni-ipv6) prima di avviarla senza la rete dell'host.
@@ -128,7 +138,7 @@ I monitor che le sonde non controllano (Manuale, Richiesta in arrivo, Email in a
 :::
 
 > [!TIP]
-> Una sonda che deve controllare indirizzi privati, come `http://10.0.0.5/health`, ha bisogno di `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Le sonde rifiutano gli indirizzi privati finché non li consenti: vedi [Accesso alla rete privata](/docs/self-hosted/private-network-access).
+> Una sonda che deve controllare indirizzi privati, come `http://10.0.0.5/health`, ha bisogno di `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Le sonde rifiutano gli indirizzi privati finché non li consenti: vedi [Accesso alla rete privata](/docs/self-hosted/private-network-access). Se non ti serve la raccolta passiva di Syslog o flussi sulle porte dell'host, imposta `PROBE_SYSLOG_RECEIVER_ENABLED=false` e `PROBE_NETFLOW_RECEIVER_ENABLED=false` (oppure usa lo script `/install/probe` del tuo server, che li disattiva per impostazione predefinita).
 
 ## Aggiornare una sonda
 
@@ -333,8 +343,8 @@ La sonda legge le sue impostazioni dal proprio ambiente all'avvio: modificane un
 
 | Variabile | Predefinito | Cosa fa |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Quanti lotti di monitor la sonda controlla contemporaneamente. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Quanti monitor contiene un lotto. |
+| `PROBE_MONITORING_WORKERS` | `10` | Quanti lotti di monitor la sonda controlla contemporaneamente. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Quanti monitor contiene un lotto. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nuovi tentativi dopo il primo tentativo di un controllo fallito, usati quando un passaggio non imposta il proprio numero, quindi fino a 4 tentativi. `0` disattiva i nuovi tentativi. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Scadenza per controllare un monitor, dopo la quale il controllo viene abbandonato e ripetuto al ciclo successivo. Il valore predefinito cresce quando si alza il timeout degli script sintetici, così uno script non viene mai interrotto. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Timeout degli script dei monitor sintetici, in millisecondi. |
@@ -354,6 +364,9 @@ I limiti entro cui gira un monitor sintetico (quanti contemporaneamente, la loro
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Scadenza di ogni richiesta che la sonda invia a OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Registrare un avviso per le richieste a OneUptime più lente di così. |
 | `PROBE_HOST_IP_ADDRESSES` | nessuno | Gli indirizzi IP dell'host, separati da virgole, per una sonda senza la rete dell'host: elencati accanto a quelli della sonda ogni volta che comunica. Vedi [Avviare la sonda](#avviare-la-sonda). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Numero massimo di risultati di controllo che la sonda raggruppa in una richiesta batch verso OneUptime, da 1 a 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Attesa massima in millisecondi prima che la sonda invii un batch parziale di risultati, da 0 a 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Numero massimo di risultati non inviati tenuti in memoria sulla sonda mentre OneUptime è occupato, da 1 a 50000. |
 
 ### Rilevamento della rete
 
@@ -440,9 +453,11 @@ Sul lato server di OneUptime, anche una richiesta della sonda a cui si risponde 
 
 ### Una sonda è in ritardo
 
-Una sonda è **In ritardo** quando i suoi monitor attendono più di un minuto oltre l'orario di controllo, quindi vengono controllati meno spesso di quanto impostato. Il suo **Stato** nella tabella **Sonde personalizzate** mostra allora **In ritardo**, e la sua pagina indica da quando in **Controlli dei monitor**. Per le sonde che un OneUptime self-hosted esegue da sé, lo segnala Integrità di OneUptime nel Pannello amministratore. Lo stesso vale per i dispositivi di rete che interroga: quando attendono più di un minuto oltre l'orario di interrogazione, anche il suo **Stato** mostra **In ritardo**, e la sua pagina mostra **Interrogazioni dei dispositivi di rete** con da quando. Gli amministratori principali vengono avvisati quando una sonda globale resta indietro, e un [monitor dello stato delle sonde](/docs/monitor/probe-status-monitor) può generare un avviso quando una delle tue resta indietro.
+Una sonda è **In ritardo** quando i suoi monitor attendono più di un minuto oltre l'orario di controllo, quindi vengono controllati meno spesso di quanto impostato. Il suo **Stato** nella tabella **Sonde personalizzate** indica allora di quanto è in ritardo, per esempio 15 minuti: quanto ha atteso oltre l'orario di controllo il suo monitor che attende da più tempo. La sua pagina indica lo stesso, e da quando, in **Controlli dei monitor**. Per le sonde che un OneUptime self-hosted esegue da sé, lo segnala anche Integrità di OneUptime nel Pannello amministratore, con di quanto e da quando. Lo stesso vale per i dispositivi di rete che interroga: quando attendono più di un minuto oltre l'orario di interrogazione, anche il suo **Stato** mostra **In ritardo**, e la sua pagina mostra **Interrogazioni dei dispositivi di rete** con di quanto e da quando. Gli amministratori principali vengono avvisati quando una sonda globale resta indietro, e un [monitor dello stato delle sonde](/docs/monitor/probe-status-monitor) può generare un avviso quando una delle tue resta indietro.
 
-Una sonda controlla fino a `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitor alla volta, 10 con le impostazioni predefinite, e ne chiede altri appena ha spazio. Resta indietro quando sono previsti più monitor di quanti ne possa controllare, per esempio quando molti dei loro controlli durano fino al timeout. Per farla rimettere in pari:
+Una sonda può restare indietro anche perché OneUptime non le sta affidando il suo lavoro: le repliche App di OneUptime respingono la maggior parte delle richieste di lavoro delle sonde per mancanza di capacità, e tutte le sonde restano indietro insieme. La sua pagina lo dice allora, e da quando, al posto di che cosa cambiare sulla sonda. Sulla sonda non c'è niente da cambiare, e recupererà il ritardo appena OneUptime tornerà a distribuire il lavoro. In un OneUptime self-hosted, Integrità di OneUptime nel Pannello amministratore nomina quelle repliche App e dice che cosa fare, a cominciare dal riavviarle. Gli amministratori principali vengono avvisati dalle loro [Notifiche di interruzione](/docs/emails/email-providers#essere-avvisati-quando-lemail-o-le-sonde-si-fermano), e ognuna di quelle repliche scrive una riga `Probe alarm:` nel suo log.
+
+Una sonda controlla fino a `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitor alla volta, 10 con le impostazioni predefinite, e ne chiede altri appena ha spazio. Chiede i suoi monitor nello stesso momento di ogni minuto, e quando smaltire ciò che è previsto si spinge nel minuto successivo, da lì in poi li chiede prima nel minuto, così i suoi monitor continuano a essere controllati ogni minuto. Resta indietro quando sono previsti più monitor di quanti ne possa controllare, per esempio quando molti dei loro controlli durano fino al timeout. Per farla rimettere in pari:
 
 - Aggiorna la sonda. Una sonda più vecchia chiede i suoi monitor solo una volta al minuto, quindi controlla al massimo `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitor al minuto.
 - Lasciale controllare più monitor alla volta: aumenta `PROBE_MONITORING_WORKERS`, poi riavvia la sonda. Per le sonde che esegue un OneUptime self-hosted, è `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` con Docker Compose, o il `monitoringWorkers` della sonda nei valori del chart Helm.

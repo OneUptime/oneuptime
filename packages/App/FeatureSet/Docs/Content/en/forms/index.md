@@ -8,6 +8,7 @@ Use a form when the people who notice a problem — or who need a change — are
 - [Create your first form](#create-your-first-form): From a blank form to a link you can share.
 - [Building a Form](/docs/forms/building): Questions, answer types, hidden questions, templates and branding.
 - [What a Submission Creates](/docs/forms/on-submit): How the answers and the settings become an incident or a maintenance event.
+- [Following Up on a Submission](/docs/forms/follow-ups): Let submitters follow what they sent, write to your team and add others.
 - [Sharing & Security](/docs/forms/sharing-and-security): The link, the IP allowlist, rate limits and troubleshooting.
 :::
 
@@ -55,7 +56,7 @@ When you create a form you choose what **Each Submission Creates**. You can chan
 | **Alert** | Warnings and things to check | An alert is created, so its owners are told and its on-call policies and rules run, without declaring an incident. One that starts in a later state, such as **Acknowledged**, pages nobody. |
 | **Scheduled Maintenance** | Change and maintenance requests | A maintenance event is scheduled for the window the submitter asks for. Unless the form says otherwise, it stays off its status pages and tells no subscriber. |
 
-Setting up a form that creates alerts takes permission to create alerts as well: see [Permissions](#permissions).
+Setting up a form also takes permission to create what each submission creates: see [Permissions](#permissions).
 
 ## Before you begin
 
@@ -98,11 +99,11 @@ On **Share**, copy the link and send it to the people who should use the form. S
 | **Build** | The form's name and description, its **Branding** — logo and favicon, folded — and the builder: its questions, the question palette and **Preview**. |
 | **Templates** | Named sets of answers people can start the form from, how each asks the questions, the one it opens with, and each one's own link. |
 | **On Submit** | What each submission creates, and how every field of it is filled in. **Edit Settings** changes the defaults and what always applies. |
+| **Submissions** | Every submission made through the form, newest first, with its answers and what it created. |
 | **Share** | **Accepting Submissions**, the **Share Link**, **Who Can Open This Form**, the message shown after submitting, and, under **More settings**, the **IP Allowlist**. |
 | **Custom Domains** | The form's own domains, such as `report.acme.com`, with their DNS records and certificates. See [Custom domains](/docs/forms/sharing-and-security#custom-domains). |
 | **Private Users** | The people who may sign in to open the form, when only people who sign in can open it. See [Only people who sign in](/docs/forms/sharing-and-security#only-people-who-sign-in). |
 | **Single Sign-On** | The SAML and OpenID Connect identity providers that sign people in to the form, and **Require SSO to Sign In**. |
-| **Submissions** | Every submission made through the form, newest first, with its answers and what it created. |
 | **Duplicate Form** | Under **Advanced**: a copy of the form, named for you, with its questions, templates, On Submit settings, branding, thank-you message and IP allowlist, and a link of its own. The copy starts turned off, and opens on its builder. |
 | **Audit Logs** | Under **Advanced**: every change made to the form, its custom domains and its submissions, who made it and when. |
 | **Delete Form** | Deleting the form, under **Advanced**. Its submissions are deleted with it; the incidents and events it created are not. |
@@ -149,7 +150,7 @@ Forms let people outside your team create incidents and maintenance events in yo
 | **Delete Form Domain** | Removing a form's custom domains. | Project Owner, Project Admin, and **Edit Form** |
 | **Read Form Domain** | Seeing a form's custom domains, their DNS records and how far each is on its way to HTTPS. | Everyone with **Read Form** |
 
-**A form that creates alerts takes permission to create alerts.** Anyone with its link can create alerts, and notify their owners and page their on-call, so creating a form that creates alerts, turning a form into one, and changing an alert form's questions, templates or **On Submit** settings each also take a permission that may create alerts: Project Owner, Project Admin, Project Member, Alert Admin, Alert Member or **Create Alert**. Its name, link, **Accepting Submissions**, branding and **IP Allowlist** take the **Form** permissions alone. Without that permission, **Alert** is not offered when you create a form, and is locked on its **On Submit** page, with a tooltip that names the permission; a request that tries anyway is refused with "Only people who may create alerts can set up a form that creates them." Incident and maintenance forms take the **Form** permissions alone, as they always have.
+**Setting up a form takes permission to create what it creates.** Anyone with a form's link can create records in your project, notify their owners and page on-call, so creating a form, turning a form into another target, and changing a form's questions, templates or **On Submit** settings each also take permission to create that kind of record: Project Owner, Project Admin or Project Member, plus Incident Admin, Incident Member or **Create Incident** for incidents, Alert Admin, Alert Member or **Create Alert** for alerts, and Scheduled Maintenance Admin, Scheduled Maintenance Member or **Create Scheduled Maintenance** for maintenance events. Its name, link, **Accepting Submissions**, branding and **IP Allowlist** take the **Form** permissions alone. Without permission to create a target, that target is not offered when you create a form — and without permission to create any of them, **Create Form** is locked — and on a form's **On Submit** page it is locked with a tooltip that names the permission; a request that tries anyway is refused with "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." or "Only people who may create maintenance events can set up a form that creates them."
 
 Submissions hold what strangers typed — names, email addresses, and answers that may never reach the record — so only Project Owners and Project Admins see them unless you grant **Read Form Submission**. Anyone who can read a form can see and share its link. Submitting a form needs no permission at all. For how roles and granular permissions combine, see [Users, Teams & Permissions](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ The old dashboard pages redirect to the new ones.
 :::cards
 - [Building a Form](/docs/forms/building): Questions, answer types, linked fields, custom fields and the preview.
 - [What a Submission Creates](/docs/forms/on-submit): How the answers and the On Submit settings become an incident or a maintenance event.
+- [Following Up on a Submission](/docs/forms/follow-ups): Let submitters follow what they sent, write to your team and add others.
 - [Sharing & Security](/docs/forms/sharing-and-security): The link, the IP allowlist, rate limits, captcha and troubleshooting.
 - [Declaring an Incident](/docs/incidents/declaring-incidents): The other ways incidents are declared.
 :::

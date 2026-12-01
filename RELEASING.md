@@ -218,6 +218,14 @@ merge the branch into `main` one last time:
 bash Scripts/Release/MergeReleaseBranchIntoMain.sh release-14.0.106
 ```
 
+GitHub deletes the branch when its pull request merges, so the script finds the
+branch's last head where `release` holds it - the second parent of `release`'s
+merge commit, "Merge pull request #<n> from OneUptime/release-14.0.106" - and
+merges that, saying so (#10981). When the branch's name was merged more than
+once, it takes the latest merge. It refuses, and pushes nothing, a branch that
+is neither on GitHub nor merged into `release`: check the name with
+`git ls-remote --heads origin 'release-*'`.
+
 After the merges of step 5 this is usually only the last fixes, or nothing. Then
 `main` has the version bump and every fix the release ships, and the next
 release branch starts from them.
@@ -244,6 +252,13 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   leaves it as it is: a published provider release is never changed, since the
   registries keep the checksums of what they first read
   ([Scripts/TerraformProvider/README.md](Scripts/TerraformProvider/README.md#-publishing)).
+  So it does the Helm charts and the Crossplane package (#11506):
+  `helm-chart-deploy` packages only the chart versions `OneUptime/helm-chart`
+  lacks, and pushes nothing when it has both, and `publish-crossplane-provider`
+  pushes `provider-oneuptime:v<version>` only to a registry that lacks it,
+  copying it there from the other registry when that one has it. Flux, Argo CD
+  and Crossplane keep a chart or package by its version, so a change to either
+  ships with the next version.
 - A Terraform provider version that `terraform init` refuses with "checksum
   list has unexpected SHA-256 hash": publish its provider again as the next
   patch version, with **Republish a Terraform provider version**
@@ -260,6 +275,30 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
 - Never re-run a release run from before 17.3.0: a re-run runs its own commit's
   scripts, and before 17.3.0 the provider's publish script uploaded a rebuild
   over a published release, which is how 14.3.0 to 17.2.0 broke (#11016).
+- A job re-run after the GitHub release was published changes nothing on the
+  release (#11466). A new run for the version, and "Re-run all jobs", stop at
+  `read-version`, which refuses a published version. But re-running one job
+  re-runs every job after it too, and so do `--failed` re-runs:
+  `infrastructure-agent-build`, `draft-github-release` and
+  `finalize-github-release` can run again against the published release. Then
+  `draft-github-release` warns that it is published and makes no draft, and
+  `finalize-github-release` attaches nothing and checks that the
+  infrastructure agent the run built is the one published: the checksums file,
+  every file it lists, and the MSIs and their SBOMs, byte for byte (#11504). A
+  second build of the same commit is the same bytes, so it is, and the
+  `publish-infrastructure-agent-*` jobs go on and publish only what apt, yum,
+  Homebrew and winget lack. When the files differ, `finalize-github-release`
+  fails, and nothing is published anywhere else with checksums the release
+  does not hold. The MSIs are built with the runner's wixl: a re-run on a
+  runner image with another one makes other MSIs, and the check names them.
+  `helm-chart-deploy` and `publish-crossplane-provider` run again too, and keep
+  the charts and the package published, as above (#11506).
+- Never re-run a job of a release run of 18.0.0 or earlier once its version
+  is published: that run's own `draft-github-release` turns the published
+  release back into a draft, and its `finalize-github-release` uploads the
+  run's build over the release's files, whose SHA-256s the package managers
+  recorded. A run whose `draft-github-release` has the step "Look for this
+  version's published release" is safe to re-run.
 - `docs-screens / Draw every docs screenshot again` failed: a docs screenshot
   no longer shows its page, and `push-release-tags` waits for it. Its log names
   the shots. That is a failure in the code: draw them again in the release

@@ -27,8 +27,14 @@ import {
   EXPOSING_CHANGE_LOOKBACK_IN_DAYS,
 } from "Common/Types/DataSecurity/ExposureAssessment";
 import {
+  buildMetricScrubFilters,
+  buildScrubPatternForDataType,
+  CoveringScrubRule,
+  findCoveringScrubRule,
+  getMetricDropUnavailableReason,
   METRIC_PATTERN_TYPE_OF_DATA_TYPE,
   nameScrubItRule,
+  TelemetryFindingReference,
 } from "Common/Server/Utils/DataSecurity/Telemetry/TelemetryScrubCoverage";
 import {
   ModelBudget,
@@ -142,7 +148,10 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "Common/Types/Permission";
-import { DATA_SECURITY_API_ROUTES } from "Common/Types/DataSecurity/DataSecurityApiTypes";
+import {
+  DATA_SECURITY_API_ROUTES,
+  DataSecurityDropMetricUnavailableReason,
+} from "Common/Types/DataSecurity/DataSecurityApiTypes";
 import {
   DATA_SECURITY_AI_VERDICT_TITLES,
   DATA_SECURITY_AI_VERDICTS,
@@ -246,6 +255,8 @@ import {
   DataTypeDetector,
 } from "Common/Utils/DataSecurity/Detector";
 import {
+  classifyField,
+  FieldClassification,
   MAX_FIELD_VALUES,
   MAX_FIELD_VALUE_LENGTH,
 } from "Common/Utils/DataSecurity/FieldClassifier";
@@ -2639,6 +2650,25 @@ describe("Sensitive Data in Telemetry", () => {
       expect(source(scanner)).toContain(location);
     }
 
+    // A session's tags (#11458): read from their own column, under their own prefix.
+    expect(what[4]?.[1]).toContain("the tags `setTags()` and `addTag()` gave");
+    expect(what[4]?.[2]).toContain("`sessions.tags.<key>`");
+    expect(source("Common/Types/DataSecurity/RumSessionPlaces.ts")).toContain(
+      'export const RUM_SESSION_TAGS_PREFIX: string = "sessions.tags.";',
+    );
+    expect(source(scanner)).toContain('"tags",\n        "readTags",');
+    expect(source(scanner)).toContain("base: RUM_SESSION_TAGS_PREFIX,");
+    // Scrub It reaches them with log rules, and no rule reaches the session's other details.
+    expect(scrub).toContain(
+      'attributeTarget(\n          location,\n          RUM_SESSION_TAGS_PREFIX,\n          "log",',
+    );
+    expect(section(page, "## Scrub It")).toContain(
+      "A session's tags (`sessions.tags.*`) can be scrubbed: ingest runs log scrub rules over them, as over a log's attributes.",
+    );
+    expect(section(page, "## What counts as scrubbed")).toContain(
+      "Log rules cover logs, a RUM application's logs and its sessions' tags.",
+    );
+
     expect(source(scanner)).toContain(
       'const ONEUPTIME_ATTRIBUTE_PREFIX: string = "oneuptime.";',
     );
@@ -2700,8 +2730,12 @@ describe("Sensitive Data in Telemetry", () => {
     expect(section(page, "## Scrub It")).toContain(
       '"Data Security: Email address in log attributes of checkout"',
     );
+    // Masked, as the first row says: a postal code and a precise location too (#11502).
     expect(scrub).toContain(
-      "LogScrubPatternType.CreditCard,\n  LogScrubPatternType.SSN,\n  LogScrubPatternType.PhoneNumber,\n]);",
+      "LogScrubPatternType.CreditCard,\n  LogScrubPatternType.SSN,\n  LogScrubPatternType.PhoneNumber,\n  LogScrubPatternType.PostalCode,\n  LogScrubPatternType.Coordinates,\n]);",
+    );
+    expect(page).toContain(
+      "| Email address, card number, US Social Security number, phone number, IP address, postal code or precise location | The built-in pattern of that type, masked.",
     );
   });
 });
@@ -3817,6 +3851,7 @@ describe("Data Security Integrations", () => {
       DATA_SECURITY_API_ROUTES.draftExposureAssessment("<id>"),
       DATA_SECURITY_API_ROUTES.editExposureAssessment("<id>"),
       DATA_SECURITY_API_ROUTES.exposurePeoplePlaces("<id>"),
+      DATA_SECURITY_API_ROUTES.exposureDataHeldFor("<id>"),
     ]);
   });
 
@@ -3889,26 +3924,103 @@ describe("Data Security Integrations", () => {
       });
     }
 
-    // The states the table leaves out, by the names a person picks them by; Puerto Rico is no state.
-    const statesLeftOut: Array<string> = UNCOVERED_US_STATES.filter(
-      (place: BreachPlace): boolean => {
-        return place !== BreachPlace.PuertoRico;
+    /*
+     * The states the table leaves out, by the names a person picks them by:
+     * West Virginia alone, now that Puerto Rico's, Guam's and the US Virgin
+     * Islands' laws are rows (#11424, #11426).
+     */
+    const statesLeftOut: Array<string> = UNCOVERED_US_STATES.map(
+      (place: BreachPlace): string => {
+        return BREACH_PLACE_CHOICES[place];
       },
-    ).map((place: BreachPlace): string => {
-      return BREACH_PLACE_CHOICES[place];
-    });
+    );
 
     expect(statesLeftOut).toEqual(["West Virginia"]);
-    expect(COVERED_US_STATES).toContain(BreachPlace.DistrictOfColumbia);
-    expect(COVERED_US_STATES).not.toContain(BreachPlace.PuertoRico);
-    expect(breach).toContain(
-      `the breach laws of every US state but ${statesLeftOut.join(" and ")}, and of the District of Columbia`,
+    expect(COVERED_US_STATES).toEqual(
+      expect.arrayContaining([
+        BreachPlace.DistrictOfColumbia,
+        BreachPlace.PuertoRico,
+        BreachPlace.Guam,
+        BreachPlace.UsVirginIslands,
+      ]),
     );
     expect(breach).toContain(
-      "West Virginia and Puerto Rico, whose statutes could not be read from an official source",
+      `the breach laws of every US state but ${statesLeftOut.join(" and ")}, and of the District of Columbia, Puerto Rico, Guam and the US Virgin Islands`,
+    );
+    expect(breach).toContain(
+      "West Virginia, whose statute could not be read from an official source",
+    );
+    expect(breach).not.toContain("Puerto Rico, whose statutes");
+    expect(breach).not.toContain("; Guam and the US Virgin Islands;");
+    expect(breach).toContain(
+      "each US state, the District of Columbia, Puerto Rico, Guam and the US Virgin Islands",
     );
     expect(breach).toContain(
       "its notices to the attorney general or another state office and to the consumer reporting agencies",
+    );
+
+    /*
+     * The notices to the data's owner (#11427): added only once a person
+     * says the organization holds the data for another - each state's, and
+     * the processor's and business associate's of GDPR, UK GDPR and HIPAA,
+     * as the table has them - and what the table leaves out says so while
+     * nobody has.
+     */
+    expect(
+      [
+        ...new Set(
+          BREACH_LAW_RULES.filter((rule: BreachLawRule): boolean => {
+            return rule.forDataHolders === true && !isUsStateRule(rule);
+          }).map((rule: BreachLawRule): string => {
+            return rule.family;
+          }),
+        ),
+      ].sort(),
+    ).toEqual(
+      [
+        BreachLawFamily.Gdpr,
+        BreachLawFamily.Hipaa,
+        BreachLawFamily.UkGdpr,
+      ].sort(),
+    );
+    expect(breach).toContain(
+      "A person also says whether your organization holds the data for another organization, as its vendor, service provider or processor: only then are the notices the law asks a holder to send the data's owner added.",
+    );
+    expect(breach).toContain("each state's notice to the data's owner");
+    expect(breach).toContain(
+      "GDPR's and UK GDPR's notice from a processor to its controller and HIPAA's from a business associate to its covered entity",
+    );
+    expect(breach).toContain(
+      "A notice the law asks for immediately is the notice due first.",
+    );
+    expect(breach).toContain(
+      "the notices to the data's owner, while nobody has said whose data it is",
+    );
+    expect(breach).toContain(
+      "saying where the people live and whose data it is take permission to edit the case",
+    );
+
+    /*
+     * A law whose text changes on a set day (#11425): the day the exposure
+     * was found picks the row - Vermont's, from 1 January 2027.
+     */
+    const vermont: Array<BreachLawRule> = BREACH_LAW_RULES.filter(
+      (rule: BreachLawRule): boolean => {
+        return rule.family === BreachLawFamily.Vermont;
+      },
+    );
+
+    expect([
+      ...new Set(
+        vermont
+          .map((rule: BreachLawRule): string => {
+            return rule.inForceFrom || rule.inForceUntil || "";
+          })
+          .filter(Boolean),
+      ),
+    ]).toEqual(["2027-01-01"]);
+    expect(breach).toContain(
+      "the day Data Security found the exposure decides which one applies: Vermont's text from 1 January 2027 applies to an exposure found from that day, and the text before it to one found earlier",
     );
 
     expect(breach).toContain("Nothing is sent anywhere");
@@ -4134,10 +4246,21 @@ describe("Data Security Integrations", () => {
 
     /*
      * Who changes them, as the model's own access control says: Project
-     * Owners and Admins and the AI rule permissions - no Security role.
+     * Owners and Project Admins, by the roles' own names, and the AI rule
+     * permissions - no Security role.
      */
+    const ownersAndAdmins: string = [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+    ]
+      .map((role: Permission): string => {
+        return `${PermissionHelper.getTitle(role)}s`;
+      })
+      .join(" and ");
+
+    expect(ownersAndAdmins).toBe("Project Owners and Project Admins");
     expect(rules).toContain(
-      "Project Owners and Admins change them, and so does anyone given the AI rule permissions",
+      `${ownersAndAdmins} change them, and so does anyone given the AI rule permissions`,
     );
     const access: string = source(
       "Common/Models/DatabaseModels/AutoRemediationRule.ts",
@@ -4315,6 +4438,10 @@ describe("What a value is read as, and what a leak's template keeps", () => {
       // #11115: a number typed wholly in fullwidth, its signs and separators too.
       ["＋８１ ３－１２３４－５６７８", "phone-number"],
       ["５３６－２２－８７３１", "us-ssn"],
+      // #11340: every type found by its value, read every way: a MAC address and coordinates.
+      ["00%3A1A%3A2B%3A3C%3A4D%3A5E", "mac-address"],
+      ["００：１Ａ：２Ｂ：３Ｃ：４Ｄ：５Ｅ", "mac-address"],
+      ["51.50722%2C%20-0.12750", "geolocation"],
     ] as Array<[string, string]>) {
       expect(paragraph).toContain(`\`${value}\``);
       expect({ value, found: foundWhole(value, dataTypeId) }).toEqual({
@@ -4322,6 +4449,20 @@ describe("What a value is read as, and what a leak's template keeps", () => {
         found: value,
       });
     }
+
+    // #11341: a query string written inside another's, its plus signs escaped.
+    expect(paragraph).toContain(
+      "`next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111` holds a card number",
+    );
+    expect(
+      foundWhole(
+        "next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111",
+        "credit-card-number",
+      ),
+    ).toBe("4111%2B1111%2B1111%2B1111");
+    expect(paragraph).toContain(
+      "Every data type Data Security finds by its value is read each of these ways",
+    );
 
     // A date of birth needs its words: the date after them, as it is written.
     expect(paragraph).toContain("`dob=12%2F03%2F1985`");
@@ -4443,16 +4584,35 @@ describe("What a value is read as, and what a leak's template keeps", () => {
     expect(Array.from(METRIC_PATTERN_TYPE_OF_DATA_TYPE.keys()).sort()).toEqual([
       "credit-card-number",
       "email-address",
+      "geolocation",
       "ip-address",
       "phone-number",
+      "postal-code",
       "us-ssn",
     ]);
     expect(row).toContain(
-      "For an IP address, an email address, a card number, a phone number or a US Social Security number, its filter is **Matches Pattern Type** of that type",
+      "For an IP address, an email address, a card number, a phone number, a US Social Security number, a postal code or a precise location, its filter is **Matches Pattern Type** of that type",
+    );
+    expect(row).toContain(
+      "where no pattern finds the data type, or some of the finding's values were found only beside their words, the rule replaces every value of the attribute",
     );
     expect(item).toContain(
-      "A rule **Scrub It** made for an IP address, an email address, a card number, a phone number or a US Social Security number before its filter was **Matches Pattern Type** is moved to that filter when you upgrade",
+      "A rule **Scrub It** made for an IP address, an email address, a card number, a phone number, a US Social Security number, a postal code or a precise location before its filter was **Matches Pattern Type** is moved to that filter when you upgrade",
     );
+
+    // A type found by its words or its key, beside them: every value under the key (#11502).
+    expect(
+      buildMetricScrubFilters("us-itin", "tax.ref", {
+        isFoundByContext: true,
+        isFoundByModel: false,
+      }),
+    ).toEqual([]);
+    expect(
+      buildMetricScrubFilters("us-itin", "tax.ref", {
+        isFoundByContext: false,
+        isFoundByModel: false,
+      }),
+    ).toHaveLength(1);
 
     const migrations: string = source(
       "App/FeatureSet/Workers/DataMigrations/Index.ts",
@@ -4461,9 +4621,177 @@ describe("What a value is read as, and what a leak's template keeps", () => {
     for (const migration of [
       "MetricScrubRulesMatchTheirPatternType",
       "MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType",
+      "ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType",
     ]) {
       expect(migrations).toContain(`new ${migration}()`);
     }
+  });
+
+  /*
+   * #11502: a Custom Regex of a type's patterns is made of its detectors
+   * that need no word, so it keeps a value found only beside the words
+   * that name its type or under a key that names it: it covers a finding
+   * only when those patterns found every value of it, and Scrub It makes
+   * the rule that names the attribute where they did not.
+   */
+  it("says a Custom Regex of a type's patterns covers only a finding they found every value of, and what Scrub It makes instead", () => {
+    const row: string = lineOf(
+      TELEMETRY,
+      "| Any other data type a pattern finds on its own, such as a GitHub token |",
+    );
+    const item: string = lineOf(
+      TELEMETRY,
+      "- **Your own custom patterns otherwise never count.**",
+    );
+    const custom: CoveringScrubRule = {
+      id: "11502",
+      name: "ITINs",
+      signal: "log",
+      patternType: "custom",
+      customRegex: buildScrubPatternForDataType("us-itin")!,
+      fieldsToScrub: "both",
+    };
+    const covers: (
+      foundBy: Pick<
+        TelemetryFindingReference,
+        "isFoundByContext" | "isFoundByModel"
+      >,
+      dataTypeId?: string,
+    ) => boolean = (
+      foundBy: Pick<
+        TelemetryFindingReference,
+        "isFoundByContext" | "isFoundByModel"
+      >,
+      dataTypeId: string = "us-itin",
+    ): boolean => {
+      return (
+        findCoveringScrubRule(
+          {
+            rules: [
+              dataTypeId === "us-itin"
+                ? custom
+                : {
+                    ...custom,
+                    customRegex: buildScrubPatternForDataType(dataTypeId)!,
+                  },
+            ],
+          },
+          {
+            kind: DataStoreKind.TelemetryLogs,
+            dataTypeId,
+            location: "body",
+            ...foundBy,
+          },
+        ) !== null
+      );
+    };
+
+    expect(row).toContain(
+      "Where some of the finding's values were found only beside the words that name its type, or under a key that names it, such as nine digits beside ITIN, those patterns keep them: the rule that names the attribute is made instead",
+    );
+    expect(item).toContain(
+      "and only when that pattern found every value of the finding: one with values found only beside the words that name its type, or under a key that names it, such as nine digits beside ITIN or a `123` under `cvv`, or by the names-and-addresses model, holds values the pattern keeps.",
+    );
+    // Its patterns found every value: covered.
+    expect(covers({ isFoundByContext: false, isFoundByModel: false })).toBe(
+      true,
+    );
+    // Beside its word, or by the model: not.
+    expect(covers({ isFoundByContext: true, isFoundByModel: false })).toBe(
+      false,
+    );
+    expect(covers({ isFoundByContext: false, isFoundByModel: true })).toBe(
+      false,
+    );
+    // Found before OneUptime kept how: as found so, where its type can be.
+    expect(item).toContain(
+      "A finding found before OneUptime kept how it was found counts as found so, where its type can be, until its next scan.",
+    );
+    expect(covers({ isFoundByContext: null })).toBe(false);
+    expect(covers({ isFoundByContext: null }, "iban")).toBe(true);
+    // The pattern keeps them: nine digits beside ITIN, and a 123 under cvv.
+    expect(
+      findSensitiveValues("ITIN 912701234").map((match: TextMatch) => {
+        return [match.dataTypeId, match.fromContext === true];
+      }),
+    ).toEqual([["us-itin", true]]);
+    expect(
+      classifyField("payment.cvv", ["123", "456"]).find(
+        (classification: FieldClassification): boolean => {
+          return classification.dataTypeId === "card-verification-code";
+        },
+      )?.foundByContext,
+    ).toBe(true);
+    // And a rule Scrub It made for a postal code or a precise location is moved.
+    expect(item).toContain(
+      "A **Custom Regex** rule **Scrub It** made for a postal code or a precise location is moved to the **Postal Code** or **Coordinates** pattern type when you upgrade",
+    );
+  });
+
+  /*
+   * #11493, #11496: a national phone number counts beside the word that
+   * names it, in one run or in its country's groups, and call, cell and
+   * contact name one only in a phrase or before its trunk prefix.
+   */
+  it("finds a national number in its groups beside its word, and no Unix time after call, as the Context step says", () => {
+    const paragraph: string = lineOf(DATA_TYPES, "3. **Context.**");
+    const phonesIn: (text: string) => Array<string> = (
+      text: string,
+    ): Array<string> => {
+      return findSensitiveValues(text)
+        .filter((match: TextMatch): boolean => {
+          return match.dataTypeId === "phone-number";
+        })
+        .map((match: TextMatch): string => {
+          return text.slice(match.start, match.end);
+        });
+    };
+
+    expect(paragraph).toContain(
+      "A national phone number does too, in one run or in the groups its country writes, such as `tel 03-1234-5678` or `phone 020 3123 4567`.",
+    );
+    expect(phonesIn("tel 03-1234-5678")).toEqual(["03-1234-5678"]);
+    expect(phonesIn("phone 020 3123 4567")).toEqual(["020 3123 4567"]);
+    // Beside no word that names it, the same groups are no phone number.
+    expect(phonesIn("order 03-1234-5678")).toEqual([]);
+    expect(paragraph).toContain(
+      "Call, cell and contact name one only in a phrase such as call me on, cell number or contact number, or before a number with its trunk prefix, so a Unix time after call, such as `call 1732752000`, is not one.",
+    );
+    expect(phonesIn("call 1732752000")).toEqual([]);
+    expect(phonesIn("call me on 612345678")).toEqual(["612345678"]);
+    expect(phonesIn("contact number: 612345678")).toEqual(["612345678"]);
+    expect(phonesIn("call 02031234567")).toEqual(["02031234567"]);
+  });
+
+  /*
+   * #11502: Drop This Metric's filter is the type's pattern on the name,
+   * which tells no metric apart whose name holds the type only beside its
+   * words: such a finding cannot be dropped.
+   */
+  it("says a finding found only beside its type's words cannot be dropped, as the code refuses it", () => {
+    expect(section(english(TELEMETRY), "## Drop This Metric")).toContain(
+      "so a type no pattern can find, such as a person's name, or a finding found only beside the words that name its type, cannot be dropped, and the dialog says why.",
+    );
+    expect(
+      getMetricDropUnavailableReason({
+        kind: DataStoreKind.TelemetryMetrics,
+        location: "name",
+        dataTypeId: "us-itin",
+        serviceId: ObjectID.generate(),
+        isFoundByContext: true,
+        isFoundByModel: false,
+      }),
+    ).toBe(DataSecurityDropMetricUnavailableReason.NoPattern);
+    expect(
+      getMetricDropUnavailableReason({
+        kind: DataStoreKind.TelemetryMetrics,
+        location: "name",
+        dataTypeId: "us-itin",
+        serviceId: ObjectID.generate(),
+        isFoundByContext: false,
+        isFoundByModel: false,
+      }),
+    ).toBeNull();
   });
 
   it("finds a person's name under a URL's query parameter named for one, High, and leaves one named name to the model (#11034)", () => {
@@ -4547,6 +4875,31 @@ describe("What a value is read as, and what a leak's template keeps", () => {
         differing.get("Ticket assigned to jdoe with priority urgent") || "",
       ),
     ).toBe("Ticket assigned to <value> with priority <value>");
+    /*
+     * A line in another language keeps the code's words of it (#11339):
+     * German's, and Japanese's, written together, around the name.
+     */
+    expect(bullet).toContain(
+      "`Zahlung für Maria Gonzalez abgelehnt` is `Zahlung für <value> abgelehnt`",
+    );
+    expect(maskUnprovenWords("Zahlung für Maria Gonzalez abgelehnt")).toBe(
+      "Zahlung für <value> abgelehnt",
+    );
+    expect(bullet).toContain(
+      "`田中さんの注文が失敗しました`, its words written together, is `<value>の注文が失敗しました`",
+    );
+    expect(maskUnprovenWords("田中さんの注文が失敗しました")).toBe(
+      "<value>の注文が失敗しました",
+    );
+    expect(bullet).toContain(
+      "A line written in German, French, Spanish, Portuguese, Italian, Dutch or Japanese keeps the code's words of that language too",
+    );
+    // A language no vocabulary holds: nothing of it is kept, so there is no template.
+    expect(bullet).toContain(
+      "A line in another language keeps none of its words",
+    );
+    expect(maskUnprovenWords("결제 거부: 김민준")).toBe("");
+
     // The page's other example keeps every word: each is the code's.
     expect(bullet).toContain("`User <Email address> signed up`");
     expect(maskUnprovenWords("User <Email address> signed up")).toBe(

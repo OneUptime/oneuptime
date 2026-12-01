@@ -1,4 +1,13 @@
 import { fillTemplate, translationKey } from "../Translator";
+import AgentVersionUtil, {
+  AgentVersionStatus,
+} from "../../Utils/AgentVersionUtil";
+import VersionUtil from "../../Utils/VersionUtil";
+import { HOST_COLLECTOR_PINNED_VERSION } from "../HostCollector/HostCollector";
+import ProbeReportedVersionUtil, {
+  ProbeReleaseComparison,
+  ProbeReleaseStatus,
+} from "../Probe/ProbeReportedVersion";
 import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
@@ -89,6 +98,8 @@ export enum SetupHealthCheck {
   MonitorAlertsPageNobody = "monitor_alerts_page_nobody",
   PolicyHasNoEscalationRules = "policy_has_no_escalation_rules",
   PolicyReachesNobody = "policy_reaches_nobody",
+  PolicyLaterLevelReachesNobody = "policy_later_level_reaches_nobody",
+  PolicyBrokenRepeatLoop = "policy_broken_repeat_loop",
   ResponderCannotBePaged = "responder_cannot_be_paged",
   ChannelOff = "channel_off",
   NoBalance = "no_balance",
@@ -113,6 +124,18 @@ export enum SetupHealthCheck {
   WorkspaceNotUsed = "workspace_not_used",
   TelemetryNotWatched = "telemetry_not_watched",
   IngestionKeyNeverUsed = "ingestion_key_never_used",
+  // Fleet: disconnected or failing agents, probes, runners, and connections (#11670).
+  ProbeDisconnected = "probe_disconnected",
+  ProbeOutdated = "probe_outdated",
+  RunnerDisconnected = "runner_disconnected",
+  RunnerOutdated = "runner_outdated",
+  HostDisconnected = "host_disconnected",
+  KubernetesClusterDisconnected = "kubernetes_cluster_disconnected",
+  DockerHostDisconnected = "docker_host_disconnected",
+  CloudConnectionFailed = "cloud_connection_failed",
+  SecurityEventConnectionFailed = "security_event_connection_failed",
+  DataConnectionFailed = "data_connection_failed",
+  AgentOutdated = "agent_outdated",
 }
 
 /*
@@ -126,6 +149,8 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.MonitorAlertsPageNobody,
   SetupHealthCheck.PolicyHasNoEscalationRules,
   SetupHealthCheck.PolicyReachesNobody,
+  SetupHealthCheck.PolicyLaterLevelReachesNobody,
+  SetupHealthCheck.PolicyBrokenRepeatLoop,
   SetupHealthCheck.ResponderCannotBePaged,
   SetupHealthCheck.ResponderHasNoPhone,
   SetupHealthCheck.MonitorPagesNobody,
@@ -135,10 +160,21 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.ScheduleHasNobodyOnCall,
   SetupHealthCheck.LowBalance,
   SetupHealthCheck.MonitorNotChecked,
+  SetupHealthCheck.ProbeDisconnected,
+  SetupHealthCheck.RunnerDisconnected,
+  SetupHealthCheck.HostDisconnected,
+  SetupHealthCheck.KubernetesClusterDisconnected,
+  SetupHealthCheck.DockerHostDisconnected,
+  SetupHealthCheck.CloudConnectionFailed,
+  SetupHealthCheck.SecurityEventConnectionFailed,
+  SetupHealthCheck.DataConnectionFailed,
   SetupHealthCheck.StatusPageShowsNoMonitor,
   SetupHealthCheck.StatusPageDomainNotVerified,
   SetupHealthCheck.StatusPageDomainCertificateFailed,
   SetupHealthCheck.MonitorOffForLong,
+  SetupHealthCheck.ProbeOutdated,
+  SetupHealthCheck.RunnerOutdated,
+  SetupHealthCheck.AgentOutdated,
   SetupHealthCheck.TelemetryNotWatched,
   SetupHealthCheck.IngestionKeyNeverUsed,
   SetupHealthCheck.WorkspaceNotUsed,
@@ -163,6 +199,15 @@ export enum SetupHealthRecordKind {
   // An owner rule that adds someone no Created email reaches (#9371).
   IncidentOwnerRule = "IncidentOwnerRule",
   AlertOwnerRule = "AlertOwnerRule",
+  // Fleet runtimes and connections (#11670).
+  Probe = "Probe",
+  Runner = "Runner",
+  Host = "Host",
+  KubernetesCluster = "KubernetesCluster",
+  DockerHost = "DockerHost",
+  CloudConnection = "CloudConnection",
+  SecurityEventConnection = "SecurityEventConnection",
+  DataBiConnection = "DataBiConnection",
 }
 
 export interface SetupHealthRecord {
@@ -203,6 +248,16 @@ export enum SetupHealthFix {
   NetworkDeviceOwners = "NetworkDeviceOwners",
   IncidentOwnerRules = "IncidentOwnerRules",
   AlertOwnerRules = "AlertOwnerRules",
+  // Fleet runtimes and connections (#11670).
+  ProbeOverview = "ProbeOverview",
+  RunnerOverview = "RunnerOverview",
+  HostOverview = "HostOverview",
+  KubernetesClusterOverview = "KubernetesClusterOverview",
+  DockerHostOverview = "DockerHostOverview",
+  CloudConnect = "CloudConnect",
+  SecurityEventConnections = "SecurityEventConnections",
+  DataBiConnections = "DataBiConnections",
+  Fleet = "Fleet",
 }
 
 // Why a responder can't be paged (ResponderCannotBePaged's reasons), worst first.
@@ -339,6 +394,8 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   monitorAlertsPageNobody: string;
   policyHasNoEscalationRules: string;
   policyReachesNobody: string;
+  policyLaterLevelReachesNobody: string;
+  policyBrokenRepeatLoop: string;
   responderCannotBePaged: Readonly<Record<SetupHealthResponderReason, string>>;
   responderHasNoPhone: string;
   channelOff: string;
@@ -359,6 +416,17 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   workspaceNotUsed: string;
   telemetryNotWatched: string;
   ingestionKeyNeverUsed: string;
+  probeDisconnected: string;
+  probeOutdated: string;
+  runnerDisconnected: string;
+  runnerOutdated: string;
+  hostDisconnected: string;
+  kubernetesClusterDisconnected: string;
+  dockerHostDisconnected: string;
+  cloudConnectionFailed: string;
+  securityEventConnectionFailed: string;
+  dataConnectionFailed: string;
+  agentOutdated: string;
 }> = {
   monitorTellsNobody: translationKey(
     "{{monitor}} tells nobody when it goes down: none of its criteria changes its status or opens an incident or an alert.",
@@ -379,6 +447,12 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   ),
   policyReachesNobody: translationKey(
     "On-call policy {{policy}} reaches nobody right now: nobody is on call in its first escalation rule.",
+  ),
+  policyLaterLevelReachesNobody: translationKey(
+    "On-call policy {{policy}} reaches nobody right now in escalation level {{level}}: nobody is on call there.",
+  ),
+  policyBrokenRepeatLoop: translationKey(
+    "On-call policy {{policy}} has repeat turned on with 0 repeats, so it stops after one pass.",
   ),
   responderCannotBePaged: {
     [SetupHealthResponderReason.NotAMember]: translationKey(
@@ -502,6 +576,35 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   ingestionKeyNeverUsed: translationKey(
     "No data has arrived with ingestion key {{key}} since it was created.",
   ),
+  probeDisconnected: translationKey("Custom probe {{probe}} is disconnected."),
+  probeOutdated: translationKey(
+    "Custom probe {{probe}} runs version {{current}}, behind {{latest}}.",
+  ),
+  runnerDisconnected: translationKey("Runner {{runner}} is disconnected."),
+  runnerOutdated: translationKey(
+    "Runner {{runner}} runs version {{current}}, behind {{latest}}.",
+  ),
+  hostDisconnected: translationKey(
+    "Host {{host}} stopped reporting to OneUptime.",
+  ),
+  kubernetesClusterDisconnected: translationKey(
+    "Kubernetes cluster {{cluster}} stopped reporting to OneUptime.",
+  ),
+  dockerHostDisconnected: translationKey(
+    "Docker host {{host}} stopped reporting to OneUptime.",
+  ),
+  cloudConnectionFailed: translationKey(
+    "Cloud connection {{connection}} failed its last sync.",
+  ),
+  securityEventConnectionFailed: translationKey(
+    "Security connection {{connection}} failed its last sync.",
+  ),
+  dataConnectionFailed: translationKey(
+    "Data connection {{connection}} failed its last sync.",
+  ),
+  agentOutdated: translationKey(
+    "Agent on {{resource}} runs version {{current}}, behind {{latest}}.",
+  ),
 };
 
 /*
@@ -588,6 +691,64 @@ export interface SetupHealthFacts {
   telemetry: SetupHealthTelemetryFact | null;
   // The project's telemetry ingestion keys.
   ingestionKeys: Array<SetupHealthIngestionKeyFact>;
+  /*
+   * Fleet runtimes and connections (#11670): custom probes, project runners,
+   * infrastructure collectors, and cloud/security/data connections. Read only
+   * for products enabled on the server and in use in this project.
+   */
+  fleet?: SetupHealthFleetFacts | undefined;
+}
+
+export interface SetupHealthProbeFact {
+  id: string;
+  name: string;
+  isDisconnected: boolean;
+  reportedVersion?: string | null | undefined;
+  lastAlive?: string | null | undefined;
+}
+
+export interface SetupHealthRunnerFact {
+  id: string;
+  name: string;
+  isDisconnected: boolean;
+  agentVersion?: string | null | undefined;
+}
+
+export type SetupHealthCollectorRecordKind =
+  | SetupHealthRecordKind.Host
+  | SetupHealthRecordKind.KubernetesCluster
+  | SetupHealthRecordKind.DockerHost;
+
+export interface SetupHealthCollectorResourceFact {
+  id: string;
+  name: string;
+  kind: SetupHealthCollectorRecordKind;
+  isDisconnected: boolean;
+  agentVersion?: string | null | undefined;
+}
+
+export type SetupHealthConnectionRecordKind =
+  | SetupHealthRecordKind.CloudConnection
+  | SetupHealthRecordKind.SecurityEventConnection
+  | SetupHealthRecordKind.DataBiConnection;
+
+export interface SetupHealthConnectionFact {
+  id: string;
+  name: string;
+  kind: SetupHealthConnectionRecordKind;
+  isEnabled: boolean;
+  lastError: string | null;
+}
+
+export interface SetupHealthFleetFacts {
+  // This OneUptime server's own version (APP_VERSION), for release comparisons.
+  serverVersion: string | null;
+  // Pinned version the host collector guide installs (defaults to HOST_COLLECTOR_PINNED_VERSION).
+  hostCollectorLatestVersion?: string | null | undefined;
+  probes: Array<SetupHealthProbeFact>;
+  runners: Array<SetupHealthRunnerFact>;
+  resources: Array<SetupHealthCollectorResourceFact>;
+  connections: Array<SetupHealthConnectionFact>;
 }
 
 export interface SetupHealthResponderFact {
@@ -1204,6 +1365,54 @@ function getBreakFinding(data: {
         words: hasNoLevels
           ? SETUP_HEALTH_WORDS.policyHasNoEscalationRules
           : SETUP_HEALTH_WORDS.policyReachesNobody,
+        values: { policy: name },
+      });
+    }
+    case WhoIsToldBreakKind.PolicyLaterLevelReachesNobody: {
+      if (!brk.policyId) {
+        return null;
+      }
+
+      const name: string =
+        brk.policyName || policyName(data.facts, brk.policyId);
+      const level: string = String(brk.levelOrder || 2);
+
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.PolicyLaterLevelReachesNobody,
+        level: SetupHealthLevel.WorthFixing,
+        subject: level,
+        record: {
+          kind: SetupHealthRecordKind.OnCallDutyPolicy,
+          id: brk.policyId,
+          name: name,
+        },
+        related: [data.monitor],
+        fix: SetupHealthFix.OnCallPolicy,
+        fixRecordId: brk.policyId,
+        words: SETUP_HEALTH_WORDS.policyLaterLevelReachesNobody,
+        values: { policy: name, level: level },
+      });
+    }
+    case WhoIsToldBreakKind.PolicyBrokenRepeatLoop: {
+      if (!brk.policyId) {
+        return null;
+      }
+
+      const name: string =
+        brk.policyName || policyName(data.facts, brk.policyId);
+
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.PolicyBrokenRepeatLoop,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.OnCallDutyPolicy,
+          id: brk.policyId,
+          name: name,
+        },
+        related: [data.monitor],
+        fix: SetupHealthFix.OnCallPolicy,
+        fixRecordId: brk.policyId,
+        words: SETUP_HEALTH_WORDS.policyBrokenRepeatLoop,
         values: { policy: name },
       });
     }
@@ -1942,6 +2151,287 @@ export function getIngestionKeyFindings(
     });
 }
 
+// Placeholder version reported before a OneUptime release version is baked in.
+const ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS: ReadonlyArray<string> = ["1.0.0"];
+
+/*
+ * Fleet health findings (#11670): disconnected or failing runtimes and
+ * connections (WorthFixing), and outdated custom probes, runners or agents
+ * (Suggestion). Only emits findings for records present in facts.fleet — a
+ * project that doesn't use a product produces zero findings.
+ */
+export function getFleetFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const fleet: SetupHealthFleetFacts | undefined = facts.fleet;
+
+  if (!fleet) {
+    return [];
+  }
+
+  const findings: Array<SetupHealthFinding> = [];
+  const serverVersion: string | null = VersionUtil.canonicalize(
+    fleet.serverVersion,
+  );
+  const hostCollectorLatest: string | null = VersionUtil.canonicalize(
+    fleet.hostCollectorLatestVersion ?? HOST_COLLECTOR_PINNED_VERSION,
+  );
+
+  for (const probe of fleet.probes) {
+    if (!probe.id) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: SetupHealthRecordKind.Probe,
+      id: probe.id,
+      name: probe.name,
+    };
+
+    if (probe.isDisconnected) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.ProbeDisconnected,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.ProbeOverview,
+          fixRecordId: probe.id,
+          words: SETUP_HEALTH_WORDS.probeDisconnected,
+          values: { probe: probe.name },
+        }),
+      );
+    }
+
+    if (serverVersion && probe.reportedVersion) {
+      const comparison: ProbeReleaseComparison =
+        ProbeReportedVersionUtil.getReleaseStatus({
+          isGlobalProbe: false,
+          reportedVersion: probe.reportedVersion,
+          lastAlive: probe.lastAlive || null,
+          serverVersion: serverVersion,
+        });
+
+      const probeRelease: string | null = ProbeReportedVersionUtil.getRelease(
+        probe.reportedVersion,
+      );
+
+      if (
+        comparison.status === ProbeReleaseStatus.Outdated &&
+        probeRelease &&
+        comparison.serverRelease
+      ) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.ProbeOutdated,
+            level: SetupHealthLevel.Suggestion,
+            record: record,
+            fix: SetupHealthFix.ProbeOverview,
+            fixRecordId: probe.id,
+            words: SETUP_HEALTH_WORDS.probeOutdated,
+            values: {
+              probe: probe.name,
+              current: probeRelease,
+              latest: comparison.serverRelease,
+            },
+          }),
+        );
+      }
+    }
+  }
+
+  for (const runner of fleet.runners) {
+    if (!runner.id) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: SetupHealthRecordKind.Runner,
+      id: runner.id,
+      name: runner.name,
+    };
+
+    if (runner.isDisconnected) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.RunnerDisconnected,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.RunnerOverview,
+          fixRecordId: runner.id,
+          words: SETUP_HEALTH_WORDS.runnerDisconnected,
+          values: { runner: runner.name },
+        }),
+      );
+    }
+
+    if (serverVersion && runner.agentVersion) {
+      const status: AgentVersionStatus = AgentVersionUtil.getStatus({
+        agentVersion: runner.agentVersion,
+        latestVersion: serverVersion,
+        placeholderVersions: ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS,
+      });
+
+      if (status === AgentVersionStatus.Outdated) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.RunnerOutdated,
+            level: SetupHealthLevel.Suggestion,
+            record: record,
+            fix: SetupHealthFix.Fleet,
+            words: SETUP_HEALTH_WORDS.runnerOutdated,
+            values: {
+              runner: runner.name,
+              current:
+                VersionUtil.canonicalize(runner.agentVersion) ||
+                runner.agentVersion,
+              latest: serverVersion,
+            },
+          }),
+        );
+      }
+    }
+  }
+
+  for (const resource of fleet.resources) {
+    if (!resource.id) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: resource.kind,
+      id: resource.id,
+      name: resource.name,
+    };
+
+    if (resource.isDisconnected) {
+      if (resource.kind === SetupHealthRecordKind.Host) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.HostDisconnected,
+            level: SetupHealthLevel.WorthFixing,
+            record: record,
+            fix: SetupHealthFix.HostOverview,
+            fixRecordId: resource.id,
+            words: SETUP_HEALTH_WORDS.hostDisconnected,
+            values: { host: resource.name },
+          }),
+        );
+      } else if (resource.kind === SetupHealthRecordKind.KubernetesCluster) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.KubernetesClusterDisconnected,
+            level: SetupHealthLevel.WorthFixing,
+            record: record,
+            fix: SetupHealthFix.KubernetesClusterOverview,
+            fixRecordId: resource.id,
+            words: SETUP_HEALTH_WORDS.kubernetesClusterDisconnected,
+            values: { cluster: resource.name },
+          }),
+        );
+      } else if (resource.kind === SetupHealthRecordKind.DockerHost) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.DockerHostDisconnected,
+            level: SetupHealthLevel.WorthFixing,
+            record: record,
+            fix: SetupHealthFix.DockerHostOverview,
+            fixRecordId: resource.id,
+            words: SETUP_HEALTH_WORDS.dockerHostDisconnected,
+            values: { host: resource.name },
+          }),
+        );
+      }
+    }
+
+    const latestVersion: string | null =
+      resource.kind === SetupHealthRecordKind.Host
+        ? hostCollectorLatest
+        : serverVersion;
+    const placeholders: ReadonlyArray<string> | undefined =
+      resource.kind === SetupHealthRecordKind.KubernetesCluster
+        ? ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS
+        : undefined;
+
+    if (latestVersion && resource.agentVersion) {
+      const status: AgentVersionStatus = AgentVersionUtil.getStatus({
+        agentVersion: resource.agentVersion,
+        latestVersion: latestVersion,
+        placeholderVersions: placeholders,
+      });
+
+      if (status === AgentVersionStatus.Outdated) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.AgentOutdated,
+            level: SetupHealthLevel.Suggestion,
+            record: record,
+            fix: SetupHealthFix.Fleet,
+            words: SETUP_HEALTH_WORDS.agentOutdated,
+            values: {
+              resource: resource.name,
+              current:
+                VersionUtil.canonicalize(resource.agentVersion) ||
+                resource.agentVersion,
+              latest: latestVersion,
+            },
+          }),
+        );
+      }
+    }
+  }
+
+  for (const connection of fleet.connections) {
+    if (!connection.id || !connection.isEnabled || !connection.lastError) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: connection.kind,
+      id: connection.id,
+      name: connection.name,
+    };
+
+    if (connection.kind === SetupHealthRecordKind.CloudConnection) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.CloudConnectionFailed,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.CloudConnect,
+          words: SETUP_HEALTH_WORDS.cloudConnectionFailed,
+          values: { connection: connection.name },
+        }),
+      );
+    } else if (
+      connection.kind === SetupHealthRecordKind.SecurityEventConnection
+    ) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.SecurityEventConnectionFailed,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.SecurityEventConnections,
+          words: SETUP_HEALTH_WORDS.securityEventConnectionFailed,
+          values: { connection: connection.name },
+        }),
+      );
+    } else if (connection.kind === SetupHealthRecordKind.DataBiConnection) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.DataConnectionFailed,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.DataBiConnections,
+          words: SETUP_HEALTH_WORDS.dataConnectionFailed,
+          values: { connection: connection.name },
+        }),
+      );
+    }
+  }
+
+  return findings;
+}
+
 // The rules, each a function of the facts.
 export const SETUP_HEALTH_RULES: ReadonlyArray<
   (facts: SetupHealthFacts) => Array<SetupHealthFinding>
@@ -1969,6 +2459,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getWorkspaceFindings,
   getTelemetryFindings,
   getIngestionKeyFindings,
+  getFleetFindings,
 ];
 
 function addRelated(
@@ -2210,6 +2701,15 @@ export interface SetupHealthReadable {
   teamIds?: ReadonlySet<string> | undefined;
   incidentOwnerRuleIds?: ReadonlySet<string> | undefined;
   alertOwnerRuleIds?: ReadonlySet<string> | undefined;
+  // Fleet runtimes and connections (#11670): none when not said.
+  probeIds?: ReadonlySet<string> | undefined;
+  runnerIds?: ReadonlySet<string> | undefined;
+  hostIds?: ReadonlySet<string> | undefined;
+  kubernetesClusterIds?: ReadonlySet<string> | undefined;
+  dockerHostIds?: ReadonlySet<string> | undefined;
+  cloudConnectionIds?: ReadonlySet<string> | undefined;
+  securityEventConnectionIds?: ReadonlySet<string> | undefined;
+  dataBiConnectionIds?: ReadonlySet<string> | undefined;
 }
 
 function isRecordReadable(
@@ -2240,6 +2740,22 @@ function isRecordReadable(
       return Boolean(readable.incidentOwnerRuleIds?.has(record.id));
     case SetupHealthRecordKind.AlertOwnerRule:
       return Boolean(readable.alertOwnerRuleIds?.has(record.id));
+    case SetupHealthRecordKind.Probe:
+      return Boolean(readable.probeIds?.has(record.id));
+    case SetupHealthRecordKind.Runner:
+      return Boolean(readable.runnerIds?.has(record.id));
+    case SetupHealthRecordKind.Host:
+      return Boolean(readable.hostIds?.has(record.id));
+    case SetupHealthRecordKind.KubernetesCluster:
+      return Boolean(readable.kubernetesClusterIds?.has(record.id));
+    case SetupHealthRecordKind.DockerHost:
+      return Boolean(readable.dockerHostIds?.has(record.id));
+    case SetupHealthRecordKind.CloudConnection:
+      return Boolean(readable.cloudConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.SecurityEventConnection:
+      return Boolean(readable.securityEventConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.DataBiConnection:
+      return Boolean(readable.dataBiConnectionIds?.has(record.id));
   }
 }
 

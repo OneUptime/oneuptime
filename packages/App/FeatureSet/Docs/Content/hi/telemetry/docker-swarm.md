@@ -73,7 +73,7 @@ chmod +x inventory-snapshot.sh
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ docker compose logs --tail 50 oneuptime-docker-swarm-agent oneuptime-docker-swar
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_SERVICE_TOKEN` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `DOCKER_SWARM_CLUSTER_NAME` | नहीं | OneUptime में क्लस्टर का नाम, और वह कुंजी जिससे हर नोड का डेटा जुड़ता है: हर चीज़ पर `docker.swarm.cluster.name` रिसोर्स एट्रिब्यूट के रूप में लगाया गया। इसे स्थिर रखें: बाद में बदलने से एक दूसरा क्लस्टर रजिस्टर होता है। डिफ़ॉल्ट `docker-swarm` है। |
 | `DOCKER_SWARM_NODE_NAME` | नहीं | नोड का नाम, जो उसके कंटेनरों के मेट्रिक्स और लॉग पर `docker.swarm.node.name` रिसोर्स एट्रिब्यूट के रूप में लगाया जाता है, और जिससे [Docker Swarm मॉनिटर](/docs/monitor/docker-swarm-monitor#मॉनिटर-सेटिंग्स) फ़िल्टर करता है। इंस्टॉल स्क्रिप्ट इसे नोड के होस्ट नाम पर सेट करती है, जैसा `docker node ls` दिखाता है। खाली होने पर कोई नोड नाम नहीं लगाया जाता। |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | नहीं | इन्वेंटरी पोलर कितनी बार स्नैपशॉट लेता है, सेकंड में। डिफ़ॉल्ट `300` है। |
@@ -221,7 +221,7 @@ docker compose down
 
 ## AI एजेंट
 
-swarm की `docker-compose.yml` (और `install.sh`) **Docker Swarm AI एजेंट** भी चलाती है: एक तीसरा कंटेनर, `oneuptime-docker-swarm-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), जो OneUptime AI के माँगे केवल-पढ़ने वाले `docker` कमांड चलाता है जब वह इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करता है — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — और, सिर्फ़ आपकी अनुमति होने पर, सुधार लागू करता है, जैसे किसी नामित सेवा का रोलिंग रीस्टार्ट। यह कलेक्टर वाले ही `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` और `DOCKER_SWARM_CLUSTER_NAME` पढ़ता है, इसलिए ठीक इसी क्लस्टर की सेवा करता है, और OneUptime में क्लस्टर के **एआई → AI एजेंट** पेज पर दिखता है।
+swarm की `docker-compose.yml` (और `install.sh`) **Docker Swarm AI एजेंट** भी चलाती है: एक तीसरा कंटेनर, `oneuptime-docker-swarm-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), जो OneUptime AI के माँगे केवल-पढ़ने वाले `docker` कमांड चलाता है जब वह इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करता है — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — और, सिर्फ़ आपकी अनुमति होने पर, सुधार लागू करता है, जैसे किसी नामित सेवा का रोलिंग रीस्टार्ट। यह कलेक्टर वाले ही `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` और `DOCKER_SWARM_CLUSTER_NAME` पढ़ता है, इसलिए ठीक इसी क्लस्टर की सेवा करता है, और OneUptime में क्लस्टर के **एआई → AI एजेंट** पेज पर दिखता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू है।** एजेंट के कनेक्ट होते ही OneUptime AI इस क्लस्टर की घटनाओं और अलर्ट की जाँच इसके साथ करता है, और क्लस्टर का **अवलोकन** एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें (AI एजेंट पेज पर **AI क्या कर सकता है** के अंतर्गत **बदलें** तरीका दिखाता है), या एजेंट को छोड़ दें।
 - इन्वेंटरी पोलर की तरह इसे **किसी मैनेजर नोड पर ही चलना चाहिए**: नोड, सेवा और टास्क कमांड सिर्फ़ मैनेजर पर उपलब्ध हैं। किसी वर्कर पर यह कुछ नहीं चलाता और जब तक नोड मैनेजर न बने, क्लस्टर के लिए रजिस्टर नहीं होता (इसका `/status` कारण बताता है)। हर क्लस्टर के लिए एक चलाएँ।
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details क्लस्टर कभी दिखाई नहीं देता
-पहले डायग्नोस्टिक स्क्रिप्ट चलाएँ। वरना कलेक्टर के लॉग पढ़ें (`docker compose logs oneuptime-docker-swarm-agent`), जाँचें कि `.env` में `ONEUPTIME_SERVICE_TOKEN` और `ONEUPTIME_URL` सही हैं, और नोड आपके OneUptime URL तक पहुँचता है।
+पहले डायग्नोस्टिक स्क्रिप्ट चलाएँ। वरना कलेक्टर के लॉग पढ़ें (`docker compose logs oneuptime-docker-swarm-agent`), जाँचें कि `.env` में `ONEUPTIME_INGESTION_KEY` और `ONEUPTIME_URL` सही हैं, और नोड आपके OneUptime URL तक पहुँचता है।
 :::
 
 :::details कोई इन्वेंटरी दिखाई नहीं देती

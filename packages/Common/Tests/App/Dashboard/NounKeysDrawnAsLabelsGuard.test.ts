@@ -234,6 +234,26 @@ const SITES: Readonly<Record<string, NounSite>> = {
       },
     ],
   },
+  [`${DASHBOARD}/Components/NetworkEvents/NetworkEventSourcesCard.tsx`]: {
+    asLabel:
+      "What an address that is not a device yet sends, a chip beside it: Syslog, SNMP traps (#11407).",
+    drawnBy: [
+      {
+        file: `${DASHBOARD}/Components/NetworkEvents/NetworkEventSourcesCard.tsx`,
+        call: TRANSLATED_LABEL_CALL,
+      },
+    ],
+  },
+  "packages/Common/UI/Components/Dashboard/DashboardResourceScopeWords.ts": {
+    asLabel:
+      "A dashboard variable's Resource Type, an option of the Variables dialog (#11258).",
+    drawnBy: [
+      {
+        file: "packages/Common/UI/Components/Dashboard/DashboardResourceScopeWords.ts",
+        call: TRANSLATED_LABEL_CALL,
+      },
+    ],
+  },
   "packages/Common/Types/Monitor/MonitorTemplateSyncField.ts": {
     asLabel:
       "The name of what an infrastructure monitor watches, a row of the Template sync card.",
@@ -396,6 +416,14 @@ const SITES: Readonly<Record<string, NounSite>> = {
   },
   "packages/Common/Utils/SecurityCase/SecurityCaseMarkdown.ts": {
     inEnglish: "A security case feed's English markdown.",
+  },
+  [`${DASHBOARD}/Components/Recommendations/FleetBaselineAlertsUtil.ts`]: {
+    inSentence:
+      'Plural resource nouns registered via translationKey for FleetBaselineAlertsBanner\'s sentence: "Protect all {{resources}} (including new ones) with {{count}} fleet-wide rule(s)..."',
+  },
+  "packages/Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder.ts": {
+    inSentence:
+      'pluralResourceLabel for each fleet scope, filled into FleetBaselineAlertsBanner\'s sentence: "Protect all {{resources}} (including new ones)..."',
   },
 };
 

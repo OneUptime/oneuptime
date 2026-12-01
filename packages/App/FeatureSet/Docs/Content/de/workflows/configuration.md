@@ -141,7 +141,7 @@ Was protokolliert wird:
 
 - Das Protokoll der Ausführung verbirgt **Systemanweisungen**, **Prompt**, **Kontext** und **Antwort** des Bausteins. Spätere Bausteine können sie während der Ausführung trotzdem verwenden, und ein Baustein, in den Sie einen davon einsetzen, protokolliert ihn nach seinen eigenen Regeln: Wer einen einsetzt, entscheidet sich, ihn dort zu zeigen.
 - Anbieter, Modell, Token-Zahlen, **LLM-Protokoll-ID** und eine sichere Fehlermeldung bleiben für Betrieb und Abrechnung sichtbar. Der rohe Fehlertext eines Anbieters bleibt aus jedem Protokoll heraus, weil ein Anbieter darin die Anfrage wiederholen kann.
-- Jeder Aufruf steht unter **Projekteinstellungen → KI → KI-Protokolle**, mit Anbieter, Modell, Status, Token, Kosten und Abrechnung, aber ohne Prompt, Antwort und rohen Fehler.
+- Jeder Aufruf steht unter **Projekteinstellungen → KI → KI-Aktivität**, mit Anbieter, Modell, Status, Token, Kosten und Abrechnung, aber ohne Prompt, Antwort und rohen Fehler.
 
 Was der Baustein braucht und was er kostet:
 

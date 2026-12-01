@@ -34,15 +34,18 @@ Pure Storage 于 2026 年 2 月更名为 **Everpure**。FlashArray、FlashBlade 
 
 ```mermaid title="从阵列到 OneUptime"
 flowchart TB
-    collector["Collector"] -->|"FlashArray，<br/>Purity//FA 6.7+"| array["阵列，<br/>端口 443"]
+    collector["Collector"] -->|"FlashArray，<br/>Purity//FA<br/>6.7+"| array["阵列，<br/>端口 443"]
     collector -->|"较旧的 FlashArray，<br/>FlashBlade"| exporter["Pure 的<br/>导出器"]
     exporter -->|"API 令牌"| array
     collector -->|"ONTAP"| harvest["NetApp<br/>Harvest"]
     harvest -->|"只读用户，<br/>REST API"| cluster["集群，<br/>端口 443"]
+    array ~~~ nodes
+    collector -->|"SNMP"| nodes["PowerScale 的<br/>每个节点，<br/>UDP 161"]
     collector -->|"OTLP"| oneuptime["OneUptime"]
-    collector -->|"PowerStore"| dell["Dell's<br/>exporter"]
-    dell -->|"user and password"| array
-    array -->|"syslog, port 5514"| syslog["Syslog collector"]
+    cluster ~~~ dell
+    collector -->|"PowerStore"| dell["Dell 的<br/>导出器"]
+    dell -->|"用户名和密码，<br/>REST API"| powerstore["PowerStore<br/>集群，<br/>端口 443"]
+    powerstore -->|"syslog，<br/>端口 5514"| syslog["syslog<br/>收集器"]
     syslog -->|"OTLP"| oneuptime
 ```
 
@@ -141,7 +144,7 @@ curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-con
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 STORAGE_ARRAY_NAME=my-storage-array
 STORAGE_SYSTEM=purestorage.flasharray
 STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml
@@ -181,7 +184,7 @@ curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-res
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 STORAGE_ARRAY_NAME=ontap-prod-01
 STORAGE_SYSTEM=netapp.ontap
 STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.netapp-ontap.yaml
@@ -235,7 +238,7 @@ Dell 的导出器不报告主机和复制会话，因此此版本两者都没有
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `STORAGE_ARRAY_NAME` | 是 | 阵列在 OneUptime 中注册所用的名称，作为 `storage.array.name` 资源属性打到每个指标上。请保持不变：之后更改它会注册另一个阵列。缺少它时 Collector 拒绝启动。 |
 | `STORAGE_SYSTEM` | 否 | 平台，作为 `storage.system` 资源属性打上：`purestorage.flasharray`、`purestorage.flashblade` 或 `netapp.ontap`。默认为 `purestorage.flasharray`。 |
 | `STORAGE_ARRAY_COLLECTOR_CONFIG` | 否 | 运行哪个随附的 Collector 配置：`otel-collector-config.yaml`（FlashArray，原生：默认）、`otel-collector-config.flasharray-exporter.yaml`（较旧的 FlashArray）、`otel-collector-config.flashblade.yaml`（FlashBlade）或 `otel-collector-config.netapp-ontap.yaml`（ONTAP）。 |
@@ -399,6 +402,14 @@ curl -fsSLO https://oneuptime.com/install/storage-array-agent/docker-compose.yml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.flasharray-exporter.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.flashblade.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.powerstore.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/powerstore-exporter.Dockerfile
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/powerstore-syslog.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.netapp-ontap.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest.yml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-rest.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-keyperf.yaml
+curl -fsSLO https://oneuptime.com/install/storage-array-agent/netapp-harvest-restperf.yaml
 curl -fsSLO https://oneuptime.com/install/storage-array-agent/otel-collector-config.powerscale.yaml
 docker compose pull
 docker compose up -d --force-recreate

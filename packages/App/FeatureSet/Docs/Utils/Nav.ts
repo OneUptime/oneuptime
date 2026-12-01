@@ -1333,7 +1333,7 @@ const DocsNav: NavGroup[] = [
         url: "/docs/runbooks/variables",
       },
       {
-        title: "Runbook Agents",
+        title: "Runners",
         url: "/docs/runbooks/agents",
       },
       {
@@ -1357,6 +1357,10 @@ const DocsNav: NavGroup[] = [
       {
         title: "What a Submission Creates",
         url: "/docs/forms/on-submit",
+      },
+      {
+        title: "Following Up on a Submission",
+        url: "/docs/forms/follow-ups",
       },
       {
         title: "Sharing & Security",
@@ -1540,6 +1544,10 @@ const DocsNav: NavGroup[] = [
       {
         title: "Cloudflare",
         url: "/docs/integrations/cloudflare",
+      },
+      {
+        title: "CrowdSec",
+        url: "/docs/integrations/crowdsec",
       },
       {
         title: "GitHub",

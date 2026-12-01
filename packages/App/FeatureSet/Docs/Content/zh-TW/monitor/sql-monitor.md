@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 為了讓資料庫密碼永遠不會以純文字儲存在監測器上，請建立一個 [監控密鑰](/docs/monitor/monitor-secrets)，並在密碼欄位中參照它：
 
 :::steps
-1. 前往 **監測器 → 設定 → 密鑰**，建立一個監控密鑰。
+1. 前往 **監測器 → 設定 → 傳出監控密鑰**，建立一個監控密鑰。
 2. 為它命名（例如 `dbPassword`），並授予此監測器存取權。
 3. 在監測器的 **密碼** 欄位中輸入 `{{monitorSecrets.dbPassword}}`。
 :::

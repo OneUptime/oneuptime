@@ -82,6 +82,8 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 @Entity({
   name: "AlertEpisode",
 })
+@Index(["projectId", "createdAt"])
+@Index(["projectId", "currentAlertStateId"])
 @EnableWorkflow({
   create: true,
   delete: true,

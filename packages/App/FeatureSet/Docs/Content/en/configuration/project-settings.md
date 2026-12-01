@@ -32,15 +32,14 @@ flowchart LR
 
 | Section | Pages | Where to read more |
 | --- | --- | --- |
-| **Basic** | **Project**, **Products**, **Labels** | [The project's details](#the-projects-details), [Unique names](#unique-names), [Products](#products), [Labels](#labels) |
-| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost**, **Video Calls** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Video Calls](/docs/workspace-connections/video-calls) |
-| **Telemetry & APM** | **Ingestion Keys**, **Data Retention**, **Usage** | [Ingestion Keys](/docs/telemetry/ingestion-keys), [Data Retention](/docs/telemetry/data-retention), [Telemetry Usage](/docs/telemetry/usage) |
+| **Basic** | **Project**, **Products**, **Labels**, **Connect Data Sources** | [The project's details](#the-projects-details), [Unique names](#unique-names), [Products](#products), [Labels](#labels) |
+| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost**, **Notification Rules**, **Video Calls** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Video Calls](/docs/workspace-connections/video-calls) |
+| **Telemetry & APM** | **Ingestion Keys**, **Data Retention**, **Privacy & Scrubbing**, **Usage** | [Ingestion Keys](/docs/telemetry/ingestion-keys), [Data Retention](/docs/telemetry/data-retention), [Drop Filters & Scrub Rules](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetry Usage](/docs/telemetry/usage) |
 | **Notifications** | **Notification Channels**, **Notification Logs**, **Mobile Apps** | [Notifications](#notifications) |
-| **AI** | **AI Features**, **LLM Providers**, **External MCP Servers**, **AI Credits**, **AI Results**, **AI Logs**, **MCP Server** | [LLM Providers](/docs/ai/llm-provider), [External MCP Servers](/docs/ai/external-mcp-servers), [MCP Server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#cost-controls) |
+| **AI** | **AI Features**, **LLM Providers**, **AI Credits**, **MCP Server**, **External MCP Servers**, **AI Results**, **AI Activity** | [LLM Providers](/docs/ai/llm-provider), [External MCP Servers](/docs/ai/external-mcp-servers), [MCP Server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#cost-controls) |
 | **Advanced** | **Domains**, **API Keys**, **Import from another tool** | [Custom domains](/docs/status-pages/branding-and-domains#custom-domains), [API keys](/docs/permissions/index#api-keys), [Moving from Opsgenie](/docs/moving-to-oneuptime/opsgenie) and the other moving guides |
-| **Security** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **Billing and Invoices** | **Billing**, **Invoices** | [Billing & Usage](/docs/configuration/billing) |
-| **Audit Logs** | **Audit Logs**, **Settings**, **Export** | [Audit Logs](/docs/configuration/audit-logs), [Audit Log Export](/docs/configuration/audit-log-export) |
+| **Security** | **SSO**, **SCIM**, **Audit Logs** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [Audit Logs](/docs/configuration/audit-logs), [Audit Log Export](/docs/configuration/audit-log-export) |
 | **Danger Zone** | **Delete Project** | [Delete the project](#delete-the-project) |
 
 **Billing and Invoices** and **AI Credits** are on OneUptime Cloud only: a self-hosted installation has no billing.
@@ -83,7 +82,7 @@ On a self-hosted server, a master admin can also switch a product off for every 
 
 Every product is shown until someone hides it here. Nothing hides a product by itself: what a Project Owner or Project Admin told Home the project came to do only sets up the first steps there, and a product that is not set up yet stays where it is in the menu.
 
-Each product says what it is to this project: **In use**, **Not set up**, or, on OneUptime Cloud, the plan it needs. When a hidden product starts receiving data, Home tells the Project Owners and Admins and offers **Show It** or **Keep Hidden**.
+Each product says what it is to this project: **In use**, **Not set up**, or, on OneUptime Cloud, the plan it needs. When a hidden product starts receiving data, Home tells the Project Owners and Project Admins and offers **Show It** or **Keep Hidden**.
 
 Project Owners, Project Admins and anyone who may edit the project change it; everyone else in the project can see it.
 

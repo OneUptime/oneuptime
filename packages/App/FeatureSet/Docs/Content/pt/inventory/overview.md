@@ -61,7 +61,8 @@ Abra **Produtos → Recursos → Inventário**. O menu lateral tem estas página
 | Página | O que você encontra |
 | --- | --- |
 | **Visão geral** | Quantos itens você tem, o que são, quantos ficaram em silêncio e o que foi adicionado mais recentemente. |
-| **Todos os itens** | Todos os itens. Pesquise por nome, descrição ou chave de identidade, filtre a lista por tipo, origem, status ou campo personalizado e adicione um item manualmente. |
+| **Todos os itens** | Todos os itens. Pesquise por nome, descrição ou chave de identidade, filtre a lista por tipo, origem, status, localização ou campo personalizado e adicione um item manualmente. |
+| **Frota** | Cada agente, coletor, sonda personalizada, Runner e conexão de nuvem, segurança ou dados em uma única visão, com integridade, status da versão e orientação rápida de atualização ou solução de problemas. |
 | **Dispositivos gerenciados** | As suas conexões de gerenciadores de dispositivos — Esper, Microsoft Intune, Workspace ONE UEM e SOTI MobiControl — e todos os dispositivos que elas importam, com o status, o grupo, o modelo e o sistema operacional de cada um. |
 | **Topologia** | Como os itens se conectam: os serviços, o que eles chamam e os hosts, pods e dispositivos em que rodam. |
 | **Em silêncio** | Os itens sem notícias há mais de um dia: itens descobertos que não enviaram telemetria e dispositivos que pararam de fazer check-in no gerenciador de dispositivos deles. |
@@ -71,6 +72,18 @@ Abra **Produtos → Recursos → Inventário**. O menu lateral tem estas página
 | **Avançado → Arquivado** | Os itens que você arquivou. Desarquive-os aqui. |
 
 Abra um item, e o menu lateral dele tem a sua **Visão geral** (o tipo, a origem e o status, e cada atributo observado nele), as suas **Conexões** e os seus **Campos personalizados**; os seus **Registros**, **Traços**, **Métricas**, **Perfis** e **Exceções**; e os seus **Incidentes**, **Alertas** e **Manutenção programada**. Em **Avançado** ficam as suas **Configurações**, os seus **Registros de auditoria** e **Excluir item**. As páginas de telemetria mostram o que o próprio item enviou. Os incidentes, alertas e eventos de manutenção são os do serviço, host ou cluster do Kubernetes que o item representa; em qualquer outro item, essas páginas dizem qual recurso consultar em vez disso.
+
+### Onde um item está
+
+Sob o nome, **Todos os itens** diz onde cada item está: o host ESXi e o cluster de uma VM VMware, o cluster e o datacenter de um host ESXi, o namespace e o cluster de um pod. Os filtros **Cluster**, **Host** e **Datacenter** restringem a lista aos itens em um ou mais deles: todas as VMs em `esx-node-07`, todos os hosts de `cluster-alpha`. Cada filtro lista os lugares onde os seus itens estão, com quantos itens há em cada um; digite um nome para encontrar um entre milhares.
+
+| Filtro | Corresponde a |
+| --- | --- |
+| **Cluster** | VMs VMware e hosts ESXi pelo cluster vSphere deles, nós e convidados Proxmox pelo cluster Proxmox deles, e namespaces, nós, pods e deployments Kubernetes pelo cluster Kubernetes deles |
+| **Host** | VMs VMware pelo host ESXi delas, e instâncias OpenStack pelo hipervisor delas |
+| **Datacenter** | VMs VMware, hosts ESXi, clusters e datastores pelo datacenter vSphere deles |
+
+O OneUptime aplica os filtros a todos os itens, não à página que você está vendo, então a contagem e cada página coincidem, não importa quantos itens você tenha. Com **não é** ficam os itens que não estão em nenhum lugar desse tipo, e os filtros se combinam entre si e com **Tipo**: as VMs de um cluster em um datacenter.
 
 ### Detalhes do ativo
 

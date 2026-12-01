@@ -17,6 +17,11 @@ import {
   loadAddressBlocking,
 } from "./SecurityCaseAddressBlocks";
 import BlockWholeCampaignModal from "./BlockWholeCampaignModal";
+import SecurityCaseUnvouchedForwarding from "./SecurityCaseUnvouchedForwarding";
+import {
+  TrustedProxiesAccess,
+  getTrustedProxiesAccess,
+} from "../../SecurityEvents/TrustedProxies/TrustedProxiesPlaces";
 import {
   readCampaignOfCaseAddress,
   readRepeatOffenders,
@@ -69,9 +74,14 @@ import {
   BLOCK_STARTED_TOAST,
   LIFTED_FROM_PLAN_REASON,
   RESPONSE_BLOCKED,
+  RESPONSE_CROWDSEC_BAN_GONE,
+  RESPONSE_CROWDSEC_BAN_LIFTED,
   UNLINKED_PULL_REQUEST_TOAST,
 } from "./SecurityCaseResponseCopy";
-import { readCaseBlocklist } from "../../SecurityEvents/Blocklist/BlocklistApi";
+import {
+  liftCrowdSecOwnAddressBan,
+  readCaseBlocklist,
+} from "../../SecurityEvents/Blocklist/BlocklistApi";
 import {
   FixPullRequestList,
   LinkPullRequestButton,
@@ -84,9 +94,9 @@ import {
   isRouteFixStep,
 } from "./SecurityCaseFixPullRequestsModel";
 import {
-  CloudConnectionsAccess,
   STEP_CHECK_FACT_MARK_STYLES,
   StepCheckFactMarkStyle,
+  StepCheckLinkAccess,
   StepCheckLinkTarget,
   canConfirmStep,
   getStepCheckDocsUrl,
@@ -96,6 +106,7 @@ import {
   isCheckExplainedInline,
   isDoneAnyway,
   isDoneByCheckOnly,
+  isMarkedFactUnderLine,
   readCheckSentence,
 } from "./SecurityCaseResponseChecks";
 import {
@@ -129,6 +140,7 @@ import {
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import SecurityBlock from "Common/Models/DatabaseModels/SecurityBlock";
 import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
+import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventConnection";
 import { isSecurityCaseTaken } from "Common/Utils/SecurityCase/ResponsePlan/ResponsePlanInputs";
 import SecurityCaseStepCheck from "Common/Models/DatabaseModels/SecurityCaseStepCheck";
 import SecurityCasePullRequest from "Common/Models/DatabaseModels/SecurityCasePullRequest";
@@ -412,16 +424,36 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
   const mayBlockUntilLifted: boolean = PermissionGate.holdsAnyOf(
     BLOCK_ADMIN_PERMISSIONS,
   );
+  // Lifting CrowdSec's ban changes CrowdSec through its connection (#11519).
+  const crowdSecLiftGate: PermissionGateResult = PermissionGate.check(
+    new SecurityEventConnection(),
+    ModelAction.Update,
+  );
   /*
-   * Whether the reader may see Cloud > Connect, and change a connection
-   * there (#11039): a step's line links to it only then, and words the link
-   * by what the reader may do on it.
+   * Whether the reader may see Cloud > Connect (#11039) and Security
+   * Events > Connections (#11376), and change a connection there: a step's
+   * line links to one only then, and words the link by what the reader may
+   * do on it.
    */
-  const cloudConnectionsAccess: CloudConnectionsAccess = {
-    mayRead: PermissionGate.check(new CloudConnection(), ModelAction.Read)
-      .isAllowed,
-    mayUpdate: PermissionGate.check(new CloudConnection(), ModelAction.Update)
-      .isAllowed,
+  // What the reader may do with Trusted Proxies: a block step of an unvouched address says how to trust its proxy (#11498).
+  const trustedProxiesAccess: TrustedProxiesAccess = getTrustedProxiesAccess();
+  const linkAccess: StepCheckLinkAccess = {
+    cloudConnections: {
+      mayRead: PermissionGate.check(new CloudConnection(), ModelAction.Read)
+        .isAllowed,
+      mayUpdate: PermissionGate.check(new CloudConnection(), ModelAction.Update)
+        .isAllowed,
+    },
+    securityEventConnections: {
+      mayRead: PermissionGate.check(
+        new SecurityEventConnection(),
+        ModelAction.Read,
+      ).isAllowed,
+      mayUpdate: PermissionGate.check(
+        new SecurityEventConnection(),
+        ModelAction.Update,
+      ).isAllowed,
+    },
   };
 
   /*
@@ -995,6 +1027,57 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
     setWorkingStepKey("");
   };
 
+  /*
+   * Lifts CrowdSec's ban of the project's own address through its
+   * connection (#11519): the server ends CrowdSec's decisions on it and
+   * says so on the case; the step is then ticked off, as a person would.
+   */
+  const liftCrowdSecBan: (
+    step: ResponseStep,
+    action: ResponseAction,
+  ) => Promise<void> = async (
+    step: ResponseStep,
+    action: ResponseAction,
+  ): Promise<void> => {
+    const ban: ResponseAction["crowdSecBan"] = action.crowdSecBan;
+
+    if (!ban || workingStepKey) {
+      return;
+    }
+
+    setWorkingStepKey(step.key);
+    setActionError("");
+
+    let isLifted: boolean = false;
+
+    try {
+      const ended: number = await liftCrowdSecOwnAddressBan({
+        connectionId: ban.connectionId,
+        value: ban.value,
+        securityCaseId: props.caseId,
+      });
+
+      Toast.success(
+        translator.translateTemplate(
+          ended > 0 ? RESPONSE_CROWDSEC_BAN_LIFTED : RESPONSE_CROWDSEC_BAN_GONE,
+          { value: ban.value },
+        ),
+      );
+      isLifted = true;
+    } catch (err) {
+      setActionError(API.getFriendlyMessage(err));
+    }
+
+    setWorkingStepKey("");
+
+    if (isLifted && !step.isDone) {
+      await toggle(step);
+      return;
+    }
+
+    await load();
+  };
+
   // Tick a step off - or on again: its task made, or changed.
   const toggle: (step: ResponseStep) => Promise<void> = async (
     step: ResponseStep,
@@ -1079,6 +1162,9 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
       // Its own buttons, beside the step (BlockStepActions).
       case ResponseActionKind.BlockAddress:
         return;
+      case ResponseActionKind.LiftCrowdSecBan:
+        void liftCrowdSecBan(step, action);
+        return;
     }
   };
 
@@ -1099,6 +1185,11 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
         return undefined;
       case ResponseActionKind.BlockAddress:
         return blockLockReason;
+      // It changes CrowdSec through the connection: what changing the connection takes (#11519).
+      case ResponseActionKind.LiftCrowdSecBan:
+        return crowdSecLiftGate.isAllowed
+          ? undefined
+          : crowdSecLiftGate.disabledReason || "";
       default:
         return caseUpdateGate.isAllowed
           ? undefined
@@ -1139,7 +1230,7 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
   ): ReactElement => {
     const target: StepCheckLinkTarget | null = getStepCheckLinkTarget(
       link,
-      cloudConnectionsAccess,
+      linkAccess,
     );
 
     if (!target) {
@@ -1161,7 +1252,7 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
     fact: SecurityCaseStepCheckSentence,
   ) => ReactElement = (fact: SecurityCaseStepCheckSentence): ReactElement => {
     const target: StepCheckLinkTarget | null = fact.link
-      ? getStepCheckLinkTarget(fact.link, cloudConnectionsAccess)
+      ? getStepCheckLinkTarget(fact.link, linkAccess)
       : null;
 
     if (!target) {
@@ -1232,6 +1323,12 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
               const mark: StepCheckFactMarkStyle | null = fact.mark
                 ? STEP_CHECK_FACT_MARK_STYLES[fact.mark]
                 : null;
+              /*
+               * A marked line under a change's - a way in open to anyone
+               * (#11378) - starts where the change's words do, its mark
+               * there, so it reads as part of the change above.
+               */
+              const isMarkedUnderLine: boolean = isMarkedFactUnderLine(fact);
 
               return (
                 <li
@@ -1240,6 +1337,11 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
                   data-testid={SECURITY_CASE_RESPONSE_TEST_IDS.checkFact}
                   data-fact-mark={fact.mark || ""}
                 >
+                  {isMarkedUnderLine ? (
+                    <span className="h-4 w-4 flex-none" aria-hidden="true" />
+                  ) : (
+                    <></>
+                  )}
                   {mark ? (
                     <Icon
                       icon={mark.icon}
@@ -1250,7 +1352,8 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
                   )}
                   <span
                     className={`min-w-0 break-words ${
-                      fact.mark === StepCheckFactMark.HowToCheck
+                      fact.mark === StepCheckFactMark.HowToCheck ||
+                      fact.mark === StepCheckFactMark.Exposed
                         ? "text-gray-700"
                         : ""
                     }`}
@@ -1493,6 +1596,18 @@ const SecurityCaseResponsePlanCard: FunctionComponent<ComponentProps> = (
               >
                 {readText(step.detail, translator)}
               </p>
+            ) : (
+              <></>
+            )}
+            {/*
+             * Its address came through a proxy nothing vouches for (#11498):
+             * which, why, and how to trust it, before anyone blocks it.
+             */}
+            {step.unvouchedForwarding ? (
+              <SecurityCaseUnvouchedForwarding
+                forwarding={step.unvouchedForwarding}
+                access={trustedProxiesAccess}
+              />
             ) : (
               <></>
             )}

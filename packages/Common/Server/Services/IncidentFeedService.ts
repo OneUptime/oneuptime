@@ -46,6 +46,8 @@ export interface IncidentFeedItemPosted {
 }
 
 export class Service extends ProjectReferencesService<IncidentFeed> {
+  // countBy applies the exact same applyIncidentRelatedRecordPrivacyFilter as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   public constructor() {
     super(IncidentFeed);
 

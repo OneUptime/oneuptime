@@ -1,4 +1,6 @@
 import { isShippedSecretValue } from "../../EnvironmentConfig";
+import OldestKeyMap from "../../../Utils/OldestKeyMap";
+import { getRateLimitClient, RateLimitClient } from "../ClientIp";
 import { ExpressRequest, ExpressResponse } from "../Express";
 import Response from "../Response";
 import TokenSigningKey from "../TokenSigningKey";
@@ -105,6 +107,16 @@ const COMPACT_ID: RegExp = /^[0-9a-f]{32}$/;
 // No id a request names is longer than this; longer text is no id.
 const MAX_ID_LENGTH: number = 64;
 
+/*
+ * Bounded local L1 cache of (kind, subject, client) tuples that recorded a
+ * countable wrong key in the current window. When a probe/agent presents the
+ * RIGHT key and this pod has not observed a wrong key for that tuple in the
+ * current window, checkComponentKey / checkRegistrationKey skips Redis
+ * completely (checkBeforeLookup still guards multi-pod refusals before
+ * lookup).
+ */
+const MAX_RECENT_FAILURE_CACHE_SIZE: number = 10000;
+
 interface KindOfKey {
   limit: WrongKeyLimit;
   message: string;
@@ -155,6 +167,117 @@ const KINDS: Record<ComponentKeyKind, KindOfKey> = {
 
 export default class WrongComponentKeyLimit {
   /*
+   * Maps "<kind>:<subject>:<clientOrIpv6Network64>" -> windowIndex of the
+   * most recent countable wrong key observed in this process.
+   */
+  private static recentFailureWindows: OldestKeyMap<string, number> =
+    new OldestKeyMap();
+
+  private static getCurrentWindowIndex(): number {
+    return Math.floor(Date.now() / (WRONG_COMPONENT_KEY_WINDOW_SECONDS * 1000));
+  }
+
+  private static getRecentFailureKeys(
+    kind: ComponentKeyKind,
+    subject: string,
+    req: ExpressRequest,
+  ): Array<string> {
+    const client: RateLimitClient = getRateLimitClient(
+      WrongKeyLimit.getClientIp(req),
+    );
+
+    if (client.ipv6Network64) {
+      return [
+        `${kind}:${subject}:${client.address}`,
+        `${kind}:${subject}:${client.ipv6Network64}`,
+      ];
+    }
+
+    return [`${kind}:${subject}:${client.address}`];
+  }
+
+  private static recordRecentFailure(
+    kind: ComponentKeyKind,
+    subject: string,
+    req: ExpressRequest,
+  ): void {
+    const windowIndex: number = WrongComponentKeyLimit.getCurrentWindowIndex();
+    const keys: Array<string> = WrongComponentKeyLimit.getRecentFailureKeys(
+      kind,
+      subject,
+      req,
+    );
+
+    for (const key of keys) {
+      if (
+        !WrongComponentKeyLimit.recentFailureWindows.has(key) &&
+        WrongComponentKeyLimit.recentFailureWindows.size >=
+          MAX_RECENT_FAILURE_CACHE_SIZE
+      ) {
+        // Evict expired windows first, then fall back to oldest entry.
+        for (const [
+          entryKey,
+          entryWindow,
+        ] of WrongComponentKeyLimit.recentFailureWindows) {
+          if (entryWindow !== windowIndex) {
+            WrongComponentKeyLimit.recentFailureWindows.delete(entryKey);
+          }
+        }
+
+        if (
+          WrongComponentKeyLimit.recentFailureWindows.size >=
+          MAX_RECENT_FAILURE_CACHE_SIZE
+        ) {
+          const oldestKey: string | undefined =
+            WrongComponentKeyLimit.recentFailureWindows.oldestKey();
+
+          if (oldestKey !== undefined) {
+            WrongComponentKeyLimit.recentFailureWindows.delete(oldestKey);
+          }
+        }
+      }
+
+      WrongComponentKeyLimit.recentFailureWindows.set(key, windowIndex);
+    }
+  }
+
+  private static hasRecentFailure(
+    kind: ComponentKeyKind,
+    subject: string,
+    req: ExpressRequest,
+  ): boolean {
+    if (WrongComponentKeyLimit.recentFailureWindows.size === 0) {
+      return false;
+    }
+
+    const windowIndex: number = WrongComponentKeyLimit.getCurrentWindowIndex();
+    const keys: Array<string> = WrongComponentKeyLimit.getRecentFailureKeys(
+      kind,
+      subject,
+      req,
+    );
+
+    for (const key of keys) {
+      const recordedWindow: number | undefined =
+        WrongComponentKeyLimit.recentFailureWindows.get(key);
+
+      if (recordedWindow === windowIndex) {
+        return true;
+      }
+
+      if (recordedWindow !== undefined) {
+        WrongComponentKeyLimit.recentFailureWindows.delete(key);
+      }
+    }
+
+    return false;
+  }
+
+  public static clearRecentFailureCache(): void {
+    WrongComponentKeyLimit.recentFailureWindows.clear();
+  }
+
+  /*
    * For a request that presented a probe's, a Runner's or an AI agent's id
    * and key, once the key was checked: the refusal to answer it with, when
    * its client has sent too many different wrong keys for that component -
@@ -182,7 +305,19 @@ export default class WrongComponentKeyLimit {
 
     let wrongKey: string | null = null;
 
-    if (!data.isKeyRight) {
+    if (data.isKeyRight) {
+      /*
+       * Fast path: a valid key is never counted, and checkBeforeLookup already
+       * guards cross-pod refusals prior to lookup. Skip the post-verify Redis
+       * round-trip unless this process has observed a wrong key for this
+       * component/client (or its IPv6 /64) in the current window.
+       */
+      if (
+        !WrongComponentKeyLimit.hasRecentFailure(data.kind, subject, data.req)
+      ) {
+        return null;
+      }
+    } else {
       if (!WrongComponentKeyLimit.isCountable(data.presentedKey)) {
         return null;
       }
@@ -196,6 +331,8 @@ export default class WrongComponentKeyLimit {
         subject,
         data.presentedKey as string,
       );
+
+      WrongComponentKeyLimit.recordRecentFailure(data.kind, subject, data.req);
     }
 
     return await KINDS[data.kind].limit.check({
@@ -250,7 +387,11 @@ export default class WrongComponentKeyLimit {
 
     let wrongKey: string | null = null;
 
-    if (!data.isKeyRight) {
+    if (data.isKeyRight) {
+      if (!WrongComponentKeyLimit.hasRecentFailure(data.kind, "", data.req)) {
+        return null;
+      }
+    } else {
       if (!WrongComponentKeyLimit.isCountable(data.presentedKey)) {
         return null;
       }
@@ -260,6 +401,8 @@ export default class WrongComponentKeyLimit {
         "",
         data.presentedKey as string,
       );
+
+      WrongComponentKeyLimit.recordRecentFailure(data.kind, "", data.req);
     }
 
     return await KINDS[data.kind].limit.check({

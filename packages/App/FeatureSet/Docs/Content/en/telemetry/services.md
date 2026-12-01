@@ -61,7 +61,7 @@ A service's side menu has six sections:
 
 | Section | Pages |
 | --- | --- |
-| **Basic** | **Overview**: requests, error rate and p95 latency from its spans, charts, and its details. **Recommendations**: ready-made monitors for the service, picked for its language. **SLOs**: the SLOs that measure its requests, where you can create one that already measures the service. **Owners**: the people and teams responsible for it. **Feed**: everything that happened to it, from how it was created to every change since. |
+| **Basic** | **Overview**: requests, error rate and p95 latency from its spans, charts, runtime deployments, catalog metadata and details. **Recommendations**: ready-made monitors for the service, picked for its language. **Monitors**: the monitors watching this service, where you can link existing monitors or create a new one pre-linked here. **Dependencies**: upstream callers and downstream services, databases and queues discovered from telemetry. **SLOs**: the SLOs that measure its requests, where you can create one that already measures the service. **Owners**: the people and teams responsible for it. **Custom Fields**: your project's own custom metadata fields on the service. **Feed**: everything that happened to it, from how it was created to every change since. |
 | **Telemetry** | Its **Logs**, **Security Events**, **Traces**, **Metrics**, **Profiles**, **Exceptions** and **Source Maps**, already filtered to this service. |
 | **Activity** | The **Incidents**, **Alerts** and **Scheduled Maintenance** events that affect it. |
 | **Security** | **Data Security**: the sensitive data its logs, traces and exceptions carry, and what to fix ([Sensitive Data in Telemetry](/docs/data-security/telemetry)). **Compliance**: how that data stands against each framework, with a switch that turns a framework or a requirement off for this service ([Data Security Compliance](/docs/data-security/compliance#on-a-resources-page)). It appears once Data Security has scanned the service's telemetry, and starts collapsed. |
@@ -83,11 +83,15 @@ Open the service, expand **Advanced** in its side menu and click **Settings**.
 
 ### Rename or describe it
 
-On **Service Details**, click **Edit Details** to change its **Name**, **Description** or **Labels**. The name must still match the `service.name` its telemetry reports: change it in your OpenTelemetry setup too, or the next telemetry creates a new service.
+On **Service Details**, click **Edit Details** to change its **Display Name**, **Description**, **Service Name (service.name)** or **Labels**. Telemetry is matched by **Service Name (service.name)**, so renaming the display name is safe and keeps existing telemetry attached to the same service.
 
 ### Pick its color and tech stack
 
 On **Service Settings**, click **Edit Settings**. The **Service Color** marks the service in charts and lists; a new service gets one of its own. **Tech Stack** is optional: leave it empty to show the language detected from its telemetry.
+
+### Set operational metadata
+
+On **Operational Metadata**, click **Edit Operational Metadata** to set the service's **Service Tier**, **Lifecycle**, **Default On-Call Policy**, **Repository URL** and **Primary Runbook URL**.
 :::
 
 The same page holds the service's retention, folded under **More settings**. The **Telemetry Data Retention** and **Retention by Telemetry Type** cards keep its telemetry for longer or shorter than the project's default retention. They are part of the [Enterprise Edition](/docs/self-hosted/enterprise), and of the Scale plan on OneUptime Cloud; without them the page shows what they add, and the service keeps the project's retention.

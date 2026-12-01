@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: geen gegevens, {{total}} incidenten",
     "dayLabelMonitoringOff": "{{date}}: niet bewaakt",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: niet bewaakt, {{total}} incidenten",
+    "dayLabelPausedByIncident": "{{date}}: gepauzeerd door een incident",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: gepauzeerd door een incident, {{total}} incidenten",
+    "dayLabelPausedForMaintenance": "{{date}}: gepauzeerd voor gepland onderhoud",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: gepauzeerd voor gepland onderhoud, {{total}} incidenten",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: gepauzeerd door een incident en gepland onderhoud",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: gepauzeerd door een incident en gepland onderhoud, {{total}} incidenten",
     "uptime": "Beschikbaarheid",
     "noMonitoringData": "Geen monitoringgegevens voor deze dag",
     "monitoringOffOnThisDay": "Niet bewaakt op deze dag",
     "monitoringOffFor": "{{duration}} niet bewaakt",
+    "pausedByIncidentOnThisDay": "Gepauzeerd door een incident op deze dag",
+    "pausedForMaintenanceOnThisDay": "Gepauzeerd voor gepland onderhoud op deze dag",
+    "pausedByIncidentAndMaintenanceOnThisDay": "Gepauzeerd door een incident en gepland onderhoud op deze dag",
+    "pausedByIncidentFor": "{{duration}} gepauzeerd door een incident",
+    "pausedForMaintenanceFor": "{{duration}} gepauzeerd voor gepland onderhoud",
+    "pausedByIncidentAndMaintenanceFor": "{{duration}} gepauzeerd door een incident en gepland onderhoud",
     "incidents": "Incidenten",
     "noIncidents": "Geen incidenten",
     "noIncidentsDescription": "Op deze dag zijn geen incidenten gemeld.",
@@ -125,7 +137,16 @@
     "declaredAtTime": "Gemeld op {{time}}",
     "report": "Incidentrapport",
     "notFound": "Controleer de link of open het tabblad Incidenten van deze pagina.",
-    "notFoundTitle": "Incident niet gevonden"
+    "notFoundTitle": "Incident niet gevonden",
+    "searchLabel": "Incidenten zoeken",
+    "searchPlaceholder": "Incidenten zoeken",
+    "filterByResourceLabel": "Filteren op bron",
+    "allResources": "Alle bronnen",
+    "clearFilters": "Filters wissen",
+    "noMatchingTitle": "Geen overeenkomende incidenten",
+    "noMatchingDescription": "Probeer je zoekopdracht of bronfilter aan te passen.",
+    "loadOlder": "Oudere incidenten laden",
+    "showingCount": "{{shown}} van {{total}} weergegeven"
   },
   "announcements": {
     "title": "Aankondigingen",
@@ -187,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "Abonneren via e-mail",
@@ -238,7 +260,9 @@
       "description": "Al onze updates worden als JSON POST-verzoeken naar deze webhook-URL verzonden.",
       "webhookUrl": "Webhook-URL",
       "webhookUrlDescription": "Bij elke statuspaginagebeurtenis wordt een JSON POST-verzoek naar deze URL verzonden.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Voer de webhook-URL in waarmee je bent geabonneerd",
+      "manageDescription": "We sturen een link om je abonnement te beheren naar deze webhook-URL."
     },
     "resources": {
       "all": "Abonneren op alle bronnen",
@@ -267,7 +291,10 @@
       "title": "Abonnement bevestigen",
       "success": "Abonnement succesvol bevestigd",
       "linkNotValid": "Deze link om uw abonnement te bevestigen is verlopen of ongeldig. Een link werkt 24 uur nadat hij is verzonden. Abonneer opnieuw om een nieuwe te krijgen.",
-      "subscribeAgain": "Opnieuw abonneren"
+      "subscribeAgain": "Opnieuw abonneren",
+      "successTitle": "Abonnement bevestigd",
+      "returnToStatusPage": "Terug naar statuspagina",
+      "managePreferences": "Voorkeuren beheren"
     },
     "unsubscribe": {
       "title": "Afmelden",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Mogelijk gemaakt door OneUptime"
+    "poweredBy": "Mogelijk gemaakt door OneUptime",
+    "rssFeed": "RSS-feed"
   },
   "statusNames": {
     "identified": "Geïdentificeerd",

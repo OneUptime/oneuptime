@@ -68,6 +68,7 @@ jest.mock("../../../../Server/Utils/Logger", () => {
 import Redis from "../../../../Server/Infrastructure/Redis";
 import logger from "../../../../Server/Utils/Logger";
 import TelemetryIngestionKeyRateLimiter, {
+  RETRY_AFTER_JITTER_MAX_SECONDS,
   TelemetryIngestionKeyLimitDecision,
   TelemetryIngestionKeyLimitOutcome,
 } from "../../../../Server/Utils/Telemetry/TelemetryIngestionKeyRateLimiter";
@@ -98,12 +99,30 @@ class FakeRedisClient {
   public counters: Map<string, number> = new Map();
   public incrKeys: Array<string> = [];
   public expires: Array<RecordedExpire> = [];
+  public evalCalls: number = 0;
+  public directIncrCalls: number = 0;
+  public directExpireCalls: number = 0;
 
-  /* Set to make the next incr() reject, for the fail-open tests. */
+  /* Set to make the next eval() reject, for the fail-open tests. */
   public failNextIncr: Error | null = null;
 
-  public async incr(key: string): Promise<number> {
+  public async eval(
+    script: string,
+    numKeys: number,
+    key: string,
+    deltaRaw: string,
+    ttlRaw: string,
+  ): Promise<number> {
+    this.evalCalls += 1;
     this.incrKeys.push(key);
+
+    if (
+      numKeys !== 1 ||
+      !script.includes("INCRBY") ||
+      !script.includes("EXPIRE")
+    ) {
+      throw new Error(`Unexpected rate-limit Lua script: ${script}`);
+    }
 
     if (this.failNextIncr) {
       const error: Error = this.failNextIncr;
@@ -111,13 +130,28 @@ class FakeRedisClient {
       throw error;
     }
 
-    const next: number = (this.counters.get(key) || 0) + 1;
+    const delta: number = Number(deltaRaw);
+    const ttlSeconds: number = Number(ttlRaw);
+    const next: number = (this.counters.get(key) || 0) + delta;
     this.counters.set(key, next);
+
+    if (next === delta) {
+      this.expires.push({ key, ttlSeconds });
+    }
 
     return next;
   }
 
+  public async incr(key: string): Promise<number> {
+    this.directIncrCalls += 1;
+    this.incrKeys.push(key);
+    const next: number = (this.counters.get(key) || 0) + 1;
+    this.counters.set(key, next);
+    return next;
+  }
+
   public async expire(key: string, ttlSeconds: number): Promise<number> {
+    this.directExpireCalls += 1;
     this.expires.push({ key, ttlSeconds });
 
     return 1;
@@ -266,8 +300,59 @@ describe("TelemetryIngestionKeyRateLimiter", () => {
           TelemetryIngestionKeyLimitOutcome.RateLimited,
         );
         expect(decision.retryAfterSeconds).toBeGreaterThanOrEqual(1);
-        expect(decision.retryAfterSeconds).toBeLessThanOrEqual(60);
+        expect(decision.retryAfterSeconds).toBeLessThanOrEqual(
+          60 + RETRY_AFTER_JITTER_MAX_SECONDS,
+        );
       }
+    });
+
+    test("adds bounded randomized jitter to Retry-After so fleets do not retry in lockstep at :00", async () => {
+      const windowStart: number =
+        1_700_000_000_000 - (1_700_000_000_000 % WINDOW_MS);
+      // 40 seconds into the minute -> 20 base seconds remaining.
+      currentTime = windowStart + 40_000;
+
+      const randomSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        Math,
+        "random",
+      );
+
+      try {
+        await consume({ limitPerMinute: 1 });
+
+        randomSpy.mockReturnValueOnce(0);
+        const minJitter: TelemetryIngestionKeyLimitDecision = await consume({
+          limitPerMinute: 1,
+        });
+        expect(minJitter.retryAfterSeconds).toBe(20);
+
+        randomSpy.mockReturnValueOnce(0.5);
+        const midJitter: TelemetryIngestionKeyLimitDecision = await consume({
+          limitPerMinute: 1,
+        });
+        expect(midJitter.retryAfterSeconds).toBe(
+          20 + Math.floor(0.5 * (RETRY_AFTER_JITTER_MAX_SECONDS + 1)),
+        );
+
+        randomSpy.mockReturnValueOnce(0.9999);
+        const maxJitter: TelemetryIngestionKeyLimitDecision = await consume({
+          limitPerMinute: 1,
+        });
+        expect(maxJitter.retryAfterSeconds).toBe(
+          20 + RETRY_AFTER_JITTER_MAX_SECONDS,
+        );
+      } finally {
+        randomSpy.mockRestore();
+      }
+    });
+
+    test("uses a single atomic Lua eval per consume without separate INCR or EXPIRE round-trips", async () => {
+      await consume({ limitPerMinute: 5 });
+      await consume({ limitPerMinute: 5 });
+
+      expect(client.evalCalls).toBe(2);
+      expect(client.directIncrCalls).toBe(0);
+      expect(client.directExpireCalls).toBe(0);
     });
 
     /*

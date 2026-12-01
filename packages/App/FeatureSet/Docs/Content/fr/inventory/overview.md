@@ -61,7 +61,8 @@ Ouvrez **Produits → Ressources → Inventaire**. Son menu latéral contient ce
 | Page | Ce que vous y trouvez |
 | --- | --- |
 | **Vue d'ensemble** | Combien d'éléments vous avez, ce qu'ils sont, combien sont devenus silencieux, et ce qui a été ajouté le plus récemment. |
-| **Tous les éléments** | Chaque élément. Cherchez par nom, description ou clé d'identité, filtrez la liste par type, source, statut ou champ personnalisé, et ajoutez un élément à la main. |
+| **Tous les éléments** | Chaque élément. Cherchez par nom, description ou clé d'identité, filtrez la liste par type, source, statut, emplacement ou champ personnalisé, et ajoutez un élément à la main. |
+| **Flotte** | Chaque agent, collecteur, sonde personnalisée, Runner et connexion cloud, sécurité ou données dans une même vue, avec l'état de santé, la version et une aide rapide de mise à niveau ou de dépannage. |
 | **Appareils gérés** | Vos connexions à des gestionnaires d'appareils (Esper, Microsoft Intune, Workspace ONE UEM et SOTI MobiControl), et chaque appareil qu'elles importent, avec son statut, son groupe, son modèle et son système d'exploitation. |
 | **Topologie** | Comment les éléments sont reliés : les services, ce qu'ils appellent, et les hôtes, pods et équipements sur lesquels ils tournent. |
 | **Devenu silencieux** | Les éléments dont on n'a pas eu de nouvelles depuis plus d'une journée : les éléments découverts qui n'ont pas envoyé de télémétrie, et les appareils qui ont cessé de contacter leur gestionnaire d'appareils. |
@@ -71,6 +72,18 @@ Ouvrez **Produits → Ressources → Inventaire**. Son menu latéral contient ce
 | **Avancé → Archivé** | Les éléments que vous avez archivés. Désarchivez-les d'ici. |
 
 Ouvrez un élément : son propre menu latéral contient sa **Vue d'ensemble** (son type, sa source et son statut, et chaque attribut observé sur lui), ses **Connexions** et ses **Champs personnalisés** ; ses **Journaux**, **Traces**, **Métriques**, **Profils** et **Exceptions** ; et ses **Incidents**, **Alertes** et **Maintenance planifiée**. Sous **Avancé** se trouvent ses **Paramètres**, ses **Journaux d'audit** et **Supprimer l'élément**. Les pages de télémétrie montrent ce que l'élément lui-même a envoyé. Les incidents, alertes et événements de maintenance sont ceux du service, de l'hôte ou du cluster Kubernetes que l'élément représente ; sur tout autre élément, ces pages indiquent quelle ressource consulter à la place.
+
+### Où se trouve un élément
+
+Sous son nom, **Tous les éléments** indique où se trouve chaque élément : l'hôte ESXi et le cluster d'une VM VMware, le cluster et le datacenter d'un hôte ESXi, le namespace et le cluster d'un pod. Les filtres **Cluster**, **Hôte** et **Datacenter** restreignent la liste aux éléments situés dans un ou plusieurs d'entre eux : toutes les VM sur `esx-node-07`, tous les hôtes de `cluster-alpha`. Chaque filtre liste les emplacements où se trouvent vos éléments, avec le nombre d'éléments dans chacun ; tapez un nom pour en trouver un parmi des milliers.
+
+| Filtre | Correspond à |
+| --- | --- |
+| **Cluster** | Les VM VMware et les hôtes ESXi selon leur cluster vSphere, les nœuds et invités Proxmox selon leur cluster Proxmox, et les namespaces, nœuds, pods et déploiements Kubernetes selon leur cluster Kubernetes |
+| **Hôte** | Les VM VMware selon leur hôte ESXi, et les instances OpenStack selon leur hyperviseur |
+| **Datacenter** | Les VM VMware, les hôtes ESXi, les clusters et les datastores selon leur datacenter vSphere |
+
+OneUptime évalue les filtres sur tous les éléments, pas seulement sur la page que vous consultez, si bien que le total et chaque page concordent quel que soit le nombre de vos éléments. Avec **n'est pas**, on garde les éléments qui ne se trouvent dans aucun emplacement de ce type, et les filtres se combinent entre eux et avec **Type** : les VM d'un cluster dans un datacenter.
 
 ### Détails de l'actif
 

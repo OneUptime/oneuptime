@@ -389,7 +389,7 @@ OneUptime svarar på en export så fort data står i kö, och data visas några 
 | `413` | — | Begäran är större än storleksgränsen. | Skicka mindre batcher. |
 | `415` | — | `Content-Encoding` stöds inte. | Använd `gzip`, `deflate` eller `zstd`, eller ingen komprimering. |
 | `422` | `PERMISSION_DENIED` | Nyckeln är inaktiverad, eller så är det en webbläsarnyckel som används utanför sina tillåtna origins. | Aktivera nyckeln igen, eller skicka med en servernyckel. |
-| `429` | — | Nyckelns **Gräns för förfrågningar per minut** är nådd. | Först ingenting: Exportörer försöker igen efter tiden i `Retry-After`. Höj gränsen om det fortsätter. |
+| `429` | `RESOURCE_EXHAUSTED` | Nyckelns **Gräns för förfrågningar per minut** är nådd. | Först ingenting: Exportörer försöker igen efter tiden i `Retry-After`. Höj gränsen om det fortsätter. |
 | `503` | `UNAVAILABLE` | OneUptime startar, eller så är intagskön otillgänglig. | Ingenting: OTLP-exportörer försöker själva igen vid `503`. |
 
 `401`, `402`, `413`, `415` och `422` är permanenta fel för OTLP-exportörer: Exportören kastar batchen och loggar felet i stället för att försöka igen.

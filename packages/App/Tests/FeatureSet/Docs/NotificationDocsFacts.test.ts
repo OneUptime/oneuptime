@@ -1839,11 +1839,15 @@ describe("personal on-call rules", () => {
     /*
      * Every page's call is built by one builder, which asks for 1
      * (Utils/Call/OnCallPageCall) - in English, and in the person's
-     * language beside it (#11066).
+     * language beside it (#11066), with their call translator
+     * (Utils/Call/CallInLanguage).
      */
     expect(ruleService).toContain("data: buildOnCallPageCallData(input),");
     expect(ruleService).toContain(
-      "data: buildOnCallPageCallData(input, getCallTranslator(language)),",
+      "return buildOnCallPageCallData(input, callTranslator);",
+    );
+    expect(ruleService).toContain(
+      "const inLanguage: CallInLanguage | undefined = getCallInLanguage(",
     );
     expect(ON_CALL_PAGE_CALL_ACKNOWLEDGE_DIGIT).toBe("1");
     expect(ON_CALL_PAGE_CALL_PROMPT.startsWith("Press 1 to acknowledge")).toBe(
@@ -2436,7 +2440,10 @@ describe("notification settings", () => {
       tabSections("monitoring").find((card: SettingsSection): boolean => {
         return card.title === "Services and Infrastructure";
       })?.eventTypes,
-    ).toEqual(["SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION"]);
+    ).toEqual([
+      "SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION",
+      "SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION",
+    ]);
     expect(settings).toContain(
       "**Added as service or infrastructure owner**, on the **Services and Infrastructure** card, is one switch for every service, RUM application, database, queue, host, cluster, cloud resource and other piece of infrastructure you are made an owner of.",
     );
@@ -2719,8 +2726,9 @@ describe("the On-Call Logs a page leaves", () => {
     expect(logs).toContain('viewButtonText={"View Timeline"}');
     expect(logs).toContain('title: "View Status Message",');
     expect(logs).toContain("UserNotificationExecutionStatus.Error");
+    // Each as its notification log says it (#11416, #11525).
     expect(english(PERSONAL_ON_CALL_RULES)).toContain(
-      "**View Timeline** shows every message it sent and whether it was delivered.",
+      "**View Timeline** shows every message it sent and what became of it, as its notification log says it: **Delivered** for an SMS its carrier delivered, **Read** for a WhatsApp message you opened, and **Calling** while a call still rings.",
     );
     expect(english(REACHING_YOU)).toContain(
       "For a row whose status is **Error**, **View Status Message** says why",

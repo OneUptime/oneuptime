@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import PageComponentProps from "../PageComponentProps";
 import SecurityPlaybookTemplatePicker, {
@@ -137,6 +138,7 @@ const SecurityPlaybooksPage: FunctionComponent<
         pluralName={PLAYBOOK_PLURAL_NAME}
         cardProps={{
           title: "Playbooks",
+          titleGlossaryTerm: GlossaryTerm.Playbook,
           description:
             "Responses that run on a case, such as notifying, paging on-call or containing a host. They run when a case opens or grows, or by hand.",
           buttons: templatesButton ? [templatesButton] : [],

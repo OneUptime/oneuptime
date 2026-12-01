@@ -81,6 +81,12 @@ REPOSITORY="$GITHUB_ORG/$PROVIDER_REPO"
 # (GenerateReleaseNotes.js): plain Node.js, with nothing to install.
 RELEASE_HELPER="$SCRIPT_DIR/ProviderRelease.js"
 NOTES_GENERATOR="$SCRIPT_DIR/GenerateReleaseNotes.js"
+TARGETS_HELPER="$SCRIPT_DIR/GoreleaserTargets.js"
+# The toolchain release builds are pinned to (ReleaseToolchain.js, #11464).
+TOOLCHAIN_HELPER="$PROJECT_ROOT/Scripts/Release/ReleaseToolchain.js"
+# What this run builds with, which the release's notes name: "Go 1.27.4 and
+# GoReleaser v2.20.3" (describe_toolchain).
+TOOLCHAIN=""
 VERSION=""
 TEST_RELEASE=false
 SKIP_TESTS=false
@@ -92,9 +98,14 @@ ALREADY_PUBLISHED=false
 # --republish-from: the published release (vX.Y.Z) whose provider this run
 # publishes again as v$VERSION.
 REPUBLISH_FROM=""
+# Optional pre-generated provider tree and prebuilt target zips from parallel
+# CI build jobs (ignored in HEAL_MODE or --republish-from).
+PREBUILT_PROVIDER_DIR=""
+PREBUILT_ZIPS_DIR=""
 # The OneUptime commit the provider is generated from, named in the provider
 # commit's OneUptime-Commit trailer (the release notes read it).
 ONEUPTIME_COMMIT=""
+ONEUPTIME_COMMIT_DATE=""
 # This run's scratch files: gh's answers, the release notes.
 WORK_DIR=""
 NOTES_FILE=""
@@ -156,6 +167,8 @@ Options:
     -f, --force                            Force regeneration even if files exist (never changes a published release)
     -d, --dry-run                          Build and sign all release assets but skip git push, tag push, release creation, and uploads
     --republish-from TAG                    Publish the provider of the published release TAG (e.g. v17.1.0) again, as --version
+    --prebuilt-provider-dir DIR             Reuse an already-generated provider tree instead of running the generator again
+    --prebuilt-zips-dir DIR                 Assemble, checksum, and sign prebuilt target zip archives from DIR (ignored in heal/republish mode)
     --gpg-private-key KEY                   GPG private key for signing releases
     --github-token TOKEN                    GitHub token for authentication and operations
     --github-repo-deploy-key KEY            GitHub repository deploy key
@@ -206,6 +219,14 @@ parse_args() {
                 ;;
             --republish-from)
                 REPUBLISH_FROM="$2"
+                shift 2
+                ;;
+            --prebuilt-provider-dir)
+                PREBUILT_PROVIDER_DIR="$2"
+                shift 2
+                ;;
+            --prebuilt-zips-dir)
+                PREBUILT_ZIPS_DIR="$2"
                 shift 2
                 ;;
             --gpg-private-key)
@@ -542,6 +563,24 @@ generate_provider() {
         return
     fi
 
+    if [[ -n "$PREBUILT_PROVIDER_DIR" ]]; then
+        print_step "Using pre-generated Terraform provider from $PREBUILT_PROVIDER_DIR..."
+        if [[ ! -f "$PREBUILT_PROVIDER_DIR/go.mod" || ! -f "$PREBUILT_PROVIDER_DIR/.goreleaser.yml" ]]; then
+            print_error "Prebuilt provider directory $PREBUILT_PROVIDER_DIR is missing go.mod or .goreleaser.yml"
+            exit 1
+        fi
+        local src_real dst_real
+        src_real="$(cd "$PREBUILT_PROVIDER_DIR" && pwd)"
+        mkdir -p "$TERRAFORM_DIR"
+        dst_real="$(cd "$TERRAFORM_DIR" && pwd)/terraform-provider-oneuptime"
+        if [[ "$src_real" != "$dst_real" ]]; then
+            rm -rf "$PROVIDER_FRAMEWORK_DIR"
+            cp -R "$src_real" "$PROVIDER_FRAMEWORK_DIR"
+        fi
+        print_success "Pre-generated Terraform provider staged at $PROVIDER_FRAMEWORK_DIR"
+        return
+    fi
+
     print_step "Generating Terraform provider..."
 
     cd "$PROJECT_ROOT"
@@ -583,6 +622,7 @@ find_oneuptime_commit() {
     fi
     if [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
         ONEUPTIME_COMMIT="$commit"
+        ONEUPTIME_COMMIT_DATE="$(git -C "$PROJECT_ROOT" show -s --format=%cI "$commit" 2>/dev/null || true)"
     fi
 }
 
@@ -855,7 +895,12 @@ Changes include:
 
 OneUptime-Commit: $ONEUPTIME_COMMIT"
     fi
-    git commit -m "$commit_message"
+    if [[ -n "$ONEUPTIME_COMMIT_DATE" ]]; then
+        GIT_AUTHOR_DATE="$ONEUPTIME_COMMIT_DATE" GIT_COMMITTER_DATE="$ONEUPTIME_COMMIT_DATE" \
+            git commit -m "$commit_message"
+    else
+        git commit -m "$commit_message"
+    fi
     print_success "Created commit for v$VERSION"
 
     # Create the local tag. It is only pushed after assets build successfully.
@@ -864,7 +909,12 @@ OneUptime-Commit: $ONEUPTIME_COMMIT"
         print_warning "Tag v$VERSION already exists locally, removing..."
         git tag -d "v$VERSION"
     fi
-    git tag -a "v$VERSION" -m "Release v$VERSION"
+    if [[ -n "$ONEUPTIME_COMMIT_DATE" ]]; then
+        GIT_AUTHOR_DATE="$ONEUPTIME_COMMIT_DATE" GIT_COMMITTER_DATE="$ONEUPTIME_COMMIT_DATE" \
+            git tag -a "v$VERSION" -m "Release v$VERSION"
+    else
+        git tag -a "v$VERSION" -m "Release v$VERSION"
+    fi
     print_success "Created local commit and tag for v$VERSION (nothing pushed yet)"
 }
 
@@ -940,50 +990,80 @@ build_release_assets() {
     export GORELEASER_CURRENT_TAG="v$VERSION"
 
     print_status "Using GPG key: $gpg_fingerprint"
-    print_status "Running GoReleaser to create archives, checksums, and signatures..."
-
-    # GoReleaser builds archives + checksums + signs in one parallelized step
-    # We use --skip=publish because the release is created and assets are
-    # uploaded separately, only after this build fully succeeds.
-    #
-    # --parallelism 1 forces GoReleaser to cross-compile one target at a time.
-    # The generated provider was a single ~600K-line `package provider`, so
-    # each Go compilation was memory-heavy. GoReleaser defaults parallelism to
-    # the CPU count (4 on GitHub's ubuntu-latest), which compiled 4 targets at
-    # once and exhausted the runner's 16GB RAM -> the host killed the runner
-    # mid-build ("The runner has received a shutdown signal" / exit 143). The
-    # provider is split into packages now (ProviderShards.ts), and each target's
-    # build already compiles four of them at a time on the runner's four CPUs,
-    # so the targets still build one after another.
-    goreleaser release \
-        --clean \
-        --parallelism 1 \
-        --skip=publish \
-        --config .goreleaser.yml
-
-    print_success "GoReleaser completed: archives, checksums, and signatures created"
-
     local dist_dir="$PROVIDER_FRAMEWORK_DIR/dist"
 
-    if [[ ! -d "$dist_dir" ]]; then
-        print_error "GoReleaser dist directory not found"
-        exit 1
-    fi
+    if [[ -n "$PREBUILT_ZIPS_DIR" && "$HEAL_MODE" == false && -z "$REPUBLISH_FROM" ]]; then
+        print_status "Assembling prebuilt release archives from $PREBUILT_ZIPS_DIR..."
+        if [[ ! -d "$PREBUILT_ZIPS_DIR" ]]; then
+            print_error "Prebuilt zips directory not found: $PREBUILT_ZIPS_DIR"
+            exit 1
+        fi
 
-    # GoReleaser lists the Terraform Registry manifest in SHA256SUMS (via
-    # checksum.extra_files in .goreleaser.yml) but does NOT copy it into dist/.
-    # Place it in dist/ under the exact name that appears in SHA256SUMS so it is
-    # uploaded and its hash matches the checksum entry. The Terraform Registry
-    # needs this manifest to negotiate the plugin protocol version - without it,
-    # `terraform init` fails even when every archive/checksum/signature is present.
-    if [[ -f "terraform-registry-manifest.json" ]]; then
-        cp "terraform-registry-manifest.json" \
-            "$dist_dir/terraform-provider-${PROVIDER_NAME}_${VERSION}_manifest.json"
-        print_status "Staged registry manifest as terraform-provider-${PROVIDER_NAME}_${VERSION}_manifest.json"
+        if ! node "$TARGETS_HELPER" verify-zips "$PROVIDER_FRAMEWORK_DIR/.goreleaser.yml" "$PREBUILT_ZIPS_DIR" "$PROVIDER_NAME" "$VERSION"; then
+            print_error "Prebuilt archives in $PREBUILT_ZIPS_DIR do not match .goreleaser.yml targets for v$VERSION"
+            exit 1
+        fi
+
+        rm -rf "$dist_dir"
+        mkdir -p "$dist_dir"
+        cp "$PREBUILT_ZIPS_DIR"/*.zip "$dist_dir/"
+
+        if [[ -f "terraform-registry-manifest.json" ]]; then
+            cp "terraform-registry-manifest.json" \
+                "$dist_dir/terraform-provider-${PROVIDER_NAME}_${VERSION}_manifest.json"
+            print_status "Staged registry manifest as terraform-provider-${PROVIDER_NAME}_${VERSION}_manifest.json"
+        else
+            print_error "terraform-registry-manifest.json not found in $PROVIDER_FRAMEWORK_DIR"
+            print_error "The provider generator must emit it; otherwise the release is missing the Registry manifest."
+            exit 1
+        fi
+
+        local sums_file
+        sums_file="$(node "$TARGETS_HELPER" checksums "$dist_dir" "$PROVIDER_NAME" "$VERSION")"
+        print_status "Signing $sums_file with GPG key $gpg_fingerprint..."
+        gpg --batch --local-user "$gpg_fingerprint" --output "${sums_file}.sig" --detach-sig "$sums_file"
+        print_success "Assembled, checksummed, and signed prebuilt release archives"
     else
-        print_error "terraform-registry-manifest.json not found in $PROVIDER_FRAMEWORK_DIR"
-        print_error "The provider generator must emit it; otherwise the release is missing the Registry manifest."
-        exit 1
+        if [[ -n "$PREBUILT_ZIPS_DIR" ]]; then
+            print_warning "Ignoring --prebuilt-zips-dir because this run is in heal/republish mode and must build from the tagged commit."
+        fi
+        print_status "Running GoReleaser to create archives, checksums, and signatures..."
+
+        # GoReleaser builds archives + checksums + signs in one parallelized step
+        # We use --skip=publish because the release is created and assets are
+        # uploaded separately, only after this build fully succeeds.
+        #
+        # The provider is split into 32 packages (ProviderShards.ts) where each
+        # compile holds under 1 GiB RAM, so --parallelism 2 safely overlaps
+        # linking of one target with compiling the next within 16 GB RAM.
+        goreleaser release \
+            --clean \
+            --parallelism 2 \
+            --skip=publish \
+            --config .goreleaser.yml
+
+        print_success "GoReleaser completed: archives, checksums, and signatures created"
+
+        if [[ ! -d "$dist_dir" ]]; then
+            print_error "GoReleaser dist directory not found"
+            exit 1
+        fi
+
+        # GoReleaser lists the Terraform Registry manifest in SHA256SUMS (via
+        # checksum.extra_files in .goreleaser.yml) but does NOT copy it into dist/.
+        # Place it in dist/ under the exact name that appears in SHA256SUMS so it is
+        # uploaded and its hash matches the checksum entry. The Terraform Registry
+        # needs this manifest to negotiate the plugin protocol version - without it,
+        # `terraform init` fails even when every archive/checksum/signature is present.
+        if [[ -f "terraform-registry-manifest.json" ]]; then
+            cp "terraform-registry-manifest.json" \
+                "$dist_dir/terraform-provider-${PROVIDER_NAME}_${VERSION}_manifest.json"
+            print_status "Staged registry manifest as terraform-provider-${PROVIDER_NAME}_${VERSION}_manifest.json"
+        else
+            print_error "terraform-registry-manifest.json not found in $PROVIDER_FRAMEWORK_DIR"
+            print_error "The provider generator must emit it; otherwise the release is missing the Registry manifest."
+            exit 1
+        fi
     fi
 
     # Verify the assets exist NOW, before anything is pushed or released.
@@ -1139,7 +1219,33 @@ write_fallback_notes() {
         else
             echo "**Changes:** https://github.com/$REPOSITORY/commits/v$VERSION"
         fi
+        if [[ -n "$TOOLCHAIN" ]]; then
+            echo ""
+            echo "**Built with:** $TOOLCHAIN. The zips, built from this tag with them, are the same bytes."
+        fi
     } > "$NOTES_FILE"
+}
+
+# What this run builds the provider with, in TOOLCHAIN, which the release's
+# notes name so that anyone can build the tag again the same way, and get the
+# same zips (#11464): the go and goreleaser on PATH. Release runs install the
+# pinned ones (.github/actions/setup-release-toolchain, which checks them);
+# a build with others makes other bytes, which is said here, and the notes
+# name what it was built with all the same.
+describe_toolchain() {
+    TOOLCHAIN=""
+    local go_version goreleaser_version pinned
+    go_version="$(go version 2>/dev/null | sed -n 's/^go version go\([0-9][0-9.]*\)[[:space:]].*$/\1/p')"
+    goreleaser_version="$(goreleaser --version 2>/dev/null | sed -n 's/^GitVersion:[[:space:]]*\([0-9][0-9.]*\).*$/\1/p' | head -n 1)"
+    if [[ -z "$go_version" || -z "$goreleaser_version" ]]; then
+        print_warning "Could not tell which Go and GoReleaser build v$VERSION, so its notes do not name them"
+        return 0
+    fi
+    TOOLCHAIN="Go $go_version and GoReleaser v$goreleaser_version"
+    pinned="$(node "$TOOLCHAIN_HELPER" describe 2>/dev/null || true)"
+    if [[ -n "$pinned" && "$pinned" != "$TOOLCHAIN" ]]; then
+        print_warning "v$VERSION is built with $TOOLCHAIN, and release builds use $pinned (.github/actions/setup-release-toolchain/versions.env): a release run's build of it is other bytes"
+    fi
 }
 
 # The release notes (GenerateReleaseNotes.js): what changed in the provider's
@@ -1152,11 +1258,13 @@ write_release_notes() {
 
     NOTES_FILE="$WORK_DIR/release-notes.md"
     PREVIOUS_TAG=""
+    describe_toolchain
     local -a args=(
         --version "$VERSION"
         --provider-dir "$PROVIDER_FRAMEWORK_DIR"
         --ref "v$VERSION"
         --output "$NOTES_FILE"
+        --toolchain "$TOOLCHAIN"
         --fallback-on-error
     )
 

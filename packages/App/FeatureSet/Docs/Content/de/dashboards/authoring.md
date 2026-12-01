@@ -37,11 +37,13 @@ Die Vorlagen, nach der Kategorie, unter der die Auswahl sie aufführt:
 
 | Kategorie | Vorlagen |
 | --- | --- |
-| Überwachung & APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Überwachung & APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Reaktion auf Vorfälle | Incident Dashboard, Alert Dashboard |
 | Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Empfohlen** enthält Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard und Metrics Dashboard. Eine Vorlage ist ein Ausgangspunkt, keine Verknüpfung: Sobald das Dashboard erstellt ist, ändern Sie es nach Belieben. Später aktualisiert die Vorlage es nicht mehr.
+
+Jede Infrastrukturvorlage zeigt nur ihre eigene Art von Ressource, über den [Ressourcentyp](/docs/dashboards/variables#telemetry-attribute) ihrer Variablen: Ein Docker Swarm Dashboard in einem Projekt ohne Swarm bleibt leer und sagt das, statt die Container und Logs von allem anderen zu zeigen.
 
 ## Bearbeiten und speichern
 
@@ -78,7 +80,7 @@ Klicken Sie darauf. Das Widget landet an der ersten freien Stelle im Raster, an 
 
 ### Festlegen, was es zeigt
 
-Der Einstellungsdialog zeigt über den Einstellungen eine **Live-Vorschau** des Widgets, und die Vorschau folgt jeder Änderung. Wählen Sie, was das Widget liest (eine Metrikabfrage, einen Filter, einen Text) und wie es aussieht, und klicken Sie dann auf **Fertig**.
+Der Einstellungsdialog zeigt über den Einstellungen eine **Live-Vorschau** des Widgets, und die Vorschau folgt jeder Änderung. Wählen Sie, was das Widget liest (eine Metrikabfrage, einen Filter, einen Text) und wie es aussieht, und klicken Sie dann auf **Anwenden**, um Ihre Änderungen zu übernehmen, oder auf **Abbrechen**, um Änderungen an diesem Widget zu verwerfen.
 
 ### Es platzieren
 

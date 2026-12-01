@@ -1,4 +1,5 @@
 import { AdminDashboardEnterprisePlugins } from "@oneuptime/admin-dashboard/Enterprise/EnterprisePlugins";
+import IconProp from "Common/Types/Icon/IconProp";
 import { lazy } from "react";
 import { WHITE_LABEL_SETTINGS_PAGE_PATH } from "./WhiteLabelSettingsAPI";
 import WhiteLabelSideMenuItem from "./WhiteLabelSideMenuItem";
@@ -22,6 +23,10 @@ const WhiteLabelPlugins: Pick<
   SettingsPages: [
     {
       path: WHITE_LABEL_SETTINGS_PAGE_PATH,
+      title: "White Label",
+      section: "Basic",
+      icon: IconProp.Swatch,
+      keywords: ["branding", "logo", "custom brand", "white label"],
       component: lazy(() => {
         return import("./WhiteLabelSettingsPage");
       }),

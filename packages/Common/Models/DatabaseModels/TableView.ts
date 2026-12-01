@@ -8,6 +8,7 @@ import TableBillingAccessControl from "../../Types/Database/AccessControl/TableB
 import ColumnLength from "../../Types/Database/ColumnLength";
 import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
+import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -25,18 +26,20 @@ import AnalyticsBaseModel from "../AnalyticsModels/AnalyticsBaseModel/AnalyticsB
 import { JSONObject } from "../../Types/JSON";
 
 @TableBillingAccessControl({
-  create: PlanType.Growth,
+  create: PlanType.Free,
   read: PlanType.Free,
-  update: PlanType.Growth,
-  delete: PlanType.Growth,
+  update: PlanType.Free,
+  delete: PlanType.Free,
 })
 @EnableDocumentation()
+@CurrentUserCanAccessRecordBy("createdByUserId")
 @TenantColumn("projectId")
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
     Permission.CreateTableView,
+    Permission.CurrentUser,
   ],
   read: [
     Permission.ProjectOwner,
@@ -53,11 +56,13 @@ import { JSONObject } from "../../Types/JSON";
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
     Permission.DeleteTableView,
+    Permission.CurrentUser,
   ],
   update: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
     Permission.EditTableView,
+    Permission.CurrentUser,
   ],
 })
 @EnableWorkflow({
@@ -84,6 +89,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -125,6 +131,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -160,6 +167,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -176,6 +184,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -198,6 +207,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -214,6 +224,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -236,6 +247,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -252,6 +264,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -273,6 +286,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -315,6 +329,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -348,6 +363,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -364,6 +380,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -387,6 +404,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -403,6 +421,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -426,6 +445,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -442,6 +462,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -468,6 +489,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -484,6 +506,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -508,6 +531,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -524,6 +548,7 @@ export default class TableView extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({

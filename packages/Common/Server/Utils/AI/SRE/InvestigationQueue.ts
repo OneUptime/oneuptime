@@ -539,6 +539,15 @@ export default class AIInvestigationQueue {
   }
 
   /*
+   * Lock duration for AIInvestigation jobs (10 minutes). Investigations spend
+   * minutes waiting on LLM providers and tool calls; BullMQ's default 30s lock
+   * caused spurious stall redeliveries under event-loop load (#11749).
+   * Graceful shutdown still hands in-flight runs back immediately via
+   * handBackRunsInFlight().
+   */
+  public static readonly WORKER_LOCK_DURATION_MS: number = 10 * 60 * 1000;
+
+  /*
    * Run this server's share of the queue: a worker on the AIInvestigation
    * queue that runs up to `concurrency` runs at once, and the hand-back of
    * those still running when the server shuts down. Workers starts it on
@@ -551,7 +560,11 @@ export default class AIInvestigationQueue {
       async (job: QueueJob): Promise<void> => {
         await this.processQueueJob(job.data as JSONObject);
       },
-      { concurrency: options.concurrency },
+      {
+        concurrency: options.concurrency,
+        drainDelay: 15,
+        lockDuration: AIInvestigationQueue.WORKER_LOCK_DURATION_MS,
+      },
     );
 
     GracefulShutdown.registerHandler(

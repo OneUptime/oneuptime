@@ -8,6 +8,7 @@ Använd ett formulär när de som märker ett problem, eller behöver en ändrin
 - [Skapa ditt första formulär](#skapa-ditt-första-formulär): Från ett tomt formulär till en länk som du kan dela.
 - [Bygga ett formulär](/docs/forms/building): Frågor, svarstyper, dolda frågor, mallar och varumärke.
 - [Vad en inlämning skapar](/docs/forms/on-submit): Hur svaren och inställningarna blir en incident eller en underhållshändelse.
+- [Följa upp en inlämning](/docs/forms/follow-ups): Den som skickar följer sin förfrågan, skriver till ditt team och lägger till andra.
 - [Delning & säkerhet](/docs/forms/sharing-and-security): Länken, IP-tillåtelselistan, hastighetsgränser och felsökning.
 :::
 
@@ -55,7 +56,7 @@ När du skapar ett formulär väljer du vad **Varje inlämning skapar**. Du kan 
 | **Larm** | Varningar och saker som bör kontrolleras | Ett larm skapas, så att dess ägare får veta det och dess jourpolicyer och regler körs, utan att en incident deklareras. Ett som börjar i ett senare tillstånd, som **Bekräftad**, larmar ingen. |
 | **Schemalagt underhåll** | Ändrings- och underhållsbegäranden | En underhållshändelse schemaläggs för det tidsfönster som avsändaren ber om. Om inte formuläret säger något annat hålls den borta från sina statussidor och meddelar inga prenumeranter. |
 
-Att sätta upp ett formulär som skapar larm kräver också behörighet att skapa larm: se [Behörigheter](#behörigheter).
+Att sätta upp ett formulär kräver också behörighet att skapa det varje inlämning skapar: se [Behörigheter](#behörigheter).
 
 ## Innan du börjar
 
@@ -98,11 +99,11 @@ Under **Dela** kopierar du länken och skickar den till dem som ska använda for
 | **Bygg** | Formulärets namn och beskrivning, dess **Varumärke** (logotyp och favicon, hopfällt) och redigeraren: dess frågor, frågepaletten och **Förhandsgranskning**. |
 | **Mallar** | Namngivna uppsättningar av svar som man kan börja formuläret från, hur var och en ställer frågorna, den som formuläret öppnas med och varje malls egen länk. |
 | **Vid inlämning** | Vad varje inlämning skapar och hur varje fält i den fylls i. **Redigera inställningar** ändrar standardvärdena och det som alltid gäller. |
+| **Inlämningar** | Varje inlämning via formuläret, den senaste först, med dess svar och det som den skapade. |
 | **Dela** | **Tar emot inlämningar**, **Delningslänk**, **Vem som kan öppna det här formuläret**, meddelandet efter inlämning och, under **Fler inställningar**, **IP-tillåtelselista**. |
 | **Anpassade domäner** | Formulärets egna domäner, som `report.acme.com`, med deras DNS-poster och certifikat. Se [Anpassade domäner](/docs/forms/sharing-and-security#anpassade-domäner). |
 | **Privata användare** | De personer som får logga in för att öppna formuläret, när bara personer som loggar in kan öppna det. Se [Bara personer som loggar in](/docs/forms/sharing-and-security#bara-personer-som-loggar-in). |
 | **Enkel inloggning** | De SAML- och OpenID Connect-identitetsleverantörer som loggar in personer i formuläret, och **Kräv SSO för inloggning**. |
-| **Inlämningar** | Varje inlämning via formuläret, den senaste först, med dess svar och det som den skapade. |
 | **Duplicera formulär** | Under **Avancerad**: en kopia av formuläret, namngiven åt dig, med dess frågor, mallar, inställningar under Vid inlämning, varumärke, tackmeddelande och IP-tillåtelselista, och en egen länk. Kopian är avstängd från början och öppnas i sin redigerare. |
 | **Granskningsloggar** | Under **Avancerad**: varje ändring av formuläret, dess anpassade domäner och dess inlämningar, vem som gjorde den och när. |
 | **Ta bort formulär** | Borttagning av formuläret, under **Avancerad**. Dess inlämningar tas bort med det; de incidenter och händelser som det skapade gör det inte. |
@@ -149,7 +150,7 @@ Formulär låter personer utanför ditt team skapa incidenter och underhållshä
 | **Delete Form Domain** | Ta bort ett formulärs anpassade domäner. | Projektägare, Projektadministratör och **Edit Form** |
 | **Read Form Domain** | Se ett formulärs anpassade domäner, deras DNS-poster och hur långt var och en har kommit på vägen till HTTPS. | Alla med **Read Form** |
 
-**Ett formulär som skapar larm kräver behörighet att skapa larm.** Alla med dess länk kan skapa larm, meddela deras ägare och larma deras jour, så för att skapa ett formulär som skapar larm, göra om ett formulär till ett sådant eller ändra ett larmformulärs frågor, mallar eller inställningar under **Vid inlämning** krävs i varje fall också en behörighet som ger rätt att skapa larm: Projektägare, Projektadministratör, Projektmedlem, Larmadministratör, Larmmedlem eller **Create Alert**. Dess namn, länk, **Tar emot inlämningar**, varumärke och **IP-tillåtelselista** kräver bara behörigheterna **Form**. Utan den behörigheten erbjuds inte **Larm** när du skapar ett formulär, och det är låst på formulärets sida **Vid inlämning**, med ett verktygstips som nämner behörigheten; en begäran som görs ändå avvisas med "Only people who may create alerts can set up a form that creates them." Incident- och underhållsformulär kräver bara behörigheterna **Form**, som de alltid har gjort.
+**Att sätta upp ett formulär kräver behörighet att skapa det som det skapar.** Alla med ett formulärs länk kan skapa poster i ditt projekt, meddela deras ägare och larma jour, så för att skapa ett formulär, ändra vad ett formulär skapar eller ändra ett formulärs frågor, mallar eller inställningar under **Vid inlämning** krävs i varje fall också behörighet att skapa den sortens post: Projektägare, Projektadministratör eller Projektmedlem, samt Incidentadministratör, Incidentmedlem eller **Create Incident** för incidenter, Larmadministratör, Larmmedlem eller **Create Alert** för larm, och Underhållsadministratör, Underhållsmedlem eller **Create Scheduled Maintenance** för underhållshändelser. Dess namn, länk, **Tar emot inlämningar**, varumärke och **IP-tillåtelselista** kräver bara behörigheterna **Form**. Utan behörighet att skapa ett mål erbjuds inte det målet när du skapar ett formulär — och utan behörighet för något av dem är **Skapa formulär** låst — och på formulärets sida **Vid inlämning** är det låst med ett verktygstips som nämner behörigheten; en begäran som görs ändå avvisas med "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." eller "Only people who may create maintenance events can set up a form that creates them."
 
 Inlämningar innehåller det som främlingar har skrivit (namn, e-postadresser och svar som kanske aldrig når posten), så bara Projektägare och Projektadministratörer ser dem, om du inte ger **Read Form Submission**. Alla som kan läsa ett formulär kan se och dela dess länk. Att skicka ett formulär kräver ingen behörighet alls. Hur roller och detaljerade behörigheter samverkar kan du läsa i [Användare, team och behörigheter](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ De gamla sidorna i instrumentpanelen omdirigerar till de nya.
 :::cards
 - [Bygga ett formulär](/docs/forms/building): Frågor, svarstyper, länkade fält, anpassade fält och förhandsgranskningen.
 - [Vad en inlämning skapar](/docs/forms/on-submit): Hur svaren och inställningarna under Vid inlämning blir en incident eller en underhållshändelse.
+- [Följa upp en inlämning](/docs/forms/follow-ups): Den som skickar följer sin förfrågan, skriver till ditt team och lägger till andra.
 - [Delning & säkerhet](/docs/forms/sharing-and-security): Länken, IP-tillåtelselistan, hastighetsgränser, captcha och felsökning.
 - [Deklarera en incident](/docs/incidents/declaring-incidents): De andra sätten att deklarera incidenter.
 :::

@@ -21,6 +21,11 @@
       "enum": ["", "standard", "gke-autopilot", "eks-fargate", "openshift", "openshift-restricted"],
       "description": "Preset for the cluster type. 'standard' (default) uses a hostPath DaemonSet for logs. 'gke-autopilot' and 'eks-fargate' switch to API-mode log collection with a hardened security context, and leave out the privileged eBPF and profiling DaemonSets, which those platforms refuse. 'openshift' (OpenShift Container Platform, ROSA, ARO, OKD) keeps the hostPath DaemonSet and creates a security context constraint (SCC) for it and one for the eBPF and profiling DaemonSets, each used only by their own service account, and lets OpenShift assign every other pod's user and group IDs. 'openshift-restricted' is for an admin who will not add an SCC: every pod runs under restricted-v2, like gke-autopilot, so pod logs come through the API, with no host metrics, eBPF or profiler."
     },
+    "profile": {
+      "type": "string",
+      "enum": ["", "lightweight", "full"],
+      "description": "Feature profile controlling optional modules (eBPF auto-instrumentation, Kubernetes AI agent, and OpenCost cost monitoring). Default ('', or 'lightweight') deploys lightweight metrics, logs, and events only; 'full' turns on eBPF (where privileged pods are allowed), the read-only AI agent, and cost monitoring (where nodes are node-priced)."
+    },
     "nameOverride": {
       "type": "string",
       "description": "Override the chart name used in generated resource names."
@@ -32,15 +37,19 @@
     "oneuptime": {
       "type": "object",
       "description": "OneUptime instance connection details",
-      "required": ["url", "apiKey"],
+      "required": ["url"],
       "properties": {
         "url": {
           "type": "string",
           "description": "URL of your OneUptime instance (e.g., https://oneuptime.example.com)"
         },
+        "ingestionKey": {
+          "type": "string",
+          "description": "Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. Preferred alias for apiKey; a project API key (Settings > API Keys) does not work here."
+        },
         "apiKey": {
           "type": "string",
-          "description": "Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. A project API key (Settings > API Keys) does not work here."
+          "description": "Legacy alias for ingestionKey. Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. A project API key (Settings > API Keys) does not work here."
         },
         "existingSecretName": {
           "type": "string",
@@ -276,6 +285,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "description": "Optional pod-level securityContext overrides for the metrics collector Deployment, merged onto the hardened defaults (runAsNonRoot: true, seccompProfile.type: RuntimeDefault)."
+        },
+        "securityContext": {
+          "type": "object",
+          "description": "Optional container-level securityContext overrides for the metrics collector's otel-collector container, merged onto the hardened defaults (allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL])."
         }
       },
       "additionalProperties": false
@@ -429,6 +446,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "description": "Optional pod-level securityContext overrides for the node collector DaemonSet, merged onto the hardened defaults (seccompProfile.type: RuntimeDefault, plus runAsNonRoot: true when no hostPath volumes are mounted, or runAsUser: 0 and SELinux type spc_t on the openshift preset)."
+        },
+        "securityContext": {
+          "type": "object",
+          "description": "Optional container-level securityContext overrides for the node collector's otel-collector container, merged onto the hardened defaults (allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL])."
         },
         "api": {
           "type": "object",
@@ -1284,7 +1309,7 @@
         },
         "extraEnv": {
           "type": "array",
-          "description": "Extra environment variables for the agent container, as Kubernetes EnvVar objects (use --set-string for values), e.g. HTTPS_PROXY and NO_PROXY for an egress proxy. Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_API_KEY, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION, ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES, ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE, ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES, HOME, KUBECACHEDIR, PORT) fail the render. Unset: a stored aiAccess.extraEnv carries over; clear it with --set-json 'aiAgent.extraEnv=[]' (--set passes [] as a string, which is refused).",
+          "description": "Extra environment variables for the agent container, as Kubernetes EnvVar objects (use --set-string for values), e.g. HTTPS_PROXY and NO_PROXY for an egress proxy. Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION, ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES, ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE, ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES, HOME, KUBECACHEDIR, PORT) fail the render. Unset: a stored aiAccess.extraEnv carries over; clear it with --set-json 'aiAgent.extraEnv=[]' (--set passes [] as a string, which is refused).",
           "items": {
             "type": "object",
             "required": ["name"],

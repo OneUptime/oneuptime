@@ -22,6 +22,7 @@ import OneUptimeApiService, {
   OneUptimeApiError,
 } from "../Services/OneUptimeApiService";
 import { LIST_DEFAULT_LIMIT } from "../Config/ServerConfig";
+import { isDocsTool, handleDocsTool } from "../Tools/DocsTools";
 import {
   DESCRIBE_RESOURCE_TOOL_NAME,
   isHelperTool,
@@ -32,10 +33,16 @@ import {
   isPublicStatusPageTool,
   handlePublicStatusPageTool,
 } from "../Tools/PublicStatusPageTools";
-import { isWorkflowTool, handleWorkflowTool } from "../Tools/WorkflowTools";
 import {
+  generateWorkflowTools,
+  isWorkflowTool,
+  handleWorkflowTool,
+} from "../Tools/WorkflowTools";
+import {
+  applyWritePolicy,
   getServerWritePolicy,
   getWritePolicyRefusal,
+  WritePolicy,
 } from "../Tools/ToolGenerator";
 import { sanitizeToolName } from "../Tools/SchemaConverter";
 import RequestGate, { McpToolAccess } from "../OAuth/RequestGate";
@@ -51,6 +58,8 @@ import {
 import FieldsLeftOut from "Common/Types/API/FieldsLeftOut";
 import Headers from "Common/Types/API/Headers";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import {
   DeleteChoice,
   DeleteChoiceError,
@@ -94,10 +103,13 @@ export function registerToolHandlers(
   mcpServer: McpServer,
   tools: McpToolInfo[],
   credential: McpCredentialInput,
+  listedTools?: McpToolInfo[] | undefined,
 ): void {
+  const toolsForListing: McpToolInfo[] = listedTools ?? tools;
+
   // Register list tools handler
   mcpServer.server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return handleListTools(tools);
+    return handleListTools(toolsForListing);
   });
 
   // Register call tool handler
@@ -108,7 +120,9 @@ export function registerToolHandlers(
     },
   );
 
-  logger.debug(`Registered handlers for ${tools.length} tools`);
+  logger.debug(
+    `Registered handlers for ${tools.length} callable tools (${toolsForListing.length} listed)`,
+  );
 }
 
 /**
@@ -369,6 +383,84 @@ async function handleCallTool(
   credential: McpCredential,
 ): Promise<ToolCallResult> {
   const { name } = request.params;
+  const startNs: bigint = process.hrtime.bigint();
+  const isKnownTool: boolean =
+    isHelperTool(name) ||
+    isPublicStatusPageTool(name) ||
+    isDocsTool(name) ||
+    isWorkflowTool(name) ||
+    tools.some((t: McpToolInfo): boolean => {
+      return t.name === name;
+    });
+  const metricToolName: string = isKnownTool ? name : "unknown";
+
+  const recordToolMetric: (outcome: "success" | "error" | "refused") => void = (
+    outcome: "success" | "error" | "refused",
+  ): void => {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+      const attrs: Record<string, string> = {
+        "mcp.tool.name": metricToolName,
+        outcome,
+      };
+      if (typeof AppMetrics.getMcpToolCallCounter === "function") {
+        AppMetrics.getMcpToolCallCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getMcpToolCallDuration === "function") {
+        AppMetrics.getMcpToolCallDuration().record(
+          Number(process.hrtime.bigint() - startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never disrupt MCP tool execution.
+    }
+  };
+
+  return Telemetry.startActiveSpan<Promise<ToolCallResult>>({
+    name: `mcp.tool ${metricToolName}`,
+    options: {
+      attributes: {
+        "mcp.tool.name": metricToolName,
+      },
+    },
+    fn: async (span: Span): Promise<ToolCallResult> => {
+      try {
+        const result: ToolCallResult = await executeCallTool(
+          request,
+          tools,
+          credential,
+        );
+        const outcome: "success" | "refused" = result.isError
+          ? "refused"
+          : "success";
+        recordToolMetric(outcome);
+        span.setAttribute("mcp.tool.outcome", outcome);
+        span.setStatus({ code: SpanStatusCode.OK });
+        return result;
+      } catch (err) {
+        recordToolMetric("error");
+        span.setAttribute("mcp.tool.outcome", "error");
+        Telemetry.recordExceptionOnSpan({ span, exception: err });
+        throw err;
+      } finally {
+        Telemetry.endSpan(span);
+      }
+    },
+  });
+}
+
+async function executeCallTool(
+  request: CallToolRequest,
+  tools: McpToolInfo[],
+  credential: McpCredential,
+): Promise<ToolCallResult> {
+  const { name } = request.params;
   // `arguments` is optional in the MCP CallToolRequest — normalize once here.
   const args: Record<string, unknown> = (request.params.arguments ||
     {}) as Record<string, unknown>;
@@ -406,6 +498,7 @@ async function handleCallTool(
           return (
             !isHelperTool(t.name) &&
             !isPublicStatusPageTool(t.name) &&
+            !isDocsTool(t.name) &&
             !isWorkflowTool(t.name)
           );
         }),
@@ -420,25 +513,49 @@ async function handleCallTool(
       return textToToolResult(responseText);
     }
 
-    // Workflow tools (acknowledge/resolve/notes/whoami) require an API key or a sign-in
+    // Check if this is a built-in docs search/read tool (doesn't require API key)
+    if (isDocsTool(name)) {
+      logger.debug(`Executing docs tool: ${name}`);
+      const responseText: string = await handleDocsTool(name, args);
+      return textToToolResult(responseText);
+    }
+
+    // Workflow tools (acknowledge/resolve/notes/whoami/setup/data-security) require an API key or a sign-in
     if (isWorkflowTool(name)) {
       /*
        * A workflow tool is found by its name in every definition there is,
        * so one the server's write policy took off the list (MCP_READ_ONLY,
-       * MCP_ALLOW_DESTRUCTIVE) still ran when a client called it by name.
-       * Only a tool this server offers runs.
+       * MCP_ALLOW_DESTRUCTIVE) — or one excluded by an explicit `?toolsets=`
+       * filter — must not run when a client calls it by name.
        */
       if (
         !tools.some((offered: McpToolInfo): boolean => {
           return offered.name === name;
         })
       ) {
-        return buildErrorResult(
-          name,
-          new Error(getWritePolicyRefusal(getServerWritePolicy())),
-          credential,
-          // Nothing is wrong with the arguments, so the default would mislead.
-          "Do not retry this tool: it is turned off on this server. The tools it lists still work.",
+        const policy: WritePolicy = getServerWritePolicy();
+        const wfTool: McpToolInfo | undefined = generateWorkflowTools().find(
+          (candidate: McpToolInfo): boolean => {
+            return candidate.name === name;
+          },
+        );
+        const removedByWritePolicy: boolean =
+          wfTool !== undefined &&
+          applyWritePolicy([wfTool], policy).length === 0;
+
+        if (removedByWritePolicy) {
+          return buildErrorResult(
+            name,
+            new Error(getWritePolicyRefusal(policy)),
+            credential,
+            // Nothing is wrong with the arguments, so the default would mislead.
+            "Do not retry this tool: it is turned off on this server. The tools it lists still work.",
+          );
+        }
+
+        throw new McpError(
+          ErrorCode.MethodNotFound,
+          `Tool '${name}' is not enabled in the requested toolsets. Connect with ?toolsets=all or include the toolset for this tool.`,
         );
       }
 

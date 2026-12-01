@@ -527,11 +527,23 @@ describe("the passwords of the datastores Docker Compose runs", () => {
       "${CLICKHOUSE_PASSWORD}",
     );
 
-    // Valkey takes it on its command line, from either name, keeps nothing on
-    // disk, and answers to "redis" as well. The memory cap after it is
-    // #11439's (Common's ValkeyDeploymentConfig holds it).
-    expect(base.services.valkey.command).toBe(
-      'valkey-server --requirepass "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" --save "" --appendonly no --maxmemory "${VALKEY_MAX_MEMORY:-2gb}" --maxmemory-policy noeviction',
+    // Valkey receives its password and memory cap via container environment
+    // (evaluated inside `sh -c` so overlays such as docker-compose.low-ram.yml
+    // take effect cleanly), keeps nothing on disk, and answers to "redis" as
+    // well. The memory cap is #11439's / #11754's (Common's
+    // ValkeyDeploymentConfig holds it).
+    expect(base.services.valkey.environment.VALKEY_PASSWORD).toBe(
+      "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}",
+    );
+    expect(base.services.valkey.environment.VALKEY_MAX_MEMORY).toBe(
+      "${VALKEY_MAX_MEMORY:-2gb}",
+    );
+    expect(base.services.valkey.command).toContain("exec valkey-server");
+    expect(base.services.valkey.command).toContain(
+      '--requirepass "$$VALKEY_PASSWORD"',
+    );
+    expect(base.services.valkey.command).toContain(
+      '--save "" --appendonly no --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}" --maxmemory-policy noeviction',
     );
     expect(base.services.valkey.networks.oneuptime.aliases).toEqual(["redis"]);
 
@@ -1066,7 +1078,12 @@ describe("where it runs", () => {
     expect(rendered.services.app.environment.CLICKHOUSE_PASSWORD).toBe(
       clickhousePassword,
     );
-    expect(rendered.services.valkey.command).toContain(valkeyPassword);
+    expect(rendered.services.valkey.environment.VALKEY_PASSWORD).toBe(
+      valkeyPassword,
+    );
+    expect(rendered.services.valkey.command.join(" ")).toContain(
+      "VALKEY_PASSWORD",
+    );
     expect(rendered.services.app.environment.VALKEY_PASSWORD).toBe(
       valkeyPassword,
     );
@@ -1105,5 +1122,93 @@ describe("where it runs", () => {
     expect(compose.services.app.environment).not.toHaveProperty(
       "ONEUPTIME_RUNNER_KEY",
     );
+  });
+});
+
+describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () => {
+  const {
+    generateLetsEncryptAccountKey,
+    isValidLetsEncryptAccountKey,
+  } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+
+  test("generateLetsEncryptAccountKey produces a valid base64-encoded RSA PEM key", () => {
+    const generated = generateLetsEncryptAccountKey();
+    expect(isValidLetsEncryptAccountKey(generated)).toBe(true);
+
+    const pem = Buffer.from(generated, "base64").toString("utf8");
+    expect(pem).toContain("-----BEGIN PRIVATE KEY-----");
+    expect(pem).toContain("-----END PRIVATE KEY-----");
+  });
+
+  test("isValidLetsEncryptAccountKey rejects blanks, placeholders, raw PEM, and non-PEM base64", () => {
+    expect(isValidLetsEncryptAccountKey("")).toBe(false);
+    expect(
+      isValidLetsEncryptAccountKey("please-change-this-to-random-value"),
+    ).toBe(false);
+    expect(
+      isValidLetsEncryptAccountKey(
+        "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+      ),
+    ).toBe(false);
+    expect(
+      isValidLetsEncryptAccountKey(
+        Buffer.from("not a pem key").toString("base64"),
+      ),
+    ).toBe(false);
+  });
+
+  test("generates and persists LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true and key is blank", () => {
+    const fakeKey = Buffer.from(
+      "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
+    ).toString("base64");
+    const input = [
+      "HOST=oneuptime.mycompany.io",
+      "HTTP_PROTOCOL=https",
+      "PROVISION_SSL=true",
+      "LETS_ENCRYPT_ACCOUNT_KEY=",
+      "",
+    ].join("\n");
+
+    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+      return fakeKey;
+    });
+
+    expect(result.replaced).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
+    expect(result.contents).toContain(`LETS_ENCRYPT_ACCOUNT_KEY=${fakeKey}`);
+
+    // Idempotent on a second run.
+    const second = replacePlaceholderSecrets(
+      result.contents,
+      fakeSecret,
+      () => {
+        return "SHOULD_NOT_BE_CALLED";
+      },
+    );
+    expect(second.replaced).toEqual([]);
+    expect(second.contents).toBe(result.contents);
+  });
+
+  test("appends LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true and the line is missing", () => {
+    const fakeKey = Buffer.from(
+      "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
+    ).toString("base64");
+    const input = "HOST=oneuptime.mycompany.io\nPROVISION_SSL=true\n";
+
+    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+      return fakeKey;
+    });
+
+    expect(result.replaced).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
+    expect(result.contents).toContain(`LETS_ENCRYPT_ACCOUNT_KEY=${fakeKey}\n`);
+  });
+
+  test("leaves LETS_ENCRYPT_ACCOUNT_KEY untouched when PROVISION_SSL=false", () => {
+    const input = "PROVISION_SSL=false\nLETS_ENCRYPT_ACCOUNT_KEY=\n";
+    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+      throw new Error("should not generate key when PROVISION_SSL=false");
+    });
+
+    expect(result.replaced).toEqual([]);
+    expect(result.contents).toBe(input);
   });
 });

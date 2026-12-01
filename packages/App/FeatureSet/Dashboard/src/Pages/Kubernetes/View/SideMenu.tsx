@@ -238,7 +238,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },
@@ -258,7 +258,13 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Telemetry">
+      {/*
+       * Telemetry, Networking, Infrastructure and Activity start folded so
+       * the cluster menu opens on Basic and Workloads rather than 29+ items
+       * at once. Each opens with one click, and automatically when visiting
+       * any of its pages (including Events beside Logs).
+       */}
+      <SideMenuSection title="Telemetry" defaultCollapsed={true}>
         <SideMenuItem
           link={{
             title: "Metrics",
@@ -455,7 +461,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
        * it: today the openshift preset's Routes and their Services.
        */}
       {counts.routes || counts.services ? (
-        <SideMenuSection title="Networking">
+        <SideMenuSection title="Networking" defaultCollapsed={true}>
           <SideMenuItem
             link={{
               title: "Routes",
@@ -483,7 +489,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
         <></>
       )}
 
-      <SideMenuSection title="Infrastructure">
+      <SideMenuSection title="Infrastructure" defaultCollapsed={true}>
         <SideMenuItem
           link={{
             title: "Nodes",
@@ -575,7 +581,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Activity">
+      <SideMenuSection title="Activity" defaultCollapsed={true}>
         <CountModelSideMenuItem<Incident>
           link={{
             title: "Incidents",

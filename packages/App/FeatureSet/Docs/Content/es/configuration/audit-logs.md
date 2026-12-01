@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Abrir los ajustes del registro de auditoría
 
-Vaya a **Ajustes del proyecto → Registros de auditoría → Ajustes**. **Registros de auditoría** empieza plegado en el menú lateral: haga clic en él para abrirlo.
+Ve a **Ajustes del proyecto → Seguridad → Registros de auditoría** y abre la pestaña **Ajustes**. **Seguridad** aparece contraída en el menú lateral: haz clic en ella para abrirla.
 
 ### Editar los ajustes
 
@@ -60,7 +60,7 @@ Un cambio en estos ajustes se aplica en menos de un minuto.
 
 ## Leer el registro de auditoría
 
-**Ajustes del proyecto → Registros de auditoría → Registros de auditoría** enumera cada entrada del proyecto, las más recientes primero:
+**Ajustes del proyecto → Seguridad → Registros de auditoría** muestra cada entrada del proyecto, las más recientes primero:
 
 | Columna | Qué muestra |
 | --- | --- |

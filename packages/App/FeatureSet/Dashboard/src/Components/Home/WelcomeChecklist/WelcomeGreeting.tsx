@@ -51,10 +51,43 @@ export interface ComponentProps {
   rightElement?: ReactElement | undefined;
 }
 
+/*
+ * Keep the waving hand paired with the word before it so a narrow phone
+ * screen never orphans the emoji onto a line of its own, while preserving
+ * the exact text content and accessible name.
+ */
+const renderGreetingText: (greeting: string) => ReactElement | string = (
+  greeting: string,
+): ReactElement | string => {
+  const waveSuffix: string = " 👋";
+
+  if (!greeting.endsWith(waveSuffix)) {
+    return greeting;
+  }
+
+  const withoutWave: string = greeting.slice(0, -waveSuffix.length);
+  const lastSpace: number = withoutWave.lastIndexOf(" ");
+
+  if (lastSpace === -1) {
+    return <span className="whitespace-nowrap">{greeting}</span>;
+  }
+
+  return (
+    <>
+      {withoutWave.slice(0, lastSpace + 1)}
+      <span className="whitespace-nowrap">
+        {withoutWave.slice(lastSpace + 1)}
+        {waveSuffix}
+      </span>
+    </>
+  );
+};
+
 const WelcomeGreeting: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const greeting: string = getGreeting(translator, props.firstName);
 
   return (
     <div className="flex items-start justify-between gap-4">
@@ -63,7 +96,7 @@ const WelcomeGreeting: FunctionComponent<ComponentProps> = (
         data-testid={props.dataTestId}
         className="min-w-0 break-words text-2xl font-semibold tracking-tight text-gray-900 sm:text-3xl"
       >
-        {getGreeting(translator, props.firstName)}
+        {renderGreetingText(greeting)}
       </h2>
       {props.rightElement ? (
         <div className="flex-none pt-1">{props.rightElement}</div>

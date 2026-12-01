@@ -14,6 +14,7 @@ import SubscriptionPlan, {
   PlanType,
 } from "../../../../Types/Billing/SubscriptionPlan";
 import Columns from "../../../../Types/Database/Columns";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import ServerOwned from "../../../../Types/Database/ServerOwned";
 import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
@@ -48,6 +49,23 @@ export default class ColumnPermissions {
     ];
 
     return returnArr;
+  }
+
+  /*
+   * Columns skipped by read checks (select, filter and sort). For a session
+   * awaiting its project's SSO sign-in (#11705), only `_id` is skipped:
+   * `createdAt`, `updatedAt`, `deletedAt` and `version` are weighed like any
+   * other column so such a session cannot learn when the project was created
+   * or last changed, or how many times its row changed.
+   */
+  public static getExcludedColumnNamesForRead(
+    props: DatabaseCommonInteractionProps,
+  ): string[] {
+    if (DatabaseCommonInteractionPropsUtil.getSsoSignInAwaitedSet(props)) {
+      return ["_id"];
+    }
+
+    return this.getExcludedColumnNames();
   }
 
   /*
@@ -97,7 +115,7 @@ export default class ColumnPermissions {
     userPermissions: Array<UserPermission>,
     requestType: DatabaseRequestType,
   ): Columns {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
     const accessControl: Dictionary<ColumnAccessControl> =
       model.getColumnAccessControlForAllColumns();
 
@@ -236,7 +254,7 @@ export default class ColumnPermissions {
       return [];
     }
 
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
     const columnsWithValue: Array<string> = this.getComputedColumnsWithValue(
       model,
       data,
@@ -323,7 +341,7 @@ export default class ColumnPermissions {
     requestType: DatabaseRequestType,
     columnsSetByServer: Array<string> = [],
   ): void {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     const permissionColumns: Columns = this.getModelColumnsByPermissions(
       modelType,

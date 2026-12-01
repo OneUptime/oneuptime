@@ -728,7 +728,7 @@ describePostgres("Forms against a migrated Postgres", () => {
       });
 
       expect(Object.keys(told).sort()).toEqual(
-        ["fields", "isCaptchaRequired", "name"].sort(),
+        ["fields", "isCaptchaRequired", "isFollowUpOn", "name"].sort(),
       );
     });
 

@@ -1466,9 +1466,19 @@ export default class Span extends AnalyticsBaseModel {
             "SELECT projectId, traceId, startTime, primaryEntityId, spanId, parentSpanId, name, durationUnixNano, statusCode, hasException ORDER BY (projectId, traceId, startTime)",
         },
         {
-          name: "proj_hist_by_minute",
+          /*
+           * v2 adds `isEntrySpan` and `hasException` to the minute histogram
+           * projection so the default Traces Explorer load (`entryOnly: true`),
+           * the "Has Exception" sidebar facet, and projection-backed explorer
+           * counts are served from the pre-aggregated projection instead of
+           * full-scanning raw SpanItemV3 rows. Named `_v2` because boot
+           * schema-sync (TableManegement.reconcileProjections) checks
+           * projection existence by name only: a new name self-heals onto
+           * existing upgraded clusters via ADD PROJECTION + async MATERIALIZE.
+           */
+          name: "proj_hist_by_minute_v2",
           query:
-            "SELECT projectId, toStartOfMinute(startTime) AS minute, primaryEntityId, statusCode, isRootSpan, count() AS cnt GROUP BY projectId, minute, primaryEntityId, statusCode, isRootSpan",
+            "SELECT projectId, toStartOfMinute(startTime) AS minute, primaryEntityId, statusCode, isRootSpan, isEntrySpan, hasException, count() AS cnt GROUP BY projectId, minute, primaryEntityId, statusCode, isRootSpan, isEntrySpan, hasException",
         },
       ],
       sortKeys: ["projectId", "startTime", "primaryEntityId", "traceId"],

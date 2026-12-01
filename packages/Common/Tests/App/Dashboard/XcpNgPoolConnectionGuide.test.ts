@@ -6,10 +6,7 @@ import {
   ResourceConnectionGuideStep,
   getXcpNgPoolConnectionGuide,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceConnection/ResourceConnectionGuides";
-import {
-  XCP_NG_AGENT_CONTAINER,
-  XCP_NG_AGENT_CONTAINER_NAME_VARIABLE,
-} from "../../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/Utils/DocumentationMarkdown";
+import { XCP_NG_AGENT_CONTAINER } from "../../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/Utils/DocumentationMarkdown";
 
 /*
  * The card under an XCP-ng pool's hero, while the pool is not connected.
@@ -150,13 +147,12 @@ describe("connecting a pool for the first time", () => {
     );
     expect(XCP_NG_AGENT_CONTAINER).toBe("oneuptime-xcp-ng-agent");
     /*
-     * Read from .env, with the card's name as the default (#11168): a
-     * second Xen Orchestra's agent on the machine is named after its folder
-     * by install.sh, a name that starts with the default, which
-     * `docker ps --filter name=` matches.
+     * Its default: a second Xen Orchestra's agent on the same machine names
+     * its own in .env (XCP_NG_AGENT_CONTAINER_NAME, #11168), and the card is
+     * about the first.
      */
     expect(compose).toContain(
-      `container_name: \${${XCP_NG_AGENT_CONTAINER_NAME_VARIABLE}:-${XCP_NG_AGENT_CONTAINER}}\n`,
+      `container_name: \${XCP_NG_AGENT_CONTAINER_NAME:-${XCP_NG_AGENT_CONTAINER}}`,
     );
   });
 });

@@ -625,12 +625,26 @@ export function threatIntelMatchMarkdown(data: {
   windowEnd: string;
   stixId?: string | undefined;
   sampleMessage?: string | undefined;
+  // For an address range (#11518): the addresses inside it the events named.
+  rangeAddresses?: Array<string> | undefined;
 }): MarkdownText {
   const parts: Array<MarkdownValue> = [];
 
   parts.push(
     mdText`Indicator ${FeedMarkdown.code(data.indicatorValue)} (${data.indicatorType || "indicator"}${data.confidence > 0 ? mdText`, confidence ${String(data.confidence)}` : FeedMarkdown.empty()}) from the threat intel feed **${data.feedName}** matched ${String(data.matchCount)} security event${data.matchCount === 1 ? "" : "s"} between ${data.windowStart} and ${data.windowEnd}.`,
   );
+
+  if (data.rangeAddresses && data.rangeAddresses.length > 0) {
+    parts.push(
+      mdText`Addresses inside the range: ${FeedMarkdown.join(
+        data.rangeAddresses
+          .slice(0, 20)
+          .map((address: string): MarkdownText => {
+            return FeedMarkdown.code(address);
+          }),
+      )}`,
+    );
+  }
 
   if (data.indicatorName) {
     parts.push(mdText`Indicator: ${data.indicatorName}`);

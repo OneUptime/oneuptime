@@ -1,6 +1,5 @@
 import InvestigationTldr, {
   INVESTIGATION_TLDR_DEADLINE_MS,
-  INVESTIGATION_TLDR_FEATURE,
   INVESTIGATION_TLDR_TIMEOUT_MS,
   MAX_TLDR_CHARS,
   MAX_TLDR_COMPLETION_TOKENS,
@@ -8,8 +7,10 @@ import InvestigationTldr, {
 } from "../../../../Server/Utils/AI/SRE/InvestigationTldr";
 import AIService, {
   AILogResponse,
+  AI_INVESTIGATION_TLDR_FEATURE,
   AUTONOMOUS_AI_FEATURES,
 } from "../../../../Server/Services/AIService";
+import LLMService from "../../../../Server/Utils/LLM/LLMService";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import ColumnLength from "../../../../Types/Database/ColumnLength";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
@@ -530,7 +531,7 @@ describe("InvestigationTldr.generateTldr", () => {
         aiRunId,
         incidentId,
         alertId: undefined,
-        feature: INVESTIGATION_TLDR_FEATURE,
+        feature: AI_INVESTIGATION_TLDR_FEATURE,
         storeContentPreviews: false,
         temperature: 0,
         maxTokens: MAX_TLDR_COMPLETION_TOKENS,
@@ -564,6 +565,68 @@ describe("InvestigationTldr.generateTldr", () => {
     ).resolves.toBeNull();
   });
 
+  test("a reply cut off while reasoning is retried once with room to think (#11446)", async () => {
+    const spy: jest.SpyInstance = jest
+      .spyOn(AIService, "executeWithLogging")
+      .mockResolvedValueOnce({
+        content: "",
+        stopReason: "length",
+        reasoning: { startedInsideReasoning: false },
+      } as unknown as AILogResponse)
+      .mockResolvedValueOnce({
+        content: REAL_TLDR,
+        stopReason: "stop",
+        reasoning: { startedInsideReasoning: false },
+      } as unknown as AILogResponse);
+
+    await expect(
+      InvestigationTldr.generateTldr({
+        projectId,
+        aiRunId,
+        analysisMarkdown: "The connection pool ran dry [C1].",
+      }),
+    ).resolves.toBe(REAL_TLDR);
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        maxTokens: MAX_TLDR_COMPLETION_TOKENS,
+      }),
+    );
+    expect(spy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        maxTokens: MAX_TLDR_COMPLETION_TOKENS + LLMService.THINKING_ROOM_TOKENS,
+      }),
+    );
+  });
+
+  test("a TL;DR retry that still hits the output limit returns null (#11446)", async () => {
+    const spy: jest.SpyInstance = jest
+      .spyOn(AIService, "executeWithLogging")
+      .mockResolvedValueOnce({
+        content: "",
+        stopReason: "length",
+        reasoning: { startedInsideReasoning: false },
+      } as unknown as AILogResponse)
+      .mockResolvedValueOnce({
+        content: "",
+        stopReason: "length",
+        reasoning: { startedInsideReasoning: false },
+      } as unknown as AILogResponse);
+
+    await expect(
+      InvestigationTldr.generateTldr({
+        projectId,
+        aiRunId,
+        analysisMarkdown: "The connection pool ran dry [C1].",
+      }),
+    ).resolves.toBeNull();
+
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
   test("a reply that finished is the TL;DR, its reasoning already left out", async () => {
     jest.spyOn(AIService, "executeWithLogging").mockResolvedValue({
       content: REAL_TLDR,
@@ -581,7 +644,7 @@ describe("InvestigationTldr.generateTldr", () => {
   });
 
   test("the feature label is inside the daily autonomous budget", () => {
-    expect(AUTONOMOUS_AI_FEATURES).toContain(INVESTIGATION_TLDR_FEATURE);
+    expect(AUTONOMOUS_AI_FEATURES).toContain(AI_INVESTIGATION_TLDR_FEATURE);
   });
 
   /*

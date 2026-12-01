@@ -553,6 +553,7 @@ describe("going full screen", () => {
     expect(menuItems()).toEqual([
       "Edit Dashboard",
       "Share",
+      "Version History",
       "Full Screen",
       "Open in New Tab",
     ]);
@@ -623,6 +624,7 @@ describe("going full screen", () => {
     expect(menuItems()).toEqual([
       "Edit Dashboard",
       "Share",
+      "Version History",
       "Exit Full Screen",
       "Open in New Tab",
     ]);
@@ -1206,13 +1208,13 @@ describe("everything still works full screen", () => {
     await renderBoard();
     await goFullScreen();
 
-    const setIntervalSpy: SpyInstance<
+    const setTimeoutSpy: SpyInstance<
       (
         callback: (...args: Array<any>) => void,
         delay?: number,
         ...args: Array<any>
       ) => NodeJS.Timeout
-    > = jest.spyOn(window, "setInterval");
+    > = jest.spyOn(window, "setTimeout");
 
     await press(screen.getByTitle("Auto-refresh settings"));
 
@@ -1228,9 +1230,11 @@ describe("everything still works full screen", () => {
 
     await press(fiveSeconds);
 
-    const refreshTimer: Array<any> | undefined = setIntervalSpy.mock.calls.find(
+    const refreshTimer: Array<any> | undefined = setTimeoutSpy.mock.calls.find(
       (call: Array<any>): boolean => {
-        return call[1] === 5000;
+        return (
+          typeof call[1] === "number" && call[1] >= 4500 && call[1] <= 5500
+        );
       },
     );
 

@@ -248,6 +248,8 @@ type AlertCreateCarryForward = StartingStageCarryForward & {
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy applies the exact same applyAlertSelfPrivacyFilter as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -2462,6 +2464,7 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {

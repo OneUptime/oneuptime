@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: 데이터 없음, 인시던트 {{total}}건",
     "dayLabelMonitoringOff": "{{date}}: 모니터링되지 않음",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: 모니터링되지 않음, 인시던트 {{total}}건",
+    "dayLabelPausedByIncident": "{{date}}: 인시던트로 인해 일시 중지됨",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: 인시던트로 인해 일시 중지됨, 인시던트 {{total}}건",
+    "dayLabelPausedForMaintenance": "{{date}}: 예정된 유지 관리로 인해 일시 중지됨",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: 예정된 유지 관리로 인해 일시 중지됨, 인시던트 {{total}}건",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: 인시던트와 예정된 유지 관리로 인해 일시 중지됨",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: 인시던트와 예정된 유지 관리로 인해 일시 중지됨, 인시던트 {{total}}건",
     "uptime": "가동률",
     "noMonitoringData": "이 날짜에 대한 모니터링 데이터가 없습니다",
     "monitoringOffOnThisDay": "이 날은 모니터링되지 않았습니다",
     "monitoringOffFor": "{{duration}} 동안 모니터링되지 않음",
+    "pausedByIncidentOnThisDay": "이 날은 인시던트로 인해 모니터링이 일시 중지되었습니다",
+    "pausedForMaintenanceOnThisDay": "이 날은 예정된 유지 관리로 인해 모니터링이 일시 중지되었습니다",
+    "pausedByIncidentAndMaintenanceOnThisDay": "이 날은 인시던트와 예정된 유지 관리로 인해 모니터링이 일시 중지되었습니다",
+    "pausedByIncidentFor": "{{duration}} 동안 인시던트로 인해 일시 중지됨",
+    "pausedForMaintenanceFor": "{{duration}} 동안 예정된 유지 관리로 인해 일시 중지됨",
+    "pausedByIncidentAndMaintenanceFor": "{{duration}} 동안 인시던트와 예정된 유지 관리로 인해 일시 중지됨",
     "incidents": "인시던트",
     "noIncidents": "인시던트 없음",
     "noIncidentsDescription": "이 날짜에 보고된 인시던트가 없습니다.",
@@ -125,7 +137,16 @@
     "declaredAtTime": "발생 시각: {{time}}",
     "report": "사고 보고서",
     "notFound": "링크를 확인하거나 이 페이지의 사고 탭을 여세요.",
-    "notFoundTitle": "사고를 찾을 수 없습니다"
+    "notFoundTitle": "사고를 찾을 수 없습니다",
+    "searchLabel": "인시던트 검색",
+    "searchPlaceholder": "인시던트 검색",
+    "filterByResourceLabel": "리소스별 필터",
+    "allResources": "모든 리소스",
+    "clearFilters": "필터 지우기",
+    "noMatchingTitle": "일치하는 인시던트가 없습니다",
+    "noMatchingDescription": "검색어 또는 리소스 필터를 조정해 보세요.",
+    "loadOlder": "이전 인시던트 더 불러오기",
+    "showingCount": "전체 {{total}}개 중 {{shown}}개 표시"
   },
   "announcements": {
     "title": "공지사항",
@@ -187,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "이메일로 구독",
@@ -238,7 +260,9 @@
       "description": "모든 업데이트는 이 웹훅 URL에 JSON POST 요청으로 전송됩니다.",
       "webhookUrl": "웹훅 URL",
       "webhookUrlDescription": "상태 페이지 이벤트가 발생할 때마다 이 URL로 JSON POST 요청이 전송됩니다.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "구독에 사용한 웹훅 URL을 입력하세요",
+      "manageDescription": "이 웹훅 URL로 구독 관리 링크를 보내드립니다."
     },
     "resources": {
       "all": "모든 리소스 구독",
@@ -267,7 +291,10 @@
       "title": "구독 확인",
       "success": "구독이 확인되었습니다",
       "linkNotValid": "이 구독 확인 링크는 만료되었거나 유효하지 않습니다. 링크는 보낸 후 24시간 동안 유효합니다. 새 링크를 받으려면 다시 구독하세요.",
-      "subscribeAgain": "다시 구독"
+      "subscribeAgain": "다시 구독",
+      "successTitle": "구독이 확인되었습니다",
+      "returnToStatusPage": "상태 페이지로 돌아가기",
+      "managePreferences": "환경설정 관리"
     },
     "unsubscribe": {
       "title": "구독 취소",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "OneUptime 제공"
+    "poweredBy": "OneUptime 제공",
+    "rssFeed": "RSS 피드"
   },
   "statusNames": {
     "identified": "식별됨",

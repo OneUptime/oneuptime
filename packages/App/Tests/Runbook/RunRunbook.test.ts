@@ -133,15 +133,33 @@ function lastStatusUpdate(updateSpy: jest.SpyInstance): UpdateCall {
   return updates[updates.length - 1]!;
 }
 
+function spyOnExecutionUpdates(
+  onWrite?: (args: { data: JSONObject }) => Promise<void>,
+): jest.SpyInstance {
+  const updateSpy: jest.SpyInstance = jest
+    .spyOn(RunbookExecutionService, "updateOneById")
+    .mockImplementation((async (args: { data: JSONObject }) => {
+      if (onWrite) {
+        await onWrite(args);
+      }
+    }) as never);
+
+  jest
+    .spyOn(RunbookExecutionService, "updateColumnsByIdWithoutHooks")
+    .mockImplementation((async (args: { data: JSONObject }) => {
+      await RunbookExecutionService.updateOneById(args as never);
+    }) as never);
+
+  return updateSpy;
+}
+
 async function run(
   execution: RunbookExecution | null,
 ): Promise<jest.SpyInstance> {
   jest
     .spyOn(RunbookExecutionService, "findOneById")
     .mockResolvedValue(execution);
-  const updateSpy: jest.SpyInstance = jest
-    .spyOn(RunbookExecutionService, "updateOneById")
-    .mockResolvedValue(undefined as never);
+  const updateSpy: jest.SpyInstance = spyOnExecutionUpdates();
 
   await new RunRunbook().runExecution({
     runbookExecutionId: new ObjectID("exec1"),
@@ -529,9 +547,7 @@ describe("RunRunbook state machine", () => {
       .mockResolvedValueOnce({
         status: RunbookExecutionStatus.Cancelled,
       } as unknown as RunbookExecution);
-    const updateSpy: jest.SpyInstance = jest
-      .spyOn(RunbookExecutionService, "updateOneById")
-      .mockResolvedValue(undefined as never);
+    const updateSpy: jest.SpyInstance = spyOnExecutionUpdates();
 
     await new RunRunbook().runExecution({
       runbookExecutionId: new ObjectID("exec1"),
@@ -563,9 +579,7 @@ describe("RunRunbook state machine", () => {
       .mockResolvedValueOnce(execution)
       .mockResolvedValueOnce(execution)
       .mockResolvedValueOnce(null);
-    jest
-      .spyOn(RunbookExecutionService, "updateOneById")
-      .mockResolvedValue(undefined as never);
+    spyOnExecutionUpdates();
 
     await new RunRunbook().runExecution({
       runbookExecutionId: new ObjectID("exec1"),
@@ -867,11 +881,11 @@ function storeRow(stepExecutions: Array<RunbookStepExecutionState>): {
       } as unknown as RunbookExecution;
     }) as never);
 
-  const updateSpy: jest.SpyInstance = jest
-    .spyOn(RunbookExecutionService, "updateOneById")
-    .mockImplementation((async (args: { data: JSONObject }) => {
+  const updateSpy: jest.SpyInstance = spyOnExecutionUpdates(
+    async (args: { data: JSONObject }) => {
       Object.assign(row, copyOf(args.data));
-    }) as never);
+    },
+  );
 
   return { row, updateSpy };
 }

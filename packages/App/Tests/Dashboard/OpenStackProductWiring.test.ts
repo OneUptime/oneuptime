@@ -8,9 +8,11 @@ import {
   InstallScriptName,
   getInstallScriptEntry,
 } from "Common/Types/InstallScripts/InstallScripts";
+import { AgentContainerName } from "../../FeatureSet/Dashboard/src/Components/SetupGuide/AgentContainerNames";
 import {
   OPENSTACK_ACCESS_RULES_FILE,
   OPENSTACK_AGENT_CONTAINER,
+  OPENSTACK_AGENT_CONTAINER_NAMES,
   OPENSTACK_AGENT_IDENTITY_CONFIG,
   OPENSTACK_AGENT_INSTALL_DIR,
   OPENSTACK_CONNECT_METHODS,
@@ -649,7 +651,7 @@ describe("a service a cloud may not run", () => {
 
   test("the section itself only for a cloud that runs one of them", () => {
     const section: number = sideMenu.indexOf(
-      '<SideMenuSection title="Orchestration">',
+      '<SideMenuSection title="Orchestration"',
     );
     expect(sideMenu.substring(section - 30, section)).toContain(
       "runsHeat || runsMagnum ? (",
@@ -778,7 +780,7 @@ describe("the navbar link exists and is not commented out", () => {
     const start: number = navBar.indexOf('t("navbar.items.openstackTitle"');
     const entry: string = navBar.slice(start, start + 700);
 
-    expect(entry).toContain("icon: IconProp.Cloud");
+    expect(entry).toContain("icon: IconProp.ServerStack");
     expect(entry).not.toContain('"pve"');
     expect(entry).not.toContain('"lxc"');
     expect(entry).not.toContain("nodes and guests");
@@ -865,7 +867,7 @@ describe("the neutral icon, until the trademark check (#5751)", () => {
   });
 
   test("the showcase draws the same icon", () => {
-    expect(OPENSTACK_CLOUD_SHOWCASE.icon).toBe("Cloud");
+    expect(OPENSTACK_CLOUD_SHOWCASE.icon).toBe("ServerStack");
   });
 });
 
@@ -1374,6 +1376,10 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
   test("every variable the agent reads is documented", () => {
     const names: Set<string> = new Set<string>();
     for (const match of compose.matchAll(/\$\{([A-Z_]+)[:}-]/g)) {
+      // Silent backwards-compatible fallback for ONEUPTIME_INGESTION_KEY (#11671).
+      if (match[1] === "ONEUPTIME_TELEMETRY_INGESTION_KEY") {
+        continue;
+      }
       names.add(match[1] as string);
     }
 
@@ -1388,10 +1394,26 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
   });
 
   test("the containers it names are the shipped compose file's", () => {
-    expect(compose).toContain(`container_name: ${OPENSTACK_AGENT_CONTAINER}`);
-    expect(compose).toContain(
-      `container_name: ${OPENSTACK_EXPORTER_CONTAINER}`,
-    );
+    // Each from .env, so a second cloud's agent runs under names of its own (#11434).
+    for (const name of OPENSTACK_AGENT_CONTAINER_NAMES.names) {
+      expect(compose).toContain(
+        `container_name: \${${name.variable}:-${name.container}}`,
+      );
+    }
+    expect(
+      OPENSTACK_AGENT_CONTAINER_NAMES.names.map(
+        (name: AgentContainerName): string => {
+          return name.container;
+        },
+      ),
+    ).toEqual([
+      OPENSTACK_AGENT_CONTAINER,
+      OPENSTACK_EXPORTER_CONTAINER,
+      "oneuptime-openstack-quota-exporter",
+      "oneuptime-openstack-database-exporter",
+      "oneuptime-openstack-worker-state-exporter",
+      "oneuptime-openstack-ai-agent",
+    ]);
   });
 
   test("the install directory is the install script's", () => {
@@ -1465,7 +1487,7 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
     });
 
     expect(command).toContain(`ONEUPTIME_URL=${URL}`);
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
     expect(command).toContain("OPENSTACK_CLOUD_NAME=prod-eu");
     expect(command).toContain("bash install.sh");
   });
@@ -1478,7 +1500,7 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
     });
 
     expect(command).not.toContain(SETUP_GUIDE_API_KEY_PLACEHOLDER);
-    expect(command).not.toContain("ONEUPTIME_TELEMETRY_INGESTION_KEY");
+    expect(command).not.toContain("ONEUPTIME_INGESTION_KEY");
   });
 
   test("no credential is ever put on a command line", () => {

@@ -16,6 +16,7 @@ import HttpPhaseTimings from "Common/Types/Monitor/HttpPhaseTimings";
 import API from "Common/Utils/API";
 import RequestFailedDetailsUtil from "Common/Utils/RequestFailedDetailsUtil";
 import MonitorUrlInText from "Common/Utils/Monitor/MonitorUrlInText";
+import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import axios from "axios";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -124,12 +125,17 @@ export default class WebsiteMonitor {
     const sentUrls: Array<string> = [url.toString()];
 
     const attemptedAt: Date = new Date();
+    const isDebugLoggingEnabled: boolean =
+      typeof logger.isLevelEnabled !== "function" ||
+      logger.isLevelEnabled(ConfigLogLevel.DEBUG);
     try {
-      logger.debug(
-        `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - Retry: ${
-          options.currentRetryCount
-        }`,
-      );
+      if (isDebugLoggingEnabled) {
+        logger.debug(
+          `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - Retry: ${
+            options.currentRetryCount
+          }`,
+        );
+      }
 
       const executeRequest: (
         initialUrl: string,
@@ -231,6 +237,9 @@ export default class WebsiteMonitor {
               continue;
             }
             throw error;
+          } finally {
+            prepared.httpAgent?.destroy();
+            prepared.httpsAgent?.destroy();
           }
 
           answeredHops.push({
@@ -554,11 +563,24 @@ export default class WebsiteMonitor {
        * The tenant's own URL refused to answer. That failure is the ANSWER
        * this check exists to produce — it is returned right below as an
        * offline response - so it must never open an Issue against OneUptime.
+       * Omit responseBody (which can be up to 512 KB of HTML) from error logs
+       * so failing checks do not stall the event loop serializing huge bodies
+       * (#11745).
        */
+      const { responseBody: omittedResponseBody, ...loggableWebsiteResponse } =
+        probeWebsiteResponse;
+      const responseBodyLength: number | undefined =
+        typeof omittedResponseBody === "string"
+          ? omittedResponseBody.length
+          : undefined;
+
       logger.error(
         `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - ERROR: ${errorText} Response: ${MonitorLogUrl.scrub(
           JSON.stringify({
-            ...probeWebsiteResponse,
+            ...loggableWebsiteResponse,
+            ...(responseBodyLength !== undefined
+              ? { responseBodyLength: responseBodyLength }
+              : {}),
             // Its scheme and host alone: the server filled secrets into it (#10782).
             url: MonitorLogUrl.write(url),
           }),

@@ -21,6 +21,7 @@ import NotFoundException from "../../../../../Types/Exception/NotFoundException"
 import Includes from "../../../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
+  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../../../Types/Permission";
@@ -311,7 +312,7 @@ describe("the record rule on every operation", () => {
             operation,
           ),
         ).rejects.toThrow(
-          `because ${NOTE_PERMISSION[operation]} is in your team's permission block list`,
+          `because ${PermissionHelper.getTitle(NOTE_PERMISSION[operation])} is in your team's permission block list`,
         );
       },
     );
@@ -366,7 +367,7 @@ describe("the record rule on every operation", () => {
           ),
         ).rejects.toThrow(
           new NotAuthorizedException(
-            `You are not authorized to ${operation} Incident Internal Note because you may not read it: ReadIncidentInternalNote is in your team's permission block list.`,
+            `You are not authorized to ${operation} Incident Internal Note because you may not read it: Read Incident Internal Note is in your team's permission block list.`,
           ),
         );
       },
@@ -523,7 +524,7 @@ describe("the record rule on every operation", () => {
             operation,
           ),
         ).rejects.toThrow(
-          `You do not have permissions to ${operation} Incident Internal Note: changing or deleting a record needs permission to read it too.`,
+          `You do not have permission to ${operation} incident internal notes: changing or deleting a record needs permission to read it too.`,
         );
       },
     );
@@ -1141,7 +1142,7 @@ describe("the record rule on every operation", () => {
         );
 
       await expect(refusal).rejects.toThrow(
-        "You are not authorized to read Incident Alert. It is read through its Incident, and ReadProjectIncident is in your team's permission block list.",
+        "You are not authorized to read Incident Alert. It is read through its Incident, and Read Incident is in your team's permission block list.",
       );
     });
   });
@@ -1553,7 +1554,7 @@ describe("the record rule on every operation", () => {
           type: DatabaseRequestType.Update,
         }),
       ).rejects.toThrow(
-        "You do not have permissions to update Incident: changing or deleting a record needs permission to read it too.",
+        "You do not have permission to update incidents: changing or deleting a record needs permission to read it too.",
       );
 
       expect(reads).toBe(0);
@@ -1694,7 +1695,7 @@ describe("the record rule on every operation", () => {
         };
 
         await expect(check(false)).rejects.toThrow(
-          `because ${permission} is in your team's permission block list`,
+          `because ${PermissionHelper.getTitle(permission)} is in your team's permission block list`,
         );
         await expect(check(true)).resolves.toBeUndefined();
 
@@ -1794,7 +1795,7 @@ describe("the record rule on every operation", () => {
           type: DatabaseRequestType.Update,
         }),
       ).rejects.toThrow(
-        `because one of ${Permission.EditIncidentInternalNote}, ${Permission.IncidentMember} is in your team's permission block list`,
+        "because one of Edit Incident Internal Note, Incident Member is in your team's permission block list",
       );
     });
 

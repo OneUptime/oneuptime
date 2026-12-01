@@ -73,7 +73,7 @@ chmod +x inventory-snapshot.sh
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,7 +111,7 @@ docker compose logs --tail 50 oneuptime-docker-swarm-agent oneuptime-docker-swar
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_SERVICE_TOKEN` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `DOCKER_SWARM_CLUSTER_NAME` | 否 | 集群在 OneUptime 中的名称，也是汇合每个节点数据的键：作为 `docker.swarm.cluster.name` 资源属性打到所有数据上。请保持不变：之后更改它会注册另一个集群。默认为 `docker-swarm`。 |
 | `DOCKER_SWARM_NODE_NAME` | 否 | 节点的名称，作为 `docker.swarm.node.name` 资源属性打到其容器的指标和日志上，[Docker Swarm 监控](/docs/monitor/docker-swarm-monitor#监视器设置) 按它过滤。安装脚本会把它设为节点的主机名，即 `docker node ls` 显示的名称。留空：不打上节点名称。 |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | 否 | 清单轮询器拍摄快照的频率，单位为秒。默认为 `300`。 |
@@ -221,7 +221,7 @@ docker compose down
 
 ## AI 代理
 
-swarm 的 `docker-compose.yml`（以及 `install.sh`）还会运行 **Docker Swarm AI 代理**：第三个容器 `oneuptime-docker-swarm-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），在 OneUptime AI 调查此集群上的事件或警报时运行它请求的只读 `docker` 命令——`docker node ls`、`docker service ps web --no-trunc`、`docker service logs --tail 200 web`——并且仅在你允许时应用修复，例如对指定服务进行滚动重启。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_SERVICE_TOKEN` 和 `DOCKER_SWARM_CLUSTER_NAME`，因此服务的正是这个集群，并显示在 OneUptime 中该集群的 **人工智能 → AI 代理** 页面上。
+swarm 的 `docker-compose.yml`（以及 `install.sh`）还会运行 **Docker Swarm AI 代理**：第三个容器 `oneuptime-docker-swarm-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），在 OneUptime AI 调查此集群上的事件或警报时运行它请求的只读 `docker` 命令——`docker node ls`、`docker service ps web --no-trunc`、`docker service logs --tail 200 web`——并且仅在你允许时应用修复，例如对指定服务进行滚动重启。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `DOCKER_SWARM_CLUSTER_NAME`，因此服务的正是这个集群，并显示在 OneUptime 中该集群的 **人工智能 → AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该集群上的事件和警报，集群的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - 和清单轮询器一样，它 **必须运行在管理节点上**：节点、服务和任务命令只在管理节点上可用。在工作节点上，它什么也不运行，并且在节点成为管理节点之前不会为集群注册（它的 `/status` 会说明原因）。每个集群运行一个。
@@ -243,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details 集群始终没有出现
-先运行诊断脚本。否则，请阅读 Collector 的日志（`docker compose logs oneuptime-docker-swarm-agent`），检查 `.env` 中的 `ONEUPTIME_SERVICE_TOKEN` 和 `ONEUPTIME_URL` 是否正确，以及节点能否访问你的 OneUptime URL。
+先运行诊断脚本。否则，请阅读 Collector 的日志（`docker compose logs oneuptime-docker-swarm-agent`），检查 `.env` 中的 `ONEUPTIME_INGESTION_KEY` 和 `ONEUPTIME_URL` 是否正确，以及节点能否访问你的 OneUptime URL。
 :::
 
 :::details 没有出现清单

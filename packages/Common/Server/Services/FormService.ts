@@ -17,6 +17,8 @@ import {
   FORM_BRANDING_IMAGES,
   FormBrandingImageDefinition,
   getFormBrandingImageProblem,
+  getPublicFormBranding,
+  PublicFormBranding,
 } from "../../Types/Form/FormBranding";
 import ForbiddenException from "../../Types/Exception/ForbiddenException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
@@ -60,6 +62,7 @@ import {
   PublicForm,
   PublicFormField,
   PublicFormFieldType,
+  PublicFormSubmissionFollowUp,
   PublicFormSubmissionRequest,
   PublicFormSubmissionResult,
   readFormSubmissionTemplateId,
@@ -76,7 +79,11 @@ import {
   FormTargetOptionsSource,
   getFormTargetField,
 } from "../../Types/Form/FormTargetCatalog";
-import { validateFormTargetSettings } from "../../Types/Form/FormTargetSettings";
+import {
+  FormTargetSettings,
+  readFormTargetSettings,
+  validateFormTargetSettings,
+} from "../../Types/Form/FormTargetSettings";
 import {
   FormTemplate,
   readFormTemplates,
@@ -127,7 +134,13 @@ import {
 } from "../../Types/Form/FormPrivateUserSignIn";
 
 import FeedMarkdown from "../../Utils/Markdown/FeedMarkdown";
+import FormFollowUp from "../Utils/Form/FormFollowUp";
+import FormWorkflowTrigger from "../Utils/Form/FormWorkflowTrigger";
+import SafeWebhookRequest from "../Utils/SafeWebhookRequest";
 import Alert from "../../Models/DatabaseModels/Alert";
+import { DatabaseBaseModelType } from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Incident from "../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../Models/DatabaseModels/ScheduledMaintenance";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import TablePermission from "../Types/Database/Permissions/TablePermission";
@@ -157,8 +170,8 @@ import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException
  *   - every record its settings and questions name - a severity, monitors
  *     offered to choose from, a custom field, an owner - belongs to its own
  *     project, because every submission is created in that project with them;
- *   - a form that creates alerts is set up only by someone who may create
- *     alerts (assertMaySetUpTarget, #10760).
+ *   - a form is set up only by someone who may create the kind of record it
+ *     creates (assertMaySetUpTarget, #10760, #10943).
  *
  * The public routes themselves live in FormAPI, and are thin: what a visitor
  * is told about a form and what a submission turns into are decided here,
@@ -174,24 +187,30 @@ export const FORM_TARGET_TYPE_MESSAGE: string =
 
 /*
  * Said before the permission refusal itself, which names the permissions
- * that would allow it (TablePermission): a form that creates alerts lets
- * anyone with its link create them - and so notify their owners and page
- * their on-call - so setting one up takes what creating an alert takes.
+ * that would allow it (TablePermission): a form lets anyone with its link
+ * create records in the project - and so notify their owners and page their
+ * on-call - so setting one up takes what creating that kind of record takes.
  */
+export const FORM_INCIDENT_PERMISSION_MESSAGE: string =
+  "Only people who may create incidents can set up a form that creates them.";
+
 export const FORM_ALERT_PERMISSION_MESSAGE: string =
   "Only people who may create alerts can set up a form that creates them.";
 
+export const FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE: string =
+  "Only people who may create maintenance events can set up a form that creates them.";
+
 /*
  * The record each target creates whose create permission setting a form
- * up for it takes, when it takes one (assertMaySetUpTarget). Incident and
- * maintenance forms are set up with the Form permissions alone, as they
- * always were: Create Form is given on purpose, and says that its forms
- * create incidents and maintenance events.
+ * up for it takes (assertMaySetUpTarget, #10760, #10943).
  */
-const TARGET_CREATE_PERMISSION_MODELS: Partial<
-  Record<FormTargetType, typeof Alert>
+const TARGET_CREATE_PERMISSION_MODELS: Record<
+  FormTargetType,
+  DatabaseBaseModelType
 > = {
+  [FormTargetType.Incident]: Incident,
   [FormTargetType.Alert]: Alert,
+  [FormTargetType.ScheduledMaintenance]: ScheduledMaintenance,
 };
 
 /*
@@ -220,6 +239,17 @@ export const FORM_NETWORK_NOT_ALLOWED_MESSAGE: string =
 interface StoredSubmissionFiles {
   answers: ValidatedFormAnswers;
   files: Array<CustomFieldFile>;
+}
+
+/*
+ * One file a stranger sent, to store (storeFormFiles): the question - or
+ * the reply box's field - it was sent for, as the refusal names it, the
+ * file, and what the caller groups it by.
+ */
+export interface FormFileToStore {
+  label: string;
+  file: FormFileAnswer;
+  key?: string | undefined;
 }
 
 /*
@@ -336,7 +366,7 @@ export class Service extends DatabaseService<Model> {
     );
     createBy.data.targetType = targetType;
 
-    // Creating a form is setting it up: for alerts, only by who may create them.
+    // Creating a form is setting it up: only by who may create its target.
     this.assertMaySetUpTarget({ targetType, props: createBy.props });
 
     /*
@@ -418,8 +448,8 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * Making a form create alerts is setting it up for them: refused before
-     * anything is read for someone who may not create alerts.
+     * Changing what a form creates is setting it up for that target: refused
+     * before anything is read for someone who may not create it.
      */
     if (has("targetType")) {
       this.assertMaySetUpTarget({
@@ -534,10 +564,9 @@ export class Service extends DatabaseService<Model> {
       /*
        * Its questions, settings and templates are how it sets its records
        * up - which severity, monitor, owners, what the submitter may pick -
-       * so changing them on a form that creates alerts takes what creating
-       * an alert takes, as setting the form up did. Its name, its link, its
-       * switch and its look are the form's own, and take the Form
-       * permissions alone.
+       * so changing them takes what creating that kind of record takes, as
+       * setting the form up did. Its name, its link, its switch and its look
+       * are the form's own, and take the Form permissions alone.
        */
       this.assertMaySetUpTarget({ targetType, props: updateBy.props });
 
@@ -600,21 +629,21 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * Only people who may create what a form creates can set the form up for
-   * it, where the target asks for that (TARGET_CREATE_PERMISSION_MODELS): a
-   * form that creates alerts lets anyone with its link create them, so
+   * it (TARGET_CREATE_PERMISSION_MODELS, #10760, #10943): every form lets
+   * anyone with its link create that kind of record in the project, so
    * creating one, turning a form into one, or changing how one makes its
-   * alerts takes the permission creating an alert takes (#10760) - the
-   * table's own check, blocks included, as the API would ask it of the
-   * caller's own create. OneUptime itself and a master admin may.
+   * records takes the permission creating that record takes - the table's
+   * own check, blocks included, as the API would ask it of the caller's own
+   * create. OneUptime itself and a master admin may.
    */
   private assertMaySetUpTarget(data: {
     targetType: FormTargetType;
     props: DatabaseCommonInteractionProps;
   }): void {
-    const modelType: typeof Alert | undefined =
+    const modelType: DatabaseBaseModelType =
       TARGET_CREATE_PERMISSION_MODELS[data.targetType];
 
-    if (!modelType || data.props.isRoot || data.props.isMasterAdmin) {
+    if (data.props.isRoot || data.props.isMasterAdmin) {
       return;
     }
 
@@ -632,13 +661,25 @@ export class Service extends DatabaseService<Model> {
     } catch (err) {
       if (err instanceof NotAuthorizedException) {
         /*
-         * FORM_ALERT_PERMISSION_MESSAGE, written out so the refusal reads as
-         * the two sentences it is (ErrorMessagesGuard); FormService.test
-         * holds the two to the same words.
+         * Each target's refusal, written out so it reads as the two sentences
+         * it is (ErrorMessagesGuard); FormService.test holds each to its
+         * exported constant.
          */
-        throw new NotAuthorizedException(
-          `Only people who may create alerts can set up a form that creates them. ${err.message}`,
-        );
+        switch (data.targetType) {
+          case FormTargetType.Incident:
+            throw new NotAuthorizedException(
+              `Only people who may create incidents can set up a form that creates them. ${err.message}`,
+            );
+          case FormTargetType.ScheduledMaintenance:
+            throw new NotAuthorizedException(
+              `Only people who may create maintenance events can set up a form that creates them. ${err.message}`,
+            );
+          case FormTargetType.Alert:
+          default:
+            throw new NotAuthorizedException(
+              `Only people who may create alerts can set up a form that creates them. ${err.message}`,
+            );
+        }
       }
 
       throw err;
@@ -675,6 +716,11 @@ export class Service extends DatabaseService<Model> {
       formSession: data.formSession,
     });
     const built: BuiltPublicForm = await this.buildPublicFormFor(form);
+
+    // Its page offers My requests while its follow-ups are on.
+    if (form.enableFollowUps === true) {
+      built.form.isFollowUpOn = true;
+    }
 
     return built.form;
   }
@@ -934,7 +980,7 @@ export class Service extends DatabaseService<Model> {
       );
       logger.error(err, this.getLogAttributes(form));
 
-      await this.deleteSubmissionFiles({ form: form, files: stored.files });
+      await this.deleteStoredFormFiles({ form: form, files: stored.files });
 
       throw new ServerException(FORM_SUBMIT_FAILED_MESSAGE);
     }
@@ -942,7 +988,7 @@ export class Service extends DatabaseService<Model> {
     const sorted: SortedFormAnswers =
       FormTargetHelpers.sortAnswers(safeContext);
 
-    await this.recordSubmission({
+    const submissionId: ObjectID | null = await this.recordSubmission({
       form,
       created,
       context: safeContext,
@@ -957,6 +1003,14 @@ export class Service extends DatabaseService<Model> {
       templateName: template?.name,
     });
 
+    await this.runPostSubmissionAutomations({
+      form,
+      created,
+      sorted,
+      submissionId,
+      answers: safeContext.answers,
+    });
+
     const result: PublicFormSubmissionResult = {};
 
     if (created.reference) {
@@ -967,7 +1021,204 @@ export class Service extends DatabaseService<Model> {
       result.successMessage = form.successMessage;
     }
 
+    /*
+     * On a form with follow-ups on, the submitter follows what they sent
+     * (Utils/Form/FormFollowUp): emailed a link to it, and told on the
+     * thank-you screen where to open it. Attempted like the note, never
+     * thrown: the record exists, and the submitter must not send it again.
+     */
+    if (submissionId && form.enableFollowUps) {
+      const followUp: PublicFormSubmissionFollowUp | undefined =
+        await FormFollowUp.startAfterSubmission({
+          form: form,
+          submissionId: submissionId,
+          title: created.title,
+          reference: created.reference,
+          submitterName: sorted.submitterName,
+          submitterEmail: sorted.submitterEmail,
+          signedInEmail: form.requireSignIn
+            ? await this.findSignedInEmail({
+                form: form,
+                formSession: data.formSession,
+              })
+            : null,
+        });
+
+      if (followUp) {
+        result.followUp = followUp;
+      }
+    }
+
     return result;
+  }
+
+  /*
+   * Best-effort post-submission automations configured on Form.targetSettings:
+   * an optional POST webhook URL (SSRF-protected via SafeWebhookRequest) and/or
+   * triggering a project workflow. Failures are logged and never fail the
+   * user's submission since the record has already been created.
+   */
+  private async runPostSubmissionAutomations(data: {
+    form: Model;
+    created: FormSubmissionCreated;
+    sorted: SortedFormAnswers;
+    submissionId: ObjectID | null;
+    answers: ValidatedFormAnswers;
+  }): Promise<void> {
+    const targetType: FormTargetType = readFormTargetType(data.form.targetType);
+    const settings: FormTargetSettings = readFormTargetSettings({
+      targetType,
+      value: data.form.targetSettings,
+    });
+
+    const webhookUrl: string | undefined = settings.webhookUrl;
+    const triggerWorkflowId: string | undefined = settings.triggerWorkflowId;
+
+    if (!webhookUrl && !triggerWorkflowId) {
+      return;
+    }
+
+    const payload: JSONObject = {
+      formId: data.form.id?.toString() || "",
+      formName: data.form.name || "",
+      targetType,
+      submissionId: data.submissionId?.toString() || "",
+      createdRecordId: data.created.id?.toString() || "",
+      reference: data.created.reference || "",
+      title: data.created.title || "",
+      submitterName: data.sorted.submitterName || "",
+      submitterEmail: data.sorted.submitterEmail || "",
+      answers: data.answers,
+    };
+
+    if (webhookUrl) {
+      try {
+        await SafeWebhookRequest.post(webhookUrl, payload, {
+          timeout: 10000,
+          totalTimeoutInMs: 15000,
+          retries: 1,
+          exponentialBackoff: true,
+          retryOnlyOnRetryableErrors: true,
+        });
+      } catch (err: unknown) {
+        logger.error(
+          `FormService: post-submission webhook failed for form ${data.form.id?.toString()}.`,
+          this.getLogAttributes(data.form),
+        );
+        logger.error(err, this.getLogAttributes(data.form));
+      }
+    }
+
+    if (triggerWorkflowId && data.form.projectId) {
+      try {
+        await FormWorkflowTrigger.trigger({
+          projectId: data.form.projectId,
+          workflowId: new ObjectID(triggerWorkflowId),
+          payload,
+        });
+      } catch (err: unknown) {
+        logger.error(
+          `FormService: post-submission workflow trigger failed for form ${data.form.id?.toString()}.`,
+          this.getLogAttributes(data.form),
+        );
+        logger.error(err, this.getLogAttributes(data.form));
+      }
+    }
+  }
+
+  /**
+   * The form a follow-up route names (Utils/Form/FormFollowUp), by its
+   * link's key, held to every check a visit to the form is before its
+   * sign-in: on, on its plan, inside the visitor's network. With what the
+   * follow-up routes read of it: its project and name, whether it asks its
+   * visitors to sign in and how, its follow-ups switch, and its branding.
+   * The sign-in is the follow-up's own to check: the session also says who
+   * the visitor is.
+   */
+  @CaptureSpan()
+  public async getFormForFollowUp(data: {
+    shareKey: string | undefined;
+    clientIp: string | undefined;
+  }): Promise<Model> {
+    return await this.assertPubliclyReachable({
+      form: await this.findFormByShareKey({
+        shareKey: data.shareKey,
+        select: {
+          _id: true,
+          projectId: true,
+          name: true,
+          isEnabled: true,
+          ipWhitelist: true,
+          requireSignIn: true,
+          requireSsoForLogin: true,
+          enableFollowUps: true,
+          logoAltText: true,
+          logoFile: {
+            file: true,
+            fileType: true,
+            projectId: true,
+          },
+          faviconFile: {
+            file: true,
+            fileType: true,
+            projectId: true,
+          },
+        },
+      }),
+      clientIp: data.clientIp,
+    });
+  }
+
+  /*
+   * The key of the form a custom domain answers with, for a follow-up route
+   * on that domain - or the one answer every unavailable form gets.
+   */
+  @CaptureSpan()
+  public async getShareKeyForCustomDomain(
+    hostname: string | null,
+  ): Promise<string> {
+    return await this.getShareKeyOnCustomDomain(hostname);
+  }
+
+  /*
+   * The address of the private user signed in to a form that asks its
+   * visitors to sign in, through the session reader its route handed over -
+   * or null when nobody is.
+   */
+  @CaptureSpan()
+  public async findSignedInEmail(data: {
+    form: Model;
+    formSession: FormSessionReader | undefined;
+  }): Promise<string | null> {
+    if (!data.form.requireSignIn) {
+      return null;
+    }
+
+    const session: FormPrivateUserSession | null =
+      await this.findSignedInSession({
+        formSession: data.formSession,
+        form: data.form,
+        withEmail: true,
+      });
+
+    const email: string = (
+      session?.formPrivateUser?.email?.toString() || ""
+    ).trim();
+
+    return email ? email.toLowerCase() : null;
+  }
+
+  /*
+   * The logo, its alt text and the favicon the form's follow-up pages show,
+   * from a form read with them (getFormForFollowUp) - only files of the
+   * form's own project, as the form's own page shows them.
+   */
+  public getFollowUpBranding(form: Model): PublicFormBranding {
+    return getPublicFormBranding({
+      logoFile: this.getOwnBrandingFile(form, form.logoFile),
+      logoAltText: form.logoAltText,
+      faviconFile: this.getOwnBrandingFile(form, form.faviconFile),
+    });
   }
 
   /*
@@ -1001,49 +1252,94 @@ export class Service extends DatabaseService<Model> {
       return { answers: data.answers, files: [] };
     }
 
-    const decoded: Map<
-      string,
-      Array<{ file: FormFileAnswer; bytes: Buffer }>
-    > = new Map();
-    let totalBytes: number = 0;
+    const entries: Array<FormFileToStore> = [];
 
     for (const field of fileFields) {
-      const files: Array<{ file: FormFileAnswer; bytes: Buffer }> = [];
-
       for (const file of getFormFileAnswerFiles(data.answers[field.id])) {
-        const bytes: Uint8Array | null = decodeBase64(
-          file.data,
-          FORM_FILE_MAX_SIZE_IN_BYTES,
-        );
-
-        // validateFormSubmission read every one of them already.
-        if (!bytes) {
-          throw new BadDataException(
-            `${field.label} takes a file chosen on the form, with its name, its type and its contents.`,
-          );
-        }
-
-        totalBytes += bytes.length;
-        files.push({ file: file, bytes: Buffer.from(bytes) });
+        entries.push({ label: field.label, file: file, key: field.id });
       }
-
-      decoded.set(field.id, files);
     }
 
-    /*
-     * Scanned for malware first, when the installation scans files
-     * (MalwareScanner, #6118): a file ClamAV flags refuses the submission,
-     * saying which (400), and so does ClamAV not answering (503) - nothing
-     * is stored unchecked, and a refused submission spends none of the
-     * form's hourly allowance of files.
-     */
-    await MalwareScanner.assertClean({
-      files: Array.from(decoded.values())
-        .flat()
-        .map((entry: { file: FormFileAnswer; bytes: Buffer }): ScannedFile => {
-          return { name: entry.file.name, bytes: entry.bytes };
-        }),
+    const stored: Array<CustomFieldFile> = await this.storeFormFiles({
+      form: data.form,
+      shareKey: data.shareKey,
+      files: entries,
       context: "a public form's submission",
+    });
+
+    const answers: ValidatedFormAnswers = { ...data.answers };
+
+    for (const field of fileFields) {
+      const fieldFiles: Array<CustomFieldFile> = stored.filter(
+        (_file: CustomFieldFile, index: number): boolean => {
+          return entries[index]!.key === field.id;
+        },
+      );
+
+      Object.defineProperty(answers, field.id, {
+        value: (field.type === PublicFormFieldType.MultipleFiles
+          ? fieldFiles
+          : fieldFiles[0] || null) as unknown as JSONValue,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    return { answers: answers, files: stored };
+  }
+
+  /**
+   * Files a stranger sent through a form - a submission's, or a follow-up
+   * message's (Utils/Form/FormFollowUp) - stored, in the order given:
+   * decoded again from the base64 the answer check read, scanned for malware
+   * when the installation scans files (MalwareScanner, #6118: a file ClamAV
+   * flags is refused, saying which, 400; ClamAV not answering is a 503),
+   * counted against the form's hourly allowance of files
+   * (FormFileAllowance.reserve: a 429 or a 503) - nothing stored until all
+   * of that passed - then written as File rows of the form's project,
+   * private and uploaded by nobody. A file that cannot be stored refuses the
+   * request (500) and takes the ones stored before it away.
+   */
+  @CaptureSpan()
+  public async storeFormFiles(data: {
+    form: Model;
+    shareKey: string | undefined;
+    files: Array<FormFileToStore>;
+    // What sent them, for the scanner's log.
+    context: string;
+  }): Promise<Array<CustomFieldFile>> {
+    if (data.files.length === 0) {
+      return [];
+    }
+
+    const decoded: Array<{ file: FormFileAnswer; bytes: Buffer }> = [];
+    let totalBytes: number = 0;
+
+    for (const entry of data.files) {
+      const bytes: Uint8Array | null = decodeBase64(
+        entry.file.data,
+        FORM_FILE_MAX_SIZE_IN_BYTES,
+      );
+
+      // The answer check read every one of them already.
+      if (!bytes) {
+        throw new BadDataException(
+          `${entry.label} takes a file chosen on the form, with its name, its type and its contents.`,
+        );
+      }
+
+      totalBytes += bytes.length;
+      decoded.push({ file: entry.file, bytes: Buffer.from(bytes) });
+    }
+
+    await MalwareScanner.assertClean({
+      files: decoded.map(
+        (entry: { file: FormFileAnswer; bytes: Buffer }): ScannedFile => {
+          return { name: entry.file.name, bytes: entry.bytes };
+        },
+      ),
+      context: data.context,
       logAttributes: this.getLogAttributes(data.form),
     });
 
@@ -1052,57 +1348,40 @@ export class Service extends DatabaseService<Model> {
       bytes: totalBytes,
     });
 
-    const answers: ValidatedFormAnswers = { ...data.answers };
     const storedFiles: Array<CustomFieldFile> = [];
 
     try {
-      for (const field of fileFields) {
-        const fieldFiles: Array<CustomFieldFile> = [];
+      for (const entry of decoded) {
+        const file: File = new File();
+        file.name = entry.file.name;
+        file.fileType = entry.file.fileType as MimeType;
+        file.file = entry.bytes;
+        // OneUptime's own write says what it means: private.
+        file.isPublic = false;
 
-        for (const entry of decoded.get(field.id) || []) {
-          const file: File = new File();
-          file.name = entry.file.name;
-          file.fileType = entry.file.fileType as MimeType;
-          file.file = entry.bytes;
-          // OneUptime's own write says what it means: private.
-          file.isPublic = false;
+        const created: File = await FileService.create({
+          data: file,
+          props: {
+            isRoot: true,
+            tenantId: data.form.projectId!,
+          },
+        });
 
-          const created: File = await FileService.create({
-            data: file,
-            props: {
-              isRoot: true,
-              tenantId: data.form.projectId!,
-            },
-          });
-
-          const storedFile: CustomFieldFile = {
-            fileId: created.id!.toString().toLowerCase(),
-            name: entry.file.name,
-            fileType: entry.file.fileType,
-            size: entry.bytes.length,
-          };
-
-          storedFiles.push(storedFile);
-          fieldFiles.push(storedFile);
-        }
-
-        Object.defineProperty(answers, field.id, {
-          value: (field.type === PublicFormFieldType.MultipleFiles
-            ? fieldFiles
-            : fieldFiles[0] || null) as unknown as JSONValue,
-          enumerable: true,
-          writable: true,
-          configurable: true,
+        storedFiles.push({
+          fileId: created.id!.toString().toLowerCase(),
+          name: entry.file.name,
+          fileType: entry.file.fileType,
+          size: entry.bytes.length,
         });
       }
     } catch (err) {
       logger.error(
-        `FormService: form ${data.form.id?.toString()} could not store a submission's files.`,
+        `FormService: form ${data.form.id?.toString()} could not store the files of ${data.context}.`,
         this.getLogAttributes(data.form),
       );
       logger.error(err, this.getLogAttributes(data.form));
 
-      await this.deleteSubmissionFiles({
+      await this.deleteStoredFormFiles({
         form: data.form,
         files: storedFiles,
       });
@@ -1110,11 +1389,16 @@ export class Service extends DatabaseService<Model> {
       throw new ServerException(FORM_SUBMIT_FAILED_MESSAGE);
     }
 
-    return { answers: answers, files: storedFiles };
+    return storedFiles;
   }
 
-  // A refused submission's stored files, taken away again. Best-effort.
-  private async deleteSubmissionFiles(data: {
+  /*
+   * Stored files of a request that did not go through - a refused
+   * submission's, a follow-up message that could not be kept - taken away
+   * again. Best-effort.
+   */
+  @CaptureSpan()
+  public async deleteStoredFormFiles(data: {
     form: Model;
     files: Array<CustomFieldFile>;
   }): Promise<void> {
@@ -1137,7 +1421,7 @@ export class Service extends DatabaseService<Model> {
       });
     } catch (err) {
       logger.error(
-        `FormService: could not take away the files of a refused submission to form ${data.form.id?.toString()}.`,
+        `FormService: could not take away the stored files of a request to form ${data.form.id?.toString()} that did not go through.`,
         this.getLogAttributes(data.form),
       );
       logger.error(err, this.getLogAttributes(data.form));
@@ -1449,6 +1733,7 @@ export class Service extends DatabaseService<Model> {
           targetSettings: true,
           templates: true,
           successMessage: true,
+          enableFollowUps: true,
           ipWhitelist: true,
           requireSignIn: true,
           requireSsoForLogin: true,
@@ -1745,18 +2030,26 @@ export class Service extends DatabaseService<Model> {
     });
   }
 
-  // The record the dashboard lists under the form's Submissions.
+  /*
+   * The record the dashboard lists under the form's Submissions. Its id, or
+   * null when it could not be kept - the submission stands without it, but
+   * nobody can follow it.
+   */
   private async recordSubmission(data: {
     form: Model;
     created: FormSubmissionCreated;
     context: FormSubmissionContext;
     sorted: SortedFormAnswers;
-  }): Promise<void> {
+  }): Promise<ObjectID | null> {
     try {
       const submission: FormSubmission = new FormSubmission();
       submission.projectId = data.form.projectId!;
       submission.formId = data.form.id!;
       submission.targetType = readFormTargetType(data.form.targetType);
+
+      if (data.created.title) {
+        submission.title = data.created.title;
+      }
 
       if (submission.targetType === FormTargetType.ScheduledMaintenance) {
         submission.scheduledMaintenanceId = data.created.id;
@@ -1781,12 +2074,14 @@ export class Service extends DatabaseService<Model> {
         submission.submitterEmail = new Email(data.sorted.submitterEmail);
       }
 
-      await FormSubmissionService.create({
+      const recorded: FormSubmission = await FormSubmissionService.create({
         data: submission,
         props: {
           isRoot: true,
         },
       });
+
+      return recorded.id || null;
     } catch (err) {
       this.logFailureAfterCreate({
         form: data.form,
@@ -1794,6 +2089,8 @@ export class Service extends DatabaseService<Model> {
         step: "record the submission for",
         error: err,
       });
+
+      return null;
     }
   }
 

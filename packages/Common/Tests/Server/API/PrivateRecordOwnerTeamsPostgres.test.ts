@@ -15,7 +15,9 @@ import IncidentStateTimelineService from "../../../Server/Services/IncidentState
 import MutableMetricService from "../../../Server/Services/MutableMetricService";
 import MeasurementMetricWriter from "../../../Server/Utils/Measurement/MeasurementMetricWriter";
 import ProjectService from "../../../Server/Services/ProjectService";
+import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import UserService from "../../../Server/Services/UserService";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import { AcknowledgeIncidentTool } from "../../../Server/Utils/AI/Toolbox/IncidentWriteTools";
 import { ToolContext } from "../../../Server/Utils/AI/Toolbox/ToolTypes";
 import PrivateRecordWriteCheck from "../../../Server/Utils/Permission/PrivateRecordWriteCheck";
@@ -655,6 +657,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     // The member's membership of a team, replaced.
@@ -670,18 +674,19 @@ describePostgres(
         [teamId.toString(), memberId.toString()],
       );
 
-      if (membership === "none") {
-        return;
+      if (membership !== "none") {
+        await insert("TeamMember", {
+          _id: ObjectID.generate(),
+          projectId: projectId,
+          teamId: teamId,
+          userId: memberId,
+          hasAcceptedInvitation: membership === "accepted",
+          version: 1,
+        });
       }
 
-      await insert("TeamMember", {
-        _id: ObjectID.generate(),
-        projectId: projectId,
-        teamId: teamId,
-        userId: memberId,
-        hasAcceptedInvitation: membership === "accepted",
-        version: 1,
-      });
+      TeamMemberService.forgetTeamIdsForUser(memberId, projectId);
+      UserPermissionUtil.clearL1Cache();
     };
 
     const applyConfig: (config: Config) => Promise<void> = async (

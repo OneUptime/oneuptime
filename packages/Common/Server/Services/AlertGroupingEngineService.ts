@@ -39,6 +39,7 @@ import Select from "../Types/Database/Select";
 import Sort from "../Types/Database/Sort";
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import { GroupingOptions } from "../../Utils/StartingStage";
+import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
 import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   clearPlaceholders,
@@ -257,9 +258,48 @@ class AlertGroupingEngineServiceClass {
   }
 
   @CaptureSpan()
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<AlertGroupingRule>> {
+    return await RuleSetCache.findEnabledRules<AlertGroupingRule>({
+      service: AlertGroupingRuleService,
+      projectId: projectId,
+      select: GROUPING_RULE_SELECT,
+      sort: GROUPING_RULE_SORT,
+    });
+  }
+
+  /*
+   * First enabled grouping rule that matches an alert (read-only preview for
+   * WhoIsToldService; creates no episodes).
+   */
+  @CaptureSpan()
+  @RuleEvaluation()
+  public async findMatchingRule(data: {
+    alert: Alert;
+    rules: ReadonlyArray<AlertGroupingRule>;
+    monitorCache?: MonitorRuleCriteriaCache | undefined;
+  }): Promise<AlertGroupingRule | null> {
+    for (const rule of data.rules) {
+      const matches: boolean = await this.doesAlertMatchRule(
+        data.alert,
+        rule,
+        data.monitorCache,
+      );
+
+      if (matches) {
+        return rule;
+      }
+    }
+
+    return null;
+  }
+
+  @CaptureSpan()
   private async doesAlertMatchRule(
     alert: Alert,
     rule: AlertGroupingRule,
+    monitorCache?: MonitorRuleCriteriaCache | undefined,
   ): Promise<boolean> {
     return await RuleCriteriaMatcher.matchesWithLegacy({
       rule,
@@ -277,7 +317,11 @@ class AlertGroupingEngineServiceClass {
       matchesLegacyRule: async (
         legacyRule: AlertGroupingRule,
       ): Promise<boolean> => {
-        return await this.doesAlertMatchLegacyRule(alert, legacyRule);
+        return await this.doesAlertMatchLegacyRule(
+          alert,
+          legacyRule,
+          monitorCache,
+        );
       },
     });
   }
@@ -285,6 +329,7 @@ class AlertGroupingEngineServiceClass {
   private async doesAlertMatchLegacyRule(
     alert: Alert,
     rule: AlertGroupingRule,
+    monitorCache?: MonitorRuleCriteriaCache | undefined,
   ): Promise<boolean> {
     logger.debug(
       `Checking if alert ${alert.id} matches rule ${rule.name || rule.id}`,
@@ -352,20 +397,22 @@ class AlertGroupingEngineServiceClass {
         return false;
       }
 
-      // Load monitor with all needed fields
-      const monitor: Monitor | null = await MonitorService.findOneById({
-        id: alert.monitorId,
-        select: {
-          name: true,
-          description: true,
-          labels: {
-            _id: true,
-          },
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+      // Load monitor with all needed fields (from pre-seeded cache when previewing)
+      const monitor: Monitor | null = monitorCache
+        ? await monitorCache.getMonitor(alert.monitorId)
+        : await MonitorService.findOneById({
+            id: alert.monitorId,
+            select: {
+              name: true,
+              description: true,
+              labels: {
+                _id: true,
+              },
+            },
+            props: {
+              isRoot: true,
+            },
+          });
 
       if (!monitor) {
         return false;

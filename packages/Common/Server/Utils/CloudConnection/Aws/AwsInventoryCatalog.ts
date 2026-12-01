@@ -44,6 +44,12 @@ import {
   canTargetGroupDropClientIp,
 } from "./AwsTargetGroupAttributes";
 import {
+  AwsLoadBalancerInterface,
+  AwsLoadBalancerInterfaceListing,
+  getElbV2InterfaceKey,
+} from "./AwsLoadBalancerInterfaces";
+import { AWS_LOAD_BALANCER_INTERFACE_PROPERTIES } from "../../../../Utils/SecurityEvent/OwnLoadBalancers";
+import {
   AWS_PASS_ON_PROPERTIES,
   AwsClientIpPreservation,
 } from "../../../../Utils/SecurityEvent/PassOnLoadBalancers";
@@ -1803,18 +1809,18 @@ export function buildAwsInventoryItem(
 }
 
 /*
- * A NAT gateway's public addresses (#10504): the Elastic IPs its
- * allocations name, from the Region's Elastic IPs, kept as its endpoints
- * and its PublicIps. Every private subnet's traffic leaves from them, so
- * the blocklist refuses to block one, naming the NAT gateway. A Region
- * whose Elastic IPs were not listed (a role set up before) leaves its NAT
- * gateways as they were: their addresses are protected once its setup
- * command runs again.
+ * A NAT gateway's public addresses (#10504, #10627): the Elastic IPs its
+ * allocations name, from the Region's Elastic IPs, or - when Elastic IPs
+ * could not be listed (a role set up before #10504 that cannot call
+ * ec2:DescribeAddresses yet) - from ec2:DescribeNatGateways
+ * (publicIpsByNatGatewayId). Kept as its endpoints and its PublicIps so the
+ * blocklist refuses to block one, naming the NAT gateway.
  */
 export function addAwsNatGatewayAddresses(data: {
   items: Array<CloudInventoryItem>;
   elasticIps: Array<AwsListedResource>;
   listedByItem: Map<CloudInventoryItem, AwsListedResource>;
+  publicIpsByNatGatewayId?: Map<string, Array<string>> | undefined;
 }): void {
   const addressByAllocation: Map<string, string> = new Map();
 
@@ -1827,7 +1833,11 @@ export function addAwsNatGatewayAddresses(data: {
     }
   }
 
-  if (addressByAllocation.size === 0) {
+  const hasFallback: boolean = Boolean(
+    data.publicIpsByNatGatewayId && data.publicIpsByNatGatewayId.size > 0,
+  );
+
+  if (addressByAllocation.size === 0 && !hasFallback) {
     return;
   }
 
@@ -1838,7 +1848,7 @@ export function addAwsNatGatewayAddresses(data: {
       continue;
     }
 
-    const addresses: Array<string> = getNatGatewayAllocationIds(
+    const fromElasticIps: Array<string> = getNatGatewayAllocationIds(
       listed.properties,
     )
       .map((allocationId: string): string => {
@@ -1847,6 +1857,13 @@ export function addAwsNatGatewayAddresses(data: {
       .filter((address: string): boolean => {
         return address.length > 0;
       });
+    const natGatewayId: string =
+      textAt(listed.properties, "NatGatewayId") || listed.identifier;
+    const fromDescribe: Array<string> =
+      data.publicIpsByNatGatewayId?.get(natGatewayId) || [];
+    const addresses: Array<string> = Array.from(
+      new Set<string>([...fromElasticIps, ...fromDescribe]),
+    );
 
     if (addresses.length === 0) {
       continue;
@@ -2036,6 +2053,93 @@ function targetGroupName(group: AwsListedResource): string {
   const parts: Array<string> = arn.split("/");
 
   return parts.length >= 3 ? parts[parts.length - 2]! : arn;
+}
+
+// The key a load balancer's network interfaces are read by: an ELBv2 one's ARN after ":loadbalancer/", a Classic one's name.
+function getLoadBalancerInterfaceKey(
+  item: CloudInventoryItem,
+  listed: AwsListedResource,
+): string {
+  if (
+    item.resource.resourceType === "AWS::ElasticLoadBalancingV2::LoadBalancer"
+  ) {
+    return getElbV2InterfaceKey(item.resource.providerResourceId);
+  }
+
+  if (
+    item.resource.resourceType === "AWS::ElasticLoadBalancing::LoadBalancer"
+  ) {
+    return (textAt(listed.properties, "LoadBalancerName") || listed.identifier)
+      .trim()
+      .toLowerCase();
+  }
+
+  return "";
+}
+
+/*
+ * THE NETWORK INTERFACES A LOAD BALANCER REACHES ITS TARGETS FROM (#11492,
+ * #11495), kept on its record for Security Events (Utils/SecurityEvent/
+ * OwnLoadBalancers, PassOnLoadBalancers), from the Region's listing
+ * (AwsLoadBalancerInterfaces): an Application, Network or Classic Load
+ * Balancer's InterfaceAddresses - its interfaces' private IPv4 and IPv6
+ * addresses - and InterfaceSubnets, the subnets they are in; and
+ * InterfacesRead, whether the listing was whole. A listing cut short
+ * still gives what it read: an address it named is the load balancer's.
+ */
+export function addAwsLoadBalancerInterfaceFacts(data: {
+  items: Array<CloudInventoryItem>;
+  listedByItem: Map<CloudInventoryItem, AwsListedResource>;
+  listing: AwsLoadBalancerInterfaceListing;
+}): void {
+  const byLoadBalancer: Map<
+    string,
+    Array<AwsLoadBalancerInterface>
+  > = new Map();
+
+  for (const networkInterface of data.listing.interfaces) {
+    byLoadBalancer.set(networkInterface.loadBalancer, [
+      ...(byLoadBalancer.get(networkInterface.loadBalancer) || []),
+      networkInterface,
+    ]);
+  }
+
+  for (const item of data.items) {
+    const listed: AwsListedResource | undefined = data.listedByItem.get(item);
+    const key: string = listed ? getLoadBalancerInterfaceKey(item, listed) : "";
+
+    if (!key) {
+      continue;
+    }
+
+    const found: Array<AwsLoadBalancerInterface> =
+      byLoadBalancer.get(key) || [];
+
+    item.properties = {
+      ...item.properties,
+      [AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.addresses]: Array.from(
+        new Set(
+          found.flatMap(
+            (networkInterface: AwsLoadBalancerInterface): Array<string> => {
+              return networkInterface.addresses;
+            },
+          ),
+        ),
+      ),
+      [AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.subnets]: Array.from(
+        new Set(
+          found
+            .map((networkInterface: AwsLoadBalancerInterface): string => {
+              return networkInterface.subnetId;
+            })
+            .filter((subnet: string): boolean => {
+              return subnet.length > 0;
+            }),
+        ),
+      ),
+      [AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.isRead]: data.listing.isRead,
+    };
+  }
 }
 
 /*

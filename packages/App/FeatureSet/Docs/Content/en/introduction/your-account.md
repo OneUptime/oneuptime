@@ -24,6 +24,7 @@ Click your picture at the top right of the dashboard.
 | Item | What it does |
 | --- | --- |
 | **User Profile** | Opens **User Profile**: your name, email, time zone, language, picture and sign-in security. |
+| **My Notifications & On-Call** | Opens **User Settings** for the current project: how OneUptime reaches you and when it pages you. |
 | **Admin Dashboard** | Opens the Admin Dashboard. Only master admins of a self-hosted installation see it. |
 | **Theme** | Sets the dashboard's theme: **Light**, **Dark** or **System**, which is light or dark as your device is set. |
 | **Sign Out** | Signs you out, at once on every OneUptime server. Where your administrator has set it up, it signs you out of your identity provider too. |
@@ -44,6 +45,7 @@ Click **Edit User** and change what you need:
 - **Email**: the address you sign in with. If you change it, OneUptime emails a link to the new address, and your address changes once you open it. Until then you sign in with your current one, and **Cancel Change** stops the change. A master admin's own address changes at once. If the link expires, **Send Link Again** sends a new one. Whenever your address changes, OneUptime emails the address you had.
 - **Full Name**: the name your team sees across OneUptime.
 - **Timezone**: the time zone the dashboard shows and reads times in, and the one used for the times in notifications sent to you.
+- **Time Format**: **12-hour** (5:14 PM) or **24-hour** (17:14), for every time the dashboard shows, its charts included, and for the times in notifications sent to you. **Automatic (from your browser)**, the default, follows your browser in the dashboard, and notifications are then 12-hour, but for the two that always wrote their times on a 24-hour clock: an on-call shift's reminder, and a security case's step that stopped holding.
 - **Language**: the language of the dashboard on every browser you sign in on, and of your on-call pages. Not set, your pages are in English and the dashboard follows your browser.
 
 Click **Save Changes**.

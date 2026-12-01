@@ -104,15 +104,20 @@ describe("JSONWebToken", () => {
   }
 
   describe("signJsonPayload / decodeJsonPayload", () => {
-    test("should round trip a json payload", () => {
+    test("should round trip a json payload without a redundant JSON.stringify/JSON.parse pass", () => {
       const token: string = JSONWebToken.signJsonPayload(
         { hello: "world" },
         300,
       );
 
-      const decoded: JSONObject = JSONWebToken.decodeJsonPayload(token);
-
-      expect(decoded["hello"]).toEqual("world");
+      const stringifySpy: jest.SpyInstance = jest.spyOn(JSON, "stringify");
+      try {
+        const decoded: JSONObject = JSONWebToken.decodeJsonPayload(token);
+        expect(decoded["hello"]).toEqual("world");
+        expect(stringifySpy).not.toHaveBeenCalled();
+      } finally {
+        stringifySpy.mockRestore();
+      }
     });
 
     test("should set an expiry claim on the token", () => {

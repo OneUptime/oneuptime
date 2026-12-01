@@ -155,6 +155,8 @@ export interface PageSearchPage {
   // The page's key in RouteMap: a PageMap key, or a generated Developer page.
   page: PageMap | string;
   title: string;
+  // Former menu titles kept for Search so renamed pages are still found (#11669).
+  formerTitles?: Array<string> | undefined;
   icon?: IconProp | undefined;
   keywords?: Array<string> | undefined;
   /*
@@ -185,6 +187,8 @@ export interface PageSearchArea {
    * is the name when the products menu has none.
    */
   title: string;
+  // Former product titles kept for Search so renamed products are still found (#11669).
+  formerTitles?: Array<string> | undefined;
   productPage?: PageMap | undefined;
   icon: IconProp;
   iconColor: string;
@@ -411,7 +415,8 @@ const telemetryAiSection: (pages: {
       },
       {
         page: pages.logs,
-        title: pages.logsTitle || "Logs",
+        title: pages.logsTitle || "Activity",
+        formerTitles: ["Logs"],
         icon: IconProp.QueueList,
         keywords: pages.keywords.logs,
       },
@@ -460,7 +465,8 @@ const incidentAlertAiSection: (pages: {
       },
       {
         page: pages.logs,
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
         icon: IconProp.QueueList,
         keywords: [
           "ai logs",
@@ -614,6 +620,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             icon: IconProp.Label,
             keywords: ["tags", "create label"],
           },
+          {
+            page: PageMap.SETTINGS_CONNECT,
+            title: "Connect Data Sources",
+            icon: IconProp.Link,
+            keywords: [
+              "connect",
+              "data sources",
+              "integrations",
+              "add data source",
+              "install agent",
+              "setup guide",
+            ],
+          },
         ],
       },
       {
@@ -641,6 +660,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             title: "Mattermost",
             icon: IconProp.Mattermost,
             keywords: ["connect mattermost", "mattermost integration", "chat"],
+          },
+          {
+            page: PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
+            title: "Notification Rules",
+            icon: IconProp.Bell,
+            keywords: [
+              "workspace notification rules",
+              "slack rules",
+              "teams rules",
+              "mattermost rules",
+              "chat notification rules",
+              "channel rules",
+            ],
           },
           {
             page: PageMap.SETTINGS_VIDEO_CALLS,
@@ -696,6 +728,21 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               },
             ],
           },
+          {
+            page: PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES,
+            title: "Privacy & Scrubbing",
+            icon: IconProp.ShieldCheck,
+            keywords: [
+              "scrub rules",
+              "scrubbing rules",
+              "privacy",
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "drop rules",
+              "telemetry privacy",
+            ],
+          },
           /*
            * On every install, billing on or off. It was Billing and Invoices
            * > Usage History: still found by that name.
@@ -732,6 +779,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "sms",
               "phone call",
               "whatsapp",
+              "server notification defaults",
               "telegram",
               "custom smtp",
               "email server",
@@ -899,21 +947,9 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "gpt",
               "model provider",
               "ai provider",
+              "server ai default",
             ],
             settings: ["Global LLM Providers"],
-          },
-          {
-            page: PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS,
-            title: "External MCP Servers",
-            icon: IconProp.PuzzlePiece,
-            keywords: [
-              "mcp tools",
-              "model context protocol",
-              "aws",
-              "azure",
-              "github",
-              "ai tools",
-            ],
           },
           {
             page: PageMap.SETTINGS_AI_CREDITS,
@@ -922,6 +958,32 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             gate: PageSearchGate.Billing,
             keywords: ["buy ai credits", "ai usage"],
             settings: ["Current Balance", "Auto Recharge"],
+          },
+          {
+            page: PageMap.SETTINGS_MCP_SERVER,
+            title: "MCP Server",
+            icon: IconProp.Terminal,
+            keywords: [
+              "model context protocol",
+              "inbound mcp",
+              "cursor",
+              "ai assistant",
+            ],
+            settings: ["Connected MCP Clients", "What agents can do"],
+          },
+          {
+            page: PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS,
+            title: "External MCP Servers",
+            icon: IconProp.PuzzlePiece,
+            keywords: [
+              "mcp tools",
+              "outbound mcp",
+              "model context protocol",
+              "aws",
+              "azure",
+              "github",
+              "ai tools",
+            ],
           },
           {
             page: PageMap.SETTINGS_AI_RESULTS,
@@ -937,16 +999,10 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           {
             page: PageMap.SETTINGS_AI_LOGS,
-            title: "AI Logs",
-            icon: IconProp.Logs,
-            keywords: ["llm logs", "ai usage"],
-          },
-          {
-            page: PageMap.SETTINGS_MCP_SERVER,
-            title: "MCP Server",
-            icon: IconProp.Terminal,
-            keywords: ["model context protocol", "cursor", "ai assistant"],
-            settings: ["Connected MCP Clients", "What agents can do"],
+            title: "AI Activity",
+            formerTitles: ["AI Logs"],
+            icon: IconProp.QueueList,
+            keywords: ["ai logs", "llm logs", "ai usage"],
           },
         ],
       },
@@ -1086,11 +1142,6 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "SCIM User Provisioning",
             ],
           },
-        ],
-      },
-      {
-        title: "Audit Logs",
-        pages: [
           {
             page: PageMap.SETTINGS_AUDIT_LOGS,
             title: "Audit Logs",
@@ -1099,22 +1150,15 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           {
             page: PageMap.SETTINGS_AUDIT_LOGS_SETTINGS,
-            title: "Settings",
+            title: "Audit Logs Settings",
             icon: IconProp.Settings,
             keywords: ["audit log settings", "audit log retention"],
-            settings: ["Audit Logs Settings"],
           },
           {
             page: PageMap.SETTINGS_AUDIT_LOGS_EXPORT,
-            title: "Export",
+            title: "Audit Log Export",
             icon: IconProp.DocumentArrowUp,
-            keywords: [
-              "export audit logs",
-              "audit log export",
-              "s3",
-              "siem",
-              "syslog",
-            ],
+            keywords: ["export audit logs", "s3", "siem", "syslog"],
             settings: ["Export Audit Logs"],
           },
         ],
@@ -1168,6 +1212,41 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "nobody is paged",
               "what is broken",
               "configuration problems",
+            ],
+          },
+          {
+            page: PageMap.HOME_CONNECT,
+            title: "Connect / Data Sources",
+            icon: IconProp.Link,
+            keywords: [
+              "connect",
+              "data sources",
+              "add source",
+              "servers",
+              "kubernetes",
+              "aws",
+              "azure",
+              "gcp",
+              "docker",
+              "vmware",
+              "proxmox",
+              "databases",
+              "opentelemetry",
+            ],
+          },
+          {
+            page: PageMap.INFRASTRUCTURE_GUIDED_SETUP,
+            title: "Connect your servers, Kubernetes or cloud",
+            icon: IconProp.RocketLaunch,
+            keywords: [
+              "infrastructure guided setup",
+              "infrastructure setup",
+              "connect server",
+              "connect host",
+              "connect kubernetes",
+              "connect cloud",
+              "connect docker",
+              "guided setup",
             ],
           },
         ],
@@ -1284,15 +1363,23 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           customFields(PageMap.MONITORS_SETTINGS_CUSTOM_FIELDS),
           {
             page: PageMap.MONITORS_SETTINGS_SECRETS,
-            title: "Secrets",
+            title: "Outbound Monitor Secrets",
             icon: IconProp.Lock,
-            keywords: ["monitor secrets", "credentials", "passwords"],
+            keywords: [
+              "secrets",
+              "monitor secrets",
+              "outbound secrets",
+              "credentials",
+              "passwords",
+            ],
           },
           {
             page: PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS,
-            title: "Incoming Request Secrets",
+            title: "Inbound Webhook Secrets",
             icon: IconProp.Key,
             keywords: [
+              "incoming request secrets",
+              "inbound secrets",
               "webhook secret",
               "heartbeat secret",
               "x-oneuptime-secret",
@@ -1390,6 +1477,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
       {
         title: "Rules",
         pages: [
+          {
+            page: PageMap.INCIDENTS_SETTINGS_ALL_RULES,
+            title: "All Rules",
+            icon: IconProp.Play,
+            keywords: [
+              "rule simulator",
+              "test rules",
+              "execution order",
+              "routing rules",
+              "automation rules",
+              "dry run",
+            ],
+          },
           {
             page: PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
             title: "Grouping Rules",
@@ -1505,6 +1605,24 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             icon: IconProp.Link,
           },
           {
+            page: PageMap.INCIDENTS_SETTINGS_LIFECYCLE,
+            title: "States & Severities",
+            icon: IconProp.ArrowCircleRight,
+            keywords: ["incident lifecycle"],
+          },
+          {
+            page: PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES,
+            title: "Templates & Notes",
+            icon: IconProp.Template,
+            keywords: ["templates and notes"],
+          },
+          {
+            page: PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW,
+            title: "Fields & Workflow",
+            icon: IconProp.TableCells,
+            keywords: ["fields and workflow"],
+          },
+          {
             page: PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL,
             title: "Public Note Approval",
             icon: IconProp.ShieldCheck,
@@ -1615,6 +1733,21 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         title: "Rules",
         pages: [
           {
+            page: PageMap.ALERTS_SETTINGS_ALL_RULES,
+            title: "All Rules",
+            icon: IconProp.Play,
+            keywords: [
+              "rule simulator",
+              "test rules",
+              "execution order",
+              "routing rules",
+              "automation rules",
+              "alert suppression",
+              "silencing",
+              "dry run",
+            ],
+          },
+          {
             page: PageMap.ALERTS_SETTINGS_GROUPING_RULES,
             title: "Grouping Rules",
             icon: IconProp.Filter,
@@ -1666,6 +1799,18 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
       {
         title: "Settings",
         pages: [
+          {
+            page: PageMap.ALERTS_SETTINGS_LIFECYCLE,
+            title: "States & Severities",
+            icon: IconProp.ArrowCircleRight,
+            keywords: ["alert lifecycle"],
+          },
+          {
+            page: PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS,
+            title: "Templates & Fields",
+            icon: IconProp.TableCells,
+            keywords: ["templates and fields"],
+          },
           {
             page: PageMap.ALERTS_SETTINGS_STATE,
             title: "Alert State",
@@ -2162,13 +2307,24 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.LOGS_SETTINGS_DROP_FILTERS,
             title: "Drop Filters",
             icon: IconProp.Filter,
-            keywords: ["drop logs", "reduce log volume"],
+            keywords: [
+              "drop logs",
+              "reduce log volume",
+              "drop & sampling",
+              "sampling",
+            ],
           },
           {
             page: PageMap.LOGS_SETTINGS_SCRUB_RULES,
             title: "Scrub Rules",
             icon: IconProp.ShieldCheck,
-            keywords: ["pii", "redact", "mask sensitive data"],
+            keywords: [
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "scrubbing rules",
+              "privacy",
+            ],
           },
           {
             page: PageMap.LOGS_SETTINGS_RECORDING_RULES,
@@ -2245,7 +2401,14 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.METRICS_SETTINGS_PIPELINE_RULES,
             title: "Pipeline Rules",
             icon: IconProp.Filter,
-            keywords: ["metric pipelines", "drop metrics"],
+            keywords: [
+              "metric pipelines",
+              "drop metrics",
+              "drop & sampling",
+              "scrubbing rules",
+              "privacy",
+              "pii",
+            ],
           },
           {
             page: PageMap.METRICS_SETTINGS_RECORDING_RULES,
@@ -2315,13 +2478,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.TRACES_SETTINGS_DROP_FILTERS,
             title: "Drop Filters",
             icon: IconProp.Filter,
-            keywords: ["drop spans", "sampling"],
+            keywords: ["drop spans", "sampling", "drop & sampling"],
           },
           {
             page: PageMap.TRACES_SETTINGS_SCRUB_RULES,
             title: "Scrub Rules",
             icon: IconProp.ShieldCheck,
-            keywords: ["pii", "redact", "mask sensitive data"],
+            keywords: [
+              "pii",
+              "redact",
+              "mask sensitive data",
+              "scrubbing rules",
+              "privacy",
+            ],
           },
           {
             page: PageMap.TRACES_SETTINGS_RECORDING_RULES,
@@ -2441,6 +2610,18 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             icon: IconProp.ChartBar,
             keywords: ["error trends", "top errors"],
           },
+          {
+            page: PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS,
+            title: "Source Maps",
+            icon: IconProp.Code,
+            keywords: [
+              "sourcemaps",
+              "unminify",
+              "stack trace",
+              "minified",
+              "settings",
+            ],
+          },
           setupGuide(PageMap.EXCEPTIONS_DOCUMENTATION),
         ],
       },
@@ -2469,10 +2650,11 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
   },
   {
     id: "llm",
-    title: "AI / LLM",
+    title: "LLM Observability",
+    formerTitles: ["AI / LLM", "AI/LLM"],
     productPage: PageMap.LLM,
-    icon: IconProp.Sparkles,
-    iconColor: "violet",
+    icon: IconProp.CPUChip,
+    iconColor: "teal",
     sections: [
       {
         pages: [
@@ -3468,6 +3650,24 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           allListPage(PageMap.INVENTORY_ITEMS, "All Items"),
           {
+            page: PageMap.INVENTORY_FLEET,
+            title: "Fleet",
+            icon: IconProp.Signal,
+            keywords: [
+              "agents",
+              "collectors",
+              "probes",
+              "runners",
+              "connections",
+              "fleet console",
+              "opamp",
+              "outdated agents",
+              "disconnected agents",
+              "heartbeat",
+              "upgrade agent",
+            ],
+          },
+          {
             page: PageMap.INVENTORY_MANAGED_DEVICES,
             title: "Managed Devices",
             icon: IconProp.DevicePhoneMobile,
@@ -3578,6 +3778,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         labelRules: PageMap.SERVICE_SETTINGS_LABEL_RULES,
         rulesAuditLogs: PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS,
         archived: PageMap.SERVICE_ARCHIVED,
+        more: [customFields(PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS)],
       }),
     ],
   },
@@ -4173,7 +4374,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
     id: "openstack",
     title: "OpenStack",
     productPage: PageMap.OPENSTACK_CLOUDS,
-    icon: IconProp.Cloud,
+    icon: IconProp.ServerStack,
     iconColor: "blue",
     sections: [
       {
@@ -4212,7 +4413,11 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         archived: PageMap.VMWARE_ARCHIVED,
         more: [
           {
-            // Where every vCenter's Needs attention turns amber and red (#11157).
+            /*
+             * Where every vCenter's Needs attention turns amber and red
+             * (#11157), how long a reading must hold first, and the rules of
+             * their own one vCenter, cluster, host or VM has (#11469).
+             */
             page: PageMap.VMWARE_SETTINGS_HEALTH_RULES,
             title: "Health Rules",
             icon: IconProp.Heart,
@@ -4223,6 +4428,10 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "memory swapping",
               "cpu ready",
               "ballooning",
+              "health rule overrides",
+              "cluster thresholds",
+              "host thresholds",
+              "evaluation period",
             ],
             settings: [
               "Busy ESXi Hosts",
@@ -4230,6 +4439,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "VM Swapping",
               "VM Ballooning and CPU Ready",
               "Resource Pool Swapping",
+              "Overrides",
             ],
           },
         ],
@@ -4647,7 +4857,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
     id: "workflows",
     title: "Workflows",
     productPage: PageMap.WORKFLOWS,
-    icon: IconProp.FlowDiagram,
+    icon: IconProp.Workflow,
     iconColor: "sky",
     sections: [
       {
@@ -5002,11 +5212,15 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "feedback",
               "survey",
               "stop asking",
+              "12-hour clock",
+              "24-hour clock",
+              "my notifications & on-call",
             ],
             settings: [
               "Basic Info",
               "Full Name",
               "Timezone",
+              "Time Format",
               "Feedback Questions",
               "Ask me how things went",
               {

@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: بدون داده، {{total}} حادثه",
     "dayLabelMonitoringOff": "{{date}}: پایش نشده",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: پایش نشده، {{total}} حادثه",
+    "dayLabelPausedByIncident": "{{date}}: متوقف‌شده به دلیل یک حادثه",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: متوقف‌شده به دلیل یک حادثه، {{total}} حادثه",
+    "dayLabelPausedForMaintenance": "{{date}}: متوقف‌شده برای تعمیر و نگهداری زمان‌بندی‌شده",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: متوقف‌شده برای تعمیر و نگهداری زمان‌بندی‌شده، {{total}} حادثه",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: متوقف‌شده به دلیل یک حادثه و تعمیر و نگهداری زمان‌بندی‌شده",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: متوقف‌شده به دلیل یک حادثه و تعمیر و نگهداری زمان‌بندی‌شده، {{total}} حادثه",
     "uptime": "زمان کارکرد",
     "noMonitoringData": "برای این روز داده‌ای برای پایش وجود ندارد",
     "monitoringOffOnThisDay": "این روز پایش نشده است",
     "monitoringOffFor": "به مدت {{duration}} پایش نشده",
+    "pausedByIncidentOnThisDay": "این روز به دلیل یک حادثه متوقف شده است",
+    "pausedForMaintenanceOnThisDay": "این روز برای تعمیر و نگهداری زمان‌بندی‌شده متوقف شده است",
+    "pausedByIncidentAndMaintenanceOnThisDay": "این روز به دلیل یک حادثه و تعمیر و نگهداری زمان‌بندی‌شده متوقف شده است",
+    "pausedByIncidentFor": "به مدت {{duration}} به دلیل یک حادثه متوقف شده",
+    "pausedForMaintenanceFor": "به مدت {{duration}} برای تعمیر و نگهداری زمان‌بندی‌شده متوقف شده",
+    "pausedByIncidentAndMaintenanceFor": "به مدت {{duration}} به دلیل یک حادثه و تعمیر و نگهداری زمان‌بندی‌شده متوقف شده",
     "incidents": "حوادث",
     "noIncidents": "بدون حادثه",
     "noIncidentsDescription": "در این روز هیچ حادثه‌ای گزارش نشد.",
@@ -125,7 +137,16 @@
     "declaredAtTime": "اعلام‌شده در {{time}}",
     "report": "گزارش حادثه",
     "notFound": "پیوند را بررسی کنید، یا زبانه حوادث این صفحه را باز کنید.",
-    "notFoundTitle": "حادثه پیدا نشد"
+    "notFoundTitle": "حادثه پیدا نشد",
+    "searchLabel": "جستجوی رخدادها",
+    "searchPlaceholder": "جستجوی رخدادها",
+    "filterByResourceLabel": "فیلتر بر اساس منبع",
+    "allResources": "همه منابع",
+    "clearFilters": "پاک کردن فیلترها",
+    "noMatchingTitle": "رخداد مطابقی یافت نشد",
+    "noMatchingDescription": "جستجو یا فیلتر منبع خود را تغییر دهید.",
+    "loadOlder": "بارگذاری رخدادهای قدیمی‌تر",
+    "showingCount": "نمایش {{shown}} از {{total}}"
   },
   "announcements": {
     "title": "اطلاعیه‌ها",
@@ -187,7 +208,8 @@
       "sms": "پیامک",
       "slack": "اسلک",
       "microsoftTeams": "مایکروسافت تیمز",
-      "webhooks": "وب‌هوک‌ها"
+      "webhooks": "وب‌هوک‌ها",
+      "rss": "RSS"
     },
     "email": {
       "title": "عضویت با ایمیل",
@@ -238,7 +260,9 @@
       "description": "همه به‌روزرسانی‌های ما به‌صورت درخواست‌های POST با فرمت JSON به این آدرس وب‌هوک ارسال خواهد شد.",
       "webhookUrl": "آدرس وب‌هوک",
       "webhookUrlDescription": "با هر رویداد صفحه وضعیت، یک درخواست POST با فرمت JSON به این آدرس ارسال خواهد شد.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "لطفاً نشانی وب‌هوکی که با آن مشترک شده‌اید را وارد کنید",
+      "manageDescription": "لینک مدیریت اشتراک را به این نشانی وب‌هوک ارسال خواهیم کرد."
     },
     "resources": {
       "all": "عضویت در همه منابع",
@@ -267,7 +291,10 @@
       "title": "تأیید عضویت",
       "success": "عضویت با موفقیت تأیید شد",
       "linkNotValid": "این پیوند تأیید عضویت شما منقضی شده یا معتبر نیست. هر پیوند تا ۲۴ ساعت پس از ارسال کار می‌کند. برای دریافت پیوند جدید، دوباره عضو شوید.",
-      "subscribeAgain": "عضویت دوباره"
+      "subscribeAgain": "عضویت دوباره",
+      "successTitle": "اشتراک تأیید شد",
+      "returnToStatusPage": "بازگشت به صفحه وضعیت",
+      "managePreferences": "مدیریت ترجیحات"
     },
     "unsubscribe": {
       "title": "لغو عضویت",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "قدرت گرفته از OneUptime"
+    "poweredBy": "قدرت گرفته از OneUptime",
+    "rssFeed": "فید RSS"
   },
   "statusNames": {
     "identified": "شناسایی‌شده",

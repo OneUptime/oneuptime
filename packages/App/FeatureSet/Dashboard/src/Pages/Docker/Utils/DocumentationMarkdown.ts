@@ -133,7 +133,7 @@ export function getDockerRunCommand(data: {
     "  -v /var/run/docker.sock:/var/run/docker.sock:ro",
     "  -v /var/lib/docker/containers:/var/lib/docker/containers:ro",
     `  -e ONEUPTIME_URL="${data.oneuptimeUrl}"`,
-    `  -e ONEUPTIME_SERVICE_TOKEN="${data.apiKey}"`,
+    `  -e ONEUPTIME_INGESTION_KEY="${data.apiKey}"`,
     `  -e DOCKER_HOST_NAME="${data.hostName}"`,
     `  ${DOCKER_AGENT_IMAGE}`,
   ].join(" \\\n");
@@ -160,7 +160,7 @@ export function getDockerComposeFile(data: {
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=${data.oneuptimeUrl}
-      - ONEUPTIME_SERVICE_TOKEN=${data.apiKey}
+      - ONEUPTIME_INGESTION_KEY=${data.apiKey}
       - DOCKER_HOST_NAME=${data.hostName}
     logging:
       driver: json-file
@@ -208,7 +208,7 @@ export function getDockerAiAgentRunCommand(data: {
     "  --read-only --tmpfs /tmp",
     "  -v /var/run/docker.sock:/var/run/docker.sock:ro",
     `  -e ONEUPTIME_URL="${data.oneuptimeUrl}"`,
-    `  -e ONEUPTIME_SERVICE_TOKEN="${data.apiKey}"`,
+    `  -e ONEUPTIME_INGESTION_KEY="${data.apiKey}"`,
     "  -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker",
     `  -e DOCKER_HOST_NAME="${data.hostName}"`,
     `  ${DOCKER_AI_AGENT_IMAGE}`,
@@ -233,7 +233,7 @@ export function getDockerAiAgentComposeService(data: {
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=${data.oneuptimeUrl}
-      - ONEUPTIME_SERVICE_TOKEN=${data.apiKey}
+      - ONEUPTIME_INGESTION_KEY=${data.apiKey}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=${data.hostName}`;
 }
@@ -368,7 +368,7 @@ function getAdvancedTopics(data: GuideData): Array<SetupGuideTopic> {
       markdown: `| Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${data.oneuptimeUrl}\`) |
-| \`ONEUPTIME_SERVICE_TOKEN\` | Yes | The telemetry ingestion key from step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | The telemetry ingestion key from step 1 |
 | \`DOCKER_HOST_NAME\` | No | Friendly name for this host. Defaults to \`${DOCKER_DEFAULT_HOST_NAME}\` |
 | \`DOCKER_API_VERSION\` | No | Docker Engine API version the agent speaks. Empty by default: the agent negotiates it with the daemon, so any Docker Engine from 20.10 on works. Set it only to pin a version (see Troubleshooting) |
 | \`ONEUPTIME_LOG_OPERATOR_1\` to \`ONEUPTIME_LOG_OPERATOR_5\` | No | Collector operators of your own, one each as JSON, for a log format the agent does not read |

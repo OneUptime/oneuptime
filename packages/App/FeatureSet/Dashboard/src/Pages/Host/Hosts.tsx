@@ -42,6 +42,8 @@ import {
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import AddHostModal from "../../Components/HostCollector/AddHostModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import HOST_SHOWCASE from "../../Components/Host/HostShowcase";
 import HostCollectorStatePill from "../../Components/HostCollector/HostCollectorStatePill";
@@ -356,9 +358,15 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * with failed units or a config that did not start (HostHealth).
        */}
       {(firstRecordWatch.count ?? 0) > 0 ? (
-        <HostFleetAttentionCard
-          refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
-        />
+        <Fragment>
+          <HostFleetAttentionCard
+            refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+          />
+          <FleetBaselineAlertsBanner
+            resourceType={MonitorRecommendationResourceType.Host}
+            refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+          />
+        </Fragment>
       ) : (
         <></>
       )}
@@ -409,7 +417,6 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
           cpuCores: true,
           totalMemoryBytes: true,
           processCount: true,
-          containerRuntime: true,
           lastSeenAt: true,
           createdAt: true,
           collectorInstanceUid: true,
@@ -464,13 +471,6 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
               hostIdentifier: true,
             },
             title: "Host Name (host.name)",
-            type: FieldType.Text,
-          },
-          {
-            field: {
-              containerRuntime: true,
-            },
-            title: "Container Runtime",
             type: FieldType.Text,
           },
           {

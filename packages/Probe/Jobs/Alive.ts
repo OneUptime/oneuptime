@@ -1,6 +1,11 @@
 import { PROBE_HOST_IP_ADDRESSES, PROBE_INGEST_URL } from "../Config";
 import Register from "../Services/Register";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_1M_MAX_MS,
+} from "../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../Utils/ProbePendingWorkGate";
+import ProbeReadiness from "../Utils/ProbeReadiness";
 import { listInterfaceAddresses } from "../Utils/PacketCapture/NetworkInterfaces";
 import URL from "Common/Types/API/URL";
 import API from "Common/Utils/API";
@@ -101,10 +106,18 @@ export async function checkAliveAndReport(): Promise<void> {
     });
 
     if (result.isSuccess()) {
+      ProbePendingWorkGate.updateFromAliveResponse(result.data);
+      ProbeReadiness.markAliveSuccess();
       logger.debug("Probe update sent to server successfully.");
     } else {
+      ProbeReadiness.markAliveFailure(`HTTP ${result.statusCode}`);
       logger.error("Failed to send probe update to server.");
     }
+  } catch (err) {
+    ProbeReadiness.markAliveFailure(
+      err instanceof Error ? err.message : String(err),
+    );
+    throw err;
   } finally {
     isAliveCheckInProgress = false;
   }
@@ -116,6 +129,10 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_MINUTE,
       runOnStartup: false,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Basic:Alive",
+        PROBE_CRON_JITTER_1M_MAX_MS,
+      ),
     },
     runFunction: checkAliveAndReport,
   });

@@ -286,6 +286,10 @@ export interface ComponentProps {
   onShowDocumentation?: (() => void) | undefined;
   // "Create monitor" in the toolbar: a monitor watching what the view shows.
   onCreateMonitor?: (() => void) | undefined;
+  // "Add to dashboard" in the toolbar: pins a LogChart widget from this view.
+  onAddToDashboard?: (() => void) | undefined;
+  // "Declare incident" in the toolbar: declares an incident with this scope.
+  onDeclareIncident?: (() => void) | undefined;
   viewMode?: LogsViewMode | undefined;
   onViewModeChange?: ((mode: LogsViewMode) => void) | undefined;
   analyticsServiceIds?: Array<string> | undefined;
@@ -1590,6 +1594,8 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     },
     onShowDocumentation: props.onShowDocumentation,
     onCreateMonitor: props.onCreateMonitor,
+    onAddToDashboard: props.onAddToDashboard,
+    onDeclareIncident: props.onDeclareIncident,
     signalPivotActions: props.signalPivotActions,
     ...(showFacetPanelToggle
       ? {

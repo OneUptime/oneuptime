@@ -51,6 +51,7 @@ function storeRow(
     isMasterApiKeyEnabled?: boolean | null | undefined;
   } | null,
 ): void {
+  ProjectMiddleware.clearMasterApiKeyCache();
   findOneBy.mockImplementation(async (): Promise<GlobalConfig | null> => {
     if (!row) {
       return null;

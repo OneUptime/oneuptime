@@ -66,7 +66,7 @@ Elke stap vinkt zichzelf af zodra het werkt, niet zodra er een record bestaat, e
 | --- | --- | --- |
 | **Importeer uit je huidige tool** | Een import uit een andere tool is afgerond. | **Importeren uit een andere tool** |
 | **Maak je eerste monitor** | De eerste controle komt binnen. | De begeleide installatie **Weten wanneer mijn website of API plat ligt**, of de lijst **Monitoren** voor wie geen monitors mag maken. |
-| **Verbind een server of cluster** | De eerste metrics komen binnen. | **Hosts** |
+| **Verbind een server of cluster** | De eerste metrics komen binnen. | De begeleide installatie **Verbind je servers, Kubernetes of cloud** |
 | **Stuur je eerste logs, metrics of traces** | De eerste logs, metrics, traces, uitzonderingen of profielen van het project komen binnen. | De begeleide installatie **Logboeken, metrieken en traces versturen en daarna waarschuwingen ontvangen** |
 | **Stel een bereikbaarheidsbeleid in** | Een testoproep wordt bevestigd, een oproep bereikt iemand, of een bereikbaarheidsregel of een monitor voert een beleid uit dat iemand kan bereiken. | De begeleide installatie **De juiste persoon oproepen als er iets kapotgaat** |
 | **Publiceer een statuspagina** | Een statuspagina toont een monitor. | De begeleide installatie **Publiceer een statuspagina**, of de lijst **Statuspagina's** voor wie geen statuspagina's mag maken. |
@@ -123,7 +123,7 @@ Als iets in de inrichting van het project zou verhinderen dat mensen een melding
 
 ## Uw weg vinden
 
-Alles in OneUptime staat onder **Producten** in de bovenste balk. Het menu toont zijn groepen als de rijen van één lijst, en opent altijd met de eerste ervan, de essenties, uitgeklapt: Monitoren, Incidenten, Waarschuwingen, Bereikbaarheid, Statuspagina's, Gepland onderhoud en SLOs. Elke andere groep (Observability, Beveiliging, AI, Code, Bronnen, Infrastructuur, Cloud, Dashboards & automatisering en Instellingen) is ingeklapt tot een rij van dezelfde lijst. Elke rij noemt de producten van de groep en zegt hoeveel het er zijn. Klik op een rij om hem uit of in te klappen, of ga er met de pijltjestoetsen naartoe en druk op **Enter**.
+Alles in OneUptime staat onder **Producten** in de bovenste balk. Het menu toont zijn groepen als de rijen van één lijst, en opent altijd met de eerste ervan, de essenties, uitgeklapt: Monitoren, Incidenten, Waarschuwingen, Bereikbaarheid, Statuspagina's, Gepland onderhoud en SLOs. Elke andere groep (Observability, Beveiliging, AI & code, Bronnen, Infrastructuur, Cloud, Dashboards & automatisering en Instellingen) is ingeklapt tot een rij van dezelfde lijst. Elke rij noemt de producten van de groep en zegt hoeveel het er zijn. Klik op een rij om hem uit of in te klappen, of ga er met de pijltjestoetsen naartoe en druk op **Enter**.
 
 - **Zoeken vindt alles.** Typ in het zoekvak van het menu om elk product te vinden op naam, op wat het doet, of op een bekend woord zoals `k8s` of `RUM`. Zoeken kijkt ook in de ingeklapte groepen.
 - **U begint waar u bent.** De groep van de pagina waarop u bent, klapt vanzelf uit, en de producten die u onlangs hebt geopend, staan bovenaan.

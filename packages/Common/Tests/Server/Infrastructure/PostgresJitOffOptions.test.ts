@@ -11,10 +11,12 @@ import { postgresStartupOptions } from "../../../Server/Infrastructure/Postgres/
  * incidents and alerts through the API took Postgres 3.7 to 4.8 cores with
  * JIT on and 0.7 to 0.8 with it off (Scripts/Perf, 2026-10-27).
  *
- * jit=off rides in the libpq `options` startup parameter beside
- * idle_session_timeout, and only while that is sent, as before: an install
- * that set DATABASE_IDLE_SESSION_TIMEOUT_MS=0 keeps the parameter off its
- * connections. PostgresJitOffPostgres.test.ts holds a real Postgres to it.
+ * jit=off rides in the libpq `options` startup parameter on EVERY connection,
+ * even when DATABASE_IDLE_SESSION_TIMEOUT_MS=0 disables idle_session_timeout
+ * (#11747), so turning off the idle session timeout never silently re-enables
+ * JIT. Any caller-supplied PGOPTIONS (such as a test harness's search_path)
+ * is preserved alongside it. PostgresJitOffPostgres.test.ts holds a real
+ * Postgres to it.
  *
  * The module reads env at import time, so each case re-imports it in isolation.
  */
@@ -87,6 +89,7 @@ describe("Postgres's JIT compiler is off on every connection", () => {
   test("the default connection sends jit=off beside idle_session_timeout", () => {
     const extra: DataSourceExtra = loadExtra({
       DATABASE_IDLE_SESSION_TIMEOUT_MS: undefined,
+      PGOPTIONS: undefined,
     });
 
     expect(settingsOf(extra.options)).toEqual([
@@ -98,6 +101,7 @@ describe("Postgres's JIT compiler is off on every connection", () => {
   test("a configured idle_session_timeout is still sent as it is", () => {
     const extra: DataSourceExtra = loadExtra({
       DATABASE_IDLE_SESSION_TIMEOUT_MS: "900000",
+      PGOPTIONS: undefined,
     });
 
     expect(settingsOf(extra.options)).toEqual([
@@ -107,24 +111,58 @@ describe("Postgres's JIT compiler is off on every connection", () => {
   });
 
   /*
-   * Turning the timeout off kept the startup parameter off the connection,
-   * which is how an install behind a pooler that refuses it connects. It
-   * still does: the parameter is not sent for jit alone.
+   * Disabling idle_session_timeout (DATABASE_IDLE_SESSION_TIMEOUT_MS=0) must
+   * NOT silently re-enable Postgres JIT (#11747).
    */
-  test("with idle_session_timeout off, no startup options are sent at all", () => {
+  test("with idle_session_timeout off, jit=off is still emitted", () => {
     const extra: DataSourceExtra = loadExtra({
       DATABASE_IDLE_SESSION_TIMEOUT_MS: "0",
+      PGOPTIONS: undefined,
     });
 
-    expect(extra.options).toBeUndefined();
-    expect(Object.keys(extra)).not.toContain("options");
+    expect(settingsOf(extra.options)).toEqual(["jit=off"]);
   });
 
-  test("the options are libpq's -c form, one setting each", () => {
+  test("preserves caller-supplied PGOPTIONS without duplicating jit=off", () => {
+    const withSearchPath: DataSourceExtra = loadExtra({
+      DATABASE_IDLE_SESSION_TIMEOUT_MS: "0",
+      PGOPTIONS: "-c search_path=fleet,public",
+    });
+
+    expect(settingsOf(withSearchPath.options)).toEqual([
+      "search_path=fleet,public",
+      "jit=off",
+    ]);
+
+    const alreadyHasJitOff: DataSourceExtra = loadExtra({
+      DATABASE_IDLE_SESSION_TIMEOUT_MS: "0",
+      PGOPTIONS: "-c search_path=fleet,public -c jit=off",
+    });
+
+    expect(settingsOf(alreadyHasJitOff.options)).toEqual([
+      "search_path=fleet,public",
+      "jit=off",
+    ]);
+  });
+
+  test("the options are libpq's -c form, always emitting jit=off", () => {
     expect(postgresStartupOptions(300000)).toEqual({
       options: "-c idle_session_timeout=300000 -c jit=off",
     });
-    expect(postgresStartupOptions(0)).toEqual({});
-    expect(postgresStartupOptions(-1)).toEqual({});
+    expect(postgresStartupOptions(0)).toEqual({
+      options: "-c jit=off",
+    });
+    expect(postgresStartupOptions(-1)).toEqual({
+      options: "-c jit=off",
+    });
+    expect(postgresStartupOptions(0, "-c search_path=custom")).toEqual({
+      options: "-c search_path=custom -c jit=off",
+    });
+    expect(
+      postgresStartupOptions(300000, "-c search_path=custom -c jit=off"),
+    ).toEqual({
+      options:
+        "-c search_path=custom -c jit=off -c idle_session_timeout=300000",
+    });
   });
 });

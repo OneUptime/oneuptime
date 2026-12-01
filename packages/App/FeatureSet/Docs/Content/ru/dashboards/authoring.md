@@ -37,11 +37,13 @@
 
 | Категория | Шаблоны |
 | --- | --- |
-| Мониторинг и APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Мониторинг и APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Реагирование на инциденты | Incident Dashboard, Alert Dashboard |
 | Инфраструктура | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 В **Рекомендуемые** входят Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard и Metrics Dashboard. Шаблон — это отправная точка, а не связь: после создания панели меняйте её как угодно. Шаблон больше её не обновляет.
+
+Каждый шаблон инфраструктуры показывает только свой вид ресурсов через [Тип ресурса](/docs/dashboards/variables#telemetry-attribute) своей переменной: панель Docker Swarm Dashboard в проекте без swarm остаётся пустой и сообщает об этом, а не показывает контейнеры и логи всего остального.
 
 ## Редактирование и сохранение
 
@@ -78,7 +80,7 @@ flowchart TB
 
 ### Задайте, что он показывает
 
-Диалог настроек показывает **Live Preview** виджета над его настройками, и предпросмотр следует за каждым вашим изменением. Выберите, что читает виджет (запрос метрик, фильтр, текст) и как он выглядит, затем нажмите **Готово**.
+Диалог настроек показывает **Live Preview** виджета над его настройками, и предпросмотр следует за каждым вашим изменением. Выберите, что читает виджет (запрос метрик, фильтр, текст) и как он выглядит, затем нажмите **Применить**, чтобы сохранить изменения, или **Отмена**, чтобы отменить правки этого виджета.
 
 ### Поставьте его на место
 

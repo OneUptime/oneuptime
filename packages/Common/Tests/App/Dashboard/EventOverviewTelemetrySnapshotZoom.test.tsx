@@ -286,6 +286,21 @@ jest.mock(
     return stubModule("MonitorSummary");
   },
 );
+/*
+ * A form submission's follow-up, which reads its own route
+ * (FormFollowUpRecordCard.test.tsx draws it): nothing on these records.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FollowUp/FormFollowUpRecordCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Runbook/EntityRunbooks",
   () => {
@@ -586,6 +601,11 @@ async function renderSettled(pageCase: PageCase): Promise<void> {
   serve(pageCase);
   pageCase.renderPage();
   /*
+   * Telemetry lives on the Telemetry & AI tab (#11674): open it before
+   * interacting with the snapshot chart controls.
+   */
+  fireEvent.click(await screen.findByRole("tab", { name: "Telemetry & AI" }));
+  /*
    * MetricView draws its charts once before it loads, then shows a loader
    * until its first fetch lands: wait for that fetch and the charts after.
    */
@@ -791,7 +811,12 @@ describe.each([
     test("what the reader changed is in the page's address, and only that", async () => {
       await renderSettled(pageCase);
 
-      expect(window.location.search).toBe("");
+      expect(
+        new URLSearchParams(window.location.search).get("metricsTime"),
+      ).toBeNull();
+      expect(
+        new URLSearchParams(window.location.search).get("metricsStart"),
+      ).toBeNull();
 
       await press("Drag across the snapshot chart");
 
@@ -809,7 +834,12 @@ describe.each([
       );
 
       await waitFor(() => {
-        expect(window.location.search).toBe("");
+        expect(
+          new URLSearchParams(window.location.search).get("metricsTime"),
+        ).toBeNull();
+        expect(
+          new URLSearchParams(window.location.search).get("metricsStart"),
+        ).toBeNull();
       });
     });
   },

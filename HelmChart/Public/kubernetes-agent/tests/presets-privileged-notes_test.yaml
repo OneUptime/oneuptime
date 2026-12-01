@@ -82,6 +82,7 @@ tests:
   - it: lists eBPF traces and offers the off switch on the standard preset
     set:
       preset: standard
+      ebpf.enabled: true
     asserts:
       - matchRegexRaw:
           pattern: "\\n  - Application traces & HTTP request metrics from every pod on the cluster, via OpenTelemetry eBPF Instrumentation \\(DaemonSet, no code changes\\)\\n"

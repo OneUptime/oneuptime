@@ -21,13 +21,7 @@ import {
 import * as fs from "fs";
 import * as path from "path";
 import * as React from "react";
-import {
-  MemoryRouter,
-  Outlet,
-  Route as RouterRoute,
-  Routes,
-  useOutletContext,
-} from "react-router-dom";
+import { MemoryRouter, Route as RouterRoute, Routes } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
@@ -240,15 +234,8 @@ import Home, {
   isCreateFirstMonitorShown,
   needsSomeoneDuringQuickstart,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Home/Home";
-import {
-  QUICKSTART_MAX_WIDTH_CLASS_NAME,
-  WelcomeCardView,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Home/GettingStarted";
-import HomeLayout, {
-  HOME_QUICKSTART_PAGE_CLASS_NAME,
-  HomeFrame,
-} from "../../../../App/FeatureSet/Dashboard/src/Pages/Home/Layout";
-import { GUIDED_SETUP_PAGE_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupFrame";
+import { WelcomeCardView } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/GettingStarted";
+import HomeLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Home/Layout";
 import { HomeCounts } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeRowCard";
 import {
@@ -260,6 +247,7 @@ import {
   LAPTOP_WIDTH_IN_PX,
   WIDE_DESKTOP_WIDTH_IN_PX,
 } from "../../ResponsiveVisibility";
+import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Alert from "../../../Models/DatabaseModels/Alert";
@@ -267,21 +255,27 @@ import Dashboard from "../../../Models/DatabaseModels/Dashboard";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import Project from "../../../Models/DatabaseModels/Project";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
+import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
 import Service from "../../../Models/DatabaseModels/Service";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
+import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import Route from "../../../Types/API/Route";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import Color from "../../../Types/Color";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import ProductKey from "../../../Types/Product/ProductKey";
+import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 
 const PROJECT_ID: string = "65f00000000000000000cccc";
 const OTHER_PROJECT_ID: string = "65f00000000000000000dddd";
@@ -361,6 +355,7 @@ interface ProjectData {
   notOperationalMonitors: Array<Monitor>;
   totalMonitors: number;
   ongoing: Array<ScheduledMaintenance>;
+  exceptions?: Array<TelemetryException> | undefined;
   upcoming: Array<ScheduledMaintenance>;
   slosAtRisk: Array<ServiceLevelObjective>;
   totalSlos: number;
@@ -507,6 +502,10 @@ function answer(): void {
       rows = project.notOperationalMonitors;
     } else if (request.modelType === ServiceLevelObjective) {
       rows = project.slosAtRisk;
+    } else if (request.modelType === TelemetryException) {
+      rows = project.exceptions || [];
+    } else if (request.modelType === SecurityCase) {
+      rows = [];
     } else if (request.modelType === ScheduledMaintenance) {
       const ids: Array<string> = (
         request.query["currentScheduledMaintenanceStateId"] as Includes
@@ -556,32 +555,6 @@ const PROJECT: Project = Object.assign(new Project(), {
   _id: PROJECT_ID,
   name: "Acme Commerce",
 });
-
-// Home inside a frame that hears what it says (HomeFrame, #10276).
-function FramedPage(props: {
-  frame: { setIsQuickstart: MockFunction };
-}): React.ReactElement {
-  return (
-    <MemoryRouter>
-      <Routes>
-        <RouterRoute element={<Outlet context={props.frame} />}>
-          <RouterRoute
-            path="*"
-            element={
-              <Home
-                pageRoute={RouteMap[PageMap.HOME] as Route}
-                currentProject={PROJECT}
-                hasPaymentMethod={true}
-                projects={[PROJECT]}
-                isLoadingProjects={false}
-              />
-            }
-          />
-        </RouterRoute>
-      </Routes>
-    </MemoryRouter>
-  );
-}
 
 function Page(props: {
   projects?: Array<Project> | undefined;
@@ -663,6 +636,7 @@ function newProjectAnswer(): Record<string, unknown> {
 
 beforeEach(() => {
   window.localStorage.clear();
+  ProjectProducts.reset();
   currentProjectId = new ObjectID(PROJECT_ID);
   grantedPermissions = OWNER;
   projects = new Map<string, ProjectData>([
@@ -1193,9 +1167,13 @@ describe("a brand-new project's quickstart", () => {
     expect(screen.queryByTestId("home-overview-stats")).toBeNull();
     expect(screen.queryByTestId("home-health-create-monitor")).toBeNull();
     expect(screen.queryByTestId("home-deciding")).toBeNull();
-    // A width the eye can take in, under the page's title.
-    expect(screen.getByTestId("getting-started").className).toContain(
-      QUICKSTART_MAX_WIDTH_CLASS_NAME,
+    // Full page width, aligned flush with the page title and breadcrumbs.
+    expect(screen.getByTestId("getting-started").className).toContain("w-full");
+    expect(screen.getByTestId("getting-started").className).not.toContain(
+      "max-w-7xl",
+    );
+    expect(screen.getByTestId("getting-started").className).not.toContain(
+      "mx-auto",
     );
   });
 
@@ -1205,6 +1183,11 @@ describe("a brand-new project's quickstart", () => {
     await renderQuickstart();
 
     expect(screen.getByTestId("welcome-question")).toBeVisible();
+    const questionCard: HTMLElement = screen.getByTestId("welcome-question")
+      .parentElement as HTMLElement;
+    expect(questionCard.className).toContain("w-full");
+    expect(questionCard.className).not.toContain("max-w-7xl");
+    expect(questionCard.className).not.toContain("mx-auto");
     for (const testId of OVERVIEW_CARDS) {
       expect({ testId, drawn: screen.queryByTestId(testId) !== null }).toEqual({
         testId,
@@ -1310,68 +1293,15 @@ describe("a brand-new project's quickstart", () => {
   });
 
   /*
-   * A wide screen drew the quickstart in the left half of the page and
-   * nothing beside it (#10276): while it is all of Home, Home tells its
-   * frame, which centres the page as a guided setup's is.
+   * Home's frame always keeps the full page width — both while the
+   * quickstart is all of Home and in the overview — so breadcrumbs, the
+   * title, and the onboarding cards stay aligned flush with the navigation
+   * bar and never jump horizontally when switching views.
    */
-  test("tells its frame it is the quickstart, so the page is centred; Hide gives the page its width back", async () => {
+  test("Home's frame keeps the full page width during both quickstart and overview", async () => {
     currentProjectId = new ObjectID(OTHER_PROJECT_ID);
-    const frame: { setIsQuickstart: MockFunction } = {
-      setIsQuickstart: getJestMockFunction(),
-    };
-
-    await act(async () => {
-      render(<FramedPage frame={frame} />);
-    });
-    await waitFor(() => {
-      expect(homeMode()).toBe(HomeMode.Quickstart);
-    });
-    expect(frame.setIsQuickstart).toHaveBeenLastCalledWith(true);
-
-    welcomePostMock.mockResolvedValue({
-      ...newProjectAnswer(),
-      isHiddenForMe: true,
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("getting-started-dismiss"));
-    });
-    await waitFor(() => {
-      expect(homeMode()).toBe(HomeMode.Overview);
-    });
-    expect(frame.setIsQuickstart).toHaveBeenLastCalledWith(false);
-  });
-
-  test("a project in use never centres the page, and leaving Home gives the frame its width back", async () => {
-    const frame: { setIsQuickstart: MockFunction } = {
-      setIsQuickstart: getJestMockFunction(),
-    };
     let result: RenderResult | null = null;
 
-    await act(async () => {
-      result = render(<FramedPage frame={frame} />);
-    });
-    await waitFor(() => {
-      expect(homeMode()).toBe(HomeMode.Overview);
-    });
-    expect(frame.setIsQuickstart).not.toHaveBeenCalledWith(true);
-
-    frame.setIsQuickstart.mockClear();
-    act(() => {
-      result!.unmount();
-    });
-    expect(frame.setIsQuickstart).toHaveBeenCalledWith(false);
-  });
-
-  test("Home's frame centres the page, title and trail over the quickstart, only while Home says so", async () => {
-    let setFromHome: ((isQuickstart: boolean) => void) | null = null;
-
-    const Inside: () => React.ReactElement = (): React.ReactElement => {
-      const frame: HomeFrame = useOutletContext<HomeFrame>();
-      setFromHome = frame.setIsQuickstart;
-      return <div data-testid="inside-home" />;
-    };
-
-    let result: RenderResult | null = null;
     await act(async () => {
       result = render(
         <MemoryRouter>
@@ -1385,35 +1315,55 @@ describe("a brand-new project's quickstart", () => {
                 />
               }
             >
-              <RouterRoute path="*" element={<Inside />} />
+              <RouterRoute
+                path="*"
+                element={
+                  <Home
+                    pageRoute={RouteMap[PageMap.HOME] as Route}
+                    currentProject={PROJECT}
+                    hasPaymentMethod={true}
+                    projects={[PROJECT]}
+                    isLoadingProjects={false}
+                  />
+                }
+              />
             </RouterRoute>
           </Routes>
         </MemoryRouter>,
       );
     });
 
+    await waitFor(() => {
+      expect(homeMode()).toBe(HomeMode.Quickstart);
+    });
+
     const page: () => Element = (): Element => {
       return result!.container.firstElementChild!;
     };
 
-    // The page's whole width, as any page's.
+    // Quickstart uses full page width (breadcrumbs and title flush left).
+    expect(page().className).toContain("max-w-full");
     expect(page().className).not.toContain("mx-auto");
+    expect(page().className).not.toContain("max-w-7xl");
     expect(
-      within(page() as HTMLElement).getByTestId("inside-home"),
+      within(page() as HTMLElement).getByTestId("getting-started"),
     ).toBeVisible();
 
-    act(() => {
-      setFromHome!(true);
+    welcomePostMock.mockResolvedValue({
+      ...newProjectAnswer(),
+      isHiddenForMe: true,
     });
-    expect(page().className).toBe(HOME_QUICKSTART_PAGE_CLASS_NAME);
-    expect(HOME_QUICKSTART_PAGE_CLASS_NAME).toBe(GUIDED_SETUP_PAGE_CLASS_NAME);
-    expect(page().className).toContain("mx-auto");
-    expect(page().className).toContain("max-w-7xl");
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("getting-started-dismiss"));
+    });
+    await waitFor(() => {
+      expect(homeMode()).toBe(HomeMode.Overview);
+    });
 
-    act(() => {
-      setFromHome!(false);
-    });
+    // Overview keeps the exact same full-width container (no jump).
+    expect(page().className).toContain("max-w-full");
     expect(page().className).not.toContain("mx-auto");
+    expect(page().className).not.toContain("max-w-7xl");
   });
 
   test("Show it, on that line, makes Home the quickstart again", async () => {
@@ -1486,8 +1436,9 @@ describe("a brand-new project's quickstart", () => {
       expect(screen.getByTestId("getting-started")).toBeVisible();
     });
     // A card among the others: as wide as they are.
+    expect(screen.getByTestId("getting-started").className).toContain("w-full");
     expect(screen.getByTestId("getting-started").className).not.toContain(
-      QUICKSTART_MAX_WIDTH_CLASS_NAME,
+      "max-w-7xl",
     );
     // Where the Welcome card always was: under the headline.
     expect(
@@ -1842,7 +1793,10 @@ describe("a project whose first steps are done", () => {
     ).toBeTruthy();
     // As wide as the cards around it.
     expect(screen.getByTestId("welcome-more").className).not.toContain(
-      QUICKSTART_MAX_WIDTH_CLASS_NAME,
+      "max-w-7xl",
+    );
+    expect(screen.getByTestId("welcome-more").className).not.toContain(
+      "mx-auto",
     );
     expect(screen.getByTestId("welcome-more")).toHaveTextContent(
       "Publish a status page",
@@ -1906,5 +1860,85 @@ describe("what may be created", () => {
 
     expect(screen.getByTestId("home-search")).toBeVisible();
     expect(screen.queryByTestId("home-quick-actions")).toBeNull();
+  });
+});
+
+describe("product-aware Home for non-monitor projects (#11668)", () => {
+  afterEach(() => {
+    ProjectProducts.reset();
+  });
+
+  test("a project with Kubernetes and Logs active and zero synthetic monitors shows Operational, All Clear, and dynamic resources", async () => {
+    const k8sOnly: ProjectData = newProject();
+    k8sOnly.counts.set(KubernetesCluster, 2);
+    projects.set(PROJECT_ID, k8sOnly);
+
+    ProjectProducts.setAnswer(PROJECT_ID, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: {
+        [ProductKey.Kubernetes]: ProductUsage.InUse,
+        [ProductKey.Logs]: ProductUsage.InUse,
+        [ProductKey.Monitors]: ProductUsage.NotSetUp,
+      },
+    });
+
+    await renderHome();
+
+    expect(screen.getByTestId("home-project-health")).toHaveAttribute(
+      "data-health",
+      "operational",
+    );
+    expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
+      "All systems operational",
+    );
+    expect(screen.getByTestId("home-health-summary")).toHaveTextContent(
+      "2 active products are running, and there are no open incidents, alerts, or issues.",
+    );
+    expect(screen.getByTestId("home-attention-empty")).toHaveAttribute(
+      "data-state",
+      "all-clear",
+    );
+    expect(screen.getByTestId("home-resource-kubernetes")).toHaveTextContent(
+      "Kubernetes2",
+    );
+    expect(screen.getByTestId("home-resource-logs-active")).toHaveTextContent(
+      "Active",
+    );
+  });
+
+  test("an active Exceptions product with unresolved exceptions surfaces them in Needs Attention and the health verdict", async () => {
+    const excProject: ProjectData = newProject();
+    excProject.exceptions = [
+      Object.assign(new TelemetryException(), {
+        _id: "65f000000000000000090001",
+        exceptionType: "ReferenceError",
+        message: "checkoutSession is not defined",
+        occuranceCount: 15,
+        unhandled: true,
+        lastSeenAt: new Date(),
+      }),
+    ];
+    projects.set(PROJECT_ID, excProject);
+
+    ProjectProducts.setAnswer(PROJECT_ID, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: {
+        [ProductKey.Exceptions]: ProductUsage.InUse,
+        [ProductKey.Monitors]: ProductUsage.NotSetUp,
+      },
+    });
+
+    await renderHome();
+
+    expect(screen.getByTestId("home-project-health")).toHaveAttribute(
+      "data-health",
+      "needs-attention",
+    );
+    expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
+      "1 issue needs attention",
+    );
+    expect(
+      screen.getByTestId("home-attention-group-exceptions"),
+    ).toHaveTextContent("ReferenceError");
   });
 });

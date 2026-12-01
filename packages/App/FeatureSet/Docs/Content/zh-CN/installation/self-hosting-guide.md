@@ -73,6 +73,7 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 已经在用反向代理，例如 Caddy、Nginx 或负载均衡器？保持 `PROVISION_SSL=false`，设置 `HTTP_PROTOCOL=https` 和 `TRUSTED_PROXY_HOPS=2`，并参见[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理)。

@@ -9,6 +9,7 @@ import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Detail cards (CardModelDetail -> ModelDetail -> Detail) in real Chromium,
@@ -360,8 +361,10 @@ async function expectFieldsUnderTitle(
   card: Locator,
   where: string,
 ): Promise<void> {
-  const title: Box = await box(card.getByTestId("card-details-heading"));
-  const firstField: Box = await box(card.getByTestId("detail-field").first());
+  const [title, firstField] = (await boxesInOneFrame([
+    card.getByTestId("card-details-heading"),
+    card.getByTestId("detail-field").first(),
+  ])) as [FrameBox, FrameBox];
 
   expect(Math.abs(firstField.x - title.x), where).toBeLessThanOrEqual(1);
 }
@@ -526,20 +529,22 @@ test.describe("the maintainer's screenshot: User Settings > Profile", () => {
     const card: Locator = cardTitled(page, "Basic Info");
     const fields: Array<FieldMeasure> = await measureFields(card);
 
-    expect(rowsOf(fields)).toHaveLength(4);
+    expect(rowsOf(fields)).toHaveLength(5);
     expect(
       fields.map((field: FieldMeasure): number => {
         return field.borderTop;
       }),
-    ).toEqual([0, 1, 1, 1]);
+    ).toEqual([0, 1, 1, 1, 1]);
 
     await expectAlignedRows(card, "profile at 390");
     await expectFieldsUnderTitle(card, "profile at 390");
     await expectNothingRunsOff(page, "profile at 390");
 
     // The rule under the header meets the card's edges, no further.
-    const cardBox: Box = await box(card);
-    const body: Box = await box(card.getByTestId("card-model-detail-body"));
+    const [cardBox, body] = (await boxesInOneFrame([
+      card,
+      card.getByTestId("card-model-detail-body"),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(body.x - (cardBox.x + 1))).toBeLessThanOrEqual(1);
     expect(
       Math.abs(body.x + body.width - (cardBox.x + cardBox.width - 1)),
@@ -859,8 +864,10 @@ test.describe("values", () => {
       }
 
       // Inside their column.
-      const cell: Box = await box(labels);
-      const rowBox: Box = await box(row);
+      const [cell, rowBox] = (await boxesInOneFrame([labels, row])) as [
+        FrameBox,
+        FrameBox,
+      ];
       expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(
         cell.x + cell.width + 0.5,
       );
@@ -946,8 +953,10 @@ test.describe("values", () => {
     const description: Locator = card
       .getByTestId("detail-field")
       .filter({ hasText: "Description" });
-    const valueBox: Box = await box(description.getByTestId("detail-value"));
-    const firstParagraph: Box = await box(description.locator("p").first());
+    const [valueBox, firstParagraph] = (await boxesInOneFrame([
+      description.getByTestId("detail-value"),
+      description.locator("p").first(),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(firstParagraph.y - valueBox.y)).toBeLessThanOrEqual(1);
   });
 });
@@ -977,8 +986,10 @@ test.describe("the card's header", () => {
     // A real button: a border, and the height of Edit beside it.
     await expect(more).toHaveCSS("border-top-width", "1px");
     await expect(more).toHaveCSS("border-top-style", "solid");
-    const editBox: Box = await box(edit);
-    const moreBox: Box = await box(more);
+    const [editBox, moreBox] = (await boxesInOneFrame([edit, more])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(Math.abs(editBox.height - moreBox.height)).toBeLessThanOrEqual(1);
     expect(Math.abs(editBox.y - moreBox.y)).toBeLessThanOrEqual(1);
     expect(moreBox.x).toBeGreaterThan(editBox.x + editBox.width);
@@ -1027,8 +1038,10 @@ test.describe("the card's header", () => {
       .getByRole("button", { name: "Edit Status Page" });
 
     await expect(more).toBeVisible();
-    const editBox: Box = await box(edit);
-    const moreBox: Box = await box(more);
+    const [editBox, moreBox] = (await boxesInOneFrame([edit, more])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(Math.abs(editBox.height - moreBox.height)).toBeLessThanOrEqual(1);
 
     const cardBox: Box = await box(card);
@@ -1083,8 +1096,8 @@ test.describe("loading and failing", () => {
     await expect(skeleton).toBeVisible();
     await expect(skeleton).toHaveAttribute("role", "status");
     await expect(skeleton).toHaveAttribute("aria-label", "Loading");
-    // A cell for each of its fields: Name, Email, Timezone and Language.
-    await expect(skeleton.getByTestId("detail-skeleton-cell")).toHaveCount(4);
+    // A cell for each of its fields: Name, Email, Timezone, Time Format and Language.
+    await expect(skeleton.getByTestId("detail-skeleton-cell")).toHaveCount(5);
     await expect(card.getByTestId("bar-loader")).toHaveCount(0);
 
     const loadingHeight: number = (await box(card)).height;
@@ -1255,10 +1268,10 @@ test.describe("other pages built on detail cards", () => {
         fieldsCard,
         `status page custom fields at ${width}`,
       );
-      const fieldsCardBox: Box = await box(fieldsCard);
-      const fieldsBody: Box = await box(
+      const [fieldsCardBox, fieldsBody] = (await boxesInOneFrame([
+        fieldsCard,
         fieldsCard.getByTestId("custom-fields-detail-body"),
-      );
+      ])) as [FrameBox, FrameBox];
       expect(
         Math.abs(fieldsBody.x - (fieldsCardBox.x + 1)),
         `the rule's start at ${width}`,
@@ -1528,24 +1541,26 @@ test.describe("rows of cards", () => {
     await open(page, CARD_ROWS, 1280);
 
     // The detail card beside nine rows: one height, on one line.
-    const detail: Box = await box(cardTitled(page, "A detail card"));
-    const beside: Box = await box(cardTitled(page, "Beside it"));
+    const [detail, beside] = (await boxesInOneFrame([
+      cardTitled(page, "A detail card"),
+      cardTitled(page, "Beside it"),
+    ])) as [FrameBox, FrameBox];
     expect(Math.round(detail.height)).toBe(Math.round(beside.height));
     expect(Math.round(detail.y)).toBe(Math.round(beside.y));
     // Its fields start under its header, as the rows beside it do.
-    const field: Box = await box(
+    const [field, row] = (await boxesInOneFrame([
       cardTitled(page, "A detail card").getByTestId("detail-field").first(),
-    );
-    const row: Box = await box(
       cardTitled(page, "Beside it").getByTestId("card-rows-list"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(field.y - row.y)).toBeLessThanOrEqual(30);
 
     // Nothing to list: the sentence in the middle of the card's room, across and down.
     const empty: Locator = cardTitled(page, "Top detections");
-    const card: Box = await box(empty);
-    const header: Box = await box(empty.getByTestId("card-header"));
-    const words: Box = await box(page.getByTestId("rows-nothing-sentence"));
+    const [card, header, words] = (await boxesInOneFrame([
+      empty,
+      empty.getByTestId("card-header"),
+      page.getByTestId("rows-nothing-sentence"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     const room: number = (header.y + header.height + card.y + card.height) / 2;
     expect(Math.abs(words.y + words.height / 2 - room)).toBeLessThanOrEqual(24);
     expect(

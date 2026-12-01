@@ -1,4 +1,11 @@
-{{- if and $.Values.worker.enabled (not $.Values.deployment.disableDeployments) }}
+{{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $.Values)) "true" }}
+{{- if and $workerEnabled (not $.Values.deployment.disableDeployments) }}
+{{- $workerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "worker" "Configured" $.Values.worker.resources) | fromYaml }}
+{{- $workerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.worker.extraVolumes) }}
+{{- $workerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.worker.extraVolumeMounts) }}
+{{- $workerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.worker.extraEnv) }}
+{{- $workerHpaActive := and (not $.Values.worker.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.worker.autoscaling)) "true") }}
+{{- $workerKedaActive := and (not $.Values.worker.disableAutoscaler) $.Values.keda.enabled $.Values.worker.keda.enabled }}
 # OneUptime worker Deployment
 #
 # Runs the SAME image as `app` (App/Index.ts) but as the "worker" role: it
@@ -25,14 +32,8 @@ spec:
   selector:
     matchLabels:
       app: {{ printf "%s-%s" $.Release.Name "worker"  }}
-  {{- if not (and $.Values.keda.enabled $.Values.worker.keda.enabled) }}
-  {{- if and $.Values.worker (hasKey $.Values.worker "replicaCount") (ne $.Values.worker.replicaCount nil) }}
-  replicas: {{ $.Values.worker.replicaCount }}
-  {{- else }}
-  {{- if or (not (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.worker.autoscaling)) "true")) ($.Values.worker.disableAutoscaler) }}
-  replicas: {{ $.Values.deployment.replicaCount }}
-  {{- end }}
-  {{- end }}
+  {{- if not (or $workerHpaActive $workerKedaActive) }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "worker" "Configured" $.Values.worker.replicaCount "StockDefault" 1 "Fallback" $.Values.deployment.replicaCount) }}
   {{- end }}
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
@@ -44,6 +45,7 @@ spec:
         {{- end }}
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.worker.terminationGracePeriodSeconds "Default" 90) }}
       {{- with (include "oneuptime.serviceAccountName" $) }}
       serviceAccountName: {{ . | quote }}
       {{- end }}
@@ -74,9 +76,9 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.worker.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      {{- with (default $.Values.extraVolumes $.Values.worker.extraVolumes) }}
+      {{- if $workerExtraVolumes }}
       volumes:
-        {{- toYaml . | nindent 8 }}
+        {{- $workerExtraVolumes | nindent 8 }}
       {{- end }}
       initContainers:
         # The worker connects to PostgreSQL as it starts: wait for it here
@@ -86,6 +88,7 @@ spec:
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "worker" "ImageName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "worker"  }}
+          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $.Values.worker.preStopSleepSeconds "DefaultSeconds" 0) | nindent 10 }}
           {{- if $.Values.startupProbe.enabled }}
           # Startup probe
           startupProbe:
@@ -93,6 +96,7 @@ spec:
               path: /status/live
               port: {{ $.Values.worker.ports.http }}
             periodSeconds: {{ $.Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.startupProbe.timeoutSeconds | default 5 }}
             failureThreshold: {{ $.Values.startupProbe.failureThreshold }}
           {{- end }}
           {{- if $.Values.livenessProbe.enabled }}
@@ -104,9 +108,10 @@ spec:
             periodSeconds: {{ $.Values.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ $.Values.livenessProbe.timeoutSeconds }}
             initialDelaySeconds: {{ $.Values.livenessProbe.initialDelaySeconds }}
+            failureThreshold: {{ $.Values.livenessProbe.failureThreshold | default 3 }}
           {{- end }}
           {{- if $.Values.readinessProbe.enabled }}
-          # Readyness Probe
+          # Readiness Probe
           readinessProbe:
             httpGet:
               path: /status/ready
@@ -114,6 +119,7 @@ spec:
             periodSeconds: {{ $.Values.readinessProbe.periodSeconds }}
             initialDelaySeconds: {{ $.Values.readinessProbe.initialDelaySeconds }}
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
           {{- if $.Values.worker.containerSecurityContext }}
           securityContext:
@@ -124,9 +130,9 @@ spec:
           {{- end }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            {{- include "oneuptime.env.common" . | nindent 12 }}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WorkerConcurrency" $.Values.worker.workerConcurrency) | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "worker")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" ($.Values.worker.databaseMaxOpenConnections | default $.Values.deployment.databaseMaxOpenConnections)) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.worker.databaseMaxOpenConnections))) | nindent 12 }}
             {{- if (($.Values.enterpriseMarketplace).provider) }}
             {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" true) | nindent 12 }}
             {{- end }}
@@ -185,20 +191,21 @@ spec:
               value: {{ $.Values.worker.clickhouseIngestMaxOpenConnections | default ($.Values.worker.clickhouseMaxOpenConnections | default 100) | squote }}
             {{- include "oneuptime.env.telemetryWriterUrl" . | nindent 12 }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
-            {{- with (default $.Values.extraEnv $.Values.worker.extraEnv) }}
-            {{- toYaml . | nindent 12 }}
+            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.worker.nodeMaxHeapMb "Resources" $workerEffResources) | nindent 12 }}
+            {{- if $workerExtraEnv }}
+            {{- $workerExtraEnv | nindent 12 }}
             {{- end }}
-          {{- with (default $.Values.extraVolumeMounts $.Values.worker.extraVolumeMounts) }}
+          {{- if $workerExtraVolumeMounts }}
           volumeMounts:
-            {{- toYaml . | nindent 12 }}
+            {{- $workerExtraVolumeMounts | nindent 12 }}
           {{- end }}
           ports:
             - containerPort: {{ $.Values.worker.ports.http }}
               protocol: TCP
               name: http
-          {{- if $.Values.worker.resources }}
+          {{- if $workerEffResources }}
           resources:
-            {{- toYaml $.Values.worker.resources | nindent 12 }}
+            {{- toYaml $workerEffResources | nindent 12 }}
           {{- end }}
       restartPolicy: {{ $.Values.image.restartPolicy }}
 
@@ -212,7 +219,7 @@ spec:
 ---
 {{- end }}
 
-{{- if and $.Values.worker.enabled (not $.Values.deployment.disableDeployments) }}
+{{- if and $workerEnabled (not $.Values.deployment.disableDeployments) }}
 # OneUptime worker Service (ClusterIP, http only — for health probes and the
 # KEDA /metrics/queue-size endpoint; no gRPC and no external ingress).
 {{- $workerPorts := dict "http" $.Values.worker.ports.http -}}
@@ -221,7 +228,7 @@ spec:
 ---
 {{- end }}
 
-{{- if and $.Values.worker.enabled (not $.Values.deployment.disableDeployments) }}
+{{- if and $workerEnabled (not $.Values.deployment.disableDeployments) }}
 # OneUptime worker PodDisruptionBudget
 {{- include "oneuptime.pdb" (dict "ServiceName" "worker" "Override" $.Values.worker.podDisruptionBudget "Release" $.Release "Values" $.Values) }}
 {{- end }}

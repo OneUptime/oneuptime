@@ -15,6 +15,7 @@ import LLMService, {
 import LLMCallTelemetry from "../Utils/LLM/LLMCallTelemetry";
 import LLMPromptCacheKey from "../Utils/LLM/LLMPromptCacheKey";
 import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import { Attributes, Span, trace } from "@opentelemetry/api";
 import LlmProvider from "../../Models/DatabaseModels/LlmProvider";
 import LlmLog from "../../Models/DatabaseModels/LlmLog";
@@ -413,9 +414,9 @@ export const AI_IMPORT_QUERY_CONVERSION_FEATURE: string =
  * Without them, the first deploy day hands every project a second full budget.
  *
  * SAFE TO DELETE once no LlmLog row carries an old label. Retention is the
- * clock: LlmLogService hard-deletes rows older than 3 days by createdAt — but
+ * clock: LlmLogService hard-deletes rows older than 30 days by createdAt — but
  * ONLY when billing is enabled. So on OneUptime cloud these entries are dead
- * weight 3 days after the deploy; on a self-hosted instance (no billing, no
+ * weight 30 days after the deploy; on a self-hosted instance (no billing, no
  * retention sweep) LlmLog rows live forever, so they must stay until the
  * backfill migration has demonstrably rewritten every row.
  *
@@ -1628,6 +1629,13 @@ export class Service extends BaseService {
           alreadyTold: project!.lowAiBalanceNotificationSentToOwners,
         });
 
+        this.recordGenAiMetrics({
+          provider: String(llmProvider.llmType),
+          model: llmProvider.modelName,
+          outcome: "insufficient_balance",
+          durationMs: logEntry.durationMs || 0,
+        });
+
         throw new BadDataException(PROJECT_AI_CREDITS_USED_UP_MESSAGE);
       }
     }
@@ -1671,6 +1679,13 @@ export class Service extends BaseService {
         projectDailyLimit,
       );
 
+      this.recordGenAiMetrics({
+        provider: String(llmProvider.llmType),
+        model: llmProvider.modelName,
+        outcome: "budget_exceeded",
+        durationMs: logEntry.durationMs || 0,
+      });
+
       throw new BadDataException(limitMessage);
     }
 
@@ -1712,6 +1727,13 @@ export class Service extends BaseService {
         await LlmLogService.create({
           data: logEntry,
           props: { isRoot: true },
+        });
+
+        this.recordGenAiMetrics({
+          provider: String(llmProvider.llmType),
+          model: llmProvider.modelName,
+          outcome: "budget_exceeded",
+          durationMs: logEntry.durationMs || 0,
         });
 
         throw new BadDataException(budgetMessage);
@@ -1906,6 +1928,14 @@ export class Service extends BaseService {
         props: { isRoot: true },
       });
 
+      this.recordGenAiMetrics({
+        provider: String(llmConfig.llmType),
+        model: response.modelName || llmConfig.modelName,
+        outcome: "success",
+        durationMs: logEntry.durationMs || 0,
+        usage: response.usage,
+      });
+
       return {
         content: response.content,
         toolCalls: response.toolCalls,
@@ -1914,12 +1944,19 @@ export class Service extends BaseService {
         llmLog: savedLog,
       };
     } catch (error) {
-      const rawErrorMessage: string =
-        error instanceof Error ? error.message : String(error);
+      /*
+       * Keep no provider error details when the caller asked not to; for all
+       * other callers, keep only a safe first line with no quoted text so a
+       * provider echoing the prompt never lands in LlmLog, which every member
+       * of the project can read (#10457).
+       */
       const errorMessage: string =
         request.storeErrorDetails === false
           ? LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS
-          : rawErrorMessage;
+          : LLMService.formatProviderErrorForLog(
+              error,
+              LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS,
+            );
 
       /*
        * Log the error without persisting private provider details when asked.
@@ -1943,6 +1980,13 @@ export class Service extends BaseService {
         return LLMCallTelemetry.getFailureAttributes(error);
       });
 
+      this.recordGenAiMetrics({
+        provider: String(llmProvider.llmType),
+        model: llmProvider.modelName,
+        outcome: "error",
+        durationMs: logEntry.durationMs || 0,
+      });
+
       await LlmLogService.create({
         data: logEntry,
         props: { isRoot: true },
@@ -1953,6 +1997,105 @@ export class Service extends BaseService {
       }
 
       throw error;
+    }
+  }
+
+  private recordGenAiMetrics(data: {
+    provider: string;
+    model?: string | undefined;
+    outcome: "success" | "error" | "budget_exceeded" | "insufficient_balance";
+    durationMs: number;
+    usage?:
+      | {
+          promptTokens?: number | undefined;
+          completionTokens?: number | undefined;
+          totalTokens?: number | undefined;
+          cachedInputTokens?: number | undefined;
+          cacheCreationTokens?: number | undefined;
+        }
+      | undefined;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const rawModel: string = (data.model || "unknown").trim() || "unknown";
+      const model: string =
+        rawModel.length > 64 ? rawModel.slice(0, 64) : rawModel;
+      const baseAttrs: Record<string, string> = {
+        "gen_ai.provider.name": data.provider || "unknown",
+        "gen_ai.request.model": model,
+        "gen_ai.operation.name": "chat",
+        outcome: data.outcome,
+      };
+
+      if (typeof AppMetrics.getGenAiOperationCounter === "function") {
+        AppMetrics.getGenAiOperationCounter().add(1, baseAttrs);
+      }
+
+      if (
+        (data.outcome === "success" || data.outcome === "error") &&
+        typeof AppMetrics.getGenAiOperationDuration === "function"
+      ) {
+        AppMetrics.getGenAiOperationDuration().record(
+          Math.max(0, data.durationMs),
+          baseAttrs,
+        );
+      }
+
+      if (
+        data.usage &&
+        typeof AppMetrics.getGenAiTokenUsageCounter === "function"
+      ) {
+        const tokenCounter: ReturnType<
+          typeof AppMetrics.getGenAiTokenUsageCounter
+        > = AppMetrics.getGenAiTokenUsageCounter();
+        const tokenBase: Record<string, string> = {
+          "gen_ai.provider.name": data.provider || "unknown",
+          "gen_ai.request.model": model,
+        };
+
+        const inputTokens: number =
+          data.usage.promptTokens ??
+          Math.max(
+            0,
+            (data.usage.totalTokens || 0) - (data.usage.completionTokens || 0),
+          );
+        const outputTokens: number = data.usage.completionTokens || 0;
+        const cacheReadTokens: number = data.usage.cachedInputTokens || 0;
+        const cacheCreationTokens: number = data.usage.cacheCreationTokens || 0;
+
+        if (inputTokens > 0) {
+          tokenCounter.add(inputTokens, {
+            ...tokenBase,
+            "gen_ai.token.type": "input",
+          });
+        }
+        if (outputTokens > 0) {
+          tokenCounter.add(outputTokens, {
+            ...tokenBase,
+            "gen_ai.token.type": "output",
+          });
+        }
+        if (cacheReadTokens > 0) {
+          tokenCounter.add(cacheReadTokens, {
+            ...tokenBase,
+            "gen_ai.token.type": "cache_read",
+          });
+        }
+        if (cacheCreationTokens > 0) {
+          tokenCounter.add(cacheCreationTokens, {
+            ...tokenBase,
+            "gen_ai.token.type": "cache_creation",
+          });
+        }
+      }
+    } catch {
+      // Metrics must never fail LLM calls.
     }
   }
 

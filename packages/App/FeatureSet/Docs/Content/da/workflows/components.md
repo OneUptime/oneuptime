@@ -27,6 +27,7 @@ Du får sjældent brug for at have den åben, mens du bygger. Hver bloks indstil
 | Vente før den næste blok                                      | [Sleep](#sleep)                                                   |
 | Starte en anden arbejdsgang                                      | [Execute Workflow](#execute-workflow)                             |
 | Vedhæfte de billeder, en posts Markdown viser, til en e-mail | [Hent filer fra Markdown](#get-files-from-markdown) |
+| Vedhæfte en notes vedhæftninger eller en posts brugerdefinerede filfelter til en e-mail | [Hent vedhæftninger fra post](#get-attachments-from-record) |
 | Læse eller ændre hændelser, monitorer og andre poster         | [OneUptime-datakomponenter](#oneuptime-datakomponenter)           |
 | Åbne, kvittere for og løse hændelser eller advarsler for et andet værktøjs problemer | [Hændelser og advarsler fra andre værktøjer](#hændelser-og-advarsler-fra-andre-værktøjer) |
 | Kvittere for eller lukke et Zabbix-problem                    | [Zabbix](#zabbix)                                                 |
@@ -62,6 +63,8 @@ Lav en HTTP-forespørgsel til enhver URL. Der er én blok pr. metode: **API-kald
 | **Anmodningsheadere** | Headere, der skal sendes med, som en API-nøgle. Under **Flere felter**. Deres værdier er skjult i kørslens log.                      |
 | **Tillad selvsignerede certifikater** | Under **Flere felter**, slået fra som standard. Når den er slået til, tager blokken ethvert certifikat, serveren viser, så et selvsigneret virker, men den kontrollerer hverken værtsnavnet eller gyldighedsdatoerne, og alle på netværksstien kan læse forespørgslen, headere inklusive, og ændre svaret. |
 | **CA-certifikat** | Under **Flere felter**, så længe **Tillad selvsignerede certifikater** er slået fra. Certifikatet, i PEM, fra den CA, der har signeret serverens certifikat, eller serverens eget, når det er selvsigneret. Blokken stoler så kun på det certifikat og kontrollerer stadig værtsnavnet og gyldighedsdatoerne. |
+| **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
+| **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
 | Udgang      | Hvornår                                                                                        |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -107,8 +110,11 @@ Post en besked i en Slack-kanal via en indgående webhook.
 
 | Indstilling                    | Hvad den gør                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Tilsluttet Slack-kanal** | Valgfri. En kanal fra dit tilsluttede Slack-arbejdsområde eller et kanalnavn eller ID. Lad feltet stå tomt for at bruge en Slack Incoming Webhook URL nedenfor. |
 | **URL til indgående webhook for Slack** | Webhooken for den kanal, der skal postes i. Den skal begynde med `https://hooks.slack.com/services/`. Slacks vejledning til at [oprette en](https://api.slack.com/messaging/webhooks) tager et par minutter. |
 | **Beskedtekst**               | Teksten, der skal sendes. Den sendes præcis, som du skriver den, så brug Slacks egen formatering: `*bold*`, `_italic_`, `~strikethrough~` og `<https://example.com|a link>`. En tekst, der er længere end én Slack-sektion (3.000 tegn), sendes som flere; ud over ti sektioner afkortes den og slutter med "… (truncated — see OneUptime for the full text)". |
+| **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
+| **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
 **Succes** udløses, når Slack tog imod beskeden, og **Fejl**, når Slack afviste den, med Slacks årsag i **Fejl**. Disse blokke poster gennem webhooken i deres indstillinger, ikke gennem dit projekts Slack-forbindelse.
 
@@ -118,8 +124,12 @@ Post en besked i en Microsoft Teams-kanal. Blokken hedder **Send besked til Team
 
 | Indstilling                    | Hvad den gør                                                                                                                                                                                                                                  |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tilsluttet Teams-team** | Valgfri. Et team fra dit tilsluttede Microsoft Teams-arbejdsområde eller et team-ID, som bruges sammen med en tilsluttet Teams-kanal. |
+| **Tilsluttet Teams-kanal** | Valgfri. En kanal fra dit tilsluttede Microsoft Teams-arbejdsområde eller et kanalnavn eller ID. Lad feltet stå tomt for at bruge en Teams Incoming Webhook URL nedenfor. |
 | **Teams-webhook-URL til indgående beskeder** | Kanalens webhook, der skal postes til, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts vejledning viser, hvordan du [opretter en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Beskedtekst**               | Teksten, der skal sendes. En besked, der er større, end en indgående webhook tager imod (cirka 12.000 tegn, målt som den sendes), afkortes og slutter med "… (truncated — see OneUptime for the full text)".                                    |
+| **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
+| **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
 ## Discord
 
@@ -129,6 +139,8 @@ Post en besked i en Discord-kanal via en indgående webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord-webhook-URL til indgående beskeder** | Kanalens webhook, en `https`-URL på `discord.com` eller `discordapp.com`.                                                                          |
 | **Beskedtekst**                 | Teksten, der skal sendes. En besked på mere end 2.000 tegn, Discords grænse, afkortes og slutter med "… (truncated — see OneUptime for the full text)". |
+| **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
+| **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
 ## Telegram
 
@@ -420,7 +432,7 @@ Den returnerer:
 - **Antal**: hvor mange billeder **Filer** indeholder.
 - **Udeladt**: de filer, Markdown viser, som ikke er i **Filer**, hver med sit `name`, sine `urls`, sine `fields`, en `reason` og en `message`, der siger hvorfor.
 
-**Filer** indeholder billedernes data, så kørslens log skjuler det og viser **Antal** og **Udeladt** i stedet. En senere blok, der får billederne, skriver det, den får, i sin egen post i loggen.
+**Filer** indeholder billedernes data, så kørslens log skjuler det og viser **Antal** og **Udeladt** i stedet. En senere blok, der får billederne, viser dem også skjult, i det, den modtog, og i det, den returnerede (se [Kørsler](/docs/workflows/runs-and-logs#fanen-trin)).
 
 ### Hvilke billeder den udleverer
 
@@ -525,6 +537,61 @@ Microsoft Graph svarer `202 Accepted`, og blokken tager **Succes**.
 :::
 
 Microsoft Graph tager imod en vedhæftning på op til 3 MB i en besked, der sendes til den på denne måde. Et større billede kræver en uploadsession eller et link i stedet for billedet. En posts billeder kan også læses med en API-nøgle uden for en arbejdsgang: se [Billeder i en posts Markdown](/docs/api-reference/api-reference#billeder-i-en-posts-markdown).
+
+## Get Attachments From Record
+
+Læser de filer, en post indeholder, med hver fils navn, type og data: en notes vedhæftninger, en hændelses postmortem-vedhæftninger, en meddelelses vedhæftninger og filerne i postens brugerdefinerede felter af typen **Fil** og **Flere filer**. Brug det til at vedhæfte dem en e-mail. For også at vedhæfte de billeder, en posts Markdown viser, skal du tilføje [Hent filer fra Markdown](#get-files-from-markdown) for den samme post.
+
+| Indstilling | Hvad den gør |
+| --- | --- |
+| **Posttype** | Den slags post, der indeholder filerne: en hændelse, en hændelses interne eller offentlige note, en advarsel, en vedligeholdelseshændelse og mere. |
+| **Post-id** | Den post, der læses, som regel den, der startede arbejdsgangen, som i `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
+
+| Udgang | Hvornår |
+| --- | --- |
+| **Succes** | Posten blev læst, uanset om den indeholder filer. |
+| **Fejl** | Posten kunne ikke læses: Den findes ikke, eller arbejdsgangen må ikke læse den. **Fejl** siger hvorfor. |
+
+Den returnerer:
+
+- **Filer**: hver fil, først postens egne vedhæftninger, derefter dens brugerdefinerede filfelter i den rækkefølge, de blev oprettet, med:
+  - `name`: filens navn, som den blev uploadet;
+  - `mimeType`: dens type, som `application/pdf` eller `image/png`;
+  - `sizeInBytes`: dens størrelse i byte;
+  - `base64`: filens data;
+  - `contentId`: et ID til filen i en e-mail, det samme for den samme fil, uanset hvilken post der indeholder den;
+  - `fields`: hvor posten har den: `attachments`, `postmortemAttachments` eller navnet på et brugerdefineret felt.
+- **Antal**: hvor mange filer **Filer** indeholder.
+- **Udeladt**: de filer, posten indeholder, som ikke er i **Filer**, hver med sit `name`, sine `fields`, en `reason` og en `message`, der siger hvorfor.
+
+**Filer** indeholder filernes data, så kørslens log skjuler det og viser **Antal** og **Udeladt** i stedet, og en senere blok, der får filerne, viser dem også skjult.
+
+### Hvilke filer den udleverer
+
+Blokken læser posten, som en Find One-blok gør, som arbejdsgangen: i arbejdsgangens eget projekt, aldrig en privat hændelse, advarsel eller episode, og kun det, arbejdsgangens rettigheder lader den læse. En post, den ikke må læse, tager **Fejl**, ligesom en, der ikke findes. En rolle under "Kør som", der må læse hændelser, men ikke deres interne noter, kan ikke læse en notes vedhæftninger.
+
+Den udleverer kun:
+
+- filer, posten indeholder nu: dens egne vedhæftninger og filerne i dens brugerdefinerede felter af typen **Fil** og **Flere filer**. Et brugerdefineret tekstfelt læses ikke. For at vedhæfte filerne fra en hændelses noter skal du læse hver note: Blokken læser ikke de poster, der hører under en anden;
+- filer fra postens eget projekt. En fil fra et andet projekt står under **Udeladt** som ikke fundet;
+- dokumenter, regneark, præsentationer, billeder, tekst- og datafiler, arkiver og pakkeoptagelser: de slags filer, et brugerdefineret felt af typen **Fil** tager imod, hver kontrolleret ud fra det, filen indeholder, og ud fra dens type. En SVG kan indeholde script, så den udelades, og det gør en fil, der kun påstår at være det, dens type siger, også;
+- op til 20 filer og 10 MB i alt, som **Hent filer fra Markdown** gør. Det, der går ud over en grænse, står under **Udeladt** med grunden.
+
+Den kan ikke vise en liste over filer eller læse en ud fra dens ID: Den læser kun det, posten indeholder.
+
+For at vedhæfte filerne til e-mailen sendt med Microsoft Graph i [eksemplet ovenfor](#eksempel-indlejrede-billeder-i-en-e-mail-sendt-med-microsoft-graph) skal du tilføje **Hent vedhæftninger fra post** efter **Hent filer fra Markdown**, tilføje `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` til kodens **Argumenter** og tilføje hver af dem med `isInline: false`:
+
+```javascript title="JavaScript Code"
+for (const file of args.attachments) {
+  attachments.push({
+    "@odata.type": "#microsoft.graph.fileAttachment",
+    name: file.name,
+    contentType: file.mimeType,
+    contentBytes: file.base64,
+    isInline: false,
+  });
+}
+```
 
 ## Hændelser og advarsler fra andre værktøjer
 

@@ -226,7 +226,7 @@ export const MONITORING_RESUMED: string = translationKey(
  * A monitor back in the status of what still pauses it, when the rest lets
  * go of it (MonitorIncidentPause, #11301): an incident declared by hand still
  * open once maintenance is over, or maintenance still in progress once an
- * incident lets go.
+ * incident lets go. Written until #11432; rows from then still read them.
  */
 export const BACK_IN_STATUS_OF_INCIDENT: string = translationKey(
   "Scheduled maintenance is over, and {{incident}} is still open, so the monitor is back in the status the incident puts it in.",
@@ -234,6 +234,25 @@ export const BACK_IN_STATUS_OF_INCIDENT: string = translationKey(
 export const BACK_IN_STATUS_OF_MAINTENANCE: string = translationKey(
   "Scheduled maintenance ({{event}}) is still in progress, so the monitor is back in the status it puts it in.",
 );
+/*
+ * A monitor in the status of what still pauses it (MonitorIncidentPause,
+ * #11432), once something else let go of it or stopped setting a status:
+ * the one incident declared by hand or maintenance event that still sets
+ * one, or, when several still do, the one whose status is the most severe.
+ */
+export const IN_STATUS_OF_PAUSING_INCIDENT: string = translationKey(
+  "{{incident}} is still open, so the monitor is in the status it puts it in.",
+);
+export const IN_STATUS_OF_PAUSING_MAINTENANCE: string = translationKey(
+  "Scheduled maintenance ({{event}}) is still in progress, so the monitor is in the status it puts it in.",
+);
+export const IN_MOST_SEVERE_STATUS_OF_PAUSING_INCIDENT: string = translationKey(
+  "Of what still pauses this monitor, {{incident}} puts it in the most severe status, so the monitor is in that status.",
+);
+export const IN_MOST_SEVERE_STATUS_OF_PAUSING_MAINTENANCE: string =
+  translationKey(
+    "Of what still pauses this monitor, scheduled maintenance ({{event}}) puts it in the most severe status, so the monitor is in that status.",
+  );
 // OpenStackProjectPages writes these two, from here.
 export const OPENSTACK_PROJECT_USES_INCIDENT: string = translationKey(
   "Something this project uses has an incident.",
@@ -309,6 +328,14 @@ const MONITOR_STATUS_NOTES: ReadonlyArray<StatusChangeNote> = [
   { written: MONITORING_RESUMED },
   { written: BACK_IN_STATUS_OF_INCIDENT },
   { written: BACK_IN_STATUS_OF_MAINTENANCE },
+  /*
+   * The maintenance ones before the incident ones: an incident's link could
+   * otherwise be read as "Scheduled maintenance (...)".
+   */
+  { written: IN_STATUS_OF_PAUSING_MAINTENANCE },
+  { written: IN_MOST_SEVERE_STATUS_OF_PAUSING_MAINTENANCE },
+  { written: IN_STATUS_OF_PAUSING_INCIDENT },
+  { written: IN_MOST_SEVERE_STATUS_OF_PAUSING_INCIDENT },
   { written: OPENSTACK_PROJECT_USES_INCIDENT },
   { written: OPENSTACK_PROJECT_USES_BACK },
   {
@@ -583,6 +610,75 @@ const MONITOR_CRITERIA_REPLACED_NOTES: ReadonlyArray<StatusChangeNote> = [
   {
     written: translationKey(
       "The monitor **{{monitor}}** was unlinked from the template **{{template}}**, and the template's criteria were cleared from it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now.",
+    ),
+  },
+  /*
+   * #11453: a sync of the template's criteria that no longer has the
+   * criteria, and any other change of a monitor's criteria that removes it -
+   * a person's edit, the API, Terraform - by the person, when one made it.
+   */
+  {
+    written: translationKey(
+      "The criteria of the template **{{template}}** were synced to the monitor **{{monitor}}**, and the template no longer has the criteria that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the template **{{template}}** were synced to the monitor **{{monitor}}**, and the template no longer has the criteria that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+    ),
+  },
+  {
+    written: translationKey(
+      "{{user}} changed the criteria of the monitor **{{monitor}}** and removed the ones that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "{{user}} changed the criteria of the monitor **{{monitor}}** and removed the ones that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the monitor **{{monitor}}** were changed, and the ones that opened this incident were removed. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the monitor **{{monitor}}** were changed, and the ones that opened this alert were removed. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+    ),
+  },
+  /*
+   * #11540: the same writes, of a criteria they kept, taking out of it the
+   * incident or alert that opened the record.
+   */
+  {
+    written: translationKey(
+      "The criteria of the template **{{template}}** were synced to the monitor **{{monitor}}**, and the template took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the template **{{template}}** were synced to the monitor **{{monitor}}**, and the template took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+    ),
+  },
+  {
+    written: translationKey(
+      "{{user}} changed the criteria of the monitor **{{monitor}}** and took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "{{user}} changed the criteria of the monitor **{{monitor}}** and took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the monitor **{{monitor}}** were changed, and this incident was taken out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident.",
+    ),
+  },
+  {
+    written: translationKey(
+      "The criteria of the monitor **{{monitor}}** were changed, and this alert was taken out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert.",
     ),
   },
 ];

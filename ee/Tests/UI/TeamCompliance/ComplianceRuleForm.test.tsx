@@ -475,7 +475,7 @@ describe("the rule form's fields", () => {
         return option.label;
       }),
     ).toEqual([
-      "Call",
+      "Call (phone call)",
       "SMS",
       "Push notification",
       "Email",

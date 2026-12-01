@@ -121,6 +121,24 @@ export interface FakeRegion {
     | Record<string, Array<{ Key: string; Value: string }> | FakeResponse>
     | undefined;
   /*
+   * EC2's 2016-11-15 DescribeNetworkInterfaces (#11492, #11495): the
+   * Region's network interfaces, filtered as EC2 filters them (a
+   * description, where * stands for any run of characters, and
+   * requester-managed) and answered in pages of MaxResults, or the error
+   * it answers with instead. None when absent: a Region with no
+   * interfaces answers an empty set.
+   */
+  networkInterfaces?: Array<FakeNetworkInterface> | undefined;
+  networkInterfaceError?: FakeResponse | undefined;
+  /*
+   * EC2's 2016-11-15 DescribeNatGateways (#10627): the Region's NAT gateways
+   * with their public addresses, answered in pages of MaxResults (or
+   * natGatewayPageSize when given), or the error it answers with instead.
+   */
+  natGateways?: Array<FakeNatGateway> | undefined;
+  natGatewayPageSize?: number | undefined;
+  natGatewayError?: FakeResponse | undefined;
+  /*
    * EKS: each cluster as DescribeCluster answers it (`cluster`), listed by
    * ListClusters in pages of maxResults, or the error both answer with
    * instead. None when absent.
@@ -176,6 +194,40 @@ export interface FakeRegion {
   appSyncApis?: Array<JSONObject> | undefined;
   sageMakerEndpoints?: Array<JSONObject> | undefined;
   listingErrors?: Record<string, FakeResponse> | undefined;
+}
+
+/*
+ * A network interface as DescribeNetworkInterfaces answers it (#11492):
+ * one Elastic Load Balancing made is requester-managed, by amazon-elb, and
+ * described "ELB app/<name>/<id>", "ELB net/<name>/<id>" or "ELB <name>".
+ */
+export interface FakeNetworkInterface {
+  networkInterfaceId: string;
+  subnetId: string;
+  vpcId?: string | undefined;
+  availabilityZone?: string | undefined;
+  description: string;
+  requesterId?: string | undefined;
+  requesterManaged: boolean;
+  // "interface", "load_balancer", "network_load_balancer", ...
+  interfaceType?: string | undefined;
+  privateIpAddress: string;
+  // The primary one first, as the answer lists them.
+  privateIpAddresses?: Array<string> | undefined;
+  ipv6Addresses?: Array<string> | undefined;
+}
+
+export interface FakeNatGateway {
+  natGatewayId: string;
+  connectivityType?: string | undefined;
+  addresses?:
+    | Array<{
+        publicIp?: string | undefined;
+        privateIp?: string | undefined;
+        allocationId?: string | undefined;
+        status?: string | undefined;
+      }>
+    | undefined;
 }
 
 // A manual RDS snapshot, and the accounts its "restore" attribute names ("all": everyone).
@@ -443,6 +495,16 @@ export interface FakeAws extends FakeProviderApi {
   }>;
   // DescribeTargetGroupAttributes calls (#11389), by Region and target group ARN.
   targetGroupAttributeCalls: Array<{ region: string; targetGroupArn: string }>;
+  // DescribeNetworkInterfaces calls (#11492), by Region and form fields.
+  networkInterfaceCalls: Array<{
+    region: string;
+    params: Record<string, string>;
+  }>;
+  // DescribeNatGateways calls (#10627), by Region and form fields.
+  natGatewayCalls: Array<{
+    region: string;
+    params: Record<string, string>;
+  }>;
   eksCalls: Array<{ region: string; path: string }>;
   beanstalkCalls: Array<{
     region: string;
@@ -578,6 +640,87 @@ export function awsError(
     status,
     body: JSON.stringify({ __type: `com.amazonaws.coral#${code}`, message }),
   };
+}
+
+// An error as EC2's Query protocol answers it: UnauthorizedOperation, AuthFailure.
+export function ec2Error(
+  status: number,
+  code: string,
+  message: string = "You are not authorized to perform this operation.",
+): FakeResponse {
+  return {
+    status,
+    body: `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Errors><Error><Code>${code}</Code><Message>${message}</Message></Error></Errors><RequestID>7a62c49f-347e-4fc4-9331-6e8eEXAMPLE</RequestID></Response>`,
+  };
+}
+
+// EC2's filters, from Filter.N.Name and Filter.N.Value.M.
+function ec2FiltersOf(
+  params: Record<string, string>,
+): Array<{ name: string; values: Array<string> }> {
+  const filters: Array<{ name: string; values: Array<string> }> = [];
+
+  for (let index: number = 1; params[`Filter.${index}.Name`]; index++) {
+    const values: Array<string> = [];
+
+    for (
+      let value: number = 1;
+      params[`Filter.${index}.Value.${value}`] !== undefined;
+      value++
+    ) {
+      values.push(params[`Filter.${index}.Value.${value}`]!);
+    }
+
+    filters.push({ name: params[`Filter.${index}.Name`]!, values });
+  }
+
+  return filters;
+}
+
+/*
+ * Whether a value meets a filter's value as EC2 reads it: case kept, "*"
+ * any run of characters, "?" one character or none.
+ */
+function matchesEc2FilterValue(value: string, wanted: string): boolean {
+  const pattern: string = Array.from(wanted)
+    .map((char: string): string => {
+      if (char === "*") {
+        return ".*";
+      }
+
+      if (char === "?") {
+        return ".?";
+      }
+
+      return char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    })
+    .join("");
+
+  return new RegExp(`^${pattern}$`).test(value);
+}
+
+// One <item> of DescribeNetworkInterfaces' answer, with what EC2 writes beside the asked.
+function networkInterfaceXml(
+  networkInterface: FakeNetworkInterface,
+  ownerId: string,
+): string {
+  const privateIps: Array<string> = networkInterface.privateIpAddresses || [
+    networkInterface.privateIpAddress,
+  ];
+
+  return `<item><networkInterfaceId>${networkInterface.networkInterfaceId}</networkInterfaceId><subnetId>${networkInterface.subnetId}</subnetId><vpcId>${networkInterface.vpcId || "vpc-0abc"}</vpcId><availabilityZone>${networkInterface.availabilityZone || "eu-west-1a"}</availabilityZone><description>${networkInterface.description}</description><ownerId>${ownerId}</ownerId><requesterId>${networkInterface.requesterId || "amazon-elb"}</requesterId><requesterManaged>${networkInterface.requesterManaged}</requesterManaged><status>in-use</status><macAddress>06:a1:b2:c3:d4:e5</macAddress><privateIpAddress>${networkInterface.privateIpAddress}</privateIpAddress><privateDnsName>ip-${networkInterface.privateIpAddress.split(".").join("-")}.eu-west-1.compute.internal</privateDnsName><sourceDestCheck>true</sourceDestCheck><groupSet><item><groupId>sg-0elb</groupId><groupName>elb</groupName></item></groupSet><attachment><attachmentId>ela-attach-0f1e2d3c</attachmentId><instanceOwnerId>amazon-elb</instanceOwnerId><deviceIndex>1</deviceIndex><status>attached</status><attachTime>2026-10-02T09:14:07.000Z</attachTime><deleteOnTermination>false</deleteOnTermination></attachment><tagSet/><privateIpAddressesSet>${privateIps
+    .map((address: string, index: number): string => {
+      return `<item><privateIpAddress>${address}</privateIpAddress><privateDnsName>ip-${address.split(".").join("-")}.eu-west-1.compute.internal</privateDnsName><primary>${index === 0}</primary></item>`;
+    })
+    .join("")}</privateIpAddressesSet><ipv6AddressesSet>${(
+    networkInterface.ipv6Addresses || []
+  )
+    .map((address: string): string => {
+      return `<item><ipv6Address>${address}</ipv6Address><isPrimaryIpv6>false</isPrimaryIpv6></item>`;
+    })
+    .join(
+      "",
+    )}</ipv6AddressesSet><interfaceType>${networkInterface.interfaceType || "interface"}</interfaceType><denyAllIgwTraffic>false</denyAllIgwTraffic></item>`;
 }
 
 export function stsError(
@@ -1539,6 +1682,8 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
   const beanstalkCalls: FakeAws["beanstalkCalls"] = [];
   const classicLoadBalancerCalls: FakeAws["classicLoadBalancerCalls"] = [];
   const targetGroupAttributeCalls: FakeAws["targetGroupAttributeCalls"] = [];
+  const networkInterfaceCalls: FakeAws["networkInterfaceCalls"] = [];
+  const natGatewayCalls: FakeAws["natGatewayCalls"] = [];
   const eksCalls: FakeAws["eksCalls"] = [];
   const assumedRoles: Array<string> = [];
   const assumeRoleAnswers: Array<FakeResponse> = [
@@ -1997,6 +2142,121 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
         }
 
         return json({ Endpoints: fakeRegion.sageMakerEndpoints || [] });
+      }
+
+      // The Region's network interfaces and NAT gateways, over EC2's Query protocol (version 2016-11-15).
+      if (service === "ec2") {
+        const params: Record<string, string> = formFieldsOf(
+          new URLSearchParams(String(request.body || "")),
+        );
+
+        if (params["Action"] === "DescribeNatGateways") {
+          natGatewayCalls.push({ region, params });
+
+          if (fakeRegion.natGatewayError) {
+            return fakeRegion.natGatewayError;
+          }
+
+          const gateways: Array<FakeNatGateway> = fakeRegion.natGateways || [];
+          const offset: number = Number(params["NextToken"] || "0") || 0;
+          const maxResults: number = Math.min(
+            1000,
+            Math.max(5, Number(params["MaxResults"] || "1000") || 1000),
+          );
+          const size: number = fakeRegion.natGatewayPageSize || maxResults;
+          const next: string =
+            offset + size < gateways.length ? String(offset + size) : "";
+          const itemsXml: string = gateways
+            .slice(offset, offset + size)
+            .map((gateway: FakeNatGateway): string => {
+              const addressesXml: string = (gateway.addresses || [])
+                .map(
+                  (address: {
+                    publicIp?: string | undefined;
+                    privateIp?: string | undefined;
+                    allocationId?: string | undefined;
+                    status?: string | undefined;
+                  }): string => {
+                    return `<item>${address.allocationId ? `<allocationId>${address.allocationId}</allocationId>` : ""}${address.privateIp ? `<privateIp>${address.privateIp}</privateIp>` : ""}${address.publicIp ? `<publicIp>${address.publicIp}</publicIp>` : ""}${address.status ? `<status>${address.status}</status>` : "<status>succeeded</status>"}</item>`;
+                  },
+                )
+                .join("");
+
+              return `<item><natGatewayId>${gateway.natGatewayId}</natGatewayId><connectivityType>${gateway.connectivityType || "public"}</connectivityType><state>available</state><natGatewayAddressSet>${addressesXml}</natGatewayAddressSet></item>`;
+            })
+            .join("");
+
+          return {
+            status: 200,
+            body: `<DescribeNatGatewaysResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>59dbff89-35bd-4eac-99ed-be587EXAMPLE</requestId><natGatewaySet>${itemsXml}</natGatewaySet>${next ? `<nextToken>${next}</nextToken>` : ""}</DescribeNatGatewaysResponse>`,
+          };
+        }
+
+        if (params["Action"] !== "DescribeNetworkInterfaces") {
+          return ec2Error(
+            400,
+            "InvalidAction",
+            `The action ${params["Action"] || ""} is not valid for this web service.`,
+          );
+        }
+
+        networkInterfaceCalls.push({ region, params });
+
+        if (fakeRegion.networkInterfaceError) {
+          return fakeRegion.networkInterfaceError;
+        }
+
+        const filters: Array<{ name: string; values: Array<string> }> =
+          ec2FiltersOf(params);
+        const unknown: { name: string } | undefined = filters.find(
+          (filter: { name: string }): boolean => {
+            return !["description", "requester-managed"].includes(filter.name);
+          },
+        );
+
+        if (unknown) {
+          return ec2Error(
+            400,
+            "InvalidParameterValue",
+            `The filter '${unknown.name}' is invalid`,
+          );
+        }
+
+        const matching: Array<FakeNetworkInterface> = (
+          fakeRegion.networkInterfaces || []
+        ).filter((networkInterface: FakeNetworkInterface): boolean => {
+          return filters.every(
+            (filter: { name: string; values: Array<string> }): boolean => {
+              const value: string =
+                filter.name === "description"
+                  ? networkInterface.description
+                  : String(networkInterface.requesterManaged);
+
+              return filter.values.some((wanted: string): boolean => {
+                return matchesEc2FilterValue(value, wanted);
+              });
+            },
+          );
+        });
+        const offset: number = Number(params["NextToken"] || "0") || 0;
+        const size: number = Math.min(
+          1000,
+          Math.max(5, Number(params["MaxResults"] || "1000") || 1000),
+        );
+        const next: string =
+          offset + size < matching.length ? String(offset + size) : "";
+
+        return {
+          status: 200,
+          body: `<DescribeNetworkInterfacesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>59dbff89-35bd-4eac-99ed-be587EXAMPLE</requestId><networkInterfaceSet>${matching
+            .slice(offset, offset + size)
+            .map((networkInterface: FakeNetworkInterface): string => {
+              return networkInterfaceXml(networkInterface, account);
+            })
+            .join(
+              "",
+            )}</networkInterfaceSet>${next ? `<nextToken>${next}</nextToken>` : ""}</DescribeNetworkInterfacesResponse>`,
+        };
       }
 
       // A target group's attributes, over the Query protocol (version 2015-12-01, #11389).
@@ -2766,6 +3026,8 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
     beanstalkCalls,
     classicLoadBalancerCalls,
     targetGroupAttributeCalls,
+    networkInterfaceCalls,
+    natGatewayCalls,
     eksCalls,
     organizationsCalls,
     assumedRoles,

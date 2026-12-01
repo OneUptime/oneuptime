@@ -141,6 +141,65 @@ describe("a Security Admin reaches nothing else of the project through them", ()
   });
 });
 
+/*
+ * #11499: the notice on Security Events' Overview that the project still
+ * trusts every private address is put away for the project, by whoever may
+ * flip Private Addresses - the only ones it is shown to.
+ */
+describe("who may put away the notice that private addresses are trusted", () => {
+  const DISMISSED: Record<string, unknown> = {
+    securityPrivateAddressesNoticeDismissedAt: new Date(
+      "2026-11-29T09:00:00.000Z",
+    ),
+  };
+
+  it.each([
+    Permission.SecurityAdmin,
+    Permission.ProjectOwner,
+    Permission.ProjectAdmin,
+  ])("%s may", (permission: Permission) => {
+    expect(mayWrite(DISMISSED, permission)).toBe(true);
+  });
+
+  it.each([
+    Permission.SecurityMember,
+    Permission.SecurityViewer,
+    Permission.ProjectMember,
+    Permission.Viewer,
+    Permission.ReadProject,
+    Permission.EditProject,
+    Permission.ManageProjectBilling,
+    Permission.BillingAdmin,
+  ])("%s may not", (permission: Permission) => {
+    expect(mayWrite(DISMISSED, permission)).toBe(false);
+  });
+
+  it("a Security Admin reaches nothing else of the project through it", () => {
+    expect(
+      mayWrite({ ...DISMISSED, name: "Renamed" }, Permission.SecurityAdmin),
+    ).toBe(false);
+    expect(
+      mayWrite({ ...DISMISSED, enableAi: false }, Permission.SecurityAdmin),
+    ).toBe(false);
+  });
+
+  it("every role that reads the switch reads it: the page says it to no one twice", () => {
+    expect(
+      [
+        ...new Project().getColumnAccessControlFor(
+          "securityPrivateAddressesNoticeDismissedAt",
+        )!.read,
+      ].sort(),
+    ).toEqual(
+      [
+        ...new Project().getColumnAccessControlFor(
+          "securityTrustPrivateAddresses",
+        )!.read,
+      ].sort(),
+    );
+  });
+});
+
 describe("a Security Admin sets Trusted Proxies as a whole (#11049)", () => {
   it("the list and every switch in one save", () => {
     expect(

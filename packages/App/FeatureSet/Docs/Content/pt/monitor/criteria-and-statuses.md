@@ -140,6 +140,8 @@ Quando nenhum critério que altera o status corresponde, um monitor que um crit�
 
 **Avaliar este critério apenas em certos dias e horários** define os dias, **Hora de início** e **Horário de término**, e **Fuso horário**, que começa como o seu. Fora desses horários o critério é ignorado como um critério desativado: não corresponde a nada, então o que ele abriu é resolvido, e o registro de avaliação diz que estava fora dos seus horários. Os horários são lidos no relógio desse fuso horário, então 08:00 continua 08:00 depois da mudança de horário, e horários que terminam antes de começar seguem até a manhã seguinte.
 
+O horário ativo escrito com a API, o Terraform ou o servidor MCP fica nos dias que nomeia: os `startTime` e `endTime` de cada janela semanal devem cair em seus `startDay` e `endDay` no `activeHoursTimezone` do critério, ou a escrita é recusada com um `400` que nomeia o critério e a janela e dá um horário no dia nomeado para enviar. Um dia omitido é preenchido a partir do seu horário. A atualização do OneUptime moveu cada janela guardada cujos horários caíam em um dia diferente do que nomeava, e em nenhum fuso horário nesse dia, para o dia que nomeia, no mesmo horário do dia, e anotou isso no feed do monitor. Uma janela que um fuso horário podia explicar foi deixada como estava, e o critério continua sendo avaliado como antes: o critério mostra **Horário ativo a verificar** ao lado dos seus horários, e as configurações dele dizem como a janela foi salva. Escolha os dias que pretende e depois salve o monitor.
+
 ## Quando incidentes e alertas abrem e fecham
 
 Um critério que declara incidentes abre um quando corresponde. Quando o monitor se recupera, o incidente se fecha sozinho se o critério assim determinar.
@@ -182,7 +184,12 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | **Regras de plantão** | As regras de plantão que correspondem a ele. Para uma regra que compara quem é o proprietário de um alerta, diz qual proprietário faz com que ela corresponda. |
 | **Política de plantão** | Cada política que essas regras acionam: quem sua primeira regra de escalonamento alcança agora e por qual meio, e quem ela não alcança, e por quê. |
 | **Páginas de status** | As páginas de status que o mostram, cada uma com o grupo de monitores pelo qual mostra o monitor. |
+| **Canais de mensagens** | Regras de notificação correspondentes do Slack, Microsoft Teams e Mattermost que publicam em mudanças de status, incidentes ou alertas. |
+| **Regra de agrupamento** | A regra de agrupamento de alertas ou incidentes correspondente e as políticas de plantão de episódio para as quais ela roteia. |
 | **Regra de incidente** | Para um alerta: a regra de incidente de alertas que declara um incidente a partir dele, imediatamente ou depois que o alerta fica aberto, e esse incidente, descrito como qualquer incidente. |
+| **Fluxos de trabalho** | Fluxos de trabalho habilitados acionados quando este monitor atualiza o status ou abre um incidente ou alerta público. |
+| **Dependências** | Monitores anteriores dos quais este monitor depende, indicando quando um está suprimindo alertas no momento. |
+| **Manutenção** | Janelas de manutenção programada em andamento ou próximas que cobrem este monitor. |
 
 ### O que impede alguém de ser avisado
 
@@ -193,6 +200,8 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | O monitor abre alertas, e só os incidentes têm regras de plantão. | **Configurar acionamentos** |
 | Uma política de plantão não tem regras de escalonamento. | **Abrir política de plantão** |
 | Uma política de plantão não alcança ninguém agora. | **Abrir política de plantão** |
+| Uma política de plantão não alcança ninguém agora em um nível de escalonamento posterior. | **Abrir política de plantão** |
+| Uma política de plantão tem a repetição ativada com 0 repetições, portanto para após uma passagem. | **Abrir política de plantão** |
 | Alguém que uma política aciona não pode ser alcançado: cancelou a inscrição, não tem método verificado, ou não tem regra para a gravidade em um projeto sem alternativa. | **Abrir prontidão** |
 | SMS, chamadas, WhatsApp ou Telegram estão desativados no projeto. | **Abrir canais de notificação** |
 | O projeto não tem mais saldo para SMS e chamadas (OneUptime Cloud). | **Abrir faturamento** |
@@ -265,7 +274,7 @@ O editor mostra cada critério aberto. Clique no cabeçalho de um critério para
 
 ### Salvar os critérios
 
-Clique em **Salvar alterações**. A próxima verificação é julgada pelos novos critérios.
+Clique em **Salvar alterações**. A próxima verificação é julgada pelos novos critérios. Um incidente ou alerta aberto cujos critérios você excluiu é resolvido ao salvar quando estava configurado para se resolver sozinho, já que depois nada poderia resolvê-lo: a linha do tempo dele diz por quê.
 
 ### Testar o monitor
 
@@ -352,7 +361,7 @@ O critério do alerta não altera nenhum status, então não segura o monitor no
 :::
 
 :::details O incidente continua aberto depois que o monitor se recuperou
-Abra o critério do incidente e expanda **Mais campos** no incidente dele: **Resolver incidente automaticamente** precisa estar ligado. Um incidente de um critério que você excluiu depois não é resolvido pelo monitor: resolva-o manualmente.
+Abra o critério do incidente e expanda **Mais campos** no incidente dele: **Resolver incidente automaticamente** precisa estar ligado. Excluir o critério de um incidente, ou sincronizar um modelo que não o tem mais, resolve o incidente quando ele estava configurado para se resolver sozinho, e o mesmo vale para tirar o incidente de um critério que você mantém, pela API, pelo Terraform ou pela sincronização de um modelo. Um que ficou aberto por uma mudança assim em uma versão anterior do OneUptime, ou configurado para ser resolvido manualmente, você mesmo resolve.
 :::
 
 :::details O botão de excluir de Offline está bloqueado

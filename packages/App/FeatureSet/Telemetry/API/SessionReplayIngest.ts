@@ -59,10 +59,13 @@ import {
 } from "../Config";
 import {
   ARTIFACT_CONTENT_TYPE,
+  IMMUTABLE_RECORDER_CACHE_CONTROL,
   LOADER_CACHE_CONTROL,
   RECORDER_CACHE_CONTROL,
   getArtifactFilePath,
+  getImmutableRecorderPath,
   getLatestRecorderPath,
+  getRecorderContentHash,
   getRecorderIntegrity,
   getRecorderVersion,
 } from "../../BrowserRecorder/Manifest";
@@ -146,9 +149,12 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
   }
 
   if (payloadBytes > 0) {
-    AppMetrics.getIngestPayloadBytes().record(payloadBytes, {
+    const payloadAttributes: Record<string, string> = {
       "telemetry.signal": "session-replay",
-    });
+      "telemetry.surface": TelemetryIngestSurface.SessionReplay,
+    };
+    AppMetrics.getIngestPayloadBytes().record(payloadBytes, payloadAttributes);
+    AppMetrics.getIngestBytesCounter().add(payloadBytes, payloadAttributes);
   }
 
   let recorded: boolean = false;
@@ -160,7 +166,10 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
     recorded = true;
 
     const elapsedNs: bigint = process.hrtime.bigint() - startNs;
-    const statusCode: number = res.statusCode || 0;
+    const headersSent: boolean | undefined = (
+      res as ExpressResponse & { headersSent?: boolean }
+    ).headersSent;
+    const statusCode: number = headersSent === false ? 0 : res.statusCode || 0;
 
     /*
      * 204 is counted as "refused" rather than "accepted": it means we chose
@@ -174,12 +183,13 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
           ? "refused"
           : statusCode >= 400 && statusCode < 500
             ? "rejected"
-            : statusCode >= 500
+            : statusCode >= 500 || statusCode === 0
               ? "error"
               : "other";
 
     const attributes: Record<string, string> = {
       "telemetry.signal": "session-replay",
+      "telemetry.surface": TelemetryIngestSurface.SessionReplay,
       outcome,
     };
 
@@ -1239,6 +1249,16 @@ router.get(
           recorderIntegrity;
       }
 
+      const recorderArtifactHash: string | null =
+        recorderKind === "dom" && typeof getRecorderContentHash === "function"
+          ? getRecorderContentHash()
+          : null;
+
+      if (recorderArtifactHash) {
+        (config as unknown as Record<string, unknown>)["recorderArtifactHash"] =
+          recorderArtifactHash;
+      }
+
       /*
        * The config and mutable `latest` artifact are one consistency unit:
        * config carries the SRI hash for the bytes currently served there.
@@ -1536,6 +1556,33 @@ router.get(
     }
 
     sendArtifact(res, filePath, LOADER_CACHE_CONTROL);
+  },
+);
+
+/*
+ * The content-hashed immutable recorder artifact. Because the hash is derived
+ * from the SHA-384 digest of recorder.js, browsers and CDNs can cache it for a
+ * year (`public, max-age=31536000, immutable`) without risking an SRI mismatch
+ * across deploys. Requests for an unknown or stale hash return 404 (no-store).
+ */
+router.get(
+  "/session-replay/latest/recorder.:hash.js",
+  (req: ExpressRequest, res: ExpressResponse): void => {
+    const hash: string =
+      typeof req.params?.["hash"] === "string" ? req.params["hash"] : "";
+
+    const filePath: string | null =
+      typeof getImmutableRecorderPath === "function"
+        ? getImmutableRecorderPath(hash)
+        : null;
+
+    if (!filePath) {
+      res.setHeader("Cache-Control", RECORDER_CACHE_CONTROL);
+      res.status(404).end();
+      return;
+    }
+
+    sendArtifact(res, filePath, IMMUTABLE_RECORDER_CACHE_CONTROL);
   },
 );
 

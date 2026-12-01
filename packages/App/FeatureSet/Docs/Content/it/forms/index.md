@@ -8,6 +8,7 @@ Usa un modulo quando chi nota un problema, o ha bisogno di una modifica, non è 
 - [Creare il primo modulo](#creare-il-primo-modulo): Da un modulo vuoto a un link che puoi condividere.
 - [Creare un modulo](/docs/forms/building): Domande, tipi di risposta, domande nascoste, modelli e branding.
 - [Cosa crea un invio](/docs/forms/on-submit): Come le risposte e le impostazioni diventano un incidente o un evento di manutenzione.
+- [Seguire un invio](/docs/forms/follow-ups): Chi invia segue la propria richiesta, scrive al tuo team e aggiunge altre persone.
 - [Condivisione e sicurezza](/docs/forms/sharing-and-security): Il link, la lista degli IP consentiti, i limiti di frequenza e la risoluzione dei problemi.
 :::
 
@@ -55,7 +56,7 @@ Quando crei un modulo scegli cosa **Ogni invio crea**. Puoi cambiarlo in seguito
 | **Avviso** | Avvertimenti e cose da controllare | Viene creato un avviso, così i suoi proprietari vengono informati e le sue policy di reperibilità e le sue regole vengono eseguite, senza dichiarare un incidente. Uno che parte in uno stato successivo, come **Riconosciuto**, non chiama nessuno. |
 | **Manutenzione programmata** | Richieste di modifica e di manutenzione | Un evento di manutenzione viene programmato per la finestra richiesta da chi invia. Salvo diversa indicazione del modulo, resta fuori dalle sue pagine di stato e non avvisa alcun iscritto. |
 
-Configurare un modulo che crea avvisi richiede anche l'autorizzazione a creare avvisi: vedi [Autorizzazioni](#autorizzazioni).
+Configurare un modulo richiede anche l'autorizzazione a creare ciò che ogni invio crea: vedi [Autorizzazioni](#autorizzazioni).
 
 ## Prima di iniziare
 
@@ -98,11 +99,11 @@ In **Condividi**, copia il link e invialo alle persone che devono usare il modul
 | **Costruisci** | Il nome e la descrizione del modulo, il suo **Branding** (logo e favicon, ripiegati) e l'editor: le sue domande, la tavolozza delle domande e l'**Anteprima**. |
 | **Modelli** | Insiemi di risposte con un nome da cui si può iniziare il modulo, come ognuno pone le domande, quello con cui il modulo si apre e il link proprio di ciascuno. |
 | **All'invio** | Cosa crea ogni invio e come viene compilato ognuno dei suoi campi. **Modifica impostazioni** cambia i valori predefiniti e ciò che vale sempre. |
+| **Invii** | Ogni invio fatto tramite il modulo, il più recente per primo, con le sue risposte e ciò che ha creato. |
 | **Condividi** | **Accetta invii**, il **Link di condivisione**, **Chi può aprire questo modulo**, il messaggio mostrato dopo l'invio e, in **Altre impostazioni**, la **Lista IP consentiti**. |
 | **Domini personalizzati** | I domini propri del modulo, come `report.acme.com`, con i loro record DNS e certificati. Vedi [Domini personalizzati](/docs/forms/sharing-and-security#domini-personalizzati). |
 | **Utenti privati** | Le persone che possono accedere per aprire il modulo, quando solo chi accede può aprirlo. Vedi [Solo chi accede](/docs/forms/sharing-and-security#solo-chi-accede). |
 | **Single Sign-On** | I provider di identità SAML e OpenID Connect che fanno accedere le persone al modulo, e **Richiedi l'SSO per l'accesso**. |
-| **Invii** | Ogni invio fatto tramite il modulo, il più recente per primo, con le sue risposte e ciò che ha creato. |
 | **Duplica modulo** | In **Avanzato**: una copia del modulo, con un nome scelto per te, con le sue domande, i modelli, le impostazioni All'invio, il branding, il messaggio di ringraziamento e la lista degli IP consentiti, e un link proprio. La copia parte disattivata e si apre nel suo editor. |
 | **Log di audit** | In **Avanzato**: ogni modifica fatta al modulo, ai suoi domini personalizzati e ai suoi invii, chi l'ha fatta e quando. |
 | **Elimina modulo** | L'eliminazione del modulo, in **Avanzato**. I suoi invii vengono eliminati con lui; gli incidenti e gli eventi che ha creato no. |
@@ -149,7 +150,7 @@ I moduli permettono a persone esterne al tuo team di creare incidenti ed eventi 
 | **Delete Form Domain** | Rimuovere i domini personalizzati di un modulo. | Proprietario del progetto, Amministratore del progetto e **Edit Form** |
 | **Read Form Domain** | Vedere i domini personalizzati di un modulo, i loro record DNS e a che punto è ciascuno sulla strada verso HTTPS. | Chiunque abbia **Read Form** |
 
-**Un modulo che crea avvisi richiede l'autorizzazione a creare avvisi.** Chiunque abbia il suo link può creare avvisi, informarne i proprietari e chiamare le persone reperibili, quindi creare un modulo che crea avvisi, trasformare un modulo in uno di questi e cambiare le domande, i modelli o le impostazioni **All'invio** di un modulo di avvisi richiedono ciascuno anche un'autorizzazione che possa creare avvisi: Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli avvisi, Membro degli avvisi o **Create Alert**. Il suo nome, il link, **Accetta invii**, il branding e la **Lista IP consentiti** richiedono solo le autorizzazioni **Form**. Senza quell'autorizzazione, **Avviso** non viene offerto quando crei un modulo, ed è bloccato nella sua pagina **All'invio**, con un tooltip che nomina l'autorizzazione; una richiesta che ci prova comunque viene rifiutata con "Only people who may create alerts can set up a form that creates them." I moduli di incidenti e di manutenzione richiedono solo le autorizzazioni **Form**, come sempre.
+**Configurare un modulo richiede l'autorizzazione a creare ciò che crea.** Chiunque abbia il link di un modulo può creare elementi nel tuo progetto, avvisarne i proprietari e chiamare chi è di turno, quindi creare un modulo, cambiare ciò che crea e modificare le sue domande, i suoi modelli o le impostazioni di **All'invio** richiedono anche l'autorizzazione a creare quel tipo di elemento: Proprietario del progetto, Amministratore del progetto o Membro del progetto, oltre ad Amministratore degli incidenti, Membro degli incidenti o **Create Incident** per gli incidenti, Amministratore degli avvisi, Membro degli avvisi o **Create Alert** per gli avvisi, e Amministratore della manutenzione programmata, Membro della manutenzione programmata o **Create Scheduled Maintenance** per gli eventi di manutenzione. Il nome, il link, **Accetta invii**, il branding e la **Lista IP consentiti** richiedono solo le autorizzazioni **Form**. Senza l'autorizzazione a creare una destinazione, questa non viene offerta quando crei un modulo — e senza l'autorizzazione a crearne alcuna, **Crea modulo** è bloccato — e nella pagina **All'invio** del modulo è bloccata con un tooltip che nomina l'autorizzazione; una richiesta che ci prova comunque viene rifiutata con "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." o "Only people who may create maintenance events can set up a form that creates them."
 
 Gli invii contengono ciò che hanno scritto degli sconosciuti (nomi, indirizzi e-mail e risposte che forse non arrivano mai al record), quindi li vedono solo i Proprietari del progetto e gli Amministratori del progetto, a meno che tu non conceda **Read Form Submission**. Chi può leggere un modulo può vederne e condividerne il link. Inviare un modulo non richiede alcuna autorizzazione. Per come si combinano ruoli e autorizzazioni granulari, vedi [Utenti, team e autorizzazioni](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ Le vecchie pagine della dashboard reindirizzano a quelle nuove.
 :::cards
 - [Creare un modulo](/docs/forms/building): Domande, tipi di risposta, campi collegati, campi personalizzati e l'anteprima.
 - [Cosa crea un invio](/docs/forms/on-submit): Come le risposte e le impostazioni All'invio diventano un incidente o un evento di manutenzione.
+- [Seguire un invio](/docs/forms/follow-ups): Chi invia segue la propria richiesta, scrive al tuo team e aggiunge altre persone.
 - [Condivisione e sicurezza](/docs/forms/sharing-and-security): Il link, la lista degli IP consentiti, i limiti di frequenza, il captcha e la risoluzione dei problemi.
 - [Dichiarare un incidente](/docs/incidents/declaring-incidents): Gli altri modi di dichiarare gli incidenti.
 :::

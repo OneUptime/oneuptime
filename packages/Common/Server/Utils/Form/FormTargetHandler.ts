@@ -1,5 +1,6 @@
 import DatabaseService from "../../Services/DatabaseService";
 import TeamMemberService from "../../Services/TeamMemberService";
+import WorkflowService from "../../Services/WorkflowService";
 import ProjectScopedReferenceValidator from "../Database/ProjectScopedReferenceValidator";
 import logger, { LogAttributes } from "../Logger";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -65,6 +66,8 @@ export interface FormSubmissionCreated {
   id: ObjectID;
   // The record's number as the project shows it: "INC-42", "#7".
   reference?: string | undefined;
+  // The title it was created with, kept on the submission (FormSubmission.title).
+  title?: string | undefined;
 }
 
 /*
@@ -459,7 +462,9 @@ export class FormTargetHelpers {
       }
 
       const service: DatabaseService<DatabaseBaseModel> | null =
-        data.getService(reference.model);
+        reference.model === FormTargetSettingReferenceModel.Workflow
+          ? WorkflowService
+          : data.getService(reference.model);
 
       if (!service) {
         throw new BadDataException(

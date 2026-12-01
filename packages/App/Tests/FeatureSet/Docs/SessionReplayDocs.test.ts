@@ -280,7 +280,6 @@ describe("Session Replay docs page", (): void => {
       "Common/Models/DatabaseModels/TelemetryIngestionKey.ts",
       // The create form Settings and every setup guide share.
       "App/FeatureSet/Dashboard/src/Components/Telemetry/IngestionKeyForm.ts",
-      "App/FeatureSet/Dashboard/src/Pages/Settings/TelemetryIngestionKeyView.tsx",
       "App/FeatureSet/Dashboard/src/Components/Telemetry/IngestionKeySelector.tsx",
     ]) {
       const source: string = readRepo(relative);
@@ -290,6 +289,15 @@ describe("Session Replay docs page", (): void => {
         /self-asserted|app entries cannot|never allow wildcards/,
       );
     }
+
+    const keyViewSource: string = readRepo(
+      "App/FeatureSet/Dashboard/src/Pages/Settings/TelemetryIngestionKeyView.tsx",
+    );
+    expect(keyViewSource).toContain("app://");
+    expect(keyViewSource).toContain("exact app:// identities");
+    expect(keyViewSource).toContain(
+      "OriginAllowList.validateAllowedOriginsFormValue",
+    );
   });
 
   /*

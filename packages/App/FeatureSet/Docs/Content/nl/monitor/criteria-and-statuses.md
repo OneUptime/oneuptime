@@ -140,6 +140,8 @@ Als geen criterium dat de status wijzigt overeenkomt, behoudt een monitor die ee
 
 **Dit criterium alleen op bepaalde dagen en tijden beoordelen** stelt de dagen, **Starttijd** en **Eindtijd**, en **Tijdzone** in; de tijdzone begint als die van jou. Buiten die uren wordt het criterium overgeslagen zoals een uitgeschakeld criterium: het komt nergens mee overeen, dus wat het opende wordt opgelost, en het evaluatielogboek meldt dat het buiten zijn uren viel. De uren worden gelezen op de klok van die tijdzone, dus 08:00 blijft 08:00 na de klokwissel, en uren die eerder eindigen dan ze beginnen, lopen door tot de volgende ochtend.
 
+Actieve uren die met de API, Terraform of de MCP-server worden geschreven, liggen op de dagen die ze noemen: de `startTime` en `endTime` van elk wekelijks venster moeten in de `activeHoursTimezone` van het criterium op zijn `startDay` en `endDay` vallen, anders wordt de schrijfactie geweigerd met een `400` die het criterium en het venster noemt en een tijd op de genoemde dag geeft om te sturen. Een weggelaten dag wordt afgeleid uit de tijd. Bij het upgraden van OneUptime is elk opgeslagen venster waarvan de tijden op een andere dag vielen dan het noemde, en in geen enkele tijdzone op die dag, op hetzelfde tijdstip van de dag verplaatst naar de dag die het noemt, en dat is vermeld in de feed van de monitor. Een venster dat een tijdzone kon verklaren, is gebleven zoals het was, zodat het criterium wordt beoordeeld zoals voorheen: het criterium toont **Actieve uren te controleren** naast zijn uren, en zijn instellingen zeggen hoe het venster is opgeslagen. Kies de dagen die u bedoelt en sla daarna de monitor op.
+
 ## Wanneer incidenten en waarschuwingen openen en sluiten
 
 Een criterium dat incidenten meldt, opent er een wanneer het overeenkomt. Zodra de monitor herstelt, sluit het incident vanzelf als het criterium dat aangeeft.
@@ -182,7 +184,12 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | **Bereikbaarheidsregels** | De bereikbaarheidsregels die erbij passen. Bij een regel die vergelijkt wie de eigenaar van een waarschuwing is, staat welke eigenaar hem laat overeenkomen. |
 | **Bereikbaarheidsbeleid** | Elk beleid dat die regels uitvoeren: wie de eerste escalatieregel nu bereikt en waarmee, en wie hij niet bereikt, en waarom. |
 | **Statuspagina's** | De statuspagina's die het tonen, elk met de monitorgroep waarlangs ze de monitor toont. |
+| **Chatkanalen** | Overeenkomende meldingsregels voor Slack, Microsoft Teams en Mattermost die berichten plaatsen bij statuswijzigingen, incidenten of meldingen. |
+| **Groeperingsregel** | De overeenkomende groeperingsregel voor meldingen of incidenten en de bereikbaarheidsbeleidsregels van episodes waarnaar deze doorstuurt. |
 | **Incidentregel** | Bij een waarschuwing: de incidentregel voor waarschuwingen die er een incident van maakt, meteen of als de waarschuwing open blijft, en dat incident, beschreven zoals elk incident. |
+| **Workflows** | Ingeschakelde workflows die worden geactiveerd wanneer deze monitor zijn status bijwerkt of een openbaar incident of melding opent. |
+| **Afhankelijkheden** | Bovenliggende monitors waarvan deze monitor afhankelijk is, met vermelding wanneer er een momenteel meldingen onderdrukt. |
+| **Onderhoud** | Lopende of aankomende geplande onderhoudsvensters die deze monitor omvatten. |
 
 ### Wat verhindert dat iemand bericht krijgt
 
@@ -193,6 +200,8 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | De monitor opent waarschuwingen, en alleen incidenten hebben bereikbaarheidsregels. | **Oproepen instellen** |
 | Een bereikbaarheidsbeleid heeft geen escalatieregels. | **Bereikbaarheidsbeleid openen** |
 | Een bereikbaarheidsbeleid bereikt nu niemand. | **Bereikbaarheidsbeleid openen** |
+| Een bereikbaarheidsbeleid bereikt op dit moment niemand in een later escalatieniveau. | **Bereikbaarheidsbeleid openen** |
+| Een bereikbaarheidsbeleid heeft herhalen ingeschakeld met 0 herhalingen, waardoor het na één ronde stopt. | **Bereikbaarheidsbeleid openen** |
 | Iemand die een beleid oproept, is niet bereikbaar: hij heeft zich afgemeld, heeft geen geverifieerde methode, of heeft geen regel voor de ernst in een project zonder terugvaloptie. | **Gereedheid openen** |
 | Sms, oproepen, WhatsApp of Telegram staan uit in het project. | **Meldingskanalen openen** |
 | Het project heeft geen tegoed meer voor sms en oproepen (OneUptime Cloud). | **Facturering openen** |
@@ -265,7 +274,7 @@ De editor toont elk criterium uitgeklapt. Klik op de kop van een criterium om he
 
 ### De criteria opslaan
 
-Klik op **Wijzigingen opslaan**. De volgende controle wordt met de nieuwe criteria beoordeeld.
+Klik op **Wijzigingen opslaan**. De volgende controle wordt met de nieuwe criteria beoordeeld. Een open incident of open waarschuwing waarvan u de criteria hebt verwijderd, wordt bij het opslaan opgelost als die was ingesteld om zichzelf op te lossen, want daarna kan niets hem meer oplossen: de tijdlijn ervan zegt waarom.
 
 ### De monitor testen
 
@@ -352,7 +361,7 @@ Het criterium van de waarschuwing wijzigt geen status, dus het houdt de monitor 
 :::
 
 :::details Het incident blijft open nadat de monitor herstelde
-Open het criterium van het incident en klap **Meer velden** in zijn incident uit: **Incident automatisch oplossen** moet aan staan. Een incident van een criterium dat u sindsdien hebt verwijderd, wordt niet door de monitor opgelost: los het handmatig op.
+Open het criterium van het incident en klap **Meer velden** in zijn incident uit: **Incident automatisch oplossen** moet aan staan. Het criterium van een incident verwijderen, of een sjabloon synchroniseren dat het niet meer heeft, lost het incident op als het was ingesteld om zichzelf op te lossen, en dat doet ook het incident uit een criterium halen dat u houdt, via de API, Terraform of de synchronisatie van een sjabloon. Een incident dat open is gebleven door zo'n wijziging in een eerdere versie van OneUptime, of dat handmatig moet worden opgelost, lost u zelf op.
 :::
 
 :::details De verwijderknop van Offline is vergrendeld

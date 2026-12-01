@@ -36,6 +36,8 @@ import Search from "../../../Types/BaseDatabase/Search";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
 import TelemetryEntityNameResolver from "../../../UI/Utils/Telemetry/TelemetryEntityNames";
 import { getJestSpyOn } from "../../Spy";
@@ -136,6 +138,13 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
+  /*
+   * A member who reads the project's services reads their archive switch
+   * too (its read permissions are the table's), as the browser's permission
+   * snapshot says once it lands: the scope's reads ask for it (#11561). One
+   * test takes it away.
+   */
+  getJestSpyOn(PermissionGate, "canReadColumn").mockReturnValue(true);
   getJestSpyOn(AnalyticsModelAPI, "getList").mockImplementation(
     (async (options: { query: Record<string, unknown> }): Promise<unknown> => {
       analyticsQueries.push(options.query);
@@ -435,6 +444,41 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
     expect(
       screen.getByTestId("entity-dropdown-archived-tag"),
     ).toBeInTheDocument();
+  });
+
+  test("a reader who may not read a service's archive switch is never asked for it: what the scope holds is still named (#11561)", async () => {
+    jest.mocked(PermissionGate.canReadColumn).mockImplementation(((
+      model: unknown,
+      column: string,
+    ): boolean => {
+      return !(model instanceof Service && column === "isArchived");
+    }) as never);
+    // As the server answers that reader: a read naming the switch is refused whole.
+    getJestSpyOn(ModelAPI, "getList").mockImplementation((async (
+      options: Parameters<typeof ModelAPI.getList>[0],
+    ): Promise<unknown> => {
+      if (
+        options.modelType === Service &&
+        Object.keys(options.select || {}).includes("isArchived")
+      ) {
+        throw new Error("You may not read isArchived of these services.");
+      }
+
+      return server.list(options as never);
+    }) as never);
+
+    seedTelemetry(page);
+    await renderPage(page, scopedUrl([LATE_ID, ARCHIVED_ID]));
+
+    await waitFor(() => {
+      expect(scopeChips()).toEqual(["WB kiosk api", "WB kiosk legacy"]);
+    });
+    expect(scopeIdsOf(lastScopeQuery())).toEqual([LATE_ID, ARCHIVED_ID]);
+    expect(serviceReads().length).toBeGreaterThan(0);
+
+    for (const call of serviceReads()) {
+      expect(call.select["isArchived"]).toBeUndefined();
+    }
   });
 
   test("a RUM application handed over from its own tab is named from its own table, never read as gone", async () => {

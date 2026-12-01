@@ -1,3 +1,4 @@
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
 import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
@@ -12,6 +13,8 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
 import MonitorProbeService, {
   ClaimedMonitorProbe,
 } from "Common/Server/Services/MonitorProbeService";
@@ -30,6 +33,7 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import MonitorTestService from "Common/Server/Services/MonitorTestService";
 import MonitorSecret from "Common/Models/DatabaseModels/MonitorSecret";
+import ClaimedMonitor from "Common/Server/Utils/Probe/ClaimedMonitor";
 import ProbePendingCount from "Common/Server/Utils/Probe/ProbePendingCount";
 import ProbeSchedulingLane from "Common/Server/Utils/Probe/ProbeSchedulingLane";
 import {
@@ -64,7 +68,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -79,7 +83,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -138,8 +142,9 @@ router.post(
   "/monitor/list",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   /*
-   * Under the probe scheduling limit; a refused request claims nothing and
-   * is answered busy (ProbeSchedulingMiddleware).
+   * Under the probe scheduling limit, isolated in its own MonitorList lane
+   * so auxiliary feature polls can never starve core monitor check dispatch
+   * (#11745); a refused request claims nothing and is answered busy.
    */
   ProbeSchedulingMiddleware.limit(
     (req: ExpressRequest, res: ExpressResponse): void => {
@@ -151,6 +156,7 @@ router.post(
         Monitor,
       );
     },
+    { lane: ProbeSchedulingLane.MonitorList },
   ),
   async (
     req: ExpressRequest,
@@ -185,7 +191,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -200,7 +206,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -291,9 +297,11 @@ router.post(
       const secretsByMonitorId: Map<
         string,
         Array<MonitorSecret>
-      > = await MonitorUtil.loadMonitorSecretsForMonitors(
-        monitorIdsNeedingSecrets,
-      );
+      > = monitorIdsNeedingSecrets.length > 0
+        ? await MonitorUtil.loadMonitorSecretsForMonitors(
+            monitorIdsNeedingSecrets,
+          )
+        : new Map();
 
       const monitorIdsNeedingSecretsSet: Set<string> = new Set(
         monitorIdsNeedingSecrets.map((id: ObjectID) => {
@@ -317,15 +325,30 @@ router.post(
       for (const monitor of monitors) {
         const monitorKey: string | undefined = monitor.id?.toString();
 
-        monitorWithSecretsPopulatePromises.push(
-          MonitorUtil.populateSecrets(
-            monitor,
-            monitorKey && monitorIdsNeedingSecretsSet.has(monitorKey)
-              ? secretsByMonitorId.get(monitorKey) || []
-              : undefined,
-            { handSecretValuesToHide: handSecretValuesToHide },
-          ),
-        );
+        if (monitorKey && monitorIdsNeedingSecretsSet.has(monitorKey)) {
+          monitorWithSecretsPopulatePromises.push(
+            MonitorUtil.populateSecrets(
+              monitor,
+              secretsByMonitorId.get(monitorKey) || [],
+              { handSecretValuesToHide: handSecretValuesToHide },
+            ),
+          );
+        } else {
+          /*
+           * Fast path: no step in this monitor references monitorSecrets.* or
+           * getTotpCode. Clear probe-only secret fields directly without
+           * running deep secret-population scans or DB lookups (#11745).
+           */
+          for (const step of monitor.monitorSteps?.data
+            ?.monitorStepsInstanceArray || []) {
+            if (step?.data) {
+              step.data.totpSecrets = undefined;
+              step.data.secretValuesToHide = undefined;
+            }
+          }
+
+          monitorWithSecretsPopulatePromises.push(Promise.resolve(monitor));
+        }
       }
 
       monitorsWithSecretPopulated = await Promise.all(
@@ -346,6 +369,14 @@ router.post(
           kind: ItemForProbeKind.Monitor,
           needs: PROBE_STEP_NEEDS,
         });
+
+      /*
+       * Strip monitorCriteria (which probes never evaluate) while preserving
+       * compact precomputed `useHeadRequest` / `checkDnssec` flags (#11745).
+       */
+      for (const monitor of monitorsWithSecretPopulated) {
+        ClaimedMonitor.stripCriteriaForProbe(monitor);
+      }
 
       /*
        * A count, never the monitors: they now hold the secrets' values, which
@@ -426,7 +457,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -441,7 +472,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -473,6 +504,11 @@ router.post(
           "No monitor tests to probe",
           getLogAttributesFromRequest(req as any),
         );
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.MonitorTests,
+          false,
+        ).catch(() => {});
         return Response.sendEntityArrayResponse(
           req,
           res,
@@ -481,6 +517,12 @@ router.post(
           MonitorTest,
         );
       }
+
+      ProbePendingWorkHints.recordPollOutcome(
+        probeId,
+        ProbePendingWorkFeature.MonitorTests,
+        true,
+      ).catch(() => {});
 
       const monitorTests: Array<MonitorTest> = await MonitorTestService.findBy({
         query: {

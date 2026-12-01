@@ -164,13 +164,14 @@ describe("the status page public API leaves archived monitors out", () => {
   });
 
   test("the subscriber's resource picker does not send the monitor it read only to filter", () => {
-    const pickerRead: number = source.indexOf(
-      "const subscribableResources: Array<StatusPageResource> =",
+    const pickerHelper: number = source.indexOf(
+      "private async getSubscribableResources(",
     );
 
-    expect(pickerRead).toBeGreaterThan(-1);
-    expect(source.slice(pickerRead, pickerRead + 400)).toContain(
+    expect(pickerHelper).toBeGreaterThan(-1);
+    expect(source.slice(pickerHelper, pickerHelper + 1200)).toContain(
       "delete resource.monitor;",
     );
+    expect(source).toContain("await this.getSubscribableResources(");
   });
 });

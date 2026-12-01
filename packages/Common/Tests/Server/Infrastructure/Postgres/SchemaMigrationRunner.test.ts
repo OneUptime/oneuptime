@@ -169,6 +169,7 @@ describe("SchemaMigrationRunner", () => {
         query_timeout: 35000,
         options: "-c idle_session_timeout=600000",
         lock_timeout: 2000,
+        max: 1,
       });
       expect(options.type).toBe("postgres");
       expect((options as { host: string }).host).toBe("db");
@@ -194,6 +195,7 @@ describe("SchemaMigrationRunner", () => {
 
       expect((options as { extra: Record<string, unknown> }).extra).toEqual({
         statement_timeout: 30000,
+        max: 1,
       });
     });
 

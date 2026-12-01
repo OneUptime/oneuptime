@@ -97,6 +97,19 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### 独立快速开始（无需克隆，无需 Node.js）
+
+如果你已经安装了带 Compose v2 插件的 Docker，并希望在不克隆仓库或不在主机上安装 Node.js 的情况下启动 OneUptime，可以直接下载独立的 `compose.quickstart.yml` 文件并启动：
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+首次启动时，`init-secrets` 会在持久化 Docker 卷中生成随机 256 位密钥，重启后会自动复用；ClickHouse 配置也已直接内置在 Compose 文件中。如需自定义 `HOST`、HTTPS、端口或你自己的密钥，只需在 `compose.quickstart.yml` 同级目录放置标准 `.env` 文件，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
+
+### 完整仓库安装
+
 :::steps
 ### 克隆 release 分支
 
@@ -205,9 +218,10 @@ grep -c "please-change-this" config.env
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` 必须是域名：OneUptime 无法为 IP 地址或 `localhost` 获取证书。
+`HOST` 必须是域名：OneUptime 无法为 IP 地址或 `localhost` 获取证书。 留空时 `npm start` 会自动生成 `LETS_ENCRYPT_ACCOUNT_KEY`，`LETS_ENCRYPT_NOTIFICATION_EMAIL` 用于接收 Let's Encrypt 续期通知。
 
 #### 使用新设置重新启动
 
@@ -307,8 +321,8 @@ server {
     location /mcp {
         proxy_pass http://127.0.0.1:8080;
         proxy_buffering off;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
     }
 }
 ```
@@ -381,7 +395,7 @@ Docker Compose 在一台服务器上为每个服务只运行一个副本，适�
 | **访问者地址** | Admin Dashboard 的 **OneUptime 健康状况** 页面没有提示多人从同一个地址登录。参见[访问者地址](#访问者地址)。 |
 | **备份** | 每天备份 PostgreSQL，并把副本移出服务器。请参阅 [备份与恢复](#备份与恢复)。 |
 | **电子邮件** | 已在 Admin Dashboard 的 **设置 > 通知 > 电子邮件** 下设置邮件服务器，以便 OneUptime 发送邀请和通知。请参阅 [SMTP](/docs/emails/smtp)。 |
-| **磁盘** | 持续关注剩余空间。ClickHouse 会随保留的遥测数据增长（请参阅 [规模与容量规划](/docs/installation/sizing)）；每个容器的日志上限为 1000 MB。 |
+| **磁盘** | 持续关注剩余空间。ClickHouse 会随保留的遥测数据增长（请参阅 [规模与容量规划](/docs/installation/sizing)）；每个容器的日志上限为 50 MB（3 个轮转文件）。 |
 | **更新** | 至少每周更新一次 OneUptime。新版本发布频繁。请参阅 [更新 OneUptime](#更新-oneuptime)。 |
 | **高可用性** | 如果需要，请迁移到 Kubernetes 上的 [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime)。 |
 
@@ -405,7 +419,7 @@ PostgreSQL 保存你配置的一切：监视器、事件、状态页面、用户
 :::steps
 ### 为备份脚本提供数据库密码
 
-在 `config.env` 中，把 `DATABASE_BACKUP_PASSWORD` 设为 `DATABASE_PASSWORD` 的值。脚本把 `config.env` 当作纯文本读取，因此它自带的 `${DATABASE_PASSWORD}` 永远不会被替换。
+在 `config.env` 中将 `DATABASE_BACKUP_PASSWORD` 留空即可自动复用 `DATABASE_PASSWORD`（若使用外部 PostgreSQL，可单独设置备份密码）。
 
 ### 运行备份
 
@@ -413,7 +427,7 @@ PostgreSQL 保存你配置的一切：监视器、事件、状态页面、用户
 npm run backup
 ```
 
-它会询问你的 sudo 密码，并写入 `Backups/db-<day of the month>.backup`，因此每天的备份会覆盖一个月前的备份。请至少每天运行一次。
+它会直接运行 Docker（无需 `sudo`）并写入 `Backups/db-<day of the month>.backup`，因此每天的备份会覆盖一个月前的备份。请至少每天运行一次，并单独备份 `config.env`（尤其是 `ENCRYPTION_SECRET`）。
 
 每次运行都会把结果告诉 OneUptime，因此 Admin Dashboard 中的服务器设置会显示上一次备份何时完成，并在备份失败或上一次备份已超过一周时提示。转储失败的运行会说明这一点并以错误结束，这样 cron 任务也能察觉。
 
@@ -441,9 +455,12 @@ services:
 把 `10.0.0.5` 换成服务器自己的私有地址，绝不要使用公网地址，并先为 PostgreSQL 设置专属密码（请参阅 [更改数据库密码](#更改数据库密码)）。然后运行 `npm start`，PostgreSQL 也会在该地址的端口 5401 上应答。
 :::
 
-ClickHouse 把遥测数据保存在 Docker 卷 `oneuptime_clickhouse` 中，没有任何脚本会备份它。如果需要保留这些遥测数据，请使用 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) 等 ClickHouse 工具备份该卷，或在 OneUptime 停止时复制它。
+ClickHouse 把遥测数据保存在 Docker 卷 `oneuptime_clickhouse` 中。如需随 PostgreSQL 一并备份 ClickHouse：
 
-要恢复 PostgreSQL，请在 `config.env` 中设置 `DATABASE_RESTORE_*` 值：与备份时一样，把 `DATABASE_RESTORE_PASSWORD` 设为 `DATABASE_PASSWORD` 的值，并把 `DATABASE_RESTORE_FILENAME` 设为要恢复的备份，例如 `db-31.backup`。然后运行 `bash restore.sh`。它恢复到的数据库必须已经存在；在运行中的安装上，它是存在的。
+- **小型实例**：传入 `--with-clickhouse`（运行 `npm run backup -- --with-clickhouse`，或在 `config.env` 中设置 `BACKUP_CLICKHOUSE=true`），将每个 ClickHouse 表导出到 `Backups/clickhouse-<day>/`。
+- **大流量遥测（原生 `BACKUP DATABASE`）**：在 `config.env` 中将 `CLICKHOUSE_BACKUP_DESTINATION` 设为 ClickHouse 备份目标，例如 `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` 或 `Disk('backups', 'clickhouse-{DAY}')`，然后运行 `npm run backup -- --clickhouse-native-backup`（或设置 `CLICKHOUSE_NATIVE_BACKUP=true`）。ClickHouse 会直接写入对象存储或备份磁盘，而不会经由 stdout 流式传输数据行；`{DAY}` 和 `{TIMESTAMP}` 占位符会自动展开。
+
+要恢复 PostgreSQL，请保持 PostgreSQL 运行，在 `config.env` 中配置 `DATABASE_RESTORE_*`（`DATABASE_RESTORE_PASSWORD` 留空会自动复用 `DATABASE_PASSWORD`），并将 `DATABASE_RESTORE_FILENAME` 设为要恢复的备份，例如 `db-31.backup`。然后运行 `npm run restore`（或 `bash restore.sh`）。目标数据库必须已经存在；在运行中的安装上，它是存在的。
 
 > [!CAUTION]
 > `restore.sh` 会先从目标数据库中删除备份里的每个对象，再重新创建它们。它在开始前会进行确认；请核对它显示的数据库名称。
@@ -499,6 +516,36 @@ MQTT_INGEST_ENABLED=false
 因此，这个配置方案可以运行在 4 个 CPU 核心、6 GB 内存的服务器上，还为系统、Docker 和更新留有余量。`ingress` 中的 nginx 为每个核心启动一个 worker，因此在核心更多的服务器上会用得更多：32 核时约 510 MiB。
 
 在默认设置下，一个探测器一次最多检查 50 个监视器：5 个 worker（`GLOBAL_PROBE_1_MONITORING_WORKERS`），每个检查 10 个监视器（`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`）。它一有空位就请求更多，因此每分钟不限于 50 个监视器：用 252 个每分钟检查一次的网站、API 和端口监视器测量时，它每分钟都检查了其中每一个。版本 15.0.0 的探测器每分钟只请求一次，所以每分钟最多检查 50 个监视器：为了让 100 个监视器每分钟都被检查，上面的测量在 `config.env` 中设置了 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`。落后的探测器会在管理员仪表板的 OneUptime 健康状况中提示：在 `config.env` 中调高其中任一设置，让它一次检查更多。
+
+## 低内存与扩展配置档
+
+除 `docker-compose.yml` 外，还随附两个 Compose 覆盖文件，无需修改基础文件即可为资源受限主机或多核服务器调整 OneUptime 规模。
+
+### 低内存覆盖配置（4–8 GB 服务器）
+
+叠加 `docker-compose.low-ram.yml` 可限制容器内存、调优 PostgreSQL（`shared_buffers=128MB`、`effective_cache_size=384MB`、`max_connections=100`）、限制 Valkey（`VALKEY_MAX_MEMORY=256mb`）与 ClickHouse 标记缓存（`64 MiB` / `32 MiB`）、关闭遥测采集并跳过 `global-runner`：
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### 扩展覆盖配置与可选配置档（16+ GB 服务器）
+
+叠加 `docker-compose.scale.yml` 可提高 PostgreSQL、ClickHouse 和 Valkey 的内存上限，并可按需使用 Docker Compose 配置档隔离独立的 `worker`、`telemetry-writer` 和 `pgbouncer` 层：
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| 配置档 | 新增内容 | 对应的 `config.env` 设置 |
+| --- | --- | --- |
+| `worker` | 专用 BullMQ 队列工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
+| `telemetry-writer` | 固定规模的 ClickHouse 汇聚写入层（`TELEMETRY_WRITER_REPLICAS`，默认为 `2`）。 | 设置 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
+| `pgbouncer` | 监听内部端口 `6432` 的 PgBouncer 事务级连接池。 | 设置 `DATABASE_HOST=pgbouncer` 与 `DATABASE_PORT=6432`。 |
+
+你也可以通过 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 和 `VALKEY_MAX_MEMORY` 在 `config.env` 中直接微调数据存储限制。
 
 ## 更新 OneUptime
 

@@ -178,7 +178,10 @@ describe("a new team", () => {
     ).toBe(
       "There is already a team called tenants in this project. Pick another name.",
     );
-    expect(finds).toHaveLength(1);
+    // One root lookup for the clash, then one caller-scoped read by id for NameTakenBy.
+    expect(finds).toHaveLength(2);
+    expect(finds[0]!.props).toEqual({ isRoot: true });
+    expect(finds[1]!.query).toEqual({ _id: CLASHING_TEAM_ID.toString() });
   });
 
   test("is compared in its own project, as it reads, as OneUptime", async () => {

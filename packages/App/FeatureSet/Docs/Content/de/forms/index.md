@@ -8,6 +8,7 @@ Verwenden Sie ein Formular, wenn die Menschen, die ein Problem bemerken – oder
 - [Ihr erstes Formular anlegen](#ihr-erstes-formular-anlegen): Von einem leeren Formular zu einem Link, den Sie teilen können.
 - [Ein Formular erstellen](/docs/forms/building): Fragen, Antworttypen, ausgeblendete Fragen, Vorlagen und Branding.
 - [Was eine Einreichung erstellt](/docs/forms/on-submit): Wie aus den Antworten und den Einstellungen ein Vorfall oder ein Wartungsereignis wird.
+- [Eine Einreichung nachverfolgen](/docs/forms/follow-ups): Wer sendet, verfolgt die eigene Anfrage, schreibt Ihrem Team und fügt andere hinzu.
 - [Teilen & Sicherheit](/docs/forms/sharing-and-security): Der Link, die IP-Zulassungsliste, Ratenbegrenzungen und Fehlerbehebung.
 :::
 
@@ -55,7 +56,7 @@ Wenn Sie ein Formular anlegen, wählen Sie, was **Jede Einreichung erstellt**. S
 | **Warnung** | Warnhinweise und Dinge, die jemand prüfen sollte | Eine Warnung wird erstellt, sodass ihre Eigentümer informiert werden und ihre Bereitschaftsrichtlinien und Regeln laufen, ohne dass ein Vorfall gemeldet wird. Eine, die in einem späteren Status beginnt, etwa **Bestätigt**, alarmiert niemanden. |
 | **Geplante Wartung** | Änderungs- und Wartungsanfragen | Ein Wartungsereignis wird für das Zeitfenster geplant, das die einreichende Person angibt. Sofern das Formular nichts anderes sagt, bleibt es von seinen Statusseiten fern und benachrichtigt keine Abonnenten. |
 
-Ein Formular einzurichten, das Warnungen erstellt, erfordert zusätzlich die Berechtigung, Warnungen zu erstellen: siehe [Berechtigungen](#berechtigungen).
+Ein Formular einzurichten erfordert zusätzlich die Berechtigung, das zu erstellen, was jede Einreichung erstellt: siehe [Berechtigungen](#berechtigungen).
 
 ## Bevor Sie beginnen
 
@@ -98,11 +99,11 @@ Kopieren Sie unter **Teilen** den Link und senden Sie ihn an die Personen, die d
 | **Erstellen** | Name und Beschreibung des Formulars, sein **Branding** – Logo und Favicon, eingeklappt – und den Editor: seine Fragen, die Fragenpalette und **Vorschau**. |
 | **Vorlagen** | Benannte Sätze von Antworten, mit denen man das Formular beginnen kann, wie jede die Fragen stellt, die, mit der es sich öffnet, und der eigene Link jeder Vorlage. |
 | **Beim Absenden** | Was jede Einreichung anlegt und wie jedes ihrer Felder ausgefüllt wird. **Einstellungen bearbeiten** ändert die Standardwerte und das, was immer gilt. |
+| **Einreichungen** | Jede Einreichung über das Formular, die neueste zuerst, mit ihren Antworten und dem, was sie angelegt hat. |
 | **Teilen** | **Nimmt Einreichungen an**, der **Link zum Teilen**, **Wer dieses Formular öffnen kann**, die Meldung nach dem Absenden und, unter **Weitere Einstellungen**, die **IP-Zulassungsliste**. |
 | **Benutzerdefinierte Domains** | Die eigenen Domains des Formulars, etwa `report.acme.com`, mit ihren DNS-Einträgen und Zertifikaten. Siehe [Eigene Domains](/docs/forms/sharing-and-security#eigene-domains). |
 | **Private Benutzer** | Die Personen, die sich anmelden dürfen, um das Formular zu öffnen, wenn nur angemeldete Personen es öffnen können. Siehe [Nur angemeldete Personen](/docs/forms/sharing-and-security#nur-angemeldete-personen). |
 | **Single Sign-On** | Die SAML- und OpenID-Connect-Identitätsanbieter, die Personen beim Formular anmelden, und **SSO für die Anmeldung erzwingen**. |
-| **Einreichungen** | Jede Einreichung über das Formular, die neueste zuerst, mit ihren Antworten und dem, was sie angelegt hat. |
 | **Formular duplizieren** | Unter **Erweitert**: eine Kopie des Formulars, für Sie benannt, mit seinen Fragen, Vorlagen, Einstellungen unter Beim Absenden, Branding, Dankesmeldung und IP-Zulassungsliste und einem eigenen Link. Die Kopie ist zunächst ausgeschaltet und öffnet sich in ihrem Editor. |
 | **Audit-Protokolle** | Unter **Erweitert**: jede Änderung am Formular, an seinen benutzerdefinierten Domains und seinen Einreichungen, wer sie vorgenommen hat und wann. |
 | **Formular löschen** | Das Löschen des Formulars, unter **Erweitert**. Seine Einreichungen werden mit ihm gelöscht; die Vorfälle und Ereignisse, die es angelegt hat, nicht. |
@@ -149,7 +150,7 @@ Formulare erlauben Menschen außerhalb Ihres Teams, Vorfälle und Wartungsereign
 | **Delete Form Domain** | Die eigenen Domains eines Formulars entfernen. | Projektinhaber, Projektadministrator und **Edit Form** |
 | **Read Form Domain** | Die eigenen Domains eines Formulars sehen, ihre DNS-Einträge und wie weit jede auf dem Weg zu HTTPS ist. | Alle mit **Read Form** |
 
-**Ein Formular, das Warnungen erstellt, erfordert die Berechtigung, Warnungen zu erstellen.** Jeder mit seinem Link kann Warnungen erstellen, ihre Eigentümer benachrichtigen und ihre Bereitschaft alarmieren. Daher erfordern das Anlegen eines Formulars, das Warnungen erstellt, das Umstellen eines Formulars darauf und das Ändern der Fragen, Vorlagen oder Einstellungen unter **Beim Absenden** eines Warnungsformulars jeweils auch eine Berechtigung, die Warnungen erstellen darf: Projektinhaber, Projektadministrator, Projektmitglied, Warnungs-Administrator, Warnungs-Mitglied oder **Create Alert**. Sein Name, sein Link, **Nimmt Einreichungen an**, das Branding und die **IP-Zulassungsliste** erfordern allein die Berechtigungen **Form**. Ohne diese Berechtigung wird **Warnung** beim Anlegen eines Formulars nicht angeboten und ist auf seiner Seite **Beim Absenden** gesperrt, mit einem Tooltip, der die Berechtigung nennt; eine Anfrage, die es trotzdem versucht, wird mit "Only people who may create alerts can set up a form that creates them." abgelehnt. Vorfalls- und Wartungsformulare erfordern wie bisher allein die Berechtigungen **Form**.
+**Das Einrichten eines Formulars erfordert die Berechtigung, das zu erstellen, was es erstellt.** Jeder mit dem Link eines Formulars kann Einträge in Ihrem Projekt erstellen, deren Eigentümer benachrichtigen und die Bereitschaft alarmieren. Daher erfordern das Anlegen eines Formulars, das Umstellen auf ein anderes Ziel und das Ändern der Fragen, Vorlagen oder Einstellungen unter **Beim Absenden** jeweils auch die Berechtigung, diese Art von Eintrag zu erstellen: Projektinhaber, Projektadministrator oder Projektmitglied, sowie Vorfall-Administrator, Vorfall-Mitglied oder **Create Incident** für Vorfälle, Warnungs-Administrator, Warnungs-Mitglied oder **Create Alert** für Warnungen und Wartungs-Administrator, Wartungs-Mitglied oder **Create Scheduled Maintenance** für Wartungsereignisse. Sein Name, sein Link, **Nimmt Einreichungen an**, das Branding und die **IP-Zulassungsliste** erfordern allein die Berechtigungen **Form**. Ohne Berechtigung zum Erstellen eines Ziels wird es beim Anlegen eines Formulars nicht angeboten — und ohne Berechtigung für irgendeines davon ist **Formular erstellen** gesperrt — und auf der Seite **Beim Absenden** des Formulars ist es mit einem Tooltip gesperrt, der die Berechtigung nennt; eine Anfrage, die es trotzdem versucht, wird mit "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." oder "Only people who may create maintenance events can set up a form that creates them." abgelehnt.
 
 Einreichungen enthalten, was Fremde eingetippt haben – Namen, E-Mail-Adressen und Antworten, die vielleicht nie im Datensatz landen –, daher sehen sie nur Projektinhaber und Projektadministratoren, es sei denn, Sie gewähren **Read Form Submission**. Wer ein Formular lesen kann, kann seinen Link sehen und teilen. Ein Formular abzusenden braucht überhaupt keine Berechtigung. Wie Rollen und granulare Berechtigungen zusammenwirken, lesen Sie unter [Benutzer, Teams & Berechtigungen](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ Die alten Dashboard-Seiten leiten auf die neuen weiter.
 :::cards
 - [Ein Formular erstellen](/docs/forms/building): Fragen, Antworttypen, verknüpfte Felder, benutzerdefinierte Felder und die Vorschau.
 - [Was eine Einreichung erstellt](/docs/forms/on-submit): Wie aus den Antworten und den Einstellungen unter Beim Absenden ein Vorfall oder ein Wartungsereignis wird.
+- [Eine Einreichung nachverfolgen](/docs/forms/follow-ups): Wer sendet, verfolgt die eigene Anfrage, schreibt Ihrem Team und fügt andere hinzu.
 - [Teilen & Sicherheit](/docs/forms/sharing-and-security): Der Link, die IP-Zulassungsliste, Ratenbegrenzungen, Captcha und Fehlerbehebung.
 - [Einen Vorfall melden](/docs/incidents/declaring-incidents): Die anderen Wege, Vorfälle zu melden.
 :::

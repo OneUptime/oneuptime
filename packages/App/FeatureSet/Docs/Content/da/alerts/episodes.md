@@ -180,7 +180,7 @@ En episode, du opretter, har ingen grupperingsregel, så listen viser dens **Gru
 | Sektion i sidemenuen | Sider                                                                       |
 | -------------------- | --------------------------------------------------------------------------- |
 | **Oversigt** | **Oversigt**, **Tilstandstidslinje**, **Medlemsadvarsler**, **Ejere** |
-| **Undersøgelse** | **Beskrivelse**, **Grundårsag**, **Afhjælpningsnoter**, **Private noter** |
+| **Undersøgelse** | **Beskrivelse**, **Grundårsag**, **Afhjælpning**, **Private noter** |
 | **Udvikler** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter** |
 | **Avanceret** | **Auditlogs**, **Slet episode** |
 

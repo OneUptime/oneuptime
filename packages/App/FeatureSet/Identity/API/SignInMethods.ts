@@ -7,6 +7,12 @@ import {
   SignInMethods,
   SsoSignInProvider,
 } from "Common/Types/SSO/SignInMethods";
+import {
+  GoogleSignInClientId,
+  GoogleSignInClientSecret,
+  MicrosoftSignInClientId,
+  MicrosoftSignInClientSecret,
+} from "Common/Server/EnvironmentConfig";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -69,6 +75,12 @@ router.get(
         ssoProviders: methods.ssoProviders.map(toJson),
         hasProjectSsoProviders: methods.hasProjectSsoProviders,
         isMagicLinkLoginEnabled: methods.isMagicLinkLoginEnabled,
+        isGoogleSignInEnabled: Boolean(
+          GoogleSignInClientId && GoogleSignInClientSecret,
+        ),
+        isMicrosoftSignInEnabled: Boolean(
+          MicrosoftSignInClientId && MicrosoftSignInClientSecret,
+        ),
         /*
          * An SSO sign-in the mobile app starts with a state and a PKCE
          * challenge is handed back as a one-time code, never as tokens

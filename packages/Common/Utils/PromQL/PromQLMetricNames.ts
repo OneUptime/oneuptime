@@ -1,6 +1,6 @@
 import { PROMQL_METRIC_NAME_LABEL } from "./PromQLAst";
 import { PromQLLabels, promQLLabelValue } from "./PromQLLabels";
-import { lookupTable, writeOwnValue } from "../LookupTable";
+import { lookupTable, readOwnValue, writeOwnValue } from "../LookupTable";
 
 /*
  * How OneUptime's OpenTelemetry metrics are named in PromQL (issue #6796).
@@ -69,6 +69,33 @@ const RESERVED_LABELS: ReadonlySet<string> = new Set<string>([
   "quantile",
 ]);
 
+// The resource attributes `job` and `instance` are made from.
+export const PROMQL_JOB_SERVICE_NAME_ATTRIBUTE: string =
+  "resource.service.name";
+export const PROMQL_JOB_SERVICE_NAMESPACE_ATTRIBUTE: string =
+  "resource.service.namespace";
+export const PROMQL_INSTANCE_ATTRIBUTE: string = "resource.service.instance.id";
+
+/*
+ * Where one label of a series came from (#10559): the attributes that make
+ * it, each key with its value, in key order. One attribute for most labels;
+ * two or more when keys that name the same label (`a.b` and `a_b`) joined
+ * their values; the resource's service name, after its namespace when it
+ * has one, for `job`, and its service instance id for `instance`.
+ */
+export type PromQLLabelOrigin = Array<PromQLLabelOriginAttribute>;
+
+export interface PromQLLabelOriginAttribute {
+  key: string;
+  value: string;
+}
+
+export interface PromQLLabelsWithOrigins {
+  labels: PromQLLabels;
+  // By label, as own keys: an attribute may be named __proto__.
+  origins: Record<string, PromQLLabelOrigin>;
+}
+
 /*
  * The labels of a series from its attributes. Two keys that name the same
  * label (`a.b` and `a_b`) join their values with ";", in key order, as
@@ -78,6 +105,36 @@ const RESERVED_LABELS: ReadonlySet<string> = new Set<string>([
 export const attributesToPromQLLabels: (
   attributes: Record<string, unknown>,
 ) => PromQLLabels = (attributes: Record<string, unknown>): PromQLLabels => {
+  return buildPromQLLabels(attributes, null);
+};
+
+/*
+ * The same labels, each with the attributes it came from (PromQLLabelOrigin):
+ * what a PromQL monitor's links read a series' labels back to (#10559).
+ */
+export const attributesToPromQLLabelsWithOrigins: (
+  attributes: Record<string, unknown>,
+) => PromQLLabelsWithOrigins = (
+  attributes: Record<string, unknown>,
+): PromQLLabelsWithOrigins => {
+  const origins: Record<string, PromQLLabelOrigin> = {};
+  const labels: PromQLLabels = buildPromQLLabels(attributes, origins);
+
+  return { labels, origins };
+};
+
+/*
+ * The one walk over a series' attributes both readings take, so a label and
+ * the attributes it is said to come from can never disagree. Told where,
+ * it writes each label's origin there.
+ */
+const buildPromQLLabels: (
+  attributes: Record<string, unknown>,
+  origins: Record<string, PromQLLabelOrigin> | null,
+) => PromQLLabels = (
+  attributes: Record<string, unknown>,
+  origins: Record<string, PromQLLabelOrigin> | null,
+): PromQLLabels => {
   const labels: PromQLLabels = {};
 
   for (const key of Object.keys(attributes).sort()) {
@@ -113,30 +170,57 @@ export const attributesToPromQLLabels: (
       label,
       existing.length === 0 ? value : `${existing};${value}`,
     );
+
+    if (origins) {
+      const origin: PromQLLabelOrigin =
+        (existing.length > 0 ? readOwnValue(origins, label) : undefined) || [];
+      origin.push({ key, value });
+      writeOwnValue(origins, label, origin);
+    }
   }
 
   // job and instance, the way Prometheus derives them from the resource.
   const serviceName: string | undefined = stringAttribute(
     attributes,
-    "resource.service.name",
+    PROMQL_JOB_SERVICE_NAME_ATTRIBUTE,
   );
   const serviceNamespace: string | undefined = stringAttribute(
     attributes,
-    "resource.service.namespace",
+    PROMQL_JOB_SERVICE_NAMESPACE_ATTRIBUTE,
   );
   const instanceId: string | undefined = stringAttribute(
     attributes,
-    "resource.service.instance.id",
+    PROMQL_INSTANCE_ATTRIBUTE,
   );
 
   if (serviceName && labels["job"] === undefined) {
     labels["job"] = serviceNamespace
       ? `${serviceNamespace}/${serviceName}`
       : serviceName;
+
+    if (origins) {
+      origins["job"] = [
+        ...(serviceNamespace
+          ? [
+              {
+                key: PROMQL_JOB_SERVICE_NAMESPACE_ATTRIBUTE,
+                value: serviceNamespace,
+              },
+            ]
+          : []),
+        { key: PROMQL_JOB_SERVICE_NAME_ATTRIBUTE, value: serviceName },
+      ];
+    }
   }
 
   if (instanceId && labels["instance"] === undefined) {
     labels["instance"] = instanceId;
+
+    if (origins) {
+      origins["instance"] = [
+        { key: PROMQL_INSTANCE_ATTRIBUTE, value: instanceId },
+      ];
+    }
   }
 
   return labels;

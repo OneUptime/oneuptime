@@ -38,8 +38,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| المتغير | مطلوب | الوصف |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | نعم | عنوان URL لمثيل OneUptime لديك (مثل `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | نعم | مفتاح استيعاب القياس عن بُعد، المفتاح الذي اخترته في الخطوة 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | نعم | مفتاح استيعاب القياس عن بُعد، المفتاح الذي اخترته في الخطوة 1 |",
   "| `CEPH_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `ceph`) |":
     "| `CEPH_CLUSTER_NAME` | نعم | معرّف العنقود الظاهر في OneUptime. يُوسم به كل مقياس بوصفه سمة المورد `ceph.cluster.name`. أبقه ثابتًا: تغييره يسجّل عنقودًا جديدًا (الافتراضي: `ceph`) |",
   "| `CEPH_MGR_ENDPOINTS` | Yes | Comma-separated `host:port` list of **all** mgr daemons, wrapped in square brackets, e.g. `[ceph-mon-1:9283,ceph-mon-2:9283]`. The install script adds the brackets for you |":
@@ -139,8 +139,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.":
     "- أدرج **كل** خدمات mgr في `CEPH_MGR_ENDPOINTS`، مفصولة بفواصل وبين أقواس مربعة: من دون الأقواس يقرأ المجمّع القائمة كلها هدفًا واحدًا غير صالح.",
   "Start the agent:": "شغّل الوكيل:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "اختر مفتاح استيعاب في الخطوة 1 لملء `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "اختر مفتاح استيعاب في الخطوة 1 لملء `<YOUR_INGESTION_KEY>`.",
   "Docker Compose also starts **`oneuptime-ceph-ai-agent`**, the OneUptime AI agent. It waits for a Ceph client of its own — see **OneUptime AI agent** under Advanced, or delete its service from `docker-compose.yml` if you do not use OneUptime AI.":
     "يشغّل Docker Compose أيضًا **`oneuptime-ceph-ai-agent`**، وهو وكيل الذكاء الاصطناعي من OneUptime. وهو ينتظر عميل Ceph خاصًا به؛ راجع **وكيل الذكاء الاصطناعي من OneUptime** ضمن متقدم، أو احذف خدمته من `docker-compose.yml` إذا كنت لا تستخدم الذكاء الاصطناعي من OneUptime.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
@@ -161,6 +161,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "- هذا يثبّت الوكيل للعنقود **`ceph-1`**: أبقِ `CEPH_CLUSTER_NAME` كما هو تمامًا، وإلا فستُسجَّل البيانات عنقودًا جديدًا.",
   "The cluster's identity comes from `CEPH_CLUSTER_NAME`, stamped on every metric as `ceph.cluster.name`. This cluster is **`ceph-1`**. Fix it in `.env` and apply it with `docker compose up -d` in the folder with `docker-compose.yml` — note that a new name registers a new cluster.":
     "تأتي هوية العنقود من `CEPH_CLUSTER_NAME`، الذي يُوسم به كل مقياس بوصفه `ceph.cluster.name`. هذا العنقود هو **`ceph-1`**. صحّحه في `.env` وطبّقه باستخدام `docker compose up -d` في المجلد الذي فيه `docker-compose.yml`؛ ولاحظ أن الاسم الجديد يسجّل عنقودًا جديدًا.",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | لا | اسم حاوية المجمّع (الافتراضي: `oneuptime-ceph-agent`). يحتاج وكيل عنقود ثانٍ على الجهاز نفسه إلى أسماء خاصة به: يسمّي برنامج التثبيت النصي حاويات الوكيل الجديد باسم مجلده ما لم تضبطها بنفسك، ويحتفظ بها عند تشغيل البرنامج النصي مجددًا |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-ceph-ai-agent-cluster2` beside `oneuptime-ceph-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | لا | اسم حاوية وكيل الذكاء الاصطناعي (الافتراضي: `oneuptime-ceph-ai-agent`). يسمّي برنامج التثبيت النصي وكيل الذكاء الاصطناعي لعنقود ثانٍ باسم مجمّعه (`oneuptime-ceph-ai-agent-cluster2` بجوار `oneuptime-ceph-agent-cluster2`) ما لم تضبطه بنفسك، ويحتفظ به عند تشغيل البرنامج النصي مجددًا |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "يقرأ الوكيل الواحد عنقودًا واحدًا. ولعنقود ثانٍ، ثبّت وكيلًا ثانيًا في مجلد خاص به، مع أسماء حاويات خاصة به، إذ لا يمكن لحاويتين أن تتشاركا اسمًا:",
+  "The script names the containers after the folder, such as `oneuptime-ceph-agent-cluster2`, unless you set their variables, such as `CEPH_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "يسمّي البرنامج النصي الحاويات باسم المجلد، مثل `oneuptime-ceph-agent-cluster2`، ما لم تضبط متغيراتها، مثل `CEPH_AGENT_CONTAINER_NAME`. ويحتفظ بالأسماء في ملف `.env` الخاص بذلك الوكيل، لذا فإن تشغيل البرنامج النصي مجددًا بقيمة `INSTALL_DIR` نفسها لترقية الوكيل يُبقي عليها، والوكيل الذي عدّلت `container_name` الخاص به يومًا في `docker-compose.yml` يحتفظ بذلك الاسم.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "امنح كل مجلد اسمًا خاصًا به: يسمّي Docker Compose المشروع باسم مجلده وحده، لذا يرفض البرنامج النصي مجلدًا يحمل اسم مجلد آخر يشغّل وكيلًا في مكان آخر. مرّر المجلد إلى البرنامج النصي للتشخيص باستخدام `-d`.",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | لا | اسم حاوية المجمّع (الافتراضي: `oneuptime-ceph-agent`). يحتاج وكيل عنقود ثانٍ على الجهاز نفسه إلى اسم خاص به |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | لا | اسم حاوية وكيل الذكاء الاصطناعي (الافتراضي: `oneuptime-ceph-ai-agent`). يحتاج وكيل عنقود ثانٍ على الجهاز نفسه إلى اسم خاص به |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "يقرأ الوكيل الواحد عنقودًا واحدًا. ولعنقود ثانٍ، أعدّ وكيلًا ثانيًا في مجلد خاص به، مع أسماء حاويات خاصة به، إذ لا يمكن لحاويتين أن تتشاركا اسمًا. اضبطها في ملف `.env` الخاص بذلك الوكيل:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "امنح كل مجلد اسمًا خاصًا به: يسمّي Docker Compose المشروع باسم مجلده وحده، لذا فإن مجلدًا ثانيًا بالاسم نفسه سيستبدل حاويات الوكيل الأول. لا تضع الأسماء في `docker-compose.yml`، الذي تستبدله الترقية.",
 };
 
 export default TRANSLATION;

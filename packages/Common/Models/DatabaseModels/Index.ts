@@ -169,11 +169,13 @@ import Domain from "./Domain";
 import EmailLog from "./EmailLog";
 import EmailVerificationToken from "./EmailVerificationToken";
 import File from "./File";
+import ShownImage from "./ShownImage";
 import GlobalConfig from "./GlobalConfig";
 import InstanceHealthLog from "./InstanceHealthLog";
 import ServerEmailLog from "./ServerEmailLog";
 import ProductFeedback from "./ProductFeedback";
 import InstanceReceivingPeriod from "./InstanceReceivingPeriod";
+import InstanceIngestLossPeriod from "./InstanceIngestLossPeriod";
 import InstanceTokenSigningKey from "./InstanceTokenSigningKey";
 import InstanceSamlSigningKey from "./InstanceSamlSigningKey";
 // Incidents
@@ -195,6 +197,8 @@ import IncidentState from "./IncidentState";
 import IncidentStateTimeline from "./IncidentStateTimeline";
 import Form from "./Form";
 import FormSubmission from "./FormSubmission";
+import FormSubmissionFollower from "./FormSubmissionFollower";
+import FormSubmissionMessage from "./FormSubmissionMessage";
 import FormDomain from "./FormDomain";
 import FormPrivateUser from "./FormPrivateUser";
 import FormPrivateUserSession from "./FormPrivateUserSession";
@@ -546,6 +550,7 @@ import TelemetryDsym from "./TelemetryDsym";
 import InventoryItem from "./InventoryItem";
 import InventoryItemCustomField from "./InventoryItemCustomField";
 import InventoryItemRelationship from "./InventoryItemRelationship";
+import ServiceCustomField from "./ServiceCustomField";
 import ScheduledMaintenanceTemplate from "./ScheduledMaintenanceTemplate";
 import ScheduledMaintenanceTemplateOwnerTeam from "./ScheduledMaintenanceTemplateOwnerTeam";
 import ScheduledMaintenanceTemplateOwnerUser from "./ScheduledMaintenanceTemplateOwnerUser";
@@ -661,6 +666,7 @@ import XcpNgPoolLabelRule from "./XcpNgPoolLabelRule";
 import VMwareVCenterOwnerRule from "./VMwareVCenterOwnerRule";
 import VMwareVCenterLabelRule from "./VMwareVCenterLabelRule";
 import VMwareHealthSetting from "./VMwareHealthSetting";
+import VMwareHealthRuleOverride from "./VMwareHealthRuleOverride";
 import RunbookOwnerRule from "./RunbookOwnerRule";
 import RunbookLabelRule from "./RunbookLabelRule";
 import WorkflowOwnerRule from "./WorkflowOwnerRule";
@@ -904,6 +910,8 @@ const AllModelTypes: Array<{
   IncidentPostmortemActionItem,
   Form,
   FormSubmission,
+  FormSubmissionFollower,
+  FormSubmissionMessage,
   FormDomain,
   FormPrivateUser,
   FormPrivateUserSession,
@@ -1020,6 +1028,7 @@ const AllModelTypes: Array<{
   VMwareVCenterOwnerRule,
   VMwareVCenterLabelRule,
   VMwareHealthSetting,
+  VMwareHealthRuleOverride,
   RunbookOwnerRule,
   RunbookLabelRule,
   WorkflowOwnerRule,
@@ -1030,6 +1039,8 @@ const AllModelTypes: Array<{
   MonitorStatusTimeline,
 
   File,
+  // Which records show each inline image (#11478).
+  ShownImage,
   Domain,
 
   StatusPageGroup,
@@ -1165,6 +1176,7 @@ const AllModelTypes: Array<{
   ServerEmailLog,
   ProductFeedback,
   InstanceReceivingPeriod,
+  InstanceIngestLossPeriod,
   InstanceTokenSigningKey,
   InstanceSamlSigningKey,
 
@@ -1255,6 +1267,7 @@ const AllModelTypes: Array<{
   InventoryItem,
   InventoryItemCustomField,
   InventoryItemRelationship,
+  ServiceCustomField,
 
   TableView,
 

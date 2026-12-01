@@ -69,6 +69,8 @@ const READERS: Record<string, string> = {
     "reads it to name, in the monitor forms, the probes too old for what the monitor's steps need; the probe's name is drawn, not its release",
   "packages/App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOldWarning.tsx":
     "asks for it with the project's probes, for ProbesTooOld to read",
+  "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
+    "reads reportedVersion from custom Probes to feed FleetConsoleView, which draws every probe release through ProbeVersionElement",
 };
 
 const BLOCK_COMMENT: RegExp = /\/\*[\s\S]*?\*\//g;

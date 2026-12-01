@@ -26,6 +26,7 @@ import DbtIngest, {
   DbtIngestSummary,
 } from "Common/Server/Utils/DataObservability/DbtIngest";
 import { readBearerIngestionKey } from "./OpenLineageIngest";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 
@@ -67,6 +68,7 @@ const readArtifactsBody: RequestHandler =
 router.post(
   "/dbt/v1/artifacts",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("artifacts", TelemetryIngestSurface.DbtArtifacts),
   readBearerIngestionKey,
   setDbtProductType,
   TelemetryIngest.forSurface(

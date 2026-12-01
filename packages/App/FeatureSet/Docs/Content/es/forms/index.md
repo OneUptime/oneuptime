@@ -8,6 +8,7 @@ Usa un formulario cuando quienes detectan un problema, o necesitan un cambio, no
 - [Crear tu primer formulario](#crear-tu-primer-formulario): De un formulario en blanco a un enlace que puedes compartir.
 - [Crear un formulario](/docs/forms/building): Preguntas, tipos de respuesta, preguntas ocultas, plantillas y marca.
 - [Lo que crea un envío](/docs/forms/on-submit): Cómo las respuestas y los ajustes se convierten en un incidente o un evento de mantenimiento.
+- [Seguimiento de un envío](/docs/forms/follow-ups): Quienes envían siguen su solicitud, escriben a tu equipo y añaden a otras personas.
 - [Compartir y seguridad](/docs/forms/sharing-and-security): El enlace, la lista de IP permitidas, los límites de frecuencia y la solución de problemas.
 :::
 
@@ -55,7 +56,7 @@ Al crear un formulario eliges qué **Cada envío crea**. Puedes cambiarlo despu�
 | **Alerta** | Advertencias y cosas que revisar | Se crea una alerta, así que se avisa a sus propietarios y se ejecutan sus políticas de guardia y sus reglas, sin declarar un incidente. Una que empieza en un estado posterior, como **Reconocido**, no avisa a nadie. |
 | **Mantenimiento programado** | Solicitudes de cambio y de mantenimiento | Se programa un evento de mantenimiento para la ventana que pide quien envía. Salvo que el formulario diga lo contrario, no aparece en sus páginas de estado ni avisa a ningún suscriptor. |
 
-Configurar un formulario que crea alertas requiere además permiso para crear alertas: consulta [Permisos](#permisos).
+Configurar un formulario requiere además permiso para crear lo que cada envío crea: consulta [Permisos](#permisos).
 
 ## Antes de empezar
 
@@ -98,11 +99,11 @@ En **Compartir**, copia el enlace y envíalo a las personas que deben usar el fo
 | **Construir** | El nombre y la descripción del formulario, su **Marca** (logotipo y favicon, plegados) y el editor: sus preguntas, la paleta de preguntas y **Vista previa**. |
 | **Plantillas** | Conjuntos de respuestas con nombre desde los que se puede empezar el formulario, cómo hace las preguntas cada uno, el que se abre por defecto y el enlace propio de cada uno. |
 | **Al enviar** | Qué crea cada envío y cómo se rellena cada uno de sus campos. **Editar configuración** cambia los valores predeterminados y lo que se aplica siempre. |
+| **Envíos** | Cada envío hecho con el formulario, el más reciente primero, con sus respuestas y lo que creó. |
 | **Compartir** | **Acepta envíos**, el **Enlace para compartir**, **Quién puede abrir este formulario**, el mensaje que se muestra tras enviar y, en **Más ajustes**, la **Lista de IP permitidas**. |
 | **Dominios personalizados** | Los dominios propios del formulario, como `report.acme.com`, con sus registros DNS y sus certificados. Consulta [Dominios personalizados](/docs/forms/sharing-and-security#dominios-personalizados). |
 | **Usuarios privados** | Las personas que pueden iniciar sesión para abrir el formulario, cuando solo quienes inician sesión pueden abrirlo. Consulta [Solo quienes inician sesión](/docs/forms/sharing-and-security#solo-quienes-inician-sesión). |
 | **Inicio de sesión único** | Los proveedores de identidad SAML y OpenID Connect que inician la sesión de las personas en el formulario, y **Requerir SSO para iniciar sesión**. |
-| **Envíos** | Cada envío hecho con el formulario, el más reciente primero, con sus respuestas y lo que creó. |
 | **Duplicar formulario** | En **Avanzado**: una copia del formulario, con nombre puesto por ti, con sus preguntas, plantillas, ajustes de Al enviar, marca, mensaje de agradecimiento y lista de IP permitidas, y un enlace propio. La copia empieza desactivada y se abre en su editor. |
 | **Registros de auditoría** | En **Avanzado**: cada cambio hecho en el formulario, sus dominios personalizados y sus envíos, quién lo hizo y cuándo. |
 | **Eliminar formulario** | La eliminación del formulario, en **Avanzado**. Sus envíos se eliminan con él; los incidentes y eventos que creó, no. |
@@ -149,7 +150,7 @@ Los formularios permiten que personas ajenas a tu equipo creen incidentes y even
 | **Delete Form Domain** | Quitar los dominios personalizados de un formulario. | Propietario del proyecto, Administrador del proyecto y **Edit Form** |
 | **Read Form Domain** | Ver los dominios personalizados de un formulario, sus registros DNS y en qué punto está cada uno camino de HTTPS. | Cualquiera con **Read Form** |
 
-**Un formulario que crea alertas requiere permiso para crear alertas.** Cualquiera con su enlace puede crear alertas, y avisar a sus propietarios y a las personas de guardia, así que crear un formulario que crea alertas, convertir un formulario en uno de ellos y cambiar las preguntas, las plantillas o los ajustes de **Al enviar** de un formulario de alertas requieren también, cada uno, un permiso que pueda crear alertas: Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de alertas, Miembro de alertas o **Create Alert**. Su nombre, su enlace, **Acepta envíos**, su marca y su **Lista de IP permitidas** requieren solo los permisos **Form**. Sin ese permiso, **Alerta** no se ofrece al crear un formulario, y está bloqueada en su página **Al enviar**, con una descripción emergente que nombra el permiso; una solicitud que lo intenta de todos modos se rechaza con "Only people who may create alerts can set up a form that creates them." Los formularios de incidentes y de mantenimiento requieren solo los permisos **Form**, como siempre.
+**Configurar un formulario requiere permiso para crear lo que crea.** Cualquiera con el enlace de un formulario puede crear registros en tu proyecto, avisar a sus responsables y localizar a quien esté de guardia, así que crear un formulario, cambiar lo que crea y modificar sus preguntas, sus plantillas o sus ajustes de **Al enviar** requieren además permiso para crear ese tipo de registro: Propietario del proyecto, Administrador del proyecto o Miembro del proyecto, además de Administrador de incidentes, Miembro de incidentes o **Create Incident** para incidentes, Administrador de alertas, Miembro de alertas o **Create Alert** para alertas, y Administrador de mantenimiento programado, Miembro de mantenimiento programado o **Create Scheduled Maintenance** para eventos de mantenimiento. Su nombre, su enlace, **Acepta envíos**, su marca y su **Lista de IP permitidas** solo requieren los permisos de **Form**. Sin permiso para crear un destino, ese destino no se ofrece al crear un formulario — y sin permiso para crear ninguno de ellos, **Crear formulario** aparece bloqueado — y en su página **Al enviar** aparece bloqueado con una descripción emergente que nombra el permiso; una solicitud que lo intente de todos modos se rechaza con "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." o "Only people who may create maintenance events can set up a form that creates them."
 
 Los envíos contienen lo que escribieron desconocidos (nombres, direcciones de correo y respuestas que quizá nunca lleguen al registro), así que solo los ven los Propietarios del proyecto y Administradores del proyecto, salvo que concedas **Read Form Submission**. Quien puede leer un formulario puede ver y compartir su enlace. Enviar un formulario no necesita ningún permiso. Para ver cómo se combinan los roles y los permisos granulares, consulta [Usuarios, equipos y permisos](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ Las páginas antiguas del panel redirigen a las nuevas.
 :::cards
 - [Crear un formulario](/docs/forms/building): Preguntas, tipos de respuesta, campos vinculados, campos personalizados y la vista previa.
 - [Lo que crea un envío](/docs/forms/on-submit): Cómo las respuestas y los ajustes de Al enviar se convierten en un incidente o un evento de mantenimiento.
+- [Seguimiento de un envío](/docs/forms/follow-ups): Quienes envían siguen su solicitud, escriben a tu equipo y añaden a otras personas.
 - [Compartir y seguridad](/docs/forms/sharing-and-security): El enlace, la lista de IP permitidas, los límites de frecuencia, el captcha y la solución de problemas.
 - [Declarar un incidente](/docs/incidents/declaring-incidents): Las otras formas de declarar incidentes.
 :::

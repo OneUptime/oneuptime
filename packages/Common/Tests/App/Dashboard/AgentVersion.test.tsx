@@ -66,6 +66,7 @@ import {
   DOCKER_SWARM_AGENT_VERSION,
   PROXMOX_AGENT_VERSION,
   STORAGE_ARRAY_AGENT_VERSION,
+  VMWARE_AGENT_VERSION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   getKubernetesAgentChartUpgradeCommand,
@@ -636,14 +637,21 @@ describe("which upgrade commands wrap", () => {
     for (const command of [
       getProxmoxAgentUpgradeCommand(READER_URL),
       getProxmoxAgentDownloadCommand(READER_URL),
-      getStorageArrayAgentDownloadCommand(READER_URL),
       getDatabaseAgentUpgradeCommand(READER_URL),
     ]) {
       expect(isAgentUpgradeCommandWrapped(command)).toBe(true);
     }
-    expect(
-      isAgentUpgradeCommandWrapped(getVMwareNativeUpgradeCommand(READER_URL)),
-    ).toBe(false);
+    /*
+     * The Storage Array agent's Compose download is a line per file the
+     * agent runs, whichever array it reads: a longer script, kept as
+     * written like the VMware agent's install without Docker.
+     */
+    for (const command of [
+      getVMwareNativeUpgradeCommand(READER_URL),
+      getStorageArrayAgentDownloadCommand(READER_URL),
+    ]) {
+      expect(isAgentUpgradeCommandWrapped(command)).toBe(false);
+    }
   });
 });
 
@@ -744,7 +752,7 @@ describe("the agents that report the collector they pin", () => {
     [AgentKind.HostCollector, COLLECTOR_RELEASE],
     [AgentKind.ProxmoxAgent, PROXMOX_AGENT_VERSION],
     [AgentKind.CephAgent, COLLECTOR_RELEASE],
-    [AgentKind.VMwareAgent, COLLECTOR_RELEASE],
+    [AgentKind.VMwareAgent, VMWARE_AGENT_VERSION],
     [AgentKind.StorageArrayAgent, STORAGE_ARRAY_AGENT_VERSION],
     [AgentKind.XcpNgAgent, COLLECTOR_RELEASE],
   ];
@@ -903,7 +911,7 @@ describe("the agents that report the collector they pin", () => {
     );
 
     const chip: HTMLElement = screen.getByRole("button", {
-      name: OUTDATED_COLLECTOR,
+      name: outdatedName(VMWARE_AGENT_VERSION),
     });
     expect(chip).toHaveTextContent("Agent 0.154.0");
     expect(chip.className).toContain("bg-amber-50");
@@ -964,7 +972,9 @@ describe("the agents that report the collector they pin", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: OUTDATED_COLLECTOR }));
+    fireEvent.click(
+      screen.getByRole("button", { name: outdatedName(VMWARE_AGENT_VERSION) }),
+    );
     const dialog: HTMLElement = await screen.findByRole("dialog");
     const codeClasses: () => Array<string> = (): Array<string> => {
       return Array.from(dialog.querySelectorAll("pre code")).map(
@@ -1063,7 +1073,7 @@ describe("the agents that report the collector they pin", () => {
     expect(within(dialog).getByText("Download the latest files")).toBeVisible();
     expect(
       within(dialog).getByText(
-        "Run this in the agent's folder. It keeps your .env; re-apply any change you made to docker-compose.yml or otel-collector-config*.yaml.",
+        "Run this in the agent's folder. It keeps your .env; re-apply any change you made to the files it downloads.",
       ),
     ).toBeVisible();
     expect(

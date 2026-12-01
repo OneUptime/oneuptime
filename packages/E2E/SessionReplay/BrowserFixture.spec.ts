@@ -11,7 +11,7 @@ import { mkdir } from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { dropdownIn, listDropdownOptions } from "../SuiteHelpers/Dropdowns";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 const artifacts: string = path.resolve(
   __dirname,
@@ -282,12 +282,17 @@ test("uses the shared table and groups replay navigation in its own category", a
   /*
    * User Flows is product analytics: it sits in the Product Analytics
    * section, beside Events, Funnels and User Retention, not with replay.
+   * Product Analytics starts folded while viewing Session Replay, so expand
+   * it to inspect its links.
    */
   const productAnalytics: Locator = page
     .locator("h6")
     .filter({ hasText: /^Product Analytics$/ })
     .locator("../..")
     .locator("..");
+  await productAnalytics
+    .getByRole("button", { name: /^Product Analytics$/ })
+    .click();
   await expect(
     productAnalytics.getByRole("link", { name: "User Flows" }),
   ).toHaveAttribute("href", userFlowsRoute);
@@ -1584,11 +1589,11 @@ test("the recording fills a laptop viewport with the transport above the fold", 
   await page.setViewportSize({ width: 1440, height: 900 });
   await openPlayer(page);
 
-  const stage: ElementBox = await boxOf(page.getByTestId("replay-stage"));
-  const frame: ElementBox = await boxOf(page.getByTestId("replay-stage-frame"));
-  const controls: ElementBox = await boxOf(
+  const [stage, frame, controls] = (await boxesInOneFrame([
+    page.getByTestId("replay-stage"),
+    page.getByTestId("replay-stage-frame"),
     page.getByTestId("replay-play-pause"),
-  );
+  ])) as [FrameBox, FrameBox, FrameBox];
 
   /*
    * The number this redesign exists for. A 1200x760 recording was drawn
@@ -1698,10 +1703,10 @@ test("the stage fit control switches between fit, width and actual size", async 
   await expect(stage).toHaveAttribute("data-replay-fit", "width");
   expect(await stageScalePercent(page)).toBeGreaterThanOrEqual(containPercent);
 
-  const stageBox: ElementBox = await boxOf(stage);
-  const widthFrame: ElementBox = await boxOf(
+  const [stageBox, widthFrame] = (await boxesInOneFrame([
+    stage,
     page.getByTestId("replay-stage-frame"),
-  );
+  ])) as [FrameBox, FrameBox];
 
   expect(widthFrame.width).toBeGreaterThan(stageBox.width - 20);
   expect(
@@ -1835,8 +1840,10 @@ test("the overflow menu stays reachable inside theater mode", async ({
 
   await expect(menu).toBeVisible();
 
-  const menuBox: ElementBox = await boxOf(menu);
-  const rootBox: ElementBox = await boxOf(page.getByTestId("replay-player"));
+  const [menuBox, rootBox] = (await boxesInOneFrame([
+    menu,
+    page.getByTestId("replay-player"),
+  ])) as [FrameBox, FrameBox];
 
   /* Drawn upwards, and wholly inside the surface that clips it. */
   expect(menuBox.y).toBeGreaterThanOrEqual(rootBox.y - 1);

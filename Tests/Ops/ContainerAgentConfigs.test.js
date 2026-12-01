@@ -155,6 +155,23 @@ describe.each(AGENTS)("%s: every receiver has a source", (agent) => {
 
     expect([...used].sort()).toEqual(Object.keys(config.processors).sort());
   });
+
+  test("bounds memory_limiter, batch max size, exporter retry, and sending_queue", () => {
+    expect(config.processors.memory_limiter.check_interval).toBe("1s");
+    expect(config.processors.batch.send_batch_max_size).toBe(4096);
+    expect(config.exporters.otlphttp.compression).toBe("gzip");
+    expect(config.exporters.otlphttp.sending_queue).toEqual({
+      enabled: true,
+      num_consumers: 4,
+      queue_size: 512,
+    });
+    expect(config.exporters.otlphttp.retry_on_failure).toEqual({
+      enabled: true,
+      initial_interval: "5s",
+      max_interval: "30s",
+      max_elapsed_time: "120s",
+    });
+  });
 });
 
 /*

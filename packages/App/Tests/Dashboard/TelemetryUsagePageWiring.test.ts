@@ -107,6 +107,7 @@ describe("where the Usage page is", () => {
     expect(sectionOf("Telemetry & APM")?.items).toEqual([
       "Ingestion Keys",
       "Data Retention",
+      "Privacy & Scrubbing",
       "Usage",
     ]);
   });

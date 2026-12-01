@@ -284,7 +284,7 @@ describe.each(METHODS)("the %s guide", (method: DockerSwarmInstallMethod) => {
       expect(markdown).toContain(INSTALL_COMMAND);
       // No .env to write: the script asks (Enter takes the URL the command sets).
       expect(markdown).not.toMatch(ENV_LINE_PATTERN);
-      expect(markdown).not.toContain("ONEUPTIME_SERVICE_TOKEN=");
+      expect(markdown).not.toContain("ONEUPTIME_INGESTION_KEY=");
       expect(markdown).not.toContain("DOCKER_SWARM_CLUSTER_NAME=");
       // No agent file downloaded by hand: the script downloads them.
       expect(markdown).not.toContain(
@@ -599,7 +599,7 @@ describe("the install script", () => {
       );
       // The script always prompts for the key and the cluster name...
       expect(markdown).not.toMatch(
-        /(ONEUPTIME_SERVICE_TOKEN|DOCKER_SWARM_CLUSTER_NAME)=\S* +(ba)?sh install\.sh/,
+        /(ONEUPTIME_INGESTION_KEY|DOCKER_SWARM_CLUSTER_NAME)=\S* +(ba)?sh install\.sh/,
       );
       // ...and neither the key nor the placeholder is on the page at all.
       expect(markdown).not.toContain(apiKey);
@@ -692,7 +692,7 @@ describe("the Docker Compose .env", () => {
     expect(envBlock(guide)).toBe(
       [
         `ONEUPTIME_URL=${URL}`,
-        `ONEUPTIME_SERVICE_TOKEN=${KEY}`,
+        `ONEUPTIME_INGESTION_KEY=${KEY}`,
         `DOCKER_SWARM_CLUSTER_NAME=${DOCKER_SWARM_EXAMPLE_CLUSTER_NAME}`,
       ].join("\n"),
     );
@@ -742,7 +742,7 @@ describe("the Docker Compose .env", () => {
       apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
     });
     expect(envBlock(guide)).toContain(
-      `ONEUPTIME_SERVICE_TOKEN=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(guide.steps[1]!.markdown).toContain(
       `Pick an ingestion key in step 1 to fill in \`${SETUP_GUIDE_API_KEY_PLACEHOLDER}\`.`,
@@ -778,9 +778,9 @@ describe("what the E2E spec reads off the page", () => {
         method: "docker-compose",
       }),
     );
-    expect(markdown).toMatch(/ONEUPTIME_SERVICE_TOKEN=([0-9a-fA-F-]{36})/);
+    expect(markdown).toMatch(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/);
     expect(
-      markdown.match(/ONEUPTIME_SERVICE_TOKEN=([0-9a-fA-F-]{36})/)![1],
+      markdown.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)![1],
     ).toBe(UUID_KEY);
     expect(markdown).toMatch(/ONEUPTIME_URL=http/);
     expect(markdown).toContain("DOCKER_SWARM_CLUSTER_NAME=my-swarm");
@@ -796,7 +796,7 @@ describe("what the E2E spec reads off the page", () => {
         method: DEFAULT_DOCKER_SWARM_INSTALL_METHOD,
       }),
     );
-    expect(markdown).not.toMatch(/ONEUPTIME_SERVICE_TOKEN=/);
+    expect(markdown).not.toMatch(/ONEUPTIME_INGESTION_KEY=/);
 
     const pick: string =
       'await page.getByRole("radio", { name: /Docker Compose/ }).click();';
@@ -924,10 +924,10 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     );
     expect(DOCKER_SWARM_AGENT_DEFAULT_URL).toBe("https://oneuptime.com");
     expect(installScript).toContain(
-      'printf "OneUptime Telemetry Ingestion Key: "\nread -r ONEUPTIME_SERVICE_TOKEN\n',
+      'printf "OneUptime Ingestion Key: "\nread -r ONEUPTIME_INGESTION_KEY\n',
     );
     expect(installScript).not.toMatch(
-      /if \[ -z "\$\{?(ONEUPTIME_URL|ONEUPTIME_SERVICE_TOKEN)\}?" \]; then\s+(read|printf)/,
+      /if \[ -z "\$\{?(ONEUPTIME_URL|ONEUPTIME_INGESTION_KEY)\}?" \]; then\s+(read|printf)/,
     );
     expect(installScript).toContain(
       `DOCKER_SWARM_CLUSTER_NAME="\${DOCKER_SWARM_CLUSTER_NAME:-${DOCKER_SWARM_EXAMPLE_CLUSTER_NAME}}"`,
@@ -970,7 +970,7 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
       });
     expect(envNames).toEqual([
       "ONEUPTIME_URL",
-      "ONEUPTIME_SERVICE_TOKEN",
+      "ONEUPTIME_INGESTION_KEY",
       "DOCKER_SWARM_CLUSTER_NAME",
     ]);
     const written: string = installScript.match(

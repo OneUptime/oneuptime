@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 变量 | 必填 | 说明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 是 | 你的 OneUptime 实例的 URL（例如 `<YOUR_ONEUPTIME_URL>`） |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | 是 | 第 1 步中的遥测摄取密钥 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 第 1 步中的遥测摄取密钥 |",
   "| `DOCKER_SWARM_CLUSTER_NAME` | Yes | The cluster's name in OneUptime, and its join key: stamped on every signal as the `docker.swarm.cluster.name` resource attribute. Defaults to `docker-swarm` |":
     "| `DOCKER_SWARM_CLUSTER_NAME` | 是 | 集群在 OneUptime 中的名称，也是它的关联键：作为资源属性 `docker.swarm.cluster.name` 标记在每个信号上。默认为 `docker-swarm` |",
   "| `DOCKER_SWARM_NODE_NAME` | No | This node's name, stamped on its containers' metrics and logs as `docker.swarm.node.name` — what a Docker Swarm monitor's **Node Name** filter matches. The install script sets it to the node's hostname, the name `docker node ls` shows. Empty: no node name is stamped |":
@@ -80,8 +80,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "每个任务的指标都带有它的容器（`container.name`、`container.image.name`，以及 `docker_stats` 接收器添加的 `container.runtime=docker`）、它的服务（`docker.swarm.service.name`）和它的节点（`docker.swarm.node.id`，以及来自 `DOCKER_SWARM_NODE_NAME` 的 `docker.swarm.node.name`）。代理会给所有数据标记 `docker.swarm.cluster.name`，但绝不标记 `host.name`，因此 OneUptime 会把遥测归到这个 swarm 集群，而不是把每个节点注册为独立的主机或 Docker 主机。",
   "Run the diagnostic script on the manager node. It checks the containers, that the inventory poller is on a manager, the snapshot file, the cluster name and the key — and asks OneUptime directly whether it accepts the ingestion key. A rejected key (`401` or `422`) otherwise shows only as an easy-to-miss `Exporting failed` line in the collector's logs.":
     "在 manager 节点上运行诊断脚本。它会检查容器、清单轮询器是否在 manager 上、快照文件、集群名称和密钥——并直接询问 OneUptime 是否接受该摄取密钥。否则，被拒绝的密钥（`401` 或 `422`）只会在收集器日志中显示为一行容易被忽略的 `Exporting failed`。",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
-    "否则，请检查收集器的日志（在 `/opt/oneuptime-docker-swarm-agent` 中运行 `docker compose logs oneuptime-docker-swarm-agent`），确认 `/opt/oneuptime-docker-swarm-agent/.env` 中的 `ONEUPTIME_SERVICE_TOKEN` 和 `ONEUPTIME_URL` 正确，并确认 manager 能访问你的 OneUptime 实例。",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
+    "否则，请检查收集器的日志（在 `/opt/oneuptime-docker-swarm-agent` 中运行 `docker compose logs oneuptime-docker-swarm-agent`），确认 `/opt/oneuptime-docker-swarm-agent/.env` 中的 `ONEUPTIME_INGESTION_KEY` 和 `ONEUPTIME_URL` 正确，并确认 manager 能访问你的 OneUptime 实例。",
   "Confirm the poller runs on a manager: `docker node ls` must succeed there. Then look for `failed to emit ...` lines in its logs:":
     "确认轮询器运行在 manager 上：`docker node ls` 必须能在那里成功运行。然后在它的日志中查找 `failed to emit ...` 行：",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in `/opt/oneuptime-docker-swarm-agent` shows it.":
@@ -99,8 +99,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "在询问时，输入第 1 步中显示的 OneUptime URL 和摄取密钥，并把集群名称原样输入为 **`swarm-1`**，否则数据会注册为一个新集群。",
   "Replace `my-swarm` with a name for this cluster, such as `prod-swarm`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "将 `my-swarm` 替换为此集群的名称，例如 `prod-swarm`。集群在 OneUptime 中就以这个名称显示，所以请保持不变：新名称会注册为新集群。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步选择一个摄取密钥，即可填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步选择一个摄取密钥，即可填入 `<YOUR_INGESTION_KEY>`。",
   "Add this node's name to it. The collector puts it on the node's container metrics, and a Docker Swarm monitor's **Node Name** filter matches it:":
     "在其中加上此节点的名称。收集器会把它标记在该节点的容器指标上，Docker Swarm 监控器的 **节点名称** 过滤器会匹配它：",
   "Then start it:": "然后启动它：",
@@ -117,8 +117,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "**Upgrade** — the collector image is pinned in docker-compose.yml and its config is a file next to it, so pulling alone does not move the agent forward. Download the three files again (the commands in step 2 — then re-apply any change you made to docker-compose.yml), and in the agent's folder:":
     "**升级**——收集器镜像固定在 docker-compose.yml 中，其配置是旁边的一个文件，因此仅拉取镜像并不能让代理更新。请重新下载这三个文件（第 2 步中的命令——然后重新应用你对 docker-compose.yml 做过的任何修改），并在代理的文件夹中：",
   "**Uninstall** — in the agent's folder:": "**卸载**——在代理的文件夹中：",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
-    "否则，请检查收集器的日志（在代理的文件夹中运行 `docker compose logs oneuptime-docker-swarm-agent`），确认 docker-compose.yml 旁边的 `.env` 中的 `ONEUPTIME_SERVICE_TOKEN` 和 `ONEUPTIME_URL` 正确，并确认 manager 能访问你的 OneUptime 实例。",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
+    "否则，请检查收集器的日志（在代理的文件夹中运行 `docker compose logs oneuptime-docker-swarm-agent`），确认 docker-compose.yml 旁边的 `.env` 中的 `ONEUPTIME_INGESTION_KEY` 和 `ONEUPTIME_URL` 正确，并确认 manager 能访问你的 OneUptime 实例。",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in the agent's folder shows it.":
     "集群在 15 分钟没有遥测后会被标记为已断开。请确保收集器容器（`oneuptime-docker-swarm-agent`）保持运行——在代理的文件夹中运行 `docker compose ps` 可以看到它。",
   "The daemon refuses a client newer than its own maximum, the collector exits with it, and the container restart-loops. The collector pins a version only when `DOCKER_API_VERSION` names one, and older agent files pinned `1.44`, which Docker Engine 20.10 to 24 refuse. Download the agent's files again (step 2), which leave the version empty. Then take any `DOCKER_API_VERSION=` line with a version out of the `.env` next to docker-compose.yml, or set it empty — `DOCKER_API_VERSION=` — and run `docker compose up -d` in the agent's folder, on every node the collector runs on. The collector then negotiates the version with the daemon.":

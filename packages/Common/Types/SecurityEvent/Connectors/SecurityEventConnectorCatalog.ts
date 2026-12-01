@@ -1,5 +1,11 @@
 import IconProp from "../../Icon/IconProp";
 import ProviderLogo from "../../ProviderLogo/ProviderLogo";
+import {
+  CROWDSEC_CA_CERTIFICATE_KEY,
+  CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY,
+  CROWDSEC_CLIENT_CERTIFICATE_KEY,
+  CROWDSEC_CLIENT_KEY_KEY,
+} from "../CrowdSec/CrowdSecConnectionSettings";
 import { GOOGLE_SECOPS_SUPPORTED_REGIONS } from "../GoogleSecOpsRegion";
 import { ConnectorFieldChoicesFromProvider } from "./ConnectorFieldChoices";
 import SecurityEventConnectorProvider from "./SecurityEventConnectorProvider";
@@ -30,16 +36,33 @@ export type SecurityEventConnectorCategory =
   | "SIEM"
   | "EDR / XDR"
   | "Cloud security"
+  | "Network security"
   | "Identity";
 
+/*
+ * In the order the connection form groups the products. Each is a key: the
+ * form, the provider tiles and the Events card draw it in the reader's
+ * language.
+ */
 export const SecurityEventConnectorCategories: Array<SecurityEventConnectorCategory> =
-  ["SIEM", "EDR / XDR", "Cloud security", "Identity"];
+  [
+    translationKey("SIEM"),
+    translationKey("EDR / XDR"),
+    translationKey("Cloud security"),
+    translationKey("Network security"),
+    translationKey("Identity"),
+  ];
 
 /*
  * "json" is a multi-line JSON document edited in a code editor, such as a
  * Google Cloud service-account key. It is stored as the pasted text, never
  * parsed into an object: the connector parses it, and the secrets blob only
  * holds scalar values.
+ *
+ * "pem" is a certificate or a private key in PEM, pasted whole into a box
+ * of several lines (CrowdSec's CA certificate, a machine's client
+ * certificate and key, #11517). Stored as the text, lines and all; the
+ * connector checks it.
  */
 export type ConnectorFieldType =
   | "text"
@@ -48,7 +71,8 @@ export type ConnectorFieldType =
   | "number"
   | "toggle"
   | "dropdown"
-  | "json";
+  | "json"
+  | "pem";
 
 export interface ConnectorFieldOption {
   label: string;
@@ -83,6 +107,15 @@ export interface ConnectorField {
    */
   choicesFromProvider?: ConnectorFieldChoicesFromProvider | undefined;
 }
+
+/*
+ * What a "pem" field shows while it is empty: PEM's own first line, the
+ * same in every language, so never a key of the locales (#11517).
+ */
+export const CROWDSEC_CERTIFICATE_PLACEHOLDER: string =
+  "-----BEGIN CERTIFICATE-----";
+export const CROWDSEC_PRIVATE_KEY_PLACEHOLDER: string =
+  "-----BEGIN PRIVATE KEY-----";
 
 /*
  * The connection setting that closes a product's alerts when the security
@@ -201,6 +234,27 @@ export interface SecurityEventConnectorDefinition {
    * the events. Absent means the provider imports alerts.
    */
   importsNoAlerts?: boolean | undefined;
+  /*
+   * The product sends its alerts to OneUptime, rather than OneUptime
+   * polling it for them: CrowdSec's http notification plugin posts each
+   * alert to the ingest endpoint, naming the connection (#11158). Such a
+   * connection is never polled - it has no poll interval, no Run now, no
+   * preview or import of a time range - and its alerts open cases as a
+   * polled product's do, at its Open Cases From. Absent means it is polled.
+   */
+  alertsArePushed?: boolean | undefined;
+  /*
+   * For a product that sends its alerts: how to send one now, in the
+   * product's own words, for a connection none has arrived through yet.
+   */
+  howToSendTestAlert?: string | undefined;
+  /*
+   * What the form says of the product's settings, above them, where they
+   * are not values from its console: CrowdSec's are for blocking alone,
+   * and left empty for a connection that only receives alerts. Absent
+   * means "Values from your {{vendor}} console. ...".
+   */
+  settingsDescription?: string | undefined;
 }
 
 /*
@@ -919,6 +973,118 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       ],
     },
     {
+      provider: SecurityEventConnectorProvider.CrowdSec,
+      title: "CrowdSec",
+      vendorName: "CrowdSec",
+      productName: "CrowdSec",
+      description: translationKey(
+        "Receive the alerts CrowdSec's notification plugin sends as Detection Finding events, and ban the addresses you block through its Local API.",
+      ),
+      category: "Network security",
+      icon: IconProp.UserGroup,
+      logo: ProviderLogo.CrowdSec,
+      docsPath: "/docs/integrations/crowdsec",
+      // Never polled (alertsArePushed): the interval is never read.
+      defaultPollIntervalInMinutes: 5,
+      supportsAlertingOnlyToggle: false,
+      importedRecordName: "alert",
+      cursorOverlapInMinutes: 0,
+      alertsArePushed: true,
+      howToSendTestAlert:
+        "Add the connection's notification to CrowdSec as its Send alerts says, then send a test alert on the CrowdSec host: sudo cscli notifications test oneuptime",
+      settingsDescription: translationKey(
+        "Only to block addresses in CrowdSec. Leave them empty to receive its alerts alone.",
+      ),
+      configFields: [
+        {
+          key: "lapiUrl",
+          title: translationKey("Local API URL"),
+          description: translationKey(
+            "Where OneUptime reaches CrowdSec's Local API, over https wherever it crosses a network.",
+          ),
+          type: "url",
+          required: false,
+          placeholder: "https://crowdsec.example.com:8080",
+        },
+        {
+          key: "machineId",
+          title: translationKey("Machine ID"),
+          description: translationKey(
+            "The machine OneUptime signs in as with a password. Add one on the CrowdSec host with sudo cscli machines add oneuptime --auto -f -",
+          ),
+          type: "text",
+          required: false,
+          placeholder: "oneuptime",
+        },
+        {
+          key: BLOCK_INDICATORS_KEY,
+          title: translationKey("Block addresses with CrowdSec"),
+          description: translationKey(
+            "OneUptime bans each address, range and AS you block in CrowdSec, until the block ends. Needs the Local API URL and a machine.",
+          ),
+          type: "toggle",
+          required: false,
+          defaultValue: false,
+          isOption: true,
+        },
+        {
+          key: CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY,
+          title: translationKey("Challenge with a captcha"),
+          description: translationKey(
+            "Your bouncers can show a captcha: OneUptime challenges with a captcha decision. A firewall bouncer cannot, and lets the address through.",
+          ),
+          type: "toggle",
+          required: false,
+          defaultValue: false,
+          isOption: true,
+        },
+      ],
+      secretFields: [
+        {
+          key: "password",
+          title: translationKey("Machine password"),
+          description: translationKey(
+            "Only to block addresses in CrowdSec: the password cscli printed for the machine. Leave it empty for a machine with a client certificate.",
+          ),
+          type: "password",
+          required: false,
+        },
+        {
+          key: CROWDSEC_CA_CERTIFICATE_KEY,
+          title: translationKey("CA certificate"),
+          description: translationKey(
+            "Your own CA's certificate, in PEM, when it signed the Local API's: OneUptime checks the Local API's certificate against it.",
+          ),
+          type: "pem",
+          required: false,
+          isAdvanced: true,
+          placeholder: CROWDSEC_CERTIFICATE_PLACEHOLDER,
+        },
+        {
+          key: CROWDSEC_CLIENT_CERTIFICATE_KEY,
+          title: translationKey("Client certificate"),
+          description: translationKey(
+            "For a machine that signs in with a TLS certificate in place of a password: its certificate, in PEM, signed by the CA the Local API trusts.",
+          ),
+          type: "pem",
+          required: false,
+          isAdvanced: true,
+          placeholder: CROWDSEC_CERTIFICATE_PLACEHOLDER,
+        },
+        {
+          key: CROWDSEC_CLIENT_KEY_KEY,
+          title: translationKey("Client key"),
+          description: translationKey(
+            "The client certificate's private key, in PEM, without a passphrase.",
+          ),
+          type: "pem",
+          required: false,
+          isAdvanced: true,
+          placeholder: CROWDSEC_PRIVATE_KEY_PLACEHOLDER,
+        },
+      ],
+    },
+    {
       provider: SecurityEventConnectorProvider.GoogleSecOps,
       title: "Google SecOps",
       /*
@@ -1020,6 +1186,23 @@ export function getSecurityEventConnectorDefinition(
     },
   );
 }
+
+/*
+ * Whether a provider sends its alerts to OneUptime rather than being
+ * polled (alertsArePushed): such a connection has no poll, preview or
+ * import of a time range to run.
+ */
+export function areSecurityEventConnectorAlertsPushed(
+  provider: string | undefined,
+): boolean {
+  return (
+    getSecurityEventConnectorDefinition(provider)?.alertsArePushed === true
+  );
+}
+
+// What a pushed provider's connection says when asked to poll, preview or import.
+export const PUSHED_ALERTS_NOTHING_TO_POLL: string =
+  "This connection's alerts are sent to OneUptime as they happen, so there is nothing to poll, preview or import.";
 
 export function getSecurityEventConnectorTitle(
   provider: string | undefined,

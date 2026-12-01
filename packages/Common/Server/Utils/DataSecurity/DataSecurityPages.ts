@@ -68,6 +68,19 @@ export const SETTINGS_PAGE_PATHS: {
 };
 
 /*
+ * A host's AI Agent page, where AI remediation mode and command allowlist are
+ * changed (Dashboard/src/Utils/RouteMap: HostRoutePath): a refusal of a write
+ * that raises AI autonomy or widens the allowlist names it.
+ */
+export const HOST_PAGE_PATHS: {
+  hosts: string;
+  aiAgent: string;
+} = {
+  hosts: "/dashboard/:projectId/host",
+  aiAgent: "/dashboard/:projectId/host/:id/ai/agent",
+};
+
+/*
  * A page, as Ask AI's cards and chips open it: a Dashboard page by its
  * route template and its English title (AIChatCitationTargetType
  * .DashboardPage), which the chip names in the reader's language.
@@ -228,6 +241,14 @@ export function getAlwaysAskPageTarget(data: {
       return getDataSecurityPageTarget({
         path: SETTINGS_PAGE_PATHS.labels,
         title: "Labels",
+      });
+    case AlwaysAskPage.HostAiAgent:
+      return getDataSecurityPageTarget({
+        path:
+          data.recordId && ObjectID.isValidUUID(data.recordId)
+            ? HOST_PAGE_PATHS.aiAgent.replace(":id", data.recordId)
+            : HOST_PAGE_PATHS.hosts,
+        title: "AI Agent",
       });
     default:
       return null;

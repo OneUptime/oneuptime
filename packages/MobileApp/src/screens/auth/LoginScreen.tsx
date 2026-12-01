@@ -3,7 +3,28 @@ import { View, TextInput } from "react-native";
 import { spacing } from "../../theme";
 import { useAuth } from "../../hooks/useAuth";
 import { LoginResponse } from "../../api/auth";
-import { getServerUrl } from "../../storage/serverUrl";
+import {
+  fetchServerSignInMethods,
+  type ServerSignInMethods,
+} from "../../api/sso";
+import {
+  DEFAULT_SERVER_URL,
+  getServerUrl,
+  isDefaultCloudServerUrl,
+  subscribeServerUrlChange,
+} from "../../storage/serverUrl";
+import {
+  buildOAuthSignInUrl,
+  type OAuthSignInProvider,
+} from "../../sso/providerUrl";
+import {
+  openSsoAuthSession,
+  type SsoAuthSessionOutcome,
+} from "../../sso/authSession";
+import {
+  completeSsoLoginFromUrl,
+  type CompleteSsoLoginOutcome,
+} from "../../sso/session";
 import { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useNavigation } from "@react-navigation/native";
 import { AuthStackParamList } from "../../navigation/types";
@@ -30,9 +51,22 @@ type LoginNavigationProp = NativeStackNavigationProp<
   "Login"
 >;
 
+function isCloudAddress(url: string): boolean {
+  if (typeof isDefaultCloudServerUrl === "function") {
+    return isDefaultCloudServerUrl(url);
+  }
+  const normalized: string = url.replace(/\/+$/, "").toLowerCase();
+  return normalized === (DEFAULT_SERVER_URL || "https://oneuptime.com");
+}
+
 export default function LoginScreen(): React.JSX.Element {
-  const { login, loginWithPasskey, setNeedsServerUrl, sessionEndReason } =
-    useAuth();
+  const {
+    login,
+    loginWithPasskey,
+    setNeedsServerUrl,
+    setIsAuthenticated,
+    sessionEndReason,
+  } = useAuth();
   const navigation: LoginNavigationProp = useNavigation<LoginNavigationProp>();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -40,6 +74,14 @@ export default function LoginScreen(): React.JSX.Element {
     useRef<TextInput>(null);
   const [serverUrl, setServerUrlState] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [oauthProviderLoading, setOauthProviderLoading] =
+    useState<OAuthSignInProvider | null>(null);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [signInMethods, setSignInMethods] = useState<ServerSignInMethods>({
+    isGoogleSignInEnabled: false,
+    isMicrosoftSignInEnabled: false,
+    isSsoRequired: false,
+  });
   const [error, setError] = useState<string | null>(null);
   const [passkeyProgress, setPasskeyProgress] =
     useState<PasskeyProgress | null>(null);
@@ -49,6 +91,7 @@ export default function LoginScreen(): React.JSX.Element {
   const passkeyAttempt: React.MutableRefObject<AbortController | null> =
     useRef<AbortController | null>(null);
   const isPasskeyLoading: boolean = passkeyProgress !== null;
+  const isOAuthLoading: boolean = oauthProviderLoading !== null;
 
   useEffect(() => {
     let mounted: boolean = true;
@@ -64,6 +107,14 @@ export default function LoginScreen(): React.JSX.Element {
         });
     };
     refreshServerUrl();
+    const removeServerListener: (() => void) | undefined =
+      typeof subscribeServerUrlChange === "function"
+        ? subscribeServerUrlChange((nextUrl: string): void => {
+            if (mounted) {
+              setServerUrlState(nextUrl);
+            }
+          })
+        : undefined;
     const removeFocus: (() => void) | undefined = navigation.addListener?.(
       "focus",
       refreshServerUrl,
@@ -78,6 +129,7 @@ export default function LoginScreen(): React.JSX.Element {
     );
     return (): void => {
       mounted = false;
+      removeServerListener?.();
       removeFocus?.();
       removeBlur?.();
       passkeyAttempt.current?.abort();
@@ -85,8 +137,79 @@ export default function LoginScreen(): React.JSX.Element {
     };
   }, []);
 
+  /*
+   * Discover whether the active server offers Continue with Google or Sign in
+   * with Microsoft. When unavailable or while loading, neither button appears.
+   */
+  useEffect(() => {
+    if (!serverUrl || typeof fetchServerSignInMethods !== "function") {
+      return undefined;
+    }
+    let mounted: boolean = true;
+    void fetchServerSignInMethods(serverUrl)
+      .then((methods: ServerSignInMethods): void => {
+        if (mounted) {
+          setSignInMethods(methods);
+        }
+      })
+      .catch((): void => {
+        if (mounted) {
+          setSignInMethods({
+            isGoogleSignInEnabled: false,
+            isMicrosoftSignInEnabled: false,
+            isSsoRequired: false,
+          });
+        }
+      });
+    return (): void => {
+      mounted = false;
+    };
+  }, [serverUrl]);
+
+  const handleOAuthSignIn: (
+    provider: OAuthSignInProvider,
+  ) => Promise<void> = async (provider: OAuthSignInProvider): Promise<void> => {
+    if (isLoading || isPasskeyLoading || isOAuthLoading) {
+      return;
+    }
+
+    setError(null);
+    setOauthError(null);
+    setOauthProviderLoading(provider);
+
+    try {
+      const activeServerUrl: string = serverUrl || (await getServerUrl());
+      const authUrl: string = buildOAuthSignInUrl(activeServerUrl, provider);
+      const outcome: SsoAuthSessionOutcome = await openSsoAuthSession(authUrl);
+
+      if (outcome.status === "cancelled") {
+        return;
+      }
+
+      if (outcome.status === "error") {
+        setOauthError(outcome.message);
+        return;
+      }
+
+      const completed: CompleteSsoLoginOutcome = await completeSsoLoginFromUrl(
+        outcome.url,
+      );
+
+      if (completed.status === "error") {
+        setOauthError(completed.message);
+        return;
+      }
+
+      setIsAuthenticated(true);
+    } catch (err: unknown) {
+      setOauthError(getFriendlyErrorMessage(err));
+    } finally {
+      setOauthProviderLoading(null);
+    }
+  };
+
   const handlePasskeyLogin: () => Promise<void> = async (): Promise<void> => {
-    if (passkeyAttempt.current || isLoading) {
+    if (passkeyAttempt.current || isLoading || isOAuthLoading) {
       return;
     }
     const attempt: AbortController = new AbortController();
@@ -134,7 +257,7 @@ export default function LoginScreen(): React.JSX.Element {
   };
 
   const handleLogin: () => Promise<void> = async (): Promise<void> => {
-    if (passkeyAttempt.current || isLoading) {
+    if (passkeyAttempt.current || isLoading || isOAuthLoading) {
       return;
     }
     if (!email.trim() || !password.trim()) {
@@ -179,22 +302,30 @@ export default function LoginScreen(): React.JSX.Element {
   };
 
   const handleSSOLogin: () => void = (): void => {
-    if (isPasskeyLoading || isLoading) {
+    if (isPasskeyLoading || isLoading || isOAuthLoading) {
       return;
     }
     navigation.navigate("SSOLogin");
   };
 
   const handleChangeServer: () => void = (): void => {
-    if (passkeyProgress === "verifying" || isLoading) {
+    if (passkeyProgress === "verifying" || isLoading || isOAuthLoading) {
       return;
     }
-    handleCancelPasskey();
+    if (passkeyAttempt.current || isPasskeyLoading) {
+      handleCancelPasskey();
+    }
     setNeedsServerUrl(true);
     navigation.navigate("ServerUrl");
   };
 
-  const isBusy: boolean = isLoading || isPasskeyLoading;
+  const isBusy: boolean = isLoading || isPasskeyLoading || isOAuthLoading;
+  const isCloudServer: boolean =
+    Boolean(serverUrl) && isCloudAddress(serverUrl);
+  const showGoogleButton: boolean =
+    signInMethods.isGoogleSignInEnabled && !signInMethods.isSsoRequired;
+  const showMicrosoftButton: boolean =
+    signInMethods.isMicrosoftSignInEnabled && !signInMethods.isSsoRequired;
 
   return (
     <AuthLayout
@@ -314,6 +445,36 @@ export default function LoginScreen(): React.JSX.Element {
           disabled={isBusy}
         />
 
+        {showGoogleButton ? (
+          <GradientButton
+            testID="google-sign-in"
+            label="Continue with Google"
+            onPress={(): void => {
+              void handleOAuthSignIn("google");
+            }}
+            variant="secondary"
+            icon="logo-google"
+            loading={oauthProviderLoading === "google"}
+            disabled={isBusy}
+          />
+        ) : null}
+
+        {showMicrosoftButton ? (
+          <GradientButton
+            testID="microsoft-sign-in"
+            label="Sign in with Microsoft"
+            onPress={(): void => {
+              void handleOAuthSignIn("microsoft");
+            }}
+            variant="secondary"
+            icon="logo-microsoft"
+            loading={oauthProviderLoading === "microsoft"}
+            disabled={isBusy}
+          />
+        ) : null}
+
+        {oauthError ? <AuthNotice tone="danger" message={oauthError} /> : null}
+
         <GradientButton
           testID="passkey-sign-in"
           label={
@@ -394,45 +555,64 @@ export default function LoginScreen(): React.JSX.Element {
         </Card>
       ) : null}
 
-      <Card
-        variant="outlined"
-        testID="connected-server"
-        style={{ marginTop: spacing.xxl }}
-      >
+      {isCloudServer ? (
         <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: spacing.md,
-          }}
-        >
-          <IconBadge name="server-outline" size="sm" />
-          <View style={{ flex: 1, minWidth: 0, gap: spacing.xxs }}>
-            <AppText variant="overline" tone="secondary">
-              Connected server
-            </AppText>
-            {serverUrl ? (
-              <AppText selectable variant="subhead" numberOfLines={2}>
-                {serverUrl}
-              </AppText>
-            ) : null}
-          </View>
-        </View>
-        <View
-          style={{
-            marginTop: spacing.sm,
-            marginLeft: 30 + spacing.md,
-          }}
+          testID="cloud-server-footer"
+          style={{ marginTop: spacing.xxl, alignItems: "center" }}
         >
           <AuthLink
-            label="Change Server"
-            align="start"
+            testID="self-hosted-change-server"
+            label="Using self-hosted? Change server"
             icon="swap-horizontal-outline"
             onPress={handleChangeServer}
-            disabled={isLoading || passkeyProgress === "verifying"}
+            disabled={
+              isLoading || isOAuthLoading || passkeyProgress === "verifying"
+            }
           />
         </View>
-      </Card>
+      ) : (
+        <Card
+          variant="outlined"
+          testID="connected-server"
+          style={{ marginTop: spacing.xxl }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.md,
+            }}
+          >
+            <IconBadge name="server-outline" size="sm" />
+            <View style={{ flex: 1, minWidth: 0, gap: spacing.xxs }}>
+              <AppText variant="overline" tone="secondary">
+                Connected server
+              </AppText>
+              {serverUrl ? (
+                <AppText selectable variant="subhead" numberOfLines={2}>
+                  {serverUrl}
+                </AppText>
+              ) : null}
+            </View>
+          </View>
+          <View
+            style={{
+              marginTop: spacing.sm,
+              marginLeft: 30 + spacing.md,
+            }}
+          >
+            <AuthLink
+              label="Change Server"
+              align="start"
+              icon="swap-horizontal-outline"
+              onPress={handleChangeServer}
+              disabled={
+                isLoading || isOAuthLoading || passkeyProgress === "verifying"
+              }
+            />
+          </View>
+        </Card>
+      )}
     </AuthLayout>
   );
 }

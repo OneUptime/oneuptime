@@ -65,9 +65,9 @@ learned one can find their way around the next.
   same first click (#8897). Only what cannot wait shows above it: an open incident or anything else
   that needs someone, and an unfinished server, to its admin. Hiding the checklist or finishing it
   brings the rest of Home back, with the line that shows it again; once finished, "More to set up" is
-  one card among Home's others while core steps no goal brought are left (#7986). While it is all of
-  Home, the page is centred, its title over it, as wide as the guided setups it leads to: a wide
-  screen drew it in the left half of the page with nothing beside it (#10276). From lg up, the
+  one card among Home's others while core steps no goal brought are left (#7986). Both while it is
+  all of Home and in the overview, Home keeps the full page width so breadcrumbs, the title and
+  cards stay aligned flush with the navigation bar. From lg up, the
   question lists the steps the goals picked bring beside the goals, as they are picked, and the
   checklist puts how far the person is and the goals beside its steps. Enforced by
   [HomePage](../../packages/Common/Tests/App/Dashboard/HomePage.test.tsx) and
@@ -90,8 +90,8 @@ learned one can find their way around the next.
   exists and what to do next: a monitor and an on-call policy were made with nothing on screen to
   say so (#10276). Every setup lists what it makes: a status page and what it shows, a service and
   the monitors watching it too, and Try again makes only what is still missing. A step not reached yet says why it is there, a bar shows how far the person is,
-  and the page is centred, as wide as its steps and its panel need, where a wide screen left two
-  thirds of it empty. The run - what it made and how each record is getting on - is kept on the
+  and the page takes the full page width — keeping breadcrumbs, the title, steps and the panel
+  aligned flush with the rest of the Dashboard. The run - what it made and how each record is getting on - is kept on the
   server, so another device or a reload opens the setup where the person left it, and the panel
   says whether it is saved (#7253). Its journey gets a budget of its own, with `"path": "guided"`.
   Enforced by
@@ -589,7 +589,17 @@ work out, starts from a default for everything else, and folds what most people 
   and [UnreadableAnswer](../../packages/Common/Tests/UI/Utils/API/UnreadableAnswer.test.tsx).
 - **Another system's failure is said in OneUptime's words first,** and that system's own words
   second: "The verification code was not sent to +15551230100. No Twilio account is set up to send
-  SMS." Not enforced: use judgement.
+  SMS." Where the other system said something of its own (an SMTP server's "535-5.7.8 Username and
+  Password not accepted", a cloud's error, a chat tool's code), OneUptime's sentence is the message,
+  in the reader's language, and that system's words travel beside it
+  (`Common/Types/Exception/OtherSystemFailure`, `OtherSystemFailureException`): the page draws them
+  folded under Details, exactly as the system gave them, with a copy button (`OtherSystemDetails`),
+  open only where no sentence of OneUptime's says what they mean. Send Test Email said "Cannot send
+  email. Please check your SMTP config." and kept the server's answer to itself, a chat tool's test
+  glued its code after the sentence, and the cloud's answer had a box of its own on each page
+  (#7268). Enforced by
+  [OtherSystemDetails](../../packages/Common/Tests/UI/Components/ErrorMessage/OtherSystemDetails.test.tsx)
+  for the fold; for the words, not enforced: use judgement.
 - **An error inside a sentence is said in the reader's language.** A card that says what failed in
   a sentence of its own ("Couldn't work out who is told. {{error}}") draws the error with
   `ErrorSentence`, or fills it with `errorInSentence(message)` where it has to be text
@@ -648,7 +658,10 @@ work out, starts from a default for everything else, and folds what most people 
   counts them. The shared table does it for every kind Require Unique Names holds
   (`@UniqueNameWhenRequired`), so a new kind is marked without a line of its own; a list drawn by hand
   marks them with `useTwinMarks`. A mark never says that a record the reader may not read has the
-  name (#11021). Enforced by
+  name (#11021). A marked row offers Rename as its button, a dialog with the name alone, to a reader
+  who may change the kind's name, and to nobody else: a locked Rename would be the row's one button. A
+  list's own action marked Primary keeps the row's button, and Rename sits in its menu (#11398).
+  Enforced by
   [ListsMarkTwinNamesGuard](../../packages/Common/Tests/App/Dashboard/ListsMarkTwinNamesGuard.test.ts).
 - **A column earns its place.** A column that tells the reader nothing they act on goes, as the Type
   column of workflow variables did. Enforced by
@@ -972,10 +985,35 @@ what was further down.
   picker for "feed" finds every one, and a refusal names the same thing the permission does. They
   read "Scheduled Maintenance Log" until #8451. Enforced by
   [FeedPermissionTitles](../../packages/Common/Tests/Types/FeedPermissionTitles.test.ts).
-- **At most three words on a page are marked as defined terms, each the first time it is met.** A
-  `DefinedTerm` draws the word with a dotted line and shows its definition on hover, focus or tap.
-  Enforced by
-  [GlossaryTermsPerPage](../../packages/App/Tests/Dashboard/GlossaryTermsPerPage.test.ts).
+- **A word gets a definition where a newcomer first meets it: once a page, three words at most.** A
+  defined term (`DefinedTerm`) draws the word with a dotted line and shows its Glossary entry on
+  hover, focus or tap. A word earns one when it is OneUptime's own, has an entry in the
+  [Glossary](../../packages/App/FeatureSet/Docs/Content/en/introduction/glossary.md), and people
+  starting a core job trip on it: "Criteria", "Probe", "Monitor status", "Subscriber", never
+  "Email" or "Settings". Mark it where the page first uses it - a field's title (`glossaryTerm`),
+  a card's or a list's title (`titleGlossaryTerm`), a line of help - and never in a sentence that
+  already says what it means: the Notification Methods page marks nothing, because its first line
+  says what a method is. A page full of dotted lines is worse than none, so a word is marked once
+  a page and a page marks three words at most. The page counts what it draws (`GlossaryMarks`):
+  two components that each marked "Probe" marked it twice (#7020), so a later word of a term, or
+  a fourth term, is drawn as plain words, and a dialog or a side panel is a page of its own. The
+  definition is the Glossary's, in the reader's language, a sentence or two (three at most); a
+  word with no entry gets one first, in every docs language (#6819 did so for Layer). Which
+  definitions people open is counted where product analytics is set up
+  ([`glossary/definition_opened`](../analytics/activation.md), #7019), so a word that still
+  confuses people shows. Enforced by
+  [GlossaryTermsPerPage](../../packages/App/Tests/Dashboard/GlossaryTermsPerPage.test.ts) and
+  [GlossaryMarksPerPageGuard](../../packages/Common/Tests/UI/Components/Glossary/GlossaryMarksPerPageGuard.test.tsx).
+- **A defined word is never inside a button, a link or a tab, and its definition is never drawn
+  inside a heading, a header cell, a button, a link or a tab.** The word is a button of its own,
+  and a control cannot hold another: a screen reader never reaches the word, and the tab or the
+  link around it never hears its press. A facet's defined title sits beside its fold button, not
+  in it. The definition is a dialog named by its word: drawn inside an element named by its own
+  words, it made that name say the word twice while it showed - "Criteria Criteria" for a card's
+  heading (#7594) and a field's title for its field (#7561) - so it is drawn on the page's body
+  (`TooltipLayer`, #9863) and a heading or a header cell may hold the word. In a test, either
+  fails the test that drew it, naming the fix (`DefinedTermPlace`, #7618). Enforced by
+  [DefinedTermPlaceGuard](../../packages/Common/Tests/UI/Components/Glossary/DefinedTermPlaceGuard.test.tsx).
 - **A rule's words are its records' words.** A condition is "Incident Title", not "Incident Title
   Pattern", and a rule asks "All incidents" or "Only incidents that match conditions". Enforced by
   [RuleCriteriaNamesGuard](../../packages/Common/Tests/UI/Components/RuleCriteria/RuleCriteriaNamesGuard.test.ts)
@@ -1070,7 +1108,8 @@ what was further down.
   "오전 5:14", "5:14 ص"), the zero on a 24-hour one ("05:14"), in every component and the mobile app,
   English's whole dates too ("Nov 5, 2025, 5:14 AM", not "Nov 05 2025, 05:14 AM", #7652). A feed
   and a status timeline read "5:14" in German beside a table's "05:14" (#7649), and the mobile app
-  "Nov 5, 05:14 AM" (#7650). The clock is always the reader's (`getUserPrefers12HourFormat`): a
+  "Nov 5, 05:14 AM" (#7650). The clock is always the reader's (`getUserPrefers12HourFormat`: the
+  one they chose in User Settings, else their browser's): a
   calendar's grid, an AI chat's PDF axis and a connection's local time followed their language's
   own, "17:14" down a German calendar beside a table's "5:14 PM" (#7651). An Intl options object
   asks `getHourOption` for its hour (`Common/Types/DateLanguage`, or the mobile app's own in
@@ -1098,6 +1137,22 @@ what was further down.
   language's own clock, with seconds: Topology's "Last refreshed" read "05:14:00" in the browser's
   zone beside a table's "5:14 AM" in the zone the reader picked (#8231). Enforced by
   [DatesOnTheReadersClockGuard](../../packages/Common/Tests/Types/DatesOnTheReadersClockGuard.test.ts).
+- **A time is on the clock the reader chose.** A person picks a 12- or 24-hour clock of their own on
+  User Profile, Basic Info's Time Format, beside their time zone; Automatic, the default, is their
+  browser's clock, which Chromium reads from the region alone and never from a computer's own
+  24-hour switch (#10304). The Dashboard and the Admin Dashboard write every time on it
+  (`OneUptimeDate.setUserClock`): a table's, a chart's time axis, a calendar's, a time picker's AM
+  and PM, a feed's. A writer that kept a clock of its own before there was a choice - a chart's
+  compact 24-hour axis, a long date nobody asked the reader's clock for - keeps it on Automatic and
+  follows a clock the reader chose (`getChosen12HourFormatOr`); a page never pins one itself: a
+  widget's hover title read "14:05:00" beside its own "2:05 PM" for a reader who chose 12-hour.
+  What OneUptime emails, texts or messages a person takes their clock beside their time zone
+  (`getPrefers12HourFormatFor`; 12-hour on Automatic, as messages always were). Status pages and
+  public dashboards are read by visitors with no account, and follow the browser. Enforced by
+  [TimesFollowTheChosenClockGuard](../../packages/Common/Tests/Types/TimesFollowTheChosenClockGuard.test.ts)
+  and
+  [TimesInAPersonsZoneOnTheirClockGuard](../../packages/Common/Tests/Types/TimesInAPersonsZoneOnTheirClockGuard.test.ts),
+  whose lists of exceptions only shrink.
 - **A chart of days names whose days they are when they are not the reader's:** an Ask AI chart is
   a snapshot, cut in the asker's zone or in UTC, and read later anywhere, so it draws each day where
   it counted and says "Days are in America/New_York." A New York day sat under the day before in Los
@@ -1452,9 +1507,15 @@ then `npm run i18n:validate` from the root.
   The authenticator app has one word in each language too, the Dashboard's Authenticator apps
   card's, on the sign-in page, in the setup key both draw, in the server's messages and the
   docs: setting up two-factor authentication in Hindi offered "प्रमाणीकरण ऐप", asked for the
-  code from the "प्रमाणक ऐप" and listed it under "ऑथेंटिकेटर ऐप" (#10915). Enforced by
+  code from the "प्रमाणक ऐप" and listed it under "ऑथेंटिकेटर ऐप" (#10915).
+  Where a language rightly says two words for two things one English word names, a feature says
+  one of them for its thing on all its pages: French says "balise" for an HTML tag and a Microsoft
+  Teams tag and "étiquette" for a cloud's tag, and the Required Tags card titled its tags
+  "Étiquettes obligatoires" over a Tag Key field named "Clé de balise", the key the Schedules and
+  Cost Groups shared, in French, Danish and Persian (#11569). Enforced by
   [OneNamePerThingGuard](../../packages/App/Tests/Dashboard/OneNamePerThingGuard.test.ts),
   [OneWordInSentencesPerThing](../../packages/App/Tests/Dashboard/OneWordInSentencesPerThing.test.ts),
+  [OneWordForAThingPerFeature](../../packages/App/Tests/Dashboard/OneWordForAThingPerFeature.test.ts),
   [ProbeWordPerLanguage](../../packages/App/Tests/FeatureSet/Docs/ProbeWordPerLanguage.test.ts),
   [AuthenticatorAppWordPerLanguage](../../packages/App/Tests/Dashboard/AuthenticatorAppWordPerLanguage.test.ts)
   and
@@ -1509,6 +1570,13 @@ then `npm run i18n:validate` from the root.
   that belongs to the English, as written, stays next to its word: a field a search is typed with
   ("user:"), or a setting in a vendor's console. Enforced by
   [DashboardFrenchPunctuation](../../packages/App/Tests/Dashboard/DashboardFrenchPunctuation.test.ts).
+- **Values are joined with the reader's marks.** A template with no words of its own still joins its
+  values with marks, and a language writes them its own way: Arabic and Persian join with "،",
+  Chinese with "，" and "：", Japanese with "、", and French spaces its colon. Such a template is a
+  key like any other, worded in each language, never English's marks for everyone: the uptime bars
+  joined a day's name and its maintenance with ", " in Arabic, Persian and Chinese, where the
+  status page's own key said "،" and "，" (#11556). Enforced by
+  [JoiningMarksInReadersLanguage](../../packages/App/Tests/Dashboard/JoiningMarksInReadersLanguage.test.ts).
 - **French keeps each mark on the line of its words.** A line may break at a plain space, and the
   empty Archived Workflows page started a line with "»" (#8032). The locale files keep the plain
   space their translators type, and OneUptime draws it as French typography writes it: a narrow
@@ -1684,8 +1752,6 @@ in the section where it belongs:
 
 - **A guided setup's shape** (#6804 and the setups after it): under
   [A product's first page](#a-products-first-page).
-- **When a word gets a definition** (#6819): under [Names](#names), beside
-  [GlossaryTermsPerPage](../../packages/App/Tests/Dashboard/GlossaryTermsPerPage.test.ts).
 - **A new journey budget** (#6831): in the journeys' README, linked from
   [Journey budgets](#journey-budgets).
 

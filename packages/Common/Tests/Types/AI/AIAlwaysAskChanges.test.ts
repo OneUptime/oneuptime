@@ -12,6 +12,8 @@ import {
   AlwaysAskWriteFound,
   DATA_SECURITY_ISSUE_TABLE_NAME,
   DATA_STORE_FINDING_TABLE_NAME,
+  HOST_AI_REMEDIATION_COLUMNS,
+  HOST_TABLE_NAME,
   LABEL_RULE_TERMS,
   LABEL_TABLE_NAME,
   OWNER_RULE_TERMS,
@@ -612,6 +614,7 @@ describe("what the list names is real", () => {
         "Data Security",
         "Security Events",
         "Project Settings",
+        "Hosts",
       ]).toContain(change.product);
 
       for (const record of change.records) {
@@ -1448,5 +1451,126 @@ describe("a playbook's containment or store response run with nobody's approval"
     expect(playbook?.change.product).toBe("Security Events");
     expect(playbook?.record.page).toBe(AlwaysAskPage.SecurityPlaybook);
     expect(ALWAYS_ASK_ACTIONS).not.toContain(undefined);
+  });
+});
+
+describe("a host's AI remediation mode raised or allowlist widened", () => {
+  const CHANGE: string =
+    "A host's AI remediation mode raised or allowlist widened";
+
+  test("raising aiRemediationMode or adding a command pattern asks", () => {
+    expect(HOST_AI_REMEDIATION_COLUMNS).toEqual([
+      "aiRemediationMode",
+      "aiCommandAllowlist",
+    ]);
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiRemediationMode: "RequireApproval" },
+        { aiRemediationMode: "Disabled" },
+      ),
+    ).toBe(CHANGE);
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiRemediationMode: "BypassApproval" },
+        { aiRemediationMode: "Automatic" },
+      ),
+    ).toBe(CHANGE);
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiCommandAllowlist: ["systemctl restart nginx"] },
+        { aiCommandAllowlist: [] },
+      ),
+    ).toBe(CHANGE);
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        {
+          aiRemediationMode: "Disabled",
+          aiCommandAllowlist: ["systemctl restart nginx"],
+        },
+        { aiRemediationMode: "BypassApproval", aiCommandAllowlist: [] },
+      ),
+    ).toBe(CHANGE);
+    // Unreadable host fails closed for any non-Disabled mode or non-empty allowlist.
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiRemediationMode: "Automatic" },
+        null,
+      ),
+    ).toBe(CHANGE);
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiCommandAllowlist: ["systemctl restart nginx"] },
+        null,
+      ),
+    ).toBe(CHANGE);
+    // Unknown mode fails closed.
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiRemediationMode: "UnknownMode" },
+        { aiRemediationMode: "BypassApproval" },
+      ),
+    ).toBe(CHANGE);
+  });
+
+  test("lowering aiRemediationMode, removing allowlist patterns, or editing other fields does not ask", () => {
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiRemediationMode: "Disabled" },
+        null,
+      ),
+    ).toBeNull();
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiRemediationMode: "Automatic" },
+        { aiRemediationMode: "BypassApproval" },
+      ),
+    ).toBeNull();
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiCommandAllowlist: ["systemctl restart nginx"] },
+        {
+          aiCommandAllowlist: [
+            "systemctl restart nginx",
+            "systemctl reload nginx",
+          ],
+        },
+      ),
+    ).toBeNull();
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { aiCommandAllowlist: [] },
+        null,
+      ),
+    ).toBeNull();
+    expect(
+      found(
+        HOST_TABLE_NAME,
+        AlwaysAskWrite.Update,
+        { name: "web-02" },
+        { aiRemediationMode: "Disabled" },
+      ),
+    ).toBeNull();
   });
 });

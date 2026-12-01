@@ -184,10 +184,12 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
     "Delete Form Domain",
     "Read Form Domain",
     /*
-     * The permission that may create alerts, which setting up a form that
-     * creates them also takes (#10760), as the role pickers name it.
+     * The permissions that may create each target, which setting up a form
+     * for it also takes (#10760, #10943), as the role pickers name them.
      */
+    "Create Incident",
     "Create Alert",
+    "Create Scheduled Maintenance",
     // The group the generated Permission Reference heads them with.
     "Form",
     // The questions an upgraded incident form got, stored with these labels.
@@ -443,7 +445,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Permission to create forms.",
     "For an incident form, a severity.",
     "For an alert form, a severity.",
-    "A form that creates alerts takes permission to create alerts.",
+    "Setting up a form takes permission to create what it creates.",
   ],
 };
 
@@ -473,12 +475,17 @@ const SERVER_MESSAGES: Record<string, Array<string>> = {
     `| ${CREATOR_TEAM_OWNER_RULE_ADDS_NOTHING_MESSAGE} |`,
   ],
   [SMTP]: [
-    ':::details "Cannot send email. Please check your SMTP config."',
-    ':::details "Cannot send email with OAuth authentication"',
-    ':::details "Microsoft Graph send failed"',
+    ':::details "The SMTP server did not take the test email."',
+    ':::details "The OAuth sign-in to the mail server failed, so the test email was not sent."',
+    ':::details "Microsoft Graph did not take the test email."',
     ':::details "SMTP server host … could not be reached"',
   ],
-  [FORMS]: ['"You can upload files only to a project you are a member of."'],
+  [FORMS]: [
+    '"You can upload files only to a project you are a member of."',
+    '"Only people who may create incidents can set up a form that creates them."',
+    '"Only people who may create alerts can set up a form that creates them."',
+    '"Only people who may create maintenance events can set up a form that creates them."',
+  ],
 };
 
 /*

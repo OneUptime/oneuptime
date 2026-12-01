@@ -1,10 +1,7 @@
 /*
- * The page's API module reads the browser's config and API clients when it
- * loads. Nothing here calls anything, so they are empty stand-ins.
+ * The page's API module reads the API clients when it loads. Nothing here
+ * calls anything, so they are empty stand-ins.
  */
-jest.mock("Common/UI/Config", () => {
-  return { __esModule: true, APP_API_URL: "", DOCS_URL: "" };
-});
 jest.mock("Common/UI/Utils/API/API", () => {
   return { __esModule: true, default: {} };
 });
@@ -249,8 +246,14 @@ describe("the page is reachable", () => {
       'title: "Security"',
     );
 
-    // Products, the products the project shows, joined Basic (#6814).
-    expect(titlesIn(basic)).toEqual(["Basic", "Project", "Products", "Labels"]);
+    // Products (#6814) and Connect Data Sources joined Basic.
+    expect(titlesIn(basic)).toEqual([
+      "Basic",
+      "Project",
+      "Products",
+      "Labels",
+      "Connect Data Sources",
+    ]);
     expect(basic).not.toContain(`PageMap.${PAGE_ID}]`);
 
     expect(titlesIn(advanced)).toEqual([
@@ -358,7 +361,12 @@ describe("the page is reachable", () => {
       return section.title === "Basic";
     });
 
-    expect(pageTitlesOf(basic)).toEqual(["Project", "Products", "Labels"]);
+    expect(pageTitlesOf(basic)).toEqual([
+      "Project",
+      "Products",
+      "Labels",
+      "Connect Data Sources",
+    ]);
     expect(
       SEARCH_ENTRIES.filter((candidate: PageSearchIndexEntry): boolean => {
         return candidate.page.page === PAGE_ID;

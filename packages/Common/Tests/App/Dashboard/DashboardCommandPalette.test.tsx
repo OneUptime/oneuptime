@@ -398,18 +398,39 @@ describe("DashboardCommandPalette navigation keyword search", () => {
   );
 
   /*
-   * The palette files products under the products menu's categories:
-   * Security Events and Data Security under Security (#5550), the section
-   * right after Observability.
+   * Empty-query browse mode stays concise (#11668): only Essentials and
+   * pinned products are shown while browsing (with a browse hint), while
+   * Security Events and Data Security remain searchable under Security.
    */
-  test("browsing lists Security Events and Data Security under Security, right after Observability", () => {
+  test("empty-query browse shows Essentials + hint instead of dumping all 47 products, and searching still finds Security products under Security (#11668)", () => {
     navigationTranslations = {
+      "navbar.categories.essentials": "Essentials",
       "navbar.categories.observability": "Observability",
       "navbar.categories.security": "Security",
     };
     getCurrentProjectIdMock.mockReturnValue(new ObjectID("project-a"));
     render(<DashboardCommandPalette />);
     pressChord({ key: "k", metaKey: true });
+
+    // Essentials are listed while browsing, along with the browse hint.
+    expect(
+      screen.getByTestId("command-palette-section-essentials"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("command-palette-browse-hint")).toHaveTextContent(
+      "Type to search all 47 products, settings, and records",
+    );
+
+    // Non-essential unpinned products are not dumped in empty-query browse mode.
+    expect(screen.queryByTestId("command-palette-section-security")).toBeNull();
+    expect(
+      screen.queryByTestId("command-palette-section-observability"),
+    ).toBeNull();
+
+    // Typing "security" finds Security Events and Data Security under Security.
+    fireEvent.change(screen.getByTestId("command-palette-input"), {
+      target: { value: "security" },
+    });
+    expect(screen.queryByTestId("command-palette-browse-hint")).toBeNull();
 
     const security: HTMLElement = screen.getByTestId(
       "command-palette-section-security",
@@ -425,29 +446,6 @@ describe("DashboardCommandPalette navigation keyword search", () => {
       "command-palette-option-nav-dashboard-projectid-security-events",
       "command-palette-option-nav-dashboard-projectid-data-security",
     ]);
-
-    const observability: HTMLElement = screen.getByTestId(
-      "command-palette-section-observability",
-    );
-    expect(observability).not.toContainElement(
-      screen.getByTestId(
-        "command-palette-option-nav-dashboard-projectid-security-events",
-      ),
-    );
-    expect(observability).not.toContainElement(
-      screen.getByTestId(
-        "command-palette-option-nav-dashboard-projectid-data-security",
-      ),
-    );
-
-    const sections: Array<string> = Array.from(
-      document.querySelectorAll('[data-testid^="command-palette-section-"]'),
-    ).map((section: Element): string => {
-      return section.getAttribute("data-testid") || "";
-    });
-    expect(sections.indexOf("command-palette-section-security")).toBe(
-      sections.indexOf("command-palette-section-observability") + 1,
-    );
   });
 
   test.each(["dspm", "gdpr", "data classification"])(
@@ -1244,25 +1242,34 @@ describe("DashboardCommandPalette and the products a project hides (#6814)", () 
     ProjectProducts.reset();
   });
 
-  test("a hidden product is not listed while browsing, and Search still finds and opens it", () => {
+  test("a hidden product is not listed while browsing, a pinned product is, and Search still finds and opens hidden products", () => {
     getCurrentProjectIdMock.mockReturnValue(new ObjectID("project-a"));
+    const monitors: string =
+      "command-palette-option-nav-dashboard-projectid-monitors";
     const kubernetes: string =
       "command-palette-option-nav-dashboard-projectid-kubernetes";
 
-    // Listed while browsing, as long as the project shows it.
+    // Essentials (and pinned non-essentials) are listed while browsing.
+    ProjectProducts.setAnswer("project-a", {
+      ...getEmptyProjectProductsAnswer(),
+      pinned: [ProductKey.Kubernetes],
+    });
     const shown: ReturnType<typeof render> = render(
       <DashboardCommandPalette />,
     );
     pressChord({ key: "k", metaKey: true });
+    expect(screen.getByTestId(monitors)).toBeInTheDocument();
     expect(screen.getByTestId(kubernetes)).toHaveTextContent("Kubernetes");
     shown.unmount();
 
     ProjectProducts.setAnswer("project-a", {
       ...getEmptyProjectProductsAnswer(),
-      hidden: [ProductKey.Kubernetes],
+      hidden: [ProductKey.Kubernetes, ProductKey.Monitors],
+      pinned: [ProductKey.Kubernetes],
     });
     render(<DashboardCommandPalette />);
     pressChord({ key: "k", metaKey: true });
+    expect(screen.queryByTestId(monitors)).toBeNull();
     expect(screen.queryByTestId(kubernetes)).toBeNull();
 
     const input: HTMLElement = screen.getByTestId("command-palette-input");
@@ -1273,6 +1280,47 @@ describe("DashboardCommandPalette and the products a project hides (#6814)", () 
     expect(navigateMock).toHaveBeenCalledWith(
       new Route("/dashboard/project-a/kubernetes"),
     );
+  });
+
+  test("0-result Products modal search bridges directly into Cmd+K prefilled with the query (#11668)", () => {
+    getCurrentProjectIdMock.mockReturnValue(new ObjectID("project-a"));
+    renderDashboardChrome();
+
+    fireEvent.click(screen.getByRole("button", { name: /Products/i }));
+    const productsDialog: HTMLElement = screen.getByRole("dialog", {
+      name: "Products menu",
+    });
+
+    const productsSearch: HTMLElement = screen.getByRole("combobox", {
+      name: "Search products",
+    });
+    fireEvent.change(productsSearch, { target: { value: "Delete Project" } });
+
+    const bridgeButton: HTMLElement = screen.getByTestId(
+      "navbar-menu-search-all-button",
+    );
+    expect(productsDialog).toContainElement(bridgeButton);
+    expect(bridgeButton).toHaveTextContent(
+      'Search all pages, settings & records for "Delete Project"',
+    );
+
+    fireEvent.click(bridgeButton);
+
+    // Products modal closes and Cmd+K opens prefilled with "Delete Project".
+    expect(screen.queryByRole("dialog", { name: "Products menu" })).toBeNull();
+    expect(palette()).toBeInTheDocument();
+    expect(screen.getByTestId("command-palette-input")).toHaveValue(
+      "Delete Project",
+    );
+
+    // Matching page result is immediately shown in the command palette.
+    const dangerZoneOption: HTMLElement = screen.getByTestId(
+      `command-palette-option-${slugifyPaletteCommandId(
+        "page",
+        RouteMap[PageMap.SETTINGS_DANGERZONE]!.toString(),
+      )}`,
+    );
+    expect(dangerZoneOption).toHaveTextContent("Delete Project");
   });
 });
 

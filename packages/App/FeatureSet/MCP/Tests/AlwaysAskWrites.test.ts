@@ -62,6 +62,7 @@ import * as fs from "fs";
 import * as path from "path";
 import {
   FINDING_ID,
+  HOST_ID,
   ISSUE_ID,
   LABEL_ID,
   NOTE_STEP,
@@ -71,6 +72,7 @@ import {
   RULE_ID,
   SETTING_ID,
   STORE_ID,
+  holdsHost,
   holdsLabel,
   pagesForCriticalIssues,
   pagesNobody,
@@ -108,7 +110,10 @@ import {
   getDataSecurityActionApiKeyRefusal,
 } from "Common/Types/AI/AIDataSecurityActions";
 import { AI_DATA_SECURITY_ACTION_ASKS_BECAUSE } from "Common/Types/AI/AIDataSecurityActionWords";
-import { SETTINGS_PAGE_PATHS } from "Common/Server/Utils/DataSecurity/DataSecurityPages";
+import {
+  HOST_PAGE_PATHS,
+  SETTINGS_PAGE_PATHS,
+} from "Common/Server/Utils/DataSecurity/DataSecurityPages";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -230,7 +235,10 @@ describe("the bypass: a record tool could make what the Data Security tools refu
         data: {
           status: "Accepted",
           acceptedReason: "A compensating control covers it.",
-          acceptedUntil: "2027-01-31T23:59:59.999Z",
+          acceptedUntil: {
+            _type: "DateTime",
+            value: "2027-01-31T23:59:59.999Z",
+          },
         },
       },
     ]);
@@ -1220,6 +1228,17 @@ describe("oneuptime_describe_resource says what a resource's tools refuse", () =
     );
     expect(asks).toContain("do not retry one or make it another way");
   });
+
+  it("a host's: AI remediation mode raised or allowlist widened", () => {
+    const asks: string = String(usageOf("Host", "Host")["asksAPerson"]);
+    const change: string =
+      "A host's AI remediation mode raised or allowlist widened";
+
+    expect(asks).toContain(change);
+    expect(asks).toContain("aiRemediationMode");
+    expect(asks).toContain("aiCommandAllowlist");
+    expect(asks).toContain("do not retry one or make it another way");
+  });
 });
 
 /*
@@ -1392,6 +1411,159 @@ describe("a label that says production, renamed or deleted, is the person's to d
     expect(routeMap).toContain('[PageMap.SETTINGS_LABELS]: "labels"');
     expect(routeMap).toMatch(
       /\[PageMap\.SETTINGS_LABELS\]: new Route\(\s*`\/dashboard\/\$\{RouteParams\.ProjectID\}\/settings\/\$\{\s*SettingsRoutePath\[PageMap\.SETTINGS_LABELS\]\s*\}`/,
+    );
+  });
+});
+
+describe("raising a host's AI remediation mode or widening its allowlist is the person's to do", () => {
+  const UPDATE_HOST: McpToolInfo = toolOf("Host", OneUptimeOperation.Update);
+  const HOST_AI_AGENT_PAGE: string = `${DASHBOARD}/${PROJECT_ID}/host/${HOST_ID}/ai/agent`;
+  const CHANGE: string =
+    "A host's AI remediation mode raised or allowlist widened";
+
+  function readsOfHost(): Array<string> {
+    return api
+      .readsSent()
+      .map((request: SentRequest): string => {
+        return request.path;
+      })
+      .filter((path: string): boolean => {
+        return path.startsWith("/api/host/");
+      });
+  }
+
+  it("update_host raising aiRemediationMode is refused, read as the caller first, and names the host's AI Agent page", async () => {
+    holdsHost({ aiRemediationMode: "Disabled" })(api, apiPathOf);
+
+    const answer: ToolAnswer = await call(UPDATE_HOST, {
+      id: HOST_ID,
+      aiRemediationMode: "Automatic",
+    });
+    const { error, suggestion }: { error: string; suggestion: string } =
+      readFailure(answer);
+
+    expect(answer.isError).toBe(true);
+    expect(error.startsWith(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX)).toBe(true);
+    expect(error).toContain(reasonOf(CHANGE));
+    expect(error).toContain(HOST_AI_AGENT_PAGE);
+    expect(error).toContain("so update_host is not run here");
+    expect(error).not.toContain("Ask AI");
+    expect(suggestion).toBe(ASKS_IN_EVERY_MODE_SUGGESTION);
+    expect(readsOfHost()).toEqual([`/api/host/${HOST_ID}/get-item`]);
+    expect(writesTo("Host")).toEqual([]);
+  });
+
+  it("update_host adding a command pattern to aiCommandAllowlist is refused for both OAuth and API key", async () => {
+    holdsHost({
+      aiRemediationMode: "Automatic",
+      aiCommandAllowlist: ["systemctl restart nginx"],
+    })(api, apiPathOf);
+
+    const oauthAnswer: ToolAnswer = await call(UPDATE_HOST, {
+      id: HOST_ID,
+      aiCommandAllowlist: [
+        "systemctl restart nginx",
+        "systemctl restart postgres",
+      ],
+    });
+
+    await connected.close();
+
+    const apiKeyAnswer: ToolAnswer = await call(
+      UPDATE_HOST,
+      {
+        id: HOST_ID,
+        aiCommandAllowlist: [
+          "systemctl restart nginx",
+          "systemctl restart postgres",
+        ],
+      },
+      projectApiKey(),
+    );
+
+    for (const answer of [oauthAnswer, apiKeyAnswer]) {
+      expect(answer.isError).toBe(true);
+      expect(readFailure(answer).error).toContain(HOST_AI_AGENT_PAGE);
+    }
+
+    expect(writesTo("Host")).toEqual([]);
+  });
+
+  it("a host that cannot be read refuses raising aiRemediationMode or setting a non-empty allowlist", async () => {
+    api.refusedReads.push("/api/host/");
+
+    const modeAnswer: ToolAnswer = await call(UPDATE_HOST, {
+      id: HOST_ID,
+      aiRemediationMode: "RequireApproval",
+    });
+
+    await connected.close();
+
+    const allowlistAnswer: ToolAnswer = await call(UPDATE_HOST, {
+      id: HOST_ID,
+      aiCommandAllowlist: ["systemctl restart nginx"],
+    });
+
+    expect(modeAnswer.isError).toBe(true);
+    expect(allowlistAnswer.isError).toBe(true);
+    expect(writesTo("Host")).toEqual([]);
+  });
+
+  it("tightening aiRemediationMode, removing allowlist patterns, or editing other host fields still works", async () => {
+    holdsHost({
+      aiRemediationMode: "BypassApproval",
+      aiCommandAllowlist: ["systemctl restart nginx", "systemctl reload nginx"],
+    })(api, apiPathOf);
+
+    const disabled: ToolAnswer = await call(UPDATE_HOST, {
+      id: HOST_ID,
+      aiRemediationMode: "Disabled",
+    });
+
+    await connected.close();
+
+    const narrowed: ToolAnswer = await call(UPDATE_HOST, {
+      id: HOST_ID,
+      aiRemediationMode: "Automatic",
+      aiCommandAllowlist: ["systemctl restart nginx"],
+    });
+
+    await connected.close();
+
+    const renamed: ToolAnswer = await call(UPDATE_HOST, {
+      id: HOST_ID,
+      name: "web-02",
+    });
+
+    expect(disabled.isError).toBeFalsy();
+    expect(narrowed.isError).toBeFalsy();
+    expect(renamed.isError).toBeFalsy();
+    expect(writesTo("Host")).toHaveLength(3);
+  });
+
+  it("the host AI Agent page it names is the Dashboard's own", () => {
+    const routeMap: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "..",
+        "..",
+        "Dashboard",
+        "src",
+        "Utils",
+        "RouteMap.ts",
+      ),
+      "utf8",
+    );
+
+    expect(HOST_PAGE_PATHS.hosts).toBe("/dashboard/:projectId/host");
+    expect(HOST_PAGE_PATHS.aiAgent).toBe(
+      "/dashboard/:projectId/host/:id/ai/agent",
+    );
+    expect(routeMap).toContain(
+      "[PageMap.HOST_VIEW_AI_AGENT]: `${RouteParams.ModelID}/ai/agent`",
+    );
+    expect(routeMap).toMatch(
+      /\[PageMap\.HOST_VIEW_AI_AGENT\]: new Route\(\s*`\/dashboard\/\$\{RouteParams\.ProjectID\}\/host\/\$\{\s*HostRoutePath\[PageMap\.HOST_VIEW_AI_AGENT\]\s*\}`/,
     );
   });
 });

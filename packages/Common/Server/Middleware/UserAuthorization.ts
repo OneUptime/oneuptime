@@ -26,11 +26,9 @@ import Exception from "../../Types/Exception/Exception";
 import ExceptionMessages from "../../Types/Exception/ExceptionMessages";
 import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
 import ProjectBlockedException from "../../Types/Exception/ProjectBlockedException";
+import ProjectGoneException from "../../Types/Exception/ProjectGoneException";
 import SsoAuthorizationException from "../../Types/Exception/SsoAuthorizationException";
 import TenantNotFoundException from "../../Types/Exception/TenantNotFoundException";
-import HashedString from "../../Types/HashedString";
-import { JSONObject } from "../../Types/JSON";
-import JSONFunctions from "../../Types/JSONFunctions";
 import JSONWebTokenData from "../../Types/JsonWebTokenData";
 import JsonWebTokenPurpose from "../../Types/JsonWebTokenPurpose";
 import ObjectID from "../../Types/ObjectID";
@@ -53,7 +51,9 @@ import Permission, {
   UserTenantAccessPermission,
 } from "../../Types/Permission";
 import UserType from "../../Types/UserType";
-import UserPermissionUtil from "../Utils/UserPermission/UserPermission";
+import UserPermissionUtil, {
+  SerializedPermissionHash,
+} from "../Utils/UserPermission/UserPermission";
 import CallerPermission, {
   PermissionListModel,
 } from "../Utils/Permission/CallerPermission";
@@ -117,11 +117,27 @@ export interface ProjectScopedSsoSignIn {
  */
 export const MULTI_TENANT_PROJECT_LOOKUPS_AT_ONCE: number = 4;
 
+/*
+ * Whether a request has met a project's SSO requirement
+ * (UserMiddleware.getProjectSsoSignIn): the project does not require SSO,
+ * the request signed in with the SSO it requires, it has not yet, or the
+ * project no longer exists.
+ */
+export type ProjectSsoSignIn =
+  | "notRequired"
+  | "signedIn"
+  | "awaited"
+  | "unknownProject";
+
 // What a request across projects does with one of them (see below).
 type MultiTenantProjectAnswer =
   // Left out: blocked, gone, or one the person is not a member of.
   | { kind: "leftOut" }
-  // Its SSO requirement is not met: what a signed-in user holds, nothing more.
+  /*
+   * Its SSO requirement is not met: the SSO marker alone, so it stays in the
+   * project list and answers nothing else
+   * (UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission).
+   */
   | { kind: "notSignedInWithSso" }
   // Their permission set in it, read for every such project together.
   | { kind: "member" };
@@ -1175,17 +1191,16 @@ export default class UserMiddleware {
       }
     }
 
-    // set permission hash.
+    // set permission hash (reuses precomputed L1 native SHA-256 digest when cached).
 
     if (oneuptimeRequest.userGlobalAccessPermission) {
-      const serializedValue: JSONObject = JSONFunctions.serialize(
-        oneuptimeRequest.userGlobalAccessPermission,
-      );
-      const globalValue: string = JSON.stringify(serializedValue);
-      const globalPermissionsHash: string = await HashedString.hashValue(
-        globalValue,
-        null,
-      );
+      const globalSerialized: SerializedPermissionHash =
+        UserPermissionUtil.getSerializedGlobalPermission(
+          userId,
+          oneuptimeRequest.userGlobalAccessPermission,
+        );
+      const globalValue: string = globalSerialized.serializedJson;
+      const globalPermissionsHash: string = globalSerialized.sha256Hex;
 
       if (
         !(
@@ -1205,16 +1220,14 @@ export default class UserMiddleware {
       tenantId &&
       oneuptimeRequest.userTenantAccessPermission[tenantId.toString()]
     ) {
-      const projectValue: string = JSON.stringify(
-        JSONFunctions.serialize(
+      const projectSerialized: SerializedPermissionHash =
+        UserPermissionUtil.getSerializedTenantPermission(
+          userId,
+          tenantId,
           oneuptimeRequest.userTenantAccessPermission[tenantId.toString()]!,
-        ),
-      );
-
-      const projectPermissionsHash: string = await HashedString.hashValue(
-        projectValue,
-        null,
-      );
+        );
+      const projectValue: string = projectSerialized.serializedJson;
+      const projectPermissionsHash: string = projectSerialized.sha256Hex;
 
       if (
         !(
@@ -1456,9 +1469,11 @@ export default class UserMiddleware {
    * Whether reading a project's sign-in rules failed because the project
    * does not exist (ProjectService.getRequireSsoForLogin): an answer about
    * the project, where any other failure is a read that did not happen.
+   * Told by the refusal's type, never its words (#11704): the lookup's
+   * English was reworded once, and every such request was refused.
    */
   private static isUnknownProject(err: unknown): boolean {
-    return err instanceof Error && err.message === "Project not found";
+    return err instanceof ProjectGoneException;
   }
 
   /*
@@ -1640,42 +1655,24 @@ export default class UserMiddleware {
           /*
            * A project that no longer exists is left out, as one the person
            * may not open is: the list of their projects can be a minute
-           * behind its deletion. Any other failure to read its rule throws,
+           * behind its deletion. Any other failure to read its rules throws,
            * and the whole request is refused with it, as it is when whether
            * a project is blocked cannot be read.
            */
-          let projectRequireSsoForLogin: boolean;
+          const ssoSignIn: ProjectSsoSignIn =
+            await UserMiddleware.getProjectSsoSignIn({
+              req,
+              projectId,
+              userId,
+              globalRequireSsoForLogin,
+            });
 
-          try {
-            projectRequireSsoForLogin =
-              await ProjectService.getRequireSsoForLogin(projectId);
-          } catch (err) {
-            if (UserMiddleware.isUnknownProject(err)) {
-              return { kind: "leftOut" };
-            }
-
-            throw err;
+          if (ssoSignIn === "unknownProject") {
+            return { kind: "leftOut" };
           }
 
-          // The server's flag is OR'd in, as on the single-tenant path.
-          const requireSsoForLogin: boolean =
-            projectRequireSsoForLogin || globalRequireSsoForLogin;
-
-          if (requireSsoForLogin) {
-            // Read with the project's rule; a read that fails throws.
-            const requiredSsoProviderId: ObjectID | null =
-              await ProjectService.getRequireSsoWithSsoProviderId(projectId);
-
-            if (
-              !(await UserMiddleware.isSsoSatisfiedForProject({
-                req,
-                projectId,
-                userId,
-                requiredSsoProviderId: requiredSsoProviderId ?? undefined,
-              }))
-            ) {
-              return { kind: "notSignedInWithSso" };
-            }
+          if (ssoSignIn === "awaited") {
+            return { kind: "notSignedInWithSso" };
           }
 
           return { kind: "member" };
@@ -1706,8 +1703,15 @@ export default class UserMiddleware {
       let permission: UserTenantAccessPermission | null = null;
 
       if (answer?.kind === "notSignedInWithSso") {
+        /*
+         * The project stays in the person's project list, so they can be
+         * sent to sign in with its SSO, and answers nothing else: the SSO
+         * marker alone, weighed alone (#11653). See the helper.
+         */
         permission =
-          UserPermissionUtil.getDefaultUserTenantAccessPermission(projectId);
+          UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
+            projectId,
+          );
       } else if (answer?.kind === "member") {
         permission =
           permissions.get(projectId.toString().toLowerCase()) || null;
@@ -1722,5 +1726,113 @@ export default class UserMiddleware {
     }
 
     return result;
+  }
+
+  /*
+   * WHETHER A REQUEST HAS MET A PROJECT'S SSO REQUIREMENT, ACROSS PROJECTS.
+   *
+   * The project requires SSO - itself, or because the whole server does
+   * (globalRequireSsoForLogin, read once by the caller; master admins are
+   * exempt from it) - and nothing the request carries satisfies it
+   * (isSsoSatisfiedForProject): "awaited". The project no longer exists:
+   * "unknownProject", which the caller answers - the list of a person's
+   * projects can be a minute behind its deletion. A read of a rule that
+   * fails otherwise throws, and the caller's request is refused with it
+   * (getUserTenantAccessPermissionWithTenantId says why).
+   */
+  @CaptureSpan()
+  public static async getProjectSsoSignIn(data: {
+    req: ExpressRequest;
+    projectId: ObjectID;
+    userId: ObjectID;
+    globalRequireSsoForLogin: boolean;
+  }): Promise<ProjectSsoSignIn> {
+    let projectRequireSsoForLogin: boolean;
+
+    try {
+      projectRequireSsoForLogin = await ProjectService.getRequireSsoForLogin(
+        data.projectId,
+      );
+    } catch (err) {
+      if (UserMiddleware.isUnknownProject(err)) {
+        return "unknownProject";
+      }
+
+      throw err;
+    }
+
+    // The server's flag is OR'd in, as on the single-tenant path.
+    if (!projectRequireSsoForLogin && !data.globalRequireSsoForLogin) {
+      return "notRequired";
+    }
+
+    // Read with the project's rule; a read that fails throws.
+    const requiredSsoProviderId: ObjectID | null =
+      await ProjectService.getRequireSsoWithSsoProviderId(data.projectId);
+
+    return (await UserMiddleware.isSsoSatisfiedForProject({
+      req: data.req,
+      projectId: data.projectId,
+      userId: data.userId,
+      requiredSsoProviderId: requiredSsoProviderId ?? undefined,
+    }))
+      ? "signedIn"
+      : "awaited";
+  }
+
+  /*
+   * Of `projectIds`, the ones whose SSO requirement this request has not
+   * met (getProjectSsoSignIn), by id in lower case - blocked or not, and
+   * with one that no longer exists counted among them. For a route that
+   * reads projects as root and answers a person about them (ProjectAPI's
+   * list-user-projects): it tells such a session nothing of those projects
+   * but what prompts the sign-in (#11653). Their rows are read in one
+   * statement first, as a request across projects reads them, and a rule
+   * that cannot be read refuses the request.
+   */
+  @CaptureSpan()
+  public static async getProjectsAwaitingSsoSignIn(data: {
+    req: ExpressRequest;
+    userId: ObjectID;
+    projectIds: Array<ObjectID>;
+  }): Promise<Set<string>> {
+    if (data.projectIds.length === 0) {
+      return new Set<string>();
+    }
+
+    const isMasterAdmin: boolean =
+      (data.req as OneUptimeRequest).userAuthorization?.isMasterAdmin === true;
+
+    // Master admins are exempt from the server's own requirement, as above.
+    const globalRequireSsoForLogin: boolean = isMasterAdmin
+      ? false
+      : await GlobalConfigService.getRequireSsoForLogin();
+
+    await ProjectService.loadAccessRules(data.projectIds);
+
+    const signIns: Array<ProjectSsoSignIn> = await ArrayUtil.mapWithConcurrency(
+      data.projectIds,
+      MULTI_TENANT_PROJECT_LOOKUPS_AT_ONCE,
+      async (projectId: ObjectID): Promise<ProjectSsoSignIn> => {
+        return await UserMiddleware.getProjectSsoSignIn({
+          req: data.req,
+          projectId,
+          userId: data.userId,
+          globalRequireSsoForLogin,
+        });
+      },
+    );
+
+    const awaited: Set<string> = new Set<string>();
+
+    data.projectIds.forEach((projectId: ObjectID, index: number): void => {
+      const signIn: ProjectSsoSignIn | undefined = signIns[index];
+
+      if (signIn === "awaited" || signIn === "unknownProject") {
+        awaited.add(projectId.toString().toLowerCase());
+      }
+    });
+
+    return awaited;
   }
 }

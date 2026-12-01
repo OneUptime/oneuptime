@@ -140,6 +140,8 @@ När inget kriterium som ändrar statusen matchar behåller en övervakning som 
 
 **Utvärdera det här kriteriet bara vissa dagar och tider** anger dagarna, **Starttid** och **Sluttid** samt **Tidszon**, som börjar som din. Utanför de tiderna hoppas kriteriet över som ett inaktiverat kriterium: det matchar ingenting, så det som det öppnade löses, och utvärderingsloggen säger att det var utanför sina tider. Tiderna läses på den tidszonens klocka, så 08:00 förblir 08:00 när klockan ställs om, och tider som slutar tidigare än de börjar fortsätter in i nästa morgon.
 
+Aktiva tider som skrivs med API:et, Terraform eller MCP-servern ligger på de dagar de nämner: `startTime` och `endTime` i varje veckofönster måste infalla på dess `startDay` och `endDay` i kriteriets `activeHoursTimezone`, annars avvisas skrivningen med en `400` som nämner kriteriet och fönstret och ger en tid på den nämnda dagen att skicka. En dag som utelämnas fylls i utifrån tiden. En uppgradering av OneUptime flyttade varje sparat fönster vars tider inföll på en annan dag än den det nämnde, och inte på den dagen i någon tidszon, till dagen det nämner, vid samma tid på dygnet, och noterade det i monitorns flöde. Ett fönster som en tidszon kunde förklara lämnades orört, så att kriteriet utvärderas som förut: kriteriet visar **Aktiva tider att kontrollera** bredvid sina tider, och dess inställningar visar hur fönstret sparades. Välj de dagar du menar och spara sedan monitorn.
+
 ## När incidenter och larm öppnas och stängs
 
 Ett kriterium som deklarerar incidenter öppnar en när det matchar. När monitorn återhämtar sig stängs incidenten av sig själv, om kriteriet säger det.
@@ -182,7 +184,12 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | **Jourregler** | Jourreglerna som matchar den. För en regel som matchar vem som äger ett larm står det vilken ägare som får den att matcha. |
 | **Jourpolicy** | Varje policy som de reglerna kör: vem dess första eskaleringsregel når just nu och hur, och vem den inte når, och varför. |
 | **Statussidor** | Statussidorna som visar den, var och en med den monitorgrupp som sidan visar monitorn genom. |
+| **Chattkanaler** | Matchande aviseringsregler för Slack, Microsoft Teams och Mattermost som skickar meddelanden vid statusändringar, incidenter eller larm. |
+| **Grupperingsregel** | Den matchande larm- eller incidentgrupperingsregeln och eventuella episodjourpolicyer som den skickar vidare till. |
 | **Incidentregel** | För ett larm: incidentregeln för larm som skapar en incident av det, genast eller när larmet har varit öppet en tid, och den incidenten, beskriven som vilken incident som helst. |
+| **Arbetsflöden** | Aktiverade arbetsflöden som utlöses när den här monitorn ändrar status eller öppnar en offentlig incident eller ett larm. |
+| **Beroenden** | Överordnade monitorer som den här monitorn beror på, med uppgift om när en för närvarande undertrycker larm. |
+| **Underhåll** | Pågående eller kommande schemalagda underhållsfönster som omfattar den här monitorn. |
 
 ### Vad som hindrar att någon får besked
 
@@ -193,6 +200,8 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | Monitorn öppnar larm, och bara incidenter har jourregler. | **Ställ in larm** |
 | En jourpolicy har inga eskaleringsregler. | **Öppna jourpolicy** |
 | En jourpolicy når ingen just nu. | **Öppna jourpolicy** |
+| En jourpolicy når ingen just nu på en senare eskaleringsnivå. | **Öppna jourpolicy** |
+| En jourpolicy har upprepning aktiverad med 0 upprepningar, så den stannar efter en omgång. | **Öppna jourpolicy** |
 | Någon som en policy larmar kan inte nås: personen har avböjt, har ingen verifierad metod eller har ingen regel för allvarlighetsgraden i ett projekt utan reservlösning. | **Öppna beredskap** |
 | SMS, samtal, WhatsApp eller Telegram är avstängda i projektet. | **Öppna aviseringskanaler** |
 | Projektet har inget saldo kvar för SMS och samtal (OneUptime Cloud). | **Öppna fakturering** |
@@ -265,7 +274,7 @@ Redigeraren visar varje kriterium utfällt. Klicka på ett kriteriums rubrik fö
 
 ### Spara kriterierna
 
-Klicka på **Spara ändringar**. Nästa kontroll bedöms efter de nya kriterierna.
+Klicka på **Spara ändringar**. Nästa kontroll bedöms efter de nya kriterierna. En öppen incident eller ett öppet larm vars kriterier du tog bort löses när du sparar, när den var inställd på att lösas av sig själv, eftersom ingenting kan lösa den efteråt: dess tidslinje säger varför.
 
 ### Testa monitorn
 
@@ -352,7 +361,7 @@ Larmets kriterium ändrar ingen status, så det håller inte kvar monitorn i den
 :::
 
 :::details Incidenten förblir öppen efter att monitorn har återhämtat sig
-Öppna incidentens kriterium och fäll ut **Fler fält** i dess incident: **Lös incident automatiskt** måste vara påslaget. En incident från ett kriterium som du sedan har tagit bort löses inte av monitorn: lös den manuellt.
+Öppna incidentens kriterium och fäll ut **Fler fält** i dess incident: **Lös incident automatiskt** måste vara påslaget. Tar du bort en incidents kriterium, eller synkroniserar en mall som inte längre har det, löses incidenten när den var inställd på att lösas av sig själv, och detsamma gäller när du tar ut incidenten ur ett kriterium du behåller, via API:t, Terraform eller en malls synkronisering. En som blev kvar öppen efter en sådan ändring i en tidigare version av OneUptime, eller som ska lösas manuellt, löser du själv.
 :::
 
 :::details Ta bort-knappen för Offline är låst

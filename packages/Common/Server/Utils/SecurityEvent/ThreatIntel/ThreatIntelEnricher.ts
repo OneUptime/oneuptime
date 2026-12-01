@@ -15,7 +15,10 @@ import {
 import InMemoryTTLCache from "../../../Infrastructure/InMemoryTTLCache";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
+  getBestIndicatorByMatchedValue,
 } from "../../../Services/ThreatIntelIndicatorService";
+import { isBetterIndicatorMatch } from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
+import NetworkAddressBlockUtil from "../../../../Utils/NetworkTraffic/NetworkAddressBlock";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 
@@ -30,7 +33,10 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
  *    for a minute and invalidated by the poller on ingest, short-circuits
  *    the overwhelmingly common case of projects with no threat intel;
  *  - one batched ClickHouse lookup per ingest batch (chunked IN query
- *    over the batch's distinct observables), never a per-event query;
+ *    over the batch's distinct observables), never a per-event query -
+ *    and, when the project's feeds hold address ranges (#11518), one more
+ *    for the ranges the batch's addresses are in, looked up by their text
+ *    the same way (ThreatIntelIndicatorService.findActiveIndicatorsByValues);
  *  - any failure logs and leaves the batch unenriched — enrichment must
  *    never cost a customer their events.
  *
@@ -63,15 +69,18 @@ export default class ThreatIntelEnricher {
 
   /*
    * Called by the feed poller after ingesting new indicator rows so the
-   * next batch's probe sees them instead of a cached "no".
+   * next batch's probe sees them instead of a cached "no" - and the lengths
+   * of the project's ranges are read again (#11518).
    */
   public static invalidateProjectCache(projectId: ObjectID): void {
     this.hasIndicatorsCache.delete(projectId.toString());
+    ThreatIntelIndicatorService.forgetRangePrefixLengths(projectId);
   }
 
   // Test seam.
   public static clearCaches(): void {
     this.hasIndicatorsCache.clear();
+    ThreatIntelIndicatorService.clearRangePrefixLengthsCache();
   }
 
   @CaptureSpan()
@@ -105,7 +114,10 @@ export default class ThreatIntelEnricher {
         const canonicalValues: Array<string> = [];
 
         for (const observable of event.observables || []) {
-          const canonical: string = (observable || "").trim().toLowerCase();
+          const raw: string = (observable || "").trim();
+          const canonical: string = raw
+            ? NetworkAddressBlockUtil.canonicalAddress(raw) ?? raw.toLowerCase()
+            : "";
 
           if (!canonical) {
             continue;
@@ -135,13 +147,12 @@ export default class ThreatIntelEnricher {
 
       /*
        * One winner per value: the service returns one row per (feed,
-       * value) identity, and when several feeds carry the same value the
-       * highest confidence wins the stamp.
+       * value) identity - and for an address, one per range of a feed that
+       * holds it (#11518) - and when several carry the same value the
+       * highest confidence wins the stamp, the narrower of two as confident
+       * (the address itself before a range around it).
        */
-      const bestByValue: Map<string, ActiveIndicator> = new Map<
-        string,
-        ActiveIndicator
-      >();
+      const found: Array<ActiveIndicator> = [];
 
       for (
         let offset: number = 0;
@@ -153,23 +164,17 @@ export default class ThreatIntelEnricher {
           offset + MAX_VALUES_PER_LOOKUP_QUERY,
         );
 
-        const indicators: Array<ActiveIndicator> =
-          await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+        found.push(
+          ...(await ThreatIntelIndicatorService.findActiveIndicatorsByValues({
             projectId: data.projectId,
             values: chunk,
             now,
-          });
-
-        for (const indicator of indicators) {
-          const existing: ActiveIndicator | undefined = bestByValue.get(
-            indicator.indicatorValue,
-          );
-
-          if (!existing || indicator.confidence > existing.confidence) {
-            bestByValue.set(indicator.indicatorValue, indicator);
-          }
-        }
+          })),
+        );
       }
+
+      const bestByValue: Map<string, ActiveIndicator> =
+        getBestIndicatorByMatchedValue(found);
 
       if (bestByValue.size === 0) {
         return result;
@@ -192,7 +197,7 @@ export default class ThreatIntelEnricher {
 
           matchedValueCount++;
 
-          if (!best || indicator.confidence > best.confidence) {
+          if (!best || isBetterIndicatorMatch(indicator, best)) {
             best = indicator;
           }
         }

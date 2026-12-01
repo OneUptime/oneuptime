@@ -38,8 +38,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 變數 | 必填 | 說明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 是 | 你的 OneUptime 執行個體 URL（例如 `<YOUR_ONEUPTIME_URL>`） |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 遙測擷取金鑰，即第 1 步中選擇的那個 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 遙測擷取金鑰，即第 1 步中選擇的那個 |",
   "| `CEPH_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `ceph`) |":
     "| `CEPH_CLUSTER_NAME` | 是 | 在 OneUptime 中顯示的叢集識別碼。以資源屬性 `ceph.cluster.name` 標記在每個指標上。請保持不變：變更它會註冊一個新叢集（預設：`ceph`） |",
   "| `CEPH_MGR_ENDPOINTS` | Yes | Comma-separated `host:port` list of **all** mgr daemons, wrapped in square brackets, e.g. `[ceph-mon-1:9283,ceph-mon-2:9283]`. The install script adds the brackets for you |":
@@ -139,8 +139,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.":
     "- 在 `CEPH_MGR_ENDPOINTS` 中列出**每一個** mgr 常駐程式，以逗號分隔並用方括號括起來——沒有方括號時，收集器會把整份清單當成一個無效目標讀取。",
   "Start the agent:": "啟動代理程式：",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_INGESTION_KEY>`。",
   "Docker Compose also starts **`oneuptime-ceph-ai-agent`**, the OneUptime AI agent. It waits for a Ceph client of its own — see **OneUptime AI agent** under Advanced, or delete its service from `docker-compose.yml` if you do not use OneUptime AI.":
     "Docker Compose 也會啟動 **`oneuptime-ceph-ai-agent`**，也就是 OneUptime AI 代理程式。它會等待屬於自己的 Ceph 用戶端——請參閱「進階」中的 **OneUptime AI 代理程式**；如果你不使用 OneUptime AI，也可以從 `docker-compose.yml` 中刪除它的服務。",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
@@ -161,6 +161,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "- 這會為 **`ceph-1`** 安裝代理程式——請讓 `CEPH_CLUSTER_NAME` 保持原樣，否則資料會註冊為一個新叢集。",
   "The cluster's identity comes from `CEPH_CLUSTER_NAME`, stamped on every metric as `ceph.cluster.name`. This cluster is **`ceph-1`**. Fix it in `.env` and apply it with `docker compose up -d` in the folder with `docker-compose.yml` — note that a new name registers a new cluster.":
     "叢集的身分來自 `CEPH_CLUSTER_NAME`，它以 `ceph.cluster.name` 標記在每個指標上。此叢集是 **`ceph-1`**。在 `.env` 中修正它，並在 `docker-compose.yml` 所在的資料夾中用 `docker compose up -d` 套用——請注意，新名稱會註冊一個新叢集。",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | 否 | 收集器的容器名稱（預設：`oneuptime-ceph-agent`）。同一台機器上第二個叢集的代理程式需要自己的容器名稱：除非你自行設定，否則安裝指令碼會依新代理程式的資料夾為其容器命名，並在你再次執行指令碼時保留這些名稱 |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-ceph-ai-agent-cluster2` beside `oneuptime-ceph-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理程式的容器名稱（預設：`oneuptime-ceph-ai-agent`）。除非你自行設定，否則安裝指令碼會依第二個叢集的收集器為其 AI 代理程式命名（`oneuptime-ceph-ai-agent-cluster2` 與 `oneuptime-ceph-agent-cluster2` 並列），並在你再次執行指令碼時保留該名稱 |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "一個代理程式讀取一個叢集。若要讀取第二個叢集，請在獨立的資料夾中安裝第二個代理程式，並使用它自己的容器名稱——兩個容器不能共用一個名稱：",
+  "The script names the containers after the folder, such as `oneuptime-ceph-agent-cluster2`, unless you set their variables, such as `CEPH_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "除非你設定它們的變數（例如 `CEPH_AGENT_CONTAINER_NAME`），否則指令碼會依資料夾為容器命名，例如 `oneuptime-ceph-agent-cluster2`。它會把名稱保存在該代理程式的 `.env` 中，所以用同一個 `INSTALL_DIR` 再次執行指令碼來升級代理程式時會保留這些名稱；而你曾在 `docker-compose.yml` 中編輯過 `container_name` 的代理程式，也會保留那個名稱。",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "請為每個資料夾取一個獨有的名稱：Docker Compose 只依資料夾為專案命名，因此如果某個資料夾與別處已在執行代理程式的資料夾同名，指令碼會拒絕它。用 `-d` 把資料夾傳給診斷指令碼。",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | 否 | 收集器的容器名稱（預設：`oneuptime-ceph-agent`）。同一台機器上第二個叢集的代理程式需要自己的容器名稱 |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理程式的容器名稱（預設：`oneuptime-ceph-ai-agent`）。同一台機器上第二個叢集的代理程式需要自己的容器名稱 |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "一個代理程式讀取一個叢集。若要讀取第二個叢集，請在獨立的資料夾中設定第二個代理程式，並使用它自己的容器名稱——兩個容器不能共用一個名稱。請在該代理程式的 `.env` 中設定這些名稱：",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "請為每個資料夾取一個獨有的名稱：Docker Compose 只依資料夾為專案命名，因此同名的第二個資料夾會取代第一個代理程式的容器。不要把這些名稱寫進 `docker-compose.yml`，升級會取代該檔案。",
 };
 
 export default TRANSLATION;

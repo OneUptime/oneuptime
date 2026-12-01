@@ -89,13 +89,15 @@ export default class NginxConfigurator {
       }
 
       await this.ensureLogFiles();
+      const nginxConfPath: string =
+        process.env["NGINX_CONF_PATH"] || "/etc/nginx/nginx.conf";
       await Exec.executeCommandInheritStdio({
         command: "nginx",
-        args: ["-t", "-c", "/etc/nginx/nginx.conf"],
+        args: ["-t", "-c", nginxConfPath],
       });
       await Exec.executeCommandInheritStdio({
         command: "nginx",
-        args: ["-s", "reload"],
+        args: ["-c", nginxConfPath, "-s", "reload"],
       });
       logger.info(
         `[NginxConfigurator] Reloaded nginx after updating certificate for ${normalizedHost}.`,

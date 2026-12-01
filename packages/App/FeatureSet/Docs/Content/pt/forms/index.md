@@ -8,6 +8,7 @@ Use um formulário quando quem percebe um problema, ou precisa de uma mudança, 
 - [Criar seu primeiro formulário](#criar-seu-primeiro-formulário): De um formulário em branco a um link que você pode compartilhar.
 - [Criar um formulário](/docs/forms/building): Perguntas, tipos de resposta, perguntas ocultas, modelos e marca.
 - [O que um envio cria](/docs/forms/on-submit): Como as respostas e as configurações viram um incidente ou um evento de manutenção.
+- [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
 - [Partilha e segurança](/docs/forms/sharing-and-security): O link, a lista de IPs permitidos, os limites de taxa e a solução de problemas.
 :::
 
@@ -55,7 +56,7 @@ Ao criar um formulário, você escolhe o que **Cada envio cria**. Dá para mudar
 | **Alerta** | Avisos e coisas a verificar | Um alerta é criado, então os proprietários dele são avisados e as políticas de plantão e as regras dele são executadas, sem declarar um incidente. Um que começa em um estado posterior, como **Confirmado**, não aciona ninguém. |
 | **Manutenção programada** | Pedidos de mudança e de manutenção | Um evento de manutenção é programado para a janela que quem envia pede. Salvo indicação contrária do formulário, ele fica fora das páginas de status e não avisa nenhum assinante. |
 
-Configurar um formulário que cria alertas também exige permissão para criar alertas: veja [Permissões](#permissões).
+Configurar um formulário também exige permissão para criar o que cada envio cria: veja [Permissões](#permissões).
 
 ## Antes de começar
 
@@ -98,11 +99,11 @@ Em **Partilhar**, copie o link e envie para as pessoas que devem usar o formulá
 | **Construir** | O nome e a descrição do formulário, a **Marca** dele (logotipo e favicon, recolhidos) e o editor: as perguntas, a paleta de perguntas e **Pré-visualização**. |
 | **Modelos** | Conjuntos de respostas com nome a partir dos quais se pode começar o formulário, como cada um faz as perguntas, aquele com que o formulário abre e o link próprio de cada um. |
 | **Ao enviar** | O que cada envio cria e como cada campo dele é preenchido. **Editar definições** muda os valores padrão e o que sempre vale. |
+| **Envios** | Cada envio feito pelo formulário, o mais recente primeiro, com as respostas e o que ele criou. |
 | **Partilhar** | **Aceita envios**, o **Link de compartilhamento**, **Quem pode abrir este formulário**, a mensagem mostrada depois do envio e, em **Mais configurações**, a **Lista de IPs permitidos**. |
 | **Domínios personalizados** | Os domínios próprios do formulário, como `report.acme.com`, com os seus registros DNS e certificados. Veja [Domínios personalizados](/docs/forms/sharing-and-security#domínios-personalizados). |
 | **Usuários privados** | As pessoas que podem entrar para abrir o formulário, quando só quem entra pode abri-lo. Veja [Apenas quem entra](/docs/forms/sharing-and-security#apenas-quem-entra). |
 | **Login único** | Os provedores de identidade SAML e OpenID Connect que fazem a entrada das pessoas no formulário, e **Exigir SSO para entrar**. |
-| **Envios** | Cada envio feito pelo formulário, o mais recente primeiro, com as respostas e o que ele criou. |
 | **Duplicar formulário** | Em **Avançado**: uma cópia do formulário, com nome dado para você, com as perguntas, os modelos, as configurações de Ao enviar, a marca, a mensagem de agradecimento e a lista de IPs permitidos, e um link próprio. A cópia começa desligada e abre no editor. |
 | **Registros de auditoria** | Em **Avançado**: cada alteração feita no formulário, nos seus domínios personalizados e nos seus envios, quem a fez e quando. |
 | **Eliminar formulário** | A exclusão do formulário, em **Avançado**. Os envios são excluídos junto; os incidentes e eventos que ele criou, não. |
@@ -149,7 +150,7 @@ Os formulários deixam pessoas de fora da sua equipe criar incidentes e eventos 
 | **Delete Form Domain** | Remover os domínios personalizados de um formulário. | Proprietário do projeto, Administrador do projeto e **Edit Form** |
 | **Read Form Domain** | Ver os domínios personalizados de um formulário, os seus registros DNS e em que ponto cada um está no caminho até o HTTPS. | Qualquer pessoa com **Read Form** |
 
-**Um formulário que cria alertas exige permissão para criar alertas.** Qualquer pessoa com o link dele pode criar alertas, avisar os proprietários deles e acionar o plantão, por isso criar um formulário que cria alertas, transformar um formulário em um deles e mudar as perguntas, os modelos ou as configurações de **Ao enviar** de um formulário de alertas também exigem, cada um, uma permissão que possa criar alertas: Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de alertas, Membro de alertas ou **Create Alert**. O nome, o link, **Aceita envios**, a marca e a **Lista de IPs permitidos** dele exigem só as permissões **Form**. Sem essa permissão, **Alerta** não é oferecido quando você cria um formulário, e fica bloqueado na página **Ao enviar** dele, com uma dica que nomeia a permissão; uma requisição que tente mesmo assim é recusada com "Only people who may create alerts can set up a form that creates them." Formulários de incidentes e de manutenção exigem só as permissões **Form**, como sempre.
+**Configurar um formulário exige permissão para criar o que ele cria.** Qualquer pessoa com o link de um formulário pode criar registros no seu projeto, avisar seus responsáveis e acionar o plantão, portanto criar um formulário, mudar o que ele cria e alterar suas perguntas, modelos ou configurações de **Ao enviar** também exigem permissão para criar esse tipo de registro: Proprietário do projeto, Administrador do projeto ou Membro do projeto, além de Administrador de incidentes, Membro de incidentes ou **Create Incident** para incidentes, Administrador de alertas, Membro de alertas ou **Create Alert** para alertas, e Administrador de manutenção programada, Membro de manutenção programada ou **Create Scheduled Maintenance** para eventos de manutenção. O nome, o link, **Aceita envios**, a marca e a **Lista de IPs permitidos** exigem apenas as permissões de **Form**. Sem permissão para criar um destino, esse destino não é oferecido ao criar um formulário — e sem permissão para criar nenhum deles, **Criar formulário** fica bloqueado — e na página **Ao enviar** do formulário ele fica bloqueado com uma dica que cita a permissão; uma solicitação que tente mesmo assim é recusada com "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." ou "Only people who may create maintenance events can set up a form that creates them."
 
 Os envios contêm o que desconhecidos digitaram (nomes, endereços de e-mail e respostas que talvez nunca cheguem ao registro), então só os Proprietários do projeto e Administradores do projeto os veem, a menos que você conceda **Read Form Submission**. Quem pode ler um formulário pode ver e compartilhar o link dele. Enviar um formulário não exige permissão nenhuma. Para saber como funções e permissões granulares se combinam, veja [Usuários, equipes e permissões](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ As páginas antigas do dashboard redirecionam para as novas.
 :::cards
 - [Criar um formulário](/docs/forms/building): Perguntas, tipos de resposta, campos vinculados, campos personalizados e a pré-visualização.
 - [O que um envio cria](/docs/forms/on-submit): Como as respostas e as configurações de Ao enviar viram um incidente ou um evento de manutenção.
+- [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
 - [Partilha e segurança](/docs/forms/sharing-and-security): O link, a lista de IPs permitidos, os limites de taxa, o captcha e a solução de problemas.
 - [Declarar um incidente](/docs/incidents/declaring-incidents): As outras formas de declarar incidentes.
 :::

@@ -375,7 +375,7 @@ OneUptime serves OTLP/gRPC on the same host as the web app, on port 443 over TLS
 
 On a self-hosted installation, gRPC reaches OneUptime only over HTTPS: a plain-HTTP (h2c) connection is refused. If your instance is served over plain HTTP, use OTLP/HTTP.
 
-Two of a key's settings apply to OTLP/HTTP only: its **Requests Per Minute Limit** and its **Pinned Service Name**. Data sent over gRPC keeps the `service.name` it was sent with, and is not counted against the limit.
+One of a key's settings applies to OTLP/HTTP only: its **Pinned Service Name**. Data sent over gRPC keeps the `service.name` it was sent with.
 
 ### Responses
 
@@ -389,7 +389,7 @@ OneUptime answers an export as soon as the data is queued, and the data appears 
 | `413` | — | The request is larger than the size limit. | Send smaller batches. |
 | `415` | — | Unsupported `Content-Encoding`. | Use `gzip`, `deflate` or `zstd`, or no compression. |
 | `422` | `PERMISSION_DENIED` | The key is disabled, or it is a Browser key used outside its allowed origins. | Re-enable the key, or send with a Server key. |
-| `429` | — | The key's **Requests Per Minute Limit** is reached. | Nothing at first: exporters retry after the `Retry-After` time. Raise the limit if it keeps happening. |
+| `429` | `RESOURCE_EXHAUSTED` | The key's **Requests Per Minute Limit** is reached. | Nothing at first: exporters retry after the `Retry-After` time. Raise the limit if it keeps happening. |
 | `503` | `UNAVAILABLE` | OneUptime is starting up, or the ingest queue is unavailable. | Nothing: OTLP exporters retry `503` by themselves. |
 
 `401`, `402`, `413`, `415` and `422` are permanent errors for OTLP exporters: the exporter drops the batch and logs the error rather than retrying it.

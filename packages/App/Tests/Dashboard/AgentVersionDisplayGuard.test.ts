@@ -100,11 +100,15 @@ const DISPLAYS: Record<string, Array<string>> = {
   "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/Runners/RunnerView.tsx":
     ["KubernetesAgent", "Runner"],
   "packages/App/FeatureSet/Dashboard/src/Pages/Host/View/Overview.tsx": [
+    "AndroidAgent",
     "HostCollector",
   ],
   // A managed host's Collector page: its collector release.
   "packages/App/FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorCard.tsx":
     ["HostCollector"],
+  // A legacy Server / VM monitor's summary: the Infrastructure Agent.
+  "packages/App/FeatureSet/Dashboard/src/Components/Monitor/SummaryView/ServerMonitorView.tsx":
+    ["InfrastructureAgent"],
   "packages/App/FeatureSet/Dashboard/src/Pages/Proxmox/View/Index.tsx": [
     "ProxmoxAgent",
   ],
@@ -189,6 +193,8 @@ const NOT_DRAWN: Record<string, string> = {
     "Selects the SDK version only for RumInstrumentation's replay-only check, which tells the setup check whether only Session Replay reports; it draws nothing.",
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/GlobalRunners/Index.tsx":
     "Reads a global Runner's release only to tell whether it takes AI code fixes (Common/Types/Runner/RunnerCodeFixes); it draws why it takes none, not the version.",
+  "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
+    "Reads agentVersion from each runtime model to feed FleetConsoleView, which draws every agent version through AgentVersion.",
 };
 
 const AGENT_KIND_SOURCE: string = fs.readFileSync(

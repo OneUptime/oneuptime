@@ -372,7 +372,7 @@ describe("each responder's writes are what Data security response grants, no mor
     expect(getAwsWafBlocklistActions("off")).toEqual([]);
   });
 
-  test("AWS IAM (#10900, #11038): the calls a security case makes to read a user or a role back are the OneUptimeSecurityCaseChecks policy's, each a read", () => {
+  test("AWS IAM (#10900, #11038, #11377, #11551): the calls a security case makes to read a user or a role back are the OneUptimeSecurityCaseChecks policy's, each a read, beside the event history every connection reads", () => {
     const code: string = source(
       "Server/Utils/CloudConnection/Aws/AwsIamUsers.ts",
     );
@@ -386,12 +386,14 @@ describe("each responder's writes are what Data security response grants, no mor
     );
 
     expect(called).toEqual(unique([...AWS_SECURITY_CASE_CHECKS_ACTIONS]));
-    expect(called).toHaveLength(10);
-    // A role's reads (#11038) among them.
+    expect(called).toHaveLength(12);
+    // A role's reads (#11038) among them, and an inline policy's document, a user's and a role's (#11377).
     for (const action of [
       "iam:GetRole",
       "iam:ListAttachedRolePolicies",
       "iam:ListRolePolicies",
+      "iam:GetUserPolicy",
+      "iam:GetRolePolicy",
     ]) {
       expect({ action, called: called.includes(action) }).toEqual({
         action,
@@ -408,12 +410,23 @@ describe("each responder's writes are what Data security response grants, no mor
       expect(AWS_READ_ONLY_ACTIONS).not.toContain(action);
     }
 
-    // And nothing else in the module names an AWS action.
+    /*
+     * And nothing else in the module names an AWS action but the read of
+     * the account's CloudTrail event history (#11551), a policy document
+     * cut short read whole: every connection's read of what changed, never
+     * one Security case checks grant.
+     */
     expect(
-      quotedStrings(code).filter((text: string): boolean => {
-        return isAwsAction(text) && !called.includes(text);
-      }),
-    ).toEqual([]);
+      unique(
+        quotedStrings(code).filter((text: string): boolean => {
+          return isAwsAction(text) && !called.includes(text);
+        }),
+      ),
+    ).toEqual(["cloudtrail:LookupEvents"]);
+    expect(AWS_READ_ONLY_ACTIONS).toContain("cloudtrail:LookupEvents");
+    expect(AWS_SECURITY_CASE_CHECKS_ACTIONS).not.toContain(
+      "cloudtrail:LookupEvents",
+    );
   });
 
   test("the readers of names find them: a call's permission, and not an API's host name or a resource type", () => {

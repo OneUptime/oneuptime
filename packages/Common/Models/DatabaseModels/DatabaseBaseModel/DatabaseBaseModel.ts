@@ -28,6 +28,7 @@ import TableColumn, {
   TableColumnNames,
   getTableColumn,
   getTableColumnNames,
+  getTableColumnsReadonly,
 } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import {
@@ -110,6 +111,139 @@ function getVanillaModel(modelType: {
   }
 
   return vanillaModel;
+}
+
+interface CachedMergedColumnAccessControl {
+  read: Array<Permission>;
+  create: Array<Permission>;
+  update: Array<Permission>;
+  dictionary: Dictionary<ColumnAccessControl>;
+}
+
+type ModelConstructor = new (...args: Array<never>) => DatabaseBaseModel;
+
+const mergedColumnAccessControlCache: WeakMap<
+  ModelConstructor,
+  CachedMergedColumnAccessControl
+> = new WeakMap();
+
+const DEFAULT_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = ["_id"];
+
+/*
+ * Timestamp columns mirror the table's access control except the SSO marker
+ * (#11705): a session awaiting its project's SSO sign-in reads only what sends
+ * it to sign in (the project's id, name, slug and sign-in rules), not when the
+ * project was created or last changed. Where the table named the SSO marker
+ * for API keys too, Project API Key stands in its place so every member and
+ * API key keeps the exact same read access.
+ */
+const TIMESTAMP_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = [
+  "createdAt",
+  "deletedAt",
+  "updatedAt",
+];
+
+function buildMergedColumnAccessControl(
+  model: DatabaseBaseModel,
+): Dictionary<ColumnAccessControl> {
+  const dictionary: Dictionary<ColumnAccessControl> = {
+    ...getColumnAccessControlForAllColumns(model),
+  };
+
+  const defaultAcl: ColumnAccessControl = {
+    read: model.readRecordPermissions,
+    create: model.createRecordPermissions,
+    update: model.updateRecordPermissions,
+  };
+
+  for (const key of DEFAULT_ACCESS_CONTROL_COLUMNS) {
+    dictionary[key] = defaultAcl;
+  }
+
+  const timestampReadPermissions: Array<Permission> =
+    Array.isArray(model.readRecordPermissions) &&
+    model.readRecordPermissions.includes(Permission.UnAuthorizedSsoUser)
+      ? Array.from(
+          new Set<Permission>(
+            model.readRecordPermissions.map(
+              (permission: Permission): Permission => {
+                return permission === Permission.UnAuthorizedSsoUser
+                  ? Permission.ProjectApiKey
+                  : permission;
+              },
+            ),
+          ),
+        )
+      : model.readRecordPermissions;
+
+  const timestampAcl: ColumnAccessControl = {
+    read: timestampReadPermissions,
+    create: model.createRecordPermissions,
+    update: model.updateRecordPermissions,
+  };
+
+  for (const key of TIMESTAMP_ACCESS_CONTROL_COLUMNS) {
+    dictionary[key] = timestampAcl;
+  }
+
+  /*
+   * What created the record and what last changed it: read by whoever may
+   * read who created it, written by no request (getRecordActorReaders).
+   */
+  const recordActorReaders: Array<Permission> = getRecordActorReaders({
+    createdByUserReaders: dictionary[CREATED_BY_USER_ID_COLUMN]?.read,
+    recordReaders: model.readRecordPermissions,
+  });
+
+  const recordActorAcl: ColumnAccessControl = {
+    read: recordActorReaders,
+    create: [],
+    update: [],
+  };
+
+  for (const key of RECORD_ACTOR_COLUMNS) {
+    dictionary[key] = recordActorAcl;
+  }
+
+  return dictionary;
+}
+
+function getMergedColumnAccessControlReadonly(
+  model: DatabaseBaseModel,
+): Readonly<Dictionary<ColumnAccessControl>> {
+  const ctor: ModelConstructor | undefined = model.constructor as unknown as
+    | ModelConstructor
+    | undefined;
+
+  if (typeof ctor === "function") {
+    const cached: CachedMergedColumnAccessControl | undefined =
+      mergedColumnAccessControlCache.get(ctor);
+
+    if (
+      cached &&
+      cached.read === model.readRecordPermissions &&
+      cached.create === model.createRecordPermissions &&
+      cached.update === model.updateRecordPermissions
+    ) {
+      return cached.dictionary;
+    }
+
+    const dictionary: Dictionary<ColumnAccessControl> =
+      buildMergedColumnAccessControl(model);
+
+    if (!cached) {
+      mergedColumnAccessControlCache.set(ctor, {
+        read: model.readRecordPermissions,
+        create: model.createRecordPermissions,
+        update: model.updateRecordPermissions,
+        dictionary,
+      });
+    }
+
+    return dictionary;
+  }
+
+  return buildMergedColumnAccessControl(model);
 }
 
 /*
@@ -535,48 +669,22 @@ export default class DatabaseBaseModel extends BaseEntity {
   public getColumnAccessControlFor(
     columnName: string,
   ): ColumnAccessControl | null {
-    return this.getColumnAccessControlForAllColumns()[columnName] || null;
+    const dictionary: Readonly<Dictionary<ColumnAccessControl>> =
+      this.getColumnAccessControlForAllColumns ===
+      DatabaseBaseModel.prototype.getColumnAccessControlForAllColumns
+        ? getMergedColumnAccessControlReadonly(this)
+        : this.getColumnAccessControlForAllColumns();
+
+    return Object.prototype.hasOwnProperty.call(dictionary, columnName)
+      ? dictionary[columnName] || null
+      : null;
   }
 
   public getColumnAccessControlForAllColumns(): Dictionary<ColumnAccessControl> {
-    // Copy: the helper's dictionary is cached per class and must stay pristine.
-    const dictionary: Dictionary<ColumnAccessControl> = {
-      ...getColumnAccessControlForAllColumns(this),
+    // Copy: the cached dictionary is shared per class and must stay pristine.
+    return {
+      ...getMergedColumnAccessControlReadonly(this),
     };
-
-    const defaultColumns: Array<string> = [
-      "_id",
-      "createdAt",
-      "deletedAt",
-      "updatedAt",
-    ];
-
-    for (const key of defaultColumns) {
-      dictionary[key] = {
-        read: this.readRecordPermissions,
-        create: this.createRecordPermissions,
-        update: this.updateRecordPermissions,
-      };
-    }
-
-    /*
-     * What created the record and what last changed it: read by whoever may
-     * read who created it, written by no request (getRecordActorReaders).
-     */
-    const recordActorReaders: Array<Permission> = getRecordActorReaders({
-      createdByUserReaders: dictionary[CREATED_BY_USER_ID_COLUMN]?.read,
-      recordReaders: this.readRecordPermissions,
-    });
-
-    for (const key of RECORD_ACTOR_COLUMNS) {
-      dictionary[key] = {
-        read: recordActorReaders,
-        create: [],
-        update: [],
-      };
-    }
-
-    return dictionary;
   }
 
   public hasValue(columnName: string): boolean {
@@ -905,39 +1013,45 @@ export default class DatabaseBaseModel extends BaseEntity {
     const json: JSONObject = {};
 
     const vanillaModel: DatabaseBaseModel = getVanillaModel(modelType);
+    const columnNames: ReadonlyArray<string> =
+      getTableColumnNames(vanillaModel).all;
+    const columnsDict: Readonly<Dictionary<TableColumnMetadata>> =
+      getTableColumnsReadonly(vanillaModel);
 
-    for (const key of vanillaModel.getTableColumns().columns) {
-      if ((model as any)[key] === undefined) {
+    for (const key of columnNames) {
+      const value: unknown = (model as any)[key];
+
+      if (value === undefined) {
         continue;
       }
 
-      const tableColumnMetadata: TableColumnMetadata =
-        vanillaModel.getTableColumnMetadata(key);
+      const tableColumnMetadata: TableColumnMetadata | undefined =
+        columnsDict[key];
 
       if (tableColumnMetadata) {
         if (
-          (model as any)[key] &&
+          value &&
           tableColumnMetadata.modelType &&
           tableColumnMetadata.type === TableColumnType.Entity &&
-          (model as any)[key] instanceof DatabaseBaseModel
+          value instanceof DatabaseBaseModel
         ) {
           (json as any)[key] = this.toJSONObject(
-            (model as any)[key],
+            value,
             tableColumnMetadata.modelType,
           );
         } else if (
-          (model as any)[key] &&
-          Array.isArray((model as any)[key]) &&
-          (model as any)[key].length > 0 &&
+          value &&
+          Array.isArray(value) &&
+          value.length > 0 &&
           tableColumnMetadata.modelType &&
           tableColumnMetadata.type === TableColumnType.EntityArray
         ) {
           (json as any)[key] = this.toJSONObjectArray(
-            (model as any)[key] as Array<DatabaseBaseModel>,
+            value as Array<DatabaseBaseModel>,
             tableColumnMetadata.modelType,
           );
         } else {
-          (json as any)[key] = (model as any)[key];
+          (json as any)[key] = value;
         }
       }
     }

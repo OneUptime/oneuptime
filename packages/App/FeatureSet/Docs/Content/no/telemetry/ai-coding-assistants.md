@@ -143,7 +143,7 @@ To ting å vite før du leser tallene:
 
 ## Fanen Forbruk
 
-Åpne **Produkter → AI / LLM**, og gå til **Forbruk**. Den rangerer **Ansatt**, **Team**, **Modell**, **Leverandør** og **Applikasjon / Tjeneste** etter forbruk, over de siste 7 dagene, med mindre du velger et annet tidsrom. Kall som ikke nevner noen, telles under **Ikke tilordnet**: en stor rad **Ikke tilordnet** forteller deg hvilket verktøy som fortsatt mangler identiteten sin.
+Åpne **Produkter → LLM-observerbarhet**, og gå til **Forbruk**. Den rangerer **Ansatt**, **Team**, **Modell**, **Leverandør** og **Applikasjon / Tjeneste** etter forbruk, over de siste 7 dagene, med mindre du velger et annet tidsrom. Kall som ikke nevner noen, telles under **Ikke tilordnet**: en stor rad **Ikke tilordnet** forteller deg hvilket verktøy som fortsatt mangler identiteten sin.
 
 ### Kodeassistentmålinger telles ved siden av kallene fra appene dine
 

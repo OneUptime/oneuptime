@@ -37,11 +37,13 @@ Mallarna, efter den kategori som väljaren listar dem under:
 
 | Kategori | Mallar |
 | --- | --- |
-| Övervakning och APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Övervakning och APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incidenthantering | Incident Dashboard, Alert Dashboard |
 | Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Rekommenderade** innehåller Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard och Metrics Dashboard. En mall är en utgångspunkt, inte en koppling: när instrumentpanelen är skapad ändrar du den som du vill. Mallen uppdaterar den inte senare.
+
+Varje infrastrukturmall visar bara sin egen sorts resurs, genom sin variabels [Resurstyp](/docs/dashboards/variables#telemetry-attribute): en Docker Swarm Dashboard i ett projekt utan swarm förblir tom, och säger det, i stället för att visa behållarna och loggarna från allt annat.
 
 ## Redigera och spara
 
@@ -78,7 +80,7 @@ Klicka på den. Widgeten hamnar på den första lediga platsen i rutnätet där 
 
 ### Ange vad den visar
 
-Inställningsdialogen visar en **Live Preview** av widgeten ovanför inställningarna, och förhandsvisningen följer varje ändring du gör. Välj vad widgeten läser (en mätvärdesfråga, ett filter, en text) och hur den ser ut, och klicka sedan på **Klar**.
+Inställningsdialogen visar en **Live Preview** av widgeten ovanför inställningarna, och förhandsvisningen följer varje ändring du gör. Välj vad widgeten läser (en mätvärdesfråga, ett filter, en text) och hur den ser ut, och klicka sedan på **Tillämpa** för att behålla ändringarna eller **Avbryt** för att kasta ändringar på den widgeten.
 
 ### Placera den
 

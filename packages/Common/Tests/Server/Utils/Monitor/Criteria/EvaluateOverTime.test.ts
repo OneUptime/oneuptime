@@ -3,11 +3,12 @@ import EvaluateOverTime, {
   OverTimeEvaluation,
   OverTimeEvaluationStatus,
 } from "../../../../../Server/Utils/Monitor/Criteria/EvaluateOverTime";
-import MetricService from "../../../../../Server/Services/MetricService";
-import FindBy from "../../../../../Server/Types/AnalyticsDatabase/FindBy";
+import MetricService, {
+  MonitorWindowAggregate,
+} from "../../../../../Server/Services/MetricService";
 import { JSONObject } from "../../../../../Types/JSON";
 import Metric from "../../../../../Models/AnalyticsModels/Metric";
-import InBetween from "../../../../../Types/BaseDatabase/InBetween";
+import { aggregateSamplesInMemory } from "./MonitorWindowAggregateTestHelper";
 import MonitorMetricType from "../../../../../Types/Monitor/MonitorMetricType";
 import {
   CheckOn,
@@ -97,10 +98,13 @@ const BOOLEAN_SERIES_CHECK_ONS: Array<CheckOn> = [
 ];
 
 /*
- * The metric read is stubbed in memory rather than through a typed spy so
- * every query it receives can be asserted on directly.
+ * The window aggregate read (MetricService.aggregateMonitorWindow) is stubbed
+ * in memory rather than through a typed spy so every read it is asked for can
+ * be asserted on directly.
  */
-let findByCalls: Array<FindBy<Metric>> = [];
+type WindowRead = Parameters<typeof MetricService.aggregateMonitorWindow>[0];
+
+let findByCalls: Array<WindowRead> = [];
 let findByResult: Array<Metric> = [];
 let findByError: Error | null = null;
 
@@ -108,12 +112,8 @@ function mockSamples(metrics: Array<Metric>): void {
   findByResult = metrics;
 }
 
-function lastQuery(): JSONObject {
-  return findByCalls[0]!.query as unknown as JSONObject;
-}
-
-function lastSelect(): JSONObject {
-  return findByCalls[0]!.select as unknown as JSONObject;
+function lastRead(): WindowRead {
+  return findByCalls[0]!;
 }
 
 function evaluate(input: {
@@ -140,16 +140,18 @@ describe("EvaluateOverTime", () => {
     findByError = null;
 
     jest
-      .spyOn(MetricService, "findBy")
-      .mockImplementation((findBy: FindBy<Metric>): Promise<Array<Metric>> => {
-        findByCalls.push(findBy);
+      .spyOn(MetricService, "aggregateMonitorWindow")
+      .mockImplementation(
+        (read: WindowRead): Promise<MonitorWindowAggregate> => {
+          findByCalls.push(read);
 
-        if (findByError) {
-          return Promise.reject(findByError);
-        }
+          if (findByError) {
+            return Promise.reject(findByError);
+          }
 
-        return Promise.resolve(findByResult);
-      });
+          return Promise.resolve(aggregateSamplesInMemory(findByResult, read));
+        },
+      );
   });
 
   afterEach(() => {
@@ -185,29 +187,28 @@ describe("EvaluateOverTime", () => {
 
       expect(findByCalls).toHaveLength(1);
 
-      const query: JSONObject = lastQuery();
+      const read: WindowRead = lastRead();
 
-      expect(query["projectId"]).toBe(PROJECT_ID);
-      expect(query["primaryEntityId"]).toBe(MONITOR_ID);
-      expect(query["name"]).toBe(MonitorMetricType.ResponseStatusCode);
-
-      const time: InBetween<Date> = query["time"] as InBetween<Date>;
-      expect(time).toBeInstanceOf(InBetween);
-      expect((time.startValue as Date).toISOString()).toBe(
-        "2026-08-20T11:55:00.000Z",
-      );
-      expect((time.endValue as Date).toISOString()).toBe(NOW.toISOString());
+      expect(read.projectId).toBe(PROJECT_ID);
+      expect(read.monitorId).toBe(MONITOR_ID);
+      expect(read.metricName).toBe(MonitorMetricType.ResponseStatusCode);
+      expect(read.windowStart.toISOString()).toBe("2026-08-20T11:55:00.000Z");
+      expect(read.windowEnd.toISOString()).toBe(NOW.toISOString());
     });
 
-    test("selects the sample time as well as the value", async () => {
+    /*
+     * Aggregated in ClickHouse SQL (MetricService.aggregateMonitorWindow) so
+     * no raw rows are transferred into Node.js (#10823, #11746).
+     */
+    test("pushes window aggregation into ClickHouse with equality condition", async () => {
       mockSamples(everyMinute([200]));
 
       await evaluate({ criteriaFilter: criteria() });
 
-      const select: JSONObject = lastSelect();
+      const read: WindowRead = lastRead();
 
-      expect(select["value"]).toBe(true);
-      expect(select["time"]).toBe(true);
+      expect(read.condition).toEqual({ comparison: "ne", threshold: 200 });
+      expect(read.includeWidestGap).toBe(true);
     });
 
     test("passes misc data through as an attribute filter", async () => {
@@ -218,9 +219,49 @@ describe("EvaluateOverTime", () => {
         miscData: { diskPath: "/var" },
       });
 
-      const query: JSONObject = lastQuery();
+      expect(lastRead().attributes).toEqual({ diskPath: "/var" });
+    });
 
-      expect(query["attributes"]).toEqual({ diskPath: "/var" });
+    test("reads misc data's numbers and yes-or-no values as their text", async () => {
+      mockSamples(everyMinute([10]));
+
+      await evaluate({
+        criteriaFilter: criteria({ checkOn: CheckOn.DiskUsagePercent }),
+        miscData: { diskPath: "/var", partition: 2, mounted: true },
+      });
+
+      expect(lastRead().attributes).toEqual({
+        diskPath: "/var",
+        partition: "2",
+        mounted: "true",
+      });
+    });
+
+    test("a misc data value of none filters nothing", async () => {
+      mockSamples(everyMinute([10]));
+
+      await evaluate({
+        criteriaFilter: criteria({ checkOn: CheckOn.DiskUsagePercent }),
+        miscData: { diskPath: null, other: undefined } as unknown as JSONObject,
+      });
+
+      expect(lastRead().attributes).toEqual({});
+    });
+
+    /*
+     * A value the read cannot filter by - an object - is refused, never
+     * read as its text ("[object Object]"), which would match no row and
+     * silence the filter.
+     */
+    test("a misc data value that is no attribute value is a read error", async () => {
+      const result: OverTimeEvaluation = await evaluate({
+        criteriaFilter: criteria({ checkOn: CheckOn.DiskUsagePercent }),
+        miscData: { diskPath: { nested: "/var" } } as unknown as JSONObject,
+      });
+
+      expect(findByCalls).toHaveLength(0);
+      expect(result.status).toBe(OverTimeEvaluationStatus.InsufficientData);
+      expect(result.isReadError).toBe(true);
     });
   });
 
@@ -282,10 +323,11 @@ describe("EvaluateOverTime", () => {
           }),
         });
 
-        expect(lastQuery()["name"]).toBe(MonitorMetricType.IsOnline);
+        expect(lastRead().metricName).toBe(MonitorMetricType.IsOnline);
         expect(result.status).toBe(OverTimeEvaluationStatus.Evaluated);
-        // 0 maps to false for online-style series.
-        expect(result.value).toEqual([false, false, false, false, false]);
+        // 0 maps to false for online-style series (compact representative array).
+        expect(result.value).toEqual([false]);
+        expect(result.sampleCount).toBe(5);
       });
     }
 
@@ -303,9 +345,10 @@ describe("EvaluateOverTime", () => {
           criteriaFilter: criteria({ checkOn: checkOn }),
         });
 
-        expect(lastQuery()["name"]).toBe(MonitorMetricType.ResponseTime);
+        expect(lastRead().metricName).toBe(MonitorMetricType.ResponseTime);
         expect(result.status).toBe(OverTimeEvaluationStatus.Evaluated);
-        expect(result.value).toEqual([10, 20, 30, 40, 50]);
+        expect(result.value).toEqual([10, 50]);
+        expect(result.sampleCount).toBe(5);
       });
     }
   });
@@ -354,8 +397,7 @@ describe("EvaluateOverTime", () => {
 
       expect(result.status).toBe(OverTimeEvaluationStatus.Evaluated);
 
-      const time: InBetween<Date> = lastQuery()["time"] as InBetween<Date>;
-      expect((time.startValue as Date).toISOString()).toBe(
+      expect(lastRead().windowStart.toISOString()).toBe(
         "2026-08-20T11:55:00.000Z",
       );
     });
@@ -445,7 +487,8 @@ describe("EvaluateOverTime", () => {
       });
 
       expect(result.status).toBe(OverTimeEvaluationStatus.Evaluated);
-      expect(result.value).toEqual([404, 404, 404, 404, 404]);
+      expect(result.value).toEqual([404]);
+      expect(result.sampleCount).toBe(5);
     });
 
     /*
@@ -862,7 +905,8 @@ describe("EvaluateOverTime", () => {
         });
 
         expect(result.status).toBe(OverTimeEvaluationStatus.Evaluated);
-        expect(result.value).toEqual([true, false, true, true, false]);
+        expect(result.value).toEqual([false, true]);
+        expect(result.sampleCount).toBe(5);
       });
     }
 
@@ -910,7 +954,7 @@ describe("EvaluateOverTime", () => {
             });
 
             expect(result.status).toBe(OverTimeEvaluationStatus.Evaluated);
-            expect(result.value).toEqual([true, false, true, true, false]);
+            expect(result.value).toEqual([false, true]);
             expect(result.sampleCount).toBe(5);
           },
         );
@@ -982,7 +1026,7 @@ describe("EvaluateOverTime", () => {
       });
 
       expect(result.earlyReturn).toBeNull();
-      expect(result.value).toEqual([404, 404, 404, 404, 404]);
+      expect(result.value).toEqual([404]);
     });
 
     test("lets a filter that does not evaluate over time carry on", async () => {

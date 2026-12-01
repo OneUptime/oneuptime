@@ -84,6 +84,13 @@ import {
   entitiesFromObservables,
   mergeSecurityEntities,
 } from "../../../../Types/SecurityCase/SecurityEntity";
+import NetworkAddressBlockUtil, {
+  NetworkAddressBlock,
+} from "../../../../Utils/NetworkTraffic/NetworkAddressBlock";
+import {
+  isIndicatorRange,
+  readIndicatorRangeBlock,
+} from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
 
 /*
  * The threat-intel matcher: every minute, join each enabled feed's ACTIVE
@@ -585,6 +592,9 @@ export default class ThreatIntelMatcher {
             windowEnd: OneUptimeDate.getDateAsFormattedString(data.endTime),
             stixId: matchGroup.stixId,
             sampleMessage: matchGroup.sampleMessage || undefined,
+            rangeAddresses: isIndicatorRange(matchGroup)
+              ? matchGroup.rangeAddresses
+              : undefined,
           }).toString(),
           severity: ocsfSeverityForConfidence(matchGroup.confidence),
           eventCount: matchGroup.matchCount,
@@ -607,8 +617,9 @@ export default class ThreatIntelMatcher {
    * The events behind each indicator a check opens (#9619), read as the
    * check read them: every event of the window carrying the indicator
    * among its observables, but the Detection Findings, as
-   * ThreatIntelIndicatorService.findIndicatorMatches joins them. A read
-   * that fails keeps nothing (SecurityDetectionMatchedEventsReader).
+   * ThreatIntelIndicatorService.findIndicatorMatches joins them - and, for
+   * a range (#11518), every event with an address inside it. A read that
+   * fails keeps nothing (SecurityDetectionMatchedEventsReader).
    */
   public static async readMatchedEvents(data: {
     projectId: ObjectID;
@@ -616,7 +627,32 @@ export default class ThreatIntelMatcher {
     startTime: Date;
     endTime: Date;
   }): Promise<Map<string, SecurityDetectionMatchedEvents>> {
+    const ranges: Array<NetworkAddressBlock> = [];
+    const rangeAddresses: Set<string> = new Set<string>();
+
+    for (const matchGroup of data.matchedGroups) {
+      const range: NetworkAddressBlock | null =
+        readIndicatorRangeBlock(matchGroup);
+
+      if (range) {
+        ranges.push(range);
+
+        for (const address of matchGroup.rangeAddresses || []) {
+          const canonical: string =
+            NetworkAddressBlockUtil.canonicalAddress(address) ??
+            address.trim().toLowerCase();
+          rangeAddresses.add(canonical);
+        }
+      }
+    }
+
     return SecurityDetectionMatchedEventsReader.readForGroups({
+      ...(ranges.length > 0
+        ? {
+            groupRanges: ranges,
+            groupRangeAddresses: Array.from(rangeAddresses),
+          }
+        : {}),
       projectId: data.projectId,
       start: data.startTime,
       end: data.endTime,
@@ -724,6 +760,10 @@ export default class ThreatIntelMatcher {
 
         eventUids.set(matchGroup.indicatorValue, eventUid);
 
+        // A range's finding names the addresses inside it the events named.
+        const rangeAddresses: string | null =
+          this.getRangeAddressesText(matchGroup);
+
         const normalized: NormalizedSecurityEvent = {
           time: OneUptimeDate.getCurrentDate(),
           eventUid: eventUid,
@@ -737,7 +777,9 @@ export default class ThreatIntelMatcher {
           statusName: "New",
           message: `Threat intel: ${feed.name} — ${matchGroup.indicatorValue} (${
             matchGroup.matchCount
-          } event${matchGroup.matchCount === 1 ? "" : "s"})`,
+          } event${matchGroup.matchCount === 1 ? "" : "s"}${
+            rangeAddresses ? ` from ${rangeAddresses}` : ""
+          })`,
           vendorName: "OneUptime",
           productName: THREAT_INTEL_PRODUCT_NAME,
           // Provenance columns carry the STIX identity, not a rule id.
@@ -764,7 +806,10 @@ export default class ThreatIntelMatcher {
             matchGroup.indicatorValue,
             ...matchGroup.sampleObservables.filter(
               (observable: string): boolean => {
-                return observable.toLowerCase() !== matchGroup.indicatorValue;
+                const canonical: string =
+                  NetworkAddressBlockUtil.canonicalAddress(observable) ??
+                  observable.trim().toLowerCase();
+                return canonical !== matchGroup.indicatorValue;
               },
             ),
           ],
@@ -806,14 +851,45 @@ export default class ThreatIntelMatcher {
    * hash the events touched - and the events' sample observables, the hosts
    * and addresses they name. Its case holds them, and the alert or incident
    * it opens is linked to the records they name exactly.
+   *
+   * A range's (#11518) is about the addresses inside it the events named:
+   * those are what a playbook blocks and whose risk rises, never the range's
+   * text, which names no one entity.
    */
   public static getMatchGroupEntities(
     matchGroup: IndicatorMatchGroup,
   ): Array<SecurityEntity> {
+    if (isIndicatorRange(matchGroup)) {
+      return mergeSecurityEntities(
+        entitiesFromObservables(matchGroup.rangeAddresses || []),
+        entitiesFromObservables(
+          matchGroup.sampleObservables.filter((observable: string): boolean => {
+            const canonical: string =
+              NetworkAddressBlockUtil.canonicalAddress(observable) ??
+              observable.trim().toLowerCase();
+            return canonical !== matchGroup.indicatorValue;
+          }),
+        ),
+      );
+    }
+
     return mergeSecurityEntities(
       entitiesFromObservables([matchGroup.indicatorValue]),
       entitiesFromObservables(matchGroup.sampleObservables),
     );
+  }
+
+  // For a range's match: the addresses inside it the events named, a few of them.
+  public static getRangeAddressesText(
+    matchGroup: IndicatorMatchGroup,
+  ): string | null {
+    if (!isIndicatorRange(matchGroup)) {
+      return null;
+    }
+
+    const addresses: Array<string> = matchGroup.rangeAddresses || [];
+
+    return addresses.length > 0 ? addresses.slice(0, 20).join(", ") : null;
   }
 
   private static buildAlertableMatch(data: {
@@ -857,6 +933,13 @@ export default class ThreatIntelMatcher {
         data.startTime,
       )} and ${OneUptimeDate.getDateAsFormattedString(data.endTime)}.`,
     );
+
+    const rangeAddresses: string | null =
+      this.getRangeAddressesText(matchGroup);
+
+    if (rangeAddresses) {
+      descriptionParts.push(`Addresses inside the range: ${rangeAddresses}`);
+    }
 
     if (isStixIndicatorId(matchGroup.stixId)) {
       descriptionParts.push(`STIX indicator: ${matchGroup.stixId}`);

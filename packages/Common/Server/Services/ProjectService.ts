@@ -7,7 +7,7 @@ import {
   NotificationSlackWebhookOnSubscriptionUpdate,
   getAllEnvVars,
 } from "../EnvironmentConfig";
-import AllMeteredPlans from "../Types/Billing/MeteredPlan/AllMeteredPlans";
+import { MeteredPlanUtil } from "../Types/Billing/MeteredPlan/AllMeteredPlans";
 import PayAsYouGoBillingService from "./PayAsYouGoBillingService";
 import CloudMarketplace from "../../Types/Marketplace/CloudMarketplace";
 import MarketplaceSubscriptionStatus, {
@@ -18,6 +18,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import logger, { LogAttributes } from "../Utils/Logger";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
@@ -87,13 +88,21 @@ import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 import OneUptimeDate from "../../Types/Date";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import BadDataException from "../../Types/Exception/BadDataException";
+import ProjectGoneException from "../../Types/Exception/ProjectGoneException";
+import {
+  getAdjustmentTooLargeMessage,
+  getDeductMoreThanBalanceMessage,
+  getProjectGoneMessage,
+  getUnknownBalanceTypeMessage,
+  getUnknownPlanMessage,
+  ProjectBillingRefusals,
+} from "../../Types/Billing/ProjectBillingRefusals";
 import {
   getCallVoice,
   getCallVoiceError,
   toStoredCallVoice,
 } from "../../Types/Call/CallVoice";
 import ProjectCallVoice from "../../Types/Call/ProjectCallVoice";
-import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
 import GlobalConfigService from "./GlobalConfigService";
 import NameTakenException from "../../Types/Exception/NameTakenException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
@@ -242,7 +251,9 @@ import DatabaseConfig from "../DatabaseConfig";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PositiveNumber from "../../Types/PositiveNumber";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
 import ActiveMonitorLimitUtil from "../../Types/Monitor/ActiveMonitorLimit";
 import AiFirstResponder from "../Utils/AI/FirstResponder/AiFirstResponder";
 import PublicNoteApprovalPolicy from "../Utils/Notes/PublicNoteApprovalPolicy";
@@ -555,9 +566,16 @@ function loadSecurityCaseAiHold(): typeof import("../Utils/SecurityCase/Security
 
 export class ProjectService extends ProjectReferencesService<Model> {
   /*
-   * Suppresses repeated `lastActive` UPDATEs from a single API node. 60s of
-   * staleness on "last seen" is acceptable; an UPDATE per request is not.
+   * Suppresses repeated `lastActive` UPDATEs locally and across API pods.
+   * Five minutes of staleness on "last seen" is acceptable; repeated full-hook
+   * UPDATEs on the hot Project row are not.
    */
+  private static readonly LAST_ACTIVE_THROTTLE_SECONDS: number = 300;
+  private static readonly LAST_ACTIVE_THROTTLE_MS: number =
+    ProjectService.LAST_ACTIVE_THROTTLE_SECONDS * 1_000;
+  private static readonly LAST_ACTIVE_CACHE_NAMESPACE: string =
+    "project-last-active";
+
   private lastActiveCache: InMemoryTTLCache<true> = new InMemoryTTLCache(
     10_000,
   );
@@ -1552,22 +1570,26 @@ export class ProjectService extends ProjectReferencesService<Model> {
     // check if the user has the project with the same name. If yes, reject.
 
     let existingProjectWithSameNameCount: number = 0;
+
+    // The caller's own projects with the name, as the check reads them.
+    const ownProjectWithSameName: Query<Model> = {
+      _id: QueryHelper.any(
+        data.props.userGlobalAccessPermission?.projectIds.map(
+          (item: ObjectID) => {
+            return item.toString();
+          },
+        ) || [],
+      ),
+      name: QueryHelper.findWithSameText(data.data.name!),
+    };
+
     if (
       data.props.userGlobalAccessPermission &&
       data.props.userGlobalAccessPermission?.projectIds.length > 0
     ) {
       existingProjectWithSameNameCount = (
         await this.countBy({
-          query: {
-            _id: QueryHelper.any(
-              data.props.userGlobalAccessPermission?.projectIds.map(
-                (item: ObjectID) => {
-                  return item.toString();
-                },
-              ) || [],
-            ),
-            name: QueryHelper.findWithSameText(data.data.name!),
-          },
+          query: ownProjectWithSameName,
           props: {
             isRoot: true,
           },
@@ -1575,10 +1597,26 @@ export class ProjectService extends ProjectReferencesService<Model> {
       ).toNumber();
     }
 
-    // With the code a program tells a taken name by (#10065).
+    /*
+     * With the code a program tells a taken name by (#10065), and the
+     * project that has it, by its id (NameTakenBy, #11397). It is one of the
+     * person's own: the check's query holds it to the projects their access
+     * says they belong to, and every member reads their project (Project
+     * User, which membership itself grants, is one of its reads). A new
+     * project is asked for outside any project, so the props of the request
+     * hold no permission in that one: it is read as OneUptime, by that
+     * query alone.
+     */
     if (existingProjectWithSameNameCount > 0) {
       throw new NameTakenException(
         "You already have a project with the same name. Choose another name.",
+        await NameTakenBy.find({
+          service: this,
+          query: ownProjectWithSameName,
+          props: {
+            isRoot: true,
+          },
+        }),
       );
     }
 
@@ -2132,18 +2170,18 @@ export class ProjectService extends ProjectReferencesService<Model> {
     }
 
     if (!props?.isRoot && getCallVoice(value)) {
-      const config: GlobalConfig | null = IsBillingEnabled
-        ? null
-        : await GlobalConfigService.findOneById({
-            id: ObjectID.getZeroObjectID(),
-            select: { letProjectsChooseCallVoice: true },
-            props: { isRoot: true },
-          });
+      /*
+       * The master admin's switch, or GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_
+       * CALL_VOICE once it is set (#11462): never read on OneUptime Cloud.
+       */
+      const canChoose: boolean = IsBillingEnabled
+        ? false
+        : await GlobalConfigService.canProjectsChooseCallVoice();
 
       const refusal: string | null = ProjectCallVoice.getWriteError({
         value: value,
         isBillingEnabled: IsBillingEnabled,
-        letProjectsChooseCallVoice: config?.letProjectsChooseCallVoice,
+        letProjectsChooseCallVoice: canChoose,
       });
 
       if (refusal) {
@@ -2930,7 +2968,15 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
 
     if (!plan) {
-      throw new BadDataException("Invalid plan");
+      throw new BadDataException(
+        getUnknownPlanMessage(
+          SubscriptionPlan.getSubscriptionPlans(getAllEnvVars()).map(
+            (subscriptionPlan: SubscriptionPlan): string => {
+              return subscriptionPlan.getName();
+            },
+          ),
+        ),
+      );
     }
 
     await this.updateOneById({
@@ -3017,7 +3063,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(data.projectId.toString()),
+      );
     }
 
     for (const subscriptionId of [
@@ -3120,7 +3168,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     requirePaymentMethod?: boolean | undefined;
   }): Promise<void> {
     if (!IsBillingEnabled) {
-      throw new BadDataException("Billing is not enabled for this server");
+      throw new BadDataException(ProjectBillingRefusals.billingNotEnabled);
     }
 
     const project: Model | null = await this.findOneById({
@@ -3163,7 +3211,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(params.projectId.toString()),
+      );
     }
 
     /*
@@ -3180,18 +3230,16 @@ export class ProjectService extends ProjectReferencesService<Model> {
     }
 
     if (!project.paymentProviderSubscriptionId) {
-      throw new BadDataException("Payment Provider subscription not found");
+      throw new BadDataException(ProjectBillingRefusals.noSubscription);
     }
 
     if (!project.paymentProviderMeteredSubscriptionId) {
-      throw new BadDataException(
-        "Payment Provider metered subscription not found",
-      );
+      throw new BadDataException(ProjectBillingRefusals.noUsageSubscription);
     }
 
     // Check if customer has payment methods before attempting to change plan
     if (!project.paymentProviderCustomerId) {
-      throw new BadDataException("Payment Provider customer not found");
+      throw new BadDataException(ProjectBillingRefusals.noCustomer);
     }
 
     const requirePaymentMethod: boolean = params.requirePaymentMethod !== false;
@@ -3213,7 +3261,15 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
 
     if (!plan) {
-      throw new BadDataException("Invalid plan");
+      throw new BadDataException(
+        getUnknownPlanMessage(
+          SubscriptionPlan.getSubscriptionPlans(getAllEnvVars()).map(
+            (subscriptionPlan: SubscriptionPlan): string => {
+              return subscriptionPlan.getName();
+            },
+          ),
+        ),
+      );
     }
 
     let seats: number | undefined = project.paymentProviderSubscriptionSeats;
@@ -3243,7 +3299,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       projectId: project.id!,
       subscriptionId: project.paymentProviderSubscriptionId,
       meteredSubscriptionId: project.paymentProviderMeteredSubscriptionId,
-      serverMeteredPlans: AllMeteredPlans,
+      serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
       newPlan: plan,
       quantity: seats,
       isYearly: plan.getYearlyPlanId() === params.paymentProviderPlanId,
@@ -3457,7 +3513,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     extendedByUserId?: ObjectID | undefined;
   }): Promise<void> {
     if (!IsBillingEnabled) {
-      throw new BadDataException("Billing is not enabled for this server");
+      throw new BadDataException(ProjectBillingRefusals.billingNotEnabled);
     }
 
     const project: Model | null = await this.findOneById({
@@ -3474,17 +3530,17 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(params.projectId.toString()),
+      );
     }
 
     if (!project.paymentProviderSubscriptionId) {
-      throw new BadDataException("Payment Provider subscription not found");
+      throw new BadDataException(ProjectBillingRefusals.noSubscription);
     }
 
     if (!project.paymentProviderMeteredSubscriptionId) {
-      throw new BadDataException(
-        "Payment Provider metered subscription not found",
-      );
+      throw new BadDataException(ProjectBillingRefusals.noUsageSubscription);
     }
 
     await BillingService.extendTrial({
@@ -3822,7 +3878,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     void OperatorSlackNotice.post({
@@ -4020,7 +4076,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
         await BillingService.subscribeToPlan({
           projectId: createdItem.id!,
           customerId,
-          serverMeteredPlans: AllMeteredPlans,
+          serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
           plan,
           quantity: 1,
           isYearly:
@@ -4210,7 +4266,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     void OperatorSlackNotice.post({
@@ -5094,37 +5150,81 @@ export class ProjectService extends ProjectReferencesService<Model> {
     return createdItem;
   }
 
+  public clearLastActiveCache(): void {
+    this.lastActiveCache.clear();
+  }
+
   @CaptureSpan()
   public async updateLastActive(projectId: ObjectID): Promise<void> {
-    const key: string = projectId.toString();
+    const key: string = projectId.toString().toLowerCase();
     if (this.lastActiveCache.has(key)) {
       return;
     }
     /*
-     * Set BEFORE the await so a burst of concurrent requests collapses to one
-     * UPDATE per node per 60s window instead of all firing in parallel.
+     * Claim the local fast memo synchronously BEFORE any await so a burst of
+     * concurrent requests on this pod collapses to one check per 5-minute window.
      */
-    this.lastActiveCache.set(key, true, 60_000);
+    this.lastActiveCache.set(key, true, ProjectService.LAST_ACTIVE_THROTTLE_MS);
+
+    let claimedInGlobalCache: boolean = false;
+
+    if (Redis.isConnected()) {
+      try {
+        const acquired: boolean = await GlobalCache.setStringIfNotExists(
+          ProjectService.LAST_ACTIVE_CACHE_NAMESPACE,
+          key,
+          "1",
+          {
+            expiresInSeconds: ProjectService.LAST_ACTIVE_THROTTLE_SECONDS,
+          },
+        );
+
+        if (!acquired) {
+          return;
+        }
+
+        claimedInGlobalCache = true;
+      } catch (err) {
+        logger.error(
+          `Failed to check Redis throttle for Project.lastActive (${key}): ${(err as Error).message}`,
+        );
+      }
+    }
 
     /*
-     * Fire-and-forget — `lastActive` is a soft-real-time field and the
-     * caller (auth middleware) shouldn't pay a Postgres round-trip for it.
+     * Hook-free single-statement UPDATE matching ProbeService.updateLastAlive:
+     * skips hooks, pre-read, version bump, and updatedAt churn on the hot
+     * Project row.
      */
-    void this.updateOneById({
-      id: projectId,
-      data: {
-        lastActive: OneUptimeDate.getCurrentDate(),
-      },
-      props: {
-        isRoot: true,
-      },
-    }).catch((err: Error) => {
-      // Drop the cache entry so a retry can fire within the same TTL window.
+    try {
+      await this.updateColumnsByIdWithoutHooks({
+        id: projectId,
+        data: {
+          lastActive: OneUptimeDate.getCurrentDate(),
+        },
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
+      // Drop both throttle entries so a retry can fire within the same TTL window.
       this.lastActiveCache.delete(key);
+
+      if (claimedInGlobalCache && Redis.isConnected()) {
+        try {
+          await GlobalCache.deleteKey(
+            ProjectService.LAST_ACTIVE_CACHE_NAMESPACE,
+            key,
+          );
+        } catch (clearErr) {
+          logger.error(
+            `Failed to clear Redis throttle for Project.lastActive (${key}): ${(clearErr as Error).message}`,
+          );
+        }
+      }
+
       logger.error(
-        `Failed to update Project.lastActive for ${key}: ${err.message}`,
+        `Failed to update Project.lastActive for ${key}: ${(err as Error).message}`,
       );
-    });
+    }
   }
 
   /**
@@ -5274,8 +5374,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
             const project: Model | undefined = rows.get(key);
 
             if (!project) {
-              // Don't cache "not found" — let the caller decide how to handle it.
-              throw new BadDataException("Project not found");
+              /*
+               * Don't cache "not found" — let the caller decide how to
+               * handle it, by the refusal's type (#11704).
+               */
+              throw new ProjectGoneException(key);
             }
 
             const rule: ProjectSignInRule = {
@@ -5463,7 +5566,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     permission: Permission,
   ): Promise<Array<User>> {
     if (!projectId) {
-      throw new BadDataException("Project ID is required");
+      throw new BadDataException(
+        "The request did not say which project to read, so nobody was read. Say which project, then try again.",
+      );
     }
 
     // Every team row of the project for Project Owner: allows and blocks.
@@ -5542,6 +5647,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
           email: true,
           name: true,
           timezone: true,
+          clockFormat: true,
         } as Select<User>,
       },
     });
@@ -5905,12 +6011,12 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
     if (!project) {
       // Don't cache "not found" — let the caller surface a fresh error.
-      throw new BadDataException("Project ID is invalid");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     if (!project.paymentProviderPlanId) {
       // Don't cache "no plan" — the project may be mid-onboarding.
-      throw new BadDataException("Project does not have any plans");
+      throw new BadDataException(ProjectBillingRefusals.noPlanYet);
     }
 
     const plan: PlanType = SubscriptionPlan.getPlanType(
@@ -6096,7 +6202,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (balance === null) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(data.projectId.toString()),
+      );
     }
 
     return balance;
@@ -6162,7 +6270,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       amountInUSDCents < 0
     ) {
       throw new BadDataException(
-        `A balance amount must be a whole, non-negative number of cents: ${amountInUSDCents}`,
+        `${amountInUSDCents} is not a whole, non-negative number of cents, so the balance was not changed.`,
       );
     }
   }
@@ -6387,21 +6495,19 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     if (!project.paymentProviderCustomerId) {
-      throw new BadDataException("Payment Provider customer not found");
+      throw new BadDataException(ProjectBillingRefusals.noCustomer);
     }
 
     if (!project.paymentProviderSubscriptionId) {
-      throw new BadDataException("Payment Provider subscription not found");
+      throw new BadDataException(ProjectBillingRefusals.noSubscription);
     }
 
     if (!project.paymentProviderMeteredSubscriptionId) {
-      throw new BadDataException(
-        "Payment Provider metered subscription not found",
-      );
+      throw new BadDataException(ProjectBillingRefusals.noUsageSubscription);
     }
 
     /*
@@ -6413,13 +6519,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
       (await TeamMemberService.getUniqueTeamMemberCountInProject(projectId));
 
     if (!seats) {
-      throw new BadDataException(
-        "Payment Provider subscription seats not found",
-      );
+      throw new BadDataException(ProjectBillingRefusals.noSeats);
     }
 
     if (!project.paymentProviderPlanId) {
-      throw new BadDataException("Payment Provider plan id not found");
+      throw new BadDataException(ProjectBillingRefusals.noPlan);
     }
 
     const subscriptionPlan: SubscriptionPlan | undefined =
@@ -6429,7 +6533,15 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
 
     if (!subscriptionPlan) {
-      throw new BadDataException("Subscription plan not found");
+      throw new BadDataException(
+        getUnknownPlanMessage(
+          SubscriptionPlan.getSubscriptionPlans(getAllEnvVars()).map(
+            (subscriptionPlan: SubscriptionPlan): string => {
+              return subscriptionPlan.getName();
+            },
+          ),
+        ),
+      );
     }
 
     /*
@@ -6458,7 +6570,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       projectId: project.id as ObjectID,
       subscriptionId: project.paymentProviderSubscriptionId,
       meteredSubscriptionId: project.paymentProviderMeteredSubscriptionId,
-      serverMeteredPlans: AllMeteredPlans,
+      serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
       newPlan: subscriptionPlan,
       quantity: seats,
       isYearly: SubscriptionPlan.isYearlyPlan(project.paymentProviderPlanId),
@@ -6643,14 +6755,16 @@ export class ProjectService extends ProjectReferencesService<Model> {
     adjustedByUserId?: ObjectID | undefined;
   }): Promise<ProjectBalanceAdjustmentResult> {
     if (!IsBillingEnabled) {
-      throw new BadDataException("Billing is not enabled for this server");
+      throw new BadDataException(
+        ProjectBillingRefusals.balanceBillingNotEnabled,
+      );
     }
 
     if (
       typeof data.amountInUSDCents !== "number" ||
       !Number.isFinite(data.amountInUSDCents)
     ) {
-      throw new BadDataException("Adjustment amount is not a valid number");
+      throw new BadDataException(ProjectBillingRefusals.amountNotANumber);
     }
 
     /*
@@ -6658,13 +6772,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
      * balance disagree with the amount the audit log records.
      */
     if (!Number.isInteger(data.amountInUSDCents)) {
-      throw new BadDataException(
-        "Adjustment amount must be a whole number of cents",
-      );
+      throw new BadDataException(ProjectBillingRefusals.amountNotWholeCents);
     }
 
     if (data.amountInUSDCents < 0) {
-      throw new BadDataException("Adjustment amount cannot be negative");
+      throw new BadDataException(ProjectBillingRefusals.amountNegative);
     }
 
     /*
@@ -6675,21 +6787,19 @@ export class ProjectService extends ProjectReferencesService<Model> {
       data.adjustmentType !== BalanceAdjustmentType.Set &&
       data.amountInUSDCents === 0
     ) {
-      throw new BadDataException("Adjustment amount must be greater than zero");
+      throw new BadDataException(ProjectBillingRefusals.amountZero);
     }
 
     if (data.amountInUSDCents > MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS) {
       throw new BadDataException(
-        `Adjustment amount cannot be more than ${
-          MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS / 100
-        }\u00A0USD in a single adjustment`,
+        getAdjustmentTooLargeMessage(MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS),
       );
     }
 
     const reason: string = (data.reason || "").trim();
 
     if (!reason) {
-      throw new BadDataException("A reason is required to adjust the balance");
+      throw new BadDataException(ProjectBillingRefusals.noReason);
     }
 
     const balanceColumnName: ProjectBalanceColumnName =
@@ -6707,7 +6817,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(data.projectId.toString()),
+      );
     }
 
     const previousBalanceInUSDCents: number = project[balanceColumnName] || 0;
@@ -6729,9 +6841,10 @@ export class ProjectService extends ProjectReferencesService<Model> {
        */
       if (newBalanceInUSDCents < 0) {
         throw new BadDataException(
-          `Cannot deduct ${data.amountInUSDCents / 100}\u00A0USD - the balance is only ${
-            previousBalanceInUSDCents / 100
-          }\u00A0USD`,
+          getDeductMoreThanBalanceMessage({
+            amountInUSDCents: data.amountInUSDCents,
+            balanceInUSDCents: previousBalanceInUSDCents,
+          }),
         );
       }
     }
@@ -6907,7 +7020,12 @@ export class ProjectService extends ProjectReferencesService<Model> {
       return "aiCurrentBalanceInUSDCents";
     }
 
-    throw new BadDataException(`Invalid balance type: ${balanceType}`);
+    throw new BadDataException(
+      getUnknownBalanceTypeMessage({
+        balanceType: String(balanceType),
+        balanceTypes: Object.values(ProjectBalanceType),
+      }),
+    );
   }
 
   /*
@@ -6934,7 +7052,12 @@ export class ProjectService extends ProjectReferencesService<Model> {
       };
     }
 
-    throw new BadDataException(`Invalid balance type: ${balanceType}`);
+    throw new BadDataException(
+      getUnknownBalanceTypeMessage({
+        balanceType: String(balanceType),
+        balanceTypes: Object.values(ProjectBalanceType),
+      }),
+    );
   }
 
   /*
@@ -6968,7 +7091,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
         metadata.findColumnWithPropertyName(propertyName);
 
       if (!column) {
-        throw new BadDataException(`Unknown Project column: ${propertyName}`);
+        throw new BadDataException(
+          `Projects have no ${propertyName} column, so no number was taken. Report this to OneUptime: it is a fault in OneUptime, not in your project.`,
+        );
       }
 
       return `"${column.databaseName}"`;
@@ -7007,7 +7132,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
     if (number === null) {
       throw new BadDataException(
-        `Could not read ${info.counterColumn} for project ${projectId.toString()}`,
+        `OneUptime could not read the next number (${info.counterColumn}) of project ${projectId.toString()}, so none was taken. Try again.`,
       );
     }
 
@@ -7095,7 +7220,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     const row: Record<string, unknown> = project as unknown as Record<
@@ -7174,7 +7299,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
       if (!project || project.aiRunCounter === undefined) {
         throw new BadDataException(
-          `Could not read aiRunCounter for project ${projectId.toString()}`,
+          `OneUptime could not read how many AI runs project ${projectId.toString()} has had, so this run was not numbered. Try again.`,
         );
       }
 
@@ -7199,7 +7324,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     return Boolean(project.enableSmsNotifications);

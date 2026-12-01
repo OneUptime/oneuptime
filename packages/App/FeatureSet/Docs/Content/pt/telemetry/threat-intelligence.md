@@ -1,11 +1,11 @@
 # Inteligência de ameaças (STIX/TAXII)
 
-Um feed de inteligência de ameaças traz para o OneUptime endereços IP, domínios, URLs, endereços de e-mail e hashes de arquivos maliciosos conhecidos, e avisa você quando os seus [eventos de segurança](/docs/telemetry/security-events) mencionam um deles. Um feed lê uma origem: uma lista de indicadores em um endereço https, como as listas gratuitas que o OneUptime adiciona com um clique, uma coleção TAXII 2.1 de indicadores STIX 2.1 do seu próprio servidor MISP, OpenCTI ou OpenTAXII ou de um fornecedor, ou os indicadores que o Google SecOps encontrou nos seus eventos.
+Um feed de inteligência de ameaças traz para o OneUptime endereços IP e intervalos de endereços, domínios, URLs, endereços de e-mail e hashes de arquivos maliciosos conhecidos, e avisa você quando os seus [eventos de segurança](/docs/telemetry/security-events) mencionam um deles. Um feed lê uma origem: uma lista de indicadores em um endereço https, como as listas gratuitas que o OneUptime adiciona com um clique, uma coleção TAXII 2.1 de indicadores STIX 2.1 do seu próprio servidor MISP, OpenCTI ou OpenTAXII ou de um fornecedor, os indicadores que o Google SecOps encontrou nos seus eventos, ou as decisões que uma Local API do [CrowdSec](/docs/integrations/crowdsec) mantém.
 
 :::cards
 - [Adicione uma lista gratuita](#adicione-uma-lista-gratuita): Feodo Tracker, Emerging Threats e os nós de saída do Tor, com um clique.
-- [Assine um feed](#assine-um-feed): O endereço de uma lista, uma coleção TAXII ou uma conexão do Google SecOps.
-- [O que é ingerido](#o-que-é-ingerido): Os padrões de indicador que o OneUptime guarda, e por quanto tempo.
+- [Assine um feed](#assine-um-feed): O endereço de uma lista, uma coleção TAXII, uma conexão do Google SecOps ou uma Local API do CrowdSec.
+- [O que é ingerido](#o-que-é-ingerido): Os padrões de indicador que o OneUptime guarda, incluindo intervalos de endereços, e por quanto tempo.
 - [Como as correspondências são encontradas](#como-as-correspondências-são-encontradas): Marcadas na chegada dos eventos e comparadas a cada minuto.
 - [Níveis de ameaça](#níveis-de-ameaça): Como a confiança de um indicador vira uma gravidade.
 :::
@@ -14,7 +14,7 @@ Um feed de inteligência de ameaças traz para o OneUptime endereços IP, domín
 
 ```mermaid title="De um feed a um alerta"
 flowchart TB
-    taxii["Uma lista, uma<br/>coleção TAXII<br/>ou Google SecOps"] -->|"Lidos no<br/>intervalo do feed"| indicators["Indicadores: IPs,<br/>domínios, URLs,<br/>e-mails, hashes"]
+    taxii["Uma lista, uma<br/>coleção TAXII,<br/>Google SecOps<br/>ou CrowdSec"] -->|"Lidos no<br/>intervalo do feed"| indicators["Indicadores: IPs e<br/>intervalos, domínios,<br/>URLs, e-mails, hashes"]
     events["Novos eventos<br/>de segurança"] --> tag["Marcados na chegada<br/>com atributos<br/>threat.*"]
     indicators --> tag
     indicators --> match["Comparados a cada<br/>minuto com os<br/>eventos recentes"]
@@ -23,9 +23,10 @@ flowchart TB
 
 ## Antes de começar
 
-- Para uma lista, um endereço `https` que baixe um arquivo de texto com um indicador por linha.
+- Para uma lista, um endereço `https` que baixe um arquivo de texto com um indicador por linha, livremente ou com um usuário e uma senha.
 - Para um feed TAXII, um servidor TAXII 2.1 que publique objetos STIX 2.1 do tipo `indicator`, e o ID da coleção a consultar. Um feed TAXII faz login de forma anônima, com um token bearer ou com autenticação HTTP básica.
 - Para um feed do Google SecOps, uma [conexão do Google SecOps](/docs/integrations/google-secops#configurar-o-conector-gerenciado) cuja conta de serviço possa pesquisar correspondências de indicadores: o papel `roles/chronicle.viewer` pode.
+- Para um feed do CrowdSec, uma Local API do CrowdSec que o OneUptime consiga alcançar, e a chave de API de um bouncer exclusivo do OneUptime: veja [Ler as decisões do CrowdSec](/docs/integrations/crowdsec#ler-as-decisões-do-crowdsec).
 - Servidores que exigem um certificado de cliente TLS (TLS mútuo), como o CISA AIS, não são suportados. O servidor ATT&CK público da MITRE publica técnicas e grupos em vez de indicadores, então um feed apontado para ele fica vazio.
 - Um papel que possa criar feeds: Proprietário do projeto, Administrador do projeto, Administrador de segurança ou Membro de segurança. Visualizador de segurança pode ler feeds e indicadores. Veja [Papéis](/docs/permissions/reference#funções).
 
@@ -50,7 +51,7 @@ Abra **Produtos → Eventos de segurança → Detecções → Inteligência de a
 
 ### Crie o feed
 
-Clique em **Criar: Feed de inteligência de ameaças** e escolha a **Origem** dele: **Lista de indicadores**, **Coleção TAXII** ou **Google SecOps**. A etapa seguinte pede só essa origem: a **URL da lista** de uma lista, o **Servidor TAXII** e o **Login** de uma coleção, ou a **Conexão do Google SecOps**. **Ao corresponder** vem por último. Os campos estão na tabela abaixo.
+Clique em **Criar: Feed de inteligência de ameaças** e escolha a **Origem** dele: **Lista de indicadores**, **Coleção TAXII**, **Google SecOps** ou **Decisões do CrowdSec**. A etapa seguinte pede só essa origem: a **URL da lista** e o **Login** de uma lista, o **Servidor TAXII** e o **Login** de uma coleção, a **Conexão do Google SecOps**, ou a **URL da Local API** e a **Chave de API do bouncer** do CrowdSec. **Ao corresponder** vem por último. Os campos estão na tabela abaixo.
 
 ### Confira a primeira consulta
 
@@ -60,14 +61,16 @@ Em um ou dois minutos, a linha do feed mostra **Última consulta**, e **Resumo d
 | Campo | O que informar |
 | --- | --- |
 | **Origem** | De onde vêm os indicadores. É definida quando o feed é criado: um feed de outra origem é um feed novo. |
-| **URL da lista** | Para uma lista: o endereço `https` de um arquivo de texto com um endereço IP, domínio, URL ou hash de arquivo por linha. |
-| **Confiança** | Para uma lista: o quanto a lista é confiável, de 1 a 100. Cada indicador da lista recebe esse valor, e ele define o [nível de ameaça](#níveis-de-ameaça); vazio é Medium. |
+| **URL da lista** | Para uma lista: o endereço `https` de um arquivo de texto com um endereço IP ou intervalo, domínio, URL ou hash de arquivo por linha. |
+| **Confiança** | Para uma lista ou o CrowdSec: o quanto a origem é confiável, de 1 a 100. Cada um dos indicadores dela recebe esse valor, e ele define o [nível de ameaça](#níveis-de-ameaça); vazio é Medium. |
 | **Conexão do Google SecOps** | Para o Google SecOps: a conexão cuja chave lê os indicadores que o Google SecOps encontrou. **Conectar Google SecOps** abre **Conexões** quando não há nenhuma. |
+| **URL da Local API** | Para o CrowdSec: onde o OneUptime alcança a Local API dele, como o `api_url` de um bouncer, por exemplo `http://127.0.0.1:8080`. Use `https` sempre que a conexão atravessar uma rede. |
+| **Chave de API do bouncer** | Para o CrowdSec: a chave que `sudo cscli bouncers add oneuptime-threat-intel` mostra, para um bouncer exclusivo do OneUptime. |
 | **URL raiz da API TAXII** | A raiz da API TAXII 2.1 do servidor, como `https://taxii.example.com/api1/`. As coleções ficam endereçadas abaixo dela. |
 | **ID da coleção** | A coleção que publica os indicadores. |
-| **Intervalo de consulta (minutos)** | Com que frequência ler a origem: de 1 a 1440 minutos, 60 por padrão. Uma lista é lida no máximo a cada 15 minutos. |
+| **Intervalo de consulta (minutos)** | Com que frequência ler a origem: de 1 a 1440 minutos, 60 por padrão e 5 para o CrowdSec. Uma lista é lida no máximo a cada 15 minutos. |
 | **Confiança mínima** | Para uma coleção TAXII ou o Google SecOps: os indicadores com uma confiança menor são ignorados, de 0 a 100, e 0 guarda tudo. Indicadores sem confiança sempre passam. |
-| **Login** | Como o OneUptime faz login: **Sem login** para uma coleção pública, **Token bearer** para um token do operador do servidor, ou **Usuário e senha** para autenticação HTTP básica. |
+| **Login** | Como o OneUptime faz login: **Sem login** para uma lista ou coleção pública, **Token bearer** para um token do operador de uma coleção, ou **Usuário e senha** para autenticação HTTP básica. |
 | **Token de API**, **Usuário de Basic Auth** e **Senha de Basic Auth** | Pedidos só para o login escolhido. |
 | **Abrir um caso ao corresponder** | Ativado por padrão: cada evento que cita um indicador abre um [caso](/docs/telemetry/security-cases) sobre ele, ou entra no caso aberto que já trata dele. |
 | **Alertas e incidentes** | **Criar um alerta** por padrão: cada indicador correspondente abre um alerta. |
@@ -76,7 +79,7 @@ Em um ou dois minutos, a linha do feed mostra **Última consulta**, e **Resumo d
 | **Severidade do incidente** | Como **Severidade do alerta**, para incidentes. |
 | **Gravar Detection Finding ao corresponder** | Ativado por padrão: cada correspondência grava um achado no fluxo de eventos. |
 
-Os tokens e as senhas de um feed TAXII são criptografados e nunca mais são exibidos depois de salvos. Para trocá-los, escolha **Atualizar credenciais** na linha do feed e depois **Token bearer**, **Usuário e senha** ou **Sem login**, que apaga o que está salvo: a sua escolha substitui o login do feed, então salvar um token apaga uma senha salva, e vice-versa.
+Os tokens, as chaves e as senhas de um feed são criptografados e nunca mais são exibidos depois de salvos. Para trocá-los, escolha **Atualizar credenciais** na linha do feed e depois **Token bearer**, **Usuário e senha** ou **Sem login**, que apaga o que está salvo: a sua escolha substitui o login do feed, então salvar um token apaga uma senha salva, e vice-versa. Uma lista não oferece token. Em um feed do CrowdSec, **Atualizar credenciais** pede só uma nova **Chave de API do bouncer**, e a próxima consulta dele lê todas as decisões de novo.
 
 ### Como um feed é consultado
 
@@ -88,16 +91,25 @@ Um feed desativado não é consultado nem comparado. Os indicadores que ele já 
 
 ### Como uma lista é lida
 
-- Cada consulta baixa a lista inteira e a lê uma linha por vez: o primeiro valor de uma linha, até um espaço, tabulação, vírgula ou ponto e vírgula. Linhas que começam com `#`, `;` ou `//` são comentários, a porta depois de um endereço ou domínio é descartada, e um intervalo de endereços como `198.51.100.0/24` é ignorado.
+- Cada consulta baixa a lista inteira e a lê uma linha por vez: o primeiro valor de uma linha, até um espaço, tabulação, vírgula ou ponto e vírgula. Linhas que começam com `#`, `;` ou `//` são comentários, e a porta depois de um endereço ou domínio é descartada. Um intervalo de endereços como `198.51.100.0/24` é um único indicador, ao qual corresponde cada endereço dentro dele: veja [Intervalos de endereços](#intervalos-de-endereços).
 - Um valor continua sendo um indicador ativo por 2 dias depois da consulta que o leu por último, e um valor que a lista remove deixa de corresponder na consulta seguinte. Uma lista que não mudou é gravada de novo uma vez por dia.
-- Uma lista tem no máximo 50.000 indicadores. **Resumo da última consulta** diz quantos foram lidos, quantas linhas foram ignoradas e quantos ficaram de fora.
+- Uma lista tem no máximo 50.000 indicadores. **Resumo da última consulta** diz quantos foram lidos e quantos deles são intervalos de endereços, quantas linhas foram ignoradas, e quantos ficaram de fora.
 - O endereço precisa usar `https` e segue as mesmas regras de saída de uma conexão: no OneUptime Cloud, um endereço privado é recusado.
+- Uma lista protegida por login é pedida com **Usuário e senha**, como autenticação HTTP básica, nunca no endereço dela. O CrowdSec Console serve assim as listas de bloqueio que você assina: veja [Ler as listas de bloqueio do CrowdSec](/docs/integrations/crowdsec#ler-as-listas-de-bloqueio-do-crowdsec).
 
 ### Como o Google SecOps é lido
 
 - Cada consulta lê as correspondências de indicadores que o Google SecOps registrou desde a consulta anterior, com os atributos da Mandiant: o domínio, endereço ou hash de arquivo correspondente, a confiança, a categoria e as campanhas e os atores a que ele está ligado. A primeira consulta lê os últimos 7 dias.
 - Um indicador fica ativo por 30 dias depois que o Google SecOps o viu pela última vez, ou até a origem dele dizer que deixou de estar ativo, e um que um analista silenciou no Google SecOps deixa de corresponder aqui também.
 - Uma correspondência que o Google SecOps marca como violação ativa é Critical, e uma de alta prioridade é no mínimo High.
+
+### Como as decisões do CrowdSec são lidas
+
+- O feed lê o fluxo de decisões da Local API, `GET /v1/decisions/stream`, como um dos bouncers dela: todas as decisões em vigor na primeira consulta e uma vez a cada 24 horas, e entre elas o que mudou desde a última consulta.
+- Cada decisão é um indicador, um endereço ou um intervalo, até a decisão terminar. Uma excluída no CrowdSec, com `cscli decisions delete`, deixa de corresponder na próxima consulta.
+- Todas as decisões são lidas, incluindo as da lista de bloqueio da comunidade e as do Console, menos os próprios banimentos do OneUptime ([Bloquear endereços com o CrowdSec](/docs/integrations/crowdsec#bloquear-endereços-com-o-crowdsec)): um bloqueio nunca volta como inteligência.
+- Uma consulta que falha, uma nova **URL da Local API** e uma nova **Chave de API do bouncer** fazem, cada uma, a próxima consulta ler todas as decisões de novo, para que nada do que o CrowdSec enviou se perca.
+- **Resumo da última consulta** diz se a consulta leu todas as decisões ou o que mudou, quantos indicadores ela leu e descartou, e o que ignorou.
 
 ## O que é ingerido
 
@@ -121,7 +133,22 @@ Comparações unidas com `OR`, dentro de um `[...]` ou entre vários, servem, e 
 [ipv4-addr:value = '198.51.100.7'] OR [url:value = 'http://evil.example/x']
 ```
 
-Qualquer outro padrão, com `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, um qualificador de tempo como `WITHIN` ou outro tipo de objeto, é ignorado por inteiro e contado como não suportado em **Resumo da última consulta**. Traduzir só uma parte de um padrão `AND` corresponderia a muito mais do que o autor do feed pretendia.
+Qualquer outro padrão, com `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, `ISSUPERSET`, um qualificador de tempo como `WITHIN` ou outro tipo de objeto, é ignorado por inteiro e contado como não suportado em **Resumo da última consulta**. Traduzir só uma parte de um padrão `AND` corresponderia a muito mais do que o autor do feed pretendia.
+
+### Intervalos de endereços
+
+Um indicador pode nomear um intervalo de endereços IPv4 ou IPv6: o `198.51.100.0/24` de uma lista, uma decisão do CrowdSec sobre um intervalo, ou um padrão STIX escrito de qualquer uma das duas formas como o STIX escreve um:
+
+```text
+[ipv4-addr:value ISSUBSET '198.51.100.0/24']
+[ipv6-addr:value = '2001:db8::/32']
+```
+
+- Cada endereço dentro do intervalo corresponde a ele, com a própria confiança do intervalo, exatamente enquanto o intervalo estiver ativo: do seu `valid_from` até o seu `valid_until`, ou até ele ser revogado ou a lista o remover. Os endereços dentro dele não têm validade própria.
+- Um endereço que também está listado sozinho, ou também dentro de um intervalo mais estreito, é uma correspondência de cada indicador. Onde um deles precisa ser escolhido, na marcação que um evento recebe ao chegar, vence o de maior confiança, e entre dois de mesma confiança o mais estreito: o próprio endereço antes de um intervalo, um `/24` antes do `/16` ao redor dele.
+- Um intervalo é guardado escrito de uma só forma, o primeiro endereço e o comprimento, então `198.51.100.77/24` é `198.51.100.0/24` e `2001:DB8:0:0::/32` é `2001:db8::/32`. Um intervalo de um só endereço, como `/32`, é esse endereço. Um endereço IPv4 que um evento escreve como IPv6, como `::ffff:198.51.100.9`, é o endereço IPv4.
+- Um intervalo mais amplo que `/8` para IPv4, ou `/16` para IPv6, corresponderia a uma grande parte da internet: ele é ignorado, contado em **Resumo da última consulta** e nunca comparado.
+- O alerta, o caso e a descoberta de um intervalo nomeiam os endereços dentro dele que os seus eventos nomearam, e são esses endereços que um playbook trata e cujo risco aumenta.
 
 ### Por quanto tempo um indicador fica ativo
 
@@ -135,19 +162,19 @@ A tabela **Indicadores** lista os indicadores como estão guardados, com um **St
 
 ### Marcados na chegada
 
-Cada evento de segurança que chega, pela API de ingestão ou por uma conexão, é comparado com os seus indicadores ativos antes de ser salvo. Quando um dos observables dele (os IPs, hosts, domínios, hashes e usuários extraídos do evento) é igual ao valor de um indicador, o evento recebe estes atributos:
+Cada evento de segurança que chega, pela API de ingestão ou por uma conexão, é comparado com os seus indicadores ativos antes de ser salvo. Quando um dos observables dele (os IPs, hosts, domínios, hashes e usuários extraídos do evento) é igual ao valor de um indicador, ou é um endereço dentro do intervalo de um indicador, o evento recebe estes atributos:
 
 | Atributo | Valor |
 | --- | --- |
 | `threat.matched` | Sempre `"true"` em um evento marcado |
-| `threat.indicator_id` | O ID do indicador STIX, ou `list` ou `google-secops` para essas origens |
+| `threat.indicator_id` | O ID do indicador STIX, `list` ou `google-secops` para essas origens, ou `crowdsec-decision:<id>` para uma decisão do CrowdSec |
 | `threat.indicator_type` | O tipo do indicador, como `ipv4-addr` ou `file-hash-sha256` |
-| `threat.indicator_value` | O valor correspondente, em minúsculas |
+| `threat.indicator_value` | O valor correspondente, em minúsculas: o próprio intervalo para um endereço dentro dele |
 | `threat.feed` / `threat.feed_id` | O feed de onde veio o indicador |
 | `threat.confidence` | A confiança STIX do indicador |
 | `threat.match_count` | Quantos observables do evento corresponderam a um indicador |
 
-Quando vários indicadores correspondem a um evento, o de maior confiança preenche esses valores. Eles são atributos comuns, então você pode pesquisá-los em **Eventos**, filtrar com eles os monitores de eventos de segurança e usá-los em regras de detecção:
+Quando vários indicadores correspondem a um evento, o de maior confiança preenche esses valores, e entre dois de mesma confiança o mais estreito. Eles são atributos comuns, então você pode pesquisá-los em **Eventos**, filtrar com eles os monitores de eventos de segurança e usá-los em regras de detecção:
 
 ```yaml title="threat-intel-logon.yml"
 title: High-confidence indicator in a successful logon
@@ -181,7 +208,7 @@ A cada minuto, os indicadores ativos de cada feed habilitado são comparados com
 | Atributo | Valor |
 | --- | --- |
 | `oneuptime.threat.feed_id` / `oneuptime.threat.feed_name` | O feed |
-| `oneuptime.threat.indicator_id` | O ID do indicador STIX, ou `list` ou `google-secops` para essas origens |
+| `oneuptime.threat.indicator_id` | O ID do indicador STIX, `list` ou `google-secops` para essas origens, ou `crowdsec-decision:<id>` para uma decisão do CrowdSec |
 | `oneuptime.threat.indicator_type` / `oneuptime.threat.indicator_value` | O que correspondeu |
 | `oneuptime.threat.confidence` | A confiança do indicador |
 | `oneuptime.threat.match_count` | Quantos eventos estão por trás deste achado |
@@ -238,6 +265,10 @@ A **URL da lista** abre uma página, como uma página de login ou de erro, e nã
 A conta de serviço da conexão não pode pesquisar correspondências de indicadores: conceda a ela `roles/chronicle.viewer`. Se a conexão foi excluída, o feed diz isso: edite-o e escolha outra **Conexão do Google SecOps**.
 :::
 
+:::details O Último erro de um feed do CrowdSec diz que a Local API recusou a chave de API do bouncer
+A Local API não conhece nenhum bouncer com essa chave: adicione um com `sudo cscli bouncers add oneuptime-threat-intel` e salve a chave dele com **Atualizar credenciais**. `could not be reached` significa que a Local API escuta onde o OneUptime não consegue alcançá-la, `127.0.0.1` a menos que `api.server.listen_uri` diga outra coisa, e `HTTP 404`, que a **URL da Local API** não é a de uma Local API: é o endereço no `api_url` de um bouncer, sem `/v1`.
+:::
+
 :::details Uma correspondência não abriu um alerta
 **Alertas e incidentes** está em **Declarar um incidente** ou **Nenhum**, ou ainda há um alerta aberto para o mesmo feed e valor, e as correspondências seguintes entram nele. Um projeto precisa de pelo menos uma severidade de alerta para que um feed abra alertas.
 :::
@@ -247,5 +278,6 @@ A conta de serviço da conexão não pode pesquisar correspondências de indicad
 :::cards
 - [Eventos de segurança](/docs/telemetry/security-events): Envie eventos, pesquise-os e escreva regras de detecção.
 - [Google SecOps](/docs/integrations/google-secops): Traga as detecções e os eventos do Chronicle.
+- [CrowdSec](/docs/integrations/crowdsec): Leia as decisões dele como um feed, e bana nele os endereços da sua lista de bloqueio.
 - [Referência de permissões](/docs/permissions/reference): Os papéis de segurança, e o que cada um pode fazer.
 :::

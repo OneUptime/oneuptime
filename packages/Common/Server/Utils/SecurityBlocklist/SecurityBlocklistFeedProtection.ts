@@ -10,7 +10,10 @@ import {
   SecurityBlocklistFeedWithheldEntry,
   filterProtectedSecurityBlocklistFeedEntries,
 } from "../../../Types/SecurityBlocklist/SecurityBlocklistFeed";
-import { SecurityAddressProtection } from "../../../Types/SecurityBlocklist/SecurityProtectedAddress";
+import {
+  SecurityAddressProtection,
+  SecurityProtectedAddressSource,
+} from "../../../Types/SecurityBlocklist/SecurityProtectedAddress";
 
 /*
  * NO PROTECTED ADDRESS IS EVER SERVED BY A BLOCKLIST FEED (#10345).
@@ -80,6 +83,13 @@ export default class SecurityBlocklistFeedProtection {
     projectId: ObjectID;
     entries: ReadonlyArray<SecurityBlocklistFeedEntry>;
     now: Date;
+    /*
+     * Protections not to hold the entries to: what CrowdSec banned is the
+     * project's own only where one of its records names it, not merely for
+     * being in a range that is not on the internet (LocalRange, #11519).
+     * Left out: every protection holds.
+     */
+    excludedSources?: ReadonlyArray<SecurityProtectedAddressSource> | undefined;
   }): Promise<SecurityBlocklistFeedProtectionCheck> {
     if (data.entries.length === 0) {
       return { isReadable: true, served: [], withheld: [] };
@@ -114,12 +124,18 @@ export default class SecurityBlocklistFeedProtection {
       );
     }
 
+    const excluded: ReadonlyArray<SecurityProtectedAddressSource> =
+      data.excludedSources || [];
     const filtered: {
       served: Array<SecurityBlocklistFeedEntry>;
       withheld: Array<SecurityBlocklistFeedWithheldEntry>;
     } = filterProtectedSecurityBlocklistFeedEntries({
       entries: data.entries,
-      protections: [...listed, ...snapshot.protections],
+      protections: [...listed, ...snapshot.protections].filter(
+        (protection: SecurityAddressProtection): boolean => {
+          return !excluded.includes(protection.source);
+        },
+      ),
     });
 
     return { isReadable: true, ...filtered };

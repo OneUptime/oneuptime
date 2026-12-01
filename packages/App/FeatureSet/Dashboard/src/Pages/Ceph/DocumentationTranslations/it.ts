@@ -39,8 +39,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabile | Obbligatoria | Descrizione |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Sì | L'URL della tua istanza OneUptime (ad es. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sì | La chiave di acquisizione della telemetria, quella scelta nel passaggio 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Sì | La chiave di acquisizione della telemetria, quella scelta nel passaggio 1 |",
   "| `CEPH_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `ceph`) |":
     "| `CEPH_CLUSTER_NAME` | Sì | L'identificatore del cluster mostrato in OneUptime. Apposto su ogni metrica come attributo di risorsa `ceph.cluster.name`. Mantienilo stabile: cambiarlo registra un cluster nuovo (predefinito: `ceph`) |",
   "| `CEPH_MGR_ENDPOINTS` | Yes | Comma-separated `host:port` list of **all** mgr daemons, wrapped in square brackets, e.g. `[ceph-mon-1:9283,ceph-mon-2:9283]`. The install script adds the brackets for you |":
@@ -140,8 +140,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.":
     "- Elenca **ogni** daemon mgr in `CEPH_MGR_ENDPOINTS`, separati da virgole e tra parentesi quadre: senza le parentesi il collector legge l'intero elenco come un unico obiettivo non valido.",
   "Start the agent:": "Avvia l'agente:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Scegli una chiave di acquisizione nel passaggio 1 per compilare `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Scegli una chiave di acquisizione nel passaggio 1 per compilare `<YOUR_INGESTION_KEY>`.",
   "Docker Compose also starts **`oneuptime-ceph-ai-agent`**, the OneUptime AI agent. It waits for a Ceph client of its own — see **OneUptime AI agent** under Advanced, or delete its service from `docker-compose.yml` if you do not use OneUptime AI.":
     "Docker Compose avvia anche **`oneuptime-ceph-ai-agent`**, l'agente IA di OneUptime. Attende un client Ceph tutto suo; vedi **Agente IA di OneUptime** in Avanzato, oppure elimina il suo servizio da `docker-compose.yml` se non usi OneUptime AI.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
@@ -162,6 +162,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "- Questo installa l'agente per **`ceph-1`**: lascia `CEPH_CLUSTER_NAME` esattamente com'è, altrimenti i dati vengono registrati come un cluster nuovo.",
   "The cluster's identity comes from `CEPH_CLUSTER_NAME`, stamped on every metric as `ceph.cluster.name`. This cluster is **`ceph-1`**. Fix it in `.env` and apply it with `docker compose up -d` in the folder with `docker-compose.yml` — note that a new name registers a new cluster.":
     "L'identità del cluster viene da `CEPH_CLUSTER_NAME`, apposto su ogni metrica come `ceph.cluster.name`. Questo cluster è **`ceph-1`**. Correggilo in `.env` e applicalo con `docker compose up -d` nella cartella con `docker-compose.yml`; tieni presente che un nome nuovo registra un cluster nuovo.",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | No | Il nome del container del collector (predefinito: `oneuptime-ceph-agent`). L'agente di un secondo cluster sulla stessa macchina ha bisogno di nomi propri: lo script di installazione dà ai container di un nuovo agente il nome della sua cartella, a meno che tu non li imposti, e li mantiene quando esegui di nuovo lo script |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-ceph-ai-agent-cluster2` beside `oneuptime-ceph-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | Il nome del container dell'agente IA (predefinito: `oneuptime-ceph-ai-agent`). Lo script di installazione dà all'agente IA di un secondo cluster un nome ricavato da quello del suo collector (`oneuptime-ceph-ai-agent-cluster2` accanto a `oneuptime-ceph-agent-cluster2`), a meno che tu non lo imposti, e lo mantiene quando esegui di nuovo lo script |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "Un agente legge un cluster. Per un secondo cluster, installa un secondo agente in una cartella sua, con nomi di container suoi, perché due container non possono condividere un nome:",
+  "The script names the containers after the folder, such as `oneuptime-ceph-agent-cluster2`, unless you set their variables, such as `CEPH_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "Lo script dà ai container nomi ricavati dalla cartella, come `oneuptime-ceph-agent-cluster2`, a meno che tu non imposti le loro variabili, come `CEPH_AGENT_CONTAINER_NAME`. Salva i nomi nel `.env` di quell'agente, quindi i nomi restano quando esegui di nuovo lo script con lo stesso `INSTALL_DIR` per aggiornare l'agente, e un agente di cui hai modificato una volta il `container_name` in `docker-compose.yml` mantiene quel nome.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "Dai a ogni cartella un nome proprio: Docker Compose dà a un progetto il nome della sua sola cartella, quindi lo script rifiuta una cartella che si chiama come un'altra in cui gira già un agente altrove. Passa la cartella allo script di diagnostica con `-d`.",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | No | Il nome del container del collector (predefinito: `oneuptime-ceph-agent`). L'agente di un secondo cluster sulla stessa macchina ne ha bisogno di uno proprio |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | Il nome del container dell'agente IA (predefinito: `oneuptime-ceph-ai-agent`). L'agente di un secondo cluster sulla stessa macchina ne ha bisogno di uno proprio |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "Un agente legge un cluster. Per un secondo cluster, configura un secondo agente in una cartella sua, con nomi di container suoi, perché due container non possono condividere un nome. Impostali nel `.env` di quell'agente:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "Dai a ogni cartella un nome proprio: Docker Compose dà a un progetto il nome della sua sola cartella, quindi una seconda cartella con lo stesso nome sostituirebbe i container del primo agente. Tieni i nomi fuori da `docker-compose.yml`, che un aggiornamento sostituisce.",
 };
 
 export default TRANSLATION;

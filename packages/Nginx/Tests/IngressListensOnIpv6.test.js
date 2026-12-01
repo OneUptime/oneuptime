@@ -40,6 +40,7 @@ const {
   readNginxConf,
   readTemplate,
 } = require("./NginxConfigParser");
+const { reservePorts } = require("./ReservePorts");
 
 const template = readTemplate();
 const nginxConf = readNginxConf();
@@ -71,7 +72,7 @@ const scriptSkipReason = hasShellAndEnvsubst
  * `nginx -t` and live runs need the shipped image's nginx or newer: the
  * config uses `http2 on;`, which nginx before 1.25.1 refuses.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 function localNginxVersion() {
   const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });
@@ -732,21 +733,6 @@ function startApp() {
   });
 }
 
-function freePort(host) {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-
-    probe.once("error", reject);
-    probe.listen(0, host, () => {
-      const { port } = probe.address();
-
-      probe.close(() => {
-        resolve(port);
-      });
-    });
-  });
-}
-
 function wait(milliseconds) {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
@@ -818,8 +804,7 @@ test(
     let output = "";
 
     try {
-      const httpPort = await freePort("127.0.0.1");
-      const tlsPort = await freePort("127.0.0.1");
+      const [httpPort, tlsPort] = await reservePorts(2, "127.0.0.1");
 
       // Rendered by the real script, then moved onto free loopback ports.
       const rendered = runScript(

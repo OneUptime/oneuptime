@@ -1,6 +1,8 @@
 import { URL } from "url";
 import * as http from "http";
 import * as https from "https";
+import * as zlib from "zlib";
+import { promisify } from "util";
 import {
   BATCH_MAX_MS,
   BATCH_MAX_RECORDS,
@@ -12,6 +14,14 @@ import {
   ONEUPTIME_URL,
 } from "./Config";
 import Logger from "./Logger";
+import RetryAfter from "./RetryAfter";
+
+const gzipAsync: (input: Buffer) => Promise<Buffer> = promisify(zlib.gzip);
+
+export const DEFAULT_MAX_QUEUED_BATCHES: number = 128;
+export const DEFAULT_MAX_QUEUED_BYTES: number = 16 * 1024 * 1024;
+const MAX_RETRY_AFTER_MS: number = 300_000;
+const DROP_WARN_INTERVAL_MS: number = 30_000;
 
 /*
  * OTLP-HTTP JSON severity numbers follow the OpenTelemetry spec:
@@ -283,6 +293,12 @@ const COMPILED_READERS: Array<{ reader: SeverityReader; regex: RegExp }> =
 
 type Stream = "stdout" | "stderr";
 
+export type DerivedSeverity = {
+  text: string;
+  number: number;
+  parsed: boolean;
+};
+
 export type LogEntry = {
   timestampNanos: string;
   body: string;
@@ -294,6 +310,8 @@ export type LogEntry = {
   nodeName: string;
   serviceName: string;
   labels: Record<string, string>;
+  /* Cached once by OTLPBatcher.enqueue() so the 18 regexes never run twice. */
+  severity?: DerivedSeverity | undefined;
 };
 
 type OtlpKeyValue = {
@@ -458,10 +476,8 @@ const groupByResource: (entries: Array<LogEntry>) => Array<OtlpResourceLogs> = (
       };
       groups.set(key, group);
     }
-    const severity: { text: string; number: number } = deriveSeverity(
-      entry.body,
-      entry.stream,
-    );
+    const severity: DerivedSeverity =
+      entry.severity ?? deriveSeverity(entry.body, entry.stream);
     group.scopeLogs[0]!.logRecords.push({
       timeUnixNano: entry.timestampNanos,
       observedTimeUnixNano: entry.timestampNanos,
@@ -480,19 +496,85 @@ const sleep: (ms: number) => Promise<void> = (ms: number): Promise<void> => {
   });
 };
 
+export function parseRetryAfterMs(
+  headerValue: string | Array<string> | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  return (
+    RetryAfter.parseMs(headerValue, {
+      nowMs,
+      minMs: 1000,
+      maxMs: MAX_RETRY_AFTER_MS,
+    }) ?? null
+  );
+}
+
+export function computeExportRetryDelayMs(
+  attempt: number,
+  retryAfterMs?: number | null,
+): number {
+  if (retryAfterMs !== undefined && retryAfterMs !== null && retryAfterMs > 0) {
+    const jitter: number = Math.floor(
+      Math.random() * Math.min(Math.round(retryAfterMs * 0.25), 10_000),
+    );
+    return Math.min(MAX_RETRY_AFTER_MS, retryAfterMs + jitter);
+  }
+  const base: number = Math.min(30_000, 500 * Math.pow(2, attempt));
+  const spread: number = Math.max(1, Math.round(base * 0.25));
+  return Math.max(250, base - spread + Math.floor(Math.random() * spread * 2));
+}
+
+interface RetryableExportError extends Error {
+  retryAfterMs?: number | null | undefined;
+}
+
+interface QueuedBatch {
+  payload: { resourceLogs: Array<OtlpResourceLogs> };
+  estimatedBytes: number;
+  recordCount: number;
+}
+
+export interface OTLPBatcherOptions {
+  endpointUrl?: string | undefined;
+  maxQueuedBatches?: number | undefined;
+  maxQueuedBytes?: number | undefined;
+  maxRetries?: number | undefined;
+  batchMaxRecords?: number | undefined;
+  batchMaxMs?: number | undefined;
+}
+
 class OTLPBatcher {
   private buffer: Array<LogEntry> = [];
+  private bufferBytes: number = 0;
   private flushTimer: NodeJS.Timeout | null = null;
-  private inFlight: Promise<void> = Promise.resolve();
+  private queue: Array<QueuedBatch> = [];
+  private queuedBytes: number = 0;
+  private drainPromise: Promise<void> | null = null;
+  private droppedBatches: number = 0;
+  private droppedRecords: number = 0;
+  private lastDropWarnAtMs: number = 0;
   private lastExportOk: number = 0;
   private lastExportErr: string | null = null;
   private stopped: boolean = false;
   private readonly endpoint: URL;
   private readonly transport: typeof http | typeof https;
+  private readonly maxQueuedBatches: number;
+  private readonly maxQueuedBytes: number;
+  private readonly maxRetries: number;
+  private readonly batchMaxRecords: number;
+  private readonly batchMaxMs: number;
 
-  public constructor() {
-    this.endpoint = new URL(`${ONEUPTIME_URL}/otlp/v1/logs`);
+  public constructor(options: OTLPBatcherOptions = {}) {
+    this.endpoint = new URL(
+      options.endpointUrl || `${ONEUPTIME_URL}/otlp/v1/logs`,
+    );
     this.transport = this.endpoint.protocol === "https:" ? https : http;
+    this.maxQueuedBatches =
+      options.maxQueuedBatches ?? DEFAULT_MAX_QUEUED_BATCHES;
+    this.maxQueuedBytes = options.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES;
+    this.maxRetries = options.maxRetries ?? EXPORT_MAX_RETRIES;
+    this.batchMaxRecords = options.batchMaxRecords ?? BATCH_MAX_RECORDS;
+    this.batchMaxMs = options.batchMaxMs ?? BATCH_MAX_MS;
   }
 
   public enqueue(entry: LogEntry): void {
@@ -501,32 +583,31 @@ class OTLPBatcher {
     }
     /*
      * Drop below the severity floor before buffering, so filtered logs cost no
-     * memory and no egress. deriveSeverity runs again in groupByResource for
-     * the records that survive; it is one regex against a line we are about to
-     * ship over the network either way.
+     * memory and no egress. Cache the derived severity directly on the entry so
+     * groupByResource reuses it instead of running all 18 regexes a second time.
      *
      * Only records whose severity we actually parsed are eligible to be
      * dropped. An assumed severity is not evidence, and keeping a line we could
      * not classify is the safe failure — see deriveSeverity.
      */
     if (minSeverityNumber > 0) {
-      const severity: { number: number; parsed: boolean } = deriveSeverity(
-        entry.body,
-        entry.stream,
-      );
+      const severity: DerivedSeverity =
+        entry.severity ?? deriveSeverity(entry.body, entry.stream);
+      entry.severity = severity;
       if (severity.parsed && severity.number < minSeverityNumber) {
         return;
       }
     }
     this.buffer.push(entry);
-    if (this.buffer.length >= BATCH_MAX_RECORDS) {
+    this.bufferBytes += Buffer.byteLength(entry.body, "utf8") + 256;
+    if (this.buffer.length >= this.batchMaxRecords) {
       void this.flush();
       return;
     }
     if (!this.flushTimer) {
       this.flushTimer = setTimeout((): void => {
         void this.flush();
-      }, BATCH_MAX_MS);
+      }, this.batchMaxMs);
     }
   }
 
@@ -537,7 +618,6 @@ class OTLPBatcher {
       this.flushTimer = null;
     }
     await this.flush();
-    await this.inFlight;
   }
 
   public healthy(): boolean {
@@ -555,50 +635,139 @@ class OTLPBatcher {
     return this.lastExportErr;
   }
 
+  public getQueueDepth(): number {
+    return this.queue.length;
+  }
+
+  public getDroppedCounts(): { batches: number; records: number } {
+    return {
+      batches: this.droppedBatches,
+      records: this.droppedRecords,
+    };
+  }
+
   public flush(): Promise<void> {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    if (this.buffer.length === 0) {
-      return this.inFlight;
+    if (this.buffer.length > 0) {
+      const batch: Array<LogEntry> = this.buffer;
+      const estimatedBytes: number = this.bufferBytes;
+      this.buffer = [];
+      this.bufferBytes = 0;
+
+      const payload: { resourceLogs: Array<OtlpResourceLogs> } = {
+        resourceLogs: groupByResource(batch),
+      };
+
+      this.enqueueBatch({
+        payload,
+        estimatedBytes,
+        recordCount: batch.length,
+      });
     }
-    const batch: Array<LogEntry> = this.buffer;
-    this.buffer = [];
-    const payload: { resourceLogs: Array<OtlpResourceLogs> } = {
-      resourceLogs: groupByResource(batch),
-    };
-    // Serialize sends so we apply backpressure when the server is slow.
-    this.inFlight = this.inFlight.then((): Promise<void> => {
-      return this.send(payload, batch.length);
+
+    return this.ensureDraining();
+  }
+
+  private enqueueBatch(item: QueuedBatch): void {
+    /*
+     * Bound memory strictly by both batch count and estimated byte size.
+     * Under prolonged ingest outage or backpressure, drop the OLDEST queued
+     * batches rather than growing an unbounded Promise chain until OOM.
+     */
+    let droppedNow: number = 0;
+    while (
+      this.queue.length > 0 &&
+      (this.queue.length >= this.maxQueuedBatches ||
+        this.queuedBytes + item.estimatedBytes > this.maxQueuedBytes)
+    ) {
+      const oldest: QueuedBatch = this.queue.shift()!;
+      this.queuedBytes = Math.max(0, this.queuedBytes - oldest.estimatedBytes);
+      this.droppedBatches++;
+      this.droppedRecords += oldest.recordCount;
+      droppedNow++;
+    }
+
+    if (droppedNow > 0) {
+      const now: number = Date.now();
+      if (now - this.lastDropWarnAtMs >= DROP_WARN_INTERVAL_MS) {
+        this.lastDropWarnAtMs = now;
+        Logger.warn("OTLP export queue full; dropped oldest log batch(es)", {
+          droppedBatchesTotal: this.droppedBatches,
+          droppedRecordsTotal: this.droppedRecords,
+          queueDepth: this.queue.length,
+          queuedBytes: this.queuedBytes,
+        });
+      }
+    }
+
+    this.queue.push(item);
+    this.queuedBytes += item.estimatedBytes;
+  }
+
+  private ensureDraining(): Promise<void> {
+    if (this.drainPromise) {
+      return this.drainPromise;
+    }
+    if (this.queue.length === 0) {
+      return Promise.resolve();
+    }
+
+    this.drainPromise = this.drainLoop().finally((): void => {
+      this.drainPromise = null;
+      if (this.queue.length > 0) {
+        void this.ensureDraining();
+      }
     });
-    return this.inFlight;
+    return this.drainPromise;
+  }
+
+  private async drainLoop(): Promise<void> {
+    while (this.queue.length > 0) {
+      const item: QueuedBatch = this.queue.shift()!;
+      this.queuedBytes = Math.max(0, this.queuedBytes - item.estimatedBytes);
+      await this.send(item.payload, item.recordCount);
+    }
   }
 
   private async send(
     payload: { resourceLogs: Array<OtlpResourceLogs> },
     recordCount: number,
   ): Promise<void> {
-    const body: Buffer = Buffer.from(JSON.stringify(payload), "utf8");
-    for (let attempt: number = 0; attempt <= EXPORT_MAX_RETRIES; attempt++) {
+    const rawBody: Buffer = Buffer.from(JSON.stringify(payload), "utf8");
+    const body: Buffer = await gzipAsync(rawBody);
+    for (let attempt: number = 0; attempt <= this.maxRetries; attempt++) {
       try {
-        await this.post(body);
+        await this.post(body, true);
         this.lastExportOk = Date.now();
         this.lastExportErr = null;
-        Logger.debug("exported log batch", { records: recordCount, attempt });
+        Logger.debug("exported log batch", {
+          records: recordCount,
+          rawBytes: rawBody.length,
+          gzipBytes: body.length,
+          attempt,
+        });
         return;
       } catch (err: unknown) {
         const message: string =
           err instanceof Error ? err.message : String(err);
+        const retryAfterMs: number | null | undefined = (
+          err as RetryableExportError | undefined
+        )?.retryAfterMs;
         this.lastExportErr = message;
-        if (attempt >= EXPORT_MAX_RETRIES) {
+        if (attempt >= this.maxRetries) {
           Logger.error("dropping log batch after retries exhausted", {
             records: recordCount,
             error: message,
           });
           return;
         }
-        const backoff: number = Math.min(30000, 500 * Math.pow(2, attempt));
+        const backoff: number = computeExportRetryDelayMs(
+          attempt,
+          retryAfterMs,
+        );
         Logger.warn("log export failed; retrying", {
           records: recordCount,
           attempt,
@@ -610,9 +779,12 @@ class OTLPBatcher {
     }
   }
 
-  private post(body: Buffer): Promise<void> {
+  private post(body: Buffer, gzipped: boolean): Promise<void> {
     return new Promise(
-      (resolve: () => void, reject: (err: Error) => void): void => {
+      (
+        resolve: () => void,
+        reject: (err: RetryableExportError) => void,
+      ): void => {
         const req: http.ClientRequest = this.transport.request(
           {
             method: "POST",
@@ -623,6 +795,7 @@ class OTLPBatcher {
             path: this.endpoint.pathname + this.endpoint.search,
             headers: {
               "Content-Type": "application/json",
+              ...(gzipped ? { "Content-Encoding": "gzip" } : {}),
               "Content-Length": body.length,
               "x-oneuptime-token": ONEUPTIME_API_KEY,
             },
@@ -641,8 +814,13 @@ class OTLPBatcher {
               }
               const responseBody: string =
                 Buffer.concat(chunks).toString("utf8");
-              if (status >= 400 && status < 500 && status !== 429) {
-                // 4xx (except 429) usually means bad request — don't retry.
+              if (
+                status >= 400 &&
+                status < 500 &&
+                status !== 408 &&
+                status !== 429
+              ) {
+                // Permanent 4xx — don't retry.
                 Logger.error("log export rejected with 4xx; dropping batch", {
                   status,
                   body: responseBody.slice(0, 500),
@@ -650,11 +828,13 @@ class OTLPBatcher {
                 resolve();
                 return;
               }
-              reject(
-                new Error(
-                  `OTLP export failed with status ${status}: ${responseBody.slice(0, 200)}`,
-                ),
+              const error: RetryableExportError = new Error(
+                `OTLP export failed with status ${status}: ${responseBody.slice(0, 200)}`,
               );
+              error.retryAfterMs = parseRetryAfterMs(
+                res.headers["retry-after"],
+              );
+              reject(error);
             });
           },
         );

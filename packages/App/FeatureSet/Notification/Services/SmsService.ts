@@ -1,4 +1,5 @@
 import { getMessageIdStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import {
   SMSDefaultCostInCents,
   SMSHighRiskCostInCents,
@@ -74,8 +75,10 @@ import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
 import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
 import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import { MessageInstance } from "twilio/lib/rest/api/v2010/account/message";
+import { countSmsSegments } from "Common/Utils/Sms/SmsSegments";
 
 export default class SmsService {
+  @CaptureSpan()
   public static async sendSms(
     to: Phone,
     message: string,
@@ -216,8 +219,16 @@ export default class SmsService {
         TRUNCATED_TEXT_NOTE_PLAIN,
       );
 
-      // check number of sms to send for this entire messages to send. Each sms can have 160 characters.
-      const smsSegments: number = Math.ceil(message.length / 160);
+      /*
+       * The parts the SMS goes out in, as Twilio counts and bills them
+       * (SmsSegments): 160 characters of GSM-7 in one part and 153 in each
+       * of several, but 70 and 67 for a text in UCS-2 - Russian, Japanese,
+       * Persian, a page's text in a language of its own script - and an
+       * extension character such as { or [ taking two places. Counted as
+       * 160 characters a part whatever the text, a two-part Japanese page
+       * was paid as one.
+       */
+      const smsSegments: number = countSmsSegments(message).segments;
 
       /*
        * The config the caller handed over - the project's default, or a
@@ -382,10 +393,19 @@ export default class SmsService {
         ).asUserError();
       }
 
-      // Through the outbound proxy, as every request of the server (#10721).
+      // Through the outbound proxy, as every request of the server (#10721), pooled per credential pair.
       const client: Twilio.Twilio | null = twilioConfig
-        ? Twilio(twilioConfig.accountSid, twilioConfig.authToken, {
-            httpClient: TwilioHttpClient.create(),
+        ? TwilioHttpClient.getOrCreateClient({
+            accountSid: twilioConfig.accountSid,
+            authToken: twilioConfig.authToken,
+            isMocked:
+              typeof (Twilio as unknown as { mock?: unknown }).mock ===
+              "object",
+            createClient: (): Twilio.Twilio => {
+              return Twilio(twilioConfig.accountSid, twilioConfig.authToken, {
+                httpClient: TwilioHttpClient.create(),
+              });
+            },
           })
         : null;
 

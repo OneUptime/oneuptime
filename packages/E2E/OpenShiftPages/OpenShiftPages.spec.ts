@@ -4,6 +4,7 @@ import path from "path";
 import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * OpenShift in the Kubernetes product (issue #5477), in a browser, against
@@ -147,11 +148,19 @@ test.describe("the cluster's menu", () => {
     await expect(
       menu.getByRole("link", { name: /DeploymentConfigs/ }),
     ).toContainText("3");
+    const networkingToggle: Locator = menu.getByRole("button", {
+      name: "Networking",
+      exact: true,
+    });
+    await expect(networkingToggle).toBeVisible();
+    // Networking starts folded on the cluster Overview (#11667); opening it shows Routes and Services.
+    await expect(networkingToggle).toHaveAttribute("aria-expanded", "false");
+    await networkingToggle.click();
+    await expect(networkingToggle).toHaveAttribute("aria-expanded", "true");
     await expect(menu.getByRole("link", { name: /Routes/ })).toContainText("5");
     await expect(menu.getByRole("link", { name: /Services/ })).toContainText(
       "5",
     );
-    await expect(menu.getByText("Networking", { exact: true })).toBeVisible();
   });
 
   test("the Overview's quick links lead to them", async ({
@@ -857,8 +866,10 @@ test.describe("the Overview's OpenShift card", () => {
     });
     const count: Locator = link.locator("span.rounded-full");
 
-    const linkBox: { x: number; width: number } = (await link.boundingBox())!;
-    const countBox: { x: number; width: number } = (await count.boundingBox())!;
+    const [linkBox, countBox] = (await boxesInOneFrame([link, count])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(countBox.x + countBox.width).toBeLessThanOrEqual(
       linkBox.x + linkBox.width,

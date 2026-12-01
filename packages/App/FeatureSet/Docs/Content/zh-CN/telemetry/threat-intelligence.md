@@ -1,11 +1,11 @@
 # 威胁情报(STIX/TAXII)
 
-威胁情报源会把已知恶意的 IP 地址、域名、URL、电子邮件地址和文件哈希带进 OneUptime，并在你的 [安全事件](/docs/telemetry/security-events) 提到其中之一时告诉你。一个情报源读取一个来源：https 地址上的指标列表（例如 OneUptime 一键添加的免费列表）、来自你自己的 MISP、OpenCTI 或 OpenTAXII 服务器或某个提供商、包含 STIX 2.1 指标的 TAXII 2.1 集合，或者 Google SecOps 在你的事件中发现的指标。
+威胁情报源会把已知恶意的 IP 地址和地址范围、域名、URL、电子邮件地址和文件哈希带进 OneUptime，并在你的 [安全事件](/docs/telemetry/security-events) 提到其中之一时告诉你。一个情报源读取一个来源：https 地址上的指标列表（例如 OneUptime 一键添加的免费列表）、来自你自己的 MISP、OpenCTI 或 OpenTAXII 服务器或某个提供商、包含 STIX 2.1 指标的 TAXII 2.1 集合、Google SecOps 在你的事件中发现的指标，或者 [CrowdSec](/docs/integrations/crowdsec) Local API 持有的决策。
 
 :::cards
 - [添加免费列表](#添加免费列表): Feodo Tracker、Emerging Threats 和 Tor 出口节点，一键添加。
-- [订阅情报源](#订阅情报源): 列表的地址、TAXII 集合或 Google SecOps 连接。
-- [会摄取什么](#会摄取什么): OneUptime 保留的指标模式，以及保留多久。
+- [订阅情报源](#订阅情报源): 列表的地址、TAXII 集合、Google SecOps 连接或 CrowdSec Local API。
+- [会摄取什么](#会摄取什么): OneUptime 保留的指标模式（包括地址范围），以及保留多久。
 - [如何找到匹配](#如何找到匹配): 事件到达时打标签，并每分钟比对一次。
 - [威胁级别](#威胁级别): 指标的 confidence 如何变成严重程度。
 :::
@@ -14,7 +14,7 @@
 
 ```mermaid title="从情报源到警报"
 flowchart TB
-    taxii["列表、TAXII 集合<br/>或 Google SecOps"] -->|"按情报源的<br/>间隔轮询"| indicators["指标：IP、<br/>域名、URL、<br/>邮箱、哈希"]
+    taxii["列表、TAXII 集合、<br/>Google SecOps<br/>或 CrowdSec"] -->|"按情报源的<br/>间隔轮询"| indicators["指标：IP 和范围、<br/>域名、URL、<br/>邮箱、哈希"]
     events["新的安全事件"] --> tag["到达时用<br/>threat.* 属性<br/>打标签"]
     indicators --> tag
     indicators --> match["每分钟与<br/>最近的事件比对"]
@@ -23,9 +23,10 @@ flowchart TB
 
 ## 开始之前
 
-- 对于列表：一个 `https` 地址，下载得到每行一个指标的文本文件。
+- 对于列表：一个 `https` 地址，可直接下载，或凭用户名和密码下载，得到每行一个指标的文本文件。
 - 对于 TAXII 情报源：一个发布 STIX 2.1 `indicator` 对象的 TAXII 2.1 服务器，以及要轮询的集合的 ID。TAXII 情报源可以匿名登录，也可以使用 bearer 令牌或 HTTP 基本身份验证登录。
 - 对于 Google SecOps 情报源：一个服务账户能够搜索指标匹配的 [Google SecOps 连接](/docs/integrations/google-secops#设置托管连接器)，`roles/chronicle.viewer` 角色可以做到。
+- 对于 CrowdSec 情报源：OneUptime 能够访问的 CrowdSec Local API，以及 OneUptime 专用 bouncer 的 API 密钥：请参阅 [读取 CrowdSec 的决策](/docs/integrations/crowdsec#读取-crowdsec-的决策)。
 - 不支持要求 TLS 客户端证书（双向 TLS）的服务器，例如 CISA AIS。MITRE 的公共 ATT&CK 服务器发布的是技术和组织，而不是指标，所以指向它的情报源会一直为空。
 - 一个可以创建情报源的角色：项目所有者、项目管理员、安全管理员或安全成员。安全查看者可以读取情报源和指标。请参阅 [角色](/docs/permissions/reference#角色)。
 
@@ -50,7 +51,7 @@ flowchart TB
 
 ### 创建情报源
 
-点击 **创建威胁情报源**，选择它的 **来源**：**指标列表**、**TAXII 集合** 或 **Google SecOps**。下一步只询问该来源所需的内容：列表的 **列表 URL**、集合的 **TAXII 服务器** 和 **登录**，或者 **Google SecOps 连接**。**匹配时** 在最后。各字段见下表。
+点击 **创建威胁情报源**，选择它的 **来源**：**指标列表**、**TAXII 集合**、**Google SecOps** 或 **CrowdSec 决策**。下一步只询问该来源所需的内容：列表的 **列表 URL** 和 **登录**、集合的 **TAXII 服务器** 和 **登录**、**Google SecOps 连接**，或者 CrowdSec 的 **Local API 的 URL** 和 **Bouncer API 密钥**。**匹配时** 在最后。各字段见下表。
 
 ### 检查第一次轮询
 
@@ -60,14 +61,16 @@ flowchart TB
 | 字段 | 填写内容 |
 | --- | --- |
 | **来源** | 指标从哪里来。它在创建情报源时确定：换一个来源就是一个新的情报源。 |
-| **列表 URL** | 对于列表：一个文本文件的 `https` 地址，文件每行一个 IP 地址、域名、URL 或文件哈希。 |
-| **置信度** | 对于列表：列表的可信程度，1 到 100。列表上的每个指标都会获得这个值，它决定 [威胁级别](#威胁级别)；留空则为 Medium。 |
+| **列表 URL** | 对于列表：一个文本文件的 `https` 地址，文件每行一个 IP 地址或地址范围、域名、URL 或文件哈希。 |
+| **置信度** | 对于列表或 CrowdSec：来源的可信程度，1 到 100。它的每个指标都会获得这个值，它决定 [威胁级别](#威胁级别)；留空则为 Medium。 |
 | **Google SecOps 连接** | 对于 Google SecOps：用其密钥读取 Google SecOps 所发现指标的连接。没有连接时，**连接 Google SecOps** 会打开 **连接**。 |
+| **Local API 的 URL** | 对于 CrowdSec：OneUptime 访问其 Local API 的地址，与 bouncer 的 `api_url` 相同，例如 `http://127.0.0.1:8080`。只要跨越网络，就使用 `https`。 |
+| **Bouncer API 密钥** | 对于 CrowdSec：`sudo cscli bouncers add oneuptime-threat-intel` 输出的密钥，属于 OneUptime 专用的 bouncer。 |
 | **TAXII API 根 URL** | 服务器的 TAXII 2.1 API 根，例如 `https://taxii.example.com/api1/`。集合在它下面寻址。 |
 | **集合 ID** | 发布指标的集合。 |
-| **轮询间隔（分钟）** | 读取来源的频率：1 到 1440 分钟，默认 60。列表最多每 15 分钟读取一次。 |
+| **轮询间隔（分钟）** | 读取来源的频率：1 到 1440 分钟，默认 60，CrowdSec 为 5。列表最多每 15 分钟读取一次。 |
 | **最低置信度** | 对于 TAXII 集合或 Google SecOps：置信度低于该值的指标会被跳过，0 到 100，设为 0 时全部保留。没有置信度的指标总能通过。 |
-| **登录** | OneUptime 的登录方式：公共集合选 **无需登录**，服务器运营方提供的令牌选 **Bearer 令牌**，HTTP 基本身份验证选 **用户名和密码**。 |
+| **登录** | OneUptime 的登录方式：公共列表或集合选 **无需登录**，集合运营方提供的令牌选 **Bearer 令牌**，HTTP 基本身份验证选 **用户名和密码**。 |
 | **API 令牌**、**Basic Auth 用户名** 和 **Basic Auth 密码** | 只询问所选登录方式需要的项。 |
 | **匹配时打开案例** | 默认打开：每个提到指标的事件都会打开一个关于该指标的 [案例](/docs/telemetry/security-cases)，或并入已有的关于该指标的未关闭案例。 |
 | **警报和事件** | 默认 **创建警报**：每个匹配的指标都会打开一个警报。 |
@@ -76,7 +79,7 @@ flowchart TB
 | **事件严重性** | 与 **警报严重性** 相同，用于事件。 |
 | **匹配时写入 Detection Finding** | 默认打开：每次匹配都会向事件流写入一个检测结果。 |
 
-TAXII 情报源的令牌和密码会被加密，保存后不会再显示。要更改它们，请在情报源所在行中选择 **更新凭据** ，然后选择 **Bearer 令牌**、**用户名和密码** 或会清除已保存内容的 **无需登录** ：你的选择会替换情报源的登录方式，所以保存令牌会清除已保存的密码，反之亦然。
+情报源的令牌、密钥和密码会被加密，保存后不会再显示。要更改它们，请在情报源所在行中选择 **更新凭据** ，然后选择 **Bearer 令牌**、**用户名和密码** 或会清除已保存内容的 **无需登录** ：你的选择会替换情报源的登录方式，所以保存令牌会清除已保存的密码，反之亦然。列表不提供令牌。CrowdSec 情报源的 **更新凭据** 只询问新的 **Bouncer API 密钥**，它的下一次轮询会重新读取所有决策。
 
 ### 如何轮询情报源
 
@@ -88,16 +91,25 @@ TAXII 情报源的令牌和密码会被加密，保存后不会再显示。要�
 
 ### 如何读取列表
 
-- 每次轮询都会下载整个列表并逐行读取：读取每行的第一个值，直到空格、制表符、逗号或分号为止。以 `#`、`;` 或 `//` 开头的行是注释，地址或域名后面的端口会被去掉，像 `198.51.100.0/24` 这样的地址范围会被跳过。
+- 每次轮询都会下载整个列表并逐行读取：读取每行的第一个值，直到空格、制表符、逗号或分号为止。以 `#`、`;` 或 `//` 开头的行是注释，地址或域名后面的端口会被去掉。像 `198.51.100.0/24` 这样的地址范围是一个指标，范围内的每个地址都会与它匹配：请参阅 [地址范围](#地址范围)。
 - 一个值在最后一次读到它的轮询之后的 2 天内保持为活动指标，列表删除的值从下一次轮询起不再匹配。没有变化的列表每天也会重写一次。
-- 一个列表最多包含 50,000 个指标。**最近一次轮询摘要** 会说明读取了多少个、跳过了多少行、遗漏了多少个。
+- 一个列表最多包含 50,000 个指标。**最近一次轮询摘要** 会说明读取了多少个、其中多少个是地址范围、跳过了多少行、遗漏了多少个。
 - 地址必须使用 `https`，并遵守与连接相同的出站规则：在 OneUptime Cloud 上，私有地址会被拒绝。
+- 需要登录的列表会以 HTTP 基本身份验证的方式用 **用户名和密码** 请求，凭据绝不会写进它的地址。CrowdSec Console 正是这样提供你订阅的封禁列表：请参阅[读取 CrowdSec 的封禁列表](/docs/integrations/crowdsec#读取-crowdsec-的封禁列表)。
 
 ### 如何读取 Google SecOps
 
 - 每次轮询都会读取 Google SecOps 自上次轮询以来记录的指标匹配，以及 Mandiant 的属性：匹配到的域名、地址或文件哈希，它的置信度、类别，以及与它相关的活动和攻击者。第一次轮询读取最近 7 天。
 - 一个指标在 Google SecOps 最后一次看到它之后的 30 天内保持活动，或直到它的来源表示它不再活动；分析师在 Google SecOps 中静音的指标在这里也不再匹配。
 - Google SecOps 标记为活跃入侵的匹配为 Critical，高优先级的匹配至少为 High。
+
+### 如何读取 CrowdSec 的决策
+
+- 情报源会像 Local API 的某个 bouncer 一样读取它的决策流 `GET /v1/decisions/stream`：首次轮询时以及每 24 小时一次读取所有生效中的决策，其间读取自上次轮询以来的变化。
+- 每条决策都是一个指标，即一个地址或范围，直到决策结束。在 CrowdSec 中用 `cscli decisions delete` 删除的决策会在下一次轮询时停止匹配。
+- 每条决策都会被读取，包括社区封禁列表和 Console 的决策，但 OneUptime 自己的封禁除外（[用 CrowdSec 封禁地址](/docs/integrations/crowdsec#用-crowdsec-封禁地址)）：封禁永远不会以情报的形式回来。
+- 轮询失败、新的 **Local API 的 URL** 和新的 **Bouncer API 密钥** 都会让下一次轮询重新读取所有决策，因此不会遗漏 CrowdSec 发送的任何内容。
+- **最近一次轮询摘要** 会说明这次轮询读取了所有决策还是只读取了变化、读取和放弃了多少个指标，以及跳过了什么。
 
 ## 会摄取什么
 
@@ -121,7 +133,22 @@ TAXII 情报源的令牌和密码会被加密，保存后不会再显示。要�
 [ipv4-addr:value = '198.51.100.7'] OR [url:value = 'http://evil.example/x']
 ```
 
-任何其他模式，包括带 `AND`、`FOLLOWEDBY`、`NOT`、`LIKE`、`MATCHES`、`WITHIN` 之类时间限定符或其他对象类型的模式，都会被整体跳过，并在 **最近一次轮询摘要** 中计为不支持。只翻译 `AND` 模式的一部分，会比情报源作者的本意匹配到多得多的内容。
+任何其他模式，包括带 `AND`、`FOLLOWEDBY`、`NOT`、`LIKE`、`MATCHES`、`ISSUPERSET`、`WITHIN` 之类时间限定符或其他对象类型的模式，都会被整体跳过，并在 **最近一次轮询摘要** 中计为不支持。只翻译 `AND` 模式的一部分，会比情报源作者的本意匹配到多得多的内容。
+
+### 地址范围
+
+指标可以指定一个 IPv4 或 IPv6 地址范围：列表中的 `198.51.100.0/24`、针对某个范围的 CrowdSec 决策，或者以 STIX 书写范围的两种方式之一写成的 STIX 模式：
+
+```text
+[ipv4-addr:value ISSUBSET '198.51.100.0/24']
+[ipv6-addr:value = '2001:db8::/32']
+```
+
+- 范围内的每个地址都会与它匹配，使用范围自己的置信度，且仅在范围有效期间匹配：从它的 `valid_from` 到它的 `valid_until`，或直到它被撤销或列表将它移除。范围内的地址没有自己的有效期。
+- 某个地址如果也单独列出，或同时位于更窄的范围内，就会匹配其中每一个指标。在必须选出一个的地方，例如事件到达时打上的标签，置信度最高的胜出，置信度相同时更窄的胜出：地址本身优先于范围，`/24` 优先于包含它的 `/16`。
+- 范围以一种写法保存，即它的第一个地址和长度，因此 `198.51.100.77/24` 就是 `198.51.100.0/24`，`2001:DB8:0:0::/32` 就是 `2001:db8::/32`。只有一个地址的范围（例如 `/32`）就是该地址。事件以 IPv6 形式写出的 IPv4 地址（例如 `::ffff:198.51.100.9`）就是该 IPv4 地址。
+- 比 IPv4 的 `/8` 或 IPv6 的 `/16` 更宽的范围会匹配互联网的很大一部分：它会被跳过，计入 **最近一次轮询摘要**，并且永远不会被匹配。
+- 范围的警报、案例和检测结果会列出你的事件中出现的、位于该范围内的地址，剧本处理的、风险上升的也正是这些地址。
 
 ### 指标保持有效多久
 
@@ -135,19 +162,19 @@ TAXII 情报源的令牌和密码会被加密，保存后不会再显示。要�
 
 ### 事件到达时打标签
 
-每个传入的安全事件，无论来自摄取 API 还是某个连接，都会在存储之前与你的有效指标进行检查。当它的某个 observable（从事件中提取的 IP、主机、域名、哈希和用户）等于某个指标的值时，事件会被打上以下属性：
+每个传入的安全事件，无论来自摄取 API 还是某个连接，都会在存储之前与你的有效指标进行检查。当它的某个 observable（从事件中提取的 IP、主机、域名、哈希和用户）等于某个指标的值，或是某个指标范围内的地址时，事件会被打上以下属性：
 
 | 属性 | 值 |
 | --- | --- |
 | `threat.matched` | 在打过标签的事件上始终为 `"true"` |
-| `threat.indicator_id` | STIX 指标的 ID；对于那些来源，则为 `list` 或 `google-secops` |
+| `threat.indicator_id` | STIX 指标的 ID；对于那些来源，则为 `list` 或 `google-secops`；对于 CrowdSec 决策，则为 `crowdsec-decision:<id>` |
 | `threat.indicator_type` | 指标的类型，例如 `ipv4-addr` 或 `file-hash-sha256` |
-| `threat.indicator_value` | 匹配到的值，小写 |
+| `threat.indicator_value` | 匹配到的值，小写；对于范围内的地址，则为范围本身 |
 | `threat.feed` / `threat.feed_id` | 指标来自的情报源 |
 | `threat.confidence` | 指标的 STIX confidence |
 | `threat.match_count` | 事件的 observable 中有多少个与指标匹配 |
 
-当多个指标与同一个事件匹配时，由 confidence 最高的那个填写这些值。它们是普通属性，所以你可以在 **事件** 中搜索它们，用它们过滤安全事件监视器，并在检测规则中使用它们：
+当多个指标与同一个事件匹配时，由 confidence 最高的那个填写这些值，confidence 相同时由更窄的那个填写。它们是普通属性，所以你可以在 **事件** 中搜索它们，用它们过滤安全事件监视器，并在检测规则中使用它们：
 
 ```yaml title="threat-intel-logon.yml"
 title: High-confidence indicator in a successful logon
@@ -181,7 +208,7 @@ detection:
 | 属性 | 值 |
 | --- | --- |
 | `oneuptime.threat.feed_id` / `oneuptime.threat.feed_name` | 情报源 |
-| `oneuptime.threat.indicator_id` | STIX 指标的 ID；对于那些来源，则为 `list` 或 `google-secops` |
+| `oneuptime.threat.indicator_id` | STIX 指标的 ID；对于那些来源，则为 `list` 或 `google-secops`；对于 CrowdSec 决策，则为 `crowdsec-decision:<id>` |
 | `oneuptime.threat.indicator_type` / `oneuptime.threat.indicator_value` | 匹配到了什么 |
 | `oneuptime.threat.confidence` | 指标的 confidence |
 | `oneuptime.threat.match_count` | 这个检测结果背后有多少个事件 |
@@ -238,6 +265,10 @@ detection:
 连接的服务账户无法搜索指标匹配：请授予它 `roles/chronicle.viewer`。如果连接已被删除，情报源会说明这一点：编辑它并选择另一个 **Google SecOps 连接**。
 :::
 
+:::details CrowdSec 情报源的最近错误显示 Local API 拒绝了 bouncer API 密钥
+Local API 不认识使用该密钥的 bouncer：用 `sudo cscli bouncers add oneuptime-threat-intel` 添加一个，并用 **更新凭据** 保存它的密钥。`could not be reached` 表示 Local API 监听的位置是 OneUptime 无法访问的，除非 `api.server.listen_uri` 另有设置，否则为 `127.0.0.1`；`HTTP 404` 表示 **Local API 的 URL** 不是 Local API 的地址：它应是 bouncer 的 `api_url` 中的地址，不带 `/v1`。
+:::
+
 :::details 匹配了，但没有打开警报
 **警报和事件** 设为 **声明事件** 或 **都不**，或者同一情报源和值的警报仍处于打开状态，之后的匹配都会并入其中。项目至少需要一个警报严重程度，情报源才能打开警报。
 :::
@@ -247,5 +278,6 @@ detection:
 :::cards
 - [安全事件](/docs/telemetry/security-events): 发送事件、搜索它们并编写检测规则。
 - [Google SecOps](/docs/integrations/google-secops): 导入 Chronicle 的检测和事件。
+- [CrowdSec](/docs/integrations/crowdsec): 把它的决策作为情报源读取，并在其中封禁你封禁列表中的地址。
 - [权限参考](/docs/permissions/reference): Security 角色以及每个角色能做什么。
 :::

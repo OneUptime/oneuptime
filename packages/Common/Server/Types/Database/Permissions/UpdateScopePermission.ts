@@ -13,6 +13,7 @@ import BaseModel, {
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Dictionary from "../../../../Types/Dictionary";
+import HeldPermissionsUtil from "../../../../Types/HeldPermissions";
 import ObjectID from "../../../../Types/ObjectID";
 import { UserPermission } from "../../../../Types/Permission";
 import {
@@ -591,8 +592,13 @@ export default class UpdateScopePermission {
           props: data.props,
         });
 
+        const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+          permission: block.permission,
+          teamName: block.teamName,
+        });
+
         throw new UpdateScopeException(
-          `You are not authorized to change this ${model.singularName} because ${block.permission} is in your team's permission block list for ${CreateScopePermission.describeLabels(names)}.`,
+          `You are not authorized to change this ${model.singularName} because ${clause} for ${CreateScopePermission.describeLabels(names)}.`,
         );
       }
     }

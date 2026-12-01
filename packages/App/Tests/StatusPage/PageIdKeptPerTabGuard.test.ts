@@ -55,6 +55,8 @@ const STORAGE_METHODS: Array<string> = ["getItem", "setItem", "removeItem"];
 const VISITOR_WIDE_NAMES: Record<string, string> = {
   LANGUAGE_STORAGE_KEY:
     "the language the visitor reads in - each page still decides which of its languages it offers (applyStatusPageLanguageSettings)",
+  PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY:
+    "the language the visitor reads public dashboards in - kept across reloads on the host for this visitor, not per dashboard",
   LANGUAGE_USER_CHOICE_KEY:
     "whether the visitor picked that language, so a page's own default applies until they do",
   STATUS_PAGE_VISITOR_THEME_STORAGE_KEY:

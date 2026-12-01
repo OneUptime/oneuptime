@@ -3,7 +3,12 @@ import {
   PROBE_NETWORK_DEVICE_POLL_CONCURRENCY,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_1M_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
 import ServerBusy from "../../Utils/ServerBusy";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import MonitorCheckSlots from "../../Utils/Monitors/MonitorCheckSlots";
 import PingMonitor, {
   DeviceReachabilityCheck,
@@ -238,8 +243,18 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_MINUTE,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:NetworkDeviceFetchList",
+        PROBE_CRON_JITTER_1M_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.NetworkDevices)
+      ) {
+        return;
+      }
+
       if (isDeviceFetchInProgress) {
         logger.debug(
           "This probe is still fetching network devices from a previous tick. Skipping this tick.",
@@ -248,6 +263,7 @@ const InitJob: VoidFunction = (): void => {
       }
 
       isDeviceFetchInProgress = true;
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.NetworkDevices);
 
       try {
         await fetchAndPollWhileDue();
@@ -657,6 +673,12 @@ async function walkDevice(
          */
         collectTransceivers: device.collectTransceivers === true,
         transceiverCacheKey: `${device.networkDeviceId}@${snmpMonitor.hostname}`,
+        /*
+         * The device's SNMP engine ID, polled over v1 or v2c too: what
+         * tells its SNMPv3 traps from its neighbours' at one address
+         * (#11405). This poll's result is where the device keeps it.
+         */
+        readEngineId: true,
       },
     );
 

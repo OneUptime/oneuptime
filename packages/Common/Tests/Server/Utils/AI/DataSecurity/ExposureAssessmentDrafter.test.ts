@@ -46,6 +46,7 @@ import {
   BreachPlace,
 } from "../../../../../Types/DataSecurity/BreachLaws";
 import {
+  COMPLIANCE_FACT_KIND_WORDS,
   ComplianceFact,
   ComplianceFactKind,
 } from "../../../../../Types/DataSecurity/ComplianceFacts";
@@ -205,6 +206,8 @@ function goodAnswer(
   const written: Record<ExposureDraftPart, string> = {
     [ExposureDraftPart.Explanation]:
       "Anyone on the internet could read the bucket of customers' email addresses, and its reads were not logged, so treat the data as read. GDPR may ask you to tell the supervisory authority.",
+    [ExposureDraftPart.OwnerNotice]:
+      "We hold your customers' names and email addresses for you, and the storage bucket that held them could be read by anyone on the internet. Its reads were not logged, so treat the data as read. GDPR asks us to tell you without undue delay. [Name of your contact at the data's owner].",
     [ExposureDraftPart.RegulatorNotice]:
       "[Company name] reports that a storage bucket holding customers' names and email addresses was open to anyone on the internet. Reads were not logged, so the data should be treated as read. [Measures taken].",
     [ExposureDraftPart.PeopleNotice]:
@@ -1124,6 +1127,15 @@ describe("who sees it: the case's readers who may read the store and its finding
           now: NOW,
         });
       },
+      () => {
+        return ExposureAssessmentDrafter.setDataHeldFor({
+          projectId: PROJECT_ID,
+          securityCaseId: new ObjectID(CASE_ID),
+          props: SECURITY_VIEWER,
+          forAnother: true,
+          now: NOW,
+        });
+      },
     ]) {
       const refusal: Error = await refusalOf(change);
 
@@ -1526,6 +1538,122 @@ describe("where the people live", () => {
   });
 });
 
+describe("whether the organization holds the data for another (#11427)", () => {
+  beforeEach(() => {
+    useTables({
+      cases: [caseRow({ exposureAssessment: startedAssessment() })],
+    });
+  });
+
+  async function setHeldFor(
+    forAnother: unknown,
+  ): Promise<DataSecurityExposureAssessmentResponse> {
+    return await ExposureAssessmentDrafter.setDataHeldFor({
+      projectId: PROJECT_ID,
+      securityCaseId: new ObjectID(CASE_ID),
+      props: OWNER,
+      forAnother,
+      now: NOW,
+    });
+  }
+
+  function ruleIds(
+    answer: DataSecurityExposureAssessmentResponse,
+  ): Array<string> {
+    return answer.view!.obligations.map(
+      (obligation: BreachObligation): string => {
+        return obligation.ruleId;
+      },
+    );
+  }
+
+  function uncoveredKinds(
+    answer: DataSecurityExposureAssessmentResponse,
+  ): Array<string> {
+    return answer.view!.uncovered.map((law: { kind: string }): string => {
+      return law.kind;
+    });
+  }
+
+  test("nobody said: the EU customers' processor notice is left out, and the card says what it waits on", async () => {
+    const answer: DataSecurityExposureAssessmentResponse = await read();
+
+    expect(answer.assessment!.dataHeldFor).toBeUndefined();
+    expect(answer.view!.holdsForAnother).toBeUndefined();
+    expect(ruleIds(answer)).not.toContain(BreachLawId.GdprProcessor);
+    expect(uncoveredKinds(answer)).toContain("DataHeldForAnother");
+  });
+
+  test("a person says it holds the data for another: GDPR's processor notice may apply, kept with who said it, and the timeline says so", async () => {
+    const answer: DataSecurityExposureAssessmentResponse =
+      await setHeldFor(true);
+
+    expect(answer.assessment!.dataHeldFor).toEqual({
+      forAnother: true,
+      saidAt: NOW.toISOString(),
+      saidByUserId: USER_ID.toString(),
+    });
+    expect(answer.view!.holdsForAnother).toBe(true);
+    expect(mayApply(answer.view!.obligations, true)).toContain(
+      BreachLawId.GdprProcessor,
+    );
+    expect(uncoveredKinds(answer)).not.toContain("DataHeldForAnother");
+    expect(answer.editors[USER_ID.toString()]).toBe("Alice Example");
+
+    // The case keeps the answer, and only the assessment changed.
+    const kept: StoredExposureAssessment = readStoredExposureAssessment(
+      tables.cases.updates[tables.cases.updates.length - 1]!.set[
+        "exposureAssessment"
+      ],
+    )!;
+
+    expect(kept.dataHeldFor?.forAnother).toBe(true);
+
+    const line: string = timelineLines()[0]!;
+
+    expect(line).toContain("holds the exposed data for another organization");
+    expect(line).toContain("notices owed to the data's owner");
+    expectNoPlantedValue(line);
+  });
+
+  test("a person says the data is the organization's own: no notice to an owner, and nothing waits on it", async () => {
+    const answer: DataSecurityExposureAssessmentResponse =
+      await setHeldFor(false);
+
+    expect(answer.assessment!.dataHeldFor!.forAnother).toBe(false);
+    expect(answer.view!.holdsForAnother).toBe(false);
+    expect(ruleIds(answer)).not.toContain(BreachLawId.GdprProcessor);
+    expect(uncoveredKinds(answer)).not.toContain("DataHeldForAnother");
+    expect(timelineLines()[0]).toContain("is the organization's own");
+  });
+
+  test("anything but true or false takes the answer back, and the timeline says it was taken back", async () => {
+    await setHeldFor(true);
+
+    for (const takenBack of [null, "yes", 1]) {
+      const answer: DataSecurityExposureAssessmentResponse =
+        await setHeldFor(takenBack);
+
+      expect(answer.assessment!.dataHeldFor).toBeUndefined();
+      expect(answer.view!.holdsForAnother).toBeUndefined();
+      expect(ruleIds(answer)).not.toContain(BreachLawId.GdprProcessor);
+    }
+
+    expect(timelineLines()[1]).toContain("took back the answer");
+  });
+
+  test("a case not assessed yet has no answer to keep", async () => {
+    useTables();
+
+    const refusal: Error = await refusalOf(() => {
+      return setHeldFor(true);
+    });
+
+    expect(refusal).toBeInstanceOf(BadDataException);
+    expect(refusal.message).toBe(NOT_ASSESSED_MESSAGE);
+  });
+});
+
 describe("OneUptime AI's write-up, when a person asks", () => {
   beforeEach(() => {
     useTables({
@@ -1592,6 +1720,123 @@ describe("OneUptime AI's write-up, when a person asks", () => {
     expect(line).toContain("Nothing was sent.");
     expect(line).not.toContain("[Company name]");
     expectNothingSent();
+  });
+
+  /*
+   * The notice to the data's owner (#11513): asked for once a person says
+   * the organization holds the data for another, with what it rests on.
+   */
+  async function sayHeldFor(forAnother: boolean | null): Promise<void> {
+    await ExposureAssessmentDrafter.setDataHeldFor({
+      projectId: PROJECT_ID,
+      securityCaseId: new ObjectID(CASE_ID),
+      props: OWNER,
+      forAnother,
+      now: NOW,
+    });
+  }
+
+  test("a person said the data is held for another: the notice to the data's owner is asked for too, told what it rests on, and kept (#11513)", async () => {
+    await sayHeldFor(true);
+
+    const facts: Array<ComplianceFact> = await factsNow();
+    const every: Array<ExposureDraftPart> = [
+      ExposureDraftPart.Explanation,
+      ExposureDraftPart.OwnerNotice,
+      ExposureDraftPart.RegulatorNotice,
+      ExposureDraftPart.PeopleNotice,
+      ExposureDraftPart.InternalSummary,
+    ];
+
+    answerOf = (): string => {
+      return goodAnswer(facts, every);
+    };
+
+    const answer: DataSecurityExposureAssessmentResponse =
+      await draftForPerson();
+
+    expect(writtenParts(promptAsked())).toEqual(every);
+    expect(
+      answer.assessment!.sections[ExposureDraftPart.OwnerNotice],
+    ).toMatchObject({
+      part: ExposureDraftPart.OwnerNotice,
+      source: ImpactAssessmentSectionSource.Drafted,
+    });
+    expect(kept()!.sections[ExposureDraftPart.OwnerNotice]).toBeDefined();
+    expect(answer.staleParts).toEqual([]);
+
+    // What it was told: that a person said so, and the processor's notice with its words.
+    const told: Array<JSONObject> = promptAsked().data[
+      "facts"
+    ] as unknown as Array<JSONObject>;
+
+    // Sent with what its kind of fact is, never its key.
+    expect(
+      told.find((fact: JSONObject): boolean => {
+        return fact["forAnother"] !== undefined;
+      }),
+    ).toEqual({
+      id: expect.any(String),
+      fact: COMPLIANCE_FACT_KIND_WORDS[ComplianceFactKind.DataHeldFor],
+      forAnother: true,
+    });
+    expect(
+      told.find((fact: JSONObject): boolean => {
+        return fact["ruleId"] === BreachLawId.GdprProcessor;
+      }),
+    ).toMatchObject({
+      toDataOwner: true,
+      deadlineWords: "Counted from when you became aware of the breach.",
+      note: expect.stringContaining("Article 33(3)"),
+    });
+    // The controller's own notice is told as before: nothing owed to an owner.
+    expect(
+      told.find((fact: JSONObject): boolean => {
+        return fact["ruleId"] === BreachLawId.GdprAuthority;
+      })!["toDataOwner"],
+    ).toBeUndefined();
+    expectNothingSent();
+  });
+
+  test("the data is the organization's own, or nobody said: the notice to the data's owner is never asked for, and one drafted before waits, never stale (#11513)", async () => {
+    await sayHeldFor(true);
+
+    const heldFacts: Array<ComplianceFact> = await factsNow();
+
+    answerOf = (): string => {
+      return goodAnswer(heldFacts, [
+        ExposureDraftPart.Explanation,
+        ExposureDraftPart.OwnerNotice,
+      ]);
+    };
+    await draftForPerson();
+    asked.mockClear();
+
+    for (const forAnother of [false, null]) {
+      await sayHeldFor(forAnother);
+
+      const facts: Array<ComplianceFact> = await factsNow();
+
+      answerOf = (): string => {
+        return goodAnswer(facts, [
+          ExposureDraftPart.Explanation,
+          ExposureDraftPart.OwnerNotice,
+        ]);
+      };
+
+      const answer: DataSecurityExposureAssessmentResponse =
+        await draftForPerson();
+
+      expect(writtenParts(promptAsked())).not.toContain(
+        ExposureDraftPart.OwnerNotice,
+      );
+      expect(answer.staleParts).not.toContain(ExposureDraftPart.OwnerNotice);
+      // The earlier draft is kept as it was, for when the answer comes back.
+      expect(
+        answer.assessment!.sections[ExposureDraftPart.OwnerNotice]!.markdown,
+      ).toContain("We hold your customers' names");
+      asked.mockClear();
+    }
   });
 
   test("a part with a number the facts do not hold is dropped; the rest are kept", async () => {

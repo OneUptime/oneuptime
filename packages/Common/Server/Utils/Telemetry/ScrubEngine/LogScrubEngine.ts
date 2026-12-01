@@ -15,8 +15,10 @@ import ScrubJsonTextUtil, {
   ScrubJsonTexts,
 } from "../../../../Utils/Telemetry/ScrubJsonText";
 import ScrubNestedValuesUtil, {
+  ScrubNestedOf,
   ScrubNestedValuesAllowance,
   ScrubNumberOf,
+  ScrubOfNestedValue,
 } from "../../../../Utils/Telemetry/ScrubNestedValues";
 import PatternWorkScope from "../../PatternWorkScope";
 import ScrubAction, {
@@ -27,8 +29,10 @@ import {
   CompiledScrubRule,
   isNamedKeysRule,
   isSensitiveKeysRule,
+  readsNumbersOfNamed,
   ScrubEngineRule,
 } from "./CompiledScrubRule";
+import { findSensitiveKeyNumbers } from "../../../../Utils/Telemetry/ScrubSensitiveKeyNumbers";
 import { countScrubbedValues, ScrubValueTally } from "./ScrubValueTally";
 
 /*
@@ -65,6 +69,13 @@ import { countScrubbedValues, ScrubValueTally } from "./ScrubValueTally";
 export interface LogScrubOptions {
   // Count the values each rule changed: ingest does, a proof does not.
   countValues?: boolean | undefined;
+  /*
+   * The version the values are counted under, for a record that keeps its
+   * version outside its attributes: a session's tags are counted under the
+   * session's app version (#11458), the version a fix watch reads sessions
+   * in. Read from the record's attributes otherwise.
+   */
+  serviceVersion?: string | undefined;
   /*
    * Told what the rules did to a line, for Security Events' user vault
    * (#10632): passed by ingest only for a batch whose logs Security Events
@@ -261,6 +272,8 @@ export default class LogScrubEngine {
         (text: string): string => {
           return ScrubJsonKeysUtil.hideUnderSensitiveKeys(text, rule);
         },
+        // A number Data Security finds sensitive data in, too (#11565).
+        findSensitiveKeyNumbers,
       );
 
       return;
@@ -291,6 +304,10 @@ export default class LogScrubEngine {
           },
           (): ((text: string) => string) => {
             return hideText;
+          },
+          // A list's or a map's numbers too: the whole value it names (#11500).
+          (): ScrubOfNestedValue => {
+            return { scrubText: hideText, scrubNumber: hideText };
           },
         );
 
@@ -334,7 +351,10 @@ export default class LogScrubEngine {
 
     /*
      * A number, only under a key that changes what the rule finds:
-     * 536221234 sent as a number under `customer.ssn` (#11383).
+     * 536221234 sent as a number under `customer.ssn` (#11383) - or one
+     * whose digits alone the rule's type's detectors find a value in, a
+     * card number under `payment.ref` (#11565); or in an attribute a Custom
+     * Regex rule names, which reads its values whole (readsNumbersOfNamed).
      */
     const scrubNumberOf: ScrubNumberOf = (
       key: string,
@@ -346,7 +366,7 @@ export default class LogScrubEngine {
         value,
       );
 
-      return regex === compiled.regex
+      return regex === compiled.regex && !readsNumbersOfNamed(compiled)
         ? null
         : (text: string): string => {
             return this.scrubString(
@@ -360,11 +380,49 @@ export default class LogScrubEngine {
           };
     };
 
+    /*
+     * A list or a map: its texts, and the numbers inside it a Phone Number
+     * or SSN rule finds beside their words or under the key that names
+     * them (#11500) - read once, as the key it is held under says.
+     */
+    const scrubNestedOf: ScrubNestedOf = (
+      key: string,
+      value: unknown,
+    ): ScrubOfNestedValue => {
+      const regex: ScrubRegExp = scrubRegExpUnderKey(
+        compiled.regex,
+        key,
+        value,
+      );
+      const scrubWith: (pattern: ScrubRegExp) => (text: string) => string = (
+        pattern: ScrubRegExp,
+      ): ((text: string) => string) => {
+        return (text: string): string => {
+          return this.scrubString(
+            text,
+            compiled,
+            data.jsonTexts,
+            data.tally,
+            data.recorder,
+            pattern,
+          );
+        };
+      };
+
+      return {
+        scrubText: scrubWith(regex),
+        scrubNumber: regex.numbersInside
+          ? scrubWith(regex.numbersInside)
+          : null,
+      };
+    };
+
     if (!compiled.keys) {
       ScrubNestedValuesUtil.scrubAttributeTextsUnderKeys(
         attributes,
         scrubTextOf,
         scrubNumberOf,
+        scrubNestedOf,
       );
       return;
     }
@@ -381,6 +439,7 @@ export default class LogScrubEngine {
         value,
         scrubTextOf,
         scrubNumberOf,
+        scrubNestedOf,
       );
 
       if (scrubbed !== value) {
@@ -497,6 +556,18 @@ export default class LogScrubEngine {
             allowance,
           )
         : new Set<string>();
+
+    if (heldAsText.size > 0) {
+      const attrs: JSONObject = logRow["attributes"] as JSONObject;
+
+      for (const key of heldAsText) {
+        const heldValue: unknown = attrs[key];
+
+        if (typeof heldValue === "string" && heldValue.length > 0) {
+          jsonTexts.rememberJson(heldValue);
+        }
+      }
+    }
 
     /*
      * The Sensitive Attribute Keys rules read the keys of a structured
@@ -624,6 +695,7 @@ export default class LogScrubEngine {
         signal: "log",
         projectId: compiledRules[0]?.rule.projectId,
         record: logRow,
+        serviceVersion: options?.serviceVersion,
       });
     }
 

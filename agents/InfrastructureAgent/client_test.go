@@ -262,6 +262,24 @@ func TestNewHTTPClientHasTheDeadline(t *testing.T) {
 			t.Errorf("Timeout = %v after requestTimeout was set to %v", got, testStallTimeout)
 		}
 	})
+
+	t.Run("reuses a single pooled client and transport across calls", func(t *testing.T) {
+		direct1 := newHTTPClient("")
+		direct2 := newHTTPClient("")
+		if direct1 != direct2 {
+			t.Errorf("expected newHTTPClient(\"\") to reuse pooled client, got %p and %p", direct1, direct2)
+		}
+
+		const proxy = "http://proxy-pool.invalid:3128"
+		proxied1 := newHTTPClient(proxy)
+		proxied2 := newHTTPClient(proxy)
+		if proxied1 != proxied2 {
+			t.Errorf("expected newHTTPClient(proxy) to reuse pooled client, got %p and %p", proxied1, proxied2)
+		}
+		if proxied1.Transport != proxied2.Transport {
+			t.Errorf("expected newHTTPClient(proxy) to reuse pooled transport, got %p and %p", proxied1.Transport, proxied2.Transport)
+		}
+	})
 }
 
 // requestsWithoutTheDeadline returns where file makes an http.Client without

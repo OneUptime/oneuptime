@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: nessun dato, {{total}} incidenti",
     "dayLabelMonitoringOff": "{{date}}: non monitorato",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: non monitorato, {{total}} incidenti",
+    "dayLabelPausedByIncident": "{{date}}: in pausa a causa di un incidente",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: in pausa a causa di un incidente, {{total}} incidenti",
+    "dayLabelPausedForMaintenance": "{{date}}: in pausa per manutenzione programmata",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: in pausa per manutenzione programmata, {{total}} incidenti",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: in pausa a causa di un incidente e per manutenzione programmata",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: in pausa a causa di un incidente e per manutenzione programmata, {{total}} incidenti",
     "uptime": "Disponibilità",
     "noMonitoringData": "Nessun dato di monitoraggio per questo giorno",
     "monitoringOffOnThisDay": "Non monitorato in questo giorno",
     "monitoringOffFor": "Non monitorato per {{duration}}",
+    "pausedByIncidentOnThisDay": "In pausa a causa di un incidente in questo giorno",
+    "pausedForMaintenanceOnThisDay": "In pausa per manutenzione programmata in questo giorno",
+    "pausedByIncidentAndMaintenanceOnThisDay": "In pausa a causa di un incidente e per manutenzione programmata in questo giorno",
+    "pausedByIncidentFor": "In pausa per {{duration}} a causa di un incidente",
+    "pausedForMaintenanceFor": "In pausa per {{duration}} per manutenzione programmata",
+    "pausedByIncidentAndMaintenanceFor": "In pausa per {{duration}} a causa di un incidente e per manutenzione programmata",
     "incidents": "Incidenti",
     "noIncidents": "Nessun incidente",
     "noIncidentsDescription": "Nessun incidente è stato segnalato in questo giorno.",
@@ -125,7 +137,16 @@
     "declaredAtTime": "Dichiarato il {{time}}",
     "report": "Rapporto sull'incidente",
     "notFound": "Controlla il link o apri la scheda Incidenti di questa pagina.",
-    "notFoundTitle": "Incidente non trovato"
+    "notFoundTitle": "Incidente non trovato",
+    "searchLabel": "Cerca incidenti",
+    "searchPlaceholder": "Cerca incidenti",
+    "filterByResourceLabel": "Filtra per risorsa",
+    "allResources": "Tutte le risorse",
+    "clearFilters": "Cancella filtri",
+    "noMatchingTitle": "Nessun incidente corrispondente",
+    "noMatchingDescription": "Prova a modificare la ricerca o il filtro delle risorse.",
+    "loadOlder": "Carica incidenti meno recenti",
+    "showingCount": "Visualizzati {{shown}} di {{total}}"
   },
   "announcements": {
     "title": "Annunci",
@@ -187,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "Iscriviti via e-mail",
@@ -238,7 +260,9 @@
       "description": "Tutti i nostri aggiornamenti saranno inviati come richieste JSON POST a questo URL webhook.",
       "webhookUrl": "URL del webhook",
       "webhookUrlDescription": "A ogni evento della pagina di stato verrà inviata una richiesta JSON POST a questo URL.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Inserisci l’URL webhook con cui ti sei iscritto",
+      "manageDescription": "Invieremo un link per gestire l’iscrizione a questo URL webhook."
     },
     "resources": {
       "all": "Iscriviti a tutte le risorse",
@@ -267,7 +291,10 @@
       "title": "Conferma iscrizione",
       "success": "Iscrizione confermata con successo",
       "linkNotValid": "Questo link per confermare la tua iscrizione è scaduto o non è valido. Un link funziona per 24 ore dall'invio. Per riceverne uno nuovo, iscriviti di nuovo.",
-      "subscribeAgain": "Iscriviti di nuovo"
+      "subscribeAgain": "Iscriviti di nuovo",
+      "successTitle": "Iscrizione confermata",
+      "returnToStatusPage": "Torna alla pagina di stato",
+      "managePreferences": "Gestisci preferenze"
     },
     "unsubscribe": {
       "title": "Annulla iscrizione",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Offerto da OneUptime"
+    "poweredBy": "Offerto da OneUptime",
+    "rssFeed": "Feed RSS"
   },
   "statusNames": {
     "identified": "Identificato",

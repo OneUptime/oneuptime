@@ -24,6 +24,7 @@ Klicken Sie oben rechts im Dashboard auf Ihr Bild.
 | Eintrag | Was er tut |
 | --- | --- |
 | **Benutzerprofil** | Öffnet **Benutzerprofil**: Ihren Namen, Ihre E-Mail-Adresse, Zeitzone, Sprache, Ihr Bild und die Sicherheit Ihrer Anmeldung. |
+| **Meine Benachrichtigungen & Bereitschaft** | Öffnet **Benutzereinstellungen** für das aktuelle Projekt: wie OneUptime Sie erreicht und wann Sie alarmiert werden. |
 | **Admin-Dashboard** | Öffnet das Admin-Dashboard. Nur Master-Admins einer selbst gehosteten Installation sehen ihn. |
 | **Design** | Legt das Design des Dashboards fest: **Hell**, **Dunkel** oder **System**, das hell oder dunkel ist, je nachdem, wie Ihr Gerät eingestellt ist. |
 | **Abmelden** | Meldet Sie ab, sofort auf jedem OneUptime-Server. Wo Ihr Administrator es eingerichtet hat, meldet es Sie auch bei Ihrem Identitätsanbieter ab. |
@@ -44,6 +45,7 @@ Klicken Sie auf **Benutzer bearbeiten** und ändern Sie, was Sie brauchen:
 - **E-Mail**: die Adresse, mit der Sie sich anmelden. Wenn Sie sie ändern, sendet OneUptime einen Link an die neue Adresse, und Ihre Adresse ändert sich, sobald Sie ihn öffnen. Bis dahin melden Sie sich mit der bisherigen an, und **Änderung abbrechen** beendet die Änderung. Die eigene Adresse eines Master-Admins ändert sich sofort. Läuft der Link ab, sendet **Link erneut senden** einen neuen. Sobald sich Ihre Adresse ändert, sendet OneUptime eine E-Mail an die bisherige Adresse.
 - **Vollständiger Name**: der Name, den Ihr Team überall in OneUptime sieht.
 - **Zeitzone**: die Zeitzone, in der das Dashboard Zeiten anzeigt und liest, und die für die Zeiten in Benachrichtigungen an Sie verwendet wird.
+- **Zeitformat**: **12 Stunden** (5:14 PM) oder **24 Stunden** (17:14), für jede Zeit, die das Dashboard anzeigt, auch in seinen Diagrammen, und für die Zeiten in Benachrichtigungen an Sie. **Automatisch (aus Ihrem Browser)**, die Voreinstellung, folgt im Dashboard Ihrem Browser, und Benachrichtigungen verwenden dann das 12-Stunden-Format, außer den beiden, die ihre Zeiten schon immer im 24-Stunden-Format geschrieben haben: der Erinnerung an eine Bereitschaftsschicht und der Benachrichtigung, dass ein Schritt eines Sicherheitsfalls nicht mehr hält.
 - **Sprache**: die Sprache des Dashboards in jedem Browser, in dem Sie sich anmelden, und Ihrer Bereitschaftsalarme. Ohne Auswahl sind Ihre Alarme auf Englisch, und das Dashboard folgt Ihrem Browser.
 
 Klicken Sie auf **Änderungen speichern**.

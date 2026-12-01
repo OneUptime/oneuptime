@@ -366,11 +366,7 @@ function setupIngest(
     jest
       .spyOn(TraceScrubRuleService, "loadScrubRules")
       .mockResolvedValue(compileRules("traces", rules) as never);
-    countRecordsAt(
-      OtelTracesIngestService,
-      "buildSpanEvaluationRow",
-      msPerRecord,
-    );
+    countRecordsAt(OtelTracesIngestService, "buildSpanRow", msPerRecord);
   } else {
     jest.spyOn(service, "runBatchHostEnrichment").mockResolvedValue(undefined);
     jest

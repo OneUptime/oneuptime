@@ -6,16 +6,24 @@
       "Choisissez-en un ou plusieurs, et Accueil prépare vos premières étapes en fonction. Vous pourrez changer cela plus tard.",
       "Savoir quand mon site web ou mon API est en panne",
       "OneUptime le surveille 24 h/24 et vous prévient dès qu'il tombe en panne.",
+      "Environ 8 minutes",
       "Alerter la bonne personne quand quelque chose tombe en panne",
       "La personne d'astreinte est alertée, et l'alerte va plus loin si personne ne répond.",
+      "Environ 9 minutes",
       "Informer mes clients avec une page de statut",
       "Une page publique montre à vos clients ce qui fonctionne, ce qui est en panne et ce qui est prévu.",
+      "Environ 6 minutes",
       "Voir mes logs, métriques et traces",
       "Votre application les envoie avec OpenTelemetry, et vous les explorez et recevez des alertes ici.",
+      "Environ 10 minutes",
       "Surveiller mes serveurs, Kubernetes ou le cloud",
       "Voyez l'état de chaque serveur, cluster et compte cloud au même endroit.",
+      "Environ 5 minutes",
       "Je viens d'un autre outil",
       "Importez vos plannings, politiques d'escalade et moniteurs depuis l'outil que vous utilisez aujourd'hui.",
+      "Environ 15 minutes",
+      "Centrer le menu sur ces objectifs",
+      "Tous les autres produits restent accessibles en un clic dans « Plus de produits » et Rechercher.",
       "2 étapes à configurer",
       "·",
       "Environ 8 minutes",
@@ -37,11 +45,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Je regarde simplement",
       "button: Continuer"
     ],
     "width": 950,
-    "height": 841
+    "height": 1021
   },
   "home-goal-paging": {
     "text": [
@@ -50,16 +59,24 @@
       "Choisissez-en un ou plusieurs, et Accueil prépare vos premières étapes en fonction. Vous pourrez changer cela plus tard.",
       "Savoir quand mon site web ou mon API est en panne",
       "OneUptime le surveille 24 h/24 et vous prévient dès qu'il tombe en panne.",
+      "Environ 8 minutes",
       "Alerter la bonne personne quand quelque chose tombe en panne",
       "La personne d'astreinte est alertée, et l'alerte va plus loin si personne ne répond.",
+      "Environ 9 minutes",
       "Informer mes clients avec une page de statut",
       "Une page publique montre à vos clients ce qui fonctionne, ce qui est en panne et ce qui est prévu.",
+      "Environ 6 minutes",
       "Voir mes logs, métriques et traces",
       "Votre application les envoie avec OpenTelemetry, et vous les explorez et recevez des alertes ici.",
+      "Environ 10 minutes",
       "Surveiller mes serveurs, Kubernetes ou le cloud",
       "Voyez l'état de chaque serveur, cluster et compte cloud au même endroit.",
+      "Environ 5 minutes",
       "Je viens d'un autre outil",
       "Importez vos plannings, politiques d'escalade et moniteurs depuis l'outil que vous utilisez aujourd'hui.",
+      "Environ 15 minutes",
+      "Centrer le menu sur ces objectifs",
+      "Tous les autres produits restent accessibles en un clic dans « Plus de produits » et Rechercher.",
       "3 étapes à configurer",
       "·",
       "Environ 9 minutes",
@@ -81,11 +98,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Je regarde simplement",
       "button: Continuer"
     ],
     "width": 950,
-    "height": 841
+    "height": 1021
   },
   "home-goal-status-page": {
     "text": [
@@ -94,16 +112,24 @@
       "Choisissez-en un ou plusieurs, et Accueil prépare vos premières étapes en fonction. Vous pourrez changer cela plus tard.",
       "Savoir quand mon site web ou mon API est en panne",
       "OneUptime le surveille 24 h/24 et vous prévient dès qu'il tombe en panne.",
+      "Environ 8 minutes",
       "Alerter la bonne personne quand quelque chose tombe en panne",
       "La personne d'astreinte est alertée, et l'alerte va plus loin si personne ne répond.",
+      "Environ 9 minutes",
       "Informer mes clients avec une page de statut",
       "Une page publique montre à vos clients ce qui fonctionne, ce qui est en panne et ce qui est prévu.",
+      "Environ 6 minutes",
       "Voir mes logs, métriques et traces",
       "Votre application les envoie avec OpenTelemetry, et vous les explorez et recevez des alertes ici.",
+      "Environ 10 minutes",
       "Surveiller mes serveurs, Kubernetes ou le cloud",
       "Voyez l'état de chaque serveur, cluster et compte cloud au même endroit.",
+      "Environ 5 minutes",
       "Je viens d'un autre outil",
       "Importez vos plannings, politiques d'escalade et moniteurs depuis l'outil que vous utilisez aujourd'hui.",
+      "Environ 15 minutes",
+      "Centrer le menu sur ces objectifs",
+      "Tous les autres produits restent accessibles en un clic dans « Plus de produits » et Rechercher.",
       "2 étapes à configurer",
       "·",
       "Environ 6 minutes",
@@ -125,11 +151,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Je regarde simplement",
       "button: Continuer"
     ],
     "width": 950,
-    "height": 841
+    "height": 1021
   },
   "home-goals-three": {
     "text": [
@@ -138,16 +165,24 @@
       "Choisissez-en un ou plusieurs, et Accueil prépare vos premières étapes en fonction. Vous pourrez changer cela plus tard.",
       "Savoir quand mon site web ou mon API est en panne",
       "OneUptime le surveille 24 h/24 et vous prévient dès qu'il tombe en panne.",
+      "Environ 8 minutes",
       "Alerter la bonne personne quand quelque chose tombe en panne",
       "La personne d'astreinte est alertée, et l'alerte va plus loin si personne ne répond.",
+      "Environ 9 minutes",
       "Informer mes clients avec une page de statut",
       "Une page publique montre à vos clients ce qui fonctionne, ce qui est en panne et ce qui est prévu.",
+      "Environ 6 minutes",
       "Voir mes logs, métriques et traces",
       "Votre application les envoie avec OpenTelemetry, et vous les explorez et recevez des alertes ici.",
+      "Environ 10 minutes",
       "Surveiller mes serveurs, Kubernetes ou le cloud",
       "Voyez l'état de chaque serveur, cluster et compte cloud au même endroit.",
+      "Environ 5 minutes",
       "Je viens d'un autre outil",
       "Importez vos plannings, politiques d'escalade et moniteurs depuis l'outil que vous utilisez aujourd'hui.",
+      "Environ 15 minutes",
+      "Centrer le menu sur ces objectifs",
+      "Tous les autres produits restent accessibles en un clic dans « Plus de produits » et Rechercher.",
       "4 étapes à configurer",
       "·",
       "Environ 12 minutes",
@@ -169,11 +204,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Je regarde simplement",
       "button: Continuer"
     ],
     "width": 950,
-    "height": 841
+    "height": 1021
   },
   "website-down-address": {
     "text": [
@@ -195,8 +231,8 @@
       "button: Lancer la vérification",
       "link: Plus de types de moniteurs"
     ],
-    "width": 768,
-    "height": 298
+    "width": 784,
+    "height": 335
   },
   "website-down-who": {
     "text": [
@@ -217,8 +253,8 @@
       "button: politique d'astreinte",
       "button: Enregistrer et continuer"
     ],
-    "width": 768,
-    "height": 302
+    "width": 784,
+    "height": 339
   },
   "website-down-test": {
     "text": [
@@ -250,7 +286,8 @@
       "L'afficher sur une page de statut",
       "Être alerté par SMS ou par appel téléphonique",
       "Ouvrir le moniteur",
-      "Vérifier une autre adresse"
+      "Vérifier une autre adresse",
+      "Retour à la configuration"
     ],
     "outline": [
       "heading: acme-commerce.example est configuré",
@@ -258,10 +295,11 @@
       "link: L'afficher sur une page de statut",
       "link: Être alerté par SMS ou par appel téléphonique",
       "link: Ouvrir le moniteur",
-      "button: Vérifier une autre adresse"
+      "button: Vérifier une autre adresse",
+      "link: Retour à la configuration"
     ],
-    "width": 768,
-    "height": 531
+    "width": 784,
+    "height": 606
   },
   "paging-reach-you": {
     "text": [
@@ -347,8 +385,8 @@
       "button: Inviter par e-mail",
       "button: Enregistrer et continuer"
     ],
-    "width": 768,
-    "height": 342
+    "width": 784,
+    "height": 379
   },
   "paging-no-answer": {
     "text": [
@@ -411,7 +449,8 @@
       "N'alerter qu'aux heures ouvrées pour les incidents moins urgents",
       "Voir qui peut être alerté",
       "Ouvrir la politique d'astreinte",
-      "Configurer une autre politique"
+      "Configurer une autre politique",
+      "Retour à la configuration"
     ],
     "outline": [
       "heading: L'alerte est configurée",
@@ -421,10 +460,11 @@
       "link: N'alerter qu'aux heures ouvrées pour les incidents moins urgents",
       "link: Voir qui peut être alerté",
       "link: Ouvrir la politique d'astreinte",
-      "button: Configurer une autre politique"
+      "button: Configurer une autre politique",
+      "link: Retour à la configuration"
     ],
-    "width": 768,
-    "height": 502
+    "width": 784,
+    "height": 571
   },
   "status-page-pick": {
     "text": [
@@ -497,7 +537,8 @@
       "Planifier une maintenance",
       "Ajoutez le statut à votre site web",
       "Ouvrir les paramètres de cette page de statut",
-      "Configurer une autre page de statut"
+      "Configurer une autre page de statut",
+      "Retour à la configuration"
     ],
     "outline": [
       "heading: « Statut Acme Commerce » est en ligne",
@@ -512,10 +553,11 @@
       "link: Planifier une maintenance",
       "link: Ajoutez le statut à votre site web",
       "link: Ouvrir les paramètres de cette page de statut",
-      "button: Configurer une autre page de statut"
+      "button: Configurer une autre page de statut",
+      "link: Retour à la configuration"
     ],
-    "width": 768,
-    "height": 702
+    "width": 784,
+    "height": 744
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -576,6 +618,7 @@
       "Rechercher…",
       "/",
       "/",
+      "Filtre",
       "Créer une clé d'ingestion",
       "Ces clés sont utilisées pour ingérer les données de télémétrie comme les Journaux, les Traces et les Métriques de votre projet.",
       "Sélectionner tous les éléments",
@@ -620,6 +663,7 @@
       "button: Clés d'ingestion",
       "button: Ouvrir la recherche",
       "field text: Rechercher : clés d'ingestion par nom, description…",
+      "button: Filtre",
       "button: Créer une clé d'ingestion",
       "button: Plus d'options",
       "field checkbox: Sélectionner tous les éléments",
@@ -706,6 +750,7 @@
       "SEV-2",
       "Checkout API p95 latency above 2s",
       "Résoudre",
+      "Publier une mise à jour",
       "Created",
       "Pris en compte",
       "Résolu",
@@ -728,6 +773,7 @@
     "outline": [
       "heading: Checkout API p95 latency above 2s",
       "button: Résoudre",
+      "button: Publier une mise à jour",
       "button: Réattribuer le rôle Responsable d'incident de Maya Chen",
       "button: Ajouter Ajouter des propriétaires",
       "link: Checkout API p95 latency",

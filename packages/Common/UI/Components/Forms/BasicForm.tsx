@@ -131,10 +131,9 @@ export interface BasicFormHandle {
    */
   goToNextStep: () => void;
   /*
-   * The form's action, which a stepped form offers on its last step only
-   * (Utils/SteppedFormFooter.ts): validates every step and submits. A field
-   * that fails sends the user to the first step it is on, with its error
-   * showing. On a form without steps it validates the form and submits.
+   * The form's action: validates every step and submits. A field that fails
+   * sends the user to the first step it is on, with its error showing. On a
+   * form without steps it validates the form and submits.
    */
   submitAllSteps: () => void;
 }
@@ -174,10 +173,16 @@ export interface BaseComponentProps<T> {
   onFormStepChange?: undefined | ((stepId: string) => void);
   /*
    * Whether the step on screen is the last one. A host that draws its own
-   * buttons (hideSubmitButton) offers the form's action there only, and a
-   * plain Next on every other step (Utils/SteppedFormFooter.ts).
+   * buttons (hideSubmitButton) offers the form's action on the last step only,
+   * and a plain Next on every other step (Utils/SteppedFormFooter.ts).
    */
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
+  /*
+   * Reported when the reader modifies a field value (true) or after a save
+   * completes cleanly (false). Modal hosts use this to confirm before
+   * discarding unsaved edits.
+   */
+  onDirtyChange?: undefined | ((isDirty: boolean) => void);
   onFormValidationErrorChanged?: ((hasError: boolean) => void) | undefined;
   showSubmitButtonOnlyIfSomethingChanged?: boolean | undefined;
   summary?: FormSummaryConfig | undefined;
@@ -256,6 +261,39 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
      * change the reader would lose to a reload.
      */
     const hasReaderActed: MutableRefObject<boolean> = useRef<boolean>(false);
+
+    const isDirtyRef: MutableRefObject<boolean> = useRef<boolean>(false);
+    const onDirtyChangeRef: MutableRefObject<
+      ((isDirty: boolean) => void) | undefined
+    > = useRef<((isDirty: boolean) => void) | undefined>(props.onDirtyChange);
+    onDirtyChangeRef.current = props.onDirtyChange;
+
+    const setDirtyState: (nextDirty: boolean) => void = (
+      nextDirty: boolean,
+    ): void => {
+      if (isDirtyRef.current === nextDirty) {
+        return;
+      }
+
+      isDirtyRef.current = nextDirty;
+      onDirtyChangeRef.current?.(nextDirty);
+    };
+
+    /*
+     * When the form unmounts while its host modal stays open (for example when
+     * BasicFormModal swaps the form out for a loading skeleton or ModelFormModal
+     * replaces it with a load error), its unsaved edits are gone; clear dirty
+     * state so the host modal does not prompt to discard changes from an
+     * unmounted form.
+     */
+    useEffect(() => {
+      return () => {
+        if (isDirtyRef.current) {
+          isDirtyRef.current = false;
+          onDirtyChangeRef.current?.(false);
+        }
+      };
+    }, []);
 
     const noteReaderActed: () => void = (): void => {
       hasReaderActed.current = true;
@@ -901,6 +939,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
        */
       if (hasReaderActed.current && !Object.is(previousValue, value)) {
         UnsavedChanges.noteChange(formRootRef.current);
+        setDirtyState(true);
       }
 
       // What the server said of the field was said of what it held before.
@@ -1078,6 +1117,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         UnsavedChanges.markSaved(formRootRef.current);
         // Saved: what the form is handed next is not the reader's yet.
         hasReaderActed.current = false;
+        setDirtyState(false);
       });
     };
 
@@ -1099,7 +1139,14 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         refCurrentValue.current,
       );
 
-      isSubmitting.current = true;
+      /*
+       * Only a submit locks out initial-value seeding: clicking Next walks
+       * to another step and must not stop defaults on later steps from
+       * filling in if Next is pressed before the initial effect has run.
+       */
+      if (data.submitOnLastStep) {
+        isSubmitting.current = true;
+      }
 
       if (Object.keys(validationErrors).length > 0) {
         // errors on form, do not submit.
@@ -1489,6 +1536,8 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         onPointerDownCapture={noteReaderActed}
         onKeyDownCapture={noteReaderActed}
         onClickCapture={noteReaderActed}
+        onInputCapture={noteReaderActed}
+        onChangeCapture={noteReaderActed}
       >
         <div className="col-lg-1">
           <div>

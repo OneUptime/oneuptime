@@ -305,7 +305,7 @@ describe("MonitorAutoResolveTemplates.ofCriteriaRemoved", () => {
     });
   });
 
-  test("leaves out a criteria after keeps by its id, in any step: it goes on resolving its own records", () => {
+  test("leaves out a criteria after keeps by its id, in any step: what the write took out of it is ofTemplatesRemoved's", () => {
     expect(
       MonitorAutoResolveTemplates.ofCriteriaRemoved({
         before: before,
@@ -352,5 +352,344 @@ describe("MonitorAutoResolveTemplates.ofCriteriaRemoved", () => {
       offline: ["offline-incident"],
       slow: ["slow-incident"],
     });
+  });
+});
+
+/*
+ * WHAT A WRITE TOOK OUT OF THE CRITERIA IT KEPT (#11540). A write that keeps
+ * a criteria by its id but takes out of it the incident or alert that opened
+ * a record leaves the record with nothing to resolve it, as a removed
+ * criteria does: a check resolves only by the templates the criteria has
+ * now. A record is its criteria's while a template of it is still matched to
+ * it, as a check matches it to open no second one - an incident by the
+ * template it names, an alert (and an incident that names none) by any
+ * template of its kind in the criteria.
+ */
+describe("MonitorAutoResolveTemplates.ofTemplatesRemoved", () => {
+  test("lists an incident template the write took out of a criteria it kept, and keeps the one it left", () => {
+    expect(
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: steps([
+          criteria({
+            id: "offline",
+            incidents: [
+              { id: "page-on-call", autoResolve: true },
+              { id: "tell-the-team", autoResolve: true },
+            ],
+          }),
+        ]),
+        after: steps([
+          criteria({
+            id: "offline",
+            incidents: [{ id: "tell-the-team", autoResolve: true }],
+          }),
+        ]),
+      }),
+    ).toEqual({
+      incidents: { offline: ["page-on-call"] },
+      alerts: {},
+      incidentsNamingNoTemplate: {},
+    });
+  });
+
+  test("a template the write keeps with Auto Resolve turned off is left to a person: nothing is listed", () => {
+    const removed: MonitorAutoResolveTemplateIds =
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: steps([
+          criteria({
+            id: "offline",
+            incidents: [{ id: "offline-incident", autoResolve: true }],
+            alerts: [{ id: "offline-alert", autoResolve: true }],
+          }),
+        ]),
+        after: steps([
+          criteria({
+            id: "offline",
+            incidents: [{ id: "offline-incident", autoResolve: false }],
+            alerts: [{ id: "offline-alert", autoResolve: false }],
+          }),
+        ]),
+      });
+
+    expect(MonitorAutoResolveTemplates.isEmpty(removed)).toBe(true);
+    expect(removed.incidentsNamingNoTemplate).toEqual({});
+  });
+
+  test("a template put in place of the one taken out does not take its incidents over: they name the one that is gone", () => {
+    expect(
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: steps([
+          criteria({
+            id: "offline",
+            incidents: [{ id: "old-incident", autoResolve: true }],
+          }),
+        ]),
+        after: steps([
+          criteria({
+            id: "offline",
+            incidents: [{ id: "new-incident", autoResolve: true }],
+          }),
+        ]),
+      }),
+    ).toEqual({
+      incidents: { offline: ["old-incident"] },
+      alerts: {},
+      // The criteria still has an incident: one that names none is its.
+      incidentsNamingNoTemplate: {},
+    });
+  });
+
+  test("an incident that names no template is matched apart, and only once its criteria has no incident left", () => {
+    const allTakenOut: MonitorAutoResolveTemplateIds =
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: steps([
+          criteria({
+            id: "offline",
+            incidents: [
+              { id: "first", autoResolve: true },
+              { id: "second", autoResolve: true },
+            ],
+          }),
+        ]),
+        after: steps([criteria({ id: "offline" })]),
+      });
+
+    expect(allTakenOut).toEqual({
+      incidents: { offline: ["first", "second"] },
+      alerts: {},
+      incidentsNamingNoTemplate: { offline: ["first", "second"] },
+    });
+
+    const oneLeft: MonitorAutoResolveTemplateIds =
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: steps([
+          criteria({
+            id: "offline",
+            incidents: [
+              { id: "first", autoResolve: true },
+              { id: "second", autoResolve: true },
+            ],
+          }),
+        ]),
+        after: steps([
+          criteria({
+            id: "offline",
+            incidents: [{ id: "second", autoResolve: false }],
+          }),
+        ]),
+      });
+
+    expect(oneLeft).toEqual({
+      incidents: { offline: ["first"] },
+      alerts: {},
+      incidentsNamingNoTemplate: {},
+    });
+  });
+
+  test("an alert is its criteria's while the criteria has any alert, whatever that one resolves: listed only once it has none", () => {
+    const before: MonitorSteps = steps([
+      criteria({
+        id: "offline",
+        alerts: [
+          { id: "page", autoResolve: true },
+          { id: "log", autoResolve: false },
+        ],
+      }),
+    ]);
+
+    // The by-hand alert is left: a check matches the open alert to it.
+    expect(
+      MonitorAutoResolveTemplates.isEmpty(
+        MonitorAutoResolveTemplates.ofTemplatesRemoved({
+          before: before,
+          after: steps([
+            criteria({
+              id: "offline",
+              alerts: [{ id: "log", autoResolve: false }],
+            }),
+          ]),
+        }),
+      ),
+    ).toBe(true);
+
+    // One that resolves on its own put in its place: a check resolves it.
+    expect(
+      MonitorAutoResolveTemplates.isEmpty(
+        MonitorAutoResolveTemplates.ofTemplatesRemoved({
+          before: before,
+          after: steps([
+            criteria({
+              id: "offline",
+              alerts: [{ id: "replacement", autoResolve: true }],
+            }),
+          ]),
+        }),
+      ),
+    ).toBe(true);
+
+    // None left: nothing can resolve the criteria's alerts any more.
+    expect(
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: before,
+        after: steps([criteria({ id: "offline" })]),
+      }),
+    ).toEqual({
+      incidents: {},
+      alerts: { offline: ["page"] },
+      incidentsNamingNoTemplate: {},
+    });
+  });
+
+  test("a criteria the write took off is ofCriteriaRemoved's, and a criteria with no id is nobody's", () => {
+    const before: MonitorSteps = steps([
+      criteria({
+        id: "gone",
+        incidents: [{ id: "gone-incident", autoResolve: true }],
+        alerts: [{ id: "gone-alert", autoResolve: true }],
+      }),
+      criteria({
+        incidents: [{ id: "no-criteria-id", autoResolve: true }],
+      }),
+      criteria({
+        id: "kept",
+        incidents: [{ id: "kept-incident", autoResolve: true }],
+      }),
+    ]);
+    const after: MonitorSteps = steps([
+      criteria({ id: "kept" }),
+      criteria({
+        incidents: [{ id: "no-criteria-id", autoResolve: true }],
+      }),
+    ]);
+
+    expect(
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: before,
+        after: after,
+      }),
+    ).toEqual({
+      incidents: { kept: ["kept-incident"] },
+      alerts: {},
+      incidentsNamingNoTemplate: { kept: ["kept-incident"] },
+    });
+
+    expect(
+      MonitorAutoResolveTemplates.ofCriteriaRemoved({
+        before: before,
+        after: after,
+      }),
+    ).toEqual({
+      incidents: { gone: ["gone-incident"] },
+      alerts: { gone: ["gone-alert"] },
+    });
+  });
+
+  test("a template with no id is taken out only once the kept criteria has no template of its kind: what it opened names none", () => {
+    const before: MonitorSteps = steps([
+      criteria({
+        id: "offline",
+        incidents: [{ autoResolve: true }],
+      }),
+    ]);
+
+    expect(
+      MonitorAutoResolveTemplates.isEmpty(
+        MonitorAutoResolveTemplates.ofTemplatesRemoved({
+          before: before,
+          // The server gave the template an id: the same incident, matched by it.
+          after: steps([
+            criteria({
+              id: "offline",
+              incidents: [{ id: "given-an-id", autoResolve: true }],
+            }),
+          ]),
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: before,
+        after: steps([criteria({ id: "offline" })]),
+      }).incidents,
+    ).toEqual({ offline: [undefined] });
+  });
+
+  test("a criteria on two steps keeps a template either step keeps", () => {
+    expect(
+      MonitorAutoResolveTemplates.ofTemplatesRemoved({
+        before: steps(
+          [
+            criteria({
+              id: "offline",
+              incidents: [{ id: "first-step", autoResolve: true }],
+            }),
+          ],
+          [
+            criteria({
+              id: "offline",
+              incidents: [{ id: "second-step", autoResolve: true }],
+            }),
+          ],
+        ),
+        after: steps(
+          [criteria({ id: "offline" })],
+          [
+            criteria({
+              id: "offline",
+              incidents: [{ id: "first-step", autoResolve: true }],
+            }),
+          ],
+        ),
+      }),
+    ).toEqual({
+      incidents: { offline: ["second-step"] },
+      alerts: {},
+      incidentsNamingNoTemplate: {},
+    });
+  });
+
+  test("is empty for a write that keeps every template - Terraform resending the steps - or when nothing resolved on its own", () => {
+    const before: MonitorSteps = steps([
+      criteria({
+        id: "offline",
+        incidents: [{ id: "offline-incident", autoResolve: true }],
+        alerts: [{ id: "offline-alert", autoResolve: true }],
+      }),
+    ]);
+
+    expect(
+      MonitorAutoResolveTemplates.isEmpty(
+        MonitorAutoResolveTemplates.ofTemplatesRemoved({
+          before: before,
+          after: before,
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      MonitorAutoResolveTemplates.isEmpty(
+        MonitorAutoResolveTemplates.ofTemplatesRemoved({
+          before: steps([
+            criteria({
+              id: "by-hand",
+              incidents: [{ id: "by-hand-incident" }],
+              alerts: [{ id: "by-hand-alert", autoResolve: false }],
+            }),
+          ]),
+          after: steps([criteria({ id: "by-hand" })]),
+        }),
+      ),
+    ).toBe(true);
+
+    // Nothing kept: every criteria is ofCriteriaRemoved's.
+    expect(
+      MonitorAutoResolveTemplates.isEmpty(
+        MonitorAutoResolveTemplates.ofTemplatesRemoved({
+          before: before,
+          after: null,
+        }),
+      ),
+    ).toBe(true);
   });
 });

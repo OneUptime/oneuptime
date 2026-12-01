@@ -1,11 +1,11 @@
 # 위협 인텔리전스(STIX/TAXII)
 
-위협 인텔리전스 피드는 알려진 악성 IP 주소, 도메인, URL, 이메일 주소, 파일 해시를 OneUptime으로 가져와, 여러분의 [보안 이벤트](/docs/telemetry/security-events) 가 그중 하나를 언급하면 알려 줍니다. 피드는 소스 하나를 읽습니다. OneUptime이 클릭 한 번으로 추가하는 무료 목록처럼 https 주소에 있는 지표 목록, 직접 운영하는 MISP, OpenCTI, OpenTAXII 서버나 공급자의 STIX 2.1 지표를 담은 TAXII 2.1 컬렉션, 또는 Google SecOps가 여러분의 이벤트에서 찾은 지표입니다.
+위협 인텔리전스 피드는 알려진 악성 IP 주소와 주소 범위, 도메인, URL, 이메일 주소, 파일 해시를 OneUptime으로 가져와, 여러분의 [보안 이벤트](/docs/telemetry/security-events) 가 그중 하나를 언급하면 알려 줍니다. 피드는 소스 하나를 읽습니다. OneUptime이 클릭 한 번으로 추가하는 무료 목록처럼 https 주소에 있는 지표 목록, 직접 운영하는 MISP, OpenCTI, OpenTAXII 서버나 공급자의 STIX 2.1 지표를 담은 TAXII 2.1 컬렉션, Google SecOps가 여러분의 이벤트에서 찾은 지표, 또는 [CrowdSec](/docs/integrations/crowdsec) Local API가 보유한 결정입니다.
 
 :::cards
 - [무료 목록 추가하기](#무료-목록-추가하기): Feodo Tracker, Emerging Threats, Tor 출구 노드를 클릭 한 번으로.
-- [피드 구독하기](#피드-구독하기): 목록의 주소, TAXII 컬렉션, 또는 Google SecOps 연결.
-- [수집되는 것](#수집되는-것): OneUptime이 보관하는 지표 패턴과 보관 기간.
+- [피드 구독하기](#피드-구독하기): 목록의 주소, TAXII 컬렉션, Google SecOps 연결, 또는 CrowdSec Local API.
+- [수집되는 것](#수집되는-것): OneUptime이 보관하는 지표 패턴(주소 범위 포함)과 보관 기간.
 - [일치를 찾는 방법](#일치를-찾는-방법): 이벤트가 도착할 때 태그하고, 매분 대조합니다.
 - [위협 수준](#위협-수준): 지표의 confidence가 심각도가 되는 방식.
 :::
@@ -14,7 +14,7 @@
 
 ```mermaid title="피드에서 경고까지"
 flowchart TB
-    taxii["목록, TAXII 컬렉션<br/>또는 Google SecOps"] -->|"피드의 간격마다<br/>폴링"| indicators["지표: IP,<br/>도메인, URL,<br/>이메일, 해시"]
+    taxii["목록, TAXII 컬렉션,<br/>Google SecOps<br/>또는 CrowdSec"] -->|"피드의 간격마다<br/>폴링"| indicators["지표: IP와 범위,<br/>도메인, URL,<br/>이메일, 해시"]
     events["새 보안 이벤트"] --> tag["도착할 때<br/>threat.* 속성으로<br/>태그"]
     indicators --> tag
     indicators --> match["매분 최근<br/>이벤트와 대조"]
@@ -23,9 +23,10 @@ flowchart TB
 
 ## 시작하기 전에
 
-- 목록이라면 한 줄에 지표 하나씩 적힌 텍스트 파일을 내려받는 `https` 주소.
+- 목록이라면 한 줄에 지표 하나씩 적힌 텍스트 파일을 인증 없이 또는 사용자 이름과 비밀번호로 내려받는 `https` 주소.
 - TAXII 피드라면 STIX 2.1 `indicator` 객체를 게시하는 TAXII 2.1 서버와, 폴링할 컬렉션의 ID. TAXII 피드는 익명, bearer 토큰, 또는 HTTP Basic 인증으로 로그인합니다.
 - Google SecOps 피드라면 서비스 계정이 지표 일치를 검색할 수 있는 [Google SecOps 연결](/docs/integrations/google-secops#관리형-커넥터-설정). `roles/chronicle.viewer` 역할이면 검색할 수 있습니다.
+- CrowdSec 피드라면 OneUptime이 도달할 수 있는 CrowdSec Local API와, OneUptime 전용 바운서의 API 키. [CrowdSec 결정 읽기](/docs/integrations/crowdsec#crowdsec-결정-읽기)를 참고하세요.
 - CISA AIS처럼 TLS 클라이언트 인증서(상호 TLS)를 요구하는 서버는 지원하지 않습니다. MITRE의 공개 ATT&CK 서버는 지표가 아니라 기법과 그룹을 게시하므로, 그 서버를 가리키는 피드는 비어 있게 됩니다.
 - 피드를 만들 수 있는 역할: 프로젝트 소유자, 프로젝트 관리자, 보안 관리자, 보안 구성원. 보안 뷰어는 피드와 지표를 읽을 수 있습니다. [역할](/docs/permissions/reference#역할) 을 참고하세요.
 
@@ -50,7 +51,7 @@ flowchart TB
 
 ### 피드 만들기
 
-**위협 인텔리전스 피드 만들기** 를 클릭하고 **소스** 로 **지표 목록**, **TAXII 컬렉션**, **Google SecOps** 중 하나를 고릅니다. 다음 단계는 그 소스에 필요한 것만 묻습니다. 목록이면 **목록 URL**, 컬렉션이면 **TAXII 서버** 와 **로그인**, Google SecOps면 **Google SecOps 연결** 입니다. **일치 시** 는 마지막입니다. 필드는 아래 표에 있습니다.
+**위협 인텔리전스 피드 만들기** 를 클릭하고 **소스** 로 **지표 목록**, **TAXII 컬렉션**, **Google SecOps**, **CrowdSec 결정** 중 하나를 고릅니다. 다음 단계는 그 소스에 필요한 것만 묻습니다. 목록이면 **목록 URL** 과 **로그인**, 컬렉션이면 **TAXII 서버** 와 **로그인**, Google SecOps면 **Google SecOps 연결**, CrowdSec이면 **Local API의 URL** 과 **바운서 API 키** 입니다. **일치 시** 는 마지막입니다. 필드는 아래 표에 있습니다.
 
 ### 첫 폴링 확인하기
 
@@ -60,14 +61,16 @@ flowchart TB
 | 필드 | 입력할 내용 |
 | --- | --- |
 | **소스** | 지표를 가져오는 곳. 피드를 만들 때 정해지며, 다른 소스의 피드는 새 피드입니다. |
-| **목록 URL** | 목록이라면: 한 줄에 IP 주소, 도메인, URL, 파일 해시 하나씩 적힌 텍스트 파일의 `https` 주소. |
-| **신뢰도** | 목록이라면: 목록의 확실성으로, 1~100입니다. 목록의 모든 지표가 이 값을 받으며, 이 값이 [위협 수준](#위협-수준) 을 정합니다. 비워 두면 Medium입니다. |
+| **목록 URL** | 목록이라면: 한 줄에 IP 주소나 주소 범위, 도메인, URL, 파일 해시 하나씩 적힌 텍스트 파일의 `https` 주소. |
+| **신뢰도** | 목록이나 CrowdSec이라면: 소스의 확실성으로, 1~100입니다. 소스의 모든 지표가 이 값을 받으며, 이 값이 [위협 수준](#위협-수준) 을 정합니다. 비워 두면 Medium입니다. |
 | **Google SecOps 연결** | Google SecOps라면: Google SecOps가 찾은 지표를 키로 읽는 연결. 연결이 없으면 **Google SecOps 연결** 이 **연결** 을 엽니다. |
+| **Local API의 URL** | CrowdSec이라면: OneUptime이 그 Local API에 접속하는 주소로, 바운서의 `api_url` 과 같습니다. 예: `http://127.0.0.1:8080`. 네트워크를 거칠 때는 항상 `https` 를 사용하세요. |
+| **바운서 API 키** | CrowdSec이라면: `sudo cscli bouncers add oneuptime-threat-intel` 이 출력하는 키로, OneUptime 전용 바운서의 키입니다. |
 | **TAXII API 루트 URL** | 서버의 TAXII 2.1 API 루트. 예: `https://taxii.example.com/api1/`. 컬렉션은 그 아래에서 주소가 지정됩니다. |
 | **컬렉션 ID** | 지표를 게시하는 컬렉션. |
-| **폴링 간격(분)** | 소스를 읽는 빈도. 1~1440분이며 기본값은 60입니다. 목록은 많아야 15분마다 한 번 읽습니다. |
+| **폴링 간격(분)** | 소스를 읽는 빈도. 1~1440분이며 기본값은 60, CrowdSec은 5입니다. 목록은 많아야 15분마다 한 번 읽습니다. |
 | **최소 신뢰도** | TAXII 컬렉션이나 Google SecOps라면: confidence가 이보다 낮은 지표는 건너뜁니다. 0~100이며, 0이면 모두 남깁니다. confidence가 없는 지표는 항상 통과합니다. |
-| **로그인** | OneUptime의 로그인 방식입니다. 공개 컬렉션에는 **로그인 없음**, 서버 운영자에게 받은 토큰에는 **Bearer 토큰**, HTTP Basic 인증에는 **사용자 이름과 비밀번호** 를 고릅니다. |
+| **로그인** | OneUptime의 로그인 방식입니다. 공개 목록이나 컬렉션에는 **로그인 없음**, 컬렉션 운영자에게 받은 토큰에는 **Bearer 토큰**, HTTP Basic 인증에는 **사용자 이름과 비밀번호** 를 고릅니다. |
 | **API 토큰**, **Basic Auth 사용자 이름**, **Basic Auth 비밀번호** | 고른 로그인 방식에 필요한 것만 묻습니다. |
 | **일치 시 케이스 열기** | 기본적으로 켜짐: 지표가 들어 있는 이벤트마다 그 지표에 관한 [케이스](/docs/telemetry/security-cases) 를 열거나, 이미 그 지표에 관해 열려 있는 케이스에 합류합니다. |
 | **경고 및 인시던트** | 기본값은 **경고 생성**: 일치한 지표마다 경고를 엽니다. |
@@ -76,7 +79,7 @@ flowchart TB
 | **인시던트 심각도** | **경고 심각도** 와 같으며, 인시던트용입니다. |
 | **일치 시 Detection Finding 기록** | 기본적으로 켜짐: 일치할 때마다 이벤트 스트림에 탐지 결과를 기록합니다. |
 
-TAXII 피드의 토큰과 비밀번호는 암호화되며, 저장한 뒤에는 다시 표시되지 않습니다. 바꾸려면 피드 행에서 **자격 증명 업데이트** 를 고른 뒤 **Bearer 토큰**, **사용자 이름과 비밀번호**, 저장된 것을 지우는 **로그인 없음** 중 하나를 선택하세요. 선택한 것이 피드의 로그인 방식을 대체하므로, 토큰을 저장하면 저장된 비밀번호가 지워지고 그 반대도 마찬가지입니다.
+피드의 토큰, 키, 비밀번호는 암호화되며, 저장한 뒤에는 다시 표시되지 않습니다. 바꾸려면 피드 행에서 **자격 증명 업데이트** 를 고른 뒤 **Bearer 토큰**, **사용자 이름과 비밀번호**, 저장된 것을 지우는 **로그인 없음** 중 하나를 선택하세요. 선택한 것이 피드의 로그인 방식을 대체하므로, 토큰을 저장하면 저장된 비밀번호가 지워지고 그 반대도 마찬가지입니다. 목록에서는 토큰을 고를 수 없습니다. CrowdSec 피드의 **자격 증명 업데이트** 는 새 **바운서 API 키** 만 묻고, 다음 폴링에서 모든 결정을 다시 읽습니다.
 
 ### 피드를 폴링하는 방식
 
@@ -88,16 +91,25 @@ TAXII 피드의 토큰과 비밀번호는 암호화되며, 저장한 뒤에는 �
 
 ### 목록을 읽는 방식
 
-- 폴링할 때마다 목록 전체를 내려받아 한 줄씩 읽습니다. 각 줄의 첫 번째 값을 공백, 탭, 쉼표, 세미콜론 앞까지 읽습니다. `#`, `;`, `//` 로 시작하는 줄은 주석이고, 주소나 도메인 뒤의 포트는 떼어 내며, `198.51.100.0/24` 같은 주소 범위는 건너뜁니다.
+- 폴링할 때마다 목록 전체를 내려받아 한 줄씩 읽습니다. 각 줄의 첫 번째 값을 공백, 탭, 쉼표, 세미콜론 앞까지 읽습니다. `#`, `;`, `//` 로 시작하는 줄은 주석이고, 주소나 도메인 뒤의 포트는 떼어 냅니다. `198.51.100.0/24` 같은 주소 범위는 지표 하나이며, 그 안의 모든 주소가 일치합니다. [주소 범위](#주소-범위)를 참고하세요.
 - 값은 마지막으로 그 값을 읽은 폴링 후 2일 동안 활성 지표로 남고, 목록에서 빠진 값은 다음 폴링부터 일치하지 않습니다. 바뀌지 않은 목록도 하루에 한 번 다시 기록됩니다.
-- 목록 하나에는 지표가 최대 50,000개 들어갑니다. **마지막 폴링 요약** 이 읽은 개수, 건너뛴 줄 수, 제외된 개수를 알려 줍니다.
+- 목록 하나에는 지표가 최대 50,000개 들어갑니다. **마지막 폴링 요약** 이 읽은 개수와 그중 주소 범위의 개수, 건너뛴 줄 수, 제외된 개수를 알려 줍니다.
 - 주소는 `https` 를 써야 하며 연결과 같은 아웃바운드 규칙을 따릅니다. OneUptime Cloud에서는 사설 주소가 거부됩니다.
+- 로그인이 필요한 목록은 주소에 넣지 않고, HTTP Basic 인증으로 **사용자 이름과 비밀번호** 를 써서 요청합니다. CrowdSec Console은 구독한 차단 목록을 이 방식으로 제공합니다. [CrowdSec 차단 목록 읽기](/docs/integrations/crowdsec#crowdsec-차단-목록-읽기)를 참고하세요.
 
 ### Google SecOps를 읽는 방식
 
 - 폴링할 때마다 이전 폴링 이후 Google SecOps가 기록한 지표 일치를 Mandiant의 속성과 함께 읽습니다. 일치한 도메인, 주소, 파일 해시와 그 신뢰도, 카테고리, 관련된 캠페인과 행위자입니다. 첫 폴링은 최근 7일을 읽습니다.
 - 지표는 Google SecOps가 마지막으로 본 뒤 30일 동안, 또는 소스가 더 이상 활성이 아니라고 할 때까지 활성 상태이며, 분석가가 Google SecOps에서 음소거한 지표는 여기서도 더 이상 일치하지 않습니다.
 - Google SecOps가 활성 침해로 표시한 일치는 Critical이고, 우선순위가 높은 일치는 최소 High입니다.
+
+### CrowdSec 결정을 읽는 방식
+
+- 피드는 Local API의 결정 스트림 `GET /v1/decisions/stream` 을 그 바운서 중 하나처럼 읽습니다. 첫 폴링과 24시간마다 한 번은 유효한 모든 결정을 읽고, 그 사이에는 마지막 폴링 이후 바뀐 것을 읽습니다.
+- 각 결정은 결정이 끝날 때까지 주소나 범위인 지표가 됩니다. CrowdSec에서 `cscli decisions delete` 로 삭제한 결정은 다음 폴링부터 일치하지 않습니다.
+- 커뮤니티 차단 목록과 Console의 결정을 포함해 모든 결정을 읽지만, OneUptime 자체의 밴([CrowdSec으로 주소 차단](/docs/integrations/crowdsec#crowdsec으로-주소-차단))은 읽지 않습니다. 차단이 인텔리전스로 되돌아오는 일은 없습니다.
+- 실패한 폴링, 새 **Local API의 URL**, 새 **바운서 API 키** 는 각각 다음 폴링이 모든 결정을 다시 읽게 하므로, CrowdSec이 보낸 것을 놓치지 않습니다.
+- **마지막 폴링 요약** 은 폴링이 모든 결정을 읽었는지 바뀐 것만 읽었는지, 읽어 들이고 놓아준 지표가 몇 개인지, 무엇을 건너뛰었는지 알려 줍니다.
 
 ## 수집되는 것
 
@@ -121,7 +133,22 @@ TAXII 컬렉션에서 OneUptime은 패턴이 다음 유형 중 하나에 대한 
 [ipv4-addr:value = '198.51.100.7'] OR [url:value = 'http://evil.example/x']
 ```
 
-그 밖의 패턴, 즉 `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, `WITHIN` 같은 시간 한정자, 또는 다른 객체 유형이 들어간 패턴은 통째로 건너뛰고 **마지막 폴링 요약** 에서 지원하지 않는 것으로 셉니다. `AND` 패턴의 일부만 변환하면 피드 작성자가 의도한 것보다 훨씬 많이 일치하기 때문입니다.
+그 밖의 패턴, 즉 `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, `ISSUPERSET`, `WITHIN` 같은 시간 한정자, 또는 다른 객체 유형이 들어간 패턴은 통째로 건너뛰고 **마지막 폴링 요약** 에서 지원하지 않는 것으로 셉니다. `AND` 패턴의 일부만 변환하면 피드 작성자가 의도한 것보다 훨씬 많이 일치하기 때문입니다.
+
+### 주소 범위
+
+지표는 IPv4 또는 IPv6 주소의 범위를 가리킬 수 있습니다. 목록의 `198.51.100.0/24`, 범위에 대한 CrowdSec 결정, 또는 STIX가 범위를 쓰는 두 가지 방식 중 하나로 쓴 STIX 패턴입니다.
+
+```text
+[ipv4-addr:value ISSUBSET '198.51.100.0/24']
+[ipv6-addr:value = '2001:db8::/32']
+```
+
+- 범위 안의 모든 주소는 범위 자체의 신뢰도로, 범위가 활성인 동안에만 그 범위와 일치합니다. 즉 `valid_from` 부터 `valid_until` 까지, 또는 범위가 철회되거나 목록에서 빠질 때까지입니다. 범위 안의 주소에는 자체 유효 기간이 없습니다.
+- 따로 목록에 올라 있거나 더 좁은 범위에도 들어 있는 주소는 각 지표와의 일치가 됩니다. 이벤트가 도착할 때 붙는 태그처럼 하나를 골라야 할 때는 신뢰도가 가장 높은 것이, 신뢰도가 같으면 더 좁은 것이 이깁니다. 범위보다 주소 자체가, 그것을 둘러싼 `/16` 보다 `/24` 가 먼저입니다.
+- 범위는 첫 주소와 길이라는 한 가지 방식으로 기록해 보관하므로, `198.51.100.77/24` 는 `198.51.100.0/24` 이고 `2001:DB8:0:0::/32` 는 `2001:db8::/32` 입니다. `/32` 처럼 주소가 하나뿐인 범위는 그 주소입니다. 이벤트가 IPv6로 쓴 IPv4 주소(예: `::ffff:198.51.100.9`)는 그 IPv4 주소입니다.
+- IPv4에서 `/8`, IPv6에서 `/16` 보다 넓은 범위는 인터넷의 상당 부분과 일치하므로 건너뛰고, **마지막 폴링 요약** 에 세며, 대조하지 않습니다.
+- 범위의 경고, 케이스, 탐지 결과에는 범위 안의 주소 중 이벤트에 나온 주소가 표시되며, 플레이북이 처리하고 위험도가 올라가는 것도 그 주소들입니다.
 
 ### 지표가 활성 상태로 남는 기간
 
@@ -135,19 +162,19 @@ TAXII 컬렉션에서 OneUptime은 패턴이 다음 유형 중 하나에 대한 
 
 ### 이벤트가 도착할 때 태그하기
 
-수집 API나 연결에서 들어오는 모든 보안 이벤트는 저장되기 전에 활성 지표와 대조됩니다. 이벤트의 observable(이벤트에서 뽑아낸 IP, 호스트, 도메인, 해시, 사용자) 중 하나가 지표의 값과 같으면, 이벤트에 다음 속성이 붙습니다.
+수집 API나 연결에서 들어오는 모든 보안 이벤트는 저장되기 전에 활성 지표와 대조됩니다. 이벤트의 observable(이벤트에서 뽑아낸 IP, 호스트, 도메인, 해시, 사용자) 중 하나가 지표의 값과 같거나 지표 범위 안의 주소이면, 이벤트에 다음 속성이 붙습니다.
 
 | 속성 | 값 |
 | --- | --- |
 | `threat.matched` | 태그된 이벤트에서는 항상 `"true"` |
-| `threat.indicator_id` | STIX 지표의 ID, 또는 그 소스라면 `list` 나 `google-secops` |
+| `threat.indicator_id` | STIX 지표의 ID, 그 소스라면 `list` 나 `google-secops`, CrowdSec 결정이라면 `crowdsec-decision:<id>` |
 | `threat.indicator_type` | 지표의 유형. 예: `ipv4-addr` 또는 `file-hash-sha256` |
-| `threat.indicator_value` | 일치한 값(소문자) |
+| `threat.indicator_value` | 일치한 값(소문자). 범위 안의 주소라면 범위 자체 |
 | `threat.feed` / `threat.feed_id` | 지표를 가져온 피드 |
 | `threat.confidence` | 지표의 STIX confidence |
 | `threat.match_count` | 이벤트의 observable 중 지표와 일치한 수 |
 
-여러 지표가 한 이벤트와 일치하면, confidence가 가장 높은 지표가 이 값들을 채웁니다. 일반 속성이므로 **이벤트** 에서 검색하고, 보안 이벤트 모니터를 필터링하고, 탐지 규칙에서 사용할 수 있습니다.
+여러 지표가 한 이벤트와 일치하면, confidence가 가장 높은 지표가 이 값들을 채우고, confidence가 같으면 더 좁은 지표가 채웁니다. 일반 속성이므로 **이벤트** 에서 검색하고, 보안 이벤트 모니터를 필터링하고, 탐지 규칙에서 사용할 수 있습니다.
 
 ```yaml title="threat-intel-logon.yml"
 title: High-confidence indicator in a successful logon
@@ -181,7 +208,7 @@ detection:
 | 속성 | 값 |
 | --- | --- |
 | `oneuptime.threat.feed_id` / `oneuptime.threat.feed_name` | 피드 |
-| `oneuptime.threat.indicator_id` | STIX 지표의 ID, 또는 그 소스라면 `list` 나 `google-secops` |
+| `oneuptime.threat.indicator_id` | STIX 지표의 ID, 그 소스라면 `list` 나 `google-secops`, CrowdSec 결정이라면 `crowdsec-decision:<id>` |
 | `oneuptime.threat.indicator_type` / `oneuptime.threat.indicator_value` | 일치한 것 |
 | `oneuptime.threat.confidence` | 지표의 confidence |
 | `oneuptime.threat.match_count` | 이 탐지 결과의 근거가 된 이벤트 수 |
@@ -238,6 +265,10 @@ detection:
 연결의 서비스 계정이 지표 일치를 검색할 수 없습니다. `roles/chronicle.viewer` 를 부여하세요. 연결이 삭제되었으면 피드에 그렇게 표시되니, 피드를 편집해 다른 **Google SecOps 연결** 을 고르세요.
 :::
 
+:::details CrowdSec 피드의 마지막 오류에 Local API가 바운서 API 키를 거부했다고 나옴
+Local API가 그 키를 가진 바운서를 알지 못합니다. `sudo cscli bouncers add oneuptime-threat-intel` 로 바운서를 추가하고 그 키를 **자격 증명 업데이트** 로 저장하세요. `could not be reached` 는 Local API가 OneUptime이 도달할 수 없는 곳에서 수신 대기한다는 뜻입니다. `api.server.listen_uri` 가 따로 지정하지 않으면 `127.0.0.1` 입니다. `HTTP 404` 는 **Local API의 URL** 이 Local API의 주소가 아니라는 뜻입니다. 바운서의 `api_url` 에 있는 주소를 `/v1` 없이 넣어야 합니다.
+:::
+
 :::details 일치했는데 경고가 열리지 않음
 **경고 및 인시던트** 가 **인시던트 선언** 또는 **둘 다 아님** 으로 설정되어 있거나, 같은 피드와 값의 경고가 아직 열려 있어 이후 일치가 그 경고에 합쳐지고 있습니다. 피드가 경고를 열려면 프로젝트에 경고 심각도가 하나 이상 있어야 합니다.
 :::
@@ -247,5 +278,6 @@ detection:
 :::cards
 - [보안 이벤트](/docs/telemetry/security-events): 이벤트를 보내고, 검색하고, 탐지 규칙을 작성합니다.
 - [Google SecOps](/docs/integrations/google-secops): Chronicle의 탐지와 이벤트를 가져옵니다.
+- [CrowdSec](/docs/integrations/crowdsec): 그 결정을 피드로 읽고, 차단 목록의 주소를 그곳에서 밴합니다.
 - [권한 레퍼런스](/docs/permissions/reference): Security 역할과 각 역할이 할 수 있는 일.
 :::

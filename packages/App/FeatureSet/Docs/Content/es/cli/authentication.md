@@ -20,14 +20,16 @@ En OneUptime Cloud, las claves de API solo funcionan mientras el proyecto está 
 `oneuptime login` guarda una clave de API y la dirección de su OneUptime como contexto, y lo convierte en el contexto actual:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argumento u opción | Qué es |
 | --- | --- |
-| `<api-key>` | Una clave de API de su proyecto |
-| `<instance-url>` | La dirección de su OneUptime: `https://oneuptime.com`, o la de su propio servidor, como `https://oneuptime.example.com` |
+| `[api-key]` | Una clave de API de su proyecto (omítala para solicitarla de forma segura, use `--api-key-stdin` o defina `ONEUPTIME_API_KEY`) |
+| `[instance-url]` | La dirección de su OneUptime: `https://oneuptime.com`, o la de su propio servidor, como `https://oneuptime.example.com` |
 | `--context-name <name>` | El nombre con el que se guarda el contexto. Predeterminado: `default` |
+| `--api-key-stdin` | Leer la clave de API desde la entrada estándar |
+| `--skip-verify` | Guardar las credenciales sin validarlas contra OneUptime |
 
 Por ejemplo, un contexto llamado `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Responde `Logged in successfully. Context "production" is now active.` Una barra al final de la dirección se elimina, y volver a iniciar sesión con el mismo nombre reemplaza ese contexto.
 
 > [!NOTE]
-> `login` guarda la clave sin consultarla con OneUptime. Ejecute `oneuptime whoami --check` para ver que OneUptime la acepta.
+> `login` comprueba la clave en OneUptime antes de guardarla, salvo que se indique `--skip-verify`. En un terminal, omita `[api-key]` para introducirla en un aviso oculto, o pásela mediante `--api-key-stdin`.
 
 ## Contextos
 

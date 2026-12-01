@@ -2,6 +2,7 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Delete on the real Status Pages list, in a browser, against the offline
@@ -138,6 +139,7 @@ test.describe("a row's ⋯ menu", () => {
     await expect(menu.getByRole("menuitem")).toHaveText([
       "Archive",
       "Show ID",
+      "Duplicate",
       "Delete",
     ]);
     // MoreMenuDivider: the gap between the everyday actions and Delete.
@@ -452,8 +454,12 @@ test.describe("on a phone", () => {
     // Rows are cards here: the second card is Demo Status.
     await page.getByTestId("row-actions-more-button").nth(1).click();
     const menu: Locator = page.getByRole("menu");
-    // Show ID is left off phones (hideOnMobile); Archive and Delete are not.
-    await expect(menu.getByRole("menuitem")).toHaveText(["Archive", "Delete"]);
+    // Show ID is left off phones (hideOnMobile); Archive, Duplicate and Delete are not.
+    await expect(menu.getByRole("menuitem")).toHaveText([
+      "Archive",
+      "Duplicate",
+      "Delete",
+    ]);
     await menu.getByRole("menuitem", { name: "Delete" }).click();
 
     await expect(page.getByTestId("delete-confirmation-message")).toContainText(
@@ -612,10 +618,12 @@ test.describe("an incident's State Timeline", () => {
     const startsAt: Locator = dialog(page).getByTestId(
       "delete-confirmation-starts-at",
     );
-    expect((await effect.boundingBox())!.y).toBeGreaterThan(
-      (await startsAt.boundingBox())!.y +
-        (await startsAt.boundingBox())!.height,
-    );
+    const [effectBox, startsAtBox] = (await boxesInOneFrame([
+      effect,
+      startsAt,
+    ])) as [FrameBox, FrameBox];
+
+    expect(effectBox.y).toBeGreaterThan(startsAtBox.y + startsAtBox.height);
     // When it began is one thing, on one line: it broke after "Oct" here.
     expect(
       await startsAt.evaluate((element: Element): number => {
@@ -917,6 +925,7 @@ test.describe("the Monitors list", () => {
     await expect(menu.getByRole("menuitem")).toHaveText([
       "Archive",
       "Show ID",
+      "Duplicate",
       "Delete",
     ]);
     await menu.getByRole("menuitem", { name: "Delete" }).click();

@@ -23,6 +23,7 @@ import { getCrumbTitle, getCrumbTitleEnglish } from "../Page/RecordNameInTrail";
 export interface ComponentProps {
   link: Link;
   activeRoute?: Link["to"] | undefined;
+  activeRoutes?: Array<Link["to"]> | undefined;
   showAlert?: undefined | boolean;
   showWarning?: undefined | boolean;
   badge?: undefined | number;
@@ -36,6 +37,17 @@ export interface ComponentProps {
   badgeLabel?: undefined | string;
   icon?: undefined | IconProp;
   className?: undefined | string;
+  /*
+   * Optional uppercase sub-group heading drawn above this row inside a large
+   * section (e.g., grouping the Project Settings > AI pages so inbound vs
+   * outbound MCP and models vs activity read apart at a glance).
+   */
+  groupLabel?: undefined | string;
+  /*
+   * Optional short helper line under the title (never part of the row's
+   * title test id, so menu assertions still read the title alone).
+   */
+  subtitle?: undefined | string;
   subItemLink?: undefined | Link;
   subItemIcon?: undefined | IconProp;
 }
@@ -87,6 +99,7 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
     getSideMenuEntryCurrent({
       link: props.link,
       activeRoute: props.activeRoute,
+      activeRoutes: props.activeRoutes,
     }) || (isRowListLink(props.link, rowList) ? "true" : undefined);
   const isActive: boolean = mainCurrent !== undefined;
   const subItemCurrent: LinkAriaCurrent | undefined = props.subItemLink
@@ -119,8 +132,23 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
     language: language,
   });
 
+  const translatedGroupLabel: string | undefined = props.groupLabel
+    ? translateString(props.groupLabel) || props.groupLabel
+    : undefined;
+  const translatedSubtitle: string | undefined = props.subtitle
+    ? translateString(props.subtitle) || props.subtitle
+    : undefined;
+
   return (
     <>
+      {translatedGroupLabel && (
+        <div
+          className="px-3 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-gray-500 first:pt-1"
+          data-testid="side-menu-group-label"
+        >
+          {translatedGroupLabel}
+        </div>
+      )}
       {/* Main Menu Item */}
       <UILink
         className={`
@@ -136,6 +164,7 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
           }
         `}
         to={props.link.to}
+        openInNewTab={props.link.openInNewTab}
         ariaCurrent={mainCurrent}
         onClick={() => {
           window.scrollTo({ top: 0, behavior: "smooth" });
@@ -187,20 +216,30 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
            * same anchor: tests and the side-menu harness read a row's title
            * from this test id.
            */}
-          <span
-            className={`min-w-0 ${getMenuWordsBreakClassName({
-              text: translatedTitle,
-              lang: titleLanguage,
-            })} transition-colors duration-150 ${PRODUCT_TEXT_CLASS_NAME}`}
-            data-testid={SIDE_MENU_ITEM_TITLE_TEST_ID}
-            lang={titleLanguage}
-          >
-            <HyphenatedWords
-              text={translatedTitle}
+          <div className="min-w-0 flex-1">
+            <span
+              className={`block min-w-0 ${getMenuWordsBreakClassName({
+                text: translatedTitle,
+                lang: titleLanguage,
+              })} transition-colors duration-150 ${PRODUCT_TEXT_CLASS_NAME}`}
+              data-testid={SIDE_MENU_ITEM_TITLE_TEST_ID}
               lang={titleLanguage}
-              rule={SIDE_MENU_LONG_WORDS}
-            />
-          </span>
+            >
+              <HyphenatedWords
+                text={translatedTitle}
+                lang={titleLanguage}
+                rule={SIDE_MENU_LONG_WORDS}
+              />
+            </span>
+            {translatedSubtitle && (
+              <span
+                className="mt-0.5 block text-xs font-normal leading-snug text-gray-500"
+                data-testid="side-menu-item-subtitle"
+              >
+                {translatedSubtitle}
+              </span>
+            )}
+          </div>
         </div>
 
         {/*

@@ -3,6 +3,7 @@ import TraceScrubRule from "../../../Models/DatabaseModels/TraceScrubRule";
 import { SpanKind } from "../../../Models/AnalyticsModels/Span";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../Types/Date";
 import { JSONObject, JSONValue } from "../../../Types/JSON";
@@ -327,7 +328,15 @@ export function getSecuritySignedInMatch(data: {
   });
 }
 
-// A column, or one attribute of the record, holding an address the match names.
+/*
+ * A column, or one attribute of the record, holding an address the match
+ * names. The match holds each address's spellings and, in a project that
+ * hashes them, its keyed tokens: the very pair the address vault keeps,
+ * which no record ClickHouse keeps may hold (#11623). So the list is kept
+ * out of the plan - a set built from a subquery, which the bloom filters
+ * over principalIp and the attributes' values prune by as by the list - and
+ * a range is too (buildIpInAnyRangeExpression).
+ */
 function appendAddressCondition(data: {
   statement: Statement;
   expression: Statement;
@@ -340,9 +349,16 @@ function appendAddressCondition(data: {
     return;
   }
 
+  // Each address's spellings, and its tokens when the project hashes them.
+  const addresses: Array<string> = data.match.values;
+
   data.statement.append(data.expression);
   data.statement.append(
-    SQL` IN ${{ type: TableColumnType.ArrayText, value: data.match.values }}`,
+    SQL` IN ${{
+      type: TableColumnType.Text,
+      value: new Includes(addresses),
+      keepOutOfPlan: true,
+    }}`,
   );
 }
 

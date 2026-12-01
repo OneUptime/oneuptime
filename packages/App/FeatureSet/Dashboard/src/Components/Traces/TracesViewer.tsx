@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -35,6 +36,13 @@ import {
 } from "Common/UI/Components/TelemetryViewer/types";
 import Span, { SpanStatus } from "Common/Models/AnalyticsModels/Span";
 import Service from "Common/Models/DatabaseModels/Service";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardTraceChartComponent from "Common/Types/Dashboard/DashboardComponents/DashboardTraceChartComponent";
+import AddTelemetryToDashboardModal, {
+  buildTraceChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import AnalyticsModelAPI, {
   ListResult,
 } from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -285,6 +293,52 @@ const TOOLBAR_BUTTON_IDLE_CLASS_NAME: string =
  * `isEntrySpan` / `isRootSpan` keys so it never collides with generic
  * column-chip query building.
  */
+const SPAN_COUNT_PROJECTION_KEYS: ReadonlySet<string> = new Set<string>([
+  "projectId",
+  "startTime",
+  "isRootSpan",
+  "isEntrySpan",
+  "hasException",
+  "primaryEntityId",
+  "statusCode",
+]);
+
+function isProjectionEligibleSpanCountQuery(query: Query<Span>): boolean {
+  const record: Record<string, unknown> = query as unknown as Record<
+    string,
+    unknown
+  >;
+
+  if (!(record["startTime"] instanceof InBetween)) {
+    return false;
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (!SPAN_COUNT_PROJECTION_KEYS.has(key)) {
+      return false;
+    }
+    if (
+      key === "primaryEntityId" &&
+      !(value instanceof ObjectID) &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+    if (
+      key === "statusCode" &&
+      typeof value !== "number" &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 const SPAN_TYPE_FACET_KEY: string = "spanType";
 
 async function postApi(
@@ -1076,9 +1130,6 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   >({});
 
   const [isLive, setIsLive] = useState<boolean>(false);
-  const livePollRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef(null);
 
   // spanId of the row whose inline detail panel is open (null = all collapsed).
   const [expandedSpanId, setExpandedSpanId] = useState<string | null>(null);
@@ -1811,16 +1862,22 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
 
   /*
    * How many spans the list's query matches (issue #4202). Counted with the
-   * list's own query, so it is the number of rows the list pages through —
-   * not the chart's, whose window edges round to the minute — and exactly:
-   * a count that cannot finish in time says so rather than printing part of
-   * one. A page with nothing after it already proves the total, so a narrow
-   * search costs no count at all.
+   * list's own query, so it is the number of rows the list pages through.
+   * When the query touches only proj_hist_by_minute_v2 columns (the default
+   * explorer load, span type, service, status, hasException), omit
+   * `{ exact: true }` so SpanService.tryBuildProjectionCountStatement serves
+   * an instant projection count instead of a full raw-table scan (#11743).
+   * Filtered queries touching non-projection columns still request an exact
+   * count so timeouts surface clearly. A page with nothing after it already
+   * proves the total, so a narrow search costs no count at all.
    */
   const resultTotal: ResultTotal = useResultTotal<Query<Span>>({
     query: baseQuery,
     listAnswer: listAnswer,
     countRows: (query: Query<Span>): Promise<number> => {
+      if (isProjectionEligibleSpanCountQuery(query)) {
+        return AnalyticsModelAPI.count<Span>(Span, query);
+      }
       return AnalyticsModelAPI.count<Span>(Span, query, undefined, {
         exact: true,
       });
@@ -2457,32 +2514,21 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     void fetchHistogramAndFacets();
   }, [fetchHistogramAndFacets]);
 
-  // Live polling
-  useEffect(() => {
-    if (livePollRef.current) {
-      clearInterval(livePollRef.current);
-      livePollRef.current = null;
-    }
-    if (isLive) {
-      livePollRef.current = setInterval(() => {
-        /*
-         * A poll never replaces a request still out: it asks for the same
-         * list, and replacing it would drop its answer - on a list slower
-         * than the interval, every answer.
-         */
-        if (spansInFlightRef.current) {
-          return;
-        }
-        void fetchSpans({ skipLoadingState: true });
-      }, LIVE_POLL_INTERVAL_MS);
-    }
-    return () => {
-      if (livePollRef.current) {
-        clearInterval(livePollRef.current);
-        livePollRef.current = null;
+  // Live polling (visibility-aware, jittered, overlap-guarded)
+  useVisibilityAwareInterval(
+    (): void | Promise<void> => {
+      /*
+       * A poll never replaces a request still out: it asks for the same
+       * list, and replacing it would drop its answer - on a list slower
+       * than the interval, every answer.
+       */
+      if (spansInFlightRef.current) {
+        return undefined;
       }
-    };
-  }, [isLive, fetchSpans]);
+      return fetchSpans({ skipLoadingState: true });
+    },
+    isLive ? LIVE_POLL_INTERVAL_MS : null,
+  );
 
   // Max duration in visible set — for duration bar scaling
   const maxDurationNano: number = useMemo(() => {
@@ -3419,6 +3465,17 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
   }, []);
 
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
   const navigateToCreateMonitor: () => void = useCallback((): void => {
     const params: Dictionary<string> = getTelemetryMonitorLinkParams({
       monitorType: MonitorType.Traces,
@@ -3443,6 +3500,90 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
 
     Navigation.navigate(targetUrl);
   }, [baseQuery]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const query: ReturnType<typeof getTracesFilterLinkQuery> =
+      getTracesFilterLinkQuery(baseQuery as unknown as Dictionary<unknown>);
+    const singleServiceId: string | undefined =
+      query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+    const singleServiceName: string | undefined = singleServiceId
+      ? entityLookup.names[singleServiceId]?.name
+      : undefined;
+
+    const summaryLines: Array<string> = [];
+    if (query.spanName) {
+      summaryLines.push(`**Operation:** \`${query.spanName}\``);
+    }
+    if (query.spanStatuses && query.spanStatuses.length > 0) {
+      summaryLines.push(`**Status filter:** ${query.spanStatuses.join(", ")}`);
+    }
+    if (submittedSearch.trim()) {
+      summaryLines.push(`**Search:** \`${submittedSearch.trim()}\``);
+    }
+
+    const title: string = query.spanName
+      ? singleServiceName
+        ? `Trace issue: ${query.spanName} (${singleServiceName})`
+        : `Trace issue: ${query.spanName}`
+      : singleServiceName
+        ? `Trace issue in ${singleServiceName}`
+        : "Trace issue";
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "traces",
+        title,
+        serviceId: singleServiceId,
+        serviceName: singleServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [baseQuery, entityLookup.names, submittedSearch]);
+
+  const buildTracesDashboardComponent: () => DashboardTraceChartComponent =
+    useCallback((): DashboardTraceChartComponent => {
+      const query: ReturnType<typeof getTracesFilterLinkQuery> =
+        getTracesFilterLinkQuery(baseQuery as unknown as Dictionary<unknown>);
+      const singleServiceId: string | undefined =
+        query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+      const singleServiceName: string | undefined = singleServiceId
+        ? entityLookup.names[singleServiceId]?.name
+        : undefined;
+
+      const attributeFilters: Record<string, string | number | boolean> = {
+        ...(query.attributes || {}),
+      };
+      if (singleServiceName && !attributeFilters["resource.service.name"]) {
+        attributeFilters["resource.service.name"] = singleServiceName;
+      }
+
+      const metricKey: string =
+        chartMetric === "errorCount" ||
+        chartMetric === "avgDuration" ||
+        chartMetric === "p50Duration" ||
+        chartMetric === "p90Duration" ||
+        chartMetric === "p95Duration" ||
+        chartMetric === "p99Duration"
+          ? chartMetric
+          : "count";
+
+      const title: string = query.spanName
+        ? `Traces · ${query.spanName}`
+        : singleServiceName
+          ? `Traces · ${singleServiceName}`
+          : "Traces";
+
+      return buildTraceChartWidget({
+        title,
+        metric: metricKey,
+        spanNameContains: query.spanName,
+        attributeFilters,
+      });
+    }, [baseQuery, entityLookup.names, chartMetric]);
 
   /*
    * Build the route to a trace's detail page so rows can render as real
@@ -3764,6 +3905,38 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
                 <span data-testid="traces-create-monitor-label">
                   {translator.translateText("Create monitor")}
                 </span>
+              </button>
+            </Tooltip>
+          ) : (
+            <></>
+          )}
+          {props.offersCreateMonitor && canAddToDashboard ? (
+            <Tooltip text="Add this trace view as a chart widget on a dashboard.">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+                onClick={() => {
+                  setShowAddToDashboardModal(true);
+                }}
+                data-testid="traces-add-to-dashboard"
+              >
+                <Icon icon={IconProp.ChartPie} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Add to dashboard")}</span>
+              </button>
+            </Tooltip>
+          ) : (
+            <></>
+          )}
+          {props.offersCreateMonitor && canDeclareIncident ? (
+            <Tooltip text="Declare an incident with this trace view's context pre-filled.">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 shadow-sm transition-colors hover:border-red-300 hover:bg-red-50"
+                onClick={navigateToDeclareIncident}
+                data-testid="traces-declare-incident"
+              >
+                <Icon icon={IconProp.Alert} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Declare incident")}</span>
               </button>
             </Tooltip>
           ) : (
@@ -4102,8 +4275,23 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     />
   );
 
+  const addToDashboardDialog: ReactElement | null = showAddToDashboardModal ? (
+    <AddTelemetryToDashboardModal
+      buildComponent={buildTracesDashboardComponent}
+      defaultNewDashboardName="Traces Dashboard"
+      onClose={() => {
+        setShowAddToDashboardModal(false);
+      }}
+    />
+  ) : null;
+
   if (!hasScopeHint) {
-    return viewer;
+    return (
+      <>
+        {viewer}
+        {addToDashboardDialog}
+      </>
+    );
   }
 
   return (
@@ -4115,6 +4303,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         )}
       </div>
       {viewer}
+      {addToDashboardDialog}
     </div>
   );
 };

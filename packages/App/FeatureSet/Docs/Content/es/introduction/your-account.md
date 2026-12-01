@@ -24,6 +24,7 @@ Haz clic en tu foto, arriba a la derecha del panel.
 | Elemento | Qué hace |
 | --- | --- |
 | **Perfil de usuario** | Abre **Perfil de usuario**: tu nombre, tu correo, tu zona horaria, tu idioma, tu foto y la seguridad de tu inicio de sesión. |
+| **Mis notificaciones y guardias** | Abre **Ajustes de usuario** para el proyecto actual: cómo te contacta OneUptime y cuándo te avisa de guardia. |
 | **Panel de administración** | Abre el Admin Dashboard. Solo lo ven los administradores principales de una instalación autoalojada. |
 | **Tema** | Define el tema del panel: **Claro**, **Oscuro** o **Sistema**, que es claro u oscuro según cómo esté configurado tu dispositivo. |
 | **Cerrar sesión** | Cierra tu sesión, al instante en cada servidor de OneUptime. Donde tu administrador lo ha configurado, también cierra tu sesión en tu proveedor de identidad. |
@@ -44,6 +45,7 @@ Haz clic en **Editar Usuario** y cambia lo que necesites:
 - **Correo electrónico**: la dirección con la que inicias sesión. Si la cambias, OneUptime envía un enlace a la nueva dirección, y tu dirección cambia cuando lo abres. Hasta entonces inicias sesión con la actual, y **Cancelar cambio** detiene el cambio. La dirección propia de un administrador principal cambia de inmediato. Si el enlace caduca, **Volver a enviar el enlace** envía uno nuevo. Cada vez que cambia tu dirección, OneUptime envía un correo a la dirección que tenías.
 - **Nombre completo**: el nombre que tu equipo ve en todo OneUptime.
 - **Zona horaria**: la zona horaria en la que el panel muestra y lee las horas, y la de las horas de las notificaciones que se te envían.
+- **Formato de hora**: **12 horas** (5:14 PM) o **24 horas** (17:14), para todas las horas que muestra el panel, también en sus gráficos, y para las horas de las notificaciones que se te envían. **Automático (según tu navegador)**, el valor predeterminado, sigue a tu navegador en el panel, y las notificaciones usan entonces 12 horas, salvo dos que siempre han escrito sus horas en 24 horas: el recordatorio de un turno de guardia y el aviso de un paso de un caso de seguridad que dejó de sostenerse.
 - **Idioma**: el idioma del panel en cada navegador en el que inicies sesión, y el de tus avisos de guardia. Sin definir, tus avisos están en inglés y el panel sigue a tu navegador.
 
 Haz clic en **Guardar cambios**.

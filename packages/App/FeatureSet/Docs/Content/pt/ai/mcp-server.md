@@ -41,7 +41,7 @@ O servidor não guarda estado: ele não emite ids de sessão e cada requisição
 - **Manutenção programada**: criar e gerenciar eventos de manutenção.
 - **Telemetria**: consultar logs, métricas, traces, exceções, logs de monitores, eventos de segurança e mais, somente leitura.
 
-Há ferramentas de criar, obter, listar, atualizar, excluir e contar para 60 tipos de registro, ferramentas de listar e contar para 9 tipos de telemetria e ferramentas feitas para a resposta a incidentes. Um tipo de registro sem nenhum campo que você possa alterar depois de criado, como o vínculo de um incidente com um alerta, não tem ferramenta de atualizar. As ferramentas somente leitura levam `readOnlyHint` e toda ferramenta que altera algo leva `destructiveHint`, então um cliente pode executar sozinho as chamadas somente leitura e perguntar a você antes de qualquer alteração. `openWorldHint` marca as ferramentas que vão além do seu projeto: as ferramentas de páginas de status públicas; as alterações exibidas em uma página de status e enviadas aos seus assinantes, como um novo incidente, uma mudança do seu estado ou uma nota pública; os convites, enviados por e-mail a pessoas que ainda não precisam estar no seu projeto; e as ferramentas que criam ou alteram um monitor, um armazenamento de dados ou uma ferramenta de BI, já que depois o OneUptime acessa o endereço que você informa. Uma chamada de ferramenta que falha volta como resultado da ferramenta (`isError: true`) com um `statusCode`, os detalhes e uma sugestão, não como um erro do protocolo MCP, então o agente consegue ler a falha e se corrigir.
+Há ferramentas de criar, obter, listar, atualizar, excluir e contar para 66 tipos de registro, ferramentas de listar e contar para 9 tipos de telemetria e ferramentas feitas para a resposta a incidentes. Um tipo de registro sem nenhum campo que você possa alterar depois de criado, como o vínculo de um incidente com um alerta, não tem ferramenta de atualizar. As ferramentas somente leitura levam `readOnlyHint` e toda ferramenta que altera algo leva `destructiveHint`, então um cliente pode executar sozinho as chamadas somente leitura e perguntar a você antes de qualquer alteração. `openWorldHint` marca as ferramentas que vão além do seu projeto: as ferramentas de páginas de status públicas; as alterações exibidas em uma página de status e enviadas aos seus assinantes, como um novo incidente, uma mudança do seu estado ou uma nota pública; os convites, enviados por e-mail a pessoas que ainda não precisam estar no seu projeto; e as ferramentas que criam ou alteram um monitor, um armazenamento de dados ou uma ferramenta de BI, já que depois o OneUptime acessa o endereço que você informa. Uma chamada de ferramenta que falha volta como resultado da ferramenta (`isError: true`) com um `statusCode`, os detalhes e uma sugestão, não como um erro do protocolo MCP, então o agente consegue ler a falha e se corrigir. Por padrão, `tools/list` retorna o conjunto selecionado `core` (menos de 60 ferramentas) para que clientes de IDE permaneçam dentro dos seus limites; adicione `?toolsets=core,incidents,monitors,telemetry` ou `?toolsets=all` para escolher quais grupos são listados. Campos de data e cor aceitam strings ISO-8601 simples (`"2026-07-04T00:00:00Z"`) e cores hexadecimais (`"#ff0000"`) além de objetos tipados.
 
 ## Antes de começar
 
@@ -88,7 +88,7 @@ Adicione isto à sua configuração de MCP (veja [VS Code com GitHub Copilot](#v
 
 Qualquer outro cliente que suporte a autorização do MCP funciona do mesmo jeito: dê a ele o endereço e ele descobre todo o resto. Veja [Fazer login (OAuth 2.1)](#fazer-login-oauth-21) para o protocolo.
 
-O painel também tem estes passos, com o endereço da sua instância já preenchido: **Configurações do projeto → IA → Servidor MCP**. E a partir de qualquer recurso (um monitor, um incidente, uma página de status e assim por diante), expanda **Desenvolvedores** no menu lateral dele e escolha **Assistentes de IA**: essa página também sugere prompts que citam o recurso e o ID dele, para o assistente encontrá-lo na hora. Para um recurso para o qual o servidor MCP ainda não tem ferramentas, como um fluxo de trabalho, a página mostra como um assistente capaz de executar comandos pode trabalhar com ele pela API REST.
+O painel também tem estes passos, com o endereço da sua instância já preenchido: **Configurações do projeto → IA → Servidor MCP**. E a partir de qualquer recurso (um monitor, um incidente, uma página de status e assim por diante), expanda **Desenvolvedores** no menu lateral dele e escolha **Assistentes de IA**: essa página também sugere prompts que citam o recurso e o ID dele, para o assistente encontrá-lo na hora. Para um recurso para o qual o servidor MCP ainda não tem ferramentas, como um grupo de monitores, a página mostra como um assistente capaz de executar comandos pode trabalhar com ele pela API REST.
 
 ## Fazer login com o OneUptime
 
@@ -251,6 +251,8 @@ Sem uma chave de API nem um login, um cliente pode usar as ferramentas públicas
 - **`oneuptime_help`**: ajuda e orientação sobre as ferramentas MCP do OneUptime
 - **`oneuptime_list_resources`**: os recursos e o que você pode fazer com cada um
 - **`oneuptime_describe_resource`**: os campos de um recurso e como filtrar, ordenar e selecionar por eles
+- **`search_docs`**: pesquisar na documentação integrada do OneUptime
+- **`read_docs`**: ler uma página de documentação completa em Markdown
 - **`get_public_status_page_overview`**: a visão geral de uma página de status pública
 - **`get_public_status_page_incidents`**: os incidentes de uma página de status pública
 - **`get_public_status_page_scheduled_maintenance`**: os eventos de manutenção dela
@@ -269,7 +271,7 @@ As ferramentas de páginas de status públicas recebem o ID de uma página de st
 }
 ```
 
-Os proprietários de uma página de status podem desativar o acesso MCP para essa página: na página de status, abra **MCP** na seção **Avançado** do menu lateral dela e desative **Habilitar servidor MCP**. A chave é salva assim que é acionada. O acesso MCP vem ativado por padrão. Enquanto ele estiver desativado, as quatro ferramentas `get_public_status_page_*` retornam um erro para essa página de status; o site da página de status, o feed RSS dela e a API JSON pública dela não são afetados, e as ferramentas de página de status que exigem login (`get_status_page`, `list_status_pages` e assim por diante) continuam funcionando para o próprio projeto da página.
+Os proprietários de uma página de status podem desativar o acesso MCP para essa página: na página de status, abra **Compartilhamento e relatórios** na seção **Avançado** do menu lateral dela, abra a aba **MCP** e desative **Habilitar servidor MCP**. A chave é salva assim que é acionada. O acesso MCP vem ativado por padrão. Enquanto ele estiver desativado, as quatro ferramentas `get_public_status_page_*` retornam um erro para essa página de status; o site da página de status, o feed RSS dela e a API JSON pública dela não são afetados, e as ferramentas de página de status que exigem login (`get_status_page`, `list_status_pages` e assim por diante) continuam funcionando para o próprio projeto da página.
 
 ### Fazer login (OAuth 2.1)
 
@@ -336,6 +338,8 @@ Além das ferramentas para cada tipo de registro, o servidor tem ferramentas fei
 Um ciclo típico: `list_incidents` → `acknowledge_incident` → investigar com `list_logs` → `add_incident_note` (pública) → `resolve_incident`.
 
 A ferramenta **`oneuptime_whoami`** retorna o projeto a que pertencem as suas credenciais (o ID e o nome dele). Para um cliente que fez login, ela também diz com qual usuário ele está conectado e se pode fazer alterações. É uma boa primeira chamada para um agente se situar, e como as ferramentas de criação pegam `projectId` das credenciais, o agente nunca precisa passar um ID de projeto.
+
+A ferramenta **`get_setup_health`** verifica o que está mal configurado ou faltando no projeto (monitores sem política de plantão, métodos de notificação não verificados, sondas desconectadas, páginas de status sem monitores) e retorna a correção recomendada para cada item. Ela não altera nada.
 
 A ferramenta **`get_data_table_freshness`** diz a um agente se uma tabela que o Data Observability vigia está atualizada antes de usar os dados: atualizada ou atrasada pelo ritmo da própria tabela, quando mudou pela última vez, os alertas abertos e como foi a última execução de cada pipeline que a escreve. Passe `table` como `schema.table`, só o nome da tabela ou o ID. Ela não altera nada.
 
@@ -527,8 +531,10 @@ O servidor MCP não guarda estado: ele nem emite nem rastreia ids de sessão, en
 | Alertas | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Páginas de status | Status Page, Status Page Announcement |
 | Manutenção programada | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Equipes e plantão | Team, On-Call Policy |
+| Equipes e plantão | Team, On-Call Policy, On-Call Schedule |
 | Rótulos | Label |
+| Serviços, SLOs e hosts | Service, Service Level Objective, Host |
+| Fluxos de trabalho e runbooks | Workflow, Runbook |
 | Segurança | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | Segurança de dados | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Observabilidade de dados | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

@@ -38,7 +38,18 @@ import {
   SignInMethod,
 } from "Common/Types/UserSession/SessionSignIn";
 import User from "Common/Models/DatabaseModels/User";
+import Exception from "Common/Types/Exception/Exception";
+import { MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE } from "Common/Types/SSO/MobileSsoHandOff";
+import MobileSsoHandOffService, {
+  MobileSsoHandOffRequest,
+} from "Common/Server/Services/MobileSsoHandOffService";
 import AuthenticationEmail from "./AuthenticationEmail";
+import {
+  buildMobileSsoErrorUrl,
+  MOBILE_SSO_HAND_OFF_FAILED_ERROR,
+  respondToMobileSsoFailure,
+  respondToMobileSsoSuccess,
+} from "./MobileSso";
 import SignInAgain from "./SignInAgain";
 import OneUptimeDate from "Common/Types/Date";
 
@@ -143,12 +154,25 @@ const renderMessage: (
   res: ExpressResponse,
   title: string,
   message: string,
+  isMobile?: boolean,
 ) => void = (
   req: ExpressRequest,
   res: ExpressResponse,
   title: string,
   message: string,
+  isMobile: boolean = false,
 ): void => {
+  if (
+    respondToMobileSsoFailure({
+      res: res,
+      isMobileRequest: isMobile,
+      error: title,
+      errorDescription: message,
+    })
+  ) {
+    return;
+  }
+
   return Response.render(req, res, MESSAGE_VIEW, {
     title: title,
     message: message,
@@ -166,10 +190,12 @@ const refuseWhileSsoIsRequired: (
   req: ExpressRequest,
   res: ExpressResponse,
   provider: SignInProvider,
+  isMobile?: boolean,
 ) => Promise<boolean> = async (
   req: ExpressRequest,
   res: ExpressResponse,
   provider: SignInProvider,
+  isMobile: boolean = false,
 ): Promise<boolean> => {
   let isSsoRequired: boolean;
 
@@ -183,6 +209,7 @@ const refuseWhileSsoIsRequired: (
       res,
       `We could not sign you in with ${provider.name}.`,
       "Something went wrong. Please try again in a moment.",
+      isMobile,
     );
 
     return true;
@@ -197,6 +224,7 @@ const refuseWhileSsoIsRequired: (
     res,
     "Sign in with SSO instead.",
     SSO_REQUIRED_SIGN_IN_MESSAGE,
+    isMobile,
   );
 
   return true;
@@ -206,16 +234,19 @@ const renderNotOffered: (
   req: ExpressRequest,
   res: ExpressResponse,
   provider: SignInProvider,
+  isMobile?: boolean,
 ) => void = (
   req: ExpressRequest,
   res: ExpressResponse,
   provider: SignInProvider,
+  isMobile: boolean = false,
 ): void => {
   return renderMessage(
     req,
     res,
     `Sign in with ${provider.name} is not available.`,
     `This OneUptime server does not offer Sign in with ${provider.name}. Please sign in with your email and password.`,
+    isMobile,
   );
 };
 
@@ -230,12 +261,14 @@ const findOrCreateUser: (
   provider: SignInProvider,
   account: ProviderAccount,
   attributionCookie: string | undefined,
+  isMobile?: boolean,
 ) => Promise<ProviderSignInUser | null> = async (
   req: ExpressRequest,
   res: ExpressResponse,
   provider: SignInProvider,
   account: ProviderAccount,
   attributionCookie: string | undefined,
+  isMobile: boolean = false,
 ): Promise<ProviderSignInUser | null> => {
   const existing: User | null = await UserService.findOneBy({
     query: { email: account.email },
@@ -248,6 +281,7 @@ const findOrCreateUser: (
       isBlocked: true,
       enableTwoFactorAuth: true,
       timezone: true,
+      clockFormat: true,
     },
     props: { isRoot: true },
   });
@@ -259,6 +293,7 @@ const findOrCreateUser: (
         res,
         "Account blocked.",
         ExceptionMessages.UserBlocked,
+        isMobile,
       );
       return null;
     }
@@ -269,6 +304,7 @@ const findOrCreateUser: (
         res,
         "Please sign in with your password.",
         `This OneUptime account signs in with its email and password, and its second factor where it has one, rather than with ${provider.name}.`,
+        isMobile,
       );
       return null;
     }
@@ -288,6 +324,7 @@ const findOrCreateUser: (
         res,
         "Email not verified.",
         "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.",
+        isMobile,
       );
       return null;
     }
@@ -301,6 +338,7 @@ const findOrCreateUser: (
       res,
       "Sign up is disabled.",
       "Sign up is disabled on this OneUptime server. Please contact your server admin.",
+      isMobile,
     );
     return null;
   }
@@ -322,6 +360,7 @@ const findOrCreateUser: (
       email: true,
       isMasterAdmin: true,
       timezone: true,
+      clockFormat: true,
     },
     props: { isRoot: true },
   });
@@ -344,14 +383,38 @@ const createProviderSignInRouter: (
   router.get(
     `/${provider.path}/sign-in`,
     async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
+      const isMobile: boolean = req.query["mobile"] === "true";
       const client: ProviderSignInClient | null = provider.getClient();
 
       if (!client) {
-        return renderNotOffered(req, res, provider);
+        return renderNotOffered(req, res, provider, isMobile);
       }
 
-      if (await refuseWhileSsoIsRequired(req, res, provider)) {
+      if (await refuseWhileSsoIsRequired(req, res, provider, isMobile)) {
         return;
+      }
+
+      let mobileFlowId: string | null = null;
+
+      if (isMobile) {
+        try {
+          const handOffRequest: MobileSsoHandOffRequest | null =
+            MobileSsoHandOffService.readRequest(req.query);
+
+          mobileFlowId = handOffRequest
+            ? await MobileSsoHandOffService.startFlow(handOffRequest)
+            : null;
+        } catch (err: unknown) {
+          res.redirect(
+            buildMobileSsoErrorUrl(
+              MOBILE_SSO_HAND_OFF_FAILED_ERROR,
+              err instanceof Exception
+                ? err.message
+                : MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
+            ),
+          );
+          return;
+        }
       }
 
       // Sign In Again (#10217): when it sent the person, kept signed with the state.
@@ -374,6 +437,8 @@ const createProviderSignInRouter: (
             signInAgainRequestedAt: isSignInAgain
               ? OneUptimeDate.getCurrentDate().getTime()
               : null,
+            isMobile: isMobile,
+            mobileFlowId: mobileFlowId,
           },
           STATE_TTL_IN_SECONDS,
         ),
@@ -391,14 +456,28 @@ const createProviderSignInRouter: (
   router.get(
     `/${provider.path}/callback`,
     async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
+      const stateCookie: string | undefined =
+        CookieUtil.getCookieFromExpressRequest(req, stateCookieName);
+
+      let stored: JSONObject;
+
+      try {
+        stored = stateCookie ? JSONWebToken.decodeJsonPayload(stateCookie) : {};
+      } catch {
+        stored = {};
+      }
+
+      const isMobile: boolean = stored["isMobile"] === true;
+      const mobileFlowId: string | null =
+        typeof stored["mobileFlowId"] === "string" && stored["mobileFlowId"]
+          ? stored["mobileFlowId"]
+          : null;
+
       const client: ProviderSignInClient | null = provider.getClient();
 
       if (!client) {
-        return renderNotOffered(req, res, provider);
+        return renderNotOffered(req, res, provider, isMobile);
       }
-
-      const stateCookie: string | undefined =
-        CookieUtil.getCookieFromExpressRequest(req, stateCookieName);
 
       CookieUtil.removeCookie(res, stateCookieName, {
         path: stateCookiePath,
@@ -415,7 +494,7 @@ const createProviderSignInRouter: (
       });
 
       // Turned on while this sign-in was at the provider: it finishes nowhere.
-      if (await refuseWhileSsoIsRequired(req, res, provider)) {
+      if (await refuseWhileSsoIsRequired(req, res, provider, isMobile)) {
         return;
       }
 
@@ -425,15 +504,8 @@ const createProviderSignInRouter: (
           res,
           "Sign in was cancelled.",
           `${provider.name} did not sign you in. Please try again, or sign in with your email and password.`,
+          isMobile,
         );
-      }
-
-      let stored: JSONObject;
-
-      try {
-        stored = stateCookie ? JSONWebToken.decodeJsonPayload(stateCookie) : {};
-      } catch {
-        stored = {};
       }
 
       const code: unknown = req.query["code"];
@@ -452,6 +524,7 @@ const createProviderSignInRouter: (
           res,
           "Your sign-in expired.",
           `Please start signing in with ${provider.name} again.`,
+          isMobile,
         );
       }
 
@@ -468,6 +541,7 @@ const createProviderSignInRouter: (
           provider,
           account,
           attributionCookie,
+          isMobile,
         );
 
         if (!signIn) {
@@ -509,6 +583,42 @@ const createProviderSignInRouter: (
             },
           });
 
+        if (isMobile) {
+          const accessToken: string = JSONWebToken.signUserLoginToken({
+            tokenData: {
+              userId: user.id!,
+              email: user.email!,
+              name: user.name!,
+              timezone: user.timezone || null,
+              isMasterAdmin: Boolean(user.isMasterAdmin),
+              isGlobalLogin: true,
+              sessionId: sessionMetadata.session.id!,
+              signedInAt: sessionMetadata.signedInAt,
+              lastActiveAt: sessionMetadata.lastActiveAt,
+            },
+            expiresInSeconds: sessionMetadata.accessTokenExpiresInSeconds,
+          });
+
+          logger.info(
+            `User signed in with ${provider.name} (mobile): ${user.email?.toString()}`,
+            getLogAttributesFromRequest(req as RequestLike),
+          );
+
+          return await respondToMobileSsoSuccess({
+            res: res,
+            flowId: mobileFlowId,
+            signIn: {
+              accessToken: accessToken,
+              refreshToken: sessionMetadata.refreshToken,
+              refreshTokenExpiresAt: sessionMetadata.refreshTokenExpiresAt,
+              userId: user.id!.toString(),
+              email: user.email!.toString(),
+              name: user.name?.toString() || "",
+              isMasterAdmin: Boolean(user.isMasterAdmin),
+            },
+          });
+        }
+
         CookieUtil.setUserCookie({
           expressResponse: res,
           user: user,
@@ -535,6 +645,7 @@ const createProviderSignInRouter: (
           `We could not sign you in with ${provider.name}.`,
           provider.getUserMessage(err) ||
             "Something went wrong. Please try again, or sign in with your email and password.",
+          isMobile,
         );
       }
     },

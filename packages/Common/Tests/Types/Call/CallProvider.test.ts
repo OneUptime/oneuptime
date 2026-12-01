@@ -154,6 +154,11 @@ class InMemoryCallProvider implements ICallProvider {
     owned.voiceUrl = webhookUrl;
   }
 
+  // A provider with no voice of another language speaks every greeting in English.
+  public getGreetingLanguage(): string {
+    return "en";
+  }
+
   public generateGreetingResponse(message: string): string {
     return `<Response><Say>${escapeXml(message)}</Say></Response>`;
   }
@@ -330,6 +335,7 @@ describe("CallProvider types (compile-time contract)", () => {
       "assignExistingNumber",
       "releaseNumber",
       "updateWebhookUrl",
+      "getGreetingLanguage",
       "generateGreetingResponse",
       "generateDialResponse",
       "generateHangupResponse",

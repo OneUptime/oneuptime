@@ -2,6 +2,7 @@ import {
   getMessageIdStatusMessage,
   WHATSAPP_MESSAGE_SENT_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import {
   WhatsAppTextDefaultCostInCents,
   getMetaWhatsAppConfig,
@@ -70,6 +71,7 @@ export interface WhatsAppSendOptions {
 }
 
 export default class WhatsAppService {
+  @CaptureSpan()
   public static async sendWhatsApp(
     message: WhatsAppMessage,
     options: WhatsAppSendOptions = {},

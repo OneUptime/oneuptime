@@ -123,7 +123,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="https://oneuptime.com" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -172,7 +172,7 @@ AWS 账户、Azure 订阅或 Google Cloud 项目旁边没有可供代理依附�
 
 **AWS Organization 的所有账户。** 对于读取 AWS Organization 的连接所找到的 AWS 账户，**让 AI 修复问题** 还会询问 **哪些账户？** 选择 **组织的所有账户** 会生成一条在组织管理账户的 AWS CloudShell 中运行的命令。CloudFormation StackSet `oneuptime-ai-agent` 会在每个成员账户中设置同样的代理，角色相同，因此最小权限也相同；由于成员账户可能没有默认 VPC，代理运行在一个不允许任何流量进入的专属小型网络中。StackSets 从不部署到管理账户，因此管理账户会获得自己的堆栈 `oneuptime-ai-agent`。每个代理仍使用自己账户的密钥连接：对话框会为你可以编辑的每个账户创建密钥，并列出被排除的账户；每个成员账户的堆栈都将自己的密钥作为参数保存，在密钥所属账户以外的账户中运行的代理会被拒绝。所有代理都运行在 US East (N. Virginia)，即 `us-east-1`（在 AWS GovCloud 和中国则为 CloudShell 自身所在区域），因此从任何区域再次运行该命令都会更新同一个 StackSet。对话框会列出每个账户及其代理的状态：**已连接**、**离线** 或 **正在等待**，`aws cloudformation list-stack-instances` 可显示每个成员账户的堆栈。之后加入组织的账户还没有密钥：在 OneUptime 读取到它之后再次运行该命令即可。要移除这些代理，请先用 `aws cloudformation delete-stack-instances --no-retain-stacks` 删除 StackSet 的堆栈，再删除 StackSet 和管理账户的堆栈。
 
-要更改任何内容，请再次运行该命令：再次打开 **让 AI 修复问题**，或在账户的 **AI 代理** 页面上选择 **更改**，然后运行它写出的命令。角色始终只持有已开启的更改。云账户的 **人工智能** 部分有两个页面：**日志** 和 **AI 代理**；代理的费用见 [连接云账户](/docs/telemetry/cloud-accounts#让-ai-修复问题)。在 **活动** 下，账户的 **动态** 会记录代理的连接或重置，以及对 OneUptime AI 在其中可以做什么的每一次更改，并记下更改者。
+要更改任何内容，请再次运行该命令：再次打开 **让 AI 修复问题**，或在账户的 **AI 代理** 页面上选择 **更改**，然后运行它写出的命令。角色始终只持有已开启的更改。云账户的 **人工智能** 部分有两个页面：**活动** 和 **AI 代理**；代理的费用见 [连接云账户](/docs/telemetry/cloud-accounts#让-ai-修复问题)。在 **活动** 下，账户的 **动态** 会记录代理的连接或重置，以及对 OneUptime AI 在其中可以做什么的每一次更改，并记下更改者。
 
 ### 连接到 OneUptime
 
@@ -180,7 +180,7 @@ AWS 账户、Azure 订阅或 Google Cloud 项目旁边没有可供代理依附�
 
 如果采集器仍在使用默认名称（`docker-host`、`podman-host`、`docker-swarm`、`proxmox-cluster`、`vmware-vcenter`、`ceph`、`openstack`），那么使用该默认值安装的每个资源都会上报到 OneUptime 中的同一个资源，发给它的命令可能会到达其中任何一个。代理会在日志中对此发出警告；请在采集器和代理上为每个资源设置唯一的名称。
 
-它使用 `ONEUPTIME_AI_AGENT_KEY`、`ONEUPTIME_API_KEY`、`ONEUPTIME_TELEMETRY_INGESTION_KEY` 和 `ONEUPTIME_SERVICE_TOKEN` 中第一个已设置的值进行身份验证——对云 AI 代理来说是其设置命令设置的专属密钥，否则是采集器已经设置的项目遥测摄取密钥——并获得自己的密钥。它的所有调用都是发往 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 的 HTTPS `POST`：它在启动时注册一次，每 30 秒发送一次心跳（在最后一次心跳后的 5 分钟内都算在线），每 3 秒请求一次工作，并在停止时注销。当第一个代理在线时，具有相同标识的第二个代理会被拒绝：正常停止的容器会注销，因此替代它的代理会立即被接纳，而在崩溃或被 kill 之后，从第一次被拒绝起，旧代理只要 40 秒内没有发送任何请求，替代者就会接替它。如果 10 分钟后仍被拒绝，说明另一个正在运行的代理在使用相同的标识：代理会记录一条说明此情况的错误，并改为每 5 分钟才请求一次，直到您为每个资源设置各自的名称或停止另一个代理。一个项目最多容纳 250 个资源 AI 代理，每小时最多注册 30 个新代理。达到 250 个后，7 天内没有消息的代理会被删除，为新代理腾出位置（资源会保留其 AI 设置，这样的代理回来后只需重新注册）。
+它使用 `ONEUPTIME_AI_AGENT_KEY`、`ONEUPTIME_INGESTION_KEY`、`ONEUPTIME_API_KEY`、`ONEUPTIME_TELEMETRY_INGESTION_KEY` 和 `ONEUPTIME_SERVICE_TOKEN` 中第一个已设置的值进行身份验证——对云 AI 代理来说是其设置命令设置的专属密钥，否则是采集器已经设置的项目遥测摄取密钥——并获得自己的密钥。它的所有调用都是发往 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 的 HTTPS `POST`：它在启动时注册一次，每 30 秒发送一次心跳（在最后一次心跳后的 5 分钟内都算在线），每 3 秒请求一次工作，并在停止时注销。当第一个代理在线时，具有相同标识的第二个代理会被拒绝：正常停止的容器会注销，因此替代它的代理会立即被接纳，而在崩溃或被 kill 之后，从第一次被拒绝起，旧代理只要 40 秒内没有发送任何请求，替代者就会接替它。如果 10 分钟后仍被拒绝，说明另一个正在运行的代理在使用相同的标识：代理会记录一条说明此情况的错误，并改为每 5 分钟才请求一次，直到您为每个资源设置各自的名称或停止另一个代理。一个项目最多容纳 250 个资源 AI 代理，每小时最多注册 30 个新代理。达到 250 个后，7 天内没有消息的代理会被删除，为新代理腾出位置（资源会保留其 AI 设置，这样的代理回来后只需重新注册）。
 
 **调查** 对每个资源从一开始就是开启的，因此代理一连接，OneUptime AI 就会借助它进行调查。除此之外，AI 可以在资源上做什么由代理自己的设置决定（参见 [AI 可以做什么，由代理设置](#ai-可以做什么由代理设置)）。两个设置都没有指定的代理会使用其默认值：它为自己的资源开启 **调查**，如果允许写入（`ONEUPTIME_AI_ALLOW_WRITES=true`），则将 **修复** 设为 **请求批准**，否则设为 **关闭**。这些默认值只适用于没有人在 AI 代理页面上选择过 AI 设置的资源：有人在那里保存的设置会保持不变，直到代理的配置指定它们，所以有人关闭了 **调查** 开关的资源会保持关闭。早于这些设置的代理不会上报其中任何一个，而是像以前一样由 AI 代理页面设置。
 

@@ -362,6 +362,60 @@ export default class NetworkAddressBlockUtil {
   }
 
   /*
+   * The subnets of these lengths an address is in, each written as a block
+   * is (#11518): what ranges kept by their text - a threat intel feed's -
+   * are looked up by, "198.51.100.77" being in "198.51.100.0/24" and in
+   * "198.51.0.0/16". The lengths are each family's own; one the family has
+   * not, or given twice, is left out, and there is none for what is not
+   * one address. An IPv4-mapped address is the IPv4 address it maps, as
+   * everywhere here.
+   */
+  public static subnetsHolding(
+    address: unknown,
+    prefixLengths: Readonly<Record<4 | 6, ReadonlyArray<number>>>,
+  ): Array<NetworkAddressBlock> {
+    const read: AddressGroups | null =
+      NetworkAddressBlockUtil.readAddress(address);
+
+    if (!read) {
+      return [];
+    }
+
+    const maxPrefix: number = read.family === 4 ? 32 : 128;
+    const seen: Set<number> = new Set<number>();
+    const blocks: Array<NetworkAddressBlock> = [];
+
+    for (const prefixLength of prefixLengths[read.family] || []) {
+      if (
+        !Number.isInteger(prefixLength) ||
+        prefixLength < 0 ||
+        prefixLength > maxPrefix ||
+        seen.has(prefixLength)
+      ) {
+        continue;
+      }
+
+      seen.add(prefixLength);
+
+      const groups: Array<number> = maskGroups(read.groups, prefixLength);
+      const addressPart: string =
+        read.family === 4 ? groupsToIpv4Text(groups) : groupsToIpv6Text(groups);
+
+      blocks.push({
+        family: read.family,
+        groups: groups,
+        prefixLength: prefixLength,
+        text:
+          prefixLength === maxPrefix
+            ? addressPart
+            : `${addressPart}/${prefixLength}`,
+      });
+    }
+
+    return blocks;
+  }
+
+  /*
    * Whether every address of `inner` is in `outer`: the same family, a
    * subnet at least as long, and its first address in `outer`. A block
    * holds itself.

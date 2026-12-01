@@ -1103,7 +1103,7 @@ describe("reading the facts", () => {
 
     expect(facts.seedIds).toBeNull();
     expect(facts.templatesUnavailableReason).toBe(
-      "This project needs at least one incident severity before the recommended monitor template can be created. Add one under Incidents → Settings → Incident Severity, then try again.",
+      "This project needs at least one incident severity before the recommended monitor template can be created. Add one under Incidents → Settings → States & Severities, then try again.",
     );
   });
 

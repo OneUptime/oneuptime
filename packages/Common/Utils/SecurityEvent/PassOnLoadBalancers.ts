@@ -9,6 +9,7 @@ import NetworkAddressBlockUtil, {
 import {
   AWS_CLASSIC_LOAD_BALANCER_TYPE,
   AWS_ELBV2_LOAD_BALANCER_TYPE,
+  AWS_LOAD_BALANCER_INTERFACE_PROPERTIES,
   GCP_FORWARDING_RULE_TYPE,
   GOOGLE_FRONT_END_RANGES,
   GoogleFrontEndUse,
@@ -54,14 +55,21 @@ import {
  *     targets have it off unless it is turned on); a dualstack one, which
  *     hands an IPv6 client to IPv4 targets from its own address, and an IPv4
  *     client to IPv6 ones; and one whose target groups could not be read.
- *     It connects from its private addresses, in its subnets.
+ *     It connects from its own network interfaces, one in each of its
+ *     subnets, whose addresses do not change while it exists: those are
+ *     what is never trusted (#11495), and its subnets, whole, only while
+ *     they could not be read.
  *   - AWS Classic Load Balancers with a TCP or SSL listener, which connect
- *     from their subnets too.
+ *     from their subnets too, at addresses that change as they scale.
+ *   - Azure Application Gateways with a TCP or TLS listener, a layer 4
+ *     proxy for it, which connect from their own subnets and their public
+ *     addresses (AzureApplicationGateways, #11494).
  *
  * An AWS load balancer's facts are worked out as its account is listed
  * (Server/Utils/CloudConnection/Aws/AwsInventoryCatalog.
- * addAwsPassOnLoadBalancerFacts) and kept on its record: whether it keeps
- * the client's address, and its subnets' ranges. A Google Cloud one's are
+ * addAwsPassOnLoadBalancerFacts, addAwsLoadBalancerInterfaceFacts) and
+ * kept on its record: whether it keeps the client's address, its subnets'
+ * ranges and its network interfaces' addresses. A Google Cloud one's are
  * read from the project's forwarding rules and subnets as they are stored,
  * so a rule and a subnet in two connected projects - a Shared VPC's - meet.
  *
@@ -114,6 +122,8 @@ export enum PassOnLoadBalancerKind {
   GoogleCloudProxyNetworkLoadBalancer = "google-cloud-proxy-network-load-balancer",
   AwsNetworkLoadBalancer = "aws-network-load-balancer",
   AwsClassicLoadBalancer = "aws-classic-load-balancer",
+  // An Azure Application Gateway with a TCP or TLS listener (#11494, AzureApplicationGateways).
+  AzureApplicationGateway = "azure-application-gateway",
 }
 
 /*
@@ -127,6 +137,7 @@ export const PASS_ON_LOAD_BALANCER_PRODUCT_NAMES: Readonly<
     "Google Cloud proxy Network Load Balancer",
   [PassOnLoadBalancerKind.AwsNetworkLoadBalancer]: "AWS Network Load Balancer",
   [PassOnLoadBalancerKind.AwsClassicLoadBalancer]: "AWS Classic Load Balancer",
+  [PassOnLoadBalancerKind.AzureApplicationGateway]: "Azure Application Gateway",
 };
 
 export function isPassOnLoadBalancerKind(
@@ -152,6 +163,8 @@ export enum PassOnReason {
   ClientIpUnknown = "client-ip-unknown",
   // An AWS Classic Load Balancer with a TCP or SSL listener.
   TcpListener = "tcp-listener",
+  // An Azure Application Gateway with a TCP or TLS listener: a layer 4 proxy for it (#11494).
+  TcpOrTlsListener = "tcp-or-tls-listener",
 }
 
 export function isPassOnReason(value: unknown): value is PassOnReason {
@@ -181,6 +194,11 @@ export interface PassOnLoadBalancerReading {
   ranges: Array<string>;
   // True when some of the ranges it connects from could not be read.
   areRangesIncomplete: boolean;
+  /*
+   * An AWS Network Load Balancer whose own addresses could not be read
+   * (#11495), so its subnets are never trusted, whole. Present only then.
+   */
+  areOwnAddressesUnread?: boolean | undefined;
 }
 
 /*
@@ -289,11 +307,56 @@ function readAwsSubnetRanges(record: OwnLoadBalancerRecord): {
 }
 
 /*
+ * A Network Load Balancer's own addresses, the ones it connects from
+ * (#11495): one network interface in each of its subnets, at an address
+ * that does not change while it exists. Read only when the inventory read
+ * the Region's interfaces whole and found one in every subnet of the load
+ * balancer's; null otherwise, and its subnets are then what is never
+ * trusted, as before it was read.
+ */
+function readAwsOwnAddresses(
+  record: OwnLoadBalancerRecord,
+): Array<string> | null {
+  const properties: Record<string, unknown> = readProperties(
+    record.cloudProperties,
+  );
+
+  if (properties[AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.isRead] !== true) {
+    return null;
+  }
+
+  const addresses: Array<string> = keepRanges(
+    readTexts(properties[AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.addresses]),
+  );
+  const covered: Set<string> = new Set<string>(
+    readTexts(properties[AWS_LOAD_BALANCER_INTERFACE_PROPERTIES.subnets]).map(
+      (subnet: string): string => {
+        return subnet.toLowerCase();
+      },
+    ),
+  );
+  const isEverySubnetCovered: boolean = readTexts(properties["Subnets"]).every(
+    (subnet: string): boolean => {
+      return covered.has(subnet.toLowerCase());
+    },
+  );
+
+  return addresses.length > 0 && isEverySubnetCovered ? addresses : null;
+}
+
+/*
  * An AWS load balancer of the project's that passes on what a client
  * wrote, from its own private addresses, read from its record; null for
  * one that keeps the client's address (an NLB whose every target group
  * keeps it, an IPv4 one) or forwards it (an Application Load Balancer, a
  * Classic one of HTTP listeners), and for any other resource.
+ *
+ * A Network Load Balancer is never trusted by its own addresses (#11495),
+ * so anything else of the project's in its subnets that is a proxy - an
+ * Application Load Balancer's interfaces, an HTTP proxy listed under
+ * Trusted Proxies - still is one; by its subnets, whole, only when its own
+ * addresses could not be read. A Classic Load Balancer's addresses change
+ * as it scales, so it is never trusted by its subnets, whole.
  */
 export function readAwsPassOnLoadBalancer(
   record: PassOnRecord,
@@ -332,13 +395,17 @@ export function readAwsPassOnLoadBalancer(
       return null;
     }
 
+    const own: Array<string> | null = readAwsOwnAddresses(record);
+
     return {
       kind: PassOnLoadBalancerKind.AwsNetworkLoadBalancer,
       name,
       where,
       reasons,
       targetGroups,
-      ...readAwsSubnetRanges(record),
+      ...(own
+        ? { ranges: own, areRangesIncomplete: false }
+        : { ...readAwsSubnetRanges(record), areOwnAddressesUnread: true }),
     };
   }
 

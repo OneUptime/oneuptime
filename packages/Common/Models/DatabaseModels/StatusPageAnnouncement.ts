@@ -97,6 +97,7 @@ import {
 @Entity({
   name: "StatusPageAnnouncement",
 })
+@Index(["projectId", "createdAt"])
 export default class StatusPageAnnouncement extends BaseModel {
   @ColumnAccessControl({
     create: [

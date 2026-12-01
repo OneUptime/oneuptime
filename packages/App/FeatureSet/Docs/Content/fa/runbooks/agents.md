@@ -1,4 +1,4 @@
-# عامل‌های رانبوک
+# Runnerها
 
 یک **عامل رانبوک**، که در داشبورد **Runner** نام دارد، پردازه‌ای کوچک و خودمیزبان است که گام‌های JavaScript، Bash، SSH و kubectl رانبوک‌هایتان را **در زیرساخت خودتان** اجرا می‌کند. OneUptime Worker هرگز اسکریپت‌هایتان را اجرا نمی‌کند: آن‌ها را در صف می‌گذارد، و Runner‌ای که نویسنده گام انتخاب کرده هر کار را برمی‌دارد، اجرا می‌کند و نتیجه را بازمی‌فرستد. این صفحه برای کسانی است که Runnerها را نصب و اداره می‌کنند. گامی که هیچ Runnerی انتخاب نکند روی [Runner پیش‌فرض پروژه](#runner-پیشفرض-پروژه) اجرا می‌شود، اگر یکی تعیین کرده باشید؛ وگرنه گام JavaScript روی یک [Runner سراسری](#runnerهای-سراسری) اجرا می‌شود، یکی از Runnerهایی که OneUptime برای همه پروژه‌ها اجرا می‌کند.
 
@@ -126,6 +126,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   -d oneuptime/runner:release
+```
+
+هر نمونهٔ OneUptime اسکریپت نصب نسخهٔ خودش را ارائه می‌دهد: فرمان زیر آن را از `https://oneuptime.com` دانلود می‌کند، بنابراین در OneUptime خودمیزبان آن را با نشانی خودتان جایگزین کنید. اسکریپت نصب اول با نام `install.sh` ذخیره می‌شود تا بتوانید پیش از اجرا آن را بخوانید.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. بررسی کنید که عامل متصل است

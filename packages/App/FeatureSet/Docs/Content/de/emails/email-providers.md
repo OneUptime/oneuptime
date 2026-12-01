@@ -234,13 +234,15 @@ Auf einem selbst gehosteten Server endet **Einstellungen > Benachrichtigungen > 
 
 ## Erfahren, wenn E-Mail oder die Sonden ausfallen
 
-Wenn die E-Mail des Servers nicht mehr funktioniert, keine globale Sonde mehr meldet oder eine globale Sonde in Rückstand gerät (ihre Monitore werden seltener geprüft oder ihre Netzwerkgeräte seltener abgefragt als eingestellt), benachrichtigt OneUptime die Master-Admins, und noch einmal, sobald alles wieder stimmt. Wählen Sie in der Karte **Ausfallbenachrichtigungen** auf derselben Seite, wohin:
+Wenn die E-Mail des Servers nicht mehr funktioniert, keine globale Sonde mehr meldet, eine globale Sonde in Rückstand gerät (ihre Monitore werden seltener geprüft oder ihre Netzwerkgeräte seltener abgefragt als eingestellt) oder die App-Replikate den Sonden ihre Arbeit nicht mehr übergeben (sie lehnen die meisten Arbeitsanfragen der Sonden minutenlang als ausgelastet ab), benachrichtigt OneUptime die Master-Admins, und noch einmal, sobald alles wieder stimmt. Ein Server, dessen Sonden alle benutzerdefiniert sind, erfährt es bei den App-Replikaten ebenfalls. Wählen Sie in der Karte **Ausfallbenachrichtigungen** auf derselben Seite, wohin:
 
 - **Push an die Geräte der Master-Administratoren** sendet eine Push-Benachrichtigung an jedes Gerät, auf dem ein Master-Admin in der OneUptime-App angemeldet ist. Sie ist eingeschaltet, bis Sie sie ausschalten.
 - **SMS an diese Nummer** sendet eine SMS über die SMS-Einstellungen des Servers.
 - Die **Admin-Benachrichtigungs-E-Mail** erfährt es bei den Sonden ebenfalls.
 
 Eine Nachricht geht nie über den ausgefallenen Kanal, eine Nachricht über E-Mail also nie per E-Mail, und nie über einen Kanal, über den der Server gerade nicht senden kann. Gemeldet wird nur eine Änderung, für jedes höchstens einmal pro Stunde, und Projektmitglieder werden nie benachrichtigt.
+
+Eine Nachricht über die App-Replikate nennt sie, sagt, wie lange sie den Sonden ihre Arbeit schon verweigern, und wie vielen Sonden. Dass sie die Arbeit wieder verteilen, wird erst gemeldet, wenn eine halbe Stunde lang keines mehr abgelehnt hat, sodass ein Replikat, das immer wieder aussetzt, nur einmal gemeldet wird. OneUptime-Zustand im Admin-Dashboard führt sie unter **Arbeitsverteilung an Sonden** auf, mit dem Zeitpunkt, an dem es begann, in Ihrer Zeitzone und in Ihrem Zeitformat.
 
 ## Fehlerbehebung
 

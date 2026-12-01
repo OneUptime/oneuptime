@@ -4,7 +4,10 @@ import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
-import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
+import {
+  CustomElementProps,
+  FieldFooterProps,
+} from "Common/UI/Components/Forms/Types/Field";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Input from "Common/UI/Components/Input/Input";
 import RadioButtons, {
@@ -31,17 +34,29 @@ import React, {
   useState,
 } from "react";
 import {
+  appendSloAttributeFilterSuggestion,
   getSloMetricKindHint,
-  loadSloMetricPointType,
+  loadSloMetricMetadata,
+  loadSloMetricPointTypesByName,
   loadSloMetricTypes,
+  partitionSloMetricNames,
+  PartitionedSloMetricNames,
   readSloMetricType,
   searchSloMetricTypes,
   readSloMetricConfigInForm,
   setSloMetricPartElement,
+  setSloRequestFilterFooter,
+  SLO_ATTRIBUTE_SUGGESTIONS_LABEL,
+  SLO_METRIC_BUCKET_BOUNDARIES_LABEL,
   SLO_METRIC_FIELD_PLACEHOLDERS,
+  SLO_METRIC_GAUGES_HIDDEN_ONE,
+  SLO_METRIC_GAUGES_HIDDEN_OTHER,
   SLO_METRIC_KIND_CHOICES,
   SLO_METRIC_UNIT_TEMPLATE,
+  SLO_REQUEST_FILTER_ATTRIBUTE_SUGGESTIONS,
+  SloMetricMetadata,
   SloMetricPartElement,
+  SloRequestFilterFooterElement,
 } from "./SloMetricQueryFields";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -189,23 +204,102 @@ interface SloMetricNamePickerProps {
   ariaDescribedby?: string | undefined;
 }
 
+const useSloMetricPointTypes: () => Record<string, string> = (): Record<
+  string,
+  string
+> => {
+  const [pointTypes, setPointTypes] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let isCurrent: boolean = true;
+
+    loadSloMetricPointTypesByName()
+      .then((loaded: Record<string, string>) => {
+        if (isCurrent) {
+          setPointTypes(loaded);
+        }
+      })
+      .catch(() => {
+        if (isCurrent) {
+          setPointTypes({});
+        }
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
+
+  return pointTypes;
+};
+
+const useSloMetricMetadata: (metricName: string) => SloMetricMetadata = (
+  metricName: string,
+): SloMetricMetadata => {
+  const [metadata, setMetadata] = useState<SloMetricMetadata>({
+    metricPointType: null,
+    explicitBounds: [],
+    attributeKeys: [],
+  });
+
+  useEffect(() => {
+    let isCurrent: boolean = true;
+
+    setMetadata({
+      metricPointType: null,
+      explicitBounds: [],
+      attributeKeys: [],
+    });
+
+    if (!metricName.trim()) {
+      return;
+    }
+
+    loadSloMetricMetadata(metricName)
+      .then((loaded: SloMetricMetadata): void => {
+        if (isCurrent) {
+          setMetadata(loaded);
+        }
+      })
+      .catch((): void => {
+        // Not known: keep empty metadata.
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [metricName]);
+
+  return metadata;
+};
+
+export const SLO_METRIC_GAUGES_FILTERED_TEST_ID: string =
+  "slo-metric-gauges-filtered";
+export const SLO_METRIC_BUCKET_BOUNDARIES_TEST_ID: string =
+  "slo-metric-bucket-boundaries";
+export const SLO_METRIC_ATTRIBUTE_SUGGESTIONS_TEST_ID: string =
+  "slo-metric-attribute-suggestions";
+export const SLO_REQUEST_ATTRIBUTE_SUGGESTIONS_TEST_ID: string =
+  "slo-request-attribute-suggestions";
+
 /*
- * The project's metrics to pick from, searchable; a name typed that is not
- * one of them yet is kept as typed (a metric is often set up before its
- * first points arrive).
+ * The project's metrics to pick from, searchable; known incompatible Gauge
+ * metrics are filtered out before selection (#11676) while a typed metric name
+ * not ingested yet stays creatable.
  */
 export const SloMetricNamePicker: FunctionComponent<
   SloMetricNamePickerProps
 > = (props: SloMetricNamePickerProps): ReactElement => {
   const translator: Translator = useTranslator();
   const metricTypes: Array<MetricType> | null = useSloMetricTypes();
+  const pointTypesByName: Record<string, string> = useSloMetricPointTypes();
   const search: {
     found: Array<MetricType>;
     onSearchTextChange: (text: string) => void;
   } = useSloMetricSearch();
 
   // The first 500, and what the search found past them.
-  const names: Array<string> = Array.from(
+  const allNames: Array<string> = Array.from(
     new Set<string>(
       [...(metricTypes || []), ...search.found]
         .map((metricType: MetricType): string => {
@@ -216,6 +310,13 @@ export const SloMetricNamePicker: FunctionComponent<
         }),
     ),
   );
+
+  const partitioned: PartitionedSloMetricNames = partitionSloMetricNames({
+    names: allNames,
+    pointTypesByName: pointTypesByName,
+    currentValue: props.value,
+  });
+  const names: Array<string> = [...partitioned.selectableNames];
 
   if (props.value && !names.includes(props.value)) {
     names.unshift(props.value);
@@ -261,6 +362,20 @@ export const SloMetricNamePicker: FunctionComponent<
         ariaDescribedby={props.ariaDescribedby}
         dataTestId="slo-metric-name"
       />
+      {partitioned.excludedGaugeCount > 0 && (
+        <p
+          className="mt-1.5 text-xs text-gray-500"
+          data-testid={SLO_METRIC_GAUGES_FILTERED_TEST_ID}
+        >
+          {translator.translatePlural(
+            {
+              one: SLO_METRIC_GAUGES_HIDDEN_ONE,
+              other: SLO_METRIC_GAUGES_HIDDEN_OTHER,
+            },
+            partitioned.excludedGaugeCount,
+          )}
+        </p>
+      )}
       <SloMetricKindHint metricName={props.value} kind={props.kind} />
     </div>
   );
@@ -286,33 +401,12 @@ export const SloMetricKindHint: FunctionComponent<SloMetricKindHintProps> = (
   props: SloMetricKindHintProps,
 ): ReactElement | null => {
   const translator: Translator = useTranslator();
-  const [pointType, setPointType] = useState<string | null>(null);
+  const metadata: SloMetricMetadata = useSloMetricMetadata(props.metricName);
 
-  useEffect(() => {
-    let isCurrent: boolean = true;
-
-    setPointType(null);
-
-    if (!props.metricName.trim()) {
-      return;
-    }
-
-    loadSloMetricPointType(props.metricName)
-      .then((loaded: string | null): void => {
-        if (isCurrent) {
-          setPointType(loaded);
-        }
-      })
-      .catch((): void => {
-        // Not known: nothing is said.
-      });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [props.metricName]);
-
-  const hint: string | null = getSloMetricKindHint(pointType, props.kind);
+  const hint: string | null = getSloMetricKindHint(
+    metadata.metricPointType,
+    props.kind,
+  );
 
   if (!hint) {
     return null;
@@ -369,32 +463,99 @@ export const SloMetricUnitHint: FunctionComponent<SloMetricUnitHintProps> = (
   );
 };
 
-// The good condition's and the filter's input.
-const drawTextPart: (
-  part: SloMetricQueryPart.GoodFilter | SloMetricQueryPart.Filter,
-  values: SloValues,
-  props: CustomElementProps,
-) => ReactElement = (
-  part: SloMetricQueryPart.GoodFilter | SloMetricQueryPart.Filter,
-  values: SloValues,
-  props: CustomElementProps,
-): ReactElement => {
+const MAX_DISPLAYED_SUGGESTION_KEYS: number = 8;
+
+interface SloAttributeSuggestionsProps {
+  attributeKeys: ReadonlyArray<string>;
+  onPickAttributeKey: (key: string) => void;
+  dataTestId: string;
+}
+
+const SloAttributeSuggestions: FunctionComponent<
+  SloAttributeSuggestionsProps
+> = (props: SloAttributeSuggestionsProps): ReactElement | null => {
+  const translator: Translator = useTranslator();
+  const keys: ReadonlyArray<string> = props.attributeKeys.slice(
+    0,
+    MAX_DISPLAYED_SUGGESTION_KEYS,
+  );
+
+  if (keys.length === 0) {
+    return null;
+  }
+
   return (
-    <Input
-      value={String(readSloMetricConfigInForm(values)[part] || "")}
-      onChange={(text: string): void => {
-        props.onChange?.(text);
-      }}
-      placeholder={SLO_METRIC_FIELD_PLACEHOLDERS[part]}
-      isPlaceholderIdentifier={true}
-      readsLeftToRight={true}
-      disableSpellCheck={true}
-      maxLength={SLO_METRIC_FILTER_MAX_LENGTH}
-      error={props.error}
-      ariaLabelledby={props.ariaLabelledby}
-      ariaDescribedby={props.ariaDescribedby}
-      dataTestId={`slo-metric-${part}`}
-    />
+    <div
+      className="mt-1.5 flex flex-wrap items-center gap-1.5"
+      data-testid={props.dataTestId}
+    >
+      <span className="text-xs text-gray-500">
+        {translator.translateText(SLO_ATTRIBUTE_SUGGESTIONS_LABEL)}
+      </span>
+      {keys.map((key: string): ReactElement => {
+        return (
+          <button
+            key={key}
+            type="button"
+            onClick={(): void => {
+              props.onPickAttributeKey(key);
+            }}
+            className="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 font-mono text-xs text-gray-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+          >
+            {`@${key}:`}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+interface SloMetricFilterInputProps {
+  part: SloMetricQueryPart.GoodFilter | SloMetricQueryPart.Filter;
+  metricName: string;
+  value: string;
+  onChange: (text: string) => void;
+  error?: string | undefined;
+  ariaLabelledby?: string | undefined;
+  ariaDescribedby?: string | undefined;
+}
+
+// The good condition's and the filter's input, with observed metric attribute suggestions.
+const SloMetricFilterInput: FunctionComponent<SloMetricFilterInputProps> = (
+  props: SloMetricFilterInputProps,
+): ReactElement => {
+  const metadata: SloMetricMetadata = useSloMetricMetadata(props.metricName);
+
+  return (
+    <div>
+      <Input
+        value={props.value}
+        onChange={(text: string): void => {
+          props.onChange(text);
+        }}
+        placeholder={SLO_METRIC_FIELD_PLACEHOLDERS[props.part]}
+        isPlaceholderIdentifier={true}
+        readsLeftToRight={true}
+        disableSpellCheck={true}
+        maxLength={SLO_METRIC_FILTER_MAX_LENGTH}
+        error={props.error}
+        ariaLabelledby={props.ariaLabelledby}
+        ariaDescribedby={props.ariaDescribedby}
+        dataTestId={`slo-metric-${props.part}`}
+      />
+      <SloAttributeSuggestions
+        attributeKeys={metadata.attributeKeys}
+        dataTestId={SLO_METRIC_ATTRIBUTE_SUGGESTIONS_TEST_ID}
+        onPickAttributeKey={(key: string): void => {
+          props.onChange(
+            appendSloAttributeFilterSuggestion(props.value, key).slice(
+              0,
+              SLO_METRIC_FILTER_MAX_LENGTH,
+            ),
+          );
+        }}
+      />
+    </div>
   );
 };
 
@@ -437,30 +598,35 @@ const drawKindPart: (
   );
 };
 
-// A histogram's good value, with the metric's unit under it.
-const drawGoodAtOrUnderPart: (
-  values: SloValues,
-  props: CustomElementProps,
-) => ReactElement = (
-  values: SloValues,
-  props: CustomElementProps,
-): ReactElement => {
-  const config: Partial<SloMetricQueryConfig> =
-    readSloMetricConfigInForm(values);
+interface SloMetricGoodAtOrUnderFieldProps {
+  metricName: string;
+  value: number | string | undefined;
+  onChange: (value: number | string | undefined) => void;
+  error?: string | undefined;
+  ariaLabelledby?: string | undefined;
+  ariaDescribedby?: string | undefined;
+}
+
+// A histogram's good value, with its unit and observed explicit bucket boundaries (#11676).
+export const SloMetricGoodAtOrUnderField: FunctionComponent<
+  SloMetricGoodAtOrUnderFieldProps
+> = (props: SloMetricGoodAtOrUnderFieldProps): ReactElement => {
+  const translator: Translator = useTranslator();
+  const metadata: SloMetricMetadata = useSloMetricMetadata(props.metricName);
 
   return (
     <div>
       <Input
         value={
-          config.goodAtOrUnder === undefined || config.goodAtOrUnder === null
+          props.value === undefined || props.value === null
             ? ""
-            : String(config.goodAtOrUnder)
+            : String(props.value)
         }
         onChange={(text: string): void => {
           const trimmed: string = text.trim();
           const number: number = Number(trimmed);
 
-          props.onChange?.(
+          props.onChange(
             trimmed === ""
               ? undefined
               : Number.isFinite(number)
@@ -478,7 +644,42 @@ const drawGoodAtOrUnderPart: (
         ariaDescribedby={props.ariaDescribedby}
         dataTestId="slo-metric-goodAtOrUnder"
       />
-      <SloMetricUnitHint metricName={String(config.metricName || "")} />
+      <SloMetricUnitHint metricName={props.metricName} />
+      {metadata.explicitBounds.length > 0 && (
+        <div
+          className="mt-2 flex flex-wrap items-center gap-1.5"
+          data-testid={SLO_METRIC_BUCKET_BOUNDARIES_TEST_ID}
+        >
+          <span className="text-xs text-gray-500">
+            {translator.translateText(SLO_METRIC_BUCKET_BOUNDARIES_LABEL)}
+          </span>
+          {metadata.explicitBounds.map((bound: number): ReactElement => {
+            const isSelected: boolean =
+              props.value !== undefined &&
+              props.value !== null &&
+              props.value !== "" &&
+              Number(props.value) === bound;
+
+            return (
+              <button
+                key={bound}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={(): void => {
+                  props.onChange(bound);
+                }}
+                className={
+                  isSelected
+                    ? "rounded-md border border-indigo-500 bg-indigo-50 px-2 py-0.5 font-mono text-xs font-medium text-indigo-700"
+                    : "rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 font-mono text-xs text-gray-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                }
+              >
+                {String(bound)}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
@@ -488,12 +689,15 @@ export const drawSloMetricPart: SloMetricPartElement = (
   values: SloValues,
   props: CustomElementProps,
 ): ReactElement => {
+  const config: Partial<SloMetricQueryConfig> =
+    readSloMetricConfigInForm(values);
+
   switch (part) {
     case SloMetricQueryPart.MetricName:
       return (
         <SloMetricNamePicker
-          value={String(readSloMetricConfigInForm(values).metricName || "")}
-          kind={readSloMetricConfigInForm(values).kind}
+          value={String(config.metricName || "")}
+          kind={config.kind}
           onChange={(metricName: string): void => {
             props.onChange?.(metricName);
           }}
@@ -505,11 +709,54 @@ export const drawSloMetricPart: SloMetricPartElement = (
     case SloMetricQueryPart.Kind:
       return drawKindPart(values, props);
     case SloMetricQueryPart.GoodAtOrUnder:
-      return drawGoodAtOrUnderPart(values, props);
+      return (
+        <SloMetricGoodAtOrUnderField
+          metricName={String(config.metricName || "")}
+          value={config.goodAtOrUnder}
+          onChange={(value: number | string | undefined): void => {
+            props.onChange?.(value);
+          }}
+          error={props.error}
+          ariaLabelledby={props.ariaLabelledby}
+          ariaDescribedby={props.ariaDescribedby}
+        />
+      );
     case SloMetricQueryPart.GoodFilter:
     case SloMetricQueryPart.Filter:
-      return drawTextPart(part, values, props);
+      return (
+        <SloMetricFilterInput
+          part={part}
+          metricName={String(config.metricName || "")}
+          value={String(config[part] || "")}
+          onChange={(text: string): void => {
+            props.onChange?.(text);
+          }}
+          error={props.error}
+          ariaLabelledby={props.ariaLabelledby}
+          ariaDescribedby={props.ariaDescribedby}
+        />
+      );
   }
 };
 
+export const drawSloRequestFilterFooter: SloRequestFilterFooterElement = (
+  values: SloValues,
+  footer?: FieldFooterProps | undefined,
+): ReactElement => {
+  const currentFilter: string = String(values.requestFilter || "");
+
+  return (
+    <SloAttributeSuggestions
+      attributeKeys={SLO_REQUEST_FILTER_ATTRIBUTE_SUGGESTIONS}
+      dataTestId={SLO_REQUEST_ATTRIBUTE_SUGGESTIONS_TEST_ID}
+      onPickAttributeKey={(key: string): void => {
+        footer?.setValue(
+          appendSloAttributeFilterSuggestion(currentFilter, key),
+        );
+      }}
+    />
+  );
+};
+
 setSloMetricPartElement(drawSloMetricPart);
+setSloRequestFilterFooter(drawSloRequestFilterFooter);

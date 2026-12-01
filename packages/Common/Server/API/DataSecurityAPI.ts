@@ -126,6 +126,7 @@ import {
 import {
   createDropRuleForFinding,
   CreatedScrubRule,
+  readFoundByOf,
 } from "../Utils/DataSecurity/Telemetry/TelemetryScrubCoverage";
 import { getDropMetricImpact } from "../Utils/DataSecurity/Telemetry/TelemetryMetricDrop";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -841,6 +842,36 @@ export default class DataSecurityAPI extends BaseAPI<
       },
     );
 
+    /*
+     * ...whether the organization holds the data for another (#11427):
+     * { forAnother: true | false }, null to take the answer back.
+     */
+    this.post(
+      DATA_SECURITY_API_ROUTES.exposureDataHeldFor(":id"),
+      EXPOSURE_ASSESSMENT_CHANGE_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const body: JSONObject = (req.body || {}) as JSONObject;
+        const forAnother: unknown = body["forAnother"];
+
+        if (typeof forAnother !== "boolean" && forAnother !== null) {
+          throw new BadDataException(
+            "Say whether your organization holds this data for another organization: true, false, or null to take the answer back.",
+          );
+        }
+
+        return (await ExposureAssessmentDrafter.setDataHeldFor({
+          projectId,
+          securityCaseId: DataSecurityAPI.readId(req),
+          props,
+          forAnother,
+        })) as unknown as JSONObject;
+      },
+    );
+
     // ...who read the store in the window, from its own access logs (#10951): no body.
     this.post(
       DATA_SECURITY_API_ROUTES.readExposureLogs(":id"),
@@ -1050,6 +1081,8 @@ export default class DataSecurityAPI extends BaseAPI<
           dataTypeId: finding.dataTypeId!,
           location: finding.location!,
           serviceId: finding.dataStore!.serviceId || null,
+          // A name found only beside its words no pattern drops (#11502).
+          ...readFoundByOf(finding),
           props,
         })) as unknown as JSONObject;
       },
@@ -1091,6 +1124,7 @@ export default class DataSecurityAPI extends BaseAPI<
             dataTypeId: finding.dataTypeId!,
             location: finding.location!,
             serviceId: finding.dataStore!.serviceId || null,
+            ...readFoundByOf(finding),
           });
 
         await DataStoreFindingService.updateColumnsByIdWithoutHooks({

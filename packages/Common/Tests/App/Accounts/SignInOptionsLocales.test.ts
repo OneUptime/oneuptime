@@ -603,13 +603,16 @@ describe("The pages read these words, and draw these buttons", () => {
     expect(singleSignOn).toContain('to={new Route("/accounts/login")}');
     // Continue with Google: the shared box, in Google's colours.
     expect(google).toContain("className={SIGN_IN_OPTION_GOOGLE_CLASS}");
-    // Continue with Google, then Sign up with Microsoft, sit under the divider.
+    // Continue with Google, then Sign up with Microsoft, sit above the divider and email form.
     expect(register.indexOf("<LabelledDivider")).toBeGreaterThan(-1);
-    expect(register.indexOf("<LabelledDivider")).toBeLessThan(
-      register.indexOf("<GoogleSignInButton"),
-    );
     expect(register.indexOf("<GoogleSignInButton")).toBeLessThan(
       register.indexOf("<MicrosoftSignInButton"),
+    );
+    expect(register.indexOf("<MicrosoftSignInButton")).toBeLessThan(
+      register.indexOf("<LabelledDivider"),
+    );
+    expect(register.indexOf("<LabelledDivider")).toBeLessThan(
+      register.indexOf("<ModelForm"),
     );
     // A status page's single sign-on.
     expect(statusPageLogin).toContain("<LabelledDivider");

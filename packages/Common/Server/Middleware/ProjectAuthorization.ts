@@ -1,4 +1,5 @@
 import ApiKeyService, { ResolvedApiKey } from "../Services/ApiKeyService";
+import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import GlobalConfigService from "../Services/GlobalConfigService";
 import ProjectService from "../Services/ProjectService";
 import UserService from "../Services/UserService";
@@ -24,6 +25,15 @@ import SpanUtil from "../Utils/Telemetry/SpanUtil";
 import { PlanCutoffCredential } from "../../Types/Billing/PlanCutoffCredentials";
 import PaymentRequiredException from "../../Types/Exception/PaymentRequiredException";
 
+interface CachedMasterApiKeyConfig {
+  isMasterApiKeyEnabled: boolean;
+  masterApiKey: string | undefined;
+}
+
+const MASTER_API_KEY_CONFIG_CACHE_KEY: string = "master-api-key-config";
+const MASTER_ADMIN_USER_CACHE_KEY: string = "master-admin-user";
+export const MASTER_API_KEY_CACHE_TTL_MS: number = 60_000;
+
 export default class ProjectMiddleware {
   /*
    * What the audit trail calls the instance-wide master API key. It has no
@@ -32,6 +42,140 @@ export default class ProjectMiddleware {
    * master admin user having made it by hand.
    */
   public static readonly MASTER_API_KEY_AUDIT_NAME: string = "Master API Key";
+
+  /*
+   * 60-second process-local caches for the instance-wide Master API key config
+   * (GlobalConfig singleton) and Master Admin user lookup. Invalidated on
+   * GlobalConfig / master-admin User writes so key rotations, toggles, and
+   * admin account changes take effect immediately without a Postgres read on
+   * every Master API key (or invalid API key) request.
+   */
+  private static masterApiKeyConfigCache: InMemoryTTLCache<CachedMasterApiKeyConfig> =
+    new InMemoryTTLCache<CachedMasterApiKeyConfig>(1);
+  private static masterApiKeyConfigLookup: Promise<CachedMasterApiKeyConfig> | null =
+    null;
+
+  private static masterAdminUserCache: InMemoryTTLCache<User> =
+    new InMemoryTTLCache<User>(1);
+  private static masterAdminUserLookup: Promise<User | null> | null = null;
+
+  public static forgetMasterApiKeyConfig(): void {
+    ProjectMiddleware.masterApiKeyConfigCache.clear();
+    ProjectMiddleware.masterApiKeyConfigLookup = null;
+  }
+
+  public static forgetMasterAdminUser(): void {
+    ProjectMiddleware.masterAdminUserCache.clear();
+    ProjectMiddleware.masterAdminUserLookup = null;
+  }
+
+  public static clearMasterApiKeyCache(): void {
+    ProjectMiddleware.forgetMasterApiKeyConfig();
+    ProjectMiddleware.forgetMasterAdminUser();
+  }
+
+  private static async getMasterApiKeyConfig(): Promise<CachedMasterApiKeyConfig> {
+    const cached: CachedMasterApiKeyConfig | undefined =
+      ProjectMiddleware.masterApiKeyConfigCache.get(
+        MASTER_API_KEY_CONFIG_CACHE_KEY,
+      );
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    if (ProjectMiddleware.masterApiKeyConfigLookup) {
+      return await ProjectMiddleware.masterApiKeyConfigLookup;
+    }
+
+    const lookup: Promise<CachedMasterApiKeyConfig> =
+      GlobalConfigService.findOneBy({
+        query: {
+          _id: ObjectID.getZeroObjectID().toString(),
+        },
+        props: {
+          isRoot: true,
+        },
+        select: {
+          _id: true,
+          isMasterApiKeyEnabled: true,
+          masterApiKey: true,
+        },
+      })
+        .then((globalConfig: GlobalConfig | null): CachedMasterApiKeyConfig => {
+          const config: CachedMasterApiKeyConfig = {
+            isMasterApiKeyEnabled: globalConfig?.isMasterApiKeyEnabled === true,
+            masterApiKey: globalConfig?.masterApiKey?.toString(),
+          };
+
+          if (ProjectMiddleware.masterApiKeyConfigLookup === lookup) {
+            ProjectMiddleware.masterApiKeyConfigCache.set(
+              MASTER_API_KEY_CONFIG_CACHE_KEY,
+              config,
+              MASTER_API_KEY_CACHE_TTL_MS,
+            );
+          }
+
+          return config;
+        })
+        .finally((): void => {
+          if (ProjectMiddleware.masterApiKeyConfigLookup === lookup) {
+            ProjectMiddleware.masterApiKeyConfigLookup = null;
+          }
+        });
+
+    ProjectMiddleware.masterApiKeyConfigLookup = lookup;
+
+    return await lookup;
+  }
+
+  private static async getMasterAdminUser(): Promise<User | null> {
+    const cached: User | undefined = ProjectMiddleware.masterAdminUserCache.get(
+      MASTER_ADMIN_USER_CACHE_KEY,
+    );
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    if (ProjectMiddleware.masterAdminUserLookup) {
+      return await ProjectMiddleware.masterAdminUserLookup;
+    }
+
+    const lookup: Promise<User | null> = UserService.findOneBy({
+      query: {
+        isMasterAdmin: true,
+      },
+      select: {
+        _id: true,
+        email: true,
+        name: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    })
+      .then((user: User | null): User | null => {
+        if (user && ProjectMiddleware.masterAdminUserLookup === lookup) {
+          ProjectMiddleware.masterAdminUserCache.set(
+            MASTER_ADMIN_USER_CACHE_KEY,
+            user,
+            MASTER_API_KEY_CACHE_TTL_MS,
+          );
+        }
+
+        return user;
+      })
+      .finally((): void => {
+        if (ProjectMiddleware.masterAdminUserLookup === lookup) {
+          ProjectMiddleware.masterAdminUserLookup = null;
+        }
+      });
+
+    ProjectMiddleware.masterAdminUserLookup = lookup;
+
+    return await lookup;
+  }
 
   @CaptureSpan()
   public static getProjectId(req: ExpressRequest): ObjectID | null {
@@ -151,28 +295,16 @@ export default class ProjectMiddleware {
       return false;
     }
 
-    const globalConfig: GlobalConfig | null =
-      await GlobalConfigService.findOneBy({
-        query: {
-          _id: ObjectID.getZeroObjectID().toString(),
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          isMasterApiKeyEnabled: true,
-          masterApiKey: true,
-        },
-      });
+    const globalConfig: CachedMasterApiKeyConfig =
+      await ProjectMiddleware.getMasterApiKeyConfig();
 
-    if (!globalConfig || globalConfig.isMasterApiKeyEnabled !== true) {
+    if (!globalConfig.isMasterApiKeyEnabled) {
       return false;
     }
 
     return MasterApiKey.matches({
       presentedKey: apiKey,
-      storedValue: globalConfig.masterApiKey?.toString(),
+      storedValue: globalConfig.masterApiKey,
     });
   }
 
@@ -296,6 +428,13 @@ export default class ProjectMiddleware {
               .userTenantAccessPermission as Dictionary<UserTenantAccessPermission>
           )[tenantId.toString()] = userTenantAccessPermission;
 
+          /*
+           * Stamp lastUsedAt asynchronously (throttled per process, hook-free)
+           * so administrators can tell which keys are active before rotating
+           * or deleting them (#11686).
+           */
+          void ApiKeyService.markUsed(apiKeyRow.id);
+
           return next();
         }
       }
@@ -310,21 +449,9 @@ export default class ProjectMiddleware {
           (req as OneUptimeRequest).apiKeyName =
             ProjectMiddleware.MASTER_API_KEY_AUDIT_NAME;
 
-          // get master admin user
-
-          const user: User | null = await UserService.findOneBy({
-            query: {
-              isMasterAdmin: true,
-            },
-            select: {
-              _id: true,
-              email: true,
-              name: true,
-            },
-            props: {
-              isRoot: true,
-            },
-          });
+          // get master admin user (60s TTL cached)
+          const user: User | null =
+            await ProjectMiddleware.getMasterAdminUser();
 
           if (!user) {
             throw new BadDataException(

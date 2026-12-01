@@ -19,6 +19,7 @@ import {
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import Response from "../../../Server/Utils/Response";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertInternalNote from "../../../Models/DatabaseModels/AlertInternalNote";
@@ -636,6 +637,8 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
         });
       }
     }
+
+    UserPermissionUtil.clearL1Cache();
   };
 
   /*
@@ -4138,7 +4141,7 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
 
       expect(refused.error).toBeInstanceOf(NotAuthorizedException);
       expect((refused.error as Error).message).toContain(
-        `is in your team's permission block list for the label "Staging"`,
+        `is in the "Team ${homeTeamId.toString()}" team's permission block list for the label "Staging"`,
       );
       expect(await pagesNamed(refusedName)).toBe(0);
     });
@@ -5039,7 +5042,7 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
 
       expect(refused.error).toBeInstanceOf(NotAuthorizedException);
       expect((refused.error as Error).message).toBe(
-        `You are not authorized to change this Alert because ${Permission.EditAlert} is in your team's permission block list for the label "Staging".`,
+        `You are not authorized to change this Alert because Edit Alert is in the "Team ${homeTeamId.toString()}" team's permission block list for the label "Staging".`,
       );
       expect(await labelsOf(alertId)).toEqual([productionLabelId.toString()]);
 

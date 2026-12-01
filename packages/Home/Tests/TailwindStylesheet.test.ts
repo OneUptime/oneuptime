@@ -853,10 +853,14 @@ describe("the image", () => {
   const endAt: number = template.indexOf("{{ end }}", elseAt);
   const development: string = template.slice(developmentAt, elseAt);
   const production: string = template.slice(elseAt, endAt);
+  // Production uses an isolated `blog` stage followed by the final runtime stage.
+  const finalStageAt: number = production.lastIndexOf("\nFROM ");
+  const blogStage: string = production.slice(0, finalStageAt);
+  const finalStage: string = production.slice(finalStageAt);
   const BUILD: string = "RUN npm run build:css -- --require-blog";
   // Scripts/CloneBlog.sh (Tests/Ops/HomeBlogClone.test.js).
-  const CLONE: string =
-    "RUN bash /usr/src/app/Scripts/CloneBlog.sh /usr/src/blog";
+  const BLOG_COPY: string =
+    "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog";
 
   test("builds the stylesheet in production, once", () => {
     expect(developmentAt).toBeGreaterThan(0);
@@ -865,26 +869,29 @@ describe("the image", () => {
   });
 
   test("after the sources are in, and after the blog is cloned", () => {
-    const sources: number = production.indexOf(
+    const sources: number = finalStage.indexOf(
       "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app",
     );
+    const blogCopy: number = finalStage.indexOf(BLOG_COPY);
+    const build: number = finalStage.indexOf(BUILD);
 
+    expect(blogStage).toContain("FROM base AS blog");
+    expect(blogStage).toContain("bash /tmp/CloneBlog.sh /usr/src/blog");
+    expect(blogCopy).toBeGreaterThan(0);
     expect(sources).toBeGreaterThan(0);
-    expect(production.indexOf(CLONE)).toBeGreaterThan(sources);
-    expect(production.indexOf(BUILD)).toBeGreaterThan(
-      production.indexOf(CLONE),
-    );
+    expect(build).toBeGreaterThan(blogCopy);
+    expect(build).toBeGreaterThan(sources);
   });
 
   test("as node, into a build directory node owns", () => {
-    const user: number = production.indexOf("USER node");
-    const chown: number = production.indexOf(
+    const user: number = finalStage.indexOf("USER node");
+    const chown: number = finalStage.indexOf(
       "RUN mkdir -p /usr/src/app/build && chown 1000:1000 /usr/src /usr/src/app/build",
     );
 
-    expect(chown).toBeGreaterThan(production.indexOf("RUN npm run compile"));
+    expect(chown).toBeGreaterThan(finalStage.indexOf("RUN npm run compile"));
     expect(user).toBeGreaterThan(chown);
-    expect(production.indexOf(BUILD)).toBeGreaterThan(user);
+    expect(finalStage.indexOf(BUILD)).toBeGreaterThan(user);
   });
 
   test("and not in development, which loads the runtime", () => {

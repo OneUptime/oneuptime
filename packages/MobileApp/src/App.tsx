@@ -2,11 +2,11 @@ import React, { useEffect } from "react";
 import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { ThemeProvider, useTheme } from "./theme";
 import { AuthProvider } from "./hooks/useAuth";
 import { ProjectProvider } from "./hooks/useProject";
-import { queryClient } from "./api/queryClient";
+import { queryCachePersistOptions, queryClient } from "./api/queryClient";
 import RootNavigator from "./navigation/RootNavigator";
 import OfflineBanner from "./components/OfflineBanner";
 import { WindowLayoutProvider } from "./layout/WindowLayoutProvider";
@@ -69,7 +69,10 @@ export default function App(): React.JSX.Element {
        * unfold or a split-screen resize re-lays the app out in place.
        */}
       <WindowLayoutProvider>
-        <QueryClientProvider client={queryClient}>
+        <PersistQueryClientProvider
+          client={queryClient}
+          persistOptions={queryCachePersistOptions}
+        >
           <ThemeProvider>
             <AuthProvider>
               <ProjectProvider>
@@ -77,7 +80,7 @@ export default function App(): React.JSX.Element {
               </ProjectProvider>
             </AuthProvider>
           </ThemeProvider>
-        </QueryClientProvider>
+        </PersistQueryClientProvider>
       </WindowLayoutProvider>
     </SafeAreaProvider>
   );

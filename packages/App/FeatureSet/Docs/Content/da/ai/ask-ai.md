@@ -3,7 +3,7 @@
 Spørg AI er OneUptimes chat over dit projekts data. Spørg om logs, traces, metrikker, undtagelser, hændelser, advarsler, monitorer, vagtordning, statussider, SLO'er, runbooks eller arbejdsgange: chatten forespørger dit projekt live, underbygger hver påstand med en kilde og handler for dig, når du tillader det.
 
 :::cards
-- [Åbn Spørg AI](#åbn-spørg-ai): Fra topbjælken, tastaturet, et diagram eller produktmenuen.
+- [Åbn Spørg AI](#åbn-spørg-ai): Fra topbjælken, tastaturet, et diagram eller et samtalelink.
 - [Hvad den kan se](#hvad-den-kan-se): De data, den læser for at svare dig.
 - [Handlinger og tilladelsestilstande](#handlinger-og-tilladelsestilstande): Vælg, om den må handle, og hvornår den spørger først.
 - [Handlinger udføres som dig](#handlinger-udføres-som-dig): Dine tilladelser, dit navn på hver ændring.
@@ -39,7 +39,7 @@ Et svar på "hvordan gør jeg" slutter med en knap, der åbner den side i dit pr
 | Enhver side | Klik på **Spørg AI** i topbjælken, eller tryk `Ctrl` + `I` (`Cmd` + `I` på en Mac). Mens du skriver i et tekstfelt eller en editor, forbliver tasterne editorens genvej til kursiv. |
 | Kommandopaletten | Tryk `Ctrl` + `K` (`Cmd` + `K` på en Mac), og vælg **Spørg AI**. |
 | Et fejlmønster i logs eller et diagrams fund | Klik på **Forklar med AI**: Spørg AI åbner med beviserne som et spørgsmål, du kan redigere, før du sender det. |
-| Produktmenuen | Åbn **Produkter → AI → Spørg AI**. Spørg AI åbner ved siden af den side, du var på. Hver samtale har sin egen adresse, så du kan bogmærke den og vende tilbage til den. |
+| Et samtalelink | Åbn en gemt samtaleadresse (`/ai/chat`). Spørg AI åbner ved siden af den side, du var på. Hver samtale har sin egen adresse, så du kan bogmærke den og vende tilbage til den. |
 
 Spørg AI åbner i siden af vinduet, og siden gør plads til den: intet er skjult bag den, så du kan arbejde videre på siden, gå til andre sider og spørge igen. Træk i kanten for at gøre den bredere eller smallere. Tryk på `Esc` i den, eller klik på **Spørg AI** igen, for at give siden hele vinduet tilbage. Mens den er åben, går `Ctrl` + `I` (`Cmd` + `I` på en Mac) fra siden til feltet, du skriver i, og lukker den derfra. Samtalen bliver, hvor du forlod den: åbn Spørg AI igen for at fortsætte. Lukker du den, mens den stadig svarer, siger en påmindelse i hjørnet, hvornår svaret er klar, og åbner det. På en tablet eller en telefon, hvor der ikke er plads til begge, åbner den over siden, og på en telefon fylder den hele skærmen.
 
@@ -106,7 +106,7 @@ Hvad Spørg AI kan gøre, når en tilstand tillader det:
 - Foreslå en kodeændring: committe til en ny branch i et repository på GitHub, GitLab, Forgejo eller Gitea og åbne en pull request (en merge request på GitLab). Se [Kodeændringer](#kodeændringer).
 - En pull request, som Spørg AI åbner, læses i OneUptime kun af dem, der må læse hver privat hændelse og advarsel, den indeholder: den, Spørg AI blev spurgt om, hver af dem, den åbnede i chatten, og en fra en liste, hvis titel pull requesten citerer. Alle med adgang til repositoryet læser selve pull requesten.
 
-Bed om en hændelse, når brugere er berørt, og om en advarsel, når noget først kræver dit teams opmærksomhed, fx en værts hukommelse, der bliver ved med at stige. Begge oprettes én gang og overvåger intet: For at blive advaret, hver gang en værts hukommelse kommer over 75 %, skal du oprette en [værts-monitor](/docs/monitor/host-monitor#færdige-advarselsskabeloner) ud fra dens hukommelsesskabelon med 75 % som tærskel. Spørg AI sætter monitorer for websites og API'er op, og de anbefalede monitorer for en tjeneste (se [Sæt ting op](#sæt-ting-op)). Bliver den bedt om en anden slags, siger den det, tjekker den aktuelle værdi og tilbyder at oprette en advarsel, hvis den allerede er over.
+Bed om en hændelse, når brugere er berørt, og om en advarsel, når noget først kræver dit teams opmærksomhed, fx en værts hukommelse, der bliver ved med at stige. Begge oprettes én gang og overvåger intet: For at blive advaret, hver gang en værts hukommelse kommer over 75 %, skal du oprette en [værts-monitor](/docs/monitor/host-monitor#færdige-advarselsskabeloner) ud fra dens hukommelsesskabelon med 75 % som tærskel. Spørg AI sætter monitorer for websites og API'er, SSL-certifikat-, TCP-port-, ping-, metrik- og logmonitorer op, samt de anbefalede monitorer for en tjeneste (se [Sæt ting op](#sæt-ting-op)). Bliver den bedt om en anden slags, siger den det, tjekker den aktuelle værdi og tilbyder at oprette en advarsel, hvis den allerede er over.
 
 ## Handlinger udføres som dig
 

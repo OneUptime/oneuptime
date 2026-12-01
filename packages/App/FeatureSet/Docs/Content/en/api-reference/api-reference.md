@@ -266,6 +266,8 @@ Beside the message, every such refusal carries a `refusalCode` that says what ha
 - `"refusalCode": "name_taken"`: a record in service has it. Nothing was written, so the same request can be sent again once that record gives the name up: the Terraform provider asks again for up to 30 seconds.
 - `"refusalCode": "name_taken_by_archived"`: only an archived record has it. Unarchive that record, or pick another name: sending the request again does not help, and the Terraform provider does not.
 
+Every such refusal also carries `takenById`, the ID of the record that has the name, when your key may read it, so a program can open that record, or import it into Terraform, rather than search for it. Of a record your key may not read, the refusal says only that the name is taken.
+
 An update that sends a record's own name again, in any case, is no rename, so records that shared a name before can still be changed, and renamed apart, but never onto another record's name. For teams, labels, on-call policies and on-call schedules, `GET /api/shared-names/team` (or `label`, `on-call-policy`, `on-call-schedule`) answers which share a name: `{"groups": [["<id>", "<id>"]]}`, each group the IDs your key may read of the records whose names read alike. Archived labels and on-call policies are left out.
 
 A project that requires unique names, as a new project does, holds most other kinds you name to the same rule, monitors, monitor groups, probes, templates, API keys and pipelines among them, with the same codes. The project's `requireUniqueNames` says whether it does, and a Project Owner or Project Admin changes it under Project Settings in the Dashboard:
@@ -274,7 +276,7 @@ A project that requires unique names, as a new project does, holds most other ki
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-Such a refusal also carries `takenById`, the ID of the record that has the name, when your key may read it. Records that shared a name before the project required unique names keep it until they are renamed, and one update cannot give several records of one kind the same name. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` answers whether a name is taken before you send it, and `GET /api/unique-names/duplicates` lists the names the project holds more than once, kind by kind. `GET /api/shared-names/Monitor`, or any kind the setting holds by its table's name, answers which of its records share a name, as the dashboard's lists mark them: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, each group two or more records your key may read, with when each was made. Archived records are grouped apart from the records in service.
+Records that shared a name before the project required unique names keep it until they are renamed, and one update cannot give several records of one kind the same name. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` answers whether a name is taken before you send it, and `GET /api/unique-names/duplicates` lists the names the project holds more than once, kind by kind. `GET /api/shared-names/Monitor`, or any kind the setting holds by its table's name, answers which of its records share a name, as the dashboard's lists mark them: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, each group two or more records your key may read, with when each was made. Archived records are grouped apart from the records in service.
 
 #### Values another record has
 
@@ -315,6 +317,12 @@ A value is also held to what it says. A layer's weekly window is on call on the 
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+An on-call rule's `workingHours` and a monitor criteria's `activeHours` hold weekly windows of the same shape, and are held to their days the same way: in the rule's `workingHoursTimezone`, or the criteria's `activeHoursTimezone`. A criteria's refusal names the criteria first. A rule's reads:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Where a project was bought
@@ -431,7 +439,7 @@ It used to answer `200` with an empty body. A list (`get-list`) and a count stil
 
 ### Images in a record's Markdown
 
-An image pasted into Markdown, such as a screenshot in an incident's description, a Markdown custom field or a note, is a private file. Its address (`/file/image/access-token/...`) opens it only for a person signed in to the project, so an API key reads it through the record that shows it instead:
+An image pasted into Markdown, such as a screenshot in an incident's description, a Markdown custom field or a note, is a private file. Its address (`/file/image/access-token/...`) opens it only for a person signed in to the project who may read a record that shows it, or who added it, so an API key reads it through the record that shows it instead:
 
 ```bash
 curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
@@ -465,7 +473,7 @@ The record is read as the key, as `get-item` reads it: the key needs the permiss
 }
 ```
 
-Only pictures uploaded to the record's own project are handed out, up to 20 of them and 10 MB in all, and never an SVG. Every kind of record with Markdown has the same request, such as `/api/incident-public-note/<id>/markdown-files` or `/api/alert/<id>/markdown-files`. A record that doesn't exist, or that the key may not read, answers `404` as `get-item` does, and `422` when the key may not read that kind of record at all. A workflow reads the same images with [Get Files From Markdown](/docs/workflows/components#get-files-from-markdown).
+Only pictures uploaded to the record's own project are handed out, up to 20 of them and 10 MB in all, and never an SVG. Every kind of record with Markdown has the same request, such as `/api/incident-public-note/<id>/markdown-files` or `/api/alert/<id>/markdown-files`. A record that doesn't exist, or that the key may not read, answers `404` as `get-item` does, and `422` when the key may not read that kind of record at all. A workflow reads the same images with [Get Files From Markdown](/docs/workflows/components#get-files-from-markdown), and the files a record holds, such as a note's attachments and its file custom fields, with [Get Attachments From Record](/docs/workflows/components#get-attachments-from-record).
 
 ## The full endpoint reference
 
@@ -481,8 +489,8 @@ The `ApiKey` header is empty, is not a key, or names a key that has expired or b
 On OneUptime Cloud, API keys work only while the project is on the **Growth** plan or above. The keys are kept, and work again as they are once the project is back on the plan: see [API keys and SCIM below their plan](#api-keys-and-scim-below-their-plan).
 :::
 
-:::details Every request answers 422 You do not have permissions
-The API key has no permission for that kind of record. A key made with **Choose permissions later** can do nothing until it gets one: open it under **Project Settings → Advanced → API Keys**, then click **Add Role** or **Add Permission**. The message names the permissions that would let the request in.
+:::details Every request answers 422 You do not have permission
+The API key has no permission for that kind of record. A key made with **Choose permissions later** can do nothing until it gets one: open it under **Project Settings → Advanced → API Keys**, then click **Add Role** or **Add Permission**. The message names the permissions that would let the request in, and who can give one.
 :::
 
 :::details A record I can see in the dashboard answers 404

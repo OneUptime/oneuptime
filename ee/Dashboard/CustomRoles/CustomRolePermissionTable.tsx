@@ -19,6 +19,7 @@ import {
 import CustomRolePermission from "Common/Models/DatabaseModels/CustomRolePermission";
 import Label from "Common/Models/DatabaseModels/Label";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
+import PermissionScopeNarrowing from "Common/Types/Database/AccessControl/PermissionScopeNarrowing";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
@@ -36,8 +37,10 @@ import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -85,6 +88,8 @@ export interface ComponentProps {
   description: string;
   // After every load: how many permissions the role holds.
   onPermissionCountChange?: ((count: number) => void) | undefined;
+  // Changes whenever Product Access saves a level: read again.
+  refreshToggle?: string | undefined;
   /*
    * The Enterprise license has lapsed or leaves custom roles out: nothing
    * can be added or changed, and permissions can still be removed.
@@ -106,6 +111,9 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
   );
 
   const [showCreateForm, setShowCreateForm] = useState<boolean>(false);
+  const [isEditingRow, setIsEditingRow] = useState<boolean>(false);
+  const selectedMultiPermissionsRef: MutableRefObject<Array<Permission>> =
+    React.useRef<Array<Permission>>([]);
 
   type OpenCreateFormFunction = (type: CustomRolePermissionPickerType) => void;
 
@@ -113,6 +121,8 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
   const openCreateForm: OpenCreateFormFunction = (
     type: CustomRolePermissionPickerType,
   ): void => {
+    setIsEditingRow(false);
+    selectedMultiPermissionsRef.current = [];
     setPickerType(type);
     setShowCreateForm(false);
     setTimeout(() => {
@@ -237,6 +247,7 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
   return (
     <ModelTable<CustomRolePermission>
       modelType={CustomRolePermission}
+      refreshToggle={props.refreshToggle}
       userPreferencesKey="custom-role-permission-table"
       id="table-custom-role-permission"
       isDeleteable={true}
@@ -260,8 +271,64 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
         item: CustomRolePermission,
       ): Promise<CustomRolePermission> => {
         // Edit opens the picker the row was added with, its pick shown.
+        setIsEditingRow(true);
+        selectedMultiPermissionsRef.current = [];
         setPickerType(getCustomRolePermissionPickerType(item.permission));
         return Promise.resolve(item);
+      }}
+      onCreateEditModalClose={() => {
+        setIsEditingRow(false);
+        selectedMultiPermissionsRef.current = [];
+      }}
+      onCreateSuccess={async (
+        createdItem: CustomRolePermission,
+        modalType?: ModalType,
+      ): Promise<CustomRolePermission> => {
+        const extras: Array<Permission> =
+          modalType === ModalType.Create && !isRoleBased
+            ? selectedMultiPermissionsRef.current.filter(
+                (perm: Permission): boolean => {
+                  return perm !== createdItem.permission;
+                },
+              )
+            : [];
+
+        selectedMultiPermissionsRef.current = [];
+
+        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+        if (extras.length > 0 && projectId) {
+          for (const extraPermission of extras) {
+            const extraRow: CustomRolePermission = new CustomRolePermission();
+            extraRow.customRoleId = props.customRoleId;
+            extraRow.projectId = projectId;
+            extraRow.permission = extraPermission;
+
+            const allowedScopes: Array<PermissionScope> =
+              PermissionScopeNarrowing.getScopes(extraPermission);
+            const chosenScope: PermissionScope =
+              createdItem.scope && allowedScopes.includes(createdItem.scope)
+                ? createdItem.scope
+                : PermissionScope.All;
+
+            extraRow.scope = chosenScope;
+
+            if (
+              chosenScope === PermissionScope.Labels &&
+              createdItem.labels &&
+              createdItem.labels.length > 0
+            ) {
+              extraRow.labels = createdItem.labels;
+            }
+
+            await ModelAPI.create({
+              model: extraRow,
+              modelType: CustomRolePermission,
+            });
+          }
+        }
+
+        return createdItem;
       }}
       query={{
         customRoleId: props.customRoleId,
@@ -332,6 +399,10 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
                 ) => {
                   return (
                     <PermissionPicker
+                      isMultiSelect={!isEditingRow}
+                      onMultiChange={(values: Array<Permission>) => {
+                        selectedMultiPermissionsRef.current = values;
+                      }}
                       onChange={(value: Permission | null) => {
                         customElementProps.onChange?.(value);
                       }}

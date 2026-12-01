@@ -5,7 +5,7 @@ import {
   TELEMETRY_ENTITY_TYPES,
   TelemetryEntityNameMap,
   getTelemetryEntityTypeLabel,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import { translationKey } from "Common/Types/Translator";
 
 /*

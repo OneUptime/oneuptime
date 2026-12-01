@@ -49,6 +49,11 @@ import {
 } from "../../../../Types/SecurityEvent/SigmaCorrelation";
 import SigmaRule from "../../../../Types/SecurityEvent/SigmaRule";
 import { THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES } from "../../../../Types/SecurityEvent/ThreatIntelConstants";
+import {
+  IndicatorRangeReading,
+  readIndicatorRange,
+} from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
+import { buildArrayHoldsAddressInRangeSql } from "../../SecurityEvent/ThreatIntel/IndicatorRangeSql";
 import { getObservableSearchValues } from "../../../../Utils/SecurityCase/SecurityConnectionMatch";
 import {
   SecurityCaseMatchWindow,
@@ -311,11 +316,40 @@ export function getGroupValues(groupValue: string | undefined): Array<string> {
     });
 }
 
+/*
+ * The events naming one of the values: kept out of the plan (#11623) - a
+ * case's addresses and emails - and decoded by a scalar subquery, which the
+ * bloom filter over observables still prunes by (readByIndex).
+ */
 function observablesCondition(values: Array<string>): Statement {
   return SQL`hasAny(observables, ${{
     type: TableColumnType.ArrayText,
     value: getObservableSearchValues(values),
+    readByIndex: true,
   }})`;
+}
+
+/*
+ * The events a threat intel detection is about: those carrying its
+ * indicator's value - and, for an address range (#11518), those with an
+ * address inside it, as the feed's check matched them.
+ */
+export function indicatorCondition(groupValue: string): Statement {
+  const range: IndicatorRangeReading | null = readIndicatorRange(groupValue);
+
+  if (!range || range.kind !== "range") {
+    return observablesCondition([groupValue]);
+  }
+
+  const statement: Statement = SQL`(`;
+  statement.append(observablesCondition([groupValue]));
+  statement.append(" OR ");
+  statement.append(
+    buildArrayHoldsAddressInRangeSql("observables", range.block),
+  );
+  statement.append(")");
+
+  return statement;
 }
 
 /*
@@ -521,7 +555,7 @@ export function buildFallbackLookup(data: {
     return window
       ? {
           basis: SecurityCaseMatchBasis.Indicator,
-          condition: observablesCondition([groupValue]),
+          condition: indicatorCondition(groupValue),
           window,
           excludeFindings: true,
         }

@@ -6,6 +6,7 @@ import {
   useProjectProductsKeptUpToDate,
 } from "./Utils/ProjectProducts/UseProjectProducts";
 import ProductKey from "Common/Types/Product/ProductKey";
+import { parseProjectProductSettings } from "Common/Types/Product/ProjectProducts";
 import DashboardCommandPalette from "./Components/CommandPalette/DashboardCommandPalette";
 import DashboardKeyboardShortcuts from "./Components/KeyboardShortcuts/DashboardKeyboardShortcuts";
 import HowOneUptimeWorksDialog from "./Components/Home/HowOneUptimeWorksDialog";
@@ -17,6 +18,7 @@ import DashboardRecording from "./Components/DashboardRecording/DashboardRecordi
 import MasterPage from "./Components/MasterPage/MasterPage";
 import UseTimezoneInitElement from "./Components/UserTimezone/UserTimezoneInit";
 import UserLanguageInit from "./Components/UserLanguage/UserLanguageInit";
+import UserClockInit from "./Components/UserClock/UserClockInit";
 import EventName from "./Utils/EventName";
 import { resumePendingMcpAuthorization } from "./Utils/McpAuthorizationResume";
 import { resumePendingMarketplacePurchase } from "./Utils/MarketplacePurchaseResume";
@@ -115,6 +117,12 @@ const AICopilot: LazyRoutes = lazy(() => {
 });
 const SetupHealth: LazyRoutes = lazy(() => {
   return import("./Pages/Home/SetupHealth");
+});
+const ConnectHub: LazyRoutes = lazy(() => {
+  return import("./Pages/Home/Connect");
+});
+const InfrastructureGuidedSetup: LazyRoutes = lazy(() => {
+  return import("./Pages/Infrastructure/GuidedSetup");
 });
 const Sso: LazyRoutes = lazy(() => {
   return import("./Pages/Onboarding/SSO");
@@ -371,6 +379,12 @@ const App: () => JSX.Element = () => {
    */
   const [blockedProjectIds, setBlockedProjectIds] = useState<Array<string>>([]);
 
+  /*
+   * Counts the times the person's own 12- or 24-hour clock changed under
+   * the open page (UserClockInit): drawing again writes every time on it.
+   */
+  const [, setClockChanges] = useState<number>(0);
+
   useEffect(() => {
     const onProjectBlocked: () => void = (): void => {
       const projectId: string | undefined =
@@ -480,11 +494,15 @@ const App: () => JSX.Element = () => {
 
     const currentRoute: Route = Navigation.getCurrentRoute();
 
+    const hiddenProducts: Array<ProductKey> =
+      parseProjectProductSettings(project.productSettings)?.hidden || [];
+
     const decision: ProjectSelectionNavigationDecision =
       getProjectSelectionNavigationDecision({
         currentRoute: currentRoute.toString(),
         selectedProjectId: project._id?.toString(),
         previousProjectId: previousProjectId,
+        disabledProducts: hiddenProducts,
       });
 
     if (decision.shouldNavigate) {
@@ -679,6 +697,13 @@ const App: () => JSX.Element = () => {
     >
       <UseTimezoneInitElement />
       <UserLanguageInit />
+      <UserClockInit
+        onClockChanged={() => {
+          setClockChanges((changes: number): number => {
+            return changes + 1;
+          });
+        }}
+      />
       <ProductFeedbackInit />
       {/* Where the server sends its people for help (#10864-#10866). */}
       <HelpAndSupportInit />
@@ -739,6 +764,9 @@ const App: () => JSX.Element = () => {
                     onClickShowProjectModal={() => {
                       setShowProjectModal(true);
                     }}
+                    onProjectCreated={(project: Project) => {
+                      onProjectSelected(project);
+                    }}
                   />
                 }
               />
@@ -776,6 +804,32 @@ const App: () => JSX.Element = () => {
                   <SetupHealth
                     {...commonPageProps}
                     pageRoute={RouteMap[PageMap.HOME_SETUP_HEALTH] as Route}
+                  />
+                }
+              />
+
+              {/* Unified Connect / Data Sources hub & Infrastructure guided setup (#11670) */}
+              <PageRoute
+                path={RouteMap[PageMap.HOME_CONNECT]?.toString() || ""}
+                element={
+                  <ConnectHub
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.HOME_CONNECT] as Route}
+                  />
+                }
+              />
+
+              <PageRoute
+                path={
+                  RouteMap[PageMap.INFRASTRUCTURE_GUIDED_SETUP]?.toString() ||
+                  ""
+                }
+                element={
+                  <InfrastructureGuidedSetup
+                    {...commonPageProps}
+                    pageRoute={
+                      RouteMap[PageMap.INFRASTRUCTURE_GUIDED_SETUP] as Route
+                    }
                   />
                 }
               />

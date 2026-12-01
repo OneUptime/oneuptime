@@ -255,6 +255,10 @@ const LEDGER: Record<string, Array<Choice>> = {
     [
       {
         expression: "1",
+        why: "Add fleet-wide baseline monitors for a cloud account: one monitor at a time so each counts against the plan's active monitor limit and runs the project's label, owner and workspace rules before the next.",
+      },
+      {
+        expression: "1",
         why: "Add a recommended monitor to a cloud account's resources: one monitor at a time, as a resource's own Recommendations tab creates them, each running the project's label, owner and workspace rules before the next.",
       },
     ],

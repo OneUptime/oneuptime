@@ -262,20 +262,31 @@ export const STORAGE_ARRAY_PLATFORM_SETTINGS: Record<
   ),
 ) as Record<StorageArrayPlatform, PlatformSettings>;
 
-// The files Docker Compose needs: the compose file and every collector config.
-export const STORAGE_ARRAY_AGENT_FILES: Array<string> = [
-  STORAGE_ARRAY_COMPOSE_FILE,
-  ...Array.from(
-    new Set(
-      STORAGE_ARRAY_PLATFORMS.map(
-        (option: SetupGuideOption<StorageArrayPlatform>): string => {
-          return STORAGE_ARRAY_PLATFORM_SETTINGS[option.key]
-            .collectorConfigFile;
-        },
-      ),
+/*
+ * Every file the agent runs, the files install.sh downloads: the compose
+ * file, then each way the agent reads an array (every platform's
+ * agentConfigs, in the registry's order) with its collector config and the
+ * other files it runs with (an exporter's Dockerfile, a sidecar's config),
+ * each once. A Docker Compose install takes them all, whichever array it
+ * reads, and so does its upgrade, so a PowerStore's or an ONTAP cluster's
+ * agent gets the new version of every file it runs too, and switching the
+ * array type later stays an .env edit, as with install.sh. Every OneUptime
+ * serves each of them (Common/Types/InstallScripts).
+ */
+export const STORAGE_ARRAY_AGENT_FILES: Array<string> = Array.from(
+  new Set([
+    STORAGE_ARRAY_COMPOSE_FILE,
+    ...StorageArrayPlatformRegistry.getPlatforms().flatMap(
+      (platform: StorageArrayPlatformDefinition): Array<string> => {
+        return platform.agentConfigs.flatMap(
+          (config: StorageArrayAgentConfig): Array<string> => {
+            return [config.collectorConfigFile, ...(config.otherFiles || [])];
+          },
+        );
+      },
     ),
-  ),
-];
+  ]),
+);
 
 /*
  * agents/StorageArrayAgent/otel-collector-config*.yaml, verbatim — the
@@ -469,8 +480,9 @@ processors:
         value: "\${env:STORAGE_SYSTEM}"
         action: upsert
       # Shown as the agent version on the array's page, with a sign when
-      # a newer one is out. Keep it in step with the collector image
-      # docker-compose.yml pins.
+      # a newer one is out. The collector image docker-compose.yml pins, its
+      # last number raised each time the agent's files change on that
+      # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
         value: "0.165.1"
         action: upsert
@@ -512,7 +524,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -697,8 +709,9 @@ processors:
         value: "\${env:STORAGE_SYSTEM}"
         action: upsert
       # Shown as the agent version on the array's page, with a sign when
-      # a newer one is out. Keep it in step with the collector image
-      # docker-compose.yml pins.
+      # a newer one is out. The collector image docker-compose.yml pins, its
+      # last number raised each time the agent's files change on that
+      # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
         value: "0.165.1"
         action: upsert
@@ -740,7 +753,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -875,8 +888,9 @@ processors:
         value: "\${env:STORAGE_SYSTEM}"
         action: upsert
       # Shown as the agent version on the array's page, with a sign when
-      # a newer one is out. Keep it in step with the collector image
-      # docker-compose.yml pins.
+      # a newer one is out. The collector image docker-compose.yml pins, its
+      # last number raised each time the agent's files change on that
+      # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
         value: "0.165.1"
         action: upsert
@@ -918,7 +932,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -1010,9 +1024,7 @@ export function getStorageArrayInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   const arrayName: string = (data.arrayName || "").trim();
@@ -1033,14 +1045,14 @@ export function getStorageArrayInstallScriptCommand(data: {
  * never moves the agent forward. An install-script install runs the script
  * again with nothing in its environment, since a value there would override
  * the one in .env: it reuses every value in .env (nothing is asked again),
- * downloads the latest docker-compose.yml and collector configs (a file the
- * reader edited is kept as <file>.bak.<timestamp>) and recreates the
- * containers. A Docker Compose install downloads the four files itself and
- * recreates the containers: Compose recreates a container for a new image
- * or environment, never for a new config file, and the collector reads its
- * config only when it starts. The guide's "Upgrade or uninstall the agent"
- * topic and the dialog beside an outdated agent version
- * (Components/AgentVersion) both show these.
+ * downloads the latest of every file the agent runs (a file the reader
+ * edited is kept as <file>.bak.<timestamp>) and recreates the containers. A
+ * Docker Compose install downloads the same files itself
+ * (STORAGE_ARRAY_AGENT_FILES) and recreates the containers: Compose
+ * recreates a container for a new image or environment, never for a new
+ * config file, and the collector reads its config only when it starts. The
+ * guide's "Upgrade or uninstall the agent" topic and the dialog beside an
+ * outdated agent version (Components/AgentVersion) both show these.
  */
 export function getStorageArrayAgentUpgradeCommand(
   oneuptimeUrl: string,
@@ -1084,7 +1096,7 @@ export function getStorageArrayEnvFile(data: {
 
   const lines: Array<string> = [
     `ONEUPTIME_URL=${data.oneuptimeUrl}`,
-    `ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}`,
+    `ONEUPTIME_INGESTION_KEY=${data.apiKey}`,
     `STORAGE_ARRAY_NAME=${shellQuote(data.arrayName)}`,
     `STORAGE_SYSTEM=${settings.storageSystem}`,
     `STORAGE_ARRAY_COLLECTOR_CONFIG=${settings.collectorConfigFile}`,
@@ -1372,7 +1384,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`STORAGE_ARRAY_NAME\` | Yes | The name this array registers under in OneUptime. Stamped on every metric as the \`storage.array.name\` resource attribute. Keep it stable — changing it registers a new storage array |
 | \`STORAGE_SYSTEM\` | No | The platform, stamped as the \`storage.system\` resource attribute: \`purestorage.flasharray\` or \`purestorage.flashblade\` (default: \`purestorage.flasharray\`) |
 | \`STORAGE_ARRAY_COLLECTOR_CONFIG\` | No | Which shipped config runs: \`otel-collector-config.yaml\` (FlashArray, native — the default), \`otel-collector-config.flasharray-exporter.yaml\` (older FlashArray) or \`otel-collector-config.flashblade.yaml\` (FlashBlade) |
@@ -1515,13 +1527,11 @@ function getSeveralArraysTopic(): SetupGuideTopic {
 
 ${codeBlock(
   "bash",
-  getInstallScriptRunCommand(
-    [
-      `INSTALL_DIR=${STORAGE_ARRAY_AGENT_INSTALL_DIR}-fa02`,
-      `${STORAGE_ARRAY_AGENT_CONTAINER_NAME_VARIABLE}=${STORAGE_ARRAY_AGENT_CONTAINER}-fa02`,
-    ],
-    "bash install.sh",
-  ),
+  [
+    `INSTALL_DIR=${STORAGE_ARRAY_AGENT_INSTALL_DIR}-fa02 \\`,
+    `  ${STORAGE_ARRAY_AGENT_CONTAINER_NAME_VARIABLE}=${STORAGE_ARRAY_AGENT_CONTAINER}-fa02 \\`,
+    "  bash install.sh",
+  ].join("\n"),
 )}
 
 Without \`${STORAGE_ARRAY_AGENT_CONTAINER_NAME_VARIABLE}\`, the script names the container after the folder. It keeps the name in that agent's \`.env\`, so running the script again to upgrade the agent keeps it, and an agent whose \`container_name\` you once edited in \`docker-compose.yml\` keeps that name. With Docker Compose, set \`${STORAGE_ARRAY_AGENT_CONTAINER_NAME_VARIABLE}\` in each agent's \`.env\` instead.`,

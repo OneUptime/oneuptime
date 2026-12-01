@@ -565,6 +565,107 @@ describe("CloneBlog.sh against a git server that misbehaves", () => {
     expect(fs.readdirSync(destination)).toEqual(["keep.txt"]);
     expect(server.requests).toEqual([]);
   }, 60000);
+
+  test("seeds from an existing full clone and fetches only new commits, keeping full history", async () => {
+    // Seed starts at the initial 4 commits, then upstream gains a 5th commit.
+    const seed = path.join(root, "seed-blog");
+    git(["clone", "-q", path.join(blog.projectRoot, "blog.git"), seed], root);
+
+    const extra = path.join(root, "work");
+    const post5Dir = path.join(extra, "posts", "2026-11-05-post-5");
+    fs.mkdirSync(post5Dir, { recursive: true });
+    fs.writeFileSync(path.join(post5Dir, "README.md"), "# Post 5\n");
+    git(["add", "-A"], extra);
+    git(["commit", "-q", "-m", "Post 5"], extra);
+    git(
+      ["push", "-q", path.join(blog.projectRoot, "blog.git"), "master"],
+      extra,
+    );
+    const latestHead = git(["rev-parse", "HEAD"], extra).trim();
+
+    server = await startServer(blog.projectRoot);
+    const destination = path.join(root, "seeded-blog");
+
+    const result = await runScript(
+      destination,
+      {
+        ...QUICK,
+        BLOG_REPOSITORY_URL: server.url,
+        BLOG_SEED_DIR: seed,
+      },
+      root,
+    );
+
+    expect({ status: result.status, stdout: result.stdout }).toEqual({
+      status: 0,
+      stdout: expect.stringContaining(
+        `CloneBlog: updated seeded blog from ${server.url} on attempt 1`,
+      ),
+    });
+    // Incremental fetch never re-downloads the 256 KiB image pack from commit 1.
+    expect(server.packs()).toHaveLength(0);
+    expect(describeClone(destination)).toEqual({
+      head: latestHead,
+      commits: POSTS + 1,
+      shallow: "false",
+      origin: server.url,
+      clean: "",
+      image: IMAGE_BYTES,
+    });
+    expect(
+      fs.readFileSync(
+        path.join(destination, "posts", "2026-11-05-post-5", "README.md"),
+        "utf8",
+      ),
+    ).toBe("# Post 5\n");
+  }, 60000);
+
+  test("falls back to a full clone when the seed is missing, shallow, or corrupt", async () => {
+    server = await startServer(blog.projectRoot);
+
+    // 1. Missing seed directory.
+    const fromMissing = path.join(root, "blog-from-missing");
+    const missingResult = await runScript(
+      fromMissing,
+      {
+        ...QUICK,
+        BLOG_REPOSITORY_URL: server.url,
+        BLOG_SEED_DIR: path.join(root, "does-not-exist"),
+      },
+      root,
+    );
+    expect(missingResult.status).toBe(0);
+    expect(missingResult.stdout).toContain("CloneBlog: cloned");
+    expectWholeBlog(fromMissing);
+
+    // 2. Shallow seed is rejected because Home requires full history.
+    const shallowSeed = path.join(root, "shallow-seed");
+    git(
+      [
+        "clone",
+        "-q",
+        "--depth",
+        "1",
+        `file://${path.join(blog.projectRoot, "blog.git")}`,
+        shallowSeed,
+      ],
+      root,
+    );
+    const fromShallow = path.join(root, "blog-from-shallow");
+    const shallowResult = await runScript(
+      fromShallow,
+      {
+        ...QUICK,
+        BLOG_REPOSITORY_URL: server.url,
+        BLOG_SEED_DIR: shallowSeed,
+      },
+      root,
+    );
+    expect(shallowResult.status).toBe(0);
+    expect(shallowResult.stderr).toContain("is shallow; falling back");
+    expect(shallowResult.stdout).toContain("CloneBlog: cloned");
+    expectWholeBlog(fromShallow);
+  }, 60000);
 });
 
 /*
@@ -812,7 +913,7 @@ describe("CloneBlog.sh's defaults, and what it does between attempts", () => {
     // Only what the script needs besides git.
     for (const tool of ["bash", "rm", "sleep"]) {
       fs.symlinkSync(
-        execFileSync("bash", ["-c", `command -v ${tool}`], {
+        execFileSync("bash", ["--norc", "-c", `command -v ${tool}`], {
           encoding: "utf8",
         }).trim(),
         path.join(bin, tool),
@@ -854,24 +955,37 @@ describe("the Home image clones the blog with the script", () => {
     expect(endAt).toBeGreaterThan(elseAt);
   });
 
-  test("production runs the script from the Home sources, as node, into /usr/src/blog", () => {
+  test("production clones the blog in an isolated blog stage as node and copies it in before build:css", () => {
     const lines = instructions(production);
-    const run = lines.indexOf(
-      "RUN bash /usr/src/app/Scripts/CloneBlog.sh /usr/src/blog",
+    const blogStage = lines.indexOf("FROM base AS blog");
+    const run = lines.findIndex((line) => {
+      return (
+        line.includes("CloneBlog.sh /usr/src/blog") &&
+        line.startsWith("RUN ")
+      );
+    });
+    const finalStage = lines.indexOf("FROM base", blogStage + 1);
+    const copyBlog = lines.indexOf(
+      "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog",
     );
     const sources = lines.indexOf(
       "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app",
     );
 
-    expect(run).toBeGreaterThan(0);
-    expect(sources).toBeGreaterThanOrEqual(0);
-    expect(sources).toBeLessThan(run);
-    expect(lines.indexOf("USER node")).toBeLessThan(run);
-    expect(lines.indexOf("USER node")).toBeGreaterThan(sources);
-    // The stylesheet reads the posts, so it is built after the clone.
+    expect(blogStage).toBeGreaterThanOrEqual(0);
+    expect(run).toBeGreaterThan(blogStage);
+    expect(finalStage).toBeGreaterThan(run);
+    // Cloned as node inside the blog stage so the copied tree is node-owned.
+    const blogStageUserNode = lines.indexOf("USER node", blogStage);
+    expect(blogStageUserNode).toBeGreaterThan(blogStage);
+    expect(blogStageUserNode).toBeLessThan(run);
+    // Copied into the final stage before Home sources (cache-friendly) and
+    // before the Tailwind stylesheet build, which reads the posts.
+    expect(copyBlog).toBeGreaterThan(finalStage);
+    expect(copyBlog).toBeLessThan(sources);
     expect(
       lines.indexOf("RUN npm run build:css -- --require-blog"),
-    ).toBeGreaterThan(run);
+    ).toBeGreaterThan(copyBlog);
   });
 
   test("development copies the script in, runs it into /usr/src/blog and removes it", () => {

@@ -57,6 +57,7 @@ import Project from "Common/Models/DatabaseModels/Project";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import { getNameKey, getNumberedName } from "Common/Types/Database/UniqueName";
+import { withMeaningKeyAsItsWord } from "Common/Types/MeaningKeys";
 import { getUniqueNameWhenRequiredColumn } from "Common/Types/Database/UniqueNameWhenRequired";
 import { getProjectNameRule } from "Common/Types/Database/ProjectNameRule";
 import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
@@ -176,7 +177,7 @@ const HEADING_LEVEL: RegExp = /^(#+) /;
 const BOLD: RegExp = /\*\*([^*\n]+?)\*\*/g;
 const INLINE_CODE: RegExp = /`([^`\n]+)`/g;
 const NAVBAR_CATEGORY: RegExp = /category: (\w+)Category/;
-const SPLICE_OFFSET: RegExp = /sections\.splice\((-?\d+), 0,/;
+const BILLING_BEFORE_SECURITY: RegExp = /section\.title === "Security"/;
 const MIN_LENGTH: RegExp = /minLength:\s*(\d+)/;
 const MIN_VALUE: RegExp = /minValue:\s*(\d+)/;
 const MAX_VALUE: RegExp = /maxValue:\s*(\d+)/;
@@ -490,13 +491,20 @@ function sorted(permissions: ReadonlyArray<Permission>): Array<Permission> {
 function drawnProjectSettingsSections(): Array<MenuSection> {
   const source: string = readDashboardSource("Pages/Settings/SideMenu.tsx");
   const sections: Array<MenuSection> = menuSections(source);
-  const offset: number = capturedNumber(source, SPLICE_OFFSET);
+  expect(source).toMatch(BILLING_BEFORE_SECURITY);
   const billing: MenuSection = sections.pop() as MenuSection;
 
-  // Written last in the source, inserted as the menu inserts it.
+  // Written last in the source, inserted right before Security.
   expect(billing.title).toBe("Billing and Invoices");
 
-  sections.splice(sections.length + offset, 0, billing);
+  const securityIndex: number = sections.findIndex(
+    (section: MenuSection): boolean => {
+      return section.title === "Security";
+    },
+  );
+  expect(securityIndex).toBeGreaterThanOrEqual(0);
+
+  sections.splice(securityIndex, 0, billing);
 
   return sections;
 }
@@ -1363,7 +1371,11 @@ describe("Inviting People", () => {
       const token: string = readCommonSource(
         "Server/Utils/UserRegistrationToken.ts",
       );
-      const days: number = capturedNumber(token, REGISTRATION_TOKEN_DAYS);
+      // The lifetime is a file of its own, outside the services' cycle (#11566).
+      const days: number = capturedNumber(
+        readCommonSource("Server/Utils/UserRegistrationTokenExpiry.ts"),
+        REGISTRATION_TOKEN_DAYS,
+      );
 
       expect(days).toBe(7);
       // The link a master admin is handed is minted as the email's is.
@@ -2113,7 +2125,26 @@ describe("Project Settings", () => {
       },
     );
 
+    /*
+     * The Call and Push tabs are named by keys that name their meaning, a
+     * phone call and a push notification (#11418), which English reads as
+     * the bare word.
+     */
     expect(names).toEqual([
+      "Email",
+      "SMS",
+      "WhatsApp",
+      "Telegram",
+      "Webhook",
+      "Call (phone call)",
+      "Push (push notification)",
+      "Workspace",
+    ]);
+    expect(
+      names.map((name: string): string => {
+        return withMeaningKeyAsItsWord(name);
+      }),
+    ).toEqual([
       "Email",
       "SMS",
       "WhatsApp",
@@ -2380,7 +2411,6 @@ describe("Billing & Usage", () => {
     expect(billingPage).toContain('title: "Add Payment Method"');
     expect(billingPage).toContain("submitButtonText={`Save payment method`}");
     expect(billingPage).toContain('title: "Set as Default"');
-    expect(billingPage).toContain('title: "Re-sync Autopay"');
     expect(billingPage).toContain(
       "A payment method you add becomes the default. Adding a payment method enables paid usage. It does not upgrade your subscription plan.",
     );
@@ -2412,7 +2442,6 @@ describe("Billing & Usage", () => {
       "Add Payment Method",
       "Save payment method",
       "Set as Default",
-      "Re-sync Autopay",
     ]) {
       expect(boldNames(methods)).toContain(label);
     }

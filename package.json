@@ -1,6 +1,6 @@
 {
     "name": "@oneuptime/root",
-    "version": "18.0.0",
+    "version": "18.1.0",
     "private": true,
     "description": "One Complete Observability platform.",
     "main": "ts",
@@ -69,6 +69,7 @@
         "remove-all-containers": "docker stop $(docker ps -a -q) && docker rm $(docker ps -a -q) || echo 'No running containers'",
         "prepare": "node ./Scripts/Install/SetupGitHooks.js",
         "backup": "bash backup.sh",
+        "restore": "bash ./restore.sh",
         "pull": "sh ./Scripts/Install/WithConfig.sh docker compose pull",
         "update": "node ./Scripts/Install/Update.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start",
         "dep-check": "npm install -g depcheck && depcheck ./ --skip-missing=true",

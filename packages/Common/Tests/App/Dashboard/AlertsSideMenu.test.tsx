@@ -218,7 +218,7 @@ describe("Alerts side menu", () => {
           href: routeFor(PageMap.ALERTS_AI_INSIGHTS),
         },
         {
-          title: "Logs",
+          title: "Activity",
           href: routeFor(PageMap.ALERTS_AI_LOGS),
         },
         {
@@ -320,7 +320,7 @@ describe("Alerts side menu", () => {
     // AI is collapsed by default, so it must open itself on its pages.
     test.each([
       ["Insights", PageMap.ALERTS_AI_INSIGHTS],
-      ["Logs", PageMap.ALERTS_AI_LOGS],
+      ["Activity", PageMap.ALERTS_AI_LOGS],
       ["Settings", PageMap.ALERTS_SETTINGS_AI],
     ])(
       "opens itself on its %s page, marks it, and leaves Rules and Settings folded",
@@ -339,10 +339,14 @@ describe("Alerts side menu", () => {
   });
 
   describe("Rules section", () => {
-    test("holds every alert rule page, then their history", async () => {
+    test("holds All Rules first, then every alert rule page, then their history", async () => {
       await renderAlertsMenu();
 
       expect(linksIn("Rules")).toEqual([
+        {
+          title: "All Rules",
+          href: routeFor(PageMap.ALERTS_SETTINGS_ALL_RULES),
+        },
         {
           title: "Grouping Rules",
           href: routeFor(PageMap.ALERTS_SETTINGS_GROUPING_RULES),
@@ -434,7 +438,7 @@ describe("Alerts side menu", () => {
       await renderAlertsMenu();
 
       expect(isExpanded("Rules")).toBe(false);
-      expect(linksIn("Rules")).toHaveLength(9);
+      expect(linksIn("Rules")).toHaveLength(10);
     });
 
     // Rules is collapsed by default, so it must open itself on its pages.
@@ -459,34 +463,17 @@ describe("Alerts side menu", () => {
   });
 
   describe("Settings section", () => {
-    test("holds the configuration pages that are not rules, and not AI's", async () => {
+    test("holds the consolidated configuration pages that are not rules, and not AI's", async () => {
       await renderAlertsMenu();
 
       expect(linksIn("Settings")).toEqual([
         {
-          title: "Alert State",
-          href: routeFor(PageMap.ALERTS_SETTINGS_STATE),
+          title: "States & Severities",
+          href: routeFor(PageMap.ALERTS_SETTINGS_LIFECYCLE),
         },
         {
-          title: "Alert Severity",
-          href: routeFor(PageMap.ALERTS_SETTINGS_SEVERITY),
-        },
-        {
-          title: "Note Templates",
-          href: routeFor(PageMap.ALERTS_SETTINGS_NOTE_TEMPLATES),
-        },
-        {
-          title: "Custom Fields",
-          href: routeFor(PageMap.ALERTS_SETTINGS_CUSTOM_FIELDS),
-        },
-        {
-          title: "Measurements",
-          href: routeFor(PageMap.ALERTS_SETTINGS_MEASUREMENTS),
-        },
-        // Whether an alert can be in only one episode.
-        {
-          title: "Episode Membership",
-          href: routeFor(PageMap.ALERTS_SETTINGS_EPISODE_MEMBERSHIP),
+          title: "Templates & Fields",
+          href: routeFor(PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS),
         },
         /*
          * How numbers look and which comes next, on a page named for them.
@@ -504,28 +491,19 @@ describe("Alerts side menu", () => {
       ]);
     });
 
-    test("lists Episode Membership at settings/episode-membership, apart from the Episodes section's own pages", async () => {
+    // Settings is collapsed by default, so it must open itself on legacy routes.
+    test("opens itself on the Episode Membership legacy route, marks Templates & Fields, and keeps Episodes separate", async () => {
+      goTo(`/dashboard/${PROJECT_ID}/alerts/settings/episode-membership`);
       await renderAlertsMenu();
 
-      const episodes: Array<MenuLink> = linksIn("Settings").filter(
-        (link: MenuLink): boolean => {
-          return link.title === "Episode Membership";
-        },
-      );
-
-      expect(episodes).toEqual([
-        {
-          title: "Episode Membership",
-          href: `/dashboard/${PROJECT_ID}/alerts/settings/episode-membership`,
-        },
-      ]);
-      // Named apart from the Episodes section, so no two say the same.
+      expect(isExpanded("Settings")).toBe(true);
+      expect(isExpanded("Rules")).toBe(false);
+      expect(activeLinkTitles()).toEqual(["Templates & Fields"]);
       expect(
         linksIn("Settings").map((link: MenuLink): string => {
           return link.title;
         }),
       ).not.toContain("Episodes");
-      // The Episodes section still lists the episodes, not the setting.
       expect(
         linksIn("Episodes").map((link: MenuLink): string => {
           return link.href;
@@ -533,16 +511,6 @@ describe("Alerts side menu", () => {
       ).not.toContain(
         `/dashboard/${PROJECT_ID}/alerts/settings/episode-membership`,
       );
-    });
-
-    // Settings is collapsed by default, so it must open itself on its pages.
-    test("opens itself on the Episode Membership page, and marks only it", async () => {
-      goTo(`/dashboard/${PROJECT_ID}/alerts/settings/episode-membership`);
-      await renderAlertsMenu();
-
-      expect(isExpanded("Settings")).toBe(true);
-      expect(isExpanded("Rules")).toBe(false);
-      expect(activeLinkTitles()).toEqual(["Episode Membership"]);
     });
 
     test("lists Numbering, at settings/numbering, then Data Retention last", async () => {
@@ -634,14 +602,14 @@ describe("Alerts side menu", () => {
       PageMap.ALERTS_SETTINGS_NUMBERING,
     ];
 
-    test("every settings page reachable before the move is still reachable", async () => {
-      await renderAlertsMenu();
+    test("every settings page reachable before the move still expands and lights a menu entry", async () => {
+      for (const pageMapKey of SETTINGS_PAGES_BEFORE_THE_MOVE) {
+        cleanup();
+        goTo(routeFor(pageMapKey));
+        await renderAlertsMenu();
 
-      const hrefs: Array<string> = hrefsInMenu();
-
-      SETTINGS_PAGES_BEFORE_THE_MOVE.forEach((pageMapKey: string) => {
-        expect(hrefs).toContain(routeFor(pageMapKey));
-      });
+        expect(activeLinkTitles()).toHaveLength(1);
+      }
     });
 
     test("no page is listed in two places", async () => {
@@ -690,11 +658,11 @@ describe("Alerts side menu", () => {
       expect(mobileSummaryText()).toContain("AI / Insights");
     });
 
-    test("names the AI section on the AI Logs page", async () => {
+    test("names the AI section on the AI Activity page", async () => {
       goTo(`/dashboard/${PROJECT_ID}/alerts/ai/logs`);
       await renderAlertsMenu();
 
-      expect(mobileSummaryText()).toContain("AI / Logs");
+      expect(mobileSummaryText()).toContain("AI / Activity");
     });
 
     test("names the AI section on the AI settings page", async () => {
@@ -715,7 +683,7 @@ describe("Alerts side menu", () => {
       goTo(`/dashboard/${PROJECT_ID}/alerts/settings/state`);
       await renderAlertsMenu();
 
-      expect(mobileSummaryText()).toContain("Settings / Alert State");
+      expect(mobileSummaryText()).toContain("Settings / States & Severities");
     });
 
     test("names the Settings section on the Numbering page", async () => {
@@ -729,7 +697,7 @@ describe("Alerts side menu", () => {
       goTo(`/dashboard/${PROJECT_ID}/alerts/settings/episode-membership`);
       await renderAlertsMenu();
 
-      expect(mobileSummaryText()).toContain("Settings / Episode Membership");
+      expect(mobileSummaryText()).toContain("Settings / Templates & Fields");
     });
   });
 });

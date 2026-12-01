@@ -16,11 +16,18 @@ const backingStore: Map<string, Buffer> = new Map();
 let connected: boolean = true;
 let lastSetArgs: Array<unknown> = [];
 
+let expireCalls: Array<[string, number]> = [];
+
 const fakeClient: {
   set: (key: string, value: Buffer, ...rest: Array<unknown>) => Promise<string>;
   getBuffer: (key: string) => Promise<Buffer | null>;
   del: (key: string) => Promise<number>;
+  expire: (key: string, seconds: number) => Promise<number>;
 } = {
+  expire: (key: string, seconds: number): Promise<number> => {
+    expireCalls.push([key, seconds]);
+    return Promise.resolve(backingStore.has(key) ? 1 : 0);
+  },
   set: (
     key: string,
     value: Buffer,
@@ -56,25 +63,74 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
 });
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
+import TelemetryBodyStore, {
+  DEFAULT_BODY_TTL_SECONDS,
+  readBodyTtlSecondsFromEnv,
+} from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
 
 describe("TelemetryBodyStore lifecycle", () => {
   beforeEach(() => {
     backingStore.clear();
     connected = true;
     lastSetArgs = [];
+    expireCalls = [];
   });
 
-  test("storeBody returns a namespaced key and writes with a 1-hour TTL", async () => {
+  test("storeBody returns a namespaced key and writes with a 6-hour TTL", async () => {
     const buffer: Buffer = Buffer.from("otlp");
     const key: string = await TelemetryBodyStore.storeBody(buffer);
 
     expect(key.startsWith("telemetry:body:")).toBe(true);
     /*
-     * Binary SET with an atomic 1h ("EX", 3600) expiry — the TTL is what
-     * reclaims orphaned bodies from failed/dropped jobs.
+     * Binary SET with an atomic 6h ("EX", 21600) expiry: longer than a job
+     * is ever held while ClickHouse refuses its rows (an hour, three tries),
+     * so its body is there when it is tried again (2026-11-27). The TTL only
+     * reclaims orphans: a stored or failed job deletes its body.
      */
-    expect(lastSetArgs).toEqual([key, buffer, "EX", 60 * 60]);
+    expect(lastSetArgs).toEqual([key, buffer, "EX", 6 * 60 * 60]);
+  });
+
+  test("the TTL is six hours unless TELEMETRY_BODY_TTL_SECONDS says otherwise", () => {
+    const saved: string | undefined = process.env["TELEMETRY_BODY_TTL_SECONDS"];
+
+    try {
+      delete process.env["TELEMETRY_BODY_TTL_SECONDS"];
+      expect(DEFAULT_BODY_TTL_SECONDS).toBe(6 * 60 * 60);
+      expect(readBodyTtlSecondsFromEnv()).toBe(DEFAULT_BODY_TTL_SECONDS);
+
+      process.env["TELEMETRY_BODY_TTL_SECONDS"] = "86400";
+      expect(readBodyTtlSecondsFromEnv()).toBe(86400);
+
+      process.env["TELEMETRY_BODY_TTL_SECONDS"] = "0";
+      expect(readBodyTtlSecondsFromEnv()).toBe(DEFAULT_BODY_TTL_SECONDS);
+
+      process.env["TELEMETRY_BODY_TTL_SECONDS"] = "a while";
+      expect(readBodyTtlSecondsFromEnv()).toBe(DEFAULT_BODY_TTL_SECONDS);
+    } finally {
+      if (saved === undefined) {
+        delete process.env["TELEMETRY_BODY_TTL_SECONDS"];
+      } else {
+        process.env["TELEMETRY_BODY_TTL_SECONDS"] = saved;
+      }
+    }
+  });
+
+  test("refreshTtl gives a body its full TTL again, for a job held a long time", async () => {
+    const key: string = await TelemetryBodyStore.storeBody(Buffer.from("otlp"));
+
+    TelemetryBodyStore.refreshTtl(key);
+    await Promise.resolve();
+
+    expect(expireCalls).toEqual([[key, 6 * 60 * 60]]);
+  });
+
+  test("refreshTtl does nothing without Redis, and never throws", () => {
+    connected = false;
+
+    expect(() => {
+      TelemetryBodyStore.refreshTtl("telemetry:body:x");
+    }).not.toThrow();
+    expect(expireCalls).toEqual([]);
   });
 
   test("storeBody throws when Redis is disconnected (so HTTP enqueue 5xxs)", async () => {

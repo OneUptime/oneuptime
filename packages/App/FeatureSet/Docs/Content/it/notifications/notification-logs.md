@@ -25,6 +25,8 @@ Ogni stato è una pillola il cui colore dice dove si trova il messaggio:
 
 Punta uno stato, toccalo o raggiungilo con il tasto Tab, e ti dirà cosa significa e cosa viene dopo. **Visualizza messaggio di stato**, nel menu della riga, mostra cosa ha risposto il fornitore, come l'ID del messaggio o il motivo del fallimento. Il filtro **Stato** di ogni scheda elenca tutti gli stati che la scheda può mostrare, nell'ordine in cui un messaggio li attraversa.
 
+La scheda **Chi è stato avvisato**, nella panoramica di un incidente o di un avviso, il risultato di una chiamata di test e i tuoi **Log di reperibilità** mostrano lo stato di ogni messaggio allo stesso modo e con gli stessi colori: una chiamata che sta ancora squillando risulta **In chiamata** anche lì, mai **Inviati**, un SMS che il suo operatore ha consegnato risulta **Consegnati**, e un messaggio WhatsApp che è stato aperto risulta **Letto**. Sotto un messaggio che non è riuscito o a cui nessuno ha risposto, la scheda «Chi è stato avvisato» e il risultato di una chiamata di test dicono perché nella tua lingua: cosa significa il suo codice di errore e cosa fare, con il codice collegato alla pagina di Twilio, oppure come è terminata la chiamata.
+
 ## SMS
 
 ```mermaid title="Gli stati di un SMS, da OneUptime al telefono"
@@ -40,7 +42,7 @@ flowchart TB
 | **Invio in corso** | OneUptime ha passato l'SMS a Twilio, che lo sta inoltrando all'operatore. |
 | **Inviati** | L'operatore ha accettato l'SMS. Passa a **Consegnati** o **Non consegnato** non appena l'operatore risponde. |
 | **Consegnati** | L'operatore ha confermato che l'SMS ha raggiunto il telefono. È l'ultimo stato di un SMS arrivato. |
-| **Non consegnato** | L'operatore non è riuscito a consegnarlo. **Codice di errore** indica il motivo: `30003` è un telefono spento o irraggiungibile, `30005` un numero che non esiste, `30006` un telefono fisso, e `30007` un messaggio filtrato dall'operatore. |
+| **Non consegnato** | L'operatore non è riuscito a consegnarlo. **Codice di errore** indica il motivo e cosa significa il codice. |
 | **Non riuscito** | Twilio non è riuscito a inviarlo. **Codice di errore** indica il motivo. |
 | **Errore** | Non è stato inviato, per esempio perché gli SMS sono disattivati per il progetto, o perché Twilio ha rifiutato il numero. **Visualizza messaggio di stato** indica il motivo. |
 | **Saldo insufficiente** | Non è stato inviato: il saldo del progetto non bastava a pagarlo. |
@@ -49,6 +51,33 @@ flowchart TB
 Un SMS che il gateway per SMS e chiamate del server ha preso resta **Inviati**, in verde: il gateway non segnala la consegna, quindi questo è il suo ultimo stato.
 
 Twilio segnala a OneUptime ogni cambiamento non appena avviene, firmato con il token di autenticazione dell'account da cui è partito l'SMS, e OneUptime rifiuta ogni segnalazione che non sia di Twilio. Per questo Twilio deve poter raggiungere il tuo server: vedi [Integrazione Twilio](/docs/self-hosted/twilio-integration).
+
+### Codici di errore
+
+Ogni codice in **Codice di errore** apre la pagina di Twilio dedicata a quel codice, che elenca cosa può causarlo. Sotto i codici con cui un SMS fallisce più spesso, il log dice in una riga cosa significano, e la scheda «Chi è stato avvisato» e il risultato di una chiamata di test dicono anche cosa fare:
+
+| Codice | Cosa significa | Cosa fare |
+| --- | --- | --- |
+| `20003` | Twilio non ha accettato le credenziali dell'account. | Controlla il SID dell'account e il token di autenticazione dell'account Twilio usato per l'invio. |
+| `21211` | Il numero non è un numero di telefono valido. | Controlla il numero, con il prefisso internazionale, nei metodi di notifica del destinatario. |
+| `21408` | L'account Twilio non è autorizzato a inviare SMS verso questo paese. | Consenti gli SMS verso questo paese nelle autorizzazioni geografiche dell'account Twilio. |
+| `21606` | Il numero mittente non può inviare SMS per questo account Twilio. | Invia da un numero dell'account Twilio che possa inviare SMS. |
+| `21608` | Un account Twilio di prova può inviare solo ai numeri verificati al suo interno. | Verifica il numero nell'account Twilio oppure aggiorna l'account. |
+| `21610` | Il destinatario ha risposto STOP, quindi Twilio non gli invia più SMS da questo numero. | Il destinatario può rispondere START al numero mittente per ricevere di nuovo SMS da quel numero. |
+| `21612` | Il numero mittente non può raggiungere questo numero. | Invia da un numero che possa raggiungere questo, per esempio uno dello stesso paese. |
+| `21614` | Il numero non è un numero di cellulare, ma per esempio un telefono fisso. | Usa un numero di cellulare per gli SMS oppure raggiungi il destinatario con una telefonata. |
+| `30001` | Sono stati inviati troppi SMS insieme e la coda di Twilio si è saturata. | Riprova tra poco oppure invia meno SMS alla volta. |
+| `30002` | L'account Twilio è stato sospeso prima che l'SMS partisse. | Chiedi a Twilio di ripristinare l'account. |
+| `30003` | Il telefono è spento o irraggiungibile. | Raggiungi il destinatario in un altro modo oppure riprova quando il telefono sarà di nuovo acceso. |
+| `30004` | Il numero è bloccato per la ricezione dell'SMS. | Chiedi al destinatario di sbloccare il numero mittente oppure raggiungilo in un altro modo. |
+| `30005` | Il numero è sconosciuto e potrebbe non esistere più. | Controlla il numero nei metodi di notifica del destinatario. |
+| `30006` | Il numero non può ricevere SMS, per esempio perché è un telefono fisso. | Usa un numero di cellulare per gli SMS oppure raggiungi il destinatario con una telefonata. |
+| `30007` | Twilio o l'operatore ha filtrato l'SMS come spam. | Registra il numero mittente presso Twilio per il paese di destinazione, così che gli operatori se ne fidino. |
+| `30008` | L'operatore non è riuscito a consegnare l'SMS e non ha detto perché. | Riprova. Se continua a non riuscire, contatta il supporto di Twilio. |
+| `30032` | Il numero verde mittente non è ancora verificato. | Verifica il numero verde nella console Twilio. |
+| `30034` | Il numero mittente non è registrato per A2P 10DLC, che gli operatori statunitensi richiedono. | Registra il numero mittente per A2P 10DLC nella console Twilio. |
+
+Un codice che non è di Twilio, come lo stato HTTP con cui ha risposto il tuo gateway per SMS e chiamate, viene mostrato così com'è.
 
 ## Chiamate
 

@@ -23,6 +23,13 @@ import {
   readGoogleFrontEndPassOnLoadBalancer,
   readGoogleProxyOnlySubnetUses,
 } from "../../../Utils/SecurityEvent/PassOnLoadBalancers";
+import {
+  AZURE_SUBNET_TYPE,
+  AzureApplicationGatewayReading,
+  getAzureApplicationGatewayIdOf,
+  readAzureApplicationGateway,
+  readAzureApplicationGateways,
+} from "../../../Utils/SecurityEvent/AzureApplicationGateways";
 import InMemoryTTLCache from "../../Infrastructure/InMemoryTTLCache";
 import CloudResourceService from "../../Services/CloudResourceService";
 import QueryHelper from "../../Types/Database/QueryHelper";
@@ -53,7 +60,11 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
  *
  * The cost, for a project with Security Events' scans on: one query a five
  * minutes on (projectId, isArchived), and a lookup of each AWS load
- * balancer's name, ten at a time, each answer kept five minutes.
+ * balancer's name, ten at a time, each answer kept five minutes; the
+ * proxy-only subnet searches (#11389); and, for a project with Azure
+ * Application Gateways, one more query for the subnets they run in, by
+ * their IDs (#11494), whose own subnets are trusted as theirs. An AWS load
+ * balancer's own private addresses are on its record already (#11492).
  *
  * The same rows say whether Google's front ends are trusted (#11047,
  * readGoogleFrontEnds): an Application Load Balancer of the project's
@@ -66,6 +77,9 @@ export const OWN_LOAD_BALANCER_ROWS_READ: number = 1000;
 
 // The most Google Cloud proxy-only subnets each of its two searches takes (#11389).
 export const OWN_PROXY_ONLY_SUBNET_ROWS_READ: number = 500;
+
+// The most subnets of Azure Application Gateways one read takes (#11494).
+export const OWN_GATEWAY_SUBNET_ROWS_READ: number = 200;
 
 /*
  * What a proxy-only subnet's purpose holds (#11389): REGIONAL_MANAGED_PROXY
@@ -118,8 +132,16 @@ export interface SecurityOwnLoadBalancer {
   recordId: string;
   // The cloud account it is in, by its connection's name.
   where: string;
-  // Its public addresses: as the record names them, and as its names resolved.
+  /*
+   * Its addresses: as the record names them - an AWS load balancer's own
+   * private ones among them (#11492) - and as its names resolved.
+   */
   addresses: Array<string>;
+  /*
+   * An internet-facing AWS load balancer whose own private addresses could
+   * not be read (#11492): present only then.
+   */
+  arePrivateAddressesUnread?: boolean | undefined;
 }
 
 // A load balancer named where Google's front ends are said (#11047).
@@ -287,12 +309,40 @@ export default class SecurityOwnLoadBalancers {
       OWN_LOAD_BALANCER_ROWS_READ,
     );
 
+    /*
+     * The project's Azure Application Gateways and the subnets they run in
+     * (#11494): a subnet only gateways that forward HTTP alone are in is
+     * theirs, and a gateway with a TCP or TLS listener passes on what a
+     * client wrote, from its subnet and its public address.
+     */
+    const gatewaySubnets: { rows: Array<CloudResource>; isCut: boolean } =
+      await this.readGatewaySubnets({
+        projectId: data.projectId,
+        props: data.props,
+        gateways: read,
+      });
+
+    isComplete = isComplete && !gatewaySubnets.isCut;
+
+    const azure: AzureApplicationGatewayReading = readAzureApplicationGateways({
+      records: [...read, ...gatewaySubnets.rows].map(toPassOnRecord),
+    });
+
     const found: Array<{
       row: CloudResource;
       reading: OwnLoadBalancerReading;
     }> = [];
 
     for (const row of read) {
+      // A layer 4 gateway's public address is where it passes on from, never its own load balancer's.
+      if (
+        azure.passingOnGatewayIds.includes(
+          getAzureApplicationGatewayIdOf(toPassOnRecord(row)),
+        )
+      ) {
+        continue;
+      }
+
       const reading: OwnLoadBalancerReading | null = readOwnLoadBalancer(row);
 
       if (reading) {
@@ -366,6 +416,9 @@ export default class SecurityOwnLoadBalancers {
           recordId: item.row.id?.toString() || "",
           where: item.row.cloudConnection?.name || "",
           addresses,
+          ...(item.reading.arePrivateAddressesUnread
+            ? { arePrivateAddressesUnread: true }
+            : {}),
         });
       }
     }
@@ -403,6 +456,17 @@ export default class SecurityOwnLoadBalancers {
       }
     }
 
+    // Each gateway's own subnet, named by the gateway (#11494).
+    for (const subnet of azure.ownSubnets) {
+      loadBalancers.push({
+        kind: OwnLoadBalancerKind.AzureApplicationGatewaySubnet,
+        name: subnet.gateway,
+        recordId: "",
+        where: subnet.where,
+        addresses: [...subnet.ranges],
+      });
+    }
+
     const passOnLoadBalancers: Array<PassOnLoadBalancerReading> = [
       ...records
         .map((record: PassOnRecord): PassOnLoadBalancerReading | null => {
@@ -415,6 +479,7 @@ export default class SecurityOwnLoadBalancers {
           return readGoogleFrontEndPassOnLoadBalancer(record);
         })
         .filter(isReading),
+      ...azure.passOn,
     ];
 
     return {
@@ -422,6 +487,62 @@ export default class SecurityOwnLoadBalancers {
       isComplete,
       googleFrontEnds: readGoogleFrontEnds({ rows: read, isCut }),
       passOnLoadBalancers,
+    };
+  }
+
+  /*
+   * The subnets the project's Azure Application Gateways run in (#11494),
+   * read as `props` reads: one query, by their ARM ids whatever their case
+   * (the case-insensitive index on providerResourceId), at most
+   * OWN_GATEWAY_SUBNET_ROWS_READ of them. Cut when the gateways name more.
+   */
+  private static async readGatewaySubnets(data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    gateways: ReadonlyArray<CloudResource>;
+  }): Promise<{ rows: Array<CloudResource>; isCut: boolean }> {
+    const ids: Array<string> = [];
+
+    for (const row of data.gateways) {
+      for (const id of readAzureApplicationGateway(toPassOnRecord(row))
+        ?.subnetIds || []) {
+        if (!ids.includes(id)) {
+          ids.push(id);
+        }
+      }
+    }
+
+    if (ids.length === 0) {
+      return { rows: [], isCut: false };
+    }
+
+    const rows: Array<CloudResource> = await CloudResourceService.findBy({
+      query: {
+        projectId: data.projectId,
+        isArchived: false,
+        cloudResourceType: AZURE_SUBNET_TYPE,
+        providerResourceId: QueryHelper.findWithSameTextAnyOf(
+          ids.slice(0, OWN_GATEWAY_SUBNET_ROWS_READ),
+        ) as never,
+      },
+      select: {
+        _id: true,
+        name: true,
+        cloudResourceType: true,
+        providerResourceId: true,
+        cloudProperties: true,
+        cloudConnection: { name: true },
+      },
+      skip: 0,
+      limit: OWN_GATEWAY_SUBNET_ROWS_READ,
+      props: data.props,
+    });
+
+    return {
+      rows: rows.filter((row: CloudResource): boolean => {
+        return row.cloudResourceType === AZURE_SUBNET_TYPE;
+      }),
+      isCut: ids.length > OWN_GATEWAY_SUBNET_ROWS_READ,
     };
   }
 

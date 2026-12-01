@@ -86,6 +86,19 @@ jest.mock("Common/Server/Middleware/TelemetryIngestionDisabled", () => {
   };
 });
 
+const ingestMetricsMiddlewareSentinel: unknown = jest.fn();
+const ingestMetricsCalls: Array<Array<unknown>> = [];
+
+jest.mock("../../FeatureSet/Telemetry/Middleware/IngestRequestMetrics", () => {
+  return {
+    __esModule: true,
+    ingestMetricsMiddleware: (...args: Array<unknown>) => {
+      ingestMetricsCalls.push(args);
+      return ingestMetricsMiddlewareSentinel;
+    },
+  };
+});
+
 const parseBodyMiddleware: unknown = jest.fn();
 
 jest.mock(
@@ -376,10 +389,14 @@ describe("the route", () => {
     const handlers: Array<unknown> =
       registeredPostHandlers[PRODUCT_ANALYTICS_EVENTS_ROUTE]!;
 
-    expect(handlers).toHaveLength(4);
+    expect(handlers).toHaveLength(5);
     expect(handlers[0]).toBe(ingestionDisabledMiddleware);
-    expect(handlers[1]).toBe(authMiddleware);
-    expect(handlers[2]).toBe(parseBodyMiddleware);
+    expect(handlers[1]).toBe(ingestMetricsMiddlewareSentinel);
+    expect(ingestMetricsCalls).toEqual([
+      ["events", TelemetryIngestSurface.SessionReplay],
+    ]);
+    expect(handlers[2]).toBe(authMiddleware);
+    expect(handlers[3]).toBe(parseBodyMiddleware);
     expect(forSurfaceMock).toHaveBeenCalledWith(
       TelemetryIngestSurface.SessionReplay,
     );

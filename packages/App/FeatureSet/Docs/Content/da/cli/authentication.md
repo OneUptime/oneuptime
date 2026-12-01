@@ -20,14 +20,16 @@ På OneUptime Cloud virker API-nøgler kun, mens projektet har abonnementet **Gr
 `oneuptime login` gemmer en API-nøgle og adressen på din OneUptime som en kontekst og gør den til den aktuelle kontekst:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument eller indstilling | Hvad det er |
 | --- | --- |
-| `<api-key>` | En API-nøgle til dit projekt |
-| `<instance-url>` | Adressen på din OneUptime: `https://oneuptime.com`, eller din egen servers, for eksempel `https://oneuptime.example.com` |
+| `[api-key]` | En API-nøgle til dit projekt (udelad for sikker prompt, brug `--api-key-stdin` eller angiv `ONEUPTIME_API_KEY`) |
+| `[instance-url]` | Adressen på din OneUptime: `https://oneuptime.com`, eller din egen servers, for eksempel `https://oneuptime.example.com` |
 | `--context-name <name>` | Navnet, konteksten gemmes under. Standard: `default` |
+| `--api-key-stdin` | Læs API-nøglen fra standardinput |
+| `--skip-verify` | Gem legitimationsoplysninger uden at validere dem mod OneUptime |
 
 For eksempel en kontekst ved navn `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Den svarer `Logged in successfully. Context "production" is now active.` En skråstreg i slutningen af adressen fjernes, og et nyt login under det samme navn erstatter den kontekst.
 
 > [!NOTE]
-> `login` gemmer nøglen uden at spørge OneUptime om den. Kør `oneuptime whoami --check` for at se, at OneUptime tager imod den.
+> `login` kontrollerer nøglen mod OneUptime, før den gemmes, medmindre `--skip-verify` angives. Udelad `[api-key]` i en terminal for at indtaste den ved en skjult prompt, eller send den via `--api-key-stdin`.
 
 ## Kontekster
 

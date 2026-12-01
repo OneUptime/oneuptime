@@ -47,11 +47,14 @@ import { createTranslator, Translator } from "../../../../Types/Translator";
 import {
   ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME,
   ADD_TO_ON_CALL_POLICY_TOOL_NAME,
+  APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
   INVITE_PEOPLE_TOOL_NAME,
   PUBLISH_STATUS_PAGE_TOOL_NAME,
   SET_HOW_TO_REACH_ME_TOOL_NAME,
+  SET_UP_MONITOR_TOOL_NAME,
   SET_UP_PAGING_TOOL_NAME,
   SET_UP_SERVICE_MONITOR_TOOL_NAME,
+  SET_UP_SLO_TOOL_NAME,
   SET_UP_WEBSITE_MONITORING_TOOL_NAME,
 } from "../../../../Types/AI/AISetupActions";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
@@ -142,7 +145,6 @@ import { getRecordWordsTranslator } from "../../ServerTranslation";
 import { readRequestedReaderLanguage } from "../../../../Types/ReaderLanguage";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import {
-  SETUP_PLAN_ORDER,
   SetupTestPageTarget,
   addMemberUsers,
   countMonitorsSetUpInPlan,
@@ -155,9 +157,13 @@ import {
   readNames,
   readWebsiteMonitors,
 } from "./SetupPlan";
+import { SETUP_PLAN_ORDER } from "./SetupPlanOrder";
+import { ApplySetupHealthFixTool } from "./SetupHealthFixTools";
 import { InvitePeopleTool, readInviteEmails } from "./SetupInviteTools";
 import { SetHowToReachMeTool } from "./SetupLadderTools";
+import { SetUpMonitorTool } from "./SetupMonitorTools";
 import { SetUpServiceMonitorTool } from "./SetupServiceMonitorTools";
+import { SetUpSloTool } from "./SetupSloTools";
 import {
   ObservabilityTool,
   PlannedToolCall,
@@ -4626,21 +4632,36 @@ export const AddMonitorsToStatusPageTool: ObservabilityTool = {
   },
 };
 
+let setupTools: ReadonlyArray<ObservabilityTool> | null = null;
+
 /*
  * The setup actions, in the order a plan runs them. Their names are the
  * ones Types/AI/AISetupActions gives the Dashboard (a test holds them to
- * it).
+ * it). Listed on first use, never as this module loads: three of them are
+ * their own files' (SetupInviteTools, SetupLadderTools,
+ * SetupServiceMonitorTools), which the services' import cycle can have
+ * still loading then, and a list made then held undefined for them for the
+ * life of the process (#11566).
  */
-export const SETUP_TOOLS: ReadonlyArray<ObservabilityTool> = [
-  InvitePeopleTool,
-  SetUpPagingTool,
-  AddToOnCallPolicyTool,
-  SetHowToReachMeTool,
-  SetUpWebsiteMonitoringTool,
-  SetUpServiceMonitorTool,
-  PublishStatusPageTool,
-  AddMonitorsToStatusPageTool,
-];
+export function getSetupTools(): ReadonlyArray<ObservabilityTool> {
+  if (!setupTools) {
+    setupTools = [
+      InvitePeopleTool,
+      SetUpPagingTool,
+      AddToOnCallPolicyTool,
+      ApplySetupHealthFixTool,
+      SetHowToReachMeTool,
+      SetUpWebsiteMonitoringTool,
+      SetUpMonitorTool,
+      SetUpServiceMonitorTool,
+      SetUpSloTool,
+      PublishStatusPageTool,
+      AddMonitorsToStatusPageTool,
+    ];
+  }
+
+  return setupTools;
+}
 
 /*
  * The names Types/AI/AISetupActions gives the Dashboard, in the same
@@ -4650,12 +4671,22 @@ export const SETUP_TOOL_NAMES: ReadonlyArray<string> = [
   INVITE_PEOPLE_TOOL_NAME,
   SET_UP_PAGING_TOOL_NAME,
   ADD_TO_ON_CALL_POLICY_TOOL_NAME,
+  APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
   SET_HOW_TO_REACH_ME_TOOL_NAME,
   SET_UP_WEBSITE_MONITORING_TOOL_NAME,
+  SET_UP_MONITOR_TOOL_NAME,
   SET_UP_SERVICE_MONITOR_TOOL_NAME,
+  SET_UP_SLO_TOOL_NAME,
   PUBLISH_STATUS_PAGE_TOOL_NAME,
   ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME,
 ];
 
 // The setup actions of their own files, from here too: one place lists them all.
-export { InvitePeopleTool, SetHowToReachMeTool, SetUpServiceMonitorTool };
+export {
+  ApplySetupHealthFixTool,
+  InvitePeopleTool,
+  SetHowToReachMeTool,
+  SetUpMonitorTool,
+  SetUpServiceMonitorTool,
+  SetUpSloTool,
+};

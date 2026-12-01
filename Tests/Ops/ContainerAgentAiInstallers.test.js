@@ -347,7 +347,7 @@ describe("DockerSwarmAgent install.sh", () => {
     const run1 = install(scratch(), {});
 
     expect(run1.status).toBe(0);
-    expect(run1.envLine("ONEUPTIME_SERVICE_TOKEN")).toBe("ingest-key");
+    expect(run1.envLine("ONEUPTIME_INGESTION_KEY")).toBe("ingest-key");
     expect(fs.statSync(path.join(run1.installDir, ".env")).mode & 0o777).toBe(
       0o600,
     );

@@ -1,3 +1,6 @@
+import ScheduledMaintenanceState from "../../Models/DatabaseModels/ScheduledMaintenanceState";
+import ScheduledMaintenanceStartUtil from "../../Utils/ScheduledMaintenanceStart";
+import ScheduledMaintenanceStateService from "./ScheduledMaintenanceStateService";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import QueryHelper from "../Types/Database/QueryHelper";
@@ -40,6 +43,8 @@ import IncidentStatusPageScope, {
 } from "../Utils/StatusPage/IncidentStatusPageScope";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import OnCallRulePagingHoldUtil from "../Utils/OnCall/OnCallRulePagingHold";
+import AlertGroupingEngineService from "./AlertGroupingEngineService";
+import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertIncidentRuleEngineService, {
   AlertIncidentRulePlan,
 } from "./AlertIncidentRuleEngineService";
@@ -53,6 +58,8 @@ import AlertOwnerRuleService from "./AlertOwnerRuleService";
 import AlertPrivacyRuleEngineService from "./AlertPrivacyRuleEngineService";
 import AlertPrivacyRuleService from "./AlertPrivacyRuleService";
 import AlertSeverityService from "./AlertSeverityService";
+import IncidentGroupingEngineService from "./IncidentGroupingEngineService";
+import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import IncidentLabelRuleEngineService from "./IncidentLabelRuleEngineService";
 import IncidentLabelRuleService from "./IncidentLabelRuleService";
 import IncidentOnCallRuleEngineService from "./IncidentOnCallRuleEngineService";
@@ -62,6 +69,7 @@ import IncidentOwnerRuleService from "./IncidentOwnerRuleService";
 import IncidentPrivacyRuleEngineService from "./IncidentPrivacyRuleEngineService";
 import IncidentPrivacyRuleService from "./IncidentPrivacyRuleService";
 import IncidentSeverityService from "./IncidentSeverityService";
+import MonitorGroupResourceService from "./MonitorGroupResourceService";
 import MonitorGroupService from "./MonitorGroupService";
 import MonitorService from "./MonitorService";
 import MonitorStatusService from "./MonitorStatusService";
@@ -74,10 +82,12 @@ import OnCallReadinessService, {
   UserReadiness,
 } from "./OnCallReadinessService";
 import OnCallTestPageService, {
+  PolicyLevel,
   getPreviewMethodsOfRule,
 } from "./OnCallTestPageService";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectService from "./ProjectService";
+import ScheduledMaintenanceService from "./ScheduledMaintenanceService";
 import StatusPageService from "./StatusPageService";
 import TeamMemberService from "./TeamMemberService";
 import TeamService from "./TeamService";
@@ -85,7 +95,10 @@ import UserNotificationRuleService, {
   FallbackRule,
 } from "./UserNotificationRuleService";
 import UserService from "./UserService";
+import WorkflowService from "./WorkflowService";
+import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import Alert from "../../Models/DatabaseModels/Alert";
+import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import AlertIncidentRule from "../../Models/DatabaseModels/AlertIncidentRule";
 import AlertLabelRule from "../../Models/DatabaseModels/AlertLabelRule";
 import AlertOnCallRule from "../../Models/DatabaseModels/AlertOnCallRule";
@@ -93,6 +106,7 @@ import AlertOwnerRule from "../../Models/DatabaseModels/AlertOwnerRule";
 import AlertPrivacyRule from "../../Models/DatabaseModels/AlertPrivacyRule";
 import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
 import Incident from "../../Models/DatabaseModels/Incident";
+import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
 import IncidentLabelRule from "../../Models/DatabaseModels/IncidentLabelRule";
 import IncidentOnCallRule from "../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentOwnerRule from "../../Models/DatabaseModels/IncidentOwnerRule";
@@ -100,13 +114,20 @@ import IncidentPrivacyRule from "../../Models/DatabaseModels/IncidentPrivacyRule
 import IncidentSeverity from "../../Models/DatabaseModels/IncidentSeverity";
 import Label from "../../Models/DatabaseModels/Label";
 import Monitor from "../../Models/DatabaseModels/Monitor";
+import MonitorGroup from "../../Models/DatabaseModels/MonitorGroup";
+import MonitorGroupResource from "../../Models/DatabaseModels/MonitorGroupResource";
 import MonitorStatus from "../../Models/DatabaseModels/MonitorStatus";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
+import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import Project from "../../Models/DatabaseModels/Project";
+import ScheduledMaintenance from "../../Models/DatabaseModels/ScheduledMaintenance";
 import Team from "../../Models/DatabaseModels/Team";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
 import User from "../../Models/DatabaseModels/User";
+import Workflow from "../../Models/DatabaseModels/Workflow";
+import WorkspaceNotificationRule from "../../Models/DatabaseModels/WorkspaceNotificationRule";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import Includes from "../../Types/BaseDatabase/Includes";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
 import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
@@ -125,8 +146,14 @@ import {
   WHO_IS_TOLD_CACHE_TTL_IN_MS,
   WhoIsToldChannels,
   WhoIsToldCriteria,
+  WhoIsToldDependency,
+  WhoIsToldEscalationLevel,
   WhoIsToldEvent,
+  WhoIsToldGroupingRule,
+  WhoIsToldMaintenanceWindow,
   WhoIsToldMonitorGroup,
+  WhoIsToldMonitorGroupMemberSummary,
+  WhoIsToldMonitorGroupResult,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerIds,
   WhoIsToldOwnerKind,
@@ -139,10 +166,16 @@ import {
   WhoIsToldPerson,
   WhoIsToldPolicy,
   WhoIsToldProjectFacts,
+  WhoIsToldRepeatPolicy,
   WhoIsToldResult,
   WhoIsToldRule,
   WhoIsToldStatusPage,
+  WhoIsToldWorkflow,
+  WhoIsToldWorkflowTrigger,
+  WhoIsToldWorkspaceEventKind,
+  WhoIsToldWorkspaceRule,
   getChannelsSwitchedOff,
+  getReachablePeople,
   getWhoIsToldBreaks,
   getWhoIsToldPersonReach,
   isWhoIsToldEventHidden,
@@ -150,6 +183,7 @@ import {
 } from "../../Types/Monitor/WhoIsTold";
 import NotificationRuleType from "../../Types/NotificationRule/NotificationRuleType";
 import ObjectID from "../../Types/ObjectID";
+import { getOnCallPolicyRepeatsAllowed } from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyRepeat";
 import { OnCallPageChannel } from "../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   OnCallTestPageNotPaged,
@@ -163,6 +197,20 @@ import {
   ServerSendingChannel,
   ServerSendingState,
 } from "../../Types/ServerSending/ServerSendingStatus";
+import { getWatchedColumns } from "../../Types/Workflow/WatchedFields";
+import BaseNotificationRule from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
+import CreateChannelNotificationRule from "../../Types/Workspace/NotificationRules/CreateChannelNotificationRule";
+import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
+import {
+  NotificationRuleConditionCheckOn,
+  NotificationRuleConditionValues,
+} from "../../Types/Workspace/NotificationRules/NotificationRuleCondition";
+import IncidentNotificationRule from "../../Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
+import { WorkspaceNotificationRuleUtil } from "../../Types/Workspace/NotificationRules/NotificationRuleUtil";
+import MonitorDependencyRule, {
+  ParentMonitorStatusRef,
+  SuppressingParent,
+} from "../../Utils/Monitor/MonitorDependencyRule";
 import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 
 /*
@@ -219,6 +267,7 @@ interface ProjectContext {
   alertSeverities: Array<AlertSeverity>;
   statuses: Map<string, MonitorStatus>;
   policyNames: Map<string, string>;
+  policyRepeatSettings: Map<string, WhoIsToldRepeatPolicy>;
   /*
    * The project has an on-call policy in service (not archived): with none,
    * a monitor that pages nobody is sent to the on-call guided setup (#7369).
@@ -289,6 +338,7 @@ interface ProjectContext {
   channelsOff: Array<OnCallPageChannel>;
   isFallbackEnabled: boolean;
   firstLevels: Map<string, FirstLevel>;
+  laterLevels: Map<string, Array<LaterLevel>>;
   people: Map<string, WhoIsToldPerson>;
   previews: Map<string, OnCallTestPagePreviewPerson>;
   verifiedChannels: Map<string, Array<OnCallPageChannel>>;
@@ -298,6 +348,14 @@ interface ProjectContext {
    * policies and monitors reach them.
    */
   fallbackChannels: Map<string, Array<OnCallPageChannel>>;
+  /*
+   * Workspace notification rules, enabled workflows, and alert/incident
+   * grouping rules read once per project (empty when isForBreaksOnly).
+   */
+  workspaceRules: Array<WorkspaceNotificationRule>;
+  workflows: Array<Workflow>;
+  alertGroupingRules: Array<AlertGroupingRule>;
+  incidentGroupingRules: Array<IncidentGroupingRule>;
   /*
    * Set when the whole project is resolved at once (resolveProject): its
    * enabled on-call rules, read once, and its monitors in the cache the
@@ -363,6 +421,8 @@ export const WHO_IS_TOLD_MONITOR_SELECT: {
   monitorSteps: true;
   autoProvisionedNetworkDeviceId: true;
   labels: { _id: true };
+  dependsOnMonitors: { _id: true };
+  suppressAlertsWhenParentMonitorStatuses: { _id: true };
 } = {
   _id: true,
   name: true,
@@ -373,6 +433,8 @@ export const WHO_IS_TOLD_MONITOR_SELECT: {
   monitorSteps: true,
   autoProvisionedNetworkDeviceId: true,
   labels: { _id: true },
+  dependsOnMonitors: { _id: true },
+  suppressAlertsWhenParentMonitorStatuses: { _id: true },
 };
 
 /*
@@ -390,6 +452,23 @@ interface FirstLevel {
   notPagedCodes: Array<OnCallTestPageNotPaged>;
   levelCount: number;
 }
+
+// One Level 2+ escalation rule, read once per policy.
+interface LaterLevel {
+  order: number;
+  escalateAfterInMinutes?: number | undefined;
+  level: PolicyLevel;
+}
+
+const WORKFLOW_TRIGGER_IDS: ReadonlyArray<string> = [
+  "monitor-on-update",
+  "monitor-on-create-or-update",
+  "monitor-status-timeline-on-create",
+  "incident-on-create",
+  "incident-on-create-or-update",
+  "alert-on-create",
+  "alert-on-create-or-update",
+];
 
 /*
  * A monitor someone is setting up (#7055): on Create Monitor, the form's
@@ -856,6 +935,169 @@ export class WhoIsToldService {
   }
 
   /*
+   * AGGREGATED "WHEN THIS GOES DOWN" FOR A MONITOR GROUP: verifies the caller
+   * may read the group, resolves each member monitor the caller may read
+   * (using the per-monitor cache and full caller redaction), and summarizes
+   * policies, breaks, workspace rules, workflows, and active suppressions.
+   */
+  @CaptureSpan()
+  public static async getForMonitorGroup(data: {
+    projectId: ObjectID;
+    monitorGroupId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    refresh?: boolean | undefined;
+  }): Promise<WhoIsToldMonitorGroupResult> {
+    const group: MonitorGroup | null = await MonitorGroupService.findOneBy({
+      query: {
+        _id: data.monitorGroupId.toString(),
+        projectId: data.projectId,
+      },
+      select: {
+        _id: true,
+        name: true,
+      },
+      props: data.props,
+    });
+
+    if (!group) {
+      throw new BadDataException("Monitor group not found.");
+    }
+
+    const groupResources: Array<MonitorGroupResource> =
+      await MonitorGroupResourceService.findBy({
+        query: {
+          monitorGroupId: data.monitorGroupId,
+          projectId: data.projectId,
+        },
+        select: {
+          monitorId: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    const allMonitorIds: Array<string> = uniqueIds(
+      groupResources.map((resource: MonitorGroupResource): string => {
+        return idText(resource.monitorId);
+      }),
+    );
+
+    const readableMonitorIds: Set<string> = await this.readableIds({
+      ids: new Set<string>(allMonitorIds),
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await MonitorService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: data.projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: data.props,
+        });
+      },
+    });
+
+    const summaries: Array<WhoIsToldMonitorGroupMemberSummary> = [];
+    let monitorsWithBreaksCount: number = 0;
+
+    for (const monitorIdText of allMonitorIds) {
+      if (!readableMonitorIds.has(monitorIdText)) {
+        continue;
+      }
+
+      try {
+        const result: WhoIsToldResult = await this.getForMonitor({
+          projectId: data.projectId,
+          monitorId: new ObjectID(monitorIdText),
+          props: data.props,
+          refresh: data.refresh,
+        });
+
+        const policyNameSet: Set<string> = new Set<string>();
+        let hasHiddenPolicy: boolean = false;
+        const reachableUserIds: Set<string> = new Set<string>();
+        const workspaceRuleIds: Set<string> = new Set<string>();
+
+        for (const item of result.criteria) {
+          for (const rule of item.statusWorkspaceRules || []) {
+            workspaceRuleIds.add(rule.id);
+          }
+        }
+
+        for (const event of getAllEvents(result)) {
+          if (event.isHidden) {
+            continue;
+          }
+
+          for (const rule of event.workspaceRules || []) {
+            workspaceRuleIds.add(rule.id);
+          }
+
+          for (const policy of event.policies) {
+            if (policy.isHidden) {
+              hasHiddenPolicy = true;
+            } else if (policy.name) {
+              policyNameSet.add(policy.name);
+            }
+          }
+
+          for (const person of getReachablePeople(event.policies)) {
+            reachableUserIds.add(person.userId);
+          }
+        }
+
+        const isSuppressedByDependency: boolean = Boolean(
+          result.dependencies?.some((dep: WhoIsToldDependency): boolean => {
+            return dep.isCurrentlySuppressing;
+          }),
+        );
+        const hasOngoingMaintenance: boolean = Boolean(
+          result.maintenanceWindows?.some(
+            (window: WhoIsToldMaintenanceWindow): boolean => {
+              return window.isOngoing;
+            },
+          ),
+        );
+
+        if (result.breaks.length > 0) {
+          monitorsWithBreaksCount++;
+        }
+
+        summaries.push({
+          monitorId: result.monitorId,
+          monitorName: result.monitorName,
+          breakCount: result.breaks.length,
+          breaks: result.breaks,
+          policyNames: Array.from(policyNameSet),
+          hasHiddenPolicy: hasHiddenPolicy,
+          reachablePeopleCount: reachableUserIds.size,
+          workspaceRuleCount: workspaceRuleIds.size,
+          workflowCount: (result.workflows || []).length,
+          isSuppressedByDependency: isSuppressedByDependency,
+          hasOngoingMaintenance: hasOngoingMaintenance,
+        });
+      } catch (err) {
+        logger.debug(
+          `WhoIsTold: skipped monitor ${monitorIdText} in group ${data.monitorGroupId.toString()}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    return {
+      monitorGroupId: data.monitorGroupId.toString(),
+      monitorGroupName: group.name?.toString() || "",
+      checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+      monitorCount: allMonitorIds.length,
+      readableMonitorCount: summaries.length,
+      monitorsWithBreaksCount: monitorsWithBreaksCount,
+      monitors: summaries,
+    };
+  }
+
+  /*
    * WHO A MONITOR NOT SAVED YET WOULD TELL (#7055): the answer for the
    * criteria someone is choosing - on Create Monitor, or editing a saved
    * monitor's criteria - worked out by the same resolver as a saved
@@ -1013,12 +1255,51 @@ export class WhoIsToldService {
     const alertIncidentRuleIds: Set<string> = new Set<string>();
     const statusPageIds: Set<string> = new Set<string>();
     const monitorGroupIds: Set<string> = new Set<string>();
+    const workspaceRuleIds: Set<string> = new Set<string>();
+    const workflowIds: Set<string> = new Set<string>();
+    const dependencyMonitorIds: Set<string> = new Set<string>();
+    const maintenanceIds: Set<string> = new Set<string>();
+    const alertGroupingRuleIds: Set<string> = new Set<string>();
+    const incidentGroupingRuleIds: Set<string> = new Set<string>();
+
+    for (const item of result.criteria) {
+      for (const rule of item.statusWorkspaceRules || []) {
+        workspaceRuleIds.add(rule.id);
+      }
+    }
+
+    for (const workflow of result.workflows || []) {
+      workflowIds.add(workflow.id);
+    }
+
+    for (const dep of result.dependencies || []) {
+      dependencyMonitorIds.add(dep.monitorId);
+    }
+
+    for (const window of result.maintenanceWindows || []) {
+      maintenanceIds.add(window.id);
+    }
 
     for (const event of getAllEvents(result)) {
       const isAlert: boolean = event.kind === OnCallTestPageRecordKind.Alert;
 
       for (const policy of event.policies) {
         policyIds.add(policy.id);
+      }
+
+      for (const rule of event.workspaceRules || []) {
+        workspaceRuleIds.add(rule.id);
+      }
+
+      if (event.groupingRule) {
+        (event.groupingRule.kind === OnCallTestPageRecordKind.Alert
+          ? alertGroupingRuleIds
+          : incidentGroupingRuleIds
+        ).add(event.groupingRule.id);
+
+        for (const policy of event.groupingRule.episodePolicies) {
+          policyIds.add(policy.id);
+        }
       }
 
       for (const rule of event.rules) {
@@ -1241,6 +1522,96 @@ export class WhoIsToldService {
       },
     });
 
+    const readableWorkspaceRules: Set<string> = await this.readableIds({
+      ids: workspaceRuleIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await WorkspaceNotificationRuleService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
+    const readableWorkflows: Set<string> = await this.readableIds({
+      ids: workflowIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await WorkflowService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
+    const readableDependencyMonitors: Set<string> = await this.readableIds({
+      ids: dependencyMonitorIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await MonitorService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
+    const readableMaintenanceWindows: Set<string> = await this.readableIds({
+      ids: maintenanceIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await ScheduledMaintenanceService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
+    const readableAlertGroupingRules: Set<string> = await this.readableIds({
+      ids: alertGroupingRuleIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await AlertGroupingRuleService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
+    const readableIncidentGroupingRules: Set<string> = await this.readableIds({
+      ids: incidentGroupingRuleIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await IncidentGroupingRuleService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
     const canReadPrivateEvent: (event: WhoIsToldEvent) => boolean =
       await this.readPrivateEventReader({
         props: props,
@@ -1269,6 +1640,14 @@ export class WhoIsToldService {
         ...readableAlertLabelRules,
       ]),
       readableAlertIncidentRuleIds: readableAlertIncidentRules,
+      readableWorkspaceRuleIds: readableWorkspaceRules,
+      readableWorkflowIds: readableWorkflows,
+      readableMonitorIds: readableDependencyMonitors,
+      readableMaintenanceIds: readableMaintenanceWindows,
+      readableGroupingRuleIds: new Set<string>([
+        ...readableAlertGroupingRules,
+        ...readableIncidentGroupingRules,
+      ]),
       canReadPrivateEvent: canReadPrivateEvent,
     });
   }
@@ -1583,8 +1962,28 @@ export class WhoIsToldService {
 
     const policies: {
       names: Map<string, string>;
+      repeatSettings: Map<string, WhoIsToldRepeatPolicy>;
       hasPolicyInService: boolean;
     } = await this.readPolicies(data.projectId);
+
+    const [
+      workspaceRules,
+      workflows,
+      alertGroupingRules,
+      incidentGroupingRules,
+    ]: [
+      Array<WorkspaceNotificationRule>,
+      Array<Workflow>,
+      Array<AlertGroupingRule>,
+      Array<IncidentGroupingRule>,
+    ] = data.isForBreaksOnly
+      ? [[], [], [], []]
+      : await Promise.all([
+          this.readWorkspaceRules(data.projectId),
+          this.readWorkflows(data.projectId),
+          this.readAlertGroupingRules(data.projectId),
+          this.readIncidentGroupingRules(data.projectId),
+        ]);
 
     return {
       projectId: data.projectId,
@@ -1594,6 +1993,7 @@ export class WhoIsToldService {
       alertSeverities: await this.readAlertSeverities(data.projectId),
       statuses: await this.readStatuses(data.projectId),
       policyNames: policies.names,
+      policyRepeatSettings: policies.repeatSettings,
       projectHasOnCallPolicies: policies.hasPolicyInService,
       // Every record's owners are worked out, for breaks only too (#9407).
       incidentOwnerRules: await IncidentOwnerRuleEngineService.getEnabledRules(
@@ -1639,10 +2039,15 @@ export class WhoIsToldService {
       channelsOff: getChannelsSwitchedOff(channels),
       isFallbackEnabled: !project?.disableOnCallNotificationFallback,
       firstLevels: new Map<string, FirstLevel>(),
+      laterLevels: new Map<string, Array<LaterLevel>>(),
       people: new Map<string, WhoIsToldPerson>(),
       previews: new Map<string, OnCallTestPagePreviewPerson>(),
       verifiedChannels: new Map<string, Array<OnCallPageChannel>>(),
       fallbackChannels: new Map<string, Array<OnCallPageChannel>>(),
+      workspaceRules: workspaceRules,
+      workflows: workflows,
+      alertGroupingRules: alertGroupingRules,
+      incidentGroupingRules: incidentGroupingRules,
       matching: data.matching,
       isForBreaksOnly: data.isForBreaksOnly,
     };
@@ -1842,7 +2247,7 @@ export class WhoIsToldService {
       projectHasOnCallPolicies: context.projectHasOnCallPolicies,
     };
 
-    return {
+    const result: WhoIsToldResult = {
       monitorId: monitorId,
       monitorName: data.monitor.name?.toString() || "",
       checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
@@ -1856,6 +2261,43 @@ export class WhoIsToldService {
       // A reader's breaks are worked out again from these (redactWhoIsTold).
       facts: facts,
     };
+
+    if (!data.project.isForBreaksOnly) {
+      const triggeredWorkflows: Array<WhoIsToldWorkflow> =
+        this.matchTriggeredWorkflows({
+          workflows: context.workflows,
+          criteria: criteria,
+        });
+
+      if (triggeredWorkflows.length > 0) {
+        result.workflows = triggeredWorkflows;
+      }
+
+      if (!data.newMonitor) {
+        const [dependencies, maintenanceWindows]: [
+          Array<WhoIsToldDependency>,
+          Array<WhoIsToldMaintenanceWindow>,
+        ] = await Promise.all([
+          this.readDependencies({ monitor: data.monitor }),
+          monitorId
+            ? this.readMaintenanceWindows({
+                projectId: data.project.projectId,
+                monitorId: new ObjectID(monitorId),
+              })
+            : Promise.resolve([]),
+        ]);
+
+        if (dependencies.length > 0) {
+          result.dependencies = dependencies;
+        }
+
+        if (maintenanceWindows.length > 0) {
+          result.maintenanceWindows = maintenanceWindows;
+        }
+      }
+    }
+
+    return result;
   }
 
   /*
@@ -1927,6 +2369,16 @@ export class WhoIsToldService {
 
       if (!data.context.isForBreaksOnly) {
         item.statusOwners = await this.getMonitorOwners(data.context);
+
+        const statusWorkspaceRules: Array<WhoIsToldWorkspaceRule> =
+          this.matchMonitorWorkspaceRules({
+            context: data.context,
+            statusId: idText(status.id),
+          });
+
+        if (statusWorkspaceRules.length > 0) {
+          item.statusWorkspaceRules = statusWorkspaceRules;
+        }
       }
     }
 
@@ -2089,7 +2541,7 @@ export class WhoIsToldService {
         !data.showsOnStatusPages || isPrivate ? [] : context.statusPages,
     });
 
-    return this.withRecordFacts({
+    const resultEvent: WhoIsToldEvent = this.withRecordFacts({
       event: event,
       isPrivate: isPrivate,
       privacyRules: privacyRules,
@@ -2097,6 +2549,32 @@ export class WhoIsToldService {
         isPrivate && data.showsOnStatusPages && context.statusPages.length > 0,
       labelRules: paging.labelRules,
     });
+
+    if (!context.isForBreaksOnly) {
+      if (!isPrivate) {
+        const workspaceRules: Array<WhoIsToldWorkspaceRule> =
+          this.matchIncidentWorkspaceRules({
+            context: context,
+            incident: incident,
+          });
+
+        if (workspaceRules.length > 0) {
+          resultEvent.workspaceRules = workspaceRules;
+        }
+      }
+
+      const groupingRule: WhoIsToldGroupingRule | undefined =
+        await this.matchIncidentGroupingRule({
+          context: context,
+          incident: incident,
+        });
+
+      if (groupingRule) {
+        resultEvent.groupingRule = groupingRule;
+      }
+    }
+
+    return resultEvent;
   }
 
   // The alert a criteria would open, held in memory, as MonitorAlert makes it.
@@ -2243,6 +2721,30 @@ export class WhoIsToldService {
 
     if (ownerMatches.length > 0) {
       event.ownerMatches = ownerMatches;
+    }
+
+    if (!context.isForBreaksOnly) {
+      if (!isPrivate) {
+        const workspaceRules: Array<WhoIsToldWorkspaceRule> =
+          this.matchAlertWorkspaceRules({
+            context: context,
+            alert: alert,
+          });
+
+        if (workspaceRules.length > 0) {
+          event.workspaceRules = workspaceRules;
+        }
+      }
+
+      const groupingRule: WhoIsToldGroupingRule | undefined =
+        await this.matchAlertGroupingRule({
+          context: context,
+          alert: alert,
+        });
+
+      if (groupingRule) {
+        event.groupingRule = groupingRule;
+      }
     }
 
     // Last, as the create's last rules: the incident an alert incident rule declares.
@@ -2879,6 +3381,54 @@ export class WhoIsToldService {
       }
     }
 
+    const laterLevels: Array<WhoIsToldEscalationLevel> = [];
+
+    if (level.levelCount > 1) {
+      const rawLaterLevels: Array<LaterLevel> = await this.readLaterLevels({
+        context: data.context,
+        policyId: data.policyId,
+      });
+
+      for (const rawLater of rawLaterLevels) {
+        await this.readVerifiedChannels({
+          context: data.context,
+          userIds: rawLater.level.targets.map(
+            (target: { userId: ObjectID }): ObjectID => {
+              return target.userId;
+            },
+          ),
+        });
+
+        const levelPeople: Array<WhoIsToldPerson> = [];
+
+        for (const target of rawLater.level.targets) {
+          levelPeople.push(
+            await this.resolvePerson({
+              context: data.context,
+              userId: target.userId,
+              reachedThrough: target.reachedThrough,
+              reachedThroughCode: target.reachedThroughCode,
+              kind: data.kind,
+              severityId: data.severityId,
+            }),
+          );
+        }
+
+        laterLevels.push({
+          order: rawLater.order,
+          ...(rawLater.escalateAfterInMinutes !== undefined
+            ? { escalateAfterInMinutes: rawLater.escalateAfterInMinutes }
+            : {}),
+          people: levelPeople,
+          notPaged: rawLater.level.notPaged,
+          notPagedCodes: rawLater.level.notPagedCodes,
+        });
+      }
+    }
+
+    const repeatPolicy: WhoIsToldRepeatPolicy | undefined =
+      data.context.policyRepeatSettings.get(data.policyId);
+
     return {
       id: data.policyId,
       name: data.context.policyNames.get(data.policyId) || "",
@@ -2889,7 +3439,86 @@ export class WhoIsToldService {
       people: people,
       notPaged: level.levelCount > 0 ? level.notPaged : [],
       notPagedCodes: level.levelCount > 0 ? level.notPagedCodes : [],
+      ...(laterLevels.length > 0 ? { laterLevels: laterLevels } : {}),
+      ...(repeatPolicy ? { repeatPolicy: repeatPolicy } : {}),
     };
+  }
+
+  /*
+   * Escalation levels 2+ of a policy, cached per resolve so multiple monitors
+   * or criteria referencing the same policy only read them once.
+   */
+  private static async readLaterLevels(data: {
+    context: ResolveContext;
+    policyId: string;
+  }): Promise<Array<LaterLevel>> {
+    const cached: Array<LaterLevel> | undefined = data.context.laterLevels.get(
+      data.policyId,
+    );
+
+    if (cached) {
+      return cached;
+    }
+
+    const levels: Array<LaterLevel> = [];
+
+    try {
+      const rules: Array<OnCallDutyPolicyEscalationRule> =
+        await OnCallTestPageService.readEscalationRules({
+          projectId: data.context.projectId,
+          policyId: new ObjectID(data.policyId),
+        });
+
+      const sorted: Array<OnCallDutyPolicyEscalationRule> = [...rules].sort(
+        (
+          a: OnCallDutyPolicyEscalationRule,
+          b: OnCallDutyPolicyEscalationRule,
+        ): number => {
+          return (
+            (a.order ?? Number.MAX_SAFE_INTEGER) -
+            (b.order ?? Number.MAX_SAFE_INTEGER)
+          );
+        },
+      );
+
+      for (let i: number = 1; i < sorted.length; i++) {
+        const rule: OnCallDutyPolicyEscalationRule = sorted[i]!;
+
+        if (!rule.id) {
+          continue;
+        }
+
+        const previousRule: OnCallDutyPolicyEscalationRule | undefined =
+          sorted[i - 1];
+        const order: number = rule.order ?? i + 1;
+        const level: PolicyLevel = await OnCallTestPageService.readLevel({
+          projectId: data.context.projectId,
+          policyId: new ObjectID(data.policyId),
+          ruleId: rule.id,
+          order: order,
+        });
+
+        levels.push({
+          order: order,
+          escalateAfterInMinutes:
+            previousRule?.escalateAfterInMinutes !== undefined &&
+            previousRule.escalateAfterInMinutes !== null
+              ? Number(previousRule.escalateAfterInMinutes)
+              : undefined,
+          level: level,
+        });
+      }
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not read later escalation levels for policy ${data.policyId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+
+    data.context.laterLevels.set(data.policyId, levels);
+
+    return levels;
   }
 
   /*
@@ -3869,28 +4498,828 @@ export class WhoIsToldService {
    */
   private static async readPolicies(projectId: ObjectID): Promise<{
     names: Map<string, string>;
+    repeatSettings: Map<string, WhoIsToldRepeatPolicy>;
     hasPolicyInService: boolean;
   }> {
     const policies: Array<OnCallDutyPolicy> =
       await OnCallDutyPolicyService.findBy({
         query: { projectId: projectId },
-        select: { _id: true, name: true, isArchived: true },
+        select: {
+          _id: true,
+          name: true,
+          isArchived: true,
+          repeatPolicyIfNoOneAcknowledges: true,
+          repeatPolicyIfNoOneAcknowledgesNoOfTimes: true,
+        },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
       });
 
     const names: Map<string, string> = new Map<string, string>();
+    const repeatSettings: Map<string, WhoIsToldRepeatPolicy> = new Map<
+      string,
+      WhoIsToldRepeatPolicy
+    >();
     let hasPolicyInService: boolean = false;
 
     for (const policy of policies) {
       if (policy.id) {
-        names.set(policy.id.toString(), policy.name?.toString() || "");
+        const id: string = policy.id.toString();
+        names.set(id, policy.name?.toString() || "");
         hasPolicyInService = hasPolicyInService || !policy.isArchived;
+
+        if (policy.repeatPolicyIfNoOneAcknowledges === true) {
+          const repeatTimes: number = getOnCallPolicyRepeatsAllowed(policy);
+          repeatSettings.set(id, {
+            isEnabled: true,
+            repeatTimes: repeatTimes,
+            isBroken: repeatTimes <= 0,
+          });
+        }
       }
     }
 
-    return { names: names, hasPolicyInService: hasPolicyInService };
+    return {
+      names: names,
+      repeatSettings: repeatSettings,
+      hasPolicyInService: hasPolicyInService,
+    };
+  }
+
+  private static async readWorkspaceRules(
+    projectId: ObjectID,
+  ): Promise<Array<WorkspaceNotificationRule>> {
+    try {
+      return await WorkspaceNotificationRuleService.findBy({
+        query: {
+          projectId: projectId,
+          eventType: QueryHelper.any([
+            NotificationRuleEventType.Monitor,
+            NotificationRuleEventType.Incident,
+            NotificationRuleEventType.Alert,
+          ]),
+        },
+        select: {
+          _id: true,
+          name: true,
+          eventType: true,
+          workspaceType: true,
+          notificationRule: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not read workspace notification rules: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  private static emptyWorkspaceValues(): NotificationRuleConditionValues {
+    const values: Partial<NotificationRuleConditionValues> = {};
+
+    for (const checkOn of Object.values(NotificationRuleConditionCheckOn)) {
+      values[checkOn] = undefined;
+    }
+
+    return values as NotificationRuleConditionValues;
+  }
+
+  private static toWhoIsToldWorkspaceRule(data: {
+    rule: WorkspaceNotificationRule;
+    eventKind: WhoIsToldWorkspaceEventKind;
+  }): WhoIsToldWorkspaceRule | null {
+    const config: BaseNotificationRule | undefined = data.rule.notificationRule;
+
+    if (!config) {
+      return null;
+    }
+
+    const channelNames: Array<string> =
+      config.shouldPostToExistingChannel && config.existingChannelNames
+        ? config.existingChannelNames
+            .split(",")
+            .map((name: string): string => {
+              return name.trim();
+            })
+            .filter((name: string): boolean => {
+              return Boolean(name);
+            })
+        : [];
+
+    const createsNewChannel: boolean = Boolean(
+      (config as CreateChannelNotificationRule).shouldCreateNewChannel,
+    );
+    const postsToChat: boolean = Boolean(
+      config.shouldPostToExistingChat &&
+        (config.existingChatIds?.length || 0) > 0,
+    );
+
+    if (channelNames.length === 0 && !createsNewChannel && !postsToChat) {
+      return null;
+    }
+
+    return {
+      id: idText(data.rule.id),
+      name: data.rule.name?.toString() || "",
+      workspaceType: data.rule.workspaceType?.toString() || "",
+      channelNames: channelNames,
+      createsNewChannel: createsNewChannel,
+      eventKind: data.eventKind,
+    };
+  }
+
+  private static matchMonitorWorkspaceRules(data: {
+    context: ResolveContext;
+    statusId: string;
+  }): Array<WhoIsToldWorkspaceRule> {
+    const rules: Array<WorkspaceNotificationRule> =
+      data.context.workspaceRules.filter(
+        (rule: WorkspaceNotificationRule): boolean => {
+          return rule.eventType === NotificationRuleEventType.Monitor;
+        },
+      );
+
+    if (rules.length === 0) {
+      return [];
+    }
+
+    const values: NotificationRuleConditionValues = this.emptyWorkspaceValues();
+    values[NotificationRuleConditionCheckOn.MonitorName] =
+      data.context.monitor.name?.toString() || "";
+    values[NotificationRuleConditionCheckOn.MonitorType] =
+      data.context.monitor.monitorType || undefined;
+    values[NotificationRuleConditionCheckOn.MonitorStatus] = data.statusId;
+    values[NotificationRuleConditionCheckOn.MonitorLabels] = (
+      data.context.monitor.labels || []
+    )
+      .map((label: Label): string => {
+        return idText(label.id || label._id);
+      })
+      .filter(Boolean);
+    values[NotificationRuleConditionCheckOn.Monitors] = [
+      idText(data.context.monitor.id),
+    ].filter(Boolean);
+
+    const matched: Array<WhoIsToldWorkspaceRule> = [];
+
+    for (const rule of rules) {
+      const config: IncidentNotificationRule | undefined =
+        rule.notificationRule as IncidentNotificationRule | undefined;
+
+      if (
+        !config ||
+        !WorkspaceNotificationRuleUtil.isRuleMatching({
+          notificationRule: config,
+          values: values,
+        })
+      ) {
+        continue;
+      }
+
+      const item: WhoIsToldWorkspaceRule | null = this.toWhoIsToldWorkspaceRule(
+        {
+          rule: rule,
+          eventKind: WhoIsToldWorkspaceEventKind.MonitorStatus,
+        },
+      );
+
+      if (item) {
+        matched.push(item);
+      }
+    }
+
+    return matched;
+  }
+
+  private static matchIncidentWorkspaceRules(data: {
+    context: ResolveContext;
+    incident: Incident;
+  }): Array<WhoIsToldWorkspaceRule> {
+    const rules: Array<WorkspaceNotificationRule> =
+      data.context.workspaceRules.filter(
+        (rule: WorkspaceNotificationRule): boolean => {
+          return rule.eventType === NotificationRuleEventType.Incident;
+        },
+      );
+
+    if (rules.length === 0) {
+      return [];
+    }
+
+    const values: NotificationRuleConditionValues = this.emptyWorkspaceValues();
+    values[NotificationRuleConditionCheckOn.IncidentTitle] =
+      data.incident.title || "";
+    values[NotificationRuleConditionCheckOn.IncidentDescription] =
+      data.incident.description || "";
+    values[NotificationRuleConditionCheckOn.IncidentSeverity] = idText(
+      data.incident.incidentSeverityId,
+    );
+    values[NotificationRuleConditionCheckOn.IncidentLabels] = (
+      data.incident.labels || []
+    )
+      .map((label: Label): string => {
+        return idText(label.id || label._id);
+      })
+      .filter(Boolean);
+    values[NotificationRuleConditionCheckOn.MonitorLabels] = (
+      data.context.monitor.labels || []
+    )
+      .map((label: Label): string => {
+        return idText(label.id || label._id);
+      })
+      .filter(Boolean);
+    values[NotificationRuleConditionCheckOn.Monitors] = [
+      idText(data.context.monitor.id),
+    ].filter(Boolean);
+
+    const matched: Array<WhoIsToldWorkspaceRule> = [];
+
+    for (const rule of rules) {
+      const config: IncidentNotificationRule | undefined =
+        rule.notificationRule as IncidentNotificationRule | undefined;
+
+      if (
+        !config ||
+        !WorkspaceNotificationRuleUtil.isRuleMatching({
+          notificationRule: config,
+          values: values,
+        })
+      ) {
+        continue;
+      }
+
+      const item: WhoIsToldWorkspaceRule | null = this.toWhoIsToldWorkspaceRule(
+        {
+          rule: rule,
+          eventKind: WhoIsToldWorkspaceEventKind.Incident,
+        },
+      );
+
+      if (item) {
+        matched.push(item);
+      }
+    }
+
+    return matched;
+  }
+
+  private static matchAlertWorkspaceRules(data: {
+    context: ResolveContext;
+    alert: Alert;
+  }): Array<WhoIsToldWorkspaceRule> {
+    const rules: Array<WorkspaceNotificationRule> =
+      data.context.workspaceRules.filter(
+        (rule: WorkspaceNotificationRule): boolean => {
+          return rule.eventType === NotificationRuleEventType.Alert;
+        },
+      );
+
+    if (rules.length === 0) {
+      return [];
+    }
+
+    const values: NotificationRuleConditionValues = this.emptyWorkspaceValues();
+    values[NotificationRuleConditionCheckOn.AlertTitle] =
+      data.alert.title || "";
+    values[NotificationRuleConditionCheckOn.AlertDescription] =
+      data.alert.description || "";
+    values[NotificationRuleConditionCheckOn.AlertSeverity] = idText(
+      data.alert.alertSeverityId,
+    );
+    values[NotificationRuleConditionCheckOn.AlertLabels] = (
+      data.alert.labels || []
+    )
+      .map((label: Label): string => {
+        return idText(label.id || label._id);
+      })
+      .filter(Boolean);
+    values[NotificationRuleConditionCheckOn.MonitorLabels] = (
+      data.context.monitor.labels || []
+    )
+      .map((label: Label): string => {
+        return idText(label.id || label._id);
+      })
+      .filter(Boolean);
+    values[NotificationRuleConditionCheckOn.Monitors] = [
+      idText(data.context.monitor.id),
+    ].filter(Boolean);
+
+    const matched: Array<WhoIsToldWorkspaceRule> = [];
+
+    for (const rule of rules) {
+      const config: IncidentNotificationRule | undefined =
+        rule.notificationRule as IncidentNotificationRule | undefined;
+
+      if (
+        !config ||
+        !WorkspaceNotificationRuleUtil.isRuleMatching({
+          notificationRule: config,
+          values: values,
+        })
+      ) {
+        continue;
+      }
+
+      const item: WhoIsToldWorkspaceRule | null = this.toWhoIsToldWorkspaceRule(
+        {
+          rule: rule,
+          eventKind: WhoIsToldWorkspaceEventKind.Alert,
+        },
+      );
+
+      if (item) {
+        matched.push(item);
+      }
+    }
+
+    return matched;
+  }
+
+  private static async readWorkflows(
+    projectId: ObjectID,
+  ): Promise<Array<Workflow>> {
+    try {
+      return await WorkflowService.findBy({
+        query: {
+          projectId: projectId,
+          isEnabled: true,
+          isArchived: false,
+          triggerId: QueryHelper.any([...WORKFLOW_TRIGGER_IDS]),
+        },
+        select: {
+          _id: true,
+          name: true,
+          triggerId: true,
+          triggerArguments: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not read workflows: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  private static matchTriggeredWorkflows(data: {
+    workflows: ReadonlyArray<Workflow>;
+    criteria: ReadonlyArray<WhoIsToldCriteria>;
+  }): Array<WhoIsToldWorkflow> {
+    if (data.workflows.length === 0) {
+      return [];
+    }
+
+    const changesStatus: boolean = data.criteria.some(
+      (item: WhoIsToldCriteria): boolean => {
+        return Boolean(item.statusName);
+      },
+    );
+    const events: Array<WhoIsToldEvent> = getAllEvents({
+      criteria: [...data.criteria],
+    });
+    const opensPublicIncident: boolean = events.some(
+      (event: WhoIsToldEvent): boolean => {
+        return (
+          event.kind === OnCallTestPageRecordKind.Incident && !event.isPrivate
+        );
+      },
+    );
+    const opensPublicAlert: boolean = events.some(
+      (event: WhoIsToldEvent): boolean => {
+        return (
+          event.kind === OnCallTestPageRecordKind.Alert && !event.isPrivate
+        );
+      },
+    );
+
+    const monitorModel: Monitor = new Monitor();
+    const matched: Array<WhoIsToldWorkflow> = [];
+    const seen: Set<string> = new Set<string>();
+
+    const add: (
+      workflow: Workflow,
+      trigger: WhoIsToldWorkflowTrigger,
+    ) => void = (
+      workflow: Workflow,
+      trigger: WhoIsToldWorkflowTrigger,
+    ): void => {
+      const id: string = idText(workflow.id);
+      const key: string = `${id}|${trigger}`;
+
+      if (!id || seen.has(key)) {
+        return;
+      }
+
+      seen.add(key);
+      matched.push({
+        id: id,
+        name: workflow.name?.toString() || "",
+        trigger: trigger,
+      });
+    };
+
+    for (const workflow of data.workflows) {
+      const triggerId: string = workflow.triggerId || "";
+
+      if (changesStatus) {
+        if (triggerId === "monitor-status-timeline-on-create") {
+          add(workflow, WhoIsToldWorkflowTrigger.MonitorStatusUpdated);
+        } else if (
+          triggerId === "monitor-on-update" ||
+          triggerId === "monitor-on-create-or-update"
+        ) {
+          const listenOn: JSONObject =
+            (workflow.triggerArguments?.["listen-on"] as JSONObject) || {};
+          const watched: Array<string> = getWatchedColumns({
+            listenOn: listenOn,
+            model: monitorModel,
+          });
+
+          if (
+            watched.length === 0 ||
+            watched.includes("currentMonitorStatusId")
+          ) {
+            add(workflow, WhoIsToldWorkflowTrigger.MonitorStatusUpdated);
+          }
+        }
+      }
+
+      if (
+        opensPublicIncident &&
+        (triggerId === "incident-on-create" ||
+          triggerId === "incident-on-create-or-update")
+      ) {
+        add(workflow, WhoIsToldWorkflowTrigger.IncidentCreated);
+      }
+
+      if (
+        opensPublicAlert &&
+        (triggerId === "alert-on-create" ||
+          triggerId === "alert-on-create-or-update")
+      ) {
+        add(workflow, WhoIsToldWorkflowTrigger.AlertCreated);
+      }
+    }
+
+    return matched;
+  }
+
+  private static async readAlertGroupingRules(
+    projectId: ObjectID,
+  ): Promise<Array<AlertGroupingRule>> {
+    try {
+      return await AlertGroupingEngineService.getEnabledRules(projectId);
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not read alert grouping rules: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  private static async readIncidentGroupingRules(
+    projectId: ObjectID,
+  ): Promise<Array<IncidentGroupingRule>> {
+    try {
+      return await IncidentGroupingEngineService.getEnabledRules(projectId);
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not read incident grouping rules: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  private static async matchIncidentGroupingRule(data: {
+    context: ResolveContext;
+    incident: Incident;
+  }): Promise<WhoIsToldGroupingRule | undefined> {
+    if (data.context.incidentGroupingRules.length === 0) {
+      return undefined;
+    }
+
+    try {
+      const rule: IncidentGroupingRule | null =
+        await IncidentGroupingEngineService.findMatchingRule({
+          incident: data.incident,
+          rules: data.context.incidentGroupingRules,
+          monitorCache: data.context.monitorCache,
+        });
+
+      if (!rule?.id) {
+        return undefined;
+      }
+
+      return {
+        id: idText(rule.id),
+        name: rule.name?.toString() || "",
+        kind: OnCallTestPageRecordKind.Incident,
+        episodePolicies: (rule.onCallDutyPolicies || [])
+          .map((policy: OnCallDutyPolicy): WhoIsToldRule => {
+            const policyId: string = idText(policy.id);
+            return {
+              id: policyId,
+              name: data.context.policyNames.get(policyId) || "",
+            };
+          })
+          .filter((policy: WhoIsToldRule): boolean => {
+            return (
+              Boolean(policy.id) && data.context.policyNames.has(policy.id)
+            );
+          }),
+      };
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not match incident grouping rules: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return undefined;
+    }
+  }
+
+  private static async matchAlertGroupingRule(data: {
+    context: ResolveContext;
+    alert: Alert;
+  }): Promise<WhoIsToldGroupingRule | undefined> {
+    if (data.context.alertGroupingRules.length === 0) {
+      return undefined;
+    }
+
+    try {
+      const rule: AlertGroupingRule | null =
+        await AlertGroupingEngineService.findMatchingRule({
+          alert: data.alert,
+          rules: data.context.alertGroupingRules,
+          monitorCache: data.context.monitorCache,
+        });
+
+      if (!rule?.id) {
+        return undefined;
+      }
+
+      return {
+        id: idText(rule.id),
+        name: rule.name?.toString() || "",
+        kind: OnCallTestPageRecordKind.Alert,
+        episodePolicies: (rule.onCallDutyPolicies || [])
+          .map((policy: OnCallDutyPolicy): WhoIsToldRule => {
+            const policyId: string = idText(policy.id);
+            return {
+              id: policyId,
+              name: data.context.policyNames.get(policyId) || "",
+            };
+          })
+          .filter((policy: WhoIsToldRule): boolean => {
+            return (
+              Boolean(policy.id) && data.context.policyNames.has(policy.id)
+            );
+          }),
+      };
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not match alert grouping rules: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return undefined;
+    }
+  }
+
+  private static async readDependencies(data: {
+    monitor: Monitor;
+  }): Promise<Array<WhoIsToldDependency>> {
+    const monitorId: string = idText(data.monitor.id);
+    const parentIds: Array<ObjectID> = (data.monitor.dependsOnMonitors || [])
+      .map((parent: Monitor): string => {
+        return idText(parent.id || parent._id);
+      })
+      .filter((id: string): boolean => {
+        return id.length > 0 && id.toLowerCase() !== monitorId.toLowerCase();
+      })
+      .map((id: string): ObjectID => {
+        return new ObjectID(id);
+      });
+
+    if (parentIds.length === 0) {
+      return [];
+    }
+
+    try {
+      const parents: Array<Monitor> = await MonitorService.findBy({
+        query: {
+          _id: QueryHelper.any(parentIds),
+        },
+        select: {
+          _id: true,
+          name: true,
+          currentMonitorStatus: {
+            _id: true,
+            name: true,
+            isOfflineState: true,
+          },
+          dependsOnMonitors: {
+            _id: true,
+          },
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+      const parentRefs: Array<ParentMonitorStatusRef> = [];
+
+      for (const parent of parents) {
+        const isMutualCycle: boolean = (parent.dependsOnMonitors || []).some(
+          (grandParent: Monitor): boolean => {
+            const grandParentId: string = idText(
+              grandParent.id || grandParent._id,
+            );
+            return (
+              grandParentId.length > 0 &&
+              grandParentId.toLowerCase() === monitorId.toLowerCase()
+            );
+          },
+        );
+
+        if (isMutualCycle) {
+          continue;
+        }
+
+        parentRefs.push({
+          monitorId: idText(parent.id),
+          monitorName: parent.name?.toString() || "",
+          statusId: idText(parent.currentMonitorStatus?.id) || undefined,
+          statusName: parent.currentMonitorStatus?.name?.toString(),
+          isOfflineState: Boolean(parent.currentMonitorStatus?.isOfflineState),
+        });
+      }
+
+      const configuredSuppressionStatusIds: Set<string> = new Set<string>(
+        (data.monitor.suppressAlertsWhenParentMonitorStatuses || [])
+          .map((status: MonitorStatus): string => {
+            return idText(status.id || status._id);
+          })
+          .filter(Boolean),
+      );
+
+      const suppressingParents: Array<SuppressingParent> =
+        MonitorDependencyRule.getSuppressingParents({
+          parents: parentRefs,
+          configuredSuppressionStatusIds: configuredSuppressionStatusIds,
+        });
+      const suppressingIds: Set<string> = new Set<string>(
+        suppressingParents.map((parent: SuppressingParent): string => {
+          return parent.monitorId.toLowerCase();
+        }),
+      );
+
+      return parentRefs.map(
+        (parent: ParentMonitorStatusRef): WhoIsToldDependency => {
+          return {
+            monitorId: parent.monitorId,
+            monitorName: parent.monitorName,
+            ...(parent.statusName
+              ? { currentStatusName: parent.statusName }
+              : {}),
+            isCurrentlySuppressing: suppressingIds.has(
+              parent.monitorId.toLowerCase(),
+            ),
+          };
+        },
+      );
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not read monitor dependencies: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  private static async readMaintenanceWindows(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID;
+  }): Promise<Array<WhoIsToldMaintenanceWindow>> {
+    try {
+      const events: Array<ScheduledMaintenance> =
+        await ScheduledMaintenanceService.findBy({
+          query: {
+            projectId: data.projectId,
+            monitors: new Includes([data.monitorId]),
+          },
+          select: {
+            _id: true,
+            title: true,
+            startsAt: true,
+            endsAt: true,
+            currentScheduledMaintenanceState: {
+              _id: true,
+              order: true,
+              isScheduledState: true,
+              isOngoingState: true,
+              isEndedState: true,
+              isResolvedState: true,
+            },
+          },
+          sort: { startsAt: SortOrder.Ascending },
+          skip: 0,
+          limit: 20,
+          props: { isRoot: true },
+        });
+
+      const windows: Array<WhoIsToldMaintenanceWindow> = [];
+      let projectStates: Array<ScheduledMaintenanceState> | null = null;
+      const getProjectStates: () => Promise<
+        Array<ScheduledMaintenanceState>
+      > = async (): Promise<Array<ScheduledMaintenanceState>> => {
+        if (projectStates === null) {
+          projectStates =
+            await ScheduledMaintenanceStateService.getAllScheduledMaintenanceStates(
+              {
+                projectId: data.projectId,
+                props: { isRoot: true },
+              },
+            );
+        }
+
+        return projectStates;
+      };
+
+      for (const event of events) {
+        const state: ScheduledMaintenance["currentScheduledMaintenanceState"] =
+          event.currentScheduledMaintenanceState;
+
+        let hasEnded: boolean | null =
+          ScheduledMaintenanceStartUtil.hasEndedByFlags(state);
+
+        if (hasEnded === null && state) {
+          hasEnded = ScheduledMaintenanceStartUtil.hasEnded({
+            states: await getProjectStates(),
+            state: state,
+          });
+        }
+
+        if (hasEnded) {
+          continue;
+        }
+
+        let inProgress: boolean | null =
+          ScheduledMaintenanceStartUtil.isInProgressByFlags(state);
+
+        if (inProgress === null && state) {
+          inProgress = ScheduledMaintenanceStartUtil.isInProgress({
+            states: await getProjectStates(),
+            state: state,
+          });
+        }
+
+        const isOngoing: boolean = Boolean(inProgress);
+
+        windows.push({
+          id: idText(event.id),
+          title: event.title?.toString() || "",
+          ...(event.startsAt
+            ? {
+                startsAt: OneUptimeDate.fromString(
+                  event.startsAt,
+                ).toISOString(),
+              }
+            : {}),
+          ...(event.endsAt
+            ? { endsAt: OneUptimeDate.fromString(event.endsAt).toISOString() }
+            : {}),
+          isOngoing: isOngoing,
+          suppressesAlerts: isOngoing,
+        });
+      }
+
+      return windows;
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not read scheduled maintenance windows: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
   }
 
   /*

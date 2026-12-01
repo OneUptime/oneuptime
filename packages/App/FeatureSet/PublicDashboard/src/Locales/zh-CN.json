@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}}未创建。",
   "The {{itemName}} was not saved.": "{{itemName}}未保存。",
   "The {{itemName}} could not be loaded.": "无法加载{{itemName}}。",
-  "Page Did Not Load": "页面未能加载"
+  "Page Did Not Load": "页面未能加载",
+  "Could Not Load Dashboard": "无法加载仪表板",
+  "We could not load this dashboard right now due to a server or network error.": "由于服务器或网络错误，目前无法加载此仪表板。",
+  "Try again in a moment, or check your internet connection.": "请稍后再试，或检查您的网络连接。",
+  "Refreshing": "正在刷新",
+  "Reset Zoom": "重置缩放",
+  "Reset to the time range before the zoom": "重置为缩放前的时间范围",
+  "Auto-refresh settings": "自动刷新设置",
+  "Full Screen": "全屏",
+  "Exit Full Screen": "退出全屏",
+  "Untitled Dashboard": "未命名仪表板",
+  "Switch language": "切换语言"
 }

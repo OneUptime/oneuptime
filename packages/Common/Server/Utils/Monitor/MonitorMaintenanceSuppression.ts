@@ -19,6 +19,9 @@ import {
   OpenStackMaintainedCloud,
   isOpenStackSeriesOnMaintainedPart,
 } from "../../../Types/OpenStack/OpenStackMaintenancePart";
+import CacheGenerations from "../../Infrastructure/CacheGenerations";
+import InMemoryTTLCache from "../../Infrastructure/InMemoryTTLCache";
+import Redis from "../../Infrastructure/Redis";
 import DataCheckService from "../../Services/DataCheckService";
 import DataStoreService from "../../Services/DataStoreService";
 import ScheduledMaintenanceService from "../../Services/ScheduledMaintenanceService";
@@ -180,6 +183,76 @@ export interface SuppressingResourceIds {
  * CephCluster, StorageArray, DatabaseServer, and Service.
  */
 export default class MonitorMaintenanceSuppression {
+  /*
+   * Per-project cache of resources currently under an ongoing scheduled
+   * maintenance window (#11746). Eliminates repeated 15-M2M-join Postgres
+   * queries on breaching evaluations while invalidating across all pods via
+   * CacheGenerations whenever ScheduledMaintenance events are created,
+   * updated, deleted, or transition state.
+   */
+  public static readonly CACHE_TTL_MS: number = 60 * 1000;
+
+  public static readonly GENERATION_TTL_SECONDS: number = 24 * 60 * 60;
+
+  public static readonly MAX_CACHED_PROJECTS: number = 10_000;
+
+  public static readonly CACHE_NAMESPACE: string =
+    "monitor-maintenance-suppression-generation";
+
+  private static readonly generations: CacheGenerations = new CacheGenerations({
+    namespace: MonitorMaintenanceSuppression.CACHE_NAMESPACE,
+    ttlSeconds: MonitorMaintenanceSuppression.GENERATION_TTL_SECONDS,
+    maxKeys: MonitorMaintenanceSuppression.MAX_CACHED_PROJECTS,
+    description: "ongoing maintenance resources",
+  });
+
+  private static readonly ongoingMaintenanceCache: InMemoryTTLCache<
+    Promise<MaintainedResourceKeys>
+  > = new InMemoryTTLCache<Promise<MaintainedResourceKeys>>(
+    MonitorMaintenanceSuppression.MAX_CACHED_PROJECTS,
+  );
+
+  public static async invalidateProjects(
+    projectIds: Array<ObjectID | string | null | undefined>,
+  ): Promise<void> {
+    const keys: Array<string> = Array.from(
+      new Set(
+        projectIds
+          .map((id: ObjectID | string | null | undefined): string => {
+            return id ? id.toString().trim().toLowerCase() : "";
+          })
+          .filter((key: string): boolean => {
+            return key.length > 0;
+          }),
+      ),
+    );
+
+    if (keys.length === 0) {
+      return;
+    }
+
+    for (const key of keys) {
+      this.ongoingMaintenanceCache.deleteByPrefix(`${key}:`);
+    }
+
+    try {
+      await this.generations.bump(keys);
+    } catch (err) {
+      logger.error(err);
+    }
+  }
+
+  public static async invalidateProject(
+    projectId: ObjectID | string | null | undefined,
+  ): Promise<void> {
+    await this.invalidateProjects([projectId]);
+  }
+
+  // Drops every cached project entry and remembered generation. For tests.
+  public static clearCache(): void {
+    this.generations.clear();
+    this.ongoingMaintenanceCache.clear();
+  }
   /*
    * Resolve the per-series suppression set for one project. Returns an
    * empty set on the common paths — no per-series matches, or no
@@ -768,13 +841,16 @@ export default class MonitorMaintenanceSuppression {
     const suppressed: Set<string> = new Set<string>();
 
     for (const series of input.matchesPerSeries) {
-      if (!series.fingerprint || !series.labels) {
+      // A PromQL series by the attributes its labels came from (#10559).
+      const identity: JSONObject | undefined =
+        SeriesResourceLabels.identityOf(series);
+
+      if (!series.fingerprint || !identity) {
         continue;
       }
 
-      const refs: SeriesResourceRefs = SeriesResourceLabels.extractResourceRefs(
-        series.labels,
-      );
+      const refs: SeriesResourceRefs =
+        SeriesResourceLabels.extractResourceRefs(identity);
 
       const isUnderMaintenance: boolean =
         this.intersects(refs.hostIds, input.maintained.hosts.ids) ||
@@ -902,6 +978,38 @@ export default class MonitorMaintenanceSuppression {
    * evaluation before we ever reach per-series creation.
    */
   private static async getResourcesUnderOngoingMaintenance(
+    projectId: ObjectID,
+  ): Promise<MaintainedResourceKeys> {
+    if (!Redis.isConnected()) {
+      return await this.loadResourcesUnderOngoingMaintenance(projectId);
+    }
+
+    const projectKey: string = projectId.toString().trim().toLowerCase();
+    const generation: string = await this.generations.get(projectKey);
+
+    if (!CacheGenerations.isSharedGeneration(generation)) {
+      return await this.loadResourcesUnderOngoingMaintenance(projectId);
+    }
+
+    const cacheKey: string = `${projectKey}:${generation}`;
+    let pending: Promise<MaintainedResourceKeys> | undefined =
+      this.ongoingMaintenanceCache.get(cacheKey);
+
+    if (!pending) {
+      pending = this.loadResourcesUnderOngoingMaintenance(projectId);
+      this.ongoingMaintenanceCache.set(cacheKey, pending, this.CACHE_TTL_MS);
+
+      pending.catch((): void => {
+        if (this.ongoingMaintenanceCache.get(cacheKey) === pending) {
+          this.ongoingMaintenanceCache.delete(cacheKey);
+        }
+      });
+    }
+
+    return await pending;
+  }
+
+  private static async loadResourcesUnderOngoingMaintenance(
     projectId: ObjectID,
   ): Promise<MaintainedResourceKeys> {
     const maintained: MaintainedResourceKeys = {

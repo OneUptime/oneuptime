@@ -418,7 +418,7 @@ OneUptime の AI サイト信頼性エンジニアです。新しいインシデ
 
 自社のインフラストラクチャ内で動かす小さなプロセスで、Runbook の JavaScript、Bash、SSH、kubectl のステップを実行します。独自の Runner ID とキーで、OneUptime に外向きに接続します。
 
-別名: **Runbook エージェント**。 [Runbook エージェント](/docs/runbooks/agents) を参照してください。
+[Runner](/docs/runbooks/agents) を参照してください。
 
 ### 取り込みキー
 

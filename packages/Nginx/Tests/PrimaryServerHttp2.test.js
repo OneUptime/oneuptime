@@ -53,6 +53,7 @@ const {
   readTemplate,
   stripComments,
 } = require("./NginxConfigParser");
+const { reservePorts } = require("./ReservePorts");
 
 const { after, before, describe } = test;
 
@@ -159,7 +160,7 @@ const opensslSkipReason = isOnPath("openssl", ["version"])
  * A real nginx has to be the shipped image's or newer: the `http2` directive
  * came in nginx 1.25.1, and older builds refuse it.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 const nginxSkipReason = (() => {
   if (scriptSkipReason) {
@@ -361,7 +362,15 @@ function renderModelled(setting, { certificate, key, overrides = {} }) {
   const source = template
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
+      "",
+    )
+    .replace(
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
+      "",
+    )
+    .replace(
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
       "",
     );
   const result = spawnSync(
@@ -497,27 +506,38 @@ const NGINX_COMPLAINT = /\[(warn|error|crit|alert|emerg)\]/;
 // The template
 // ---------------------------------------------------------------------------
 
-test("the primary server's one http2 directive reads NGINX_HTTP2", () => {
+test("both HTTPS servers' http2 directives read NGINX_HTTP2", () => {
   assert.deepEqual(
     getDirectives(primaryServerBlockOf(template).body, "http2"),
     [PRIMARY_HTTP2_DIRECTIVE],
   );
 
+  const httpsCustomDomain = getServerBlocks(template).find((block) => {
+    return /listen\s+\$\{NGINX_LISTEN_ADDRESS\}7850\s+ssl\s+default_server/.test(
+      block.body,
+    );
+  });
+  assert.ok(httpsCustomDomain, "expected the HTTPS custom-domain server block");
+  assert.deepEqual(getDirectives(httpsCustomDomain.body, "http2"), [
+    PRIMARY_HTTP2_DIRECTIVE,
+  ]);
+
   // ...and the template reads the setting nowhere else.
-  assert.equal(stripComments(template).split(PLACEHOLDER).length - 1, 1);
+  assert.equal(stripComments(template).split(PLACEHOLDER).length - 1, 2);
 });
 
-test("no other server, listen or http{} setting turns HTTP/2 on", () => {
-  const primary = primaryServerBlockOf(template);
-  const others = getServerBlocks(template).filter((block) => {
-    return block.startIndex !== primary.startIndex;
+test("plaintext server, listen directives, and http{} never turn HTTP/2 on", () => {
+  const plaintextCustomDomain = getServerBlocks(template).find((block) => {
+    return /listen\s+\$\{NGINX_LISTEN_ADDRESS\}7849\s+default_server/.test(
+      block.body,
+    );
   });
 
-  assert.equal(others.length, 2, "expected the two status-page servers");
-
-  for (const block of others) {
-    assert.deepEqual(getDirectives(block.body, "http2"), []);
-  }
+  assert.ok(
+    plaintextCustomDomain,
+    "expected the plaintext custom-domain server block",
+  );
+  assert.deepEqual(getDirectives(plaintextCustomDomain.body, "http2"), []);
 
   // The pre-1.25.1 spelling, `listen ... http2`, in the template or in the
   // listens the script writes into it.
@@ -650,7 +670,10 @@ test(
 
       assert.deepEqual(
         differingLines(on.rendered, off.rendered),
-        [["    http2  on;", "    http2  off;"]],
+        [
+          ["    http2  on;", "    http2  off;"],
+          ["    http2  on;", "    http2  off;"],
+        ],
         JSON.stringify(upstream),
       );
       assert.deepEqual(
@@ -780,6 +803,7 @@ test(
 
       assert.deepEqual(differingLines(on.rendered, off.rendered), [
         ["    http2  on;", "    http2  off;"],
+        ["    http2  on;", "    http2  off;"],
       ]);
       assert.deepEqual(http2LogLines(on.log), []);
       assert.deepEqual(http2LogLines(off.log), [
@@ -819,21 +843,6 @@ test(
 // ---------------------------------------------------------------------------
 // A real nginx: what it negotiates
 // ---------------------------------------------------------------------------
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-
-      probe.close(() => {
-        resolve(port);
-      });
-    });
-  });
-}
 
 function wait(milliseconds) {
   return new Promise((resolve) => {
@@ -914,8 +923,7 @@ async function startIngress(setting) {
     STATUS_PAGE_DOMAIN,
     { readableByWorkers: true },
   );
-  const httpPort = await freePort();
-  const tlsPort = await freePort();
+  const [httpPort, tlsPort] = await reservePorts(2);
 
   const rendered = renderModelled(setting, {
     certificate: primary.certificate,
@@ -1193,14 +1201,14 @@ for (const { setting, browser, grpcClient } of NEGOTIATED) {
         }
       });
 
-      test("a status page's own domain gets HTTP/1.1, with its own certificate", async () => {
+      test(`a status page's own domain gets ${browser}, with its own certificate`, async () => {
         const result = await connectOverTls(ingress, {
           servername: STATUS_PAGE_DOMAIN,
           protocols: ["h2", "http/1.1"],
         });
 
         assert.equal(result.error, undefined, String(result.error));
-        assert.equal(result.protocol, "http/1.1");
+        assert.equal(result.protocol, browser);
         assert.equal(result.certificateName, STATUS_PAGE_DOMAIN);
       });
 

@@ -66,16 +66,20 @@ export default class KubernetesFinishedPods {
     clusterIdentifier: string;
     namespace?: string | undefined;
     startAndEndDate: InBetween<Date>;
+    // When true, read finished pods across every cluster in the project (fleet-wide monitors).
+    isFleetWide?: boolean | undefined;
   }): Promise<Array<string>> {
     const clusterIdentifier: string = (data.clusterIdentifier || "").trim();
 
-    if (!clusterIdentifier) {
+    if (!clusterIdentifier && !data.isFleetWide) {
       return [];
     }
 
-    const attributes: Record<string, string> = {
-      "resource.k8s.cluster.name": clusterIdentifier,
-    };
+    const attributes: Record<string, string> = {};
+
+    if (clusterIdentifier) {
+      attributes["resource.k8s.cluster.name"] = clusterIdentifier;
+    }
 
     if (data.namespace) {
       attributes["resource.k8s.namespace.name"] = data.namespace;

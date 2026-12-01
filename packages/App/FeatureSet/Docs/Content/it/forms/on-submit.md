@@ -31,7 +31,7 @@ La scheda **Cosa crea ogni invio** contiene la scelta che hai fatto quando hai c
 - **Avviso** — ogni invio crea un avviso, così i suoi proprietari vengono informati senza dichiarare un incidente. Usalo per gli avvertimenti e le cose da controllare.
 - **Manutenzione programmata** — ogni invio programma un evento di manutenzione. Usalo per le richieste di modifica e di manutenzione.
 
-**Avviso** viene offerto solo a chi può creare avvisi: vedi [Autorizzazioni](/docs/forms/index#autorizzazioni). Scegliere un'altra opzione ti chiede una conferma, perché il modulo cambia con essa:
+Ogni opzione viene offerta solo a chi può creare quel tipo di elemento: vedi [Autorizzazioni](/docs/forms/index#autorizzazioni). Scegliere un'altra opzione ti chiede una conferma, perché il modulo cambia con essa:
 
 - Il titolo, la descrizione e le etichette restano collegati: ogni tipo di record li ha. Tra un incidente e un evento di manutenzione restano collegati anche i monitor. Un avviso ha le sue gravità e un solo monitor, quindi una domanda sulla gravità o sui monitor non mantiene il suo collegamento passando a un avviso o da un avviso.
 - Ogni altra domanda collegata — una gravità, una scelta di monitor o di pagina di stato, un campo personalizzato del tipo precedente — diventa una domanda propria del modulo, con lo stesso testo, la cui risposta viene elencata nella nota privata.
@@ -201,5 +201,6 @@ Una domanda di file tiene nel browser i file che sceglie chi compila e li invia 
 - [Creare un modulo](/docs/forms/building): Le domande che alimentano questi campi, le domande nascoste e i modelli.
 - [Impostazioni e automazione degli incidenti](/docs/incidents/settings): Modelli degli incidenti e campi personalizzati.
 - [Note, proprietari e feed degli incidenti](/docs/incidents/notes-owners-and-feed): Note private, note pubbliche e proprietari.
+- [Seguire un invio](/docs/forms/follow-ups): Chi invia segue la propria richiesta, scrive al tuo team e aggiunge altre persone.
 - [Condivisione e sicurezza](/docs/forms/sharing-and-security): Chi può inviare, e con quale frequenza.
 :::

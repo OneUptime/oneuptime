@@ -329,6 +329,8 @@ const store = {
   DatabaseServerEndpoint: buildEndpoints(databases),
   DatabaseServerOwnerUser: [],
   DatabaseServerOwnerTeam: [],
+  DataStore: [],
+  CloudResource: [],
   Label: [],
   TableView: [],
   Service: [],

@@ -5,6 +5,10 @@ import {
   ClickhouseHost,
   ClickhousePassword,
   ClickhousePort,
+  ClickhouseReadHost,
+  ClickhouseReadPassword,
+  ClickhouseReadPort,
+  ClickhouseReadUsername,
   ClickhouseTlsCa,
   ClickhouseTlsCert,
   ClickhouseTlsKey,
@@ -69,6 +73,22 @@ const keepAliveIdleSocketTtlInMs: number =
     ? keepAliveIdleSocketTtlParsedValue
     : DEFAULT_KEEP_ALIVE_IDLE_SOCKET_TTL_MS;
 
+const parseBooleanEnvDefaultTrue: (envKey: string) => boolean = (
+  envKey: string,
+): boolean => {
+  const raw: string = (process.env[envKey] || "").trim().toLowerCase();
+  if (raw === "false" || raw === "0" || raw === "no") {
+    return false;
+  }
+  return true;
+};
+
+const clickhouseRequestCompressionEnabled: boolean = parseBooleanEnvDefaultTrue(
+  "CLICKHOUSE_COMPRESSION_REQUEST",
+);
+const clickhouseResponseCompressionEnabled: boolean =
+  parseBooleanEnvDefaultTrue("CLICKHOUSE_COMPRESSION_RESPONSE");
+
 const options: ClickHouseClientConfigOptions = {
   url: `${hostProtocol}://${clickhouseHost.toString()}:${clickhousePort}`,
   username: ClickhouseUsername,
@@ -115,8 +135,8 @@ const options: ClickHouseClientConfigOptions = {
    * user runs DDL and inserts, so that condition is satisfied.
    */
   compression: {
-    request: true,
-    response: true,
+    request: clickhouseRequestCompressionEnabled,
+    response: clickhouseResponseCompressionEnabled,
   },
   /*
    * Reuse pooled sockets across fan-in flush windows — see the note on
@@ -153,6 +173,30 @@ if (
 }
 
 export const dataSourceOptions: ClickHouseClientConfigOptions = options;
+
+export const hasClickhouseReadReplica: boolean = Boolean(ClickhouseReadHost);
+
+/*
+ * Dedicated read-replica pool options for ClickhouseAppInstance. When
+ * CLICKHOUSE_READ_HOST is configured, interactive reads route to the read
+ * replica endpoint with `prefer_localhost_replica = 1` so multi-replica
+ * clusters serve queries locally where possible while ingest writes and
+ * schema migrations stay on the primary pool. When unset, falls back cleanly
+ * to the primary `dataSourceOptions`.
+ */
+export const readDataSourceOptions: ClickHouseClientConfigOptions =
+  ClickhouseReadHost
+    ? {
+        ...options,
+        url: `${hostProtocol}://${ClickhouseReadHost.toString()}:${(ClickhouseReadPort || ClickhousePort || 8123).toString()}`,
+        username: ClickhouseReadUsername || ClickhouseUsername,
+        password: ClickhouseReadPassword || ClickhousePassword,
+        clickhouse_settings: {
+          ...(options.clickhouse_settings || {}),
+          prefer_localhost_replica: 1,
+        },
+      }
+    : options;
 
 export const ingestDataSourceOptions: ClickHouseClientConfigOptions = {
   ...options,

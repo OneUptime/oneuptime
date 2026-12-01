@@ -1,5 +1,7 @@
 import { EXPIRED_ENTRY_SWEEP_INTERVAL_MS } from "./InMemoryTTLCache";
 import OldestKeyMap from "../../Utils/OldestKeyMap";
+import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 
 /*
  * A bounded, in-process cache of entries that each run out, which lets go of
@@ -48,6 +50,7 @@ export default class InMemoryLruCache<T> {
 
   private keptBytes: number = 0;
   private lastSweepAt: number = Number.NEGATIVE_INFINITY;
+  private earliestExpiresAt: number = Number.POSITIVE_INFINITY;
 
   /*
    * The limits are asked for on every write, so a caller can keep them in
@@ -62,17 +65,21 @@ export default class InMemoryLruCache<T> {
     const entry: Entry<T> | undefined = this.entries.get(key);
 
     if (!entry) {
+      InMemoryLruCache.recordRequest("miss");
       return undefined;
     }
 
     this.remove(key);
 
     if (Date.now() >= entry.expiresAt) {
+      InMemoryLruCache.recordEviction("ttl", 1);
+      InMemoryLruCache.recordRequest("miss");
       return undefined;
     }
 
     this.entries.set(key, entry);
     this.keptBytes += entry.bytes;
+    InMemoryLruCache.recordRequest("hit");
 
     return entry.value;
   }
@@ -95,8 +102,13 @@ export default class InMemoryLruCache<T> {
       bytes > limits.maxEntryBytes ||
       bytes > limits.maxBytes
     ) {
+      if (bytes > limits.maxEntryBytes || bytes > limits.maxBytes) {
+        InMemoryLruCache.recordEviction("oversized", 1);
+      }
       return false;
     }
+
+    let capacityEvicted: number = 0;
 
     while (
       this.entries.size > 0 &&
@@ -110,14 +122,23 @@ export default class InMemoryLruCache<T> {
       }
 
       this.remove(oldest);
+      capacityEvicted++;
     }
 
+    if (capacityEvicted > 0) {
+      InMemoryLruCache.recordEviction("capacity", capacityEvicted);
+    }
+
+    const expiresAt: number = Date.now() + ttlMs;
     this.entries.set(key, {
       value: value,
       bytes: bytes,
-      expiresAt: Date.now() + ttlMs,
+      expiresAt,
     });
     this.keptBytes += bytes;
+    if (expiresAt < this.earliestExpiresAt) {
+      this.earliestExpiresAt = expiresAt;
+    }
 
     return true;
   }
@@ -130,6 +151,7 @@ export default class InMemoryLruCache<T> {
     this.entries.clear();
     this.keptBytes = 0;
     this.lastSweepAt = Number.NEGATIVE_INFINITY;
+    this.earliestExpiresAt = Number.POSITIVE_INFINITY;
   }
 
   // How many entries, and bytes of them, are kept.
@@ -144,20 +166,80 @@ export default class InMemoryLruCache<T> {
    */
   private sweepExpiredWhenDue(): void {
     const now: number = Date.now();
+    const clockMovedBackwards: boolean = now < this.lastSweepAt;
 
     if (
-      now - this.lastSweepAt < EXPIRED_ENTRY_SWEEP_INTERVAL_MS &&
-      now >= this.lastSweepAt
+      !clockMovedBackwards &&
+      now - this.lastSweepAt < EXPIRED_ENTRY_SWEEP_INTERVAL_MS
     ) {
       return;
     }
 
     this.lastSweepAt = now;
 
-    for (const [key, entry] of Array.from(this.entries.entries())) {
+    if (this.entries.size === 0) {
+      this.earliestExpiresAt = Number.POSITIVE_INFINITY;
+      return;
+    }
+
+    if (!clockMovedBackwards && now < this.earliestExpiresAt) {
+      return;
+    }
+
+    let nextEarliest: number = Number.POSITIVE_INFINITY;
+    let expiredCount: number = 0;
+
+    // Deleting the entry being visited is safe while iterating a Map.
+    for (const [key, entry] of this.entries) {
       if (now >= entry.expiresAt) {
         this.remove(key);
+        expiredCount++;
+      } else if (entry.expiresAt < nextEarliest) {
+        nextEarliest = entry.expiresAt;
       }
+    }
+
+    if (expiredCount > 0) {
+      InMemoryLruCache.recordEviction("ttl", expiredCount);
+    }
+
+    this.earliestExpiresAt = nextEarliest;
+  }
+
+  private static recordRequest(outcome: "hit" | "miss"): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getCacheRequestCounter === "function"
+      ) {
+        AppMetrics.getCacheRequestCounter().add(1, {
+          "cache.tier": "memory_lru",
+          outcome,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt cache operations.
+    }
+  }
+
+  private static recordEviction(
+    reason: "capacity" | "ttl" | "oversized",
+    count: number,
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getCacheEvictionCounter === "function"
+      ) {
+        AppMetrics.getCacheEvictionCounter().add(count, {
+          "cache.tier": "memory_lru",
+          reason,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt cache operations.
     }
   }
 

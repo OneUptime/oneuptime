@@ -155,7 +155,8 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
   ],
   [
     "Pages/UserSettings/OnCallLogsTimeline.tsx",
-    "Each notification sent to you, how it was sent and whether it was delivered. If one failed, its status message says why.",
+    // What became of it: delivered, on its way, not answered, failed (#11416).
+    "Each notification sent to you, how it was sent and what became of it. If one failed, its status message says why.",
   ],
   [
     "Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable.tsx",
@@ -215,7 +216,7 @@ const OTHER_DESCRIPTIONS: Array<[string, string]> = [
   ],
   [
     "Pages/Global/UserProfile/Index.tsx",
-    "Your name and email as your team sees them, and the time zone and language OneUptime uses with you.",
+    "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.",
   ],
   /*
    * The two balance pages' Current Balance cards: asking someone who may
@@ -346,11 +347,6 @@ const SHARED_DESCRIPTIONS: Array<[string, string]> = [
     "Everything that has happened to this monitor, newest first.",
   ],
   [
-    "Components/TelemetryService/TelemetryServiceTable.tsx",
-    // The Services page.
-    "The applications and microservices you run. Each service brings together its logs, traces, metrics, exceptions, incidents and owners in one place.",
-  ],
-  [
     /*
      * The Final Schedule card on a schedule's Overview and Layers page, and
      * the layer form's preview, all take it from here. The timezone is said
@@ -456,7 +452,10 @@ const TITLE_SAYS_IT_ALL: Array<[string, string]> = [
     "Pages/OnCallDuty/IncomingCallPolicy/Index.tsx",
     "Incoming Call Policy Details",
   ],
-  ["Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx", "On-Call Policy Details"],
+  /*
+   * OnCallDutyPolicy/Index.tsx now opens with ResourceHeroLayout instead of a
+   * CardModelDetail "On-Call Policy Details" card (#11675).
+   */
   ["Pages/Code/Repository/Settings.tsx", "Repository Details"],
   [
     "Pages/StatusPages/AnnouncementView.tsx",

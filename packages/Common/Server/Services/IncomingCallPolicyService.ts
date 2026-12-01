@@ -27,6 +27,10 @@ import {
   INCOMING_CALL_POLICY_REPEAT_COLUMNS,
   getIncomingCallPolicyRepeatRefusal,
 } from "../../Types/IncomingCall/IncomingCallPolicyRepeat";
+import {
+  getIncomingCallGreetingLanguageError,
+  toStoredIncomingCallGreetingLanguage,
+} from "../../Types/IncomingCall/IncomingCallGreetingLanguage";
 
 /*
  * A policy that says it rings again gives a whole number of times of 1 or
@@ -113,6 +117,8 @@ export class Service extends ProjectReferencesService<IncomingCallPolicy> {
       createBy.data,
       INCOMING_CALL_POLICY_REPEAT_RULE,
     );
+
+    Service.assertGreetingLanguageIsValid(createBy.data);
   }
 
   protected override async checkUpdateBeforeReferences(
@@ -123,6 +129,30 @@ export class Service extends ProjectReferencesService<IncomingCallPolicy> {
       updateBy: updateBy,
       rule: INCOMING_CALL_POLICY_REPEAT_RULE,
     });
+
+    Service.assertGreetingLanguageIsValid(updateBy.data);
+  }
+
+  /*
+   * The language a policy's greetings are written in is one a call can be
+   * spoken in (Types/IncomingCall/IncomingCallGreetingLanguage, #11549), or
+   * none - left out, null or empty - for English: a language the list does
+   * not hold is refused, so a typo through the API or Terraform says so.
+   * An empty one is stored as none.
+   */
+  private static assertGreetingLanguageIsValid(data: {
+    greetingLanguage?: unknown;
+  }): void {
+    const value: unknown = data.greetingLanguage;
+    const error: string | null = getIncomingCallGreetingLanguageError(value);
+
+    if (error) {
+      throw new BadDataException(error);
+    }
+
+    if (value !== undefined) {
+      data.greetingLanguage = toStoredIncomingCallGreetingLanguage(value);
+    }
   }
 
   @CaptureSpan()
@@ -352,6 +382,7 @@ export class Service extends ProjectReferencesService<IncomingCallPolicy> {
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           } as Select<User>,
         },
         skip: 0,

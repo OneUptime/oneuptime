@@ -37,11 +37,13 @@
 
 | دسته | قالب‌ها |
 | --- | --- |
-| پایش و APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| پایش و APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | واکنش به حوادث | Incident Dashboard, Alert Dashboard |
 | زیرساخت | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **پیشنهادی** شامل Monitor Dashboard، Incident Dashboard، Alert Dashboard، Kubernetes Dashboard، Hosts Dashboard و Metrics Dashboard است. قالب یک نقطه آغاز است، نه یک پیوند: وقتی داشبورد ساخته شد، هر طور که می‌خواهید تغییرش دهید. بعداً هیچ چیز آن را از روی قالب به‌روز نمی‌کند.
+
+هر قالب زیرساخت، از راه [نوع منبع](/docs/dashboards/variables#telemetry-attribute) متغیرش، فقط منابعی از نوع خودش را نشان می‌دهد: یک Docker Swarm Dashboard در پروژه‌ای بدون swarm خالی می‌ماند و این را می‌گوید، به‌جای اینکه کانتینرها و لاگ‌های هر چیز دیگری را نشان دهد.
 
 ## ویرایش و ذخیره
 
@@ -78,7 +80,7 @@ flowchart TB
 
 ### تعیین کنید چه نشان دهد
 
-پنجره تنظیمات یک **پیش‌نمایش زنده** از ویجت را بالای تنظیماتش نشان می‌دهد و پیش‌نمایش هر تغییری را که می‌دهید دنبال می‌کند. برگزینید ویجت چه بخواند (یک کوئری متریک، یک پالایه، یک متن) و چگونه به نظر برسد، سپس روی **انجام شد** کلیک کنید.
+پنجره تنظیمات یک **پیش‌نمایش زنده** از ویجت را بالای تنظیماتش نشان می‌دهد و پیش‌نمایش هر تغییری را که می‌دهید دنبال می‌کند. برگزینید ویجت چه بخواند (یک کوئری متریک، یک پالایه، یک متن) و چگونه به نظر برسد، سپس برای نگه‌داشتن تغییرات روی **اعمال** یا برای لغو ویرایش‌های آن ویجت روی **انصراف** کلیک کنید.
 
 ### آن را سر جایش بگذارید
 

@@ -14,6 +14,7 @@ import { CardSurface, CardSurfaceContext } from "../Card/CardSurface";
 import { CardMenuExtrasContext } from "../Card/CardMenuExtras";
 import { DetailValueContext } from "../Detail/DetailValueContext";
 import { TableCellContext } from "../Table/TableCellContext";
+import { GlossaryMarksPage } from "../Glossary/GlossaryMarks";
 import ModalFooter from "./ModalFooter";
 import { LOADER_COLOR } from "../Loader/LoaderLayout";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -145,6 +146,20 @@ export interface ComponentProps {
   leftFooterElement?: ReactElement | undefined;
   disableCloseOnBackdropClick?: boolean | undefined;
   secondaryButton?: ModalSecondaryButton | undefined;
+  /*
+   * Whether the dialog holds unsaved user edits. When true (and
+   * confirmCloseWhenDirty is not false), an accidental backdrop click asks
+   * for confirmation via a lightweight inline bar ("Discard unsaved changes?"
+   * -> Keep Editing / Discard) instead of silently destroying user input.
+   * Explicit Cancel, header X, and Escape close immediately, and untouched
+   * (clean) dialogs close immediately on backdrop click too.
+   */
+  isDirty?: boolean | undefined;
+  /*
+   * Whether dirty dialogs show the inline discard confirmation before closing
+   * on an accidental backdrop click. Defaults to true whenever isDirty is true.
+   */
+  confirmCloseWhenDirty?: boolean | undefined;
   /*
    * Starts the focus on the dialog itself, not on its button: for a dialog
    * whose one button stops something already running - a bulk action's
@@ -400,6 +415,52 @@ const Modal: FunctionComponent<ComponentProps> = (
     Boolean(props.isCloseDisabled),
   );
   isCloseDisabledRef.current = Boolean(props.isCloseDisabled);
+  const shouldConfirmClose: boolean =
+    Boolean(props.isDirty) && props.confirmCloseWhenDirty !== false;
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState<boolean>(false);
+  const shouldConfirmCloseRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(shouldConfirmClose);
+  shouldConfirmCloseRef.current = shouldConfirmClose;
+  const showDiscardConfirmRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(showDiscardConfirm);
+  showDiscardConfirmRef.current = showDiscardConfirm;
+
+  useEffect(() => {
+    if (!shouldConfirmClose && showDiscardConfirm) {
+      setShowDiscardConfirm(false);
+    }
+  }, [shouldConfirmClose, showDiscardConfirm]);
+
+  const handleBackdropDismissRequest: () => void = useCallback((): void => {
+    if (!onCloseRef.current || isCloseDisabledRef.current) {
+      return;
+    }
+
+    if (shouldConfirmCloseRef.current) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+
+    onCloseRef.current();
+  }, []);
+
+  const handleExplicitClose: () => void = useCallback((): void => {
+    if (!onCloseRef.current || isCloseDisabledRef.current) {
+      return;
+    }
+
+    setShowDiscardConfirm(false);
+    onCloseRef.current();
+  }, []);
+
+  const handleKeepEditing: () => void = useCallback((): void => {
+    setShowDiscardConfirm(false);
+  }, []);
+
+  const handleConfirmDiscard: () => void = useCallback((): void => {
+    setShowDiscardConfirm(false);
+    onCloseRef.current?.();
+  }, []);
   isSubmitDestructiveRef.current =
     submitButtonStyleType === ButtonStyleType.DANGER ||
     submitButtonStyleType === ButtonStyleType.DANGER_OUTLINE;
@@ -738,9 +799,17 @@ const Modal: FunctionComponent<ComponentProps> = (
         event.preventDefault();
 
         // What the dialog started is still running: it stays (isCloseDisabled).
-        if (!isCloseDisabledRef.current) {
-          onCloseRef.current();
+        if (isCloseDisabledRef.current) {
+          return;
         }
+
+        // Pressing Escape while the discard confirmation is open returns to editing.
+        if (showDiscardConfirmRef.current) {
+          setShowDiscardConfirm(false);
+          return;
+        }
+
+        onCloseRef.current();
 
         return;
       }
@@ -887,7 +956,7 @@ const Modal: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    props.onClose();
+    handleBackdropDismissRequest();
   };
 
   let modalWidthClassName: string = "sm:max-w-lg md:max-w-lg";
@@ -987,7 +1056,7 @@ const Modal: FunctionComponent<ComponentProps> = (
                   title={translatedCloseLabel}
                   aria-label={translatedCloseLabel}
                   data-testid="close-button"
-                  onClick={props.onClose}
+                  onClick={handleExplicitClose}
                   // Locked while what the dialog started runs (isCloseDisabled).
                   disabled={Boolean(props.isCloseDisabled)}
                   className={`-mr-1.5 -mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${getHandDrawnButtonStateClassName(
@@ -1028,13 +1097,17 @@ const Modal: FunctionComponent<ComponentProps> = (
                      * what it draws a value of the detail card it was opened
                      * from (DetailValueContext), nor a cell of the table it
                      * was opened from (TableCellContext), nor are its
-                     * options that card's (CardMenuExtrasContext).
+                     * options that card's (CardMenuExtrasContext). It is a
+                     * page of its own for the words it marks too: they are
+                     * counted apart from the page's (GlossaryMarks).
                      */
                     <CardSurfaceContext.Provider value={CardSurface.Page}>
                       <CardMenuExtrasContext.Provider value={null}>
                         <DetailValueContext.Provider value={false}>
                           <TableCellContext.Provider value={false}>
-                            {props.children}
+                            <GlossaryMarksPage>
+                              {props.children}
+                            </GlossaryMarksPage>
                           </TableCellContext.Provider>
                         </DetailValueContext.Provider>
                       </CardMenuExtrasContext.Provider>
@@ -1076,7 +1149,7 @@ const Modal: FunctionComponent<ComponentProps> = (
                   : translateString("Cancel") || "Cancel"
               }
               onSubmit={props.onSubmit}
-              onClose={props.onClose ? props.onClose : undefined}
+              onClose={props.onClose ? handleExplicitClose : undefined}
               isCloseDisabled={props.isCloseDisabled}
               isLoading={props.isLoading || false}
               disableSubmitButton={
@@ -1084,6 +1157,17 @@ const Modal: FunctionComponent<ComponentProps> = (
               }
               leftFooterElement={props.leftFooterElement}
               hasContentHiddenBelow={isContentHiddenBelow}
+              showDiscardConfirm={showDiscardConfirm}
+              onKeepEditing={handleKeepEditing}
+              onConfirmDiscard={handleConfirmDiscard}
+              discardConfirmMessage={
+                translateString("Discard unsaved changes?") ||
+                "Discard unsaved changes?"
+              }
+              keepEditingButtonText={
+                translateString("Keep Editing") || "Keep Editing"
+              }
+              discardButtonText={translateString("Discard") || "Discard"}
               secondaryButton={
                 props.secondaryButton
                   ? {

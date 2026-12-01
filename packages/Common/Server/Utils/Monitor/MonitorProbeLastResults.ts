@@ -3,8 +3,39 @@ import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import ProbeMonitorResponse from "../../../Types/Probe/ProbeMonitorResponse";
+import GlobalCache from "../../Infrastructure/GlobalCache";
+import Redis from "../../Infrastructure/Redis";
 import MonitorProbeService from "../../Services/MonitorProbeService";
+import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import { createHash } from "crypto";
+
+/*
+ * How often identical steady-state ProbeMonitorResponse payloads rewrite
+ * MonitorProbe.lastMonitoringLog in Postgres when Redis verdict caching is
+ * active (#11746). Any status/outcome/verdict change busts the fence
+ * immediately via GlobalCache.setStringIfChanged; steady-state checks skip
+ * redundant 50-512 KB TOAST JSONB rewrites while ClickHouse MonitorLog and
+ * Redis MonitorProbeVerdictStore remain up to date on every check.
+ */
+const DEFAULT_LAST_LOG_PERSIST_INTERVAL_SECONDS: number = 180;
+const LAST_LOG_PERSIST_FENCE_NAMESPACE: string =
+  "monitor-probe-last-log-persist-fence";
+
+function getLastLogPersistIntervalSeconds(): number {
+  const raw: string | undefined =
+    process.env["MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS"];
+
+  if (raw !== undefined) {
+    const parsed: number = Number(raw);
+
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.floor(parsed);
+    }
+  }
+
+  return DEFAULT_LAST_LOG_PERSIST_INTERVAL_SECONDS;
+}
 
 /*
  * A monitor's probes as a probe's check result needs them, and that result
@@ -48,12 +79,21 @@ export interface MonitorProbeOfResult {
    * Undefined everywhere else, and where the probe has no result for it.
    */
   resultForJudgedStep: ProbeMonitorResponse | undefined;
+  /*
+   * Populated when `skipReadOtherLogs` is true (zero-detoast fast path):
+   * indicates via the Postgres NULL bitmap whether the probe has ever stored
+   * any lastMonitoringLog, so checkProbeAgreement knows whether a Redis
+   * verdict cache miss needs a fallback read from Postgres.
+   */
+  hasAnyMonitoringLog?: boolean | undefined;
 }
 
 export interface MonitorProbesOfResult {
   probes: Array<MonitorProbeOfResult>;
   // Whether the reporting probe's result was stored under its row.
   isResultStored: boolean;
+  // True when an identical steady-state TOAST JSONB write was skipped by the Redis fence.
+  wasWriteThrottled?: boolean | undefined;
 }
 
 interface MonitorProbeRow {
@@ -63,10 +103,163 @@ interface MonitorProbeRow {
   probeName: string | null;
   probeConnectionStatus: string | null;
   resultForJudgedStep: JSONObject | null;
+  hasAnyMonitoringLog?: boolean | null;
   storedCount?: number | string | null;
 }
 
 export default class MonitorProbeLastResults {
+  /*
+   * Compact outcome fingerprint of a probe check response used to throttle
+   * identical steady-state TOAST JSONB rewrites on MonitorProbe.lastMonitoringLog
+   * (#11746). Any change in online/timeout/status-code/failure/SSL/DNS/script
+   * outcome produces a new fingerprint and immediately persists to Postgres.
+   */
+  public static computeStateFingerprint(
+    result: ProbeMonitorResponse | JSONObject,
+  ): string {
+    const r: Record<string, unknown> = result as unknown as Record<
+      string,
+      unknown
+    >;
+
+    const ssl: Record<string, unknown> | undefined =
+      r["sslResponse"] && typeof r["sslResponse"] === "object"
+        ? (r["sslResponse"] as Record<string, unknown>)
+        : undefined;
+
+    const dns: Record<string, unknown> | undefined =
+      r["dnsResponse"] && typeof r["dnsResponse"] === "object"
+        ? (r["dnsResponse"] as Record<string, unknown>)
+        : undefined;
+
+    const customCode: Record<string, unknown> | undefined =
+      r["customCodeMonitorResponse"] &&
+      typeof r["customCodeMonitorResponse"] === "object"
+        ? (r["customCodeMonitorResponse"] as Record<string, unknown>)
+        : undefined;
+
+    const synthetic: unknown = r["syntheticMonitorResponse"];
+    const syntheticSummary: Array<unknown> | undefined = Array.isArray(
+      synthetic,
+    )
+      ? synthetic.map((entry: unknown) => {
+          if (!entry || typeof entry !== "object") {
+            return null;
+          }
+          const e: Record<string, unknown> = entry as Record<string, unknown>;
+          return [e["browserType"], e["screenSizeType"], e["scriptError"]];
+        })
+      : undefined;
+
+    const payload: unknown = {
+      isOnline: r["isOnline"] ?? null,
+      isTimeout: r["isTimeout"] ?? null,
+      responseCode: r["responseCode"] ?? null,
+      failureCause: r["failureCause"] ?? null,
+      sslOnline: ssl ? ssl["isOnline"] ?? null : null,
+      sslSelfSigned: ssl ? ssl["isSelfSigned"] ?? null : null,
+      sslExpiresAt: ssl ? ssl["expiresAt"] ?? null : null,
+      dnsOnline: dns ? dns["isOnline"] ?? null : null,
+      dnsFailure: dns ? dns["failureCause"] ?? null : null,
+      customCodeError: customCode ? customCode["scriptError"] ?? null : null,
+      syntheticSummary: syntheticSummary ?? null,
+    };
+
+    return createHash("sha256")
+      .update(JSON.stringify(payload))
+      .digest("hex")
+      .slice(0, 24);
+  }
+
+  /*
+   * Decides whether a Postgres lastMonitoringLog TOAST write should run now
+   * for (monitorId, probeId, reportedStepId), using an atomic compare-and-claim
+   * fence in Redis. Returns true on first write, on any state fingerprint
+   * change, after the throttle interval expires, or whenever Redis is
+   * unavailable (fail-open).
+   */
+  public static async shouldPersistLastMonitoringLog(input: {
+    monitorId: ObjectID;
+    probeId: ObjectID;
+    reportedStepId: string;
+    stateFingerprint: string;
+  }): Promise<boolean> {
+    const intervalSeconds: number = getLastLogPersistIntervalSeconds();
+
+    if (intervalSeconds <= 0 || !Redis.isConnected()) {
+      return true;
+    }
+
+    const fenceKey: string = `${input.monitorId.toString().toLowerCase()}:${input.probeId.toString().toLowerCase()}:${input.reportedStepId.toLowerCase()}`;
+
+    try {
+      return await GlobalCache.setStringIfChanged(
+        LAST_LOG_PERSIST_FENCE_NAMESPACE,
+        fenceKey,
+        input.stateFingerprint,
+        {
+          expiresInSeconds: GlobalCache.withJitter(intervalSeconds),
+        },
+      );
+    } catch (err) {
+      logger.debug(
+        "Could not evaluate MonitorProbe.lastMonitoringLog write fence; persisting to Postgres.",
+      );
+      logger.debug(err);
+      return true;
+    }
+  }
+
+  /*
+   * Persists a single reporting probe's step result to MonitorProbe.lastMonitoringLog
+   * without reading peer probes. Used when a throttled check turns out to have
+   * changed the probe's evaluated verdict (e.g. response body change at HTTP 200)
+   * so Postgres always reflects verdict-changing checks immediately.
+   */
+  @CaptureSpan()
+  public static async persistResult(input: {
+    monitorId: ObjectID;
+    reportingProbeId: ObjectID;
+    reportedStepId: string;
+    result: JSONObject;
+    stateFingerprint?: string | undefined;
+  }): Promise<boolean> {
+    const sql: string = `UPDATE "MonitorProbe"
+       SET "lastMonitoringLog" = COALESCE("lastMonitoringLog", '{}'::jsonb) || jsonb_build_object($3::text, $4::jsonb),
+           "updatedAt" = CURRENT_TIMESTAMP
+     WHERE "monitorId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
+     RETURNING 1`;
+
+    const rows: Array<unknown> =
+      (await MonitorProbeService.getRepository().manager.query(sql, [
+        input.monitorId.toString(),
+        input.reportingProbeId.toString(),
+        input.reportedStepId,
+        JSON.stringify(input.result),
+      ])) as Array<unknown>;
+
+    if (input.stateFingerprint && Redis.isConnected()) {
+      const intervalSeconds: number = getLastLogPersistIntervalSeconds();
+      if (intervalSeconds > 0) {
+        const fenceKey: string = `${input.monitorId.toString().toLowerCase()}:${input.reportingProbeId.toString().toLowerCase()}:${input.reportedStepId.toLowerCase()}`;
+        try {
+          await GlobalCache.setString(
+            LAST_LOG_PERSIST_FENCE_NAMESPACE,
+            fenceKey,
+            input.stateFingerprint,
+            {
+              expiresInSeconds: GlobalCache.withJitter(intervalSeconds),
+            },
+          );
+        } catch {
+          // Best-effort fence refresh.
+        }
+      }
+    }
+
+    return Array.isArray(rows) && rows.length > 0;
+  }
+
   /*
    * Stores `result` as the reporting probe's last result of
    * `reportedStepId`, if the probe is one of the monitor's, and reads the
@@ -77,6 +270,14 @@ export default class MonitorProbeLastResults {
    * With no `result` (an SNMP trap, which is not a check of its own), the
    * probes are only read. With no `judgedStepId` (nothing will be judged),
    * no probe's result is read.
+   *
+   * When `skipReadOtherLogs` is true (Redis compact verdicts enabled), the
+   * SELECT skips detoasting peer probes' `lastMonitoringLog` JSONB columns and
+   * returns only the NULL-bitmap boolean `hasAnyMonitoringLog`.
+   *
+   * When `throttleStateFingerprint` is supplied and Redis is connected, an
+   * unchanged steady-state write within the persist interval skips the TOAST
+   * UPDATE and marks `wasWriteThrottled: true`.
    */
   @CaptureSpan()
   public static async storeResultAndReadProbes(input: {
@@ -86,27 +287,78 @@ export default class MonitorProbeLastResults {
     judgedStepId: string | undefined;
     // The storable copy of the result, as the column keeps it.
     result: JSONObject | undefined;
+    skipReadOtherLogs?: boolean | undefined;
+    throttleStateFingerprint?: string | undefined;
   }): Promise<MonitorProbesOfResult> {
-    const params: Array<unknown> = [
-      input.monitorId.toString(),
-      input.reportingProbeId.toString(),
-      input.judgedStepId || null,
-      input.reportedStepId,
-      ProbeConnectionStatus.Connected,
-      LIMIT_PER_PROJECT,
-    ];
+    let shouldWriteResult: boolean = input.result !== undefined;
+    let wasWriteThrottled: boolean = false;
 
-    let sql: string = this.getProbesSelect({ withStoredCount: false });
+    if (shouldWriteResult && input.throttleStateFingerprint) {
+      const shouldPersist: boolean = await this.shouldPersistLastMonitoringLog({
+        monitorId: input.monitorId,
+        probeId: input.reportingProbeId,
+        reportedStepId: input.reportedStepId,
+        stateFingerprint: input.throttleStateFingerprint,
+      });
 
-    if (input.result !== undefined) {
-      params.push(JSON.stringify(input.result));
-      sql = `WITH "stored" AS (
-        UPDATE "MonitorProbe"
-           SET "lastMonitoringLog" = COALESCE("lastMonitoringLog", '{}'::jsonb) || jsonb_build_object($4::text, $7::jsonb),
-               "updatedAt" = CURRENT_TIMESTAMP
-         WHERE "monitorId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
-         RETURNING 1
-      ) ${this.getProbesSelect({ withStoredCount: true })}`;
+      if (!shouldPersist) {
+        shouldWriteResult = false;
+        wasWriteThrottled = true;
+      }
+    }
+
+    const skipReadOtherLogs: boolean = Boolean(input.skipReadOtherLogs);
+    let sql: string;
+    let params: Array<unknown>;
+
+    if (skipReadOtherLogs) {
+      if (shouldWriteResult) {
+        params = [
+          input.monitorId.toString(),
+          input.reportingProbeId.toString(),
+          input.reportedStepId,
+          JSON.stringify(input.result),
+          LIMIT_PER_PROJECT,
+        ];
+        sql = `WITH "stored" AS (
+          UPDATE "MonitorProbe"
+             SET "lastMonitoringLog" = COALESCE("lastMonitoringLog", '{}'::jsonb) || jsonb_build_object($3::text, $4::jsonb),
+                 "updatedAt" = CURRENT_TIMESTAMP
+           WHERE "monitorId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
+           RETURNING 1
+        ) ${this.getLightweightProbesSelect({
+          withStoredCount: true,
+          limitParam: "$5",
+        })}`;
+      } else {
+        params = [input.monitorId.toString(), LIMIT_PER_PROJECT];
+        sql = this.getLightweightProbesSelect({
+          withStoredCount: false,
+          limitParam: "$2",
+        });
+      }
+    } else {
+      params = [
+        input.monitorId.toString(),
+        input.reportingProbeId.toString(),
+        input.judgedStepId || null,
+        input.reportedStepId,
+        ProbeConnectionStatus.Connected,
+        LIMIT_PER_PROJECT,
+      ];
+
+      sql = this.getProbesSelect({ withStoredCount: false });
+
+      if (shouldWriteResult) {
+        params.push(JSON.stringify(input.result));
+        sql = `WITH "stored" AS (
+          UPDATE "MonitorProbe"
+             SET "lastMonitoringLog" = COALESCE("lastMonitoringLog", '{}'::jsonb) || jsonb_build_object($4::text, $7::jsonb),
+                 "updatedAt" = CURRENT_TIMESTAMP
+           WHERE "monitorId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
+           RETURNING 1
+        ) ${this.getProbesSelect({ withStoredCount: true })}`;
+      }
     }
 
     const rows: Array<MonitorProbeRow> =
@@ -120,9 +372,10 @@ export default class MonitorProbeLastResults {
         return this.toProbe(row);
       }),
       isResultStored:
-        input.result !== undefined &&
+        shouldWriteResult &&
         rows.length > 0 &&
         Number(rows[0]!.storedCount || 0) > 0,
+      ...(wasWriteThrottled ? { wasWriteThrottled: true } : {}),
     };
   }
 
@@ -152,6 +405,33 @@ export default class MonitorProbeLastResults {
     return rows.map((row: MonitorProbeRow) => {
       return this.toProbe(row);
     });
+  }
+
+  /*
+   * Lightweight probe metadata read that never detoasts `lastMonitoringLog`:
+   * checks only `mp."lastMonitoringLog" IS NOT NULL` (tuple header NULL bitmap).
+   */
+  private static getLightweightProbesSelect(data: {
+    withStoredCount: boolean;
+    limitParam: string;
+  }): string {
+    return `SELECT mp."_id" AS "monitorProbeId",
+           mp."probeId" AS "probeId",
+           mp."isEnabled" AS "isEnabled",
+           p."name" AS "probeName",
+           p."connectionStatus" AS "probeConnectionStatus",
+           NULL::jsonb AS "resultForJudgedStep",
+           (mp."lastMonitoringLog" IS NOT NULL) AS "hasAnyMonitoringLog"${
+             data.withStoredCount
+               ? `,
+           (SELECT count(*) FROM "stored")::int AS "storedCount"`
+               : ""
+           }
+      FROM "MonitorProbe" mp
+      LEFT JOIN "Probe" p ON p."_id" = mp."probeId" AND p."deletedAt" IS NULL
+     WHERE mp."monitorId" = $1 AND mp."deletedAt" IS NULL
+     ORDER BY mp."createdAt" DESC, mp."_id"
+     LIMIT ${data.limitParam}`;
   }
 
   /*
@@ -192,7 +472,7 @@ export default class MonitorProbeLastResults {
   }
 
   private static toProbe(row: MonitorProbeRow): MonitorProbeOfResult {
-    return {
+    const probe: MonitorProbeOfResult = {
       monitorProbeId: new ObjectID(row.monitorProbeId),
       probeId: new ObjectID(row.probeId),
       isEnabled: row.isEnabled === true,
@@ -204,5 +484,14 @@ export default class MonitorProbeLastResults {
         (row.resultForJudgedStep as unknown as ProbeMonitorResponse | null) ||
         undefined,
     };
+
+    if (
+      row.hasAnyMonitoringLog !== undefined &&
+      row.hasAnyMonitoringLog !== null
+    ) {
+      probe.hasAnyMonitoringLog = row.hasAnyMonitoringLog === true;
+    }
+
+    return probe;
   }
 }

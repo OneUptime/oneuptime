@@ -32,15 +32,14 @@ flowchart LR
 
 | セクション | ページ | 詳しい説明 |
 | --- | --- | --- |
-| **基本** | **プロジェクト**、**製品**、**ラベル** | [プロジェクトの詳細](#プロジェクトの詳細)、[一意の名前](#一意の名前)、[製品](#製品)、[ラベル](#ラベル) |
-| **ワークスペース** | **Slack**、**Microsoft Teams**、**Mattermost**、**ビデオ通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[ビデオ通話](/docs/workspace-connections/video-calls) |
-| **テレメトリと APM** | **取り込みキー**、**データ保持**、**使用量** | [取り込みキー](/docs/telemetry/ingestion-keys)、[データ保持](/docs/telemetry/data-retention)、[テレメトリ使用量](/docs/telemetry/usage) |
+| **基本** | **プロジェクト**、**製品**、**ラベル**、**データソースを接続** | [プロジェクトの詳細](#プロジェクトの詳細)、[一意の名前](#一意の名前)、[製品](#製品)、[ラベル](#ラベル) |
+| **ワークスペース** | **Slack**、**Microsoft Teams**、**Mattermost**、**通知ルール**、**ビデオ通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[ビデオ通話](/docs/workspace-connections/video-calls) |
+| **テレメトリと APM** | **取り込みキー**、**データ保持**、**プライバシーとスクラブ**、**使用量** | [取り込みキー](/docs/telemetry/ingestion-keys)、[データ保持](/docs/telemetry/data-retention)、[破棄フィルターとスクラブルール](/docs/telemetry/drop-filters-and-scrub-rules)、[テレメトリ使用量](/docs/telemetry/usage) |
 | **通知** | **通知チャネル**、**通知ログ**、**モバイルアプリ** | [通知](#通知) |
-| **AI** | **AI 機能**、**LLM プロバイダー**、**外部 MCP サーバー**、**AI クレジット**、**AI の成果**、**AI ログ**、**MCP サーバー** | [LLM プロバイダー](/docs/ai/llm-provider)、[外部 MCP サーバー](/docs/ai/external-mcp-servers)、[MCP サーバー](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#コスト管理) |
+| **AI** | **AI 機能**、**LLM プロバイダー**、**AI クレジット**、**MCP サーバー**、**外部 MCP サーバー**、**AI の成果**、**AI アクティビティ** | [LLM プロバイダー](/docs/ai/llm-provider)、[外部 MCP サーバー](/docs/ai/external-mcp-servers)、[MCP サーバー](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#コスト管理) |
 | **詳細** | **ドメイン**、**API キー**、**別のツールからインポート** | [カスタムドメイン](/docs/status-pages/branding-and-domains#カスタムドメイン)、[API キー](/docs/permissions/index#api-キー)、[Opsgenie からの移行](/docs/moving-to-oneuptime/opsgenie) とその他の移行ガイド |
-| **セキュリティ** | **SSO**、**SCIM** | [SSO](/docs/identity/sso)、[SCIM](/docs/identity/scim) |
 | **請求と請求書** | **請求**、**請求書** | [請求と使用量](/docs/configuration/billing) |
-| **監査ログ** | **監査ログ**、**設定**、**エクスポート** | [監査ログ](/docs/configuration/audit-logs)、[監査ログのエクスポート](/docs/configuration/audit-log-export) |
+| **セキュリティ** | **SSO**、**SCIM**、**監査ログ** | [SSO](/docs/identity/sso)、[SCIM](/docs/identity/scim)、[監査ログ](/docs/configuration/audit-logs)、[監査ログのエクスポート](/docs/configuration/audit-log-export) |
 | **危険な操作** | **プロジェクトを削除** | [プロジェクトを削除する](#プロジェクトを削除する) |
 
 **請求と請求書** と **AI クレジット** は OneUptime Cloud にしかありません。セルフホストのインストールには請求はありません。

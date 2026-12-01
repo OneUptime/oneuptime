@@ -6,7 +6,12 @@ import ProbeSchedulingMetricsInstance, {
   ProbeSchedulingLaneMetrics,
   ProbeSchedulingMetrics,
   ProbeSchedulingMetricsSnapshot,
+  ProbeSchedulingRefusalEpisodeSnapshot,
 } from "./ProbeSchedulingMetrics";
+import {
+  ProbeWorkRefusal,
+  ProbeWorkRefusals,
+} from "../../../Types/Probe/ProbeWorkRefusals";
 
 /*
  * EVERY APP REPLICA'S PROBE SCHEDULING, FROM ANY ONE OF THEM (issue #10819).
@@ -25,6 +30,13 @@ import ProbeSchedulingMetricsInstance, {
  * Metrics must never break serving: with Valkey unreachable a read answers
  * with this replica's view alone (fleetWide: false), and a failed write is
  * dropped.
+ *
+ * The same views say which replicas are in an episode of refusing the
+ * probes most of their work (ProbeSchedulingRefusalAlarm, issues #11322
+ * and #11323). readWorkRefusals reads those, by the replicas' names, for
+ * a probe's page (never by name there), the master admins' Outage
+ * Notifications and OneUptime Health. /metrics/probe-scheduling, which is
+ * not signed in to, never answers with them.
  */
 
 export const PROBE_SCHEDULING_METRICS_KEY: string = "probe-scheduling-metrics";
@@ -80,6 +92,11 @@ export interface ProbeSchedulingFleetView {
   monitorTestSlots: number;
   monitorTestRefusalsPerMinute: number;
   monitorTestReconnectsAskedPerMinute: number;
+  // The isolated /monitor/list lane (#11745).
+  monitorListQueueDepth: number;
+  monitorListSlots: number;
+  monitorListRefusalsPerMinute: number;
+  monitorListReconnectsAskedPerMinute: number;
   // Monitors handed out, and how late past when they were due.
   monitorsHandedOutPerMinute: number;
   dispatchLagP50Seconds: number;
@@ -124,6 +141,82 @@ function isSnapshot(value: unknown): value is ProbeSchedulingMetricsSnapshot {
   );
 }
 
+const isCount: (value: unknown) => value is number = (
+  value: unknown,
+): value is number => {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+};
+
+/*
+ * The work lane's refusal episode in a replica's view, read strictly: a
+ * view an older replica wrote, or anything else, has none.
+ */
+export function getWorkRefusal(
+  snapshot: ProbeSchedulingMetricsSnapshot,
+): ProbeWorkRefusal | null {
+  const episodes: unknown = snapshot.refusalEpisodes;
+
+  if (!Array.isArray(episodes)) {
+    return null;
+  }
+
+  for (const value of episodes as Array<unknown>) {
+    const episode: Partial<ProbeSchedulingRefusalEpisodeSnapshot> | null =
+      value && typeof value === "object"
+        ? (value as Partial<ProbeSchedulingRefusalEpisodeSnapshot>)
+        : null;
+
+    if (
+      !episode ||
+      (episode.lane !== ProbeSchedulingLane.Work &&
+        episode.lane !== ProbeSchedulingLane.MonitorList) ||
+      !isCount(episode.since) ||
+      !isCount(episode.lastRefusingAt) ||
+      !isCount(episode.asked) ||
+      !isCount(episode.refused) ||
+      !isCount(episode.probes)
+    ) {
+      continue;
+    }
+
+    return {
+      replica: snapshot.replica,
+      since: new Date(episode.since).toISOString(),
+      lastRefusingAt: new Date(episode.lastRefusingAt).toISOString(),
+      isRefusingNow: episode.isRefusingNow === true,
+      asked: episode.asked,
+      refused: episode.refused,
+      probes: episode.probes,
+    };
+  }
+
+  return null;
+}
+
+/*
+ * Which replicas of `snapshots` are in an episode of refusing the probes
+ * their work, the one that began first first.
+ */
+export function getWorkRefusals(
+  snapshots: Array<ProbeSchedulingMetricsSnapshot>,
+): ProbeWorkRefusals {
+  const replicas: Array<ProbeWorkRefusal> = [];
+
+  for (const snapshot of snapshots) {
+    const refusal: ProbeWorkRefusal | null = getWorkRefusal(snapshot);
+
+    if (refusal) {
+      replicas.push(refusal);
+    }
+  }
+
+  replicas.sort((a: ProbeWorkRefusal, b: ProbeWorkRefusal): number => {
+    return Date.parse(a.since) - Date.parse(b.since);
+  });
+
+  return { replicas: replicas, replicasReporting: snapshots.length };
+}
+
 // Adds up replicas' views (see the comment at the top).
 export function aggregateProbeScheduling(
   snapshots: Array<ProbeSchedulingMetricsSnapshot>,
@@ -144,6 +237,10 @@ export function aggregateProbeScheduling(
     monitorTestSlots: 0,
     monitorTestRefusalsPerMinute: 0,
     monitorTestReconnectsAskedPerMinute: 0,
+    monitorListQueueDepth: 0,
+    monitorListSlots: 0,
+    monitorListRefusalsPerMinute: 0,
+    monitorListReconnectsAskedPerMinute: 0,
     monitorsHandedOutPerMinute: 0,
     dispatchLagP50Seconds: 0,
     dispatchLagP95Seconds: 0,
@@ -163,33 +260,55 @@ export function aggregateProbeScheduling(
       snapshot,
       ProbeSchedulingLane.Work,
     );
+    const monitorList: ProbeSchedulingLaneMetrics | undefined = lane(
+      snapshot,
+      ProbeSchedulingLane.MonitorList,
+    );
     const tests: ProbeSchedulingLaneMetrics | undefined = lane(
       snapshot,
       ProbeSchedulingLane.MonitorTests,
     );
 
-    view.queueDepth += work?.waiting || 0;
-    view.running += work?.running || 0;
-    view.slots += work?.maxConcurrentRequests || 0;
-    view.slotWaitP95Ms = Math.max(
-      view.slotWaitP95Ms,
+    const replicaQueueDepth: number =
+      (work?.waiting || 0) + (monitorList?.waiting || 0);
+    const replicaRunning: number =
+      (work?.running || 0) + (monitorList?.running || 0);
+    const replicaSlotWaitP95Ms: number = Math.max(
       work?.slotWaitMs.p95 || 0,
+      monitorList?.slotWaitMs.p95 || 0,
     );
-    view.slotWaitMaxMs = Math.max(
-      view.slotWaitMaxMs,
+    const replicaSlotWaitMaxMs: number = Math.max(
       work?.slotWaitMs.max || 0,
+      monitorList?.slotWaitMs.max || 0,
     );
-    view.refusalsPerMinute +=
-      ((work?.refused || 0) + (tests?.refused || 0)) * perMinute;
+    const replicaRefused: number =
+      (work?.refused || 0) +
+      (monitorList?.refused || 0) +
+      (tests?.refused || 0);
+    const replicaReconnectsAsked: number =
+      (work?.reconnectsAsked || 0) +
+      (monitorList?.reconnectsAsked || 0) +
+      (tests?.reconnectsAsked || 0);
+
+    view.queueDepth += replicaQueueDepth;
+    view.running += replicaRunning;
+    view.slots += work?.maxConcurrentRequests || 0;
+    view.slotWaitP95Ms = Math.max(view.slotWaitP95Ms, replicaSlotWaitP95Ms);
+    view.slotWaitMaxMs = Math.max(view.slotWaitMaxMs, replicaSlotWaitMaxMs);
+    view.refusalsPerMinute += replicaRefused * perMinute;
     // A view an older replica wrote has no reconnects: none counted.
-    view.reconnectsAskedPerMinute +=
-      ((work?.reconnectsAsked || 0) + (tests?.reconnectsAsked || 0)) *
-      perMinute;
+    view.reconnectsAskedPerMinute += replicaReconnectsAsked * perMinute;
     view.monitorTestQueueDepth += tests?.waiting || 0;
     view.monitorTestSlots += tests?.maxConcurrentRequests || 0;
     view.monitorTestRefusalsPerMinute += (tests?.refused || 0) * perMinute;
     view.monitorTestReconnectsAskedPerMinute +=
       (tests?.reconnectsAsked || 0) * perMinute;
+    view.monitorListQueueDepth += monitorList?.waiting || 0;
+    view.monitorListSlots += monitorList?.maxConcurrentRequests || 0;
+    view.monitorListRefusalsPerMinute +=
+      (monitorList?.refused || 0) * perMinute;
+    view.monitorListReconnectsAskedPerMinute +=
+      (monitorList?.reconnectsAsked || 0) * perMinute;
     view.monitorsHandedOutPerMinute += snapshot.monitorsHandedOut * perMinute;
     view.dispatchLagP50Seconds = Math.max(
       view.dispatchLagP50Seconds,
@@ -217,13 +336,12 @@ export function aggregateProbeScheduling(
     );
 
     view.replicas.push({
-      queueDepth: work?.waiting || 0,
-      running: work?.running || 0,
+      queueDepth: replicaQueueDepth,
+      running: replicaRunning,
       slots: work?.maxConcurrentRequests || 0,
-      slotWaitP95Ms: round(work?.slotWaitMs.p95 || 0),
-      refusedLastMinute: (work?.refused || 0) + (tests?.refused || 0),
-      reconnectsAskedLastMinute:
-        (work?.reconnectsAsked || 0) + (tests?.reconnectsAsked || 0),
+      slotWaitP95Ms: round(replicaSlotWaitP95Ms),
+      refusedLastMinute: replicaRefused,
+      reconnectsAskedLastMinute: replicaReconnectsAsked,
       monitorTestQueueDepth: tests?.waiting || 0,
       monitorsHandedOutLastMinute: snapshot.monitorsHandedOut,
       dispatchLagP95Seconds: round(snapshot.dispatchLagSeconds.p95),
@@ -239,6 +357,12 @@ export function aggregateProbeScheduling(
   view.reconnectsAskedPerMinute = Math.round(view.reconnectsAskedPerMinute);
   view.monitorTestReconnectsAskedPerMinute = Math.round(
     view.monitorTestReconnectsAskedPerMinute,
+  );
+  view.monitorListRefusalsPerMinute = Math.round(
+    view.monitorListRefusalsPerMinute,
+  );
+  view.monitorListReconnectsAskedPerMinute = Math.round(
+    view.monitorListReconnectsAskedPerMinute,
   );
   view.monitorsHandedOutPerMinute = Math.round(view.monitorsHandedOutPerMinute);
   view.dispatchLagP50Seconds = round(view.dispatchLagP50Seconds);
@@ -335,13 +459,45 @@ export class ProbeSchedulingFleetMetrics {
    * throws: with Valkey unreachable, this replica's view alone.
    */
   public async read(): Promise<ProbeSchedulingFleetView> {
+    const read: {
+      snapshots: Array<ProbeSchedulingMetricsSnapshot>;
+      fleetWide: boolean;
+    } = await this.readSnapshots();
+
+    return aggregateProbeScheduling(read.snapshots, read.fleetWide);
+  }
+
+  /*
+   * Which App replicas are in an episode of refusing the probes most of
+   * their work, by name (see the comment at the top), with this replica's
+   * taken live. Null when Valkey cannot be read: one replica's view says
+   * nothing of the others. Never throws.
+   */
+  public async readWorkRefusals(): Promise<ProbeWorkRefusals | null> {
+    const read: {
+      snapshots: Array<ProbeSchedulingMetricsSnapshot>;
+      fleetWide: boolean;
+    } = await this.readSnapshots();
+
+    return read.fleetWide ? getWorkRefusals(read.snapshots) : null;
+  }
+
+  /*
+   * This replica's view, live, and every other replica's written in the
+   * last STALE_AFTER_MS; this replica's alone when Valkey cannot be read
+   * (fleetWide: false). Never throws.
+   */
+  private async readSnapshots(): Promise<{
+    snapshots: Array<ProbeSchedulingMetricsSnapshot>;
+    fleetWide: boolean;
+  }> {
     const own: ProbeSchedulingMetricsSnapshot = this.metrics.snapshot();
 
     try {
       const client: ProbeSchedulingFleetClient | null = this.client();
 
       if (!client) {
-        return aggregateProbeScheduling([own], false);
+        return { snapshots: [own], fleetWide: false };
       }
 
       const written: Record<string, string> =
@@ -381,13 +537,13 @@ export class ProbeSchedulingFleetMetrics {
           });
       }
 
-      return aggregateProbeScheduling(snapshots, true);
+      return { snapshots: snapshots, fleetWide: true };
     } catch (error) {
       logger.debug(
         "Could not read the App replicas' probe scheduling metrics.",
       );
       logger.debug(error);
-      return aggregateProbeScheduling([own], false);
+      return { snapshots: [own], fleetWide: false };
     }
   }
 }

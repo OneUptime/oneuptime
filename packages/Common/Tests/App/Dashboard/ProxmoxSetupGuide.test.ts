@@ -285,6 +285,41 @@ const composeVariables: (serviceName: string) => Map<string, string | null> = (
   return variables;
 };
 
+/*
+ * The containers' names the compose file reads from .env, with their
+ * defaults: each service runs as `container_name: ${NAME:-default}`, so a
+ * second cluster's agent on the same machine runs under names of its own
+ * (#11434).
+ */
+const containerNameVariables: () => Map<string, string> = (): Map<
+  string,
+  string
+> => {
+  const variables: Map<string, string> = new Map();
+  for (const service of Object.values(
+    composeFile()["services"] as Record<string, Record<string, string>>,
+  )) {
+    const match: RegExpMatchArray | null = (
+      service["container_name"] || ""
+    ).match(/^\$\{([A-Z0-9_]+):-([^}]+)\}$/);
+    if (!match) {
+      throw new Error(
+        `A container whose name is not read from .env: ${service["container_name"]}`,
+      );
+    }
+    variables.set(match[1]!, match[2]!);
+  }
+  return variables;
+};
+
+// The container a service of the compose file runs as, for a first agent.
+const containerOf: (serviceName: string) => string = (
+  serviceName: string,
+): string => {
+  const name: string = composeFile()["services"][serviceName]["container_name"];
+  return name.replace(/^\$\{[A-Z0-9_]+:-([^}]+)\}$/, "$1");
+};
+
 // The rows of the guide's environment variable table.
 const envTableRows: (
   guide: SetupGuideContent,
@@ -528,7 +563,7 @@ describe.each(AGENT_METHODS)(
       }
     });
 
-    test("has Advanced topics for settings, exporter, data, node failover, config, logs, labels, AI and upgrades", () => {
+    test("has Advanced topics for settings, exporter, data, node failover, config, logs, labels, AI, several clusters and upgrades", () => {
       expect(topicTitles(guide.advanced)).toEqual([
         "Environment variables",
         "Use your own prometheus-pve-exporter",
@@ -538,6 +573,7 @@ describe.each(AGENT_METHODS)(
         "Ship Proxmox service logs",
         "Tag the cluster with project labels",
         "OneUptime AI agent",
+        "Monitoring several clusters",
         "Upgrade or uninstall the agent",
       ]);
     });
@@ -765,7 +801,7 @@ describe("the install script", () => {
       [
         `curl -fsSL ${SERVED} -o install.sh`,
         `ONEUPTIME_URL=${URL} \\`,
-        `  ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} \\`,
+        `  ONEUPTIME_INGESTION_KEY=${KEY} \\`,
         "  bash install.sh",
       ].join("\n"),
     );
@@ -787,9 +823,7 @@ describe("the install script", () => {
       apiKey: "key with space",
       hasApiKey: true,
     });
-    expect(command).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY='key with space'",
-    );
+    expect(command).toContain("ONEUPTIME_INGESTION_KEY='key with space'");
   });
 
   test("never puts the placeholder key into the script's environment", () => {
@@ -811,7 +845,7 @@ describe("the install script", () => {
       hasApiKey: true,
     });
     expect(command).not.toContain("ONEUPTIME_URL=");
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
   });
 
   test("before a key is picked, says the script asks for the URL and key", () => {
@@ -982,7 +1016,7 @@ describe("the Docker Compose install", () => {
     expect(envFileOf(guide)).toBe(
       [
         `ONEUPTIME_URL=${URL}`,
-        `ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`,
+        `ONEUPTIME_INGESTION_KEY=${KEY}`,
         `PROXMOX_CLUSTER_NAME=${PROXMOX_EXAMPLE_CLUSTER_NAME}`,
         "PVE_HOST=192.168.1.10",
         `PVE_NODES=${PROXMOX_EXAMPLE_NODES}`,
@@ -996,7 +1030,7 @@ describe("the Docker Compose install", () => {
   test("shows the placeholder, and where to pick a key, until one is picked", () => {
     const noKey: SetupGuideContent = noKeyGuideFor("docker-compose");
     expect(envFileOf(noKey)).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(installStep(noKey)).toContain("Pick an ingestion key in step 1");
     expect(install).not.toContain("Pick an ingestion key in step 1");
@@ -1041,11 +1075,9 @@ describe("the Docker Compose install", () => {
     expect(withKey).toMatch(/ONEUPTIME_URL=http/);
     expect(withKey).toContain("PROXMOX_CLUSTER_NAME=my-proxmox-cluster");
     expect(withKey).toContain("docker compose up -d");
-    expect(withKey).not.toContain("<YOUR_API_KEY>");
+    expect(withKey).not.toContain("<YOUR_INGESTION_KEY>");
     expect(
-      withKey.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      withKey.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
 
     const byDefault: string = getSetupGuideMarkdown(
@@ -1055,9 +1087,7 @@ describe("the Docker Compose install", () => {
       }),
     );
     expect(
-      byDefault.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      byDefault.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
   });
 });
@@ -1549,7 +1579,7 @@ describe("drift guards against agents/ProxmoxAgent", () => {
       const failover: Record<string, any> =
         compose["services"]["pve-api-failover"];
 
-      expect(failover["container_name"]).toBe(PROXMOX_FAILOVER_CONTAINER);
+      expect(containerOf("pve-api-failover")).toBe(PROXMOX_FAILOVER_CONTAINER);
       expect(collector["volumes"]).toContain(
         "pve-api-target:/etc/oneuptime/pve-api:ro",
       );
@@ -1615,12 +1645,19 @@ describe("drift guards against agents/ProxmoxAgent", () => {
     });
   });
 
-  test("the environment table documents exactly what the collector and the bundled exporter read", () => {
+  test("the environment table documents exactly what the collector and the bundled exporter read, and every container's name", () => {
+    expect(Array.from(containerNameVariables().keys()).sort()).toEqual([
+      "PROXMOX_AGENT_CONTAINER_NAME",
+      "PROXMOX_AI_AGENT_CONTAINER_NAME",
+      "PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME",
+      "PROXMOX_PVE_EXPORTER_CONTAINER_NAME",
+    ]);
     const expected: Set<string> = new Set([
       ...Array.from(composeVariables(PROXMOX_AGENT_CONTAINER).keys()),
       ...Array.from(composeVariables("pve-exporter").keys()),
       // Read by Docker Compose itself, to pick the bundled exporter.
       "COMPOSE_PROFILES",
+      ...Array.from(containerNameVariables().keys()),
     ]);
     for (const method of AGENT_METHODS) {
       expect(Array.from(envTableRows(guideFor(method)).keys()).sort()).toEqual(
@@ -1633,6 +1670,7 @@ describe("drift guards against agents/ProxmoxAgent", () => {
     const variables: Map<string, string | null> = new Map([
       ...Array.from(composeVariables(PROXMOX_AGENT_CONTAINER)),
       ...Array.from(composeVariables("pve-exporter")),
+      ...Array.from(containerNameVariables()),
     ]);
     const rows: Map<string, { required: string; description: string }> =
       envTableRows(guideFor("docker-compose"));
@@ -1649,7 +1687,8 @@ describe("drift guards against agents/ProxmoxAgent", () => {
         checked++;
       }
     }
-    expect(checked).toBe(3);
+    // Three settings', and the four containers' names.
+    expect(checked).toBe(7);
   });
 
   test("the .env block sets only variables the agent reads", () => {
@@ -1674,9 +1713,7 @@ describe("drift guards against agents/ProxmoxAgent", () => {
     expect(compose["services"]["pve-exporter"]["profiles"]).toEqual([
       "pve-exporter",
     ]);
-    expect(compose["services"]["pve-exporter"]["container_name"]).toBe(
-      PROXMOX_EXPORTER_CONTAINER,
-    );
+    expect(containerOf("pve-exporter")).toBe(PROXMOX_EXPORTER_CONTAINER);
     // It splits user@realm!tokenname itself, so .env holds the id whole.
     expect(readAgentFile("docker-compose.yml")).toContain(
       'PVE_USER="$${PVE_API_TOKEN_ID%%!*}" PVE_TOKEN_NAME="$${PVE_API_TOKEN_ID##*!}"',
@@ -1710,7 +1747,7 @@ describe("drift guards against agents/ProxmoxAgent", () => {
 
   test("the install script recreates the containers, so a re-run starts the new config", () => {
     expect(readAgentFile("install.sh")).toMatch(
-      /^docker compose up -d --force-recreate$/m,
+      /^if ! docker compose up -d --force-recreate; then$/m,
     );
   });
 
@@ -1756,7 +1793,7 @@ describe("drift guards against agents/ProxmoxAgent", () => {
 
   test("the install script honours a preset URL and key, which prefilling relies on", () => {
     const script: string = readAgentFile("install.sh");
-    for (const name of ["ONEUPTIME_URL", "ONEUPTIME_TELEMETRY_INGESTION_KEY"]) {
+    for (const name of ["ONEUPTIME_URL", "ONEUPTIME_INGESTION_KEY"]) {
       expect(script).toMatch(
         new RegExp(`if \\[ -z "\\$${name}" \\]; then\\s*\\n\\s*read -rp`),
       );
@@ -1802,11 +1839,10 @@ describe("drift guards against agents/ProxmoxAgent", () => {
   });
 
   test("the containers the guide names are the compose file's", () => {
-    const containers: Array<string> = Object.values(
-      composeFile()["services"] as Record<string, Record<string, string>>,
-    ).map((service: Record<string, string>): string => {
-      return service["container_name"]!;
-    });
+    // A first agent's: the default of each name .env may set.
+    const containers: Array<string> = Array.from(
+      containerNameVariables().values(),
+    );
     expect(containers.sort()).toEqual(
       [
         PROXMOX_AGENT_CONTAINER,

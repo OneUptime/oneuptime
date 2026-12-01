@@ -3,7 +3,7 @@
 Demander à l'IA est le chat de OneUptime sur les données de votre projet. Interrogez-le sur les logs, les traces, les métriques, les exceptions, les incidents, les alertes, les moniteurs, l'astreinte, les pages de statut, les SLO, les runbooks ou les flux de travail : il interroge votre projet en direct, appuie chaque affirmation sur une citation et, quand vous l'y autorisez, agit pour vous.
 
 :::cards
-- [Ouvrir Demander à l'IA](#ouvrir-demander-à-lia): Depuis l'en-tête, le clavier, un graphique ou le menu des produits.
+- [Ouvrir Demander à l'IA](#ouvrir-demander-à-lia): Depuis l'en-tête, le clavier, un graphique ou un lien de conversation.
 - [Ce qu'il voit](#ce-quil-voit): Les données qu'il lit pour vous répondre.
 - [Actions et modes d'autorisation](#actions-et-modes-dautorisation): Choisissez s'il peut agir, et quand il demande d'abord.
 - [Les actions sont faites en votre nom](#les-actions-sont-faites-en-votre-nom): Vos autorisations, votre nom sur chaque changement.
@@ -39,7 +39,7 @@ Une réponse à « comment faire » se termine par un bouton qui ouvre la page d
 | N'importe quelle page | Cliquez sur **Demander à l'IA** dans l'en-tête, ou appuyez sur `Ctrl` + `I` (`Cmd` + `I` sur un Mac). Pendant que vous tapez dans un champ de texte ou un éditeur, ces touches restent le raccourci italique de l'éditeur. |
 | La palette de commandes | Appuyez sur `Ctrl` + `K` (`Cmd` + `K` sur un Mac) et choisissez **Demander à l'IA**. |
 | Un motif d'erreur des logs, ou les constats d'un graphique | Cliquez sur **Expliquer avec l'IA** : Demander à l'IA s'ouvre avec les éléments comme une question que vous pouvez modifier avant de l'envoyer. |
-| Le menu des produits | Ouvrez **Produits → IA → Demander à l'IA**. Demander à l'IA s'ouvre à côté de la page où vous étiez. Chaque conversation a sa propre adresse : vous pouvez la mettre en favori et y revenir. |
+| Un lien de conversation | Ouvrez une adresse de conversation enregistrée (`/ai/chat`). Demander à l'IA s'ouvre à côté de la page où vous étiez. Chaque conversation a sa propre adresse : vous pouvez la mettre en favori et y revenir. |
 
 Demander à l'IA s'ouvre sur le côté de la fenêtre, et la page lui fait de la place : rien n'est caché derrière, vous pouvez donc continuer à travailler sur la page, passer à d'autres pages et poser une nouvelle question. Faites glisser son bord pour l'élargir ou le rétrécir. Appuyez sur `Esc` à l'intérieur, ou cliquez à nouveau sur **Demander à l'IA**, pour rendre toute la fenêtre à la page. Quand il est ouvert, `Ctrl` + `I` (`Cmd` + `I` sur un Mac) passe de la page à la zone de saisie, et le ferme depuis celle-ci. La conversation reste où vous l'avez laissée : rouvrez Demander à l'IA pour la poursuivre. Si vous le fermez pendant qu'il répond encore, un rappel dans le coin indique quand la réponse est prête, et l'ouvre. Sur une tablette ou un téléphone, où il n'y a pas de place pour les deux, il s'ouvre par-dessus la page, et occupe tout l'écran sur un téléphone.
 
@@ -106,7 +106,7 @@ Ce que Demander à l'IA peut faire quand un mode le permet :
 - Proposer un changement de code : committer sur une nouvelle branche d'un dépôt sur GitHub, GitLab, Forgejo ou Gitea et ouvrir une pull request (une demande de fusion sur GitLab). Voir [Changements de code](#changements-de-code).
 - Une pull request que Demander à l'IA ouvre n'est lue dans OneUptime que par ceux qui peuvent lire chaque incident ou alerte privés qu'elle contient : celui sur lequel on l'a interrogé, chacun de ceux qu'il a ouverts dans le chat et celui d'une liste dont la pull request cite le titre. La pull request elle-même est lue par toute personne ayant accès au dépôt.
 
-Demandez un incident quand des utilisateurs sont touchés, et une alerte quand quelque chose demande d'abord l'attention de votre équipe, comme la mémoire d'un hôte qui ne cesse de grimper. L'un comme l'autre est créé une fois et ne surveille rien : pour être alerté chaque fois que la mémoire d'un hôte dépasse 75 %, créez un [moniteur d'hôte](/docs/monitor/host-monitor#modèles-dalerte-prêts-à-lemploi) à partir de son modèle de mémoire, avec 75 % comme seuil. Demander à l'IA met en place des moniteurs de site web et d'API, et les moniteurs recommandés pour un service (voir [Tout mettre en place](#tout-mettre-en-place)). Quand on lui en demande d'un autre type, il le dit, vérifie la valeur actuelle et propose de lever une alerte si elle est déjà dépassée.
+Demandez un incident quand des utilisateurs sont touchés, et une alerte quand quelque chose demande d'abord l'attention de votre équipe, comme la mémoire d'un hôte qui ne cesse de grimper. L'un comme l'autre est créé une fois et ne surveille rien : pour être alerté chaque fois que la mémoire d'un hôte dépasse 75 %, créez un [moniteur d'hôte](/docs/monitor/host-monitor#modèles-dalerte-prêts-à-lemploi) à partir de son modèle de mémoire, avec 75 % comme seuil. Demander à l'IA met en place des moniteurs de site web et d'API, des moniteurs de certificat SSL, de port TCP, de ping, de métriques et de journaux, ainsi que les moniteurs recommandés pour un service (voir [Tout mettre en place](#tout-mettre-en-place)). Quand on lui en demande d'un autre type, il le dit, vérifie la valeur actuelle et propose de lever une alerte si elle est déjà dépassée.
 
 ## Les actions sont faites en votre nom
 

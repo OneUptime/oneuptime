@@ -145,10 +145,16 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
       "Create On-Call Policy is three rows - Name, Who gets paged first? and the folded description and labels - and a fourth only for a project's first policy: the switch 'Page this policy for every new incident and alert', without which that policy pages nobody (EveryNewEventRules). A step of its own for one switch would make the first policy the longest to create; OnCallPolicyCreateFormGuard pins the shape.",
   },
   {
-    file: `${DASHBOARD}/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm.tsx`,
-    form: "ModelForm: Layer Configuration",
+    file: `${DASHBOARD}/Pages/OnCallDuty/IncomingCallPolicy/Settings.tsx`,
+    form: "CardModelDetail: Incoming Call Policy > Messages",
     reason:
-      "Not a dialog: the inline editor at the bottom of an expanded layer card, already split into three titled sections (Layer details, Rotation schedule, Active hours) with one Save, under the rotation preview it updates.",
+      "Three short voice messages (greeting, no answer, no one available) edited together, with the optional greeting language folded under Advanced (defaults to English). A step for the single folded language dropdown would split one message-editing dialog behind a Next.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/VMware/Settings/HealthRules.tsx`,
+    form: "CardModelDetail: vmware-health-rules-vm-swapping",
+    reason:
+      "Three related VM memory swapping thresholds (Swapping Out, Reading Back, Swapped Earlier) edited together, with the evaluation duration (For At Least) folded below them like the sibling health rule cards on this page.",
   },
   {
     file: `${DASHBOARD}/Components/Workspace/NotificationRuleForm/NotificationRuleForm.tsx`,
@@ -363,7 +369,7 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     file: `${DASHBOARD}/Pages/Global/UserProfile/Index.tsx`,
     form: "CardModelDetail: User Profile > Basic Info",
     reason:
-      "The edit dialog of a person's own Basic Info card, one page: the email, the name, the time zone and the language the card lists - four short fields, two of them pickers. Someone who opens Edit User came to change one of them; as steps they would first have to find which, and the time zone and the language, read together on the card, would sit apart.",
+      "The edit dialog of a person's own Basic Info card, one page: the email, the name, the time zone, the time format and the language the card lists - five short fields, three of them pickers. Someone who opens Edit User came to change one of them; as steps they would first have to find which, and the time zone, the time format and the language, read together on the card, would sit apart.",
   },
 ];
 
@@ -395,6 +401,12 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
     form: "BasicForm: public-form",
     reason:
       "A public form whose questions are the customer's own design in Forms (an incident report or a maintenance request: title, description, their custom fields, the submitter's details, a CAPTCHA). Someone reporting an outage fills it in one go, in two columns on a wide screen; a Next before the submitter's details and the CAPTCHA would only slow that down.",
+  },
+  {
+    file: "packages/App/FeatureSet/Accounts/src/Components/FormFollowUp/FormFollowUpView.tsx",
+    form: "BasicForm: form-request-reply",
+    reason:
+      "The reply box under a request's conversation, built by the public form's own builder from the questions the server checks a reply with (getFormFollowUpReplyFields, buildPublicFormFields): a message and its files, two fields under the messages they answer. A Next between writing and attaching would split one message in two.",
   },
   {
     file: `${DASHBOARD}/Components/FormBuilder/Builder/FormPreviewModal.tsx`,
@@ -1511,19 +1523,21 @@ describe("the project's forms", () => {
       }),
       // A Metric SLO's metric has a step of its own (#8445).
     ).toEqual(["measures", "metric", "objective"]);
-    expect(countFormRows(sloForm)).toBe(12);
+    expect(countFormRows(sloForm)).toBe(14);
 
     /*
-     * What it measures, with a request SLO's optional filter (#8444), then
-     * the objective. A Metric SLO's metric (#8445) is the five rows more:
-     * getSloMetricFields builds them with the step it is handed, which this
-     * scan reads as none, so it counts them in the form, not on a step -
-     * App/Tests/Dashboard/SloCreateForm counts that step from the fields.
+     * What it measures, with optional inline monitors for monitor uptime SLOs
+     * and a request SLO's optional filter (#8444), then the objective (with
+     * optional on-call policies). A Metric SLO's metric (#8445) is the five
+     * rows more: getSloMetricFields builds them with the step it is handed,
+     * which this scan reads as none, so it counts them in the form, not on a
+     * step - App/Tests/Dashboard/SloCreateForm counts that step from the
+     * fields.
      */
     for (const [stepId, rows] of [
-      ["measures", 4],
+      ["measures", 5],
       ["metric", 0],
-      ["objective", 3],
+      ["objective", 4],
     ] as Array<[string, number]>) {
       expect({
         step: stepId,
@@ -1545,6 +1559,7 @@ describe("the project's forms", () => {
         }),
     ).toEqual([
       "sliType",
+      "monitors",
       "services",
       "latencyThresholdInMilliseconds",
       "requestFilter",
@@ -1560,7 +1575,7 @@ describe("the project's forms", () => {
         .map((candidate: FormFieldFacts): string => {
           return candidate.key;
         }),
-    ).toEqual(["name", "targetPercentage"]);
+    ).toEqual(["name", "targetPercentage", "onCallDutyPolicies"]);
     expect(
       sloForm.fields
         .filter((candidate: FormFieldFacts): boolean => {

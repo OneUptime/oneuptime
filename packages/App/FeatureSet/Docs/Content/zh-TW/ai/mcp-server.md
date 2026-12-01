@@ -41,7 +41,7 @@ flowchart TB
 - **排定維護**：建立和管理維護事件。
 - **遙測**：查詢日誌、指標、追蹤、例外、監測器日誌、安全性事件等，唯讀。
 
-有針對 60 種記錄的建立、取得、列出、更新、刪除和計數工具，有針對 9 種遙測的列出和計數工具，還有專為事件應變打造的工具。像事件與警示之間的關聯這樣、建立後沒有任何欄位可以變更的記錄類型，沒有更新工具。唯讀工具帶有 `readOnlyHint`，每個會變更內容的工具都帶有 `destructiveHint`，因此用戶端可以自行執行唯讀呼叫，並在做出任何變更之前詢問您。`openWorldHint` 標示那些會觸及您的專案之外的工具：公開狀態頁工具；會顯示在狀態頁上並傳送給其訂閱者的變更，例如新事件、事件狀態的變化或公開備註；透過電子郵件寄給尚不必是專案成員之人的邀請；以及建立或變更監測器、資料儲存或 BI 工具的工具，因為之後 OneUptime 會存取您提供的位址。失敗的工具呼叫會以工具結果（`isError: true`）傳回，其中包含 `statusCode`、詳細資料和建議，而不是以 MCP 通訊協定錯誤傳回，因此代理程式可以讀取失敗原因並自行修正。
+有針對 66 種記錄的建立、取得、列出、更新、刪除和計數工具，有針對 9 種遙測的列出和計數工具，還有專為事件應變打造的工具。像事件與警示之間的關聯這樣、建立後沒有任何欄位可以變更的記錄類型，沒有更新工具。唯讀工具帶有 `readOnlyHint`，每個會變更內容的工具都帶有 `destructiveHint`，因此用戶端可以自行執行唯讀呼叫，並在做出任何變更之前詢問您。`openWorldHint` 標示那些會觸及您的專案之外的工具：公開狀態頁工具；會顯示在狀態頁上並傳送給其訂閱者的變更，例如新事件、事件狀態的變化或公開備註；透過電子郵件寄給尚不必是專案成員之人的邀請；以及建立或變更監測器、資料儲存或 BI 工具的工具，因為之後 OneUptime 會存取您提供的位址。失敗的工具呼叫會以工具結果（`isError: true`）傳回，其中包含 `statusCode`、詳細資料和建議，而不是以 MCP 通訊協定錯誤傳回，因此代理程式可以讀取失敗原因並自行修正。 預設情況下，`tools/list` 會回傳精選的 `core` 工具集（少於 60 個工具），讓 IDE 用戶端維持在工具數量限制內；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可選擇要列出的工具分組。日期與顏色欄位除類型化物件外，也接受純 ISO-8601 字串（`"2026-07-04T00:00:00Z"`）與十六進位顏色（`"#ff0000"`）。
 
 ## 開始之前
 
@@ -88,7 +88,7 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
 
 任何其他支援 MCP 授權的用戶端都以相同方式運作：把位址交給它，它會自行探索其餘的一切。通訊協定請參閱 [登入（OAuth 2.1）](#登入oauth-21)。
 
-儀表板中也有這些步驟，並已填好您執行個體的位址：**專案設定 → 人工智慧 → MCP 伺服器**。此外，在任何資源（監測器、事件、狀態頁等）中，展開其側邊選單中的 **開發者** 並選擇 **AI 助理**：該頁面也會建議包含該資源及其 ID 的提示詞，讓助理能立即找到它。對於 MCP 伺服器還沒有工具的資源（例如工作流程），該頁面會說明能執行命令的助理如何改用 REST API 來處理它。
+儀表板中也有這些步驟，並已填好您執行個體的位址：**專案設定 → 人工智慧 → MCP 伺服器**。此外，在任何資源（監測器、事件、狀態頁等）中，展開其側邊選單中的 **開發者** 並選擇 **AI 助理**：該頁面也會建議包含該資源及其 ID 的提示詞，讓助理能立即找到它。對於 MCP 伺服器還沒有工具的資源（例如監測器群組），該頁面會說明能執行命令的助理如何改用 REST API 來處理它。
 
 ## 使用 OneUptime 登入
 
@@ -251,6 +251,8 @@ MCP 伺服器有三種運作方式。
 - **`oneuptime_help`**：關於 OneUptime MCP 工具的說明和指引
 - **`oneuptime_list_resources`**：資源以及每種資源可以做什麼
 - **`oneuptime_describe_resource`**：資源的欄位，以及如何依欄位篩選、排序和選取
+- **`search_docs`**：搜尋 OneUptime 內建文件
+- **`read_docs`**：以完整 Markdown 讀取文件頁面
 - **`get_public_status_page_overview`**：公開狀態頁的概覽
 - **`get_public_status_page_incidents`**：公開狀態頁的事件
 - **`get_public_status_page_scheduled_maintenance`**：它的維護事件
@@ -269,7 +271,7 @@ MCP 伺服器有三種運作方式。
 }
 ```
 
-狀態頁的擁有者可以為該頁面關閉 MCP 存取：在狀態頁側邊選單的 **進階** 區段中開啟 **MCP**，然後關閉 **啟用 MCP 伺服器**。開關一經切換就會儲存。MCP 存取預設為開啟。關閉期間，四個 `get_public_status_page_*` 工具會對該狀態頁傳回錯誤；狀態頁網站、其 RSS 摘要和公開 JSON API 不受影響，需要登入的狀態頁工具（`get_status_page`、`list_status_pages` 等）在該頁面所屬的專案中仍可使用。
+狀態頁的擁有者可以為該頁面關閉 MCP 存取：在狀態頁側邊選單的 **進階** 區段中開啟 **分享與報告**，開啟 **MCP** 分頁，然後關閉 **啟用 MCP 伺服器**。開關一經切換就會儲存。MCP 存取預設為開啟。關閉期間，四個 `get_public_status_page_*` 工具會對該狀態頁傳回錯誤；狀態頁網站、其 RSS 摘要和公開 JSON API 不受影響，需要登入的狀態頁工具（`get_status_page`、`list_status_pages` 等）在該頁面所屬的專案中仍可使用。
 
 ### 登入（OAuth 2.1）
 
@@ -336,6 +338,8 @@ curl https://oneuptime.com/mcp/tools
 典型的流程：`list_incidents` → `acknowledge_incident` → 用 `list_logs` 調查 → `add_incident_note`（公開） → `resolve_incident`。
 
 **`oneuptime_whoami`** 工具會傳回您的認證所屬的專案（其 ID 和名稱）。對於已登入的用戶端，它還會說明以誰的身分登入以及是否可以進行變更。這是代理程式了解自身處境的理想首次呼叫，而且由於建立工具會從認證中取得 `projectId`，代理程式永遠不必傳遞專案 ID。
+
+**`get_setup_health`** 工具會檢查專案中設定錯誤或缺少的項目（未設定值班原則的監測器、未驗證的通知方式、已中斷連線的探測器、無監測器的狀態頁），並回傳每項發現的建議修正方式。它不會更改任何內容。
 
 **`get_data_table_freshness`** 工具在代理使用資料之前，告訴它 Data Observability 監視的某張表是否新鮮：依表本身的節奏判斷是新鮮還是延遲、最後一次變更的時間、未關閉的警示，以及寫入該表的每條管線最近一次執行的結果。`table` 傳入 `schema.table`、僅表名或其 ID。它不做任何變更。
 
@@ -527,8 +531,10 @@ MCP 伺服器是無狀態的：它既不核發也不追蹤工作階段 ID，因�
 | 警示 | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | 狀態頁 | Status Page, Status Page Announcement |
 | 排定維護 | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| 團隊和待命 | Team, On-Call Policy |
+| 團隊和待命 | Team, On-Call Policy, On-Call Schedule |
 | 標籤 | Label |
+| 服務、SLO 與主機 | Service, Service Level Objective, Host |
+| 工作流程與運行手冊 | Workflow, Runbook |
 | 安全性 | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | 資料安全 | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | 資料可觀測性 | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

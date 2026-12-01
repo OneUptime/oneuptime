@@ -50,6 +50,7 @@ const {
   readNginxConf,
   readTemplate,
 } = require("./NginxConfigParser");
+const { reservePorts } = require("./ReservePorts");
 
 const template = readTemplate();
 const nginxConf = readNginxConf();
@@ -135,7 +136,7 @@ const bashSkipReason = isOnPath("bash", ["-c", "exit 0"])
  * Live runs need the shipped image's nginx or newer: the config uses
  * `http2 on;`, which nginx before 1.25.1 refuses.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 const nginxSkipReason = (() => {
   if (scriptSkipReason) {
@@ -327,7 +328,15 @@ function renderModelled(host, listens, overrides = {}) {
   const source = template
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
+      "",
+    )
+    .replace(
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
+      "",
+    )
+    .replace(
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
       "",
     );
   const result = spawnSync(
@@ -965,21 +974,6 @@ function startApp() {
   });
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-
-      probe.close(() => {
-        resolve(port);
-      });
-    });
-  });
-}
-
 function wait(milliseconds) {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
@@ -1057,8 +1051,7 @@ async function expectSignUpPaths(host, cases) {
     fs.mkdirSync(path.join(prefix, "logs"));
     fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
 
-    const httpPort = await freePort();
-    const tlsPort = await freePort();
+    const [httpPort, tlsPort] = await reservePorts(2);
 
     // Rendered by the real script, then moved onto free loopback ports.
     const rendered = runScript(

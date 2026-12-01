@@ -275,10 +275,15 @@ jest.mock("../../FeatureSet/BrowserRecorder/Manifest", () => {
   return {
     __esModule: true,
     ARTIFACT_CONTENT_TYPE: "application/javascript",
+    IMMUTABLE_RECORDER_CACHE_CONTROL: "public, max-age=31536000, immutable",
     LOADER_CACHE_CONTROL: "public, max-age=300",
     RECORDER_CACHE_CONTROL: "no-store",
     getArtifactFilePath: jest.fn(),
+    getImmutableRecorderPath: jest.fn(),
     getLatestRecorderPath: jest.fn(),
+    getRecorderContentHash: jest.fn((): string | null => {
+      return null;
+    }),
     getRecorderVersion: jest.fn((): string | null => {
       return "latest";
     }),
@@ -294,6 +299,8 @@ import SessionReplayGateCache from "Common/Server/Utils/SessionReplay/SessionRep
 import SessionReplayTargeting from "Common/Server/Utils/SessionReplay/SessionReplayTargeting";
 import SessionReplayUsage from "Common/Server/Utils/SessionReplay/SessionReplayUsage";
 import {
+  getImmutableRecorderPath,
+  getRecorderContentHash,
   getRecorderIntegrity,
   getRecorderVersion,
 } from "../../FeatureSet/BrowserRecorder/Manifest";
@@ -320,6 +327,10 @@ const getRecorderVersionMock: MockedFn =
   getRecorderVersion as unknown as MockedFn;
 const getRecorderIntegrityMock: MockedFn =
   getRecorderIntegrity as unknown as MockedFn;
+const getRecorderContentHashMock: MockedFn =
+  getRecorderContentHash as unknown as MockedFn;
+const getImmutableRecorderPathMock: MockedFn =
+  getImmutableRecorderPath as unknown as MockedFn;
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const RUM_APPLICATION_ID: ObjectID = ObjectID.generate();
@@ -1369,5 +1380,94 @@ describe("GET /session-replay/v1/config pageRules and readableEventPropertyKeys"
 
     expect(body["enabled"]).toBe(false);
     expect(body["readableEventPropertyKeys"]).toBeUndefined();
+  });
+});
+
+describe("immutable content-hashed recorder artifact delivery", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getRecorderVersionMock.mockReturnValue(LATEST_RECORDER_VERSION);
+    getRecorderIntegrityMock.mockReturnValue(RECORDER_INTEGRITY);
+    getRecorderContentHashMock.mockReturnValue("AbCdEf0123456789");
+    consumeTargetMock.mockResolvedValue(false as never);
+    updateLastSeenMock.mockResolvedValue(undefined as never);
+    bytesUsedTodayMock.mockResolvedValue(0 as never);
+    bytesUsedThisMonthMock.mockResolvedValue(0 as never);
+  });
+
+  test("advertises recorderArtifactHash in /config for dom clients", async () => {
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+
+    const body: JSONObject = await callConfigRoute(
+      buildRequest(),
+      buildResponse(),
+    );
+
+    expect(body["recorderArtifactHash"]).toBe("AbCdEf0123456789");
+  });
+
+  test("serves /session-replay/latest/recorder.:hash.js with 1-year immutable caching when hash matches and 404 no-store when mismatched", () => {
+    const handlers: Array<unknown> =
+      registeredGetHandlers["/session-replay/latest/recorder.:hash.js"] || [];
+    const handler: (req: ExpressRequest, res: ExpressResponse) => void =
+      handlers[handlers.length - 1] as (
+        req: ExpressRequest,
+        res: ExpressResponse,
+      ) => void;
+
+    expect(typeof handler).toBe("function");
+
+    /* Matching hash -> 200 with public, max-age=31536000, immutable. */
+    getImmutableRecorderPathMock.mockReturnValue("/tmp/recorder.js");
+    const headers: Record<string, string> = {};
+    const sendFile: MockedFn = jest.fn();
+    const resMatch: {
+      setHeader: (k: string, v: string) => void;
+      sendFile: MockedFn;
+      status: MockedFn;
+      end: MockedFn;
+    } = {
+      setHeader: (k: string, v: string): void => {
+        headers[k] = v;
+      },
+      sendFile: sendFile,
+      status: jest.fn().mockReturnThis(),
+      end: jest.fn(),
+    };
+    handler(
+      { params: { hash: "AbCdEf0123456789" } } as unknown as ExpressRequest,
+      resMatch as unknown as ExpressResponse,
+    );
+    expect(sendFile).toHaveBeenCalledWith(
+      "/tmp/recorder.js",
+      expect.any(Function),
+    );
+    expect(headers["Cache-Control"]).toBe(
+      "public, max-age=31536000, immutable",
+    );
+
+    /* Mismatched hash -> 404 with no-store. */
+    getImmutableRecorderPathMock.mockReturnValue(null);
+    const missHeaders: Record<string, string> = {};
+    const endMiss: MockedFn = jest.fn();
+    const statusMiss: MockedFn = jest.fn(() => {
+      return { end: endMiss };
+    });
+    const resMiss: {
+      setHeader: (k: string, v: string) => void;
+      status: MockedFn;
+    } = {
+      setHeader: (k: string, v: string): void => {
+        missHeaders[k] = v;
+      },
+      status: statusMiss,
+    };
+    handler(
+      { params: { hash: "stalehash00000000" } } as unknown as ExpressRequest,
+      resMiss as unknown as ExpressResponse,
+    );
+    expect(statusMiss).toHaveBeenCalledWith(404);
+    expect(endMiss).toHaveBeenCalledTimes(1);
+    expect(missHeaders["Cache-Control"]).toBe("no-store");
   });
 });

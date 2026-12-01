@@ -20,11 +20,66 @@ import {
 } from "../../../../Types/Monitor/EvaluationSentence";
 import { translationKey } from "../../../../Types/Translator";
 
+export interface WindowSeriesSummary {
+  totalCount: number;
+  matchCount?: number | undefined;
+  matchMin?: number | undefined;
+  matchMax?: number | undefined;
+}
+
 /*
  * No @CaptureSpan here: each method compares values already in memory, in
  * microseconds, several times per monitor check. A span each said nothing.
  */
 export default class CompareCriteria {
+  private static readonly windowSeriesSummaries: WeakMap<
+    Array<number | boolean>,
+    WindowSeriesSummary
+  > = new WeakMap<Array<number | boolean>, WindowSeriesSummary>();
+
+  public static attachWindowSeriesSummary<T extends Array<number | boolean>>(
+    values: T,
+    summary: WindowSeriesSummary,
+  ): T {
+    CompareCriteria.windowSeriesSummaries.set(values, summary);
+    return values;
+  }
+
+  public static getWindowSeriesSummary(
+    values: Array<number | boolean>,
+  ): WindowSeriesSummary | undefined {
+    return CompareCriteria.windowSeriesSummaries.get(values);
+  }
+
+  /*
+   * Whether a value of a window is a reading: a number. A bucket with no
+   * value is none - a Min or Max of points that carry nothing to take it
+   * from, or a stale marker's before reads left markers out (#11647) - and
+   * JavaScript reads null as 0: `null < 1` is true, Math.min(null, 5) is 0,
+   * and an average counts it. So it is never compared; a window of none is
+   * no data. Infinity is a reading (a ratio over nothing), NaN is not.
+   */
+  public static isReading(value: unknown): value is number {
+    return typeof value === "number" && !Number.isNaN(value);
+  }
+
+  // The readings of a window, in their order (isReading).
+  public static getReadings(values: Array<number>): Array<number> {
+    const readings: Array<number> = values.filter(
+      (value: unknown): value is number => {
+        return CompareCriteria.isReading(value);
+      },
+    );
+
+    const summary: WindowSeriesSummary | undefined =
+      CompareCriteria.windowSeriesSummaries.get(values);
+    if (summary && readings.length === values.length) {
+      CompareCriteria.windowSeriesSummaries.set(readings, summary);
+    }
+
+    return readings;
+  }
+
   /*
    * Reduce an evaluation window to the value(s) a threshold is actually
    * compared against.
@@ -38,8 +93,9 @@ export default class CompareCriteria {
    * strictly rarer event and never the one they asked for.
    *
    * Returns a single-element array for the reducing aggregations so the
-   * caller compares against the aggregate, and the untouched window for
-   * the two set-quantifier types.
+   * caller compares against the aggregate, and the window's readings for
+   * the two set-quantifier types. A value that is no reading (isReading) is
+   * left out of both.
    */
   public static reduceWindow(data: {
     values: Array<number>;
@@ -47,7 +103,7 @@ export default class CompareCriteria {
     // Percentile only: which one. 95 when not given.
     percentile?: number | undefined;
   }): Array<number> {
-    const values: Array<number> = data.values;
+    const values: Array<number> = CompareCriteria.getReadings(data.values);
 
     if (values.length === 0) {
       return values;
@@ -73,10 +129,24 @@ export default class CompareCriteria {
             return a + b;
           }, 0),
         ];
-      case EvaluateOverTimeType.MaximumValue:
-        return [Math.max(...values)];
-      case EvaluateOverTimeType.MunimumValue:
-        return [Math.min(...values)];
+      case EvaluateOverTimeType.MaximumValue: {
+        let max: number = values[0]!;
+        for (let i: number = 1; i < values.length; i++) {
+          if (values[i]! > max) {
+            max = values[i]!;
+          }
+        }
+        return [max];
+      }
+      case EvaluateOverTimeType.MunimumValue: {
+        let min: number = values[0]!;
+        for (let i: number = 1; i < values.length; i++) {
+          if (values[i]! < min) {
+            min = values[i]!;
+          }
+        }
+        return [min];
+      }
       default:
         // AnyValue / AllValues quantify over the window itself.
         return values;
@@ -135,7 +205,9 @@ export default class CompareCriteria {
     predicate: (value: number) => boolean;
   }): boolean {
     if (!Array.isArray(data.value)) {
-      return data.predicate(data.value);
+      return (
+        CompareCriteria.isReading(data.value) && data.predicate(data.value)
+      );
     }
 
     const values: Array<number> = CompareCriteria.reduceWindow({
@@ -603,6 +675,22 @@ export default class CompareCriteria {
     }
 
     if (data.threshold === null || data.threshold === undefined) {
+      return null;
+    }
+
+    /*
+     * Only the readings are compared, and only they are quoted: a window
+     * that holds none is no data, whatever the threshold (isReading).
+     */
+    if (Array.isArray(data.value)) {
+      const readings: Array<number> = CompareCriteria.getReadings(data.value);
+
+      if (readings.length === 0) {
+        return null;
+      }
+
+      data = { ...data, value: readings };
+    } else if (!CompareCriteria.isReading(data.value)) {
       return null;
     }
 
@@ -1161,12 +1249,19 @@ export default class CompareCriteria {
       evaluationType: data.evaluationType,
       percentile: data.percentile,
     });
+    const seriesSummary: WindowSeriesSummary | undefined =
+      CompareCriteria.getWindowSeriesSummary(data.values);
+    const totalReadings: number = seriesSummary
+      ? seriesSummary.totalCount
+      : data.values.length;
+
     const matchingValues: Array<number> = reducedValues.filter(predicate);
-    const reportedValues: Array<number> =
+    const isAnyValueMatch: boolean =
       data.evaluationType === EvaluateOverTimeType.AnyValue &&
-      matchingValues.length > 0
-        ? matchingValues
-        : reducedValues;
+      matchingValues.length > 0;
+    const reportedValues: Array<number> = isAnyValueMatch
+      ? matchingValues
+      : reducedValues;
 
     // Avoid listing repeated readings or unbounded windows in notifications.
     let minimum: number = reportedValues[0]!;
@@ -1175,6 +1270,26 @@ export default class CompareCriteria {
       minimum = Math.min(minimum, value);
       maximum = Math.max(maximum, value);
     }
+
+    let reportedCount: number = isAnyValueMatch
+      ? matchingValues.length
+      : totalReadings;
+
+    if (
+      seriesSummary &&
+      isAnyValueMatch &&
+      seriesSummary.matchCount !== undefined &&
+      seriesSummary.matchCount > 0
+    ) {
+      reportedCount = seriesSummary.matchCount;
+      if (seriesSummary.matchMin !== undefined) {
+        minimum = seriesSummary.matchMin;
+      }
+      if (seriesSummary.matchMax !== undefined) {
+        maximum = seriesSummary.matchMax;
+      }
+    }
+
     const low: string = CompareCriteria.formatSingleValue(
       minimum,
       data.withUnit,
@@ -1204,14 +1319,14 @@ export default class CompareCriteria {
 
     if (data.isSeries && !isAggregated) {
       let readings: EvaluationSentence = translatableSentence("1 reading");
-      if (reportedValues.length < data.values.length) {
+      if (reportedCount < totalReadings) {
         readings = translatableSentence("{{count}} of {{total}} readings", {
-          count: String(reportedValues.length),
-          total: String(data.values.length),
+          count: String(reportedCount),
+          total: String(totalReadings),
         });
-      } else if (data.values.length > 1) {
+      } else if (totalReadings > 1) {
         readings = translatableSentence("all {{count}} readings", {
-          count: String(data.values.length),
+          count: String(totalReadings),
         });
       }
       observation =

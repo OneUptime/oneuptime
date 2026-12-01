@@ -84,7 +84,7 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
   return (
     <div
       id={SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}
-      className="mx-auto w-full max-w-5xl py-2 text-left sm:px-6"
+      className="mx-auto w-full max-w-5xl py-2 text-left sm:px-4 lg:px-2"
     >
       <div className="flex flex-col items-center text-center">
         <div
@@ -101,7 +101,7 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
           className="mt-1.5 max-w-xl text-sm leading-6 text-gray-500"
         >
           {translateString(
-            "Connect a SIEM, EDR / XDR, cloud security or identity product and OneUptime polls it on a schedule, importing each new alert, finding or log event as an OCSF security event.",
+            "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.",
           )}
         </p>
         <div className="mt-5">

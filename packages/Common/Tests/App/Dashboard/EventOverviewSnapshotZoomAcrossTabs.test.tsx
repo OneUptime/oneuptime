@@ -318,6 +318,21 @@ jest.mock(
     return stubModule("MonitorSummary");
   },
 );
+/*
+ * A form submission's follow-up, which reads its own route
+ * (FormFollowUpRecordCard.test.tsx draws it): nothing on these records.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FollowUp/FormFollowUpRecordCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Runbook/EntityRunbooks",
   () => {
@@ -690,6 +705,7 @@ async function chartSettled(): Promise<void> {
 async function renderSettled(pageCase: PageCase): Promise<RenderResult> {
   serve(pageCase);
   const rendered: RenderResult = pageCase.renderPage();
+  await openTab("Telemetry & AI");
   await chartSettled();
   return rendered;
 }
@@ -844,7 +860,8 @@ describe.each([
 
       for (const tabName of ["Metrics", "Logs", "Traces", "Exceptions"]) {
         await openTab(tabName);
-        const tabPanel: HTMLElement = screen.getByRole("tabpanel");
+        const tabPanels: Array<HTMLElement> = screen.getAllByRole("tabpanel");
+        const tabPanel: HTMLElement = tabPanels[tabPanels.length - 1]!;
         expect(
           within(tabPanel).getByTestId("metric-investigation-time-button"),
         ).toBeVisible();
@@ -965,6 +982,7 @@ describe.each([
       followLinkTo(SIBLING_EVENT_ID);
       fetchResultsMock.mockClear();
       rendered.rerender(pageCase.page());
+      await openTab("Telemetry & AI");
       await chartSettled();
 
       expect(chartWindow()).toBe(AROUND_START_TEXT);
@@ -977,6 +995,7 @@ describe.each([
       followLinkTo(EVENT_ID);
       fetchResultsMock.mockClear();
       rendered.rerender(pageCase.page());
+      await openTab("Telemetry & AI");
       await chartSettled();
 
       expect(chartWindow()).toBe(AROUND_START_TEXT);
@@ -1012,6 +1031,7 @@ describe.each([
     async function openTheCompanionCard(): Promise<void> {
       serve(pageCase);
       pageCase.renderPage();
+      await openTab("Telemetry & AI");
       await openTab("Metrics");
       await chartSettled();
       expect(chartWindow()).toBe(SNAPSHOT_TEXT);

@@ -368,6 +368,7 @@ describe("every sentence of the product puts an error in one way", () => {
     ).toEqual([
       "stored @packages/App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorTestVerdict.tsx",
       "ErrorSentence @packages/App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorWhoIsToldCard.tsx",
+      "ErrorSentence @packages/App/FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupWhoIsToldCard.tsx",
     ]);
 
     // Dozens of sentences, both ways in, and stored ones read where they are filled.

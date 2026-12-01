@@ -6,16 +6,24 @@
       "Välj ett eller flera, så lägger Hem upp dina första steg kring dem. Du kan ändra det senare.",
       "Veta när min webbplats eller mitt API ligger nere",
       "OneUptime kontrollerar den dygnet runt och säger till så fort den ligger nere.",
+      "Cirka 8 minuter",
       "Larma rätt person när något går sönder",
       "Den som har jour larmas, och larmet går vidare om ingen svarar.",
+      "Cirka 9 minuter",
       "Berätta för mina kunder med en statussida",
       "En offentlig sida visar dina kunder vad som fungerar, vad som ligger nere och vad som är planerat.",
+      "Cirka 6 minuter",
       "Se mina loggar, mätvärden och spår",
       "Din app skickar dem med OpenTelemetry, och här söker du i dem och får larm om dem.",
+      "Cirka 10 minuter",
       "Hålla koll på mina servrar, Kubernetes eller molnet",
       "Se hälsan för varje server, kluster och molnkonto på ett ställe.",
+      "Cirka 5 minuter",
       "Jag byter från ett annat verktyg",
       "Hämta scheman, eskaleringspolicyer och monitorer från verktyget du använder i dag.",
+      "Cirka 15 minuter",
+      "Fokusera menyn på dessa mål",
+      "Alla andra produkter finns kvar ett klick bort under ”Fler produkter” och Sök.",
       "2 steg att sätta upp",
       "·",
       "Cirka 8 minuter",
@@ -37,11 +45,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Jag tittar bara runt",
       "button: Fortsätt"
     ],
     "width": 950,
-    "height": 797
+    "height": 979
   },
   "home-goal-paging": {
     "text": [
@@ -50,16 +59,24 @@
       "Välj ett eller flera, så lägger Hem upp dina första steg kring dem. Du kan ändra det senare.",
       "Veta när min webbplats eller mitt API ligger nere",
       "OneUptime kontrollerar den dygnet runt och säger till så fort den ligger nere.",
+      "Cirka 8 minuter",
       "Larma rätt person när något går sönder",
       "Den som har jour larmas, och larmet går vidare om ingen svarar.",
+      "Cirka 9 minuter",
       "Berätta för mina kunder med en statussida",
       "En offentlig sida visar dina kunder vad som fungerar, vad som ligger nere och vad som är planerat.",
+      "Cirka 6 minuter",
       "Se mina loggar, mätvärden och spår",
       "Din app skickar dem med OpenTelemetry, och här söker du i dem och får larm om dem.",
+      "Cirka 10 minuter",
       "Hålla koll på mina servrar, Kubernetes eller molnet",
       "Se hälsan för varje server, kluster och molnkonto på ett ställe.",
+      "Cirka 5 minuter",
       "Jag byter från ett annat verktyg",
       "Hämta scheman, eskaleringspolicyer och monitorer från verktyget du använder i dag.",
+      "Cirka 15 minuter",
+      "Fokusera menyn på dessa mål",
+      "Alla andra produkter finns kvar ett klick bort under ”Fler produkter” och Sök.",
       "3 steg att sätta upp",
       "·",
       "Cirka 9 minuter",
@@ -81,11 +98,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Jag tittar bara runt",
       "button: Fortsätt"
     ],
     "width": 950,
-    "height": 797
+    "height": 979
   },
   "home-goal-status-page": {
     "text": [
@@ -94,16 +112,24 @@
       "Välj ett eller flera, så lägger Hem upp dina första steg kring dem. Du kan ändra det senare.",
       "Veta när min webbplats eller mitt API ligger nere",
       "OneUptime kontrollerar den dygnet runt och säger till så fort den ligger nere.",
+      "Cirka 8 minuter",
       "Larma rätt person när något går sönder",
       "Den som har jour larmas, och larmet går vidare om ingen svarar.",
+      "Cirka 9 minuter",
       "Berätta för mina kunder med en statussida",
       "En offentlig sida visar dina kunder vad som fungerar, vad som ligger nere och vad som är planerat.",
+      "Cirka 6 minuter",
       "Se mina loggar, mätvärden och spår",
       "Din app skickar dem med OpenTelemetry, och här söker du i dem och får larm om dem.",
+      "Cirka 10 minuter",
       "Hålla koll på mina servrar, Kubernetes eller molnet",
       "Se hälsan för varje server, kluster och molnkonto på ett ställe.",
+      "Cirka 5 minuter",
       "Jag byter från ett annat verktyg",
       "Hämta scheman, eskaleringspolicyer och monitorer från verktyget du använder i dag.",
+      "Cirka 15 minuter",
+      "Fokusera menyn på dessa mål",
+      "Alla andra produkter finns kvar ett klick bort under ”Fler produkter” och Sök.",
       "2 steg att sätta upp",
       "·",
       "Cirka 6 minuter",
@@ -125,11 +151,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Jag tittar bara runt",
       "button: Fortsätt"
     ],
     "width": 950,
-    "height": 797
+    "height": 979
   },
   "home-goals-three": {
     "text": [
@@ -138,16 +165,24 @@
       "Välj ett eller flera, så lägger Hem upp dina första steg kring dem. Du kan ändra det senare.",
       "Veta när min webbplats eller mitt API ligger nere",
       "OneUptime kontrollerar den dygnet runt och säger till så fort den ligger nere.",
+      "Cirka 8 minuter",
       "Larma rätt person när något går sönder",
       "Den som har jour larmas, och larmet går vidare om ingen svarar.",
+      "Cirka 9 minuter",
       "Berätta för mina kunder med en statussida",
       "En offentlig sida visar dina kunder vad som fungerar, vad som ligger nere och vad som är planerat.",
+      "Cirka 6 minuter",
       "Se mina loggar, mätvärden och spår",
       "Din app skickar dem med OpenTelemetry, och här söker du i dem och får larm om dem.",
+      "Cirka 10 minuter",
       "Hålla koll på mina servrar, Kubernetes eller molnet",
       "Se hälsan för varje server, kluster och molnkonto på ett ställe.",
+      "Cirka 5 minuter",
       "Jag byter från ett annat verktyg",
       "Hämta scheman, eskaleringspolicyer och monitorer från verktyget du använder i dag.",
+      "Cirka 15 minuter",
+      "Fokusera menyn på dessa mål",
+      "Alla andra produkter finns kvar ett klick bort under ”Fler produkter” och Sök.",
       "4 steg att sätta upp",
       "·",
       "Cirka 12 minuter",
@@ -169,11 +204,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Jag tittar bara runt",
       "button: Fortsätt"
     ],
     "width": 950,
-    "height": 797
+    "height": 979
   },
   "website-down-address": {
     "text": [
@@ -195,8 +231,8 @@
       "button: Börja kontrollera",
       "link: Fler monitortyper"
     ],
-    "width": 768,
-    "height": 298
+    "width": 784,
+    "height": 335
   },
   "website-down-who": {
     "text": [
@@ -217,8 +253,8 @@
       "button: jourpolicy",
       "button: Spara och fortsätt"
     ],
-    "width": 768,
-    "height": 302
+    "width": 784,
+    "height": 339
   },
   "website-down-test": {
     "text": [
@@ -250,7 +286,8 @@
       "Visa den på en statussida",
       "Bli larmad via SMS eller telefonsamtal",
       "Öppna monitorn",
-      "Kontrollera en annan adress"
+      "Kontrollera en annan adress",
+      "Tillbaka till konfigurationen"
     ],
     "outline": [
       "heading: acme-commerce.example är inställd",
@@ -258,10 +295,11 @@
       "link: Visa den på en statussida",
       "link: Bli larmad via SMS eller telefonsamtal",
       "link: Öppna monitorn",
-      "button: Kontrollera en annan adress"
+      "button: Kontrollera en annan adress",
+      "link: Tillbaka till konfigurationen"
     ],
-    "width": 768,
-    "height": 531
+    "width": 784,
+    "height": 586
   },
   "paging-reach-you": {
     "text": [
@@ -347,8 +385,8 @@
       "button: Bjud in via e-post",
       "button: Spara och fortsätt"
     ],
-    "width": 768,
-    "height": 322
+    "width": 784,
+    "height": 359
   },
   "paging-no-answer": {
     "text": [
@@ -411,7 +449,8 @@
       "Larma bara under arbetstid för mindre brådskande incidenter",
       "Se vem som kan larmas",
       "Öppna jourpolicyn",
-      "Konfigurera en annan policy"
+      "Konfigurera en annan policy",
+      "Tillbaka till konfigurationen"
     ],
     "outline": [
       "heading: Larmningen är konfigurerad",
@@ -421,10 +460,11 @@
       "link: Larma bara under arbetstid för mindre brådskande incidenter",
       "link: Se vem som kan larmas",
       "link: Öppna jourpolicyn",
-      "button: Konfigurera en annan policy"
+      "button: Konfigurera en annan policy",
+      "link: Tillbaka till konfigurationen"
     ],
-    "width": 768,
-    "height": 482
+    "width": 784,
+    "height": 551
   },
   "status-page-pick": {
     "text": [
@@ -497,7 +537,8 @@
       "Schemalägg ett underhåll",
       "Lägg till statusen på din webbplats",
       "Öppna den här statussidans inställningar",
-      "Konfigurera en annan statussida"
+      "Konfigurera en annan statussida",
+      "Tillbaka till konfigurationen"
     ],
     "outline": [
       "heading: ”Status för Acme Commerce” är live",
@@ -512,10 +553,11 @@
       "link: Schemalägg ett underhåll",
       "link: Lägg till statusen på din webbplats",
       "link: Öppna den här statussidans inställningar",
-      "button: Konfigurera en annan statussida"
+      "button: Konfigurera en annan statussida",
+      "link: Tillbaka till konfigurationen"
     ],
-    "width": 768,
-    "height": 682
+    "width": 784,
+    "height": 724
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -576,6 +618,7 @@
       "Sök…",
       "/",
       "/",
+      "Filter",
       "Skapa intagningsnyckel",
       "Dessa nycklar används för att mata in telemetridata som Loggar, Spår och Mätvärden för ditt projekt.",
       "Markera alla objekt",
@@ -620,6 +663,7 @@
       "button: Intagningsnycklar",
       "button: Öppna sökning",
       "field text: Sök i intagningsnycklar efter namn, beskrivning…",
+      "button: Filter",
       "button: Skapa intagningsnyckel",
       "button: Fler alternativ",
       "field checkbox: Markera alla objekt",
@@ -706,6 +750,7 @@
       "SEV-2",
       "Checkout API p95 latency above 2s",
       "Lös",
+      "Publicera uppdatering",
       "Created",
       "Bekräftad",
       "Löst",
@@ -728,6 +773,7 @@
     "outline": [
       "heading: Checkout API p95 latency above 2s",
       "button: Lös",
+      "button: Publicera uppdatering",
       "button: Tilldela Incidentansvarig från Maya Chen på nytt",
       "button: Lägg till Lägg till ägare",
       "link: Checkout API p95 latency",

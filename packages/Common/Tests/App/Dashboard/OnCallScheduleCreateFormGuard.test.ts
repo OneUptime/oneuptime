@@ -581,7 +581,7 @@ describe("the project's forms", () => {
     ).toEqual([
       "name",
       "SCHEDULE_TAKES_TURNS_FIELD_KEY",
-      "SCHEDULE_TURN_LENGTH_FIELD_KEY",
+      "turnLength",
       "timezone",
       "description",
       "labels",

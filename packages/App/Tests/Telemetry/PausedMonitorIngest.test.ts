@@ -42,10 +42,12 @@ jest.mock("Common/Server/Infrastructure/QueueWorker", () => {
     __esModule: true,
     default: {
       getWorker: (
-        _name: unknown,
+        name: unknown,
         handler: (job: unknown) => Promise<void>,
       ): void => {
-        capturedHandler = handler;
+        if (name === "MonitorIngest" || !capturedHandler) {
+          capturedHandler = handler;
+        }
       },
     },
   };
@@ -496,7 +498,9 @@ const updateColumnsByIdWithoutHooks: jest.Mock =
 
 // The job is given back to the queue to retry, logged as an error.
 function expectFailedForRetry(): void {
-  expect(error).toHaveBeenCalledWith("Error processing telemetry job:");
+  expect(error).toHaveBeenCalledWith(
+    "Error processing telemetry job on MonitorIngest:",
+  );
 }
 
 // The refusal is logged at debug level, and the job fails nothing.

@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "호스트에서 OneUptime 인스턴스로의 네트워크 접근",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "`docker run`을 실행할 디렉터리에 이 내용을 `config.yaml`로 저장하세요. 3단계에서 이 파일을 컨테이너에 마운트합니다.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`, `--pid host`, `/hostfs` 바인드 마운트 덕분에 `hostmetrics`와 `process` 스크레이퍼가 컨테이너가 아닌 호스트 커널에서 CPU, 메모리, 디스크, 프로세스별 정보를 읽습니다. 이것이 없으면 컬렉터 컨테이너 자체의 메트릭만 보입니다.",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -49,10 +49,10 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `hostmetrics` 리시버 메트릭(CPU, 메모리, 디스크, 파일 시스템, 네트워크, 부하, 프로세스), 또는",
   "- `process` scraper metrics (per-process CPU/memory/threads), OR":
     "- `process` 스크레이퍼 메트릭(프로세스별 CPU/메모리/스레드), 또는",
-  "- an `os.type` or `container.runtime` resource attribute, on metrics, logs or traces":
-    "- 메트릭, 로그, 트레이스에 붙은 `os.type` 또는 `container.runtime` 리소스 속성",
-  "…and starts populating the Overview, Metrics, Processes, and Logs tabs. `host.id` or `host.arch` alone do not register a host, and telemetry that carries a Kubernetes identity (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`, …) is filed under its Kubernetes cluster instead.":
-    "…그리고 개요, 메트릭, 프로세스, 로그 탭을 채우기 시작합니다. `host.id`나 `host.arch`만으로는 호스트가 등록되지 않으며, Kubernetes ID(`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`, …)를 담은 텔레메트리는 대신 해당 Kubernetes 클러스터 아래에 분류됩니다.",
+  "- an `os.type` resource attribute, on metrics, logs or traces":
+    "- 메트릭, 로그, 트레이스에 붙은 `os.type` 리소스 속성",
+  "…and starts populating the Overview, Metrics, Processes, and Logs tabs. `host.id` or `host.arch` alone do not register a host. Telemetry that carries a Kubernetes identity (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`, …) is filed under its Kubernetes cluster instead, and telemetry that names a container runtime (`container.runtime`), a container (`container.id`) or an application's OpenTelemetry SDK (`telemetry.sdk.name`) never registers a host: it is a Docker or Podman host's, a container's or an app's, not the host's own.":
+    "…그리고 개요, 메트릭, 프로세스, 로그 탭을 채우기 시작합니다. `host.id`나 `host.arch`만으로는 호스트가 등록되지 않습니다. Kubernetes ID(`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`, …)를 담은 텔레메트리는 대신 해당 Kubernetes 클러스터 아래에 분류되며, 컨테이너 런타임(`container.runtime`), 컨테이너(`container.id`) 또는 애플리케이션의 OpenTelemetry SDK(`telemetry.sdk.name`)를 나타내는 텔레메트리는 호스트를 등록하지 않습니다. Docker나 Podman 호스트, 컨테이너, 앱의 텔레메트리이지 호스트 자신의 것이 아니기 때문입니다.",
   "**Running on OpenStack?** Use `detectors: [nova, system, env]`, so `host.id` is the instance's UUID and OneUptime links this host to its instance, and set `host.name` to `enabled: false` under `nova: resource_attributes:` so its name stays the one `system` reports.":
     "**OpenStack에서 실행하나요?** `detectors: [nova, system, env]`를 사용하면 `host.id`가 인스턴스의 UUID가 되어 OneUptime이 이 호스트를 인스턴스에 연결합니다. 또한 `nova: resource_attributes:` 아래에서 `host.name`을 `enabled: false`로 설정하면 이름이 `system`이 보고하는 그대로 유지됩니다.",
   "The same resource attributes become the machine's **Inventory** item, which is what a CMDB export reads. `host.ip`, `host.mac`, `host.arch`, `host.id`, `os.type`, `os.description` and `os.version` all come from the `resourcedetection` processor; serial number, make, model and firmware version have no detector and are stamped on separately (see **Record the serial number, make, model and firmware version**).":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "다음과 같이 보여야 합니다:",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "컬렉터와 Kubernetes AI 에이전트, 그리고 노드마다 `-logs` Pod와 `-ebpf` Pod가 하나씩 있습니다. 모두 `Running` 상태가 되면 클러스터가 **Kubernetes** 섹션에 자동으로 나타나며, 보통 1~2분 걸립니다.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI 에이전트(기본적으로 켜짐, 읽기 전용).** `kubernetes-agent-ai-agent` Pod는 같은 API 키를 사용해 읽기 전용 kubectl(`get`, `describe`, `logs`, `events`, `top`)로 OneUptime AI가 이 클러스터의 인시던트와 경고를 조사할 수 있게 하며, 나중에 쓰기 권한을 주지 않는 한 아무것도 바꿀 수 없습니다. 클러스터를 열고 **AI → 에이전트** 로 이동하면 볼 수 있습니다. 필요 없나요? `--set aiAgent.enabled=true` 대신 `--set aiAgent.enabled=false`로 설치하세요.",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI 에이전트(기본적으로 켜짐, 읽기 전용).** `kubernetes-agent-ai-agent` Pod는 같은 수집 키를 사용해 읽기 전용 kubectl(`get`, `describe`, `logs`, `events`, `top`)로 OneUptime AI가 이 클러스터의 인시던트와 경고를 조사할 수 있게 하며, 나중에 쓰기 권한을 주지 않는 한 아무것도 바꿀 수 없습니다. 클러스터를 열고 **AI → 에이전트** 로 이동하면 볼 수 있습니다. 필요 없나요? `--set aiAgent.enabled=true` 대신 `--set aiAgent.enabled=false`로 설치하세요.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "네임스페이스 규칙은 에이전트가 각 네임스페이스에서 무엇을 수집할지 정합니다. `default`, `production`, `staging`에서만 Pod 로그와 eBPF 데이터를 수집하려면:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

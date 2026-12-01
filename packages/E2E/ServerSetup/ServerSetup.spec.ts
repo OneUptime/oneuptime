@@ -734,9 +734,10 @@ const ANSWERS: Array<{
   },
   {
     answer: "refused",
-    email: `${MAIL_SERVER} refused it: 535 5.7.8 Username and Password not accepted`,
-    sms: "Twilio refused it: The 'From' phone number +14155550100 is not a valid, SMS-capable inbound phone number.",
-    call: "Twilio refused it: The 'From' phone number +14155550100 is not a valid, voice-capable inbound phone number.",
+    // What did not happen; the provider's words are folded under Details (#7268).
+    email: `${MAIL_SERVER} did not take the test email to ${ADMIN_EMAIL}. Check the server's email settings, then send the test again.`,
+    sms: "Twilio did not take the test SMS to +14155550100. Check the server's call and SMS settings, then send the test again.",
+    call: "Twilio did not place the test call to +14155550100. Check the server's call and SMS settings, then send the test again.",
     push: "None of your devices took the test push: Chrome on Linux: 410 Gone",
   },
   {
@@ -894,11 +895,18 @@ test.describe("Settings > Emails' email log", () => {
       if (isAccepted) {
         await expect(page.getByRole("dialog")).toHaveCount(0);
       } else {
+        // What did not happen; the provider's words are folded under Details (#7268).
         await expect
           .poll(async (): Promise<string> => {
             return await dialogText(page);
           })
-          .toContain(REFUSED_EMAIL);
+          .toContain(
+            `${MAIL_SERVER} did not take the test email to ${ADMIN_EMAIL}. Check the server's email settings, then send the test again.`,
+          );
+        await page.getByTestId("server-test-email-details-toggle").click();
+        await expect(
+          page.getByTestId("server-test-email-details-words"),
+        ).toContainText(REFUSED_EMAIL);
         await page.keyboard.press("Escape");
         await expect(page.getByRole("dialog")).toHaveCount(0);
       }

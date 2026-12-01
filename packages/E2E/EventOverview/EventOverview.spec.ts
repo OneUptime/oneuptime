@@ -9,7 +9,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import {
   NO_BREAK_SPACE,
   withSpacesShown,
@@ -45,6 +45,7 @@ const ALERT_RUN_ID: string = uuid("77000000", 2);
 const FIX_TASK_ID: string = uuid("82000000", 1);
 const RESOLVED_INCIDENT_STATE_ID: string = uuid("21000000", 3);
 const ACKNOWLEDGED_ALERT_STATE_ID: string = uuid("31000000", 2);
+const RESOLVED_ALERT_STATE_ID: string = uuid("31000000", 3);
 
 const DASHBOARD: string = `/dashboard/${PROJECT_ID}`;
 
@@ -236,7 +237,6 @@ const INCIDENT_PAGE: EventPage = {
   identifier: "#1042",
   feed: "Incident Feed",
   readyTexts: [
-    REPORT_CAVEAT,
     "Rolling checkout-api back to 2026.09.14-1",
     "Communications Lead",
     "By eu-west-1 probe",
@@ -317,7 +317,6 @@ const ALERT_PAGE: EventPage = {
   identifier: "#311",
   feed: "Alert Feed",
   readyTexts: [
-    REPORT_CAVEAT,
     "Alert #311 Created:",
     "Payments on-call",
     // Its monitor and its one service.
@@ -602,6 +601,42 @@ test.afterEach(async ({ page }: { page: Page }) => {
  * ---------------------------------------------------------------------------
  */
 
+type OverviewTabSlug =
+  | "overview-timeline"
+  | "telemetry-ai"
+  | "resources-runbooks";
+
+type OverviewTabName =
+  | "Overview & Timeline"
+  | "Telemetry & AI"
+  | "Resources & Runbooks";
+
+const HAS_TAB_QUERY: RegExp = /(?:^|&)tab=/;
+
+function withTabQuery(query: string, tab: OverviewTabSlug): string {
+  if (HAS_TAB_QUERY.test(query)) {
+    return query;
+  }
+  return query ? `${query}&tab=${tab}` : `tab=${tab}`;
+}
+
+async function selectOverviewTab(
+  page: Page,
+  tabName: OverviewTabName,
+): Promise<void> {
+  const tab: Locator = page.getByRole("tab", {
+    name: tabName,
+    exact: true,
+  });
+  if ((await tab.count()) === 0) {
+    return;
+  }
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+  }
+}
+
 async function open(
   page: Page,
   pagePath: string,
@@ -612,6 +647,15 @@ async function open(
   await expect(page.getByTestId("synthetic-banner")).toBeVisible({
     timeout: 60000,
   });
+}
+
+async function openOnTab(
+  page: Page,
+  pagePath: string,
+  tab: OverviewTabSlug,
+  query: string = "",
+): Promise<void> {
+  await open(page, pagePath, withTabQuery(query, tab));
 }
 
 async function expectPageReady(
@@ -625,8 +669,8 @@ async function expectPageReady(
   );
   for (const text of readyTexts) {
     /*
-     * The report's closing line is under the fold: a page that waits for
-     * it reads the whole report, as a reader who opens it does.
+     * The report's closing line is under the fold on Telemetry & AI: a page
+     * that waits for it opens the tab and reads the whole report.
      */
     if (text === REPORT_CAVEAT) {
       await showFullReport(page);
@@ -649,9 +693,21 @@ async function expectPageReady(
  * What happened leads the left column of an incident, alert or episode, and
  * the markdown viewer that draws its text loads on its own: every card under
  * it moves down when the viewer lands. Anything that measures the page waits
- * for it.
+ * for it when Overview & Timeline is active.
  */
 async function expectWhatHappenedSettled(page: Page): Promise<void> {
+  /*
+   * On tabbed Incident/Alert pages, What happened lives on the first tab
+   * (Overview & Timeline — translated in non-English locales). Only wait
+   * when that first tab is active (or on non-tabbed pages).
+   */
+  const firstTab: Locator = page.getByRole("tab").first();
+  if (
+    (await firstTab.count()) > 0 &&
+    (await firstTab.getAttribute("aria-selected")) === "false"
+  ) {
+    return;
+  }
   const whatHappened: Locator = page.getByTestId("what-happened");
   await expect(whatHappened).toBeVisible({ timeout: 30000 });
   await expect(whatHappened.getByRole("status")).toHaveCount(0, {
@@ -666,6 +722,16 @@ async function openReady(
   readyTexts: ReadonlyArray<string> = eventPage.readyTexts,
 ): Promise<void> {
   await open(page, eventPage.path, query);
+  await expectPageReady(page, eventPage, readyTexts);
+}
+
+async function openAiReady(
+  page: Page,
+  eventPage: EventPage,
+  query: string = "",
+  readyTexts: ReadonlyArray<string> = [REPORT_CAVEAT],
+): Promise<void> {
+  await open(page, eventPage.path, withTabQuery(query, "telemetry-ai"));
   await expectPageReady(page, eventPage, readyTexts);
 }
 
@@ -1018,6 +1084,7 @@ function foldedImpact(page: Page): Locator {
  * and the verdict. A no-op once it is open.
  */
 async function showFullReport(page: Page): Promise<void> {
+  await selectOverviewTab(page, "Telemetry & AI");
   const toggle: Locator = reportToggle(page);
   await expect(toggle).toBeVisible({ timeout: 30000 });
   if ((await toggle.getAttribute("aria-expanded")) !== "true") {
@@ -1388,7 +1455,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const investigation: Locator = investigationCard(page);
     await expect(stepPillWords(investigation, "investigation")).toHaveText(
@@ -1426,7 +1493,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const investigation: Locator = investigationCard(page);
     const report: Locator = reportSection(page);
@@ -1544,7 +1611,7 @@ test.describe("AI investigation report", () => {
         },
       });
     });
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     await reportSection(page)
       .getByRole("button", { name: "Copy report" })
@@ -1575,7 +1642,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const summary: Locator = summarySection(page);
     const references: ReadonlyArray<{
@@ -1633,7 +1700,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     await referenceLink(summarySection(page), "#1029").click();
 
@@ -1674,6 +1741,7 @@ test.describe("AI investigation report", () => {
      * nothing of #1042's report, and there is no header summary.
      */
     await expect(card(page, "Incident Feed")).toBeVisible();
+    await selectOverviewTab(page, "Telemetry & AI");
     await expect(
       stepPillWords(investigationCard(page), "investigation"),
     ).toHaveText("Not investigated");
@@ -1688,6 +1756,7 @@ test.describe("AI investigation report", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       INCIDENT_PAGE.pageTitle,
     );
+    await selectOverviewTab(page, "Telemetry & AI");
     // Back on #1042, its report is folded to its summary again.
     await expect(foldedReportSummary(page)).toHaveText(INCIDENT_TLDR);
     await expect(reportToggle(page)).toHaveAttribute("aria-expanded", "false");
@@ -1701,7 +1770,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const summary: Locator = summarySection(page);
     await expect(summary.locator("button[data-citation-id]")).toHaveText([
@@ -1944,7 +2013,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const investigation: Locator = investigationCard(page);
     const rating: Locator = investigation.getByRole("group", {
@@ -1992,7 +2061,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "fail=verdict");
+    await openAiReady(page, INCIDENT_PAGE, "fail=verdict");
 
     const investigation: Locator = investigationCard(page);
     await investigation
@@ -2020,7 +2089,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const header: Locator = hero(page);
     const investigation: Locator = investigationCard(page);
@@ -2081,9 +2150,6 @@ test.describe("AI investigation report", () => {
       exact: true,
     });
     await expect(badge).toBeVisible();
-    await expect(
-      investigationCard(page).getByText("You confirmed this analysis"),
-    ).toBeVisible();
     await expect(header.getByText(INCIDENT_TLDR, { exact: true })).toHaveCSS(
       "color",
       SUMMARY_COLOR,
@@ -2104,6 +2170,11 @@ test.describe("AI investigation report", () => {
     expect(
       Math.abs(middle(buttonBox) - middle(headingBox)),
     ).toBeLessThanOrEqual(2);
+
+    await showFullReport(page);
+    await expect(
+      investigationCard(page).getByText("You confirmed this analysis"),
+    ).toBeVisible();
     expect(badgeBox.x).toBeGreaterThanOrEqual(headingBox.x + headingBox.width);
     expect(buttonBox.x).toBeGreaterThanOrEqual(badgeBox.x + badgeBox.width);
   });
@@ -2203,7 +2274,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "codefix=act");
+    await openAiReady(page, INCIDENT_PAGE, "codefix=act");
 
     const remediation: Locator = remediationStep(page);
     const codeFix: Locator = remediation.getByTestId("remediation-code-fix");
@@ -2257,7 +2328,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "codefix=act&fail=create-fix-task");
+    await openAiReady(page, INCIDENT_PAGE, "codefix=act&fail=create-fix-task");
 
     const codeFix: Locator = remediationStep(page).getByTestId(
       "remediation-code-fix",
@@ -2335,7 +2406,7 @@ test.describe("AI investigation report", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, ALERT_PAGE);
+    await openAiReady(page, ALERT_PAGE);
 
     const investigation: Locator = investigationCard(page);
     await expect(investigation).toContainText(
@@ -2404,7 +2475,7 @@ test.describe("investigation details", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const investigation: Locator = investigationCard(page);
     const details: Locator = investigationDetails(page);
@@ -2485,7 +2556,7 @@ test.describe("investigation details", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const details: Locator = await openInvestigationDetails(page);
     const evidenceTab: Locator = detailsTab(page, "Evidence");
@@ -2570,7 +2641,7 @@ test.describe("investigation details", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     await openInvestigationDetails(page);
     await detailsTab(page, "Activity").click();
@@ -2613,7 +2684,7 @@ test.describe("investigation details", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=pending");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "ai=pending");
 
     const investigation: Locator = investigationCard(page);
     await expect(stepPillWords(investigation, "investigation")).toHaveText(
@@ -2900,7 +2971,7 @@ test.describe("evidence checked", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     /*
      * The details section frames the list: its Evidence tab carries the name
@@ -2968,7 +3039,7 @@ test.describe("evidence checked", () => {
     }: {
       page: Page;
     }) => {
-      await openReady(page, INCIDENT_PAGE);
+      await openAiReady(page, INCIDENT_PAGE);
 
       const details: Locator = await expandEvidence(page, evidence.citationId);
       await expect(details).toHaveAttribute(
@@ -3024,7 +3095,7 @@ test.describe("evidence checked", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const details: Locator = await expandEvidence(page, "C4");
     expect(await definitionPairs(details)).toEqual([
@@ -3047,7 +3118,7 @@ test.describe("evidence checked", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     const details: Locator = await expandEvidence(page, "C1");
     await expectRowsLoaded(details);
@@ -3066,7 +3137,7 @@ test.describe("evidence checked", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "fail=evidence");
+    await openAiReady(page, INCIDENT_PAGE, "fail=evidence");
 
     const details: Locator = await expandEvidence(page, "C2");
     const message: string =
@@ -3112,7 +3183,7 @@ test.describe("evidence checked", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, ALERT_PAGE);
+    await openAiReady(page, ALERT_PAGE);
 
     const alerts: Locator = await expandEvidence(page, "C1");
     await expectRowsLoaded(alerts);
@@ -3164,7 +3235,7 @@ test.describe("evidence checked", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "ai=legacy");
+    await openAiReady(page, INCIDENT_PAGE, "ai=legacy");
 
     const payload: FixtureApiResult = await callFixtureApi(
       page,
@@ -3232,7 +3303,7 @@ test.describe("evidence checked", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH);
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai");
 
     const report: FixtureApiResult = await callFixtureApi(
       page,
@@ -3300,7 +3371,7 @@ test.describe("evidence checked", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "fail=evidence");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "fail=evidence");
     const refused: FixtureApiResult = await callFixtureApi(
       page,
       "POST",
@@ -3387,7 +3458,7 @@ test.describe("investigation states", () => {
     }: {
       page: Page;
     }) => {
-      await open(page, INCIDENT_PATH, `ai=${scenario.ai}`);
+      await openOnTab(page, INCIDENT_PATH, "telemetry-ai", `ai=${scenario.ai}`);
 
       const investigation: Locator = investigationCard(page);
       await expect(stepPillWords(investigation, "investigation")).toHaveText(
@@ -3454,11 +3525,7 @@ test.describe("investigation states", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=none");
-    await expect(card(page, "Incident Feed")).toBeVisible({ timeout: 30000 });
-    await expect(
-      page.getByText("Rolling checkout-api back").first(),
-    ).toBeVisible();
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "ai=none");
 
     const investigation: Locator = investigationCard(page);
     await expect(investigation).toHaveCount(1);
@@ -3486,6 +3553,12 @@ test.describe("investigation states", () => {
     await expect(
       hero(page).getByRole("button", { name: "View full report" }),
     ).toHaveCount(0);
+
+    await selectOverviewTab(page, "Overview & Timeline");
+    await expect(card(page, "Incident Feed")).toBeVisible({ timeout: 30000 });
+    await expect(
+      page.getByText("Rolling checkout-api back").first(),
+    ).toBeVisible();
     await expect(
       card(page, "Incident Feed").getByText(
         "OneUptime AI posted a root cause analysis",
@@ -3572,7 +3645,7 @@ test.describe("a run that did not finish (issues #6437, #6438)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=failed");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "ai=failed");
 
     const notice: Locator = failureNotice(page);
     await expect(notice).toBeVisible({ timeout: 30000 });
@@ -3648,7 +3721,7 @@ test.describe("a run that did not finish (issues #6437, #6438)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=failed");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "ai=failed");
     await expect(tryAgainButton(page)).toBeEnabled({ timeout: 30000 });
 
     await tryAgainButton(page).click();
@@ -3675,7 +3748,12 @@ test.describe("a run that did not finish (issues #6437, #6438)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=failed&fail=investigation-try-again");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "ai=failed&fail=investigation-try-again",
+    );
     await expect(tryAgainButton(page)).toBeEnabled({ timeout: 30000 });
 
     await tryAgainButton(page).click();
@@ -3734,9 +3812,10 @@ test.describe("a run that did not finish (issues #6437, #6438)", () => {
   }: {
     page: Page;
   }) => {
-    await open(
+    await openOnTab(
       page,
       INCIDENT_PATH,
+      "telemetry-ai",
       "ai=failed&fail=investigation-try-again&lang=fa&dir=auto",
     );
     const button: Locator = failureNotice(page).getByRole("button", {
@@ -3768,7 +3847,7 @@ test.describe("a run that did not finish (issues #6437, #6438)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=failed-viewer");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "ai=failed-viewer");
 
     await expect(failureNotice(page)).toBeVisible({ timeout: 30000 });
     await expect(
@@ -3785,7 +3864,7 @@ test.describe("a run that did not finish (issues #6437, #6438)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=retrying");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "ai=retrying");
 
     const step: Locator = investigationStep(page);
     await expect(stepPillWords(step, "investigation")).toHaveText(
@@ -3868,7 +3947,7 @@ async function openWaiting(
   pagePath: string,
   query: string = "ai=waiting",
 ): Promise<Locator> {
-  await open(page, pagePath, query);
+  await openOnTab(page, pagePath, "telemetry-ai", query);
   await expect(
     stepPillWords(investigationCard(page), "investigation"),
   ).toHaveText("Waiting", { timeout: 30000 });
@@ -3972,9 +4051,10 @@ test.describe("an investigation rule's wait (issue #5074)", () => {
   }: {
     page: Page;
   }) => {
-    await open(
+    await openOnTab(
       page,
       INCIDENT_PATH,
+      "telemetry-ai",
       "ai=waiting&fail=investigate-now&lang=ar&dir=auto",
     );
     const button: Locator = waitingBody(page).getByRole("button", {
@@ -4204,7 +4284,7 @@ async function openHeld(
   pagePath: string,
   query: string = HOLD_QUERY,
 ): Promise<Locator> {
-  await open(page, pagePath, query);
+  await openOnTab(page, pagePath, "telemetry-ai", query);
   await expect(aiHoldNotice(page)).toBeVisible({ timeout: 30000 });
   return aiHoldNotice(page);
 }
@@ -4293,7 +4373,7 @@ test.describe("a page OneUptime AI holds (#5351)", () => {
     ];
 
     for (const [pagePath, query, recordQuery] of cases) {
-      await open(page, pagePath, query);
+      await openOnTab(page, pagePath, "telemetry-ai", query);
       await expect
         .poll(
           async (): Promise<number> => {
@@ -4320,7 +4400,12 @@ test.describe("a page OneUptime AI holds (#5351)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, ALERT_PATH, `${HOLD_QUERY}&role=alert-member`);
+    await openOnTab(
+      page,
+      ALERT_PATH,
+      "telemetry-ai",
+      `${HOLD_QUERY}&role=alert-member`,
+    );
     // The card has drawn what it reads on its own.
     await expect(
       stepPillWords(investigationCard(page), "investigation"),
@@ -4766,7 +4851,7 @@ const CARD_STATES: ReadonlyArray<CardState> = [
 ];
 
 async function openCardState(page: Page, state: CardState): Promise<Locator> {
-  await open(page, INCIDENT_PATH, state.query);
+  await openOnTab(page, INCIDENT_PATH, "telemetry-ai", state.query);
   const investigation: Locator = investigationCard(page);
   await expect(stepPillWords(investigation, "investigation")).toHaveText(
     state.badge,
@@ -4797,7 +4882,7 @@ test.describe("one flat AI investigation card", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
     const details: Locator = await expandEvidence(page, "C5");
     await expect(details.locator("pre")).toBeVisible();
 
@@ -4809,7 +4894,7 @@ test.describe("one flat AI investigation card", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "clusters=mixed");
+    await openAiReady(page, INCIDENT_PAGE, "clusters=mixed");
 
     const headings: Array<{ text: string; style: string }> = await page
       .locator("#ai-investigation h3")
@@ -4899,7 +4984,7 @@ test.describe("one flat AI investigation card", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "clusters=mixed");
+    await openAiReady(page, INCIDENT_PAGE, "clusters=mixed");
     const investigation: Locator = investigationCard(page);
 
     await expectAbove(
@@ -4948,7 +5033,7 @@ test.describe("one flat AI investigation card", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
 
     for (const locator of [
       investigationDetails(page),
@@ -4974,7 +5059,7 @@ test.describe("one flat AI investigation card", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "clusters=mixed");
+    await openAiReady(page, INCIDENT_PAGE, "clusters=mixed");
     const notice: Locator = page.getByTestId("cluster-access-notice");
 
     await expect(page.getByTestId("cluster-access-run-usage")).toHaveText(
@@ -5034,7 +5119,12 @@ test.describe("one flat AI investigation card", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=running&clusters=mixed");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "ai=running&clusters=mixed",
+    );
     const live: Locator = investigationCard(page).getByRole("region", {
       name: "Live investigation",
       exact: true,
@@ -5066,7 +5156,7 @@ test.describe("one flat AI investigation card", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
     const list: Locator = await openEvidence(page);
     const tabs: Locator = investigationDetails(page).getByRole("tablist");
     const row: Locator = evidenceRow(page, "C3");
@@ -5128,7 +5218,7 @@ test.describe("one flat AI investigation card", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "theme=dark");
+    await openAiReady(page, INCIDENT_PAGE, "theme=dark");
     await openEvidence(page);
     const row: Locator = evidenceRow(page, "C3");
 
@@ -5260,7 +5350,7 @@ async function openConversation(
   query: string,
   pagePath: string = INCIDENT_PATH,
 ): Promise<Locator> {
-  await open(page, pagePath, query);
+  await openOnTab(page, pagePath, "telemetry-ai", query);
   await expect(
     conversation(page).getByRole("heading", {
       level: 3,
@@ -5399,7 +5489,7 @@ test.describe("one AI card: the investigation and the conversation", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
     const section: Locator = conversation(page);
     const heading: Locator = section.getByRole("heading", {
       level: 3,
@@ -5449,7 +5539,7 @@ test.describe("one AI card: the investigation and the conversation", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
     const investigation: Locator = investigationCard(page);
     const section: Box = await documentBox(conversation(page));
 
@@ -6655,7 +6745,7 @@ test.describe("one AI card: the investigation and the conversation", () => {
     }: {
       page: Page;
     }) => {
-      await openReady(
+      await openAiReady(
         page,
         INCIDENT_PAGE,
         "codefix=act&fail=verdict,create-fix-task",
@@ -6689,7 +6779,7 @@ test.describe("one AI card: the investigation and the conversation", () => {
     }: {
       page: Page;
     }) => {
-      await openReady(page, INCIDENT_PAGE, "codefix=act");
+      await openAiReady(page, INCIDENT_PAGE, "codefix=act");
       const codeFix: Locator = remediationStep(page).getByTestId(
         "remediation-code-fix",
       );
@@ -6932,7 +7022,7 @@ test.describe("one AI card: the investigation and the conversation", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, INCIDENT_PAGE, "thread=answered");
+    await openAiReady(page, INCIDENT_PAGE, "thread=answered");
     await expect(questions(page)).toHaveCount(2);
     await composerBox(page).fill("A question for #1042 only");
 
@@ -6942,6 +7032,7 @@ test.describe("one AI card: the investigation and the conversation", () => {
       "Checkout API p95 latency above 2s",
     );
     await expect(page).toHaveURL(new RegExp(`${incidentPath(1017)}`));
+    await selectOverviewTab(page, "Telemetry & AI");
     // #1017 was never investigated and nobody has asked about it.
     await expect(
       stepPillWords(investigationCard(page), "investigation"),
@@ -6952,6 +7043,7 @@ test.describe("one AI card: the investigation and the conversation", () => {
     await expect(investigationCard(page)).toHaveCount(1);
 
     await page.goBack();
+    await selectOverviewTab(page, "Telemetry & AI");
 
     await expect(questions(page)).toHaveCount(2, { timeout: 30000 });
   });
@@ -7097,7 +7189,7 @@ async function openAiOffLine(
   query: string,
   title: string = AI_OFF_TITLE,
 ): Promise<Locator> {
-  await open(page, pagePath, query);
+  await openOnTab(page, pagePath, "telemetry-ai", query);
   await expect(aiOffLine(page).getByRole("heading", { level: 2 })).toHaveText(
     title,
     { timeout: 30000 },
@@ -7716,7 +7808,12 @@ test.describe("the AI card as one line when AI was off for the record (?ai=off-*
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=off-switch&fixing=acted");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "ai=off-switch&fixing=acted",
+    );
 
     const investigation: Locator = investigationCard(page);
     await expect(stepPillWords(investigation, "investigation")).toHaveText(
@@ -7781,7 +7878,7 @@ test.describe("the AI card as one line when AI was off for the record (?ai=off-*
     }: {
       page: Page;
     }) => {
-      await open(page, path, query);
+      await openOnTab(page, path, "telemetry-ai", query);
 
       const notStarted: Locator = page.getByTestId("investigation-not-started");
       await expect(notStarted).toBeVisible({ timeout: 30000 });
@@ -8345,15 +8442,16 @@ test.describe("incident and alert overview", () => {
       await expectHero(page, eventPage);
       /*
        * Resolved: no forward state actions left. An alert still offers to
-       * declare an incident from it; an incident has nothing.
+       * declare an incident and add a note; an incident offers Post Update.
        */
       const actions: Locator = heroActions(page);
       if (eventPage === ALERT_PAGE) {
         await expect(actions.getByRole("button")).toHaveText([
           DECLARE_INCIDENT,
+          "Add Note",
         ]);
       } else {
-        await expect(actions.getByRole("button")).toHaveCount(0);
+        await expect(actions.getByRole("button")).toHaveText(["Post Update"]);
         await expect(
           hero(page).getByRole("button", { name: DECLARE_INCIDENT }),
         ).toHaveCount(0);
@@ -8382,26 +8480,35 @@ test.describe("incident and alert overview", () => {
       await expectAbove(hero(page), statBar, "hero before stat bar");
       await expectAbove(
         statBar,
+        whatHappenedCard(page),
+        "stat bar before What happened",
+      );
+      await selectOverviewTab(page, "Telemetry & AI");
+      await expectAbove(
+        statBar,
         investigationCard(page),
         "stat bar before the AI card",
       );
     });
 
-    test(`${eventPage.name} leads with the AI report and keeps details in the right column`, async ({
+    test(`${eventPage.name} leads Overview & Timeline with What happened and keeps details in the right column`, async ({
       page,
     }: {
       page: Page;
     }) => {
       await openReady(page, eventPage);
       await expectAbove(
-        investigationCard(page),
+        whatHappenedCard(page),
         card(page, eventPage.feed),
-        "AI card before the feed",
+        "What happened before the feed",
       );
-      const investigation: Box = await documentBox(investigationCard(page));
+      const whatHappened: Box = await documentBox(whatHappenedCard(page));
       const feed: Box = await documentBox(card(page, eventPage.feed));
-      expect(Math.abs(investigation.x - feed.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(whatHappened.x - feed.x)).toBeLessThanOrEqual(1);
       await expectRightColumn(page, eventPage);
+
+      await selectOverviewTab(page, "Telemetry & AI");
+      await expect(investigationCard(page)).toBeVisible();
     });
 
     test(`${eventPage.name} copies the whole ID from the details card's ID line`, async ({
@@ -8516,7 +8623,10 @@ test.describe("incident and alert overview", () => {
     await openReady(page, INCIDENT_PAGE, "state=ongoing");
 
     const actions: Locator = page.getByRole("group", { name: "Event actions" });
-    await expect(actions.getByRole("button")).toHaveText(["Resolve"]);
+    await expect(actions.getByRole("button")).toHaveText([
+      "Resolve",
+      "Post Update",
+    ]);
     await expectRenderedText(heroChips(page), "Acknowledged SEV-2");
     await expectHeroDuration(
       hero(page),
@@ -8562,7 +8672,7 @@ test.describe("incident and alert overview", () => {
       .click();
     await expect(dialog).toHaveCount(0);
 
-    await expect(actions.getByRole("button")).toHaveCount(0);
+    await expect(actions.getByRole("button")).toHaveText(["Post Update"]);
     await expectRenderedText(heroChips(page), "Resolved SEV-2");
     await expectHeroDuration(hero(page), `Lasted ${withUnit(19, "minutes")}`);
     await expect
@@ -8582,13 +8692,15 @@ test.describe("incident and alert overview", () => {
     );
     expect(JSON.stringify(creates[0]?.data)).toContain(INCIDENT_ID);
 
-    // The AI report and the feed stayed mounted the whole time.
+    // The header AI summary and the feed stayed mounted the whole time.
     expect(await skeletonWasSeen(page)).toBe(false);
-    await expect(summarySection(page)).toContainText(INCIDENT_TLDR);
+    await expect(
+      hero(page).getByText(INCIDENT_TLDR, { exact: true }),
+    ).toBeVisible();
     await expectNoErrorStates(page);
   });
 
-  test("?state=created: Acknowledge from the alert hero opens the state modal", async ({
+  test("?state=created: Acknowledge from the alert hero transitions in one click with an Add note toast", async ({
     page,
   }: {
     page: Page;
@@ -8600,6 +8712,7 @@ test.describe("incident and alert overview", () => {
       "Acknowledge",
       "Resolve",
       DECLARE_INCIDENT,
+      "Add Note",
     ]);
     expect(await statCells(page, ALERT_PAGE.statBar)).toEqual([
       ALERT_PAGE.stats[0],
@@ -8609,33 +8722,21 @@ test.describe("incident and alert overview", () => {
 
     await watchForSkeleton(page);
     await actions.getByRole("button", { name: "Acknowledge" }).click();
-    const dialog: Locator = page.getByRole("dialog", {
-      name: "Acknowledge Alert",
-    });
-    await expect(dialog).toBeVisible();
-    /*
-     * A plain confirm: one sentence, the private note folded, Cancel /
-     * Acknowledge - in the short dialog, not the wide editor one.
-     */
-    await expect(dialog).toContainText(
-      "This records an acknowledgement on the alert timeline and stops any on-call escalation for this alert.",
-    );
-    await expect(dialog.getByRole("checkbox")).toHaveCount(0);
-    await expect(
-      dialog.getByRole("button", { name: "Add a private note" }),
-    ).toHaveAttribute("aria-expanded", "false");
-    await expect(dialog.getByTestId("markdown-editor-toolbar")).toBeHidden();
-    expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(512);
-    await dialog
-      .getByTestId("modal-footer")
-      .getByRole("button", { name: "Acknowledge", exact: true })
-      .click();
-    await expect(dialog).toHaveCount(0);
 
-    // Declare Incident stays after the remaining state action.
+    // 1-click Acknowledge: no confirmation dialog, toast offers "Add note".
+    await expect(
+      page.getByRole("dialog", { name: "Acknowledge Alert" }),
+    ).toHaveCount(0);
+    await expect(page.getByText("Alert acknowledged")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Add note", exact: true }),
+    ).toBeVisible();
+
+    // Declare Incident and Add Note stay after the remaining state action.
     await expect(actions.getByRole("button")).toHaveText([
       "Resolve",
       DECLARE_INCIDENT,
+      "Add Note",
     ]);
     await expectRenderedText(heroChips(page), "Acknowledged High");
     await expectHeroDuration(
@@ -8654,7 +8755,7 @@ test.describe("incident and alert overview", () => {
     expect(await skeletonWasSeen(page)).toBe(false);
   });
 
-  test("?state=created: the alert's folded note opens in the wide dialog and goes with the acknowledgement", async ({
+  test("?state=created: the alert's folded note opens in the wide dialog and goes with resolving", async ({
     page,
   }: {
     page: Page;
@@ -8662,9 +8763,9 @@ test.describe("incident and alert overview", () => {
     await openReady(page, ALERT_PAGE, "state=created");
 
     const actions: Locator = page.getByRole("group", { name: "Event actions" });
-    await actions.getByRole("button", { name: "Acknowledge" }).click();
+    await actions.getByRole("button", { name: "Resolve" }).click();
     const dialog: Locator = page.getByRole("dialog", {
-      name: "Acknowledge Alert",
+      name: "Resolve Alert",
     });
     await expect(dialog).toBeVisible();
     expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(512);
@@ -8676,7 +8777,9 @@ test.describe("incident and alert overview", () => {
     await expect(noteFold).toHaveAttribute("aria-expanded", "true");
 
     // Opened to write, the dialog grows so the toolbar keeps its one line.
-    const toolbar: Locator = dialog.getByTestId("markdown-editor-toolbar");
+    const toolbar: Locator = dialog
+      .getByTestId("markdown-editor-toolbar")
+      .filter({ visible: true });
     await expect(toolbar).toBeVisible();
     await expect
       .poll(async (): Promise<number> => {
@@ -8690,7 +8793,7 @@ test.describe("incident and alert overview", () => {
 
     await dialog
       .getByTestId("modal-footer")
-      .getByRole("button", { name: "Acknowledge", exact: true })
+      .getByRole("button", { name: "Resolve", exact: true })
       .click();
     await expect(dialog).toHaveCount(0);
 
@@ -8700,9 +8803,7 @@ test.describe("incident and alert overview", () => {
       },
     );
     expect(creates).toHaveLength(1);
-    expect(JSON.stringify(creates[0]?.data)).toContain(
-      ACKNOWLEDGED_ALERT_STATE_ID,
-    );
+    expect(JSON.stringify(creates[0]?.data)).toContain(RESOLVED_ALERT_STATE_ID);
     expect(String(creates[0]?.miscDataProps?.["privateNote"])).toContain(
       "Paged the payments team.",
     );
@@ -9025,6 +9126,7 @@ test.describe("declare an incident from the alert hero", () => {
       await expect(actions.getByRole("button")).toHaveText([
         ...alertState.stateActions,
         DECLARE_INCIDENT,
+        "Add Note",
       ]);
       // Declaring is not a state, so it never adds a "More actions" menu.
       await expect(
@@ -9119,6 +9221,7 @@ test.describe("declare an incident from the alert hero", () => {
       "Acknowledge",
       "Resolve",
       DECLARE_INCIDENT,
+      "Add Note",
     ]);
   });
 
@@ -9175,12 +9278,13 @@ test.describe("declare an incident from the alert hero", () => {
       `${CREATED_ALERT.query}&role=alert-member`,
     );
 
-    // An alert member may still acknowledge and resolve.
+    // An alert member may still acknowledge, resolve, and add a note.
     const actions: Locator = heroActions(page);
     await expect(actions.getByRole("button")).toHaveText([
       "Acknowledge",
       "Resolve",
       DECLARE_INCIDENT,
+      "Add Note",
     ]);
     await expect(heroActionButton(page, "Acknowledge")).toBeEnabled();
     await expect(heroActionButton(page, "Resolve")).toBeEnabled();
@@ -9259,7 +9363,7 @@ test.describe("declare an incident from the alert hero", () => {
   });
 
   // Resolved and ongoing incidents are covered in "incident and alert overview".
-  test("a created incident's hero keeps only its state actions", async ({
+  test("a created incident's hero keeps its state actions and Post Update", async ({
     page,
   }: {
     page: Page;
@@ -9268,6 +9372,7 @@ test.describe("declare an incident from the alert hero", () => {
     await expect(heroActions(page).getByRole("button")).toHaveText([
       "Acknowledge",
       "Resolve",
+      "Post Update",
     ]);
     await expect(page.locator(`#${DECLARE_INCIDENT_BUTTON_ID}`)).toHaveCount(0);
   });
@@ -9770,6 +9875,7 @@ interface HeroLayoutCase {
 const ALL_CREATED_ALERT_ACTIONS: ReadonlyArray<string> = [
   ...CREATED_ALERT.stateActions,
   DECLARE_INCIDENT,
+  "Add Note",
 ];
 
 // ?title=long: Alert #311 with a title longer than a laptop's header is wide.
@@ -9783,13 +9889,11 @@ const LONG_TITLE_ALERT_PAGE: EventPage = {
 
 /*
  * The header is 324px wide inside its border on a 390px phone, 414px beside
- * the side menu at 768px, 618px at 1024px and 874px at 1280px. A created
- * alert's three buttons need 48rem (768px) beside its pills, so they sit
- * there only from 1280px; a resolved alert's Declare Incident needs 32rem
- * and a created incident's two buttons 38rem, so theirs do from 1024px.
- * Under the title, a phone's or a 768px window's buttons grow to fill their
- * rows - Acknowledge and Resolve sharing one, Declare Incident the next -
- * and a 1024px window's keep their own width, right-aligned on one row.
+ * the side menu at 768px, 618px at 1024px and 874px at 1280px. With Post
+ * Update / Add Note in the hero (#11674), a created alert's four buttons
+ * need 58rem (928px) beside its pills, so they stay under the title up to
+ * 1280px; a resolved alert's two buttons and a created incident's three
+ * buttons move beside the pills once their computed besideFrom fits.
  */
 const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
   {
@@ -9798,44 +9902,47 @@ const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
     eventPage: ALERT_PAGE,
     query: CREATED_ALERT.query,
     labels: ALL_CREATED_ALERT_ACTIONS,
-    besideFrom: "48rem",
+    besideFrom: "58rem",
     rows: {
-      390: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT]],
-      768: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT]],
+      390: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]],
+      768: [
+        ["Acknowledge", "Resolve"],
+        [DECLARE_INCIDENT, "Add Note"],
+      ],
       1024: [ALL_CREATED_ALERT_ACTIONS],
       1280: [ALL_CREATED_ALERT_ACTIONS],
     },
-    besideAt: [1280],
+    besideAt: [],
   },
   {
     title: "resolved alert",
     screenshot: "alert-hero-resolved",
     eventPage: ALERT_PAGE,
     query: RESOLVED_ALERT.query,
-    labels: [DECLARE_INCIDENT],
-    besideFrom: "32rem",
+    labels: [DECLARE_INCIDENT, "Add Note"],
+    besideFrom: "40rem",
     rows: {
-      390: [[DECLARE_INCIDENT]],
-      768: [[DECLARE_INCIDENT]],
-      1024: [[DECLARE_INCIDENT]],
-      1280: [[DECLARE_INCIDENT]],
+      390: [[DECLARE_INCIDENT], ["Add Note"]],
+      768: [[DECLARE_INCIDENT, "Add Note"]],
+      1024: [[DECLARE_INCIDENT, "Add Note"]],
+      1280: [[DECLARE_INCIDENT, "Add Note"]],
     },
-    besideAt: [1024, 1280],
+    besideAt: [1280],
   },
   {
     title: "created incident",
     screenshot: "incident-hero-created",
     eventPage: INCIDENT_PAGE,
     query: "state=created",
-    labels: ["Acknowledge", "Resolve"],
-    besideFrom: "38rem",
+    labels: ["Acknowledge", "Resolve", "Post Update"],
+    besideFrom: "48rem",
     rows: {
-      390: [["Acknowledge", "Resolve"]],
-      768: [["Acknowledge", "Resolve"]],
-      1024: [["Acknowledge", "Resolve"]],
-      1280: [["Acknowledge", "Resolve"]],
+      390: [["Acknowledge", "Resolve"], ["Post Update"]],
+      768: [["Acknowledge", "Resolve"], ["Post Update"]],
+      1024: [["Acknowledge", "Resolve", "Post Update"]],
+      1280: [["Acknowledge", "Resolve", "Post Update"]],
     },
-    besideAt: [1024, 1280],
+    besideAt: [1280],
   },
 ];
 
@@ -9915,9 +10022,9 @@ test.describe("the header's top row, by its own width", () => {
     await waitForProductionFont(page);
     await expect(hero(page)).toHaveAttribute(
       "data-actions-beside-from",
-      "48rem",
+      "58rem",
     );
-    const switchAt: number = 48 * PX_PER_REM;
+    const switchAt: number = 58 * PX_PER_REM;
     // How much of the window is not the header: the side menu and the margins.
     const around: number = 1280 - (await heroQueryWidth(page));
 
@@ -9986,7 +10093,7 @@ test.describe("the header's top row, by its own width", () => {
       );
       expect(await heroActionRows(page)).toEqual(
         width === 390
-          ? [["Acknowledge", "Resolve"], [DECLARE_INCIDENT]]
+          ? [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]]
           : [ALL_CREATED_ALERT_ACTIONS],
       );
       await page.mouse.move(0, 0);
@@ -10009,6 +10116,7 @@ test.describe("the header's top row, by its own width", () => {
     await expect(heroActions(page).getByRole("button")).toHaveText([
       ...ACKNOWLEDGED_ALERT.stateActions,
       DECLARE_INCIDENT,
+      "Add Note",
     ]);
     expect(
       await isOverflowing(declareIncidentButton(page).locator("span.truncate")),
@@ -10035,14 +10143,14 @@ const HEADER_KINDS: ReadonlyArray<HeaderKind> = [
     screenshot: "incident",
     eventPage: INCIDENT_PAGE,
     query: "state=created",
-    buttonCount: 2,
+    buttonCount: 3,
   },
   {
     name: "a new alert's",
     screenshot: "alert",
     eventPage: ALERT_PAGE,
     query: "state=created",
-    buttonCount: 3,
+    buttonCount: 4,
   },
   {
     name: "a new incident episode's",
@@ -10798,6 +10906,7 @@ test.describe("the header, by its own width", () => {
     await expect(heroActions(page).getByRole("button")).toHaveText([
       "Acknowledge",
       "Resolve",
+      "Post Update",
     ]);
     // No ⋯ of other states to move it to either.
     await expect(hero(page).getByTestId("event-header-more-place")).toHaveCount(
@@ -11194,10 +11303,7 @@ const MANY_RESOURCES_HEADINGS: ReadonlyArray<string> = [
   "Services 3",
   "SLOs 1",
 ];
-const MANY_RESOURCES_READY: ReadonlyArray<string> = [
-  REPORT_CAVEAT,
-  "13 resources",
-];
+const MANY_RESOURCES_READY: ReadonlyArray<string> = ["13 resources"];
 const LONG_MONITOR_NAME: string =
   "Checkout web journey (synthetic) from eu-west-1 and us-east-1";
 
@@ -11759,7 +11865,6 @@ test.describe("affected resources card", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "resources=none", [
-      REPORT_CAVEAT,
       "No resources affected.",
     ]);
 
@@ -12680,10 +12785,10 @@ test.describe("notes from the feed", () => {
     await expect(line).toContainText("Preview");
 
     // On the box's line, to the right of its label, a word wide.
-    const labelBox: { x: number; y: number; width: number; height: number } =
-      (await label.boundingBox())!;
-    const previewBox: { x: number; y: number; width: number; height: number } =
-      (await preview.boundingBox())!;
+    const [labelBox, previewBox] = (await boxesInOneFrame([
+      label,
+      preview,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(
         labelBox.y +
@@ -12907,7 +13012,7 @@ test.describe("responsive", () => {
     page: Page;
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
     for (const citationId of ["C1", "C3", "C7"]) {
       await expectRowsLoaded(await expandEvidence(page, citationId));
@@ -12970,26 +13075,44 @@ test.describe("responsive", () => {
         await page.setViewportSize({ width, height: 900 });
         await openReady(page, eventPage);
 
-        const cards: Locator = page
-          .getByTestId("card")
-          .filter({ has: page.getByTestId("card-header-actions") })
-          .filter({ has: page.getByTestId("card-details-heading") });
-        const count: number = await cards.count();
+        const checkVisibleCards: () => Promise<number> =
+          async (): Promise<number> => {
+            const cards: Locator = page
+              .getByTestId("card")
+              .filter({ has: page.getByTestId("card-header-actions") })
+              .filter({ has: page.getByTestId("card-details-heading") });
+            const count: number = await cards.count();
+            let checked: number = 0;
 
-        expect(count, "cards with actions").toBeGreaterThan(1);
+            for (let index: number = 0; index < count; index++) {
+              const each: Locator = cards.nth(index);
+              if (!(await each.isVisible())) {
+                continue;
+              }
+              checked++;
+              const name: string = (
+                await each
+                  .getByTestId("card-details-heading")
+                  .first()
+                  .innerText()
+              ).trim();
 
-        for (let index: number = 0; index < count; index++) {
-          const each: Locator = cards.nth(index);
-          const name: string = (
-            await each.getByTestId("card-details-heading").first().innerText()
-          ).trim();
+              await expectHeaderActionsOnTheRight(
+                each,
+                `${name} at ${width}px`,
+                width === 1440 ? { onTitleLine: true } : undefined,
+              );
+            }
+            return checked;
+          };
 
-          await expectHeaderActionsOnTheRight(
-            each,
-            `${name} at ${width}px`,
-            width === 1440 ? { onTitleLine: true } : undefined,
-          );
+        let totalChecked: number = await checkVisibleCards();
+        if (eventPage === INCIDENT_PAGE || eventPage === ALERT_PAGE) {
+          await selectOverviewTab(page, "Resources & Runbooks");
+          await expect(card(page, "Runbooks")).toBeVisible();
+          totalChecked += await checkVisibleCards();
         }
+        expect(totalChecked, "cards with actions").toBeGreaterThan(1);
         await expectNoSidewaysScroll(page, { tolerance: 1 });
       });
     }
@@ -13242,7 +13365,11 @@ test.describe("measurements", () => {
      * measurements: only a state change moves them. (A refresh is followed
      * by one more read three seconds later, so wait past that.)
      */
-    await expect(summarySection(page)).toContainText(INCIDENT_TLDR);
+    await expect(
+      hero(page).getByText(INCIDENT_TLDR, { exact: true }),
+    ).toBeVisible({
+      timeout: 30000,
+    });
     await page.waitForTimeout(3500);
     expect(await measurementRequests(page)).toHaveLength(2);
   });
@@ -14864,6 +14991,7 @@ test.describe("Escalate", () => {
       "Acknowledge",
       "Resolve",
       "Escalate",
+      "Post Update",
     ]);
 
     await escalateButton(page).click();
@@ -14892,7 +15020,10 @@ test.describe("Escalate", () => {
       .getByTestId("modal-footer-submit-button")
       .click();
     await expect(escalateDialog(page)).toHaveCount(0);
-    await expect(heroActions(page).getByRole("button")).toHaveText(["Resolve"]);
+    await expect(heroActions(page).getByRole("button")).toHaveText([
+      "Resolve",
+      "Post Update",
+    ]);
     await expectRenderedText(heroChips(page), "Acknowledged SEV-2");
   });
 
@@ -16155,7 +16286,7 @@ test.describe("Who Was Told (#7075)", () => {
     await expect(person.getByTestId("who-was-told-notification")).toHaveText(
       [
         "Sep 14, 6:01 PM SMS Delivered",
-        "Sep 14, 6:01 PM Push notification Sent",
+        "Sep 14, 6:01 PM Push notification Success",
       ],
       { useInnerText: true },
     );
@@ -16308,7 +16439,11 @@ test.describe("Who Was Told (#7075)", () => {
      * Read as the page opens, and once more when the AI report arrives and
      * refreshes the feed: the card reads again whenever the page does.
      */
-    await expect(summarySection(page)).toContainText(INCIDENT_TLDR);
+    await expect(
+      hero(page).getByText(INCIDENT_TLDR, { exact: true }),
+    ).toBeVisible({
+      timeout: 30000,
+    });
     await expect
       .poll(async (): Promise<number> => {
         return (
@@ -16351,7 +16486,7 @@ test.describe("screenshots", () => {
   }
 
   test("incident AI investigation card", async ({ page }: { page: Page }) => {
-    await openReady(page, INCIDENT_PAGE);
+    await openAiReady(page, INCIDENT_PAGE);
     await page.mouse.move(0, 0);
     await screenshotElement(investigationCard(page), "incident-ai-report");
   });
@@ -16551,7 +16686,7 @@ test.describe("screenshots", () => {
     }: {
       page: Page;
     }) => {
-      await openReady(page, INCIDENT_PAGE);
+      await openAiReady(page, INCIDENT_PAGE);
       await page.mouse.move(0, 0);
 
       await screenshotBetween(
@@ -16697,7 +16832,12 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
     page: Page;
   }) => {
     await page.setViewportSize({ width: 390, height: 900 });
-    await open(page, INCIDENT_PATH, "ai=running&linked=alerts");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "ai=running&linked=alerts",
+    );
     await expect(liveInvestigation(page)).toBeVisible({ timeout: 30000 });
 
     expect((await stepTexts(page)).slice(0, 2)).toEqual([
@@ -16736,7 +16876,12 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=running&linked=alerts");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "ai=running&linked=alerts",
+    );
     await expect(liveInvestigation(page)).toBeVisible({ timeout: 30000 });
 
     const step: Locator = liveInvestigation(page)
@@ -16758,7 +16903,12 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=running&linked=more");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "ai=running&linked=more",
+    );
     await expect(liveInvestigation(page)).toContainText(
       "Read the 10 newest open or recent alerts on host checkout-api-7f9c, Docker host checkout-api-7f9c, Kubernetes cluster prod-eks-eu-west-1 and 2 more",
       { timeout: 30000 },
@@ -16770,7 +16920,12 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
   }: {
     page: Page;
   }) => {
-    await open(page, ALERT_PATH, "ai=running&linked=alerts");
+    await openOnTab(
+      page,
+      ALERT_PATH,
+      "telemetry-ai",
+      "ai=running&linked=alerts",
+    );
     await expect(liveInvestigation(page)).toContainText(
       "No open or recent alerts on host payments-web-2",
       { timeout: 30000 },
@@ -16786,7 +16941,12 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "ai=running&linked=followup");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "ai=running&linked=followup",
+    );
     const live: Locator = liveInvestigation(page);
     await expect(live).toBeVisible({ timeout: 30000 });
 
@@ -16805,7 +16965,12 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
       "Reading a resource's telemetry · 4 rows · 0.9s",
     );
     // A first investigation, running, keeps its heading.
-    await open(page, INCIDENT_PATH, "ai=running&linked=alerts");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "ai=running&linked=alerts",
+    );
     await expect(
       liveInvestigation(page).getByRole("heading", { level: 3 }),
     ).toHaveText("OneUptime AI is investigating", { timeout: 30000 });
@@ -16816,7 +16981,7 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "linked=followup");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "linked=followup");
     // Folded to its summary, the report says why it was written once opened.
     await showFullReport(page);
     const lead: Locator = followUpLead(page);
@@ -16846,7 +17011,7 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
   });
 
   test("a first analysis has no lead", async ({ page }: { page: Page }) => {
-    await openReady(page, INCIDENT_PAGE, "linked=alerts");
+    await openAiReady(page, INCIDENT_PAGE, "linked=alerts");
     await expect(followUpLead(page)).toHaveCount(0);
   });
 
@@ -16889,7 +17054,7 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "linked=followup");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "linked=followup");
     await showFullReport(page);
     await expect(followUpLead(page)).toBeVisible({ timeout: 30000 });
 
@@ -16948,7 +17113,7 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
       "linked=followup&theme=dark",
       "ai=running&linked=followup",
     ]) {
-      await open(page, INCIDENT_PATH, query);
+      await openOnTab(page, INCIDENT_PATH, "telemetry-ai", query);
       // A finished check's working is under its folded report.
       if (!query.includes("ai=running")) {
         await showFullReport(page);
@@ -16989,7 +17154,7 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
 
     for (const shot of shots) {
       await page.setViewportSize({ width: shot.width, height: 1000 });
-      await open(page, INCIDENT_PATH, shot.query);
+      await openOnTab(page, INCIDENT_PATH, "telemetry-ai", shot.query);
       if (!shot.query.includes("ai=running")) {
         await showFullReport(page);
       }
@@ -17044,7 +17209,7 @@ function tooltipSaying(page: Page, text: string): Locator {
 }
 
 test.describe("a private incident or episode (?private=1)", () => {
-  test("Acknowledge on a private incident folds a private note, asks nothing about subscribers, and sends the note as a private one", async ({
+  test("Resolve on a private incident folds a private note, asks nothing about subscribers, and sends the note as a private one", async ({
     page,
   }: {
     page: Page;
@@ -17052,11 +17217,9 @@ test.describe("a private incident or episode (?private=1)", () => {
     await openReady(page, INCIDENT_PAGE, "state=created&private=1");
     await expect(hero(page)).toContainText("Private");
 
-    await heroActions(page)
-      .getByRole("button", { name: "Acknowledge" })
-      .click();
+    await heroActions(page).getByRole("button", { name: "Resolve" }).click();
     const dialog: Locator = page.getByRole("dialog", {
-      name: "Acknowledge Incident",
+      name: "Resolve Incident",
     });
     await expect(dialog).toBeVisible();
     // A confirm: no subscribers to ask about, and the private note folded.
@@ -17070,7 +17233,7 @@ test.describe("a private incident or episode (?private=1)", () => {
     await expect(noteFold).toHaveAttribute("aria-expanded", "false");
     expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(512);
     await page.mouse.move(0, 0);
-    await screenshotElement(dialog, "incident-private-acknowledge-dialog");
+    await screenshotElement(dialog, "incident-private-resolve-dialog");
 
     await noteFold.click();
     await expect(dialog).toContainText(
@@ -17080,7 +17243,7 @@ test.describe("a private incident or episode (?private=1)", () => {
     await page.keyboard.type("Paged the database team.");
     await dialog
       .getByTestId("modal-footer")
-      .getByRole("button", { name: "Acknowledge", exact: true })
+      .getByRole("button", { name: "Resolve", exact: true })
       .click();
     await expect(dialog).toHaveCount(0);
 
@@ -17336,7 +17499,6 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await expect(card.getByTestId("call-transcript-facts")).toContainText(
       "11 minutes · 3 speakers · Read from Zoom",
     );
-    await expect(page.getByTestId("call-summary-reading")).toBeVisible();
 
     // The page looks again while it reads.
     await expect(card.getByTestId("call-transcript-read")).toContainText(
@@ -17665,6 +17827,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=transcript");
+    await selectOverviewTab(page, "Telemetry & AI");
 
     const section: Locator = callSummary(page);
     await expect(section).toContainText("From the incident's call");
@@ -17716,9 +17879,12 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await expect(hypotheses.getByTestId("call-summary-point")).toHaveText([
       "A cold cache may have added to it. 00:05:02",
     ]);
-    expect(
-      (await confirmed.boundingBox())!.y < (await hypotheses.boundingBox())!.y,
-    ).toBe(true);
+    const [confirmedBox, hypothesesBox] = (await boxesInOneFrame([
+      confirmed,
+      hypotheses,
+    ])) as [FrameBox, FrameBox];
+
+    expect(confirmedBox.y < hypothesesBox.y).toBe(true);
     await expect(details.getByTestId("call-summary-actions")).toContainText(
       "Add an alert on database pool usage. (Jordan Patel)",
     );
@@ -17730,6 +17896,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=transcript");
+    await selectOverviewTab(page, "Telemetry & AI");
 
     await callSummary(page)
       .getByRole("button", { name: "View transcript" })
@@ -17759,6 +17926,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=transcript");
+    await selectOverviewTab(page, "Telemetry & AI");
 
     const section: Locator = callSummary(page);
     await section.getByRole("button", { name: "Use as root cause" }).click();
@@ -17821,6 +17989,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await expect(
       section.getByRole("link", { name: "View root cause" }),
     ).toBeVisible();
+    await selectOverviewTab(page, "Overview & Timeline");
     await expect(
       callsCard(page).getByTestId("call-transcript-read"),
     ).toContainText("Used as the incident's root cause.");
@@ -17832,6 +18001,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=transcript&fail=suggestion");
+    await selectOverviewTab(page, "Telemetry & AI");
 
     await callSummary(page)
       .getByRole("button", { name: "Use as root cause" })
@@ -17855,6 +18025,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=transcript");
+    await selectOverviewTab(page, "Telemetry & AI");
 
     const section: Locator = callSummary(page);
     await section.getByRole("button", { name: "Dismiss" }).click();
@@ -17891,6 +18062,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=accepted");
+    await selectOverviewTab(page, "Telemetry & AI");
     await expect(callSummary(page)).toContainText(
       "Jordan Patel used it as the incident's root cause",
     );
@@ -17899,6 +18071,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     ).toHaveCount(0);
 
     await openReady(page, INCIDENT_PAGE, "calls=dismissed");
+    await selectOverviewTab(page, "Telemetry & AI");
     await expect(callSummary(page)).toContainText("Jordan Patel dismissed it");
     await expect(
       callSummary(page).getByRole("button", { name: "Undo" }),
@@ -17911,7 +18084,11 @@ test.describe("an incident call's transcript (?calls=)", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=not-enough");
+    await expect(
+      callsCard(page).getByTestId("call-transcript-read"),
+    ).toContainText("not enough was said to suggest a root cause");
 
+    await selectOverviewTab(page, "Telemetry & AI");
     const section: Locator = callSummary(page);
     await expect(section.getByTestId("call-summary-not-enough")).toContainText(
       "Not enough was said on the call to suggest a root cause",
@@ -17921,9 +18098,6 @@ test.describe("an incident call's transcript (?calls=)", () => {
       "open",
       "",
     );
-    await expect(
-      callsCard(page).getByTestId("call-transcript-read"),
-    ).toContainText("not enough was said to suggest a root cause");
   });
 
   test("a reading that failed, or stopped part-way, is offered again from either card", async ({
@@ -17932,13 +18106,14 @@ test.describe("an incident call's transcript (?calls=)", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=failed");
-
-    await expect(page.getByTestId("call-summary-failed")).toContainText(
-      "This project reached its daily AI token limit.",
-    );
     await expect(
       callsCard(page).getByTestId("call-transcript-read-failed"),
     ).toContainText("OneUptime AI could not read it.");
+
+    await selectOverviewTab(page, "Telemetry & AI");
+    await expect(page.getByTestId("call-summary-failed")).toContainText(
+      "This project reached its daily AI token limit.",
+    );
 
     await page.getByTestId("call-summary-read-again").click();
     await expect(page.getByTestId("call-summary-reading")).toBeVisible();
@@ -17950,12 +18125,13 @@ test.describe("an incident call's transcript (?calls=)", () => {
     );
 
     await openReady(page, INCIDENT_PAGE, "calls=stuck");
-    await expect(page.getByTestId("call-summary-failed")).toContainText(
-      "Reading the transcript took too long",
-    );
     await expect(
       callsCard(page).getByTestId("call-transcript-read-failed"),
     ).toContainText("OneUptime AI took too long to read it.");
+    await selectOverviewTab(page, "Telemetry & AI");
+    await expect(page.getByTestId("call-summary-failed")).toContainText(
+      "Reading the transcript took too long",
+    );
   });
 
   test("AI off for the project: the card says so, and the AI card says nothing", async ({
@@ -18214,6 +18390,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await openReady(page, INCIDENT_PAGE, "calls=transcript");
     await page.mouse.move(0, 0);
     await screenshotElement(callsCard(page), "incident-call-transcript-card");
+    await selectOverviewTab(page, "Telemetry & AI");
     await screenshotElement(
       page.getByTestId("call-summaries"),
       "incident-call-summary",
@@ -18225,6 +18402,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
       callsCard(page),
       "incident-call-transcript-card-dark",
     );
+    await selectOverviewTab(page, "Telemetry & AI");
     await screenshotElement(
       page.getByTestId("call-summaries"),
       "incident-call-summary-dark",
@@ -18265,6 +18443,8 @@ test.describe("an incident call's transcript (?calls=)", () => {
     );
     expect(secondary.y).toBeGreaterThanOrEqual(join.y + join.height);
 
+    await selectOverviewTab(page, "Telemetry & AI");
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
     await screenshotElement(
       page.getByTestId("call-summaries"),
       "incident-call-summary-mobile",
@@ -18372,6 +18552,7 @@ test.describe("time to acknowledge after paging", () => {
     ]);
 
     // The measurement sits next to Time to acknowledge.
+    await expect(measurementsCard(page)).toBeVisible();
     expect(await measurementRows(page)).toEqual(
       AFTER_PAGING_INCIDENT_MEASUREMENTS,
     );
@@ -18396,6 +18577,7 @@ test.describe("time to acknowledge after paging", () => {
       `${withUnit(1, "minute")} after paging`,
       "Sep 14, 2026, 6:08 PM UTC",
     ]);
+    await expect(measurementsCard(page)).toBeVisible();
     expect(await measurementRows(page)).toEqual([
       {
         name: "Time to acknowledge",
@@ -18428,6 +18610,7 @@ test.describe("time to acknowledge after paging", () => {
     expect(await statCells(page, INCIDENT_PAGE.statBar)).toEqual(
       INCIDENT_PAGE.stats,
     );
+    await expect(measurementsCard(page)).toBeVisible();
     expect((await measurementRows(page))[1]).toEqual({
       name: "Time to acknowledge after paging",
       summary: "First paged → Acknowledged",
@@ -18450,6 +18633,7 @@ test.describe("time to acknowledge after paging", () => {
         },
       ),
     ).toEqual(["Acknowledged in", "Not yet acknowledged"]);
+    await expect(measurementsCard(page)).toBeVisible();
     expect((await measurementRows(page))[1]).toEqual({
       name: "Time to acknowledge after paging",
       summary: "First paged → Acknowledged",
@@ -18852,10 +19036,10 @@ test.describe("at a glance: who is on it", () => {
         return listedNames(list);
       })
       .toEqual(["Alex Kim", "Jordan Patel", "Maya Chen", "Sam Rivera"]);
-    const control: { x: number; y: number; width: number; height: number } =
-      (await assign.boundingBox())!;
-    const popup: { x: number; y: number; width: number; height: number } =
-      (await list.boundingBox())!;
+    const [control, popup] = (await boxesInOneFrame([assign, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(popup.y, "under Assign").toBeGreaterThanOrEqual(
       control.y + control.height - 0.5,
     );
@@ -19151,10 +19335,10 @@ test.describe("at a glance: who is on it", () => {
         "Payments",
         "Platform",
       ]);
-    const control: { x: number; y: number; width: number; height: number } =
-      (await add.boundingBox())!;
-    const popup: { x: number; y: number; width: number; height: number } =
-      (await list.boundingBox())!;
+    const [control, popup] = (await boxesInOneFrame([add, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(popup.y, "under Add").toBeGreaterThanOrEqual(
       control.y + control.height - 0.5,
     );
@@ -19402,14 +19586,10 @@ test.describe("at a glance: who is on it", () => {
           })
           .toBeGreaterThan(0);
         await expectListWhole(page, list);
-        const controlBox: {
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-        } = (await control.boundingBox())!;
-        const listBox: { x: number; y: number; width: number; height: number } =
-          (await list.boundingBox())!;
+        const [controlBox, listBox] = (await boxesInOneFrame([
+          control,
+          list,
+        ])) as [FrameBox, FrameBox];
         expect(listBox.y, `${name}: under its control`).toBeGreaterThanOrEqual(
           controlBox.y + controlBox.height - 0.5,
         );
@@ -19777,7 +19957,7 @@ test.describe("at a glance: what happened", () => {
       whatHappened.getByRole("button", { name: "Show more" }),
     ).toHaveCount(0);
 
-    // Under the stat bar, leading the column the AI investigation follows.
+    // Under the stat bar, leading the Overview & Timeline column above the feed.
     await expectAbove(
       page.getByRole("group", { name: INCIDENT_PAGE.statBar }),
       whatHappened,
@@ -19785,13 +19965,13 @@ test.describe("at a glance: what happened", () => {
     );
     await expectAbove(
       whatHappened,
-      investigationCard(page),
-      "What happened before the AI investigation",
+      card(page, INCIDENT_PAGE.feed),
+      "What happened before Incident Feed",
     );
     const left: Box = await documentBox(whatHappened);
-    const investigation: Box = await documentBox(investigationCard(page));
-    expect(Math.abs(left.x - investigation.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(left.width - investigation.width)).toBeLessThanOrEqual(1);
+    const feedBox: Box = await documentBox(card(page, INCIDENT_PAGE.feed));
+    expect(Math.abs(left.x - feedBox.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(left.width - feedBox.width)).toBeLessThanOrEqual(1);
 
     // The page's one read of the incident carried both.
     const read: RecordedModelRequest | undefined = (
@@ -20277,7 +20457,12 @@ test.describe("the Remediation step of a record linked to nothing (issue #5293)"
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "state=created&fixing=nothing-linked");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "state=created&fixing=nothing-linked",
+    );
 
     const line: Locator = decisionLine(page);
     await expect(line).toHaveCount(1, { timeout: 30000 });
@@ -20306,9 +20491,10 @@ test.describe("the Remediation step of a record linked to nothing (issue #5293)"
   }: {
     page: Page;
   }) => {
-    await open(
+    await openOnTab(
       page,
       INCIDENT_PATH,
+      "telemetry-ai",
       "state=created&fixing=nothing-linked-monitor",
     );
 
@@ -20348,15 +20534,13 @@ test.describe("the Remediation step of a record linked to nothing (issue #5293)"
       page: Page;
     }) => {
       await page.setViewportSize({ width, height: 844 });
-      await open(page, INCIDENT_PATH, "state=created&fixing=nothing-linked");
-      await expectWhatHappenedSettled(page);
-
-      const affectedResources: Locator = card(page, "Affected Resources");
-      await expect(affectedResources).toBeVisible({ timeout: 30000 });
-      await expect(affectedResources).toHaveAttribute(
-        "id",
-        "affected-resources",
+      await openOnTab(
+        page,
+        INCIDENT_PATH,
+        "telemetry-ai",
+        "state=created&fixing=nothing-linked",
       );
+      await expectWhatHappenedSettled(page);
 
       const go: Locator = decisionLine(page).getByRole("button", {
         name: GO_TO_AFFECTED_RESOURCES,
@@ -20365,7 +20549,13 @@ test.describe("the Remediation step of a record linked to nothing (issue #5293)"
       await go.scrollIntoViewIfNeeded();
       await go.click();
 
-      // Marked where it landed, and in view under the sticky header.
+      // Switches to Overview & Timeline, marks where it landed, and scrolls in view under the sticky header.
+      const affectedResources: Locator = card(page, "Affected Resources");
+      await expect(affectedResources).toBeVisible({ timeout: 30000 });
+      await expect(affectedResources).toHaveAttribute(
+        "id",
+        "affected-resources",
+      );
       await expect(affectedResources).toHaveAttribute(
         "data-page-anchor-landed",
         "true",
@@ -20403,7 +20593,12 @@ test.describe("the Remediation step of a record linked to nothing (issue #5293)"
     page: Page;
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await open(page, ALERT_PATH, "state=created&fixing=nothing-linked");
+    await openOnTab(
+      page,
+      ALERT_PATH,
+      "telemetry-ai",
+      "state=created&fixing=nothing-linked",
+    );
 
     const line: Locator = decisionLine(page);
     await expect(line.getByTestId("remediation-decision-text")).toHaveText(
@@ -20429,9 +20624,10 @@ test.describe("the Remediation step of a record linked to nothing (issue #5293)"
     page: Page;
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await open(
+    await openOnTab(
       page,
       INCIDENT_PATH,
+      "telemetry-ai",
       "state=created&fixing=nothing-linked-monitor&theme=dark",
     );
 
@@ -20455,7 +20651,12 @@ test.describe("the Remediation step of a record linked to nothing (issue #5293)"
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "fixing=nothing-linked-monitor");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "fixing=nothing-linked-monitor",
+    );
 
     const line: Locator = decisionLine(page);
     await expect(line).toHaveCount(1, { timeout: 30000 });
@@ -20505,7 +20706,12 @@ test.describe("a cluster whose Fixes are off (?fixing=cluster-fixes-off)", () =>
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "state=created&fixing=cluster-fixes-off");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "state=created&fixing=cluster-fixes-off",
+    );
 
     const line: Locator = remediationCard(page).getByTestId(
       "remediation-decision-line",
@@ -20537,7 +20743,12 @@ test.describe("a cluster whose Fixes are off (?fixing=cluster-fixes-off)", () =>
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH, "fixing=cluster-fixes-off");
+    await openOnTab(
+      page,
+      INCIDENT_PATH,
+      "telemetry-ai",
+      "fixing=cluster-fixes-off",
+    );
 
     const line: Locator = remediationCard(page).getByTestId(
       "remediation-decision-line",
@@ -20573,9 +20784,10 @@ test("a cluster whose AI agent never connected: open, OneUptime AI tries again o
   const INSTALL_STEP: string =
     "Install the Kubernetes AI agent: helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent --set aiAgent.enabled=true";
 
-  await open(
+  await openOnTab(
     page,
     INCIDENT_PATH,
+    "telemetry-ai",
     "state=created&fixing=cluster-agent-not-connected",
   );
 
@@ -20606,7 +20818,12 @@ test("a cluster whose AI agent never connected: open, OneUptime AI tries again o
     "remediation-cluster-agent-not-connected-open",
   );
 
-  await open(page, INCIDENT_PATH, "fixing=cluster-agent-not-connected");
+  await openOnTab(
+    page,
+    INCIDENT_PATH,
+    "telemetry-ai",
+    "fixing=cluster-agent-not-connected",
+  );
   await expect(
     remediationCard(page)
       .getByTestId("remediation-decision-line")
@@ -20628,7 +20845,12 @@ test("an open incident AI did not investigate, whose fixing switch is on now, is
 }: {
   page: Page;
 }) => {
-  await open(page, INCIDENT_PATH, "state=created&ai=off-switch&switches=on");
+  await openOnTab(
+    page,
+    INCIDENT_PATH,
+    "telemetry-ai",
+    "state=created&ai=off-switch&switches=on",
+  );
 
   const remediation: Locator = remediationStep(page);
   await expect(remediation).toBeVisible({ timeout: 30000 });
@@ -20864,9 +21086,10 @@ test.describe("an action linking what a record is about waits for approval (issu
         return text;
       };
 
-      await open(
+      await openOnTab(
         page,
         INCIDENT_PATH,
+        "telemetry-ai",
         `thread=linking&lang=${language}${language === "fa" ? "&dir=auto" : ""}`,
       );
       const title: Locator = conversation(page).getByTestId(
@@ -20950,7 +21173,7 @@ test.describe("an investigation the logs could not help (?stall=)", () => {
     pagePath: string,
     query: string,
   ): Promise<Locator> {
-    await open(page, pagePath, query);
+    await openOnTab(page, pagePath, "telemetry-ai", query);
 
     const notice: Locator = investigationCard(page).getByTestId(STALL_NOTICE);
     await expect(notice).toBeVisible({ timeout: 30000 });
@@ -21087,7 +21310,7 @@ test.describe("an investigation the logs could not help (?stall=)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENT_PATH);
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai");
     await expect(investigationCard(page)).toContainText(INCIDENT_TLDR, {
       timeout: 30000,
     });
@@ -21207,7 +21430,7 @@ test.describe("a cloud fix's dry run on the Remediation step", () => {
   }
 
   async function openCloudFix(page: Page, query: string): Promise<void> {
-    await open(page, INCIDENT_PATH, query);
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", query);
     await openEveryFix(page);
     await expect(
       remediationCard(page).getByText(COMMAND, { exact: true }),
@@ -21447,7 +21670,7 @@ test.describe("a fix's changes in plain words, and how each went before", () => 
   }
 
   async function openChange(page: Page, query: string): Promise<void> {
-    await open(page, INCIDENT_PATH, query);
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", query);
     await openEveryFix(page);
     await expect(
       remediationCard(page).getByText(COMMAND, { exact: true }),
@@ -21644,7 +21867,7 @@ test.describe("what the investigation ruled out", () => {
     query: string,
     reportName?: string,
   ): Promise<Locator> {
-    await open(page, INCIDENT_PATH, query);
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", query);
     await showFullReport(page);
 
     const report: Locator = reportName
@@ -21782,7 +22005,7 @@ async function openTwoSteps(
   remediationPill: string,
   pagePath: string = INCIDENT_PATH,
 ): Promise<{ investigation: Locator; remediation: Locator }> {
-  await open(page, pagePath, query);
+  await openOnTab(page, pagePath, "telemetry-ai", query);
   const investigation: Locator = investigationStep(page);
   const remediation: Locator = remediationStep(page);
   await expect(remediation).toBeVisible({ timeout: 30000 });
@@ -21846,11 +22069,11 @@ test.describe("the AI card in two steps: Investigation, then Remediation (block 
       0,
     );
 
-    // Up there: above the feed, not far down the page, and no card of its own.
+    // Up there: leading Telemetry & AI right under the stat bar, and no card of its own.
     await expectAbove(
-      remediation,
-      card(page, "Incident Feed"),
-      "fixing above the feed",
+      page.getByRole("group", { name: INCIDENT_PAGE.statBar }),
+      aiCard,
+      "AI card leads Telemetry & AI under the stat bar",
     );
     await expect(card(page, "Remediation")).toHaveCount(0);
     expect(await panelsInsideTheCard(page)).toEqual([]);
@@ -22250,7 +22473,7 @@ test.describe("the AI card in two steps: Investigation, then Remediation (block 
   }
 
   test("reads in German (?lang=de)", async ({ page }: { page: Page }) => {
-    await open(page, INCIDENT_PATH, "fixing=off&lang=de");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "fixing=off&lang=de");
     const remediation: Locator = remediationStep(page);
     await expect(
       remediation.getByRole("heading", { level: 3, name: "Behebung" }),
@@ -22284,7 +22507,12 @@ test.describe("the AI card in two steps: Investigation, then Remediation (block 
       page: Page;
     }) => {
       await page.setViewportSize({ width, height: 1000 });
-      await open(page, INCIDENT_PATH, "fixing=off&lang=fa&dir=auto");
+      await openOnTab(
+        page,
+        INCIDENT_PATH,
+        "telemetry-ai",
+        "fixing=off&lang=fa&dir=auto",
+      );
       const investigation: Locator = investigationStep(page);
       const remediation: Locator = remediationStep(page);
       await expect(
@@ -22435,7 +22663,12 @@ async function openManyFixes(
   query: string = "",
   options: { isFolded?: boolean } = {},
 ): Promise<void> {
-  await open(page, INCIDENT_PATH, `fixes=many${query ? `&${query}` : ""}`);
+  await openOnTab(
+    page,
+    INCIDENT_PATH,
+    "telemetry-ai",
+    `fixes=many${query ? `&${query}` : ""}`,
+  );
   await expect(remediationStep(page)).toBeVisible({ timeout: 30000 });
   await expect(
     remediationStep(page).getByTestId("remediation-fix"),
@@ -23290,9 +23523,10 @@ async function openRolledBackFixes(
   page: Page,
   query: string = "",
 ): Promise<void> {
-  await open(
+  await openOnTab(
     page,
     INCIDENT_PATH,
+    "telemetry-ai",
     `fixes=rolled-back${query ? `&${query}` : ""}`,
   );
   await expect(remediationStep(page)).toBeVisible({ timeout: 30000 });
@@ -23534,7 +23768,7 @@ const MCP_NO_FIX_REASON: string =
   "checkout-api already runs the 8 tasks its service allows, and every task is healthy, so scaling out is not possible and would not help.";
 
 async function openRound(page: Page, query: string): Promise<Locator> {
-  await open(page, INCIDENT_PATH, query);
+  await openOnTab(page, INCIDENT_PATH, "telemetry-ai", query);
   const fix: Locator = remediationStep(page).getByTestId("remediation-fix");
   await expect(fix).toHaveCount(1, { timeout: 30000 });
   await expectWhatHappenedSettled(page);
@@ -24462,7 +24696,7 @@ test.describe("what an investigation says it hurts, first (?impact=on)", () => {
   }
 
   async function openImpact(page: Page, query: string): Promise<Locator> {
-    await open(page, INCIDENT_PATH, query);
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", query);
     await showFullReport(page);
 
     const section: Locator = impactSection(page);
@@ -24544,7 +24778,7 @@ test.describe("what an investigation says it hurts, first (?impact=on)", () => {
     page: Page;
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
-    await open(page, INCIDENT_PATH, "impact=on");
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", "impact=on");
 
     const summary: Locator = foldedReportSummary(page);
     await expect(summary).toHaveText(INCIDENT_TLDR, { timeout: 30000 });
@@ -24694,9 +24928,10 @@ test.describe("what an investigation says it hurts, first (?impact=on)", () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const persian: Record<string, string> = await dashboardWords("fa");
-    await open(
+    await openOnTab(
       page,
       INCIDENT_PATH,
+      "telemetry-ai",
       "impact=on&cloudfix=would-run&lang=fa&dir=auto&theme=dark",
     );
 
@@ -24826,7 +25061,7 @@ test.describe("a runbook's record, where a fix was approved, and Dismiss fix (?f
   }
 
   async function openRunbookFixes(page: Page, query: string): Promise<void> {
-    await open(page, INCIDENT_PATH, query);
+    await openOnTab(page, INCIDENT_PATH, "telemetry-ai", query);
     await expect(
       runbookFix(page).getByTestId("remediation-runbook-track-record"),
     ).toBeVisible({ timeout: 30000 });
@@ -25057,7 +25292,12 @@ test("an App Platforms environment is named as one in the run's activity, beside
   page: Page;
 }) => {
   await page.setViewportSize({ width: 390, height: 900 });
-  await open(page, INCIDENT_PATH, "ai=running&linked=cloud");
+  await openOnTab(
+    page,
+    INCIDENT_PATH,
+    "telemetry-ai",
+    "ai=running&linked=cloud",
+  );
   await expect(liveInvestigation(page)).toBeVisible({ timeout: 30000 });
 
   await expect

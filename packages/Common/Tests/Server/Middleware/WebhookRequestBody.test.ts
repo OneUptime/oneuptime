@@ -1,15 +1,18 @@
-import GzipRequestBodyMiddleware from "../../../Server/Middleware/GzipRequestBody";
+import AppBodyParsers from "../../../Server/Middleware/AppBodyParsers";
 import {
   createExpressApp,
   ExpressApplication,
-  ExpressJson,
   ExpressRequest,
   ExpressResponse,
-  ExpressUrlEncoded,
   NextFunction,
   OneUptimeRequest,
   RequestHandler,
 } from "../../../Server/Utils/Express";
+import { LARGE_REQUEST_BODY_LIMIT } from "../../../Server/Utils/RequestBodyLimit";
+import {
+  RequestBodyRefusal,
+  readRequestBodyRefusal,
+} from "../../../Server/Utils/RequestBodyRefusal";
 import WebhookRequestBody, {
   JSON_SUFFIX_CONTENT_TYPE,
   TEXT_BODY_CONTENT_TYPE,
@@ -228,15 +231,14 @@ function serve(reader: RequestHandler): {
 
       app.use(
         (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-          if (String(req.headers["content-encoding"] || "").includes("gzip")) {
-            GzipRequestBodyMiddleware.parseBody(req, res, next);
-            return;
-          }
-
-          ExpressJson({ limit: "50mb" })(req, res, next);
+          AppBodyParsers.read(req, res, next, LARGE_REQUEST_BODY_LIMIT);
         },
       );
-      app.use(ExpressUrlEncoded({ extended: true, limit: "50mb" }));
+      app.use(
+        (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+          AppBodyParsers.readForm(req, res, next, LARGE_REQUEST_BODY_LIMIT);
+        },
+      );
 
       app.post(
         "/incoming-request/:secretkey",
@@ -244,6 +246,7 @@ function serve(reader: RequestHandler): {
         (req: ExpressRequest, res: ExpressResponse) => {
           const rawBodyBytes: Buffer | undefined = (req as OneUptimeRequest)
             .rawBodyBytes;
+          const rawBody: string | undefined = (req as OneUptimeRequest).rawBody;
 
           res.json({
             body: Buffer.isBuffer(req.body)
@@ -251,7 +254,27 @@ function serve(reader: RequestHandler): {
               : req.body,
             // The bytes kept to check a signature over, when any were.
             rawBodyBytes: rawBodyBytes ? rawBodyBytes.toString("base64") : null,
+            rawBody: rawBody === undefined ? null : rawBody,
           });
+        },
+      );
+
+      app.use(
+        (
+          err: unknown,
+          _req: ExpressRequest,
+          res: ExpressResponse,
+          _next: NextFunction,
+        ) => {
+          const refusal: RequestBodyRefusal | null =
+            readRequestBodyRefusal(err);
+
+          if (refusal) {
+            res.status(refusal.status).json({ error: refusal.message });
+            return;
+          }
+
+          res.status(500).json({ error: String(err) });
         },
       );
 
@@ -405,20 +428,122 @@ describe("the reader, behind the parsers OneUptime runs, over HTTP", () => {
   });
 
   /*
-   * The App inflates a gzip body into a Buffer before any route and does
-   * not mark it read: reading its spent stream again would fail the
-   * request. It is left as it was.
+   * #8947: StartServer inflates a gzip body into a Buffer in req.body without
+   * running its JSON or form parsers. WebhookRequestBody.getReader decodes
+   * those inflated bytes by Content-Type the same way as an uncompressed body.
    */
-  test("a gzip text the App already inflated is left as it was, and answered", async () => {
+  test("REGRESSION (#8947): a gzip text/plain body holding JSON is parsed as JSON", async () => {
     const answer: Answer = await app.send({
       headers: { "content-type": "text/plain", "content-encoding": "gzip" },
       body: zlib.gzipSync(JSON.stringify({ status: "up" })),
     });
 
     expect(answer.statusCode).toBe(200);
-    expect(answer.body["body"]).toEqual({
-      bytes: Buffer.from(JSON.stringify({ status: "up" })).toString("base64"),
+    expect(answer.body["body"]).toEqual({ status: "up" });
+  });
+
+  test("REGRESSION (#8947): a gzip text/plain body in iso-8859-1 is decoded in that charset", async () => {
+    const latin1: Buffer = Buffer.from("café: sauvegarde échouée", "latin1");
+    const answer: Answer = await app.send({
+      headers: {
+        "content-type": "text/plain; charset=iso-8859-1",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync(latin1),
     });
+
+    expect(answer.statusCode).toBe(200);
+    expect(answer.body["body"]).toBe("café: sauvegarde échouée");
+    expect(answer.body["rawBodyBytes"]).toBe(latin1.toString("base64"));
+  });
+
+  test("REGRESSION (#8947): a gzip application/json body is parsed as JSON and keeps rawBody", async () => {
+    const payload: string = JSON.stringify({ status: "up", version: "2.0" });
+    const answer: Answer = await app.send({
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync(payload),
+    });
+
+    expect(answer.statusCode).toBe(200);
+    expect(answer.body["body"]).toEqual({ status: "up", version: "2.0" });
+    expect(answer.body["rawBody"]).toBe(payload);
+  });
+
+  test("REGRESSION (#8947): a gzip malformed application/json body is refused with 400, like uncompressed JSON", async () => {
+    const answer: Answer = await app.send({
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync("{not json"),
+    });
+
+    expect(answer.statusCode).toBe(400);
+  });
+
+  test("REGRESSION (#8947): a gzip application/x-www-form-urlencoded body is parsed as a form", async () => {
+    const answer: Answer = await app.send({
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync("status=up&version=1.2.3"),
+    });
+
+    expect(answer.statusCode).toBe(200);
+    expect(answer.body["body"]).toEqual({ status: "up", version: "1.2.3" });
+    expect(answer.body["rawBody"]).toBe("status=up&version=1.2.3");
+  });
+
+  test("REGRESSION (#8947): a gzip +json body (CloudEvents) is parsed as JSON, and malformed +json stays text", async () => {
+    const event: JSONObject = { specversion: "1.0", id: "ce-1" };
+    const valid: Answer = await app.send({
+      headers: {
+        "content-type": "application/cloudevents+json; charset=utf-8",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync(JSON.stringify(event)),
+    });
+
+    expect(valid.statusCode).toBe(200);
+    expect(valid.body["body"]).toEqual(event);
+
+    const malformed: Answer = await app.send({
+      headers: {
+        "content-type": "application/cloudevents+json",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync("{not json"),
+    });
+
+    expect(malformed.statusCode).toBe(200);
+    expect(malformed.body["body"]).toBe("{not json");
+  });
+
+  test("REGRESSION (#8947): a gzip body of another content type arrives empty, not as a Buffer", async () => {
+    const answer: Answer = await app.send({
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-encoding": "gzip",
+      },
+      body: zlib.gzipSync("backup failed"),
+    });
+
+    expect(answer.statusCode).toBe(200);
+    expect(answer.body["body"]).toEqual({});
+  });
+
+  test("REGRESSION (#8947): a gzip text over the reader's limit is kept empty, not refused", async () => {
+    const answer: Answer = await app.send({
+      headers: { "content-type": "text/plain", "content-encoding": "gzip" },
+      body: zlib.gzipSync("x".repeat(8192)),
+    });
+
+    expect(answer.statusCode).toBe(200);
+    expect(answer.body["body"]).toEqual({});
   });
 });
 
@@ -630,6 +755,41 @@ describe("the signed body reader, behind the parsers OneUptime runs, over HTTP",
 
     expect(answer.statusCode).toBe(200);
     expect(answer.body["body"]).toEqual({});
+    expect(answer.body["rawBodyBytes"]).toBeNull();
+  });
+
+  test("REGRESSION (#8947): a signed gzip body of another type keeps its inflated bytes for verification and hands the route {}", async () => {
+    const bytes: Buffer = Buffer.from([0, 1, 2, 250, 251, 252]);
+
+    const answer: Answer = await app.send({
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-encoding": "gzip",
+        "x-signature-for-the-test": "yes",
+      },
+      body: zlib.gzipSync(bytes),
+    });
+
+    expect(answer.statusCode).toBe(200);
+    expect(answer.body["body"]).toEqual({});
+    expect(answer.body["rawBodyBytes"]).toBe(bytes.toString("base64"));
+  });
+
+  test("REGRESSION (#8947): a signed gzip JSON body keeps rawBody and does not double-read", async () => {
+    const payload: string = '{"status":"up"}';
+
+    const answer: Answer = await app.send({
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        "x-signature-for-the-test": "yes",
+      },
+      body: zlib.gzipSync(payload),
+    });
+
+    expect(answer.statusCode).toBe(200);
+    expect(answer.body["body"]).toEqual({ status: "up" });
+    expect(answer.body["rawBody"]).toBe(payload);
     expect(answer.body["rawBodyBytes"]).toBeNull();
   });
 });

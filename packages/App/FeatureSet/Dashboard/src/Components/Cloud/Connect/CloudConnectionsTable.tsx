@@ -1,3 +1,6 @@
+import LinkedConnectionNotice, {
+  LinkedConnectionState,
+} from "../../Connections/LinkedConnection";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -29,6 +32,7 @@ import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import OtherSystemDetails from "Common/UI/Components/ErrorMessage/OtherSystemDetails";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -130,6 +134,11 @@ import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 export interface ComponentProps {
   refreshToggle: string;
   updateGate: PermissionGateResult;
+  /*
+   * The connection a link names, for a reader who may only see connections
+   * (#11553): the list shows it alone, named, until they show them all.
+   */
+  linkedConnection?: LinkedConnectionState | undefined;
   // Where the resources are listed: Cloud > All Resources.
   resourcesRoute: Route;
   onEdit: (connection: CloudConnection) => void;
@@ -334,8 +343,8 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
 
   /*
    * Why a read failed, in the words a test uses for the same failure - what
-   * went wrong and what to do - with the cloud's own answer under them, and
-   * the cloud's step-by-step guide.
+   * went wrong and what to do - with the cloud's own answer folded under
+   * them (OtherSystemDetails), and the cloud's step-by-step guide.
    */
   const renderLastError: (item: CloudConnection) => ReactElement = (
     item: CloudConnection,
@@ -367,19 +376,17 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
-        <div>
-          <div className="text-xs font-medium text-gray-500">
-            {translator.translateText("Details")}
-          </div>
-          <pre
-            aria-label={translator.translateText("Full error message")}
-            tabIndex={0}
-            className="mt-1 max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-gray-50 p-4 text-sm text-gray-800"
-            data-testid="cloud-connection-error"
-          >
-            {drawCloudFailureDetails(translator, item.lastError || "")}
-          </pre>
-        </div>
+        {/*
+         * The cloud's own answer, folded under Details with its copy
+         * button (#7268): open when no words of OneUptime's say what it
+         * means, as it is then all there is to read.
+         */}
+        <OtherSystemDetails
+          details={drawCloudFailureDetails(translator, item.lastError || "")}
+          isOpenByDefault={!words}
+          className=""
+          dataTestId="cloud-connection-error-details"
+        />
 
         {definition ? (
           <a
@@ -549,7 +556,19 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
           userPreferencesKey="cloud-connections-table"
           query={{
             projectId: ProjectUtil.getCurrentProjectId()!,
+            ...(props.linkedConnection?.filterId
+              ? { _id: props.linkedConnection.filterId }
+              : {}),
           }}
+          topContent={
+            props.linkedConnection?.connection ? (
+              <LinkedConnectionNotice
+                connection={props.linkedConnection.connection}
+                onShowAll={props.linkedConnection.showAll}
+                dataTestId="cloud-connections-linked-connection"
+              />
+            ) : undefined
+          }
           selectMoreFields={{
             provider: true,
             config: true,

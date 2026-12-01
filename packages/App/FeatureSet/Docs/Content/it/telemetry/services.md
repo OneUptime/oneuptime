@@ -61,7 +61,7 @@ Il menu laterale di un servizio ha sei sezioni:
 
 | Sezione | Pagine |
 | --- | --- |
-| **Base** | **Panoramica**: richieste, tasso di errore e latenza p95 dai suoi span, grafici e dettagli. **Raccomandazioni**: monitor pronti all'uso per il servizio, scelti in base al suo linguaggio. **SLOs**: gli SLO che misurano le sue richieste, dove puoi crearne uno che misura già il servizio. **Proprietari**: le persone e i team che ne sono responsabili. **Feed**: tutto ciò che gli è successo, da come è stato creato a ogni modifica successiva. |
+| **Base** | **Panoramica**: richieste, tasso di errore e latenza p95 dai suoi span, grafici, distribuzioni runtime, metadati del catalogo e dettagli. **Raccomandazioni**: monitor pronti all'uso per il servizio, scelti in base al suo linguaggio. **Monitor**: i monitor che controllano questo servizio, dove puoi collegare monitor esistenti o crearne uno nuovo già collegato qui. **Dipendenze**: chiamanti a monte e servizi, database e code a valle rilevati dalla telemetria. **SLOs**: gli SLO che misurano le sue richieste, dove puoi crearne uno che misura già il servizio. **Proprietari**: le persone e i team che ne sono responsabili. **Campi personalizzati**: i campi di metadati personalizzati del tuo progetto sul servizio. **Feed**: tutto ciò che gli è successo, da come è stato creato fino a ogni modifica successiva. |
 | **Telemetria** | I suoi **Log**, **Eventi di sicurezza**, **Tracce**, **Metriche**, **Profili**, **Eccezioni** e **Source map**, già filtrati su questo servizio. |
 | **Attività** | Gli **Incidenti**, gli **Avvisi** e gli eventi di **Manutenzione programmata** che lo riguardano. |
 | **Sicurezza** | **Sicurezza dei dati**: i dati sensibili contenuti nei suoi log, tracce ed eccezioni, e cosa correggere ([Dati sensibili nella telemetria](/docs/data-security/telemetry)). **Conformità**: come stanno quei dati rispetto a ogni framework, con un interruttore che disattiva un framework o un requisito per questo servizio ([Conformità di Sicurezza dei dati](/docs/data-security/compliance#nella-pagina-di-una-risorsa)). Compare quando Sicurezza dei dati ha scansionato la telemetria del servizio, e all'inizio è chiusa. |
@@ -83,11 +83,15 @@ Aprite il servizio, espandete **Avanzato** nel menu laterale e fate clic su **Im
 
 ### Rinominarlo o descriverlo
 
-In **Dettagli del servizio**, fate clic su **Modifica dettagli** per cambiarne **Nome**, **Descrizione** o **Etichette**. Il nome deve continuare a corrispondere al `service.name` che la sua telemetria riporta: cambiatelo anche nella configurazione di OpenTelemetry, altrimenti la telemetria successiva crea un nuovo servizio.
+In **Dettagli del servizio**, fai clic su **Modifica dettagli** per modificare **Nome visualizzato**, **Descrizione**, **Nome del servizio (service.name)** o **Etichette**. La telemetria viene abbinata tramite **Nome del servizio (service.name)**, quindi rinominare il nome visualizzato è sicuro e mantiene la telemetria esistente collegata allo stesso servizio.
 
 ### Sceglierne colore e stack tecnologico
 
 In **Impostazioni del servizio**, fate clic su **Modifica impostazioni**. Il **Colore del servizio** contrassegna il servizio nei grafici e negli elenchi; un nuovo servizio ne riceve uno suo. **Stack tecnologico** è facoltativo: lasciatelo vuoto per mostrare il linguaggio rilevato dalla sua telemetria.
+
+### Imposta i metadati operativi
+
+In **Metadati operativi**, fai clic su **Modifica metadati operativi** per impostare **Livello del servizio**, **Ciclo di vita**, **Policy di reperibilità predefinita**, **URL del repository** e **URL del runbook principale** del servizio.
 :::
 
 La stessa pagina contiene la conservazione del servizio, chiusa in **Altre impostazioni**. Le schede **Conservazione dei dati di telemetria** e **Conservazione per tipo di telemetria** conservano la sua telemetria più o meno a lungo della conservazione predefinita del progetto. Fanno parte dell'[Enterprise Edition](/docs/self-hosted/enterprise), e del piano Scale su OneUptime Cloud; senza di esse la pagina mostra ciò che aggiungono, e il servizio mantiene la conservazione del progetto.

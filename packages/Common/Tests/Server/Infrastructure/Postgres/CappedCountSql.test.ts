@@ -226,9 +226,10 @@ describe("DatabaseService counts through it when asked for a cap", () => {
       .split(/\s+/)
       .join("");
 
-    expect(source).toContain("}elseif(upTo!==undefined){");
+    expect(source).toContain("if(upTo!==undefined){");
     expect(source).toContain(
-      "count=awaitCappedCount.count(this.getRepository(),{where:findBy.queryasany},upTo,);}else{count=awaitthis.getRepository().count({",
+      "returnawaitCappedCount.count(repository,{where:findBy.queryasany},upTo,);}",
     );
+    expect(source).toContain("returnawaitrepository.count({");
   });
 });

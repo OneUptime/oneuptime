@@ -178,6 +178,7 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "Apple Calendar / Outlook",
     "Google Calendar",
     "MS Teams",
+    "RSS",
     "Slack",
     "email@yourcompany.com",
     "https://example.com/webhook",
@@ -271,6 +272,13 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "{{size}} MB",
     "{{time}} (UTC)",
     "⌘ / Ctrl + ↵",
+    /*
+     * A label before its value, as the shared tables join them (#11625):
+     * Arabic's colon is the same, and it writes only its comma its own way
+     * (JoiningMarksInReadersLanguage).
+     */
+    "{{label}}:",
+    "{{label}}: {{identifier}}",
   ],
 };
 
@@ -705,8 +713,8 @@ describe("the Dashboard's most-used words, in Arabic", () => {
     const navbar: LocaleTree = arabic["navbar"] as LocaleTree;
 
     expect(arabic["Code"]).toBe("التعليمات البرمجية");
-    expect((navbar["categories"] as LocaleTree)["code"]).toBe(
-      "التعليمات البرمجية",
+    expect((navbar["categories"] as LocaleTree)["ai"]).toBe(
+      "الذكاء الاصطناعي والتعليمات البرمجية",
     );
     expect((navbar["items"] as LocaleTree)["codeTitle"]).toBe(
       "التعليمات البرمجية",

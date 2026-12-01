@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "主機能透過網路連到你的 OneUptime 執行個體",
   "Save this as `config.yaml` in the directory you will run `docker run` from — step 3 mounts it into the container.":
     "將其儲存為 `config.yaml`，放在你將要執行 `docker run` 的目錄中——第 3 步會把它掛載到容器裡。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_INGESTION_KEY>`。",
   "`--network host`, `--pid host`, and the `/hostfs` bind mount let the `hostmetrics` and `process` scrapers read CPU, memory, disk, and per-process information from the host kernel rather than the container. Without these, you'd only see metrics for the collector container itself.":
     "`--network host`、`--pid host` 與 `/hostfs` 繫結掛載讓 `hostmetrics` 與 `process` 擷取器從主機核心而不是容器讀取 CPU、記憶體、磁碟以及每個處理程序的資訊。沒有這些，你只會看到收集器容器本身的指標。",
   "Open the **Hosts** list in OneUptime — your host appears automatically once the first metric batch lands (usually within 30 seconds). Not there? Check the collector:":
@@ -49,10 +49,10 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `hostmetrics` 接收器的指標（CPU、記憶體、磁碟、檔案系統、網路、負載、處理程序），或",
   "- `process` scraper metrics (per-process CPU/memory/threads), OR":
     "- `process` 擷取器的指標（每個處理程序的 CPU/記憶體/執行緒），或",
-  "- an `os.type` or `container.runtime` resource attribute, on metrics, logs or traces":
-    "- 指標、日誌或追蹤上的 `os.type` 或 `container.runtime` 資源屬性",
-  "…and starts populating the Overview, Metrics, Processes, and Logs tabs. `host.id` or `host.arch` alone do not register a host, and telemetry that carries a Kubernetes identity (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`, …) is filed under its Kubernetes cluster instead.":
-    "……並開始填入概覽、指標、處理程序與日誌索引標籤。只有 `host.id` 或 `host.arch` 不會註冊主機，而帶有 Kubernetes 身分（`k8s.cluster.name`、`k8s.node.name`、`k8s.pod.name`、…）的遙測會改為歸入其 Kubernetes 叢集。",
+  "- an `os.type` resource attribute, on metrics, logs or traces":
+    "- 指標、日誌或追蹤上的 `os.type` 資源屬性",
+  "…and starts populating the Overview, Metrics, Processes, and Logs tabs. `host.id` or `host.arch` alone do not register a host. Telemetry that carries a Kubernetes identity (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`, …) is filed under its Kubernetes cluster instead, and telemetry that names a container runtime (`container.runtime`), a container (`container.id`) or an application's OpenTelemetry SDK (`telemetry.sdk.name`) never registers a host: it is a Docker or Podman host's, a container's or an app's, not the host's own.":
+    "……並開始填入概覽、指標、處理程序與日誌索引標籤。只有 `host.id` 或 `host.arch` 不會註冊主機。帶有 Kubernetes 身分（`k8s.cluster.name`、`k8s.node.name`、`k8s.pod.name`、…）的遙測會改為歸入其 Kubernetes 叢集；指明容器執行階段（`container.runtime`）、容器（`container.id`）或應用程式 OpenTelemetry SDK（`telemetry.sdk.name`）的遙測絕不會註冊主機：它來自 Docker 或 Podman 主機、容器或應用程式，而不是主機本身。",
   "**Running on OpenStack?** Use `detectors: [nova, system, env]`, so `host.id` is the instance's UUID and OneUptime links this host to its instance, and set `host.name` to `enabled: false` under `nova: resource_attributes:` so its name stays the one `system` reports.":
     "**在 OpenStack 上執行？** 使用 `detectors: [nova, system, env]`，這樣 `host.id` 就是執行個體的 UUID，OneUptime 會把這台主機連結到它的執行個體；並在 `nova: resource_attributes:` 下把 `host.name` 設為 `enabled: false`，讓它的名稱維持為 `system` 回報的名稱。",
   "The same resource attributes become the machine's **Inventory** item, which is what a CMDB export reads. `host.ip`, `host.mac`, `host.arch`, `host.id`, `os.type`, `os.description` and `os.version` all come from the `resourcedetection` processor; serial number, make, model and firmware version have no detector and are stamped on separately (see **Record the serial number, make, model and firmware version**).":
@@ -187,8 +187,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "You should see:": "你應該會看到：",
   "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "收集器與 Kubernetes AI 代理程式，以及每個節點上各一個 `-logs` 和 `-ebpf` Pod。它們變成 `Running` 後，叢集會自動出現在 **Kubernetes** 區段，通常在一兩分鐘內。",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same API key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI 代理程式（預設開啟，唯讀）。** `kubernetes-agent-ai-agent` Pod 讓 OneUptime AI 使用相同的 API 金鑰，以唯讀 kubectl（`get`、`describe`、`logs`、`events`、`top`）調查此叢集上的事件與警示；除非你之後授予它寫入權限，否則它無法變更任何內容。開啟叢集並前往 **人工智慧 → 代理程式** 即可看到它。不需要它？安裝時以 `--set aiAgent.enabled=false` 取代 `--set aiAgent.enabled=true`。",
+  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI 代理程式（預設開啟，唯讀）。** `kubernetes-agent-ai-agent` Pod 讓 OneUptime AI 使用相同的擷取金鑰，以唯讀 kubectl（`get`、`describe`、`logs`、`events`、`top`）調查此叢集上的事件與警示；除非你之後授予它寫入權限，否則它無法變更任何內容。開啟叢集並前往 **人工智慧 → 代理程式** 即可看到它。不需要它？安裝時以 `--set aiAgent.enabled=false` 取代 `--set aiAgent.enabled=true`。",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "命名空間規則決定代理程式從每個命名空間收集什麼。若只從 `default`、`production` 和 `staging` 收集 Pod 日誌與 eBPF 資料：",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":

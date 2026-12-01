@@ -739,7 +739,7 @@ describe("planning the change", () => {
     );
   });
 
-  test("a rule for every service - a session replay's - always asks", async () => {
+  test("a rule for every service, for a store whose records are a service's, always asks", async () => {
     counted = [
       finding(
         PASSWORD_FINDING,
@@ -769,6 +769,208 @@ describe("planning the change", () => {
     expect(readScrubPlan(change.plan)!.rules![0]!.waitReasons).toContain(
       ScrubWaitReason.EveryService,
     );
+  });
+
+  /*
+   * #11534: a session replay's rule is every service's - a rule names a
+   * service, never a RUM application - so every service's is the
+   * narrowest it can be. Proven on the sessions the secret was seen in, it
+   * waits for nothing any other rule would not wait for.
+   */
+  describe("a RUM application's session replays (#11534)", () => {
+    const WEB_APP: string = "10364000-0000-4000-8000-0000000115a0";
+    const TAG_FINDING: string = "10364000-0000-4000-8000-0000000115a1";
+    const REPLAYS: {
+      kind: DataStoreKind;
+      serviceId: undefined;
+      storeKey: string;
+      name: string;
+    } = {
+      kind: DataStoreKind.TelemetrySessionReplays,
+      // A session replay store is a RUM application's, not a service's.
+      serviceId: undefined,
+      storeKey: `telemetry:${WEB_APP}:${DataStoreKind.TelemetrySessionReplays}`,
+      name: "storefront-web · TelemetrySessionReplays",
+    };
+
+    // The secret in a session's tag, hidden whole for every service and app: proven on its sessions.
+    function tagRule(proven: boolean = true): ScrubIt.ProvenScrubItRule {
+      const planned: ScrubIt.ProvenScrubItRule = namedKeysRule({
+        findingId: TAG_FINDING,
+        dataTypeId: "github-token",
+        key: "github",
+        dataTypeName: "GitHub Token",
+        proven,
+      });
+
+      return {
+        ...planned,
+        scope: ScrubCoverage.EVERY_SERVICE_SCRUB_SCOPE,
+        name: "Data Security: GitHub Token in github",
+        proof: planned.proof
+          ? {
+              ...planned.proof,
+              fingerprint: getScrubRuleFingerprint({
+                signal: "log",
+                patternType: SCRUB_RULE_NAMED_KEYS_PATTERN_TYPE,
+                attributeKeys: ["github"],
+                scrubAction: LogScrubAction.Redact,
+                fieldsToScrub: LogScrubField.Attributes,
+                serviceId: "",
+              }),
+              places: [
+                {
+                  dataTypeId: "github-token",
+                  location: "sessions.tags.github",
+                  kind: DataStoreKind.TelemetrySessionReplays,
+                  findingId: TAG_FINDING,
+                },
+              ],
+            }
+          : null,
+      };
+    }
+
+    beforeEach(() => {
+      counted = [
+        finding(
+          TAG_FINDING,
+          "github-token",
+          "sessions.tags.github",
+          4,
+          DataCategory.SecretsAndCredentials,
+        ),
+      ];
+    });
+
+    test("a secret in a session's tag, its rule proven on the sessions it was seen in and nothing reading what it hides, is hidden on its own", async () => {
+      const planned: SpyInstance<typeof ScrubIt.planProvenScrubItRule> = jest
+        .spyOn(ScrubIt, "planProvenScrubItRule")
+        .mockResolvedValue(tagRule());
+
+      const changes: Array<DataSecurityAiPlannedChange> = changesOf(
+        await ScrubTelemetryAction.plan(
+          context({
+            issue: { checkId: "secrets-in-telemetry" },
+            store: REPLAYS,
+          }),
+        ),
+      );
+
+      expect(changes).toHaveLength(1);
+
+      const change: DataSecurityAiPlannedChange = changes[0]!;
+      const plan: ScrubPlan = readScrubPlan(change.plan)!;
+
+      expect(laneOf(change)).toBe(ScrubLane.Alone);
+      expect(change.meetsDefaultConditions).toBe(true);
+      expect(change.canRunWithoutAsking).toBe(true);
+      expect(plan.kind).toBe(DataStoreKind.TelemetrySessionReplays);
+      // For no one service: the plan names none.
+      expect(plan.serviceId).toBeUndefined();
+      expect(plan.rules![0]!.waitReasons).toEqual([]);
+      expect(plan.rules![0]!.proof).toEqual(tagRule().proof);
+      // Proven on the sessions it was seen in, and the newest of its application.
+      expect(change.proofMarkdown).toContain(
+        "on the records the data was seen in and the newest of its application, it hid the data in every value that held it",
+      );
+      expect(change.proofMarkdown).not.toContain("newest of its service");
+      // Scrub It's rule is planned for the store's application, by its key.
+      expect(planned).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: DataStoreKind.TelemetrySessionReplays,
+          location: "sessions.tags.github",
+          storeKey: REPLAYS.storeKey,
+          findingId: TAG_FINDING,
+          origin: ScrubCoverage.ScrubRuleOrigin.OneUptimeAi,
+        }),
+      );
+    });
+
+    test("one something reads waits, and one nothing was proven on - never for being every service's", async () => {
+      readersFound = readers({ [TelemetryFieldReaderKind.Dashboard]: 1 });
+      jest.spyOn(ScrubIt, "planProvenScrubItRule").mockResolvedValue(tagRule());
+
+      const read: DataSecurityAiPlannedChange = changesOf(
+        await ScrubTelemetryAction.plan(context({ store: REPLAYS })),
+      )[0]!;
+
+      expect(laneOf(read)).toBe(ScrubLane.Ask);
+      expect(read.canRunWithoutAsking).toBe(false);
+      expect(readScrubPlan(read.plan)!.rules![0]!.waitReasons).toEqual([
+        ScrubWaitReason.IsRead,
+      ]);
+
+      readersFound = readers();
+      jest
+        .spyOn(ScrubIt, "planProvenScrubItRule")
+        .mockResolvedValue(tagRule(false));
+
+      const unproven: DataSecurityAiPlannedChange = changesOf(
+        await ScrubTelemetryAction.plan(context({ store: REPLAYS })),
+      )[0]!;
+
+      expect(laneOf(unproven)).toBe(ScrubLane.Ask);
+      expect(readScrubPlan(unproven.plan)!.rules![0]!.waitReasons).toEqual([
+        ScrubWaitReason.NotProven,
+      ]);
+      expect(unproven.proofMarkdown).toContain("the newest of its application");
+    });
+
+    test("made on its own, it is the very rule that was proven, for every service and app, as OneUptime - and covers the session's tag", async () => {
+      jest.spyOn(ScrubIt, "planProvenScrubItRule").mockResolvedValue(tagRule());
+      // The rule made, as coverage then reads it: every service's, by its key.
+      saved.mockImplementation(async (data: { planned: { name: string } }) => {
+        coverageRules.push({
+          id: MADE_RULE,
+          name: data.planned.name,
+          signal: "log",
+          patternType: SCRUB_RULE_NAMED_KEYS_PATTERN_TYPE,
+          fieldsToScrub: LogScrubField.Attributes,
+          attributeKeys: ["github"],
+        });
+
+        return {
+          signal: "log",
+          scrubRuleId: MADE_RULE,
+          scrubRuleName: data.planned.name,
+        };
+      });
+
+      const change: DataSecurityAiPlannedChange = changesOf(
+        await ScrubTelemetryAction.plan(
+          context({
+            issue: { checkId: "secrets-in-telemetry" },
+            store: REPLAYS,
+          }),
+        ),
+      )[0]!;
+      const made: DataSecurityAiChangeMade = await ScrubTelemetryAction.apply({
+        projectId: PROJECT_ID,
+        proposal: proposalWith({ plan: change.plan }),
+        actor: { props: { isRoot: true } },
+      });
+
+      expect(saved).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        userId: undefined,
+        planned: expect.objectContaining({
+          signal: "log",
+          plan: {
+            patternType: SCRUB_RULE_NAMED_KEYS_PATTERN_TYPE,
+            scrubAction: LogScrubAction.Redact,
+            fieldsToScrub: LogScrubField.Attributes,
+            attributeKeys: ["github"],
+          },
+          scope: { serviceId: null, serviceName: "" },
+          proof: tagRule().proof,
+        }),
+      });
+      expect(readScrubResult(made.result)).toEqual([
+        expect.objectContaining({ findingId: TAG_FINDING, created: true }),
+      ]);
+      expect(marks).toEqual([{ id: TAG_FINDING, isScrubbed: true }]);
+    });
   });
 
   test("rules that hide the same way in the same records are one: both keys, both places' proofs", async () => {
@@ -2672,5 +2874,183 @@ describe("a plan and a result, read back", () => {
         rules: [{ ...plan.rules![0], proof: { version: 99 } }],
       })!.rules![0]!.proof,
     ).toBeUndefined();
+  });
+});
+
+/*
+ * #11502: a Custom Regex of a type's patterns is made of its detectors
+ * that need no word, so it keeps a value found only beside the words that
+ * name its type or under a key that names it. OneUptime AI's Scrub action
+ * reads how each place's values were found, as Data Security's coverage
+ * does: a place such a rule already hides is left out, one it keeps is
+ * planned, and the plan keeps how the place was found for when it is made.
+ */
+describe("how a place's values were found, from the finding to the plan (#11502)", () => {
+  const ITIN_FINDING: string = "10364000-0000-4000-8000-0000000004b1";
+
+  function itinFinding(
+    foundBy: {
+      isFoundByContext?: boolean | null;
+      isFoundByModel?: boolean;
+    } = {},
+  ): DataStoreFinding {
+    return {
+      ...finding(ITIN_FINDING, "us-itin", "attributes.tax.ref", 12),
+      ...foundBy,
+    } as unknown as DataStoreFinding;
+  }
+
+  // The rule Scrub It made for an ITIN before: its Custom Regex of the type's patterns.
+  function itinPatternRule(): ScrubCoverage.CoveringScrubRule {
+    return {
+      id: EXISTING_RULE,
+      name: "ITINs",
+      signal: "log",
+      patternType: LogScrubPatternType.Custom,
+      customRegex: ScrubCoverage.buildScrubPatternForDataType("us-itin")!,
+      fieldsToScrub: LogScrubField.Both,
+    };
+  }
+
+  test("a place the type's patterns found every value of is hidden by that rule: nothing is planned", async () => {
+    counted = [itinFinding({ isFoundByContext: false, isFoundByModel: false })];
+    coverageRules = [itinPatternRule()];
+
+    expect(await ScrubTelemetryAction.plan(context())).toEqual({
+      kind: "nothing",
+      detail: "already-scrubbed",
+    });
+  });
+
+  test.each([
+    ["found beside its word", { isFoundByContext: true }],
+    ["found before how it was found was kept", { isFoundByContext: null }],
+    ["read by the names-and-addresses model", { isFoundByModel: true }],
+  ])(
+    "a place %s is kept by that rule: it is planned, with the rule that names its attribute",
+    async (
+      _label: string,
+      foundBy: { isFoundByContext?: boolean | null; isFoundByModel?: boolean },
+    ) => {
+      counted = [itinFinding(foundBy)];
+      coverageRules = [itinPatternRule()];
+
+      const changes: Array<DataSecurityAiPlannedChange> = changesOf(
+        await ScrubTelemetryAction.plan(context()),
+      );
+
+      expect(changes).toHaveLength(1);
+
+      const plan: ScrubPlan = readScrubPlan(changes[0]!.plan)!;
+
+      expect(plan.places).toHaveLength(1);
+      expect(plan.rules![0]).toEqual(
+        expect.objectContaining({
+          signal: "log",
+          patternType: SCRUB_RULE_NAMED_KEYS_PATTERN_TYPE,
+          attributeKeys: ["tax.ref"],
+          findingIds: [ITIN_FINDING],
+        }),
+      );
+    },
+  );
+
+  test("the plan keeps how a place was found, as the finding said it, and leaves out what it did not say", async () => {
+    counted = [itinFinding({ isFoundByContext: true, isFoundByModel: true })];
+
+    const plan: ScrubPlan = readScrubPlan(
+      changesOf(await ScrubTelemetryAction.plan(context()))[0]!.plan,
+    )!;
+
+    expect(plan.places[0]).toEqual(
+      expect.objectContaining({
+        findingId: ITIN_FINDING,
+        isFoundByContext: true,
+        isFoundByModel: true,
+      }),
+    );
+
+    counted = [itinFinding({ isFoundByContext: null, isFoundByModel: false })];
+
+    const unknown: ScrubPlan = readScrubPlan(
+      changesOf(await ScrubTelemetryAction.plan(context()))[0]!.plan,
+    )!;
+
+    expect(unknown.places[0]).not.toHaveProperty("isFoundByContext");
+    expect(unknown.places[0]).not.toHaveProperty("isFoundByModel");
+  });
+
+  test("a plan's place, made, hands the rule it makes how it was found, which a metric's rule takes its filter from", async () => {
+    await ScrubTelemetryAction.apply({
+      projectId: PROJECT_ID,
+      proposal: proposalWith({
+        plan: {
+          ...EMAIL_PLAN_V1,
+          places: [
+            {
+              ...EMAIL_PLAN_V1.places[0]!,
+              isFoundByContext: true,
+              isFoundByModel: true,
+            },
+          ],
+        },
+      }),
+      actor: {
+        props: customDomainCaller({
+          permissions: [Permission.ProjectAdmin],
+          projectId: PROJECT_ID,
+        }),
+        userId: new ObjectID("10364000-0000-4000-8000-00000000a11c"),
+      },
+    });
+
+    expect(created).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dataTypeId: "email-address",
+        location: "attributes.user.email",
+        isFoundByContext: true,
+        isFoundByModel: true,
+      }),
+    );
+  });
+
+  test("a stored plan reads the two back only as a person could not forge them", () => {
+    const place: JSONObject = {
+      findingId: ITIN_FINDING,
+      dataTypeId: "us-itin",
+      location: "attributes.tax.ref",
+      signal: "log",
+    };
+    const plan: ScrubPlan | null = readScrubPlan({
+      kind: DataStoreKind.TelemetryLogs,
+      serviceId: SERVICE_ID.toString(),
+      places: [
+        { ...place, isFoundByContext: false, isFoundByModel: true },
+        {
+          ...place,
+          findingId: EMAIL_FINDING,
+          isFoundByContext: "true",
+          isFoundByModel: false,
+        },
+        {
+          ...place,
+          findingId: TOKEN_FINDING,
+          isFoundByContext: 1,
+          isFoundByModel: "yes",
+        },
+      ],
+    } as unknown as JSONObject);
+
+    expect(plan!.places[0]).toEqual(
+      expect.objectContaining({
+        isFoundByContext: false,
+        isFoundByModel: true,
+      }),
+    );
+
+    for (const read of plan!.places.slice(1)) {
+      expect(read).not.toHaveProperty("isFoundByContext");
+      expect(read).not.toHaveProperty("isFoundByModel");
+    }
   });
 });

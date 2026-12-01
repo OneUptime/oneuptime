@@ -148,6 +148,17 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
             redisStrings.set(key, String(total));
             return Promise.resolve(total);
           },
+          eval: (
+            _script: string,
+            _numKeys: number,
+            key: string,
+            by: string,
+          ): Promise<number> => {
+            const total: number =
+              Number(redisStrings.get(key) || "0") + Number(by);
+            redisStrings.set(key, String(total));
+            return Promise.resolve(total);
+          },
           expire: (): Promise<number> => {
             return Promise.resolve(1);
           },

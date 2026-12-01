@@ -1015,9 +1015,7 @@ describe("Incident & Alert Templating, against the code that fills in templates"
         "packages/Common/Server/Utils/Monitor/MonitorResource.ts",
       );
       const load: string = resource.slice(
-        resource.indexOf(
-          "const monitor: Monitor | null = await MonitorService.findOneById({",
-        ),
+        resource.indexOf("return MonitorService.findOneById({"),
         resource.indexOf(
           "props: {",
           resource.indexOf("currentMonitorStatusId"),

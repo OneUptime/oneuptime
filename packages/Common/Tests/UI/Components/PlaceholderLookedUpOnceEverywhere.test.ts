@@ -409,6 +409,7 @@ describe("every nav title, menu word, aria label and empty value's words written
       ["<NavBar moreMenuFooter>", true, true],
       ["<NavBar moreMenuSearchPlaceholder>", true, true],
       ["<NavBar moreMenuNoResultsText>", true, true],
+      ["<Button title>", true, true],
       ["<NavBar moreMenuKeyboardHint>", true, true],
       ["<NavBar moreMenuRecentLabel>", true, true],
     ]);
@@ -1451,6 +1452,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
       [MENU_LINK_TITLE, true, true],
       [MENU_LINK_TITLE, true, true],
       [MENU_LINK_TITLE, true, true],
+      [MENU_LINK_TITLE, true, true],
     ]);
   });
 
@@ -2035,7 +2037,6 @@ describe("the components that hand a tooltip on, and their callers (#8423)", () 
   test("holds the pages that word a colour's tooltip, every one said to be translated", () => {
     for (const file of [
       "App/FeatureSet/Dashboard/src/Components/Service/ServiceElement.tsx",
-      "App/FeatureSet/Dashboard/src/Components/TelemetryService/TelemetryServiceElement.tsx",
     ]) {
       expect(statesIn(file, "<ColorSquareCube tooltip>")).toEqual([
         [true, true],

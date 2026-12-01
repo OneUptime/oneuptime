@@ -100,7 +100,7 @@ Lo SCIM della pagina di stato permette ai provider di identità di eseguire il p
 1. **Aprire le impostazioni della pagina di stato**
 
    - Apri **Pagine di stato** e seleziona la tua pagina di stato
-   - Vai a **Sicurezza** > **SCIM**
+   - Vai a **Avanzato** > **Accesso e sicurezza** e apri la scheda **SCIM**
 
 2. **Configurare le impostazioni SCIM**
 

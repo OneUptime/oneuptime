@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "دسترسی شبکه از دستگاه به نمونه OneUptime شما",
   "Replace `building-a-sensors` and `sensor-001` with your fleet name and device id. Keep `iot.fleet.name` stable: changing it registers a brand-new fleet.":
     "`building-a-sensors` و `sensor-001` را با نام ناوگان و شناسه دستگاه خود جایگزین کنید. `iot.fleet.name` را ثابت نگه دارید: تغییر آن یک ناوگان کاملاً تازه ثبت می‌کند.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "برای پر شدن `<YOUR_API_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "برای پر شدن `<YOUR_INGESTION_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
   "Emit your readings as metrics named after the `iot_*` conventions, and give every datapoint a `device.id` attribute — for example:":
     "خوانش‌های خود را به‌صورت متریک‌هایی با نام‌های مطابق قراردادهای `iot_*` بفرستید و به هر نقطه داده یک ویژگی `device.id` بدهید، مثلاً:",
   "| Metric | Value | Datapoint attribute |":

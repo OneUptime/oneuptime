@@ -127,9 +127,9 @@ jest.mock(
   },
 );
 jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/EmbeddedStatus",
+  "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/SharingAndReports",
   () => {
-    return mockPage("EmbeddedStatus");
+    return mockPage("SharingAndReports");
   },
 );
 jest.mock(
@@ -219,11 +219,11 @@ afterEach(() => {
 });
 
 describe("the old Advanced Options URL", () => {
-  test("arrives at the status page's Embedded Status page", () => {
+  test("arrives at Sharing & Reports on the Embedded Status tab", () => {
     visit(`${BASE}/${STATUS_PAGE_ID}/advanced-options`);
 
-    expect(pageName()).toBe("EmbeddedStatus");
-    expect(landedOn()).toBe(`${BASE}/${STATUS_PAGE_ID}/embedded`);
+    expect(pageName()).toBe("SharingAndReports");
+    expect(landedOn()).toBe(`${BASE}/${STATUS_PAGE_ID}/reports?tab=embedded`);
     // Inside the status page's own layout, drawn once.
     expect(
       screen.getAllByTestId("layout").map((element: HTMLElement) => {
@@ -232,13 +232,13 @@ describe("the old Advanced Options URL", () => {
     ).toEqual(["status-page-view"]);
   });
 
-  test("lands where the route table puts Embedded Status", () => {
+  test("lands where the route table puts Sharing & Reports with the embedded tab", () => {
     visit(`${BASE}/${STATUS_PAGE_ID}/advanced-options`);
 
     expect(landedOn()).toBe(
-      RouteMap[PageMap.STATUS_PAGE_VIEW_EMBEDDED]!.toString()
+      `${RouteMap[PageMap.STATUS_PAGE_VIEW_REPORTS]!.toString()
         .replace(":projectId", PROJECT_ID)
-        .replace(":id", STATUS_PAGE_ID),
+        .replace(":id", STATUS_PAGE_ID)}?tab=embedded`,
     );
   });
 
@@ -247,14 +247,16 @@ describe("the old Advanced Options URL", () => {
 
     visit(`${BASE}/${otherStatusPageId}/advanced-options`);
 
-    expect(landedOn()).toBe(`${BASE}/${otherStatusPageId}/embedded`);
+    expect(landedOn()).toBe(
+      `${BASE}/${otherStatusPageId}/reports?tab=embedded`,
+    );
   });
 
   test("keeps its query string and hash", () => {
-    visit(`${BASE}/${STATUS_PAGE_ID}/advanced-options?tab=badge#usage`);
+    visit(`${BASE}/${STATUS_PAGE_ID}/advanced-options?from=wiki#usage`);
 
     expect(landedOn()).toBe(
-      `${BASE}/${STATUS_PAGE_ID}/embedded?tab=badge#usage`,
+      `${BASE}/${STATUS_PAGE_ID}/reports?from=wiki&tab=embedded#usage`,
     );
   });
 
@@ -264,10 +266,11 @@ describe("the old Advanced Options URL", () => {
     expect(screen.getByTestId("navigation-type")).toHaveTextContent("REPLACE");
   });
 
-  test("Embedded Status and Advanced Settings still open as themselves", () => {
+  test("Embedded Status forwards to Sharing & Reports embedded tab, and Settings opens as itself", () => {
     visit(`${BASE}/${STATUS_PAGE_ID}/embedded`);
-    expect(pageName()).toBe("EmbeddedStatus");
-    expect(screen.getByTestId("navigation-type")).toHaveTextContent("POP");
+    expect(pageName()).toBe("SharingAndReports");
+    expect(landedOn()).toBe(`${BASE}/${STATUS_PAGE_ID}/reports?tab=embedded`);
+    expect(screen.getByTestId("navigation-type")).toHaveTextContent("REPLACE");
     cleanup();
 
     visit(`${BASE}/${STATUS_PAGE_ID}/settings`);
@@ -314,8 +317,6 @@ describe("the page that was there", () => {
     );
 
     expect(routes).not.toContain("View/AdvancedOptions");
-    expect(routes).toContain(
-      "<MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_EMBEDDED} />",
-    );
+    expect(routes).toContain("pageMap={PageMap.STATUS_PAGE_VIEW_REPORTS}");
   });
 });

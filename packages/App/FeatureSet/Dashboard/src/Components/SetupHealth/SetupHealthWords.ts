@@ -259,6 +259,18 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.NetworkDeviceOwners]: OWNER_FIX_WORDS.networkDevice,
   [SetupHealthFix.IncidentOwnerRules]: OWNER_FIX_WORDS.ownerRules,
   [SetupHealthFix.AlertOwnerRules]: OWNER_FIX_WORDS.ownerRules,
+  // Fleet runtimes and connections (#11670).
+  [SetupHealthFix.ProbeOverview]: translationKey("Open Probe"),
+  [SetupHealthFix.RunnerOverview]: translationKey("Open Runner"),
+  [SetupHealthFix.HostOverview]: translationKey("Open Host"),
+  [SetupHealthFix.KubernetesClusterOverview]: translationKey("Open Cluster"),
+  [SetupHealthFix.DockerHostOverview]: translationKey("Open Docker Host"),
+  [SetupHealthFix.CloudConnect]: translationKey("Open Cloud Connections"),
+  [SetupHealthFix.SecurityEventConnections]: translationKey(
+    "Open Security Connections",
+  ),
+  [SetupHealthFix.DataBiConnections]: translationKey("Open Data Connections"),
+  [SetupHealthFix.Fleet]: translationKey("Open Fleet"),
 };
 
 /*
@@ -291,6 +303,17 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
   [SetupHealthFix.NetworkDeviceOwners]: PageMap.NETWORK_DEVICE_VIEW_OWNERS,
   [SetupHealthFix.IncidentOwnerRules]: PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
   [SetupHealthFix.AlertOwnerRules]: PageMap.ALERTS_SETTINGS_OWNER_RULES,
+  // Fleet runtimes and connections (#11670).
+  [SetupHealthFix.ProbeOverview]: PageMap.MONITORS_SETTINGS_PROBE_VIEW,
+  [SetupHealthFix.RunnerOverview]: PageMap.RUNBOOKS_RUNNER_VIEW,
+  [SetupHealthFix.HostOverview]: PageMap.HOST_VIEW,
+  [SetupHealthFix.KubernetesClusterOverview]: PageMap.KUBERNETES_CLUSTER_VIEW,
+  [SetupHealthFix.DockerHostOverview]: PageMap.DOCKER_HOST_VIEW,
+  [SetupHealthFix.CloudConnect]: PageMap.CLOUD_CONNECT,
+  [SetupHealthFix.SecurityEventConnections]:
+    PageMap.SECURITY_EVENTS_CONNECTIONS,
+  [SetupHealthFix.DataBiConnections]: PageMap.DATA_OBSERVABILITY_BI_DASHBOARDS,
+  [SetupHealthFix.Fleet]: PageMap.INVENTORY_FLEET,
 };
 
 const WORKSPACE_RULE_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {
@@ -349,6 +372,11 @@ const RECORD_PAGES: Readonly<Partial<Record<SetupHealthRecordKind, PageMap>>> =
     [SetupHealthRecordKind.TelemetryIngestionKey]:
       PageMap.SETTINGS_TELEMETRY_INGESTION_KEY_VIEW,
     [SetupHealthRecordKind.Team]: PageMap.TEAM_VIEW,
+    [SetupHealthRecordKind.Probe]: PageMap.MONITORS_SETTINGS_PROBE_VIEW,
+    [SetupHealthRecordKind.Runner]: PageMap.RUNBOOKS_RUNNER_VIEW,
+    [SetupHealthRecordKind.Host]: PageMap.HOST_VIEW,
+    [SetupHealthRecordKind.KubernetesCluster]: PageMap.KUBERNETES_CLUSTER_VIEW,
+    [SetupHealthRecordKind.DockerHost]: PageMap.DOCKER_HOST_VIEW,
   };
 
 // Where a record a finding reaches is opened; null for one with no page.

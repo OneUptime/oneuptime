@@ -1134,6 +1134,9 @@ const TABLES = {
   CloudCostRecommendation: EMPTY || UNREAD ? [] : RECOMMENDATIONS,
   CloudBudget: BUDGETS,
   CloudApp: APPS,
+  DatabaseServer: [],
+  DatabaseServerEndpoint: [],
+  DataStore: [],
   CloudConnection: EMPTY
     ? []
     : [

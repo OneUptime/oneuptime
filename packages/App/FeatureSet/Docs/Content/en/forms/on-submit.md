@@ -31,7 +31,7 @@ The **What Each Submission Creates** card holds the choice you made when you cre
 - **Alert** — each submission creates an alert, so its owners are told without declaring an incident. Use it for warnings and things to check.
 - **Scheduled Maintenance** — each submission schedules a maintenance event. Use it for change and maintenance requests.
 
-**Alert** is offered only to someone who may create alerts: see [Permissions](/docs/forms/index#permissions). Choosing another one asks you to confirm, because the form changes with it:
+Each choice is offered only to someone who may create that kind of record: see [Permissions](/docs/forms/index#permissions). Choosing another one asks you to confirm, because the form changes with it:
 
 - The title, description and labels stay linked: every kind of record has them. Between an incident and a maintenance event the monitors stay linked too. An alert has its own severities and one monitor, so a severity or monitors question does not keep its link to or from an alert.
 - Every other linked question — a severity, a monitor or status page choice, a custom field of the old kind — becomes a question of the form's own, with the same wording, whose answer is listed on the private note.
@@ -201,5 +201,6 @@ A file question keeps the files a submitter chooses in their browser and sends t
 - [Building a Form](/docs/forms/building): The questions that feed these fields, hidden questions and templates.
 - [Incident Settings & Automation](/docs/incidents/settings): Incident templates and custom fields.
 - [Incident Notes, Owners & Feed](/docs/incidents/notes-owners-and-feed): Private notes, public notes and owners.
+- [Following Up on a Submission](/docs/forms/follow-ups): Let submitters follow what they sent, write to your team and add others.
 - [Sharing & Security](/docs/forms/sharing-and-security): Who can submit, and how often.
 :::

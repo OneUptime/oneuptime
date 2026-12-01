@@ -94,13 +94,15 @@ Legen Sie daneben eine Datei `.env` an. Sie enthält ein Passwort; schützen Sie
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 Ein Passwort mit `$`, `#`, Leerzeichen oder Anführungszeichen gehört in einfache Anführungszeichen (siehe [vCenter lehnt die Anmeldung ab](#fehlerbehebung)). Starten Sie den Agent:
@@ -141,7 +143,7 @@ Tragen Sie Folgendes ein:
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -195,13 +197,15 @@ Docker Compose liest diese aus der `.env` neben `docker-compose.yml`; die system
 | Variable | Erforderlich | Beschreibung |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Ihre OneUptime-URL, etwa `https://oneuptime.com` oder Ihre selbst gehostete Instanz. Verwenden Sie `http://` und ihren Port, wenn die Instanz nur HTTP spricht. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
 | `VMWARE_VCENTER_NAME` | Nein | Der Name des vCenter in OneUptime, an jede Metrik als Ressourcenattribut `vmware.vcenter.name` gehängt. Halten Sie ihn stabil: Eine spätere Änderung registriert ein zweites vCenter. Standard ist `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Ja | Schema und Host des vCenter Server oder eines eigenständigen ESXi-Hosts, **ohne** `/sdk`, etwa `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Ja | Der vSphere-Benutzer mit der Rolle Read-Only, etwa `oneuptime@vsphere.local` (oder `DOMAIN\user` für eine Active-Directory-Identitätsquelle). |
 | `VCENTER_PASSWORD` | Ja | Das Passwort dieses Benutzers. Enthält es `$`, `#`, Leerzeichen oder Anführungszeichen, setzen Sie es in der `.env` der Docker-Installation in einfache Anführungszeichen (`install.sh` erledigt das für Sie) und in der der systemd-Installation in doppelte (siehe [Fehlerbehebung](#fehlerbehebung)). |
 | `VCENTER_INSECURE_SKIP_VERIFY` | Nein | `true` akzeptiert das standardmäßige selbstsignierte (VMCA-)Zertifikat des vCenter; `false` lässt die TLS-Prüfung eingeschaltet. Standard ist `false`. |
 | `VCENTER_COLLECTION_INTERVAL` | Nein | Wie oft das gesamte Inventar gelesen wird. Erhöhen Sie es bei sehr großen vCenter auf `5m` oder `10m`. Standard ist `2m`. |
+| `VMWARE_AGENT_CONTAINER_NAME` | Nein | Der Containername des Collectors. Standard ist `oneuptime-vmware-agent`. Der Agent eines zweiten vCenter auf demselben Rechner braucht eigene Namen, siehe [Mehrere vCenter überwachen](#mehrere-vcenter-überwachen). Das Installationsskript benennt die Container eines neuen Agents nach seinem Ordner, sofern Sie sie nicht setzen, und behält sie bei, wenn Sie das Skript erneut ausführen. |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | Nein | Der Containername des KI-Agents. Standard ist `oneuptime-vmware-ai-agent`, bei einem zweiten Agent ein Name neben dem seines Collectors, etwa `oneuptime-vmware-ai-agent-vcenter2`. |
 
 Die eigenen Einstellungen des KI-Agents stehen unter [KI-Agent](#ki-agent).
 
@@ -233,6 +237,8 @@ Zähl- und Kapazitätsmetriken fächern sich über **Datenpunktattribute** auf, 
 | `type` | Speicher: `guest` / `host` / `overhead`, `private` / `shared`; vSAN: `read` / `write` / `unmap` | Speicherserien von Ressourcenpools, vSAN-Latenz und -Operationen |
 
 Die Einheiten sind die eigenen OTLP-Einheiten des Receivers, die OneUptime für die Anzeige skaliert: `MHz` für CPU-Nutzung und -Kapazität, `%` für Auslastung und CPU-Readiness, `MiBy` für den Speicher von Hosts, VMs und Ressourcenpools, `By` für den Speicher von Clustern und Rechenzentren und für allen Festplattenplatz, `ms` für die Festplattenlatenz von Hosts und VMs und `us` (Mikrosekunden) für die vSAN-Latenz. In Monitorkriterien erhalten die Identitätsattribute das Präfix `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), während Datenpunktattribute ohne Präfix bleiben (`disk_state`, `power_state`, `status`).
+
+OneUptime schreibt außerdem die Auslagerungsraten, nach denen es jede VM und jeden Ressourcenpool beurteilt, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` und `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, aus dem, was der Receiver sendet: siehe [Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung](#ausgelagerter-arbeitsspeicher-ist-keine-laufende-auslagerung).
 
 `vcenter.host.memory.capacity` ist upstream standardmäßig aus; die mitgelieferte Konfiguration schaltet es ein, weil OneUptime für die Speicherauslastung der Hosts dadurch teilt. Ein Kommentar in `otel-collector-config.yaml` listet die anderen optionalen Metriken auf (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): Schalten Sie jede davon auf dieselbe Weise ein.
 
@@ -268,20 +274,22 @@ vCenter meldet die CPU- und Arbeitsspeichernutzung eines Hosts nur, solange der 
 
 `vcenter.vm.memory.swapped` ist, wie viel vom Arbeitsspeicher einer VM in der Swap-Datei ihres Hosts liegt. ESXi lässt eine ausgelagerte Seite dort, bis die VM wieder darauf zugreift, daher kann eine VM ein paar MiB noch wochenlang ausgelagert behalten, nachdem der Speicherdruck vorbei ist, der sie dorthin gebracht hat. Arbeitsspeicher, der von früher übrig ist, ist für sich allein kein Problem: Ein Host, der gerade Arbeitsspeicher auslagert, schon.
 
-Weder der Receiver `vcenter` des Agents noch eine Sonde sendet eine Auslagerungsrate, daher leitet OneUptime sie daraus ab, wie sich der ausgelagerte Arbeitsspeicher einer VM zwischen zwei Meldungen verändert. Die Seite einer VM zeigt unter **Auslagerung jetzt**, in welche Richtung er sich bewegt. Mit den Standardregeln:
+Wo eine Sonde das vCenter erfasst, liest sie die eigenen Auslagerungsraten von vSphere, `mem.swapoutRate` und `mem.swapinRate`, gemittelt seit der vorherigen Erfassung: Sie berücksichtigen auch Arbeitsspeicher, der zwischen zwei Meldungen ausgelagert und wieder zurückgelesen wurde. Der Receiver `vcenter` des Agents sendet keine Auslagerungsrate, daher leitet OneUptime sie bei einem vCenter, das der Agent erfasst, daraus ab, wie sich der ausgelagerte Arbeitsspeicher einer VM zwischen zwei Meldungen verändert. Die Seite einer VM zeigt unter **Auslagerung jetzt**, in welche Richtung sich ihr Arbeitsspeicher bewegt und woher die Rate stammt: **Von vSphere gemessen** oder **Aus den letzten zwei Meldungen errechnet**. Mit den Standardregeln:
 
 | Ausgelagerter Arbeitsspeicher einer VM | Erfordert Aufmerksamkeit zeigt |
 | --- | --- |
-| Wächst: Der Host lagert ihn gerade aus | Kritisch |
-| Schrumpft schneller als 1 MiB/s: Die VM liest ausgelagerten Arbeitsspeicher zurück | Braucht einen Blick |
+| Der Host lagert ihn gerade aus | Kritisch |
+| Die VM liest ausgelagerten Arbeitsspeicher schneller als 1 MiB/s zurück | Braucht einen Blick |
 | Bleibt gleich, mehr als 1 GiB davon | Braucht einen Blick, als früher ausgelagert |
 | Bleibt gleich, 1 GiB oder weniger | Nichts |
 
-Eine Rate braucht zwei Meldungen, die weniger als 15 Minuten auseinanderliegen, daher sagt die erste Meldung einer VM, oder eine nach einer Lücke, nur, wie viel ausgelagert ist. Ein Ressourcenpool braucht nur einen Blick, solange sein Arbeitsspeicher ausgelagert wird.
+Eine errechnete Rate braucht zwei Meldungen, die weniger als 15 Minuten auseinanderliegen, daher sagt die erste Meldung einer VM, oder eine nach einer Lücke, nur, wie viel ausgelagert ist. Ein Ressourcenpool braucht nur einen Blick, solange sein Arbeitsspeicher ausgelagert wird; vSphere hat für einen Pool keine eigene Auslagerungsrate, daher wird seine Rate immer errechnet.
+
+OneUptime schreibt die Rate, nach der es beurteilt, als eigene Metriken, `oneuptime.vmware.vm.memory.swap_out.rate` und `oneuptime.vmware.resource_pool.memory.swap_out.rate` (und ihre `swap_in`-Gegenstücke), ganz gleich, ob eine Sonde oder der Agent das vCenter erfasst. Die [Warnungsvorlagen](/docs/monitor/vmware-monitor#fertige-warnungsvorlagen) **VM Memory Swapping** und **Resource Pool Memory Swapping** lesen sie.
 
 ### Integritätsregeln
 
-Jeder Schwellenwert oben ist eine Regel, die Ihr Projekt ändern kann: Öffnen Sie **Produkte → Infrastruktur → VMware**, dann **Einstellungen → Integritätsregeln**. Die Regeln gelten für jedes vCenter des Projekts: **Erfordert Aufmerksamkeit**, die Seite jedes Objekts, die Spalte Status und die Balken der Listen sowie die Topologie. Die Kacheln der Übersicht, die über Hosts oder VMs mitteln, behalten eigene Schwellenwerte. Lassen Sie einen Schwellenwert leer, um seine Regel auszuschalten. Was keinen Schwellenwert hat, wird immer angezeigt: ein Host, den vCenter nicht erreicht, ein Cluster ohne den Arbeitsspeicher, um einen Host zu verlieren, und die Alarme, die vCenter zählt.
+Jeder Schwellenwert oben ist eine Regel, die Ihr Projekt ändern kann: Öffnen Sie **Produkte → Infrastruktur → VMware**, dann **Einstellungen → Integritätsregeln**. Die Regeln gelten für jedes vCenter des Projekts, sofern es keine [eigenen Regeln](#regeln-für-ein-vcenter-einen-cluster-einen-host-oder-eine-vm) hat: **Erfordert Aufmerksamkeit**, die Seite jedes Objekts, die Spalte Status und die Balken der Listen sowie die Topologie. Die Kacheln der Übersicht, die über Hosts oder VMs mitteln, behalten eigene Schwellenwerte. Lassen Sie einen Schwellenwert leer, um seine Regel auszuschalten. Was keinen Schwellenwert hat, wird immer angezeigt: ein Host, den vCenter nicht erreicht, ein Cluster ohne den Arbeitsspeicher, um einen Host zu verlieren, und die Alarme, die vCenter zählt.
 
 | Karte | Regel | Standard |
 | --- | --- | --- |
@@ -293,7 +301,15 @@ Jeder Schwellenwert oben ist eine Regel, die Ihr Projekt ändern kann: Öffnen S
 | **VM-Ballooning und CPU Ready** | Per Ballooning zurückgeholter Arbeitsspeicher, CPU Ready | Eine Warnung über 0 MiB (jedes Ballooning), über 10 % |
 | **Auslagerung in Ressourcenpools** | Aktuelles Auslagern | Eine Warnung über 0 KiB/s: jedes Auslagern |
 
-Die Standardwerte sind die Schwellenwerte, bei denen die [Warnungsvorlagen](/docs/monitor/vmware-monitor#fertige-warnungsvorlagen) auslösen, außer beim Auslagern: Die Vorlage VM Memory Swapping löst bei jedem ausgelagerten Arbeitsspeicher aus. Eine Regel zu ändern ändert, was die Seiten markieren, nicht Ihre Monitore, die ihre eigenen Kriterien behalten.
+Die Standardwerte sind die Schwellenwerte, bei denen die [Warnungsvorlagen](/docs/monitor/vmware-monitor#fertige-warnungsvorlagen) auslösen: VM Memory Swapping löst aus, solange der Host den Arbeitsspeicher einer VM auslagert, und VM Swapped Memory High bei mehr als 1 GiB, das noch in der Swap-Datei liegt. Eine Regel zu ändern ändert, was die Seiten markieren, nicht Ihre Monitore, die ihre eigenen Kriterien behalten.
+
+**Mindestdauer.** Jede Karte kann warten, bevor sie ein Objekt markiert: Öffnen Sie auf der Karte **Weitere Felder** und setzen Sie **Mindestdauer (Minuten)**. Ein Objekt wird dann erst markiert, wenn jede Meldung über diesen Zeitraum den Schwellenwert überschritten hat, sodass ein Host, der eine Meldung lang ausgelastet ist, nicht wie einer gekennzeichnet wird, der die ganze Zeit ausgelastet ist. Bei 0, dem Standardwert, entscheidet die letzte Meldung; die längste Wartezeit beträgt 30 Minuten. **Erfordert Aufmerksamkeit** zeigt bei einer Regel mit Mindestdauer, wann ihre Bedingung zu gelten begann.
+
+#### Regeln für ein vCenter, einen Cluster, einen Host oder eine VM
+
+Unter **Überschreibungen**, am Ende derselben Seite, gibt **Überschreibung hinzufügen** einem vCenter, einem Cluster, einem ESXi-Host oder einer VM eigene Regeln: etwa einem Labor-vCenter, das nie jemanden alarmieren soll, oder einem Cluster aus Batch-Hosts, der unter hoher Last laufen soll. Wählen Sie, wo sie gelten, dann die Regeln, die sie ändern; jede Regel zeigt, was sie ersetzt. Regeln, die eine Überschreibung nicht enthält, bleiben, wie sie sind.
+
+Regel für Regel hat die spezifischste Überschreibung Vorrang: die einer VM vor der ihres Hosts, die eines Hosts vor der seines Clusters, die eines Clusters vor der seines vCenters und die eines vCenters vor den Regeln des Projekts. Die Regeln eines Clusters beurteilen auch seine Hosts, deren VMs und seine Ressourcenpools, und die Regeln eines Hosts beurteilen seine VMs; ein Datenspeicher folgt den Regeln seines vCenters. Jede Zeile unter **Überschreibungen** zeigt, wofür sie gilt, in welchem vCenter und was sie ändert. Löschen Sie eine, um das Objekt wieder den allgemeineren Regeln zu überlassen.
 
 ### ESXi-Hosts
 
@@ -316,7 +332,7 @@ Die sechs Host-Warnungen (ein Host, der nicht reagiert, CPU- und Arbeitsspeicher
 
 Ausgeschaltete virtuelle Maschinen und Vorlagen werden ebenfalls aufgeführt. vCenter meldet CPU-Zähler nur für eingeschaltete VMs, daher zeigen ihre CPU-Spalten N/A statt einer irreführenden Null.
 
-Die Seite einer VM sagt, was sie tut (**Wird ausgeführt**, **Ausgeschaltet**, **Vorlage** oder **Getrennt**, solange vCenter ihren Host nicht erreicht), und wo sie läuft, mit ihrem Host und ihrem Cluster einen Schritt entfernt. Ihre **Übersicht** zeigt **Erfordert Aufmerksamkeit** für die VM, ihre CPU, ihr CPU Ready, ihren Arbeitsspeicher und ihre Festplatte, die offenen Vorfälle und Warnungen der VM, welche der sieben VM-Warnungen eingeschaltet sind, und ihre Details, mit der Angabe, wie viel ihres Arbeitsspeichers ausgelagert ist und ob der Host ihn gerade verschiebt (**Auslagerung jetzt**). **Metriken** zeigt ihre Diagramme.
+Die Seite einer VM sagt, was sie tut (**Wird ausgeführt**, **Ausgeschaltet**, **Vorlage** oder **Getrennt**, solange vCenter ihren Host nicht erreicht), und wo sie läuft, mit ihrem Host und ihrem Cluster einen Schritt entfernt. Ihre **Übersicht** zeigt **Erfordert Aufmerksamkeit** für die VM, ihre CPU, ihr CPU Ready, ihren Arbeitsspeicher und ihre Festplatte, die offenen Vorfälle und Warnungen der VM, welche der acht VM-Warnungen eingeschaltet sind, und ihre Details, mit der Angabe, wie viel ihres Arbeitsspeichers ausgelagert ist und ob der Host ihn gerade verschiebt (**Auslagerung jetzt**). **Metriken** zeigt ihre Diagramme.
 
 ### Datastores
 
@@ -377,6 +393,20 @@ processors:
 
 Der Collector liest seine Konfiguration nur beim Start: Führen Sie `docker compose restart oneuptime-vmware-agent` aus, oder mit systemd `sudo systemctl restart oneuptime-vmware-agent`. Das vCenter zeigt dann die Labels `team:platform` und `env:production`. Labels werden ohne Rücksicht auf Groß- und Kleinschreibung verglichen, daher wird ein vorhandenes Label `Production` wiederverwendet statt dupliziert, und der Agent entfernt nie ein Label, das jemand in OneUptime hinzugefügt hat.
 
+## Mehrere vCenter überwachen
+
+Ein Agent liest ein vCenter. Um mehrere vom selben Rechner aus zu überwachen, installieren Sie jeden in einen eigenen Ordner, mit eigener `.env` und eigenen Containernamen, denn zwei Container können sich keinen Namen teilen:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+Das Skript benennt die Container des Agents nach dem Ordner: `oneuptime-vmware-agent-vcenter2` und `oneuptime-vmware-ai-agent-vcenter2`. Um sie selbst zu wählen, setzen Sie `VMWARE_AGENT_CONTAINER_NAME` und `VMWARE_AI_AGENT_CONTAINER_NAME`, wenn Sie es ausführen. Es hinterlegt die Namen in der `.env` dieses Agents, sodass sie ein erneuter Aufruf des Skripts zum Aktualisieren des Agents beibehält, und ein Agent, dessen `container_name` Sie einmal in `docker-compose.yml` bearbeitet haben, behält diesen Namen. Geben Sie jedem Ordner einen eigenen Namen: Docker Compose benennt ein Projekt allein nach seinem Ordner, daher lehnt das Skript einen Ordner ab, der so heißt wie einer, in dem bereits anderswo ein Agent läuft. Setzen Sie bei Docker Compose stattdessen die Namen in der `.env` jedes Agents.
+
+Die systemd-Unit geht von `/opt/oneuptime-vmware-agent` aus: Speichern Sie sie für einen anderen Ordner unter einem anderen Namen, etwa `oneuptime-vmware-agent-vcenter2.service`, und ändern Sie ihr `WorkingDirectory`. Übergeben Sie den Ordner mit `-d` an das Diagnoseskript.
+
+Veröffentlicht der erste Agent den Port für [Syslog](#optional-esxi-syslog-senden), veröffentlichen Sie den des zweiten auf einem anderen, etwa `5515:5514`, und richten Sie die Hosts dieses vCenter darauf aus. Die Installation ohne Docker führt keinen Container aus: Ein zweiter Agent ist dort eine zweite Unit, unter einem anderen Namen gespeichert, deren `EnvironmentFile` und `ExecStart` ihren eigenen Ordner nennen und deren Collector seine eigenen Metriken auf einem anderen Port als `8890` meldet.
+
 ## Als systemd-Dienst ausführen
 
 Auch die Docker-Installation kann unter systemd laufen, damit sie mit dem Rechner startet und bei einem Fehler neu startet. Ihre Unit umschließt Docker Compose und geht davon aus, dass der Agent in `/opt/oneuptime-vmware-agent` liegt, wo das Installationsskript ihn ablegt:
@@ -397,7 +427,7 @@ Der Collector ist in `docker-compose.yml` festgelegt (oder, ohne Docker, durch d
 
 :::tabs
 @tab install.sh
-Führen Sie `install.sh` erneut aus: Es verwendet jeden Wert Ihrer vorhandenen `.env` wieder (es wird nichts erneut abgefragt), erneuert `docker-compose.yml` und `otel-collector-config.yaml` und erstellt den Agent neu, damit der Collector seine neue Konfiguration liest.
+Führen Sie `install.sh` erneut aus: Es verwendet jeden Wert Ihrer vorhandenen `.env` wieder (es wird nichts erneut abgefragt), erneuert `docker-compose.yml` und `otel-collector-config.yaml` und erstellt den Agent neu, damit der Collector seine neue Konfiguration liest. Ein Agent, der außerhalb von `/opt/oneuptime-vmware-agent` installiert ist, braucht seinen Ordner, `INSTALL_DIR=<folder> bash install.sh`, und behält seine Containernamen.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh

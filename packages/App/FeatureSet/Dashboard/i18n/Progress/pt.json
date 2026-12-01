@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68113,
-    "untranslated": 8281
+    "keys": 68903,
+    "untranslated": 8291
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -552,6 +552,7 @@
     "vApp {{name}}",
     "vCPUs",
     "vCenter",
+    "vCenter {{name}}",
     "vCenters",
     "vSphere Client",
     "vertical pod autoscaler",

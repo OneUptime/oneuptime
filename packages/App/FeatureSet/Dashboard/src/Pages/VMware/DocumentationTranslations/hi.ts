@@ -54,8 +54,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| वेरिएबल | ज़रूरी | विवरण |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | हाँ | आपके OneUptime इंस्टेंस का URL (जैसे `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | टेलीमेट्री इंजेशन कुंजी, वही जो चरण 1 में चुनी गई |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | हाँ | टेलीमेट्री इंजेशन कुंजी, वही जो चरण 1 में चुनी गई |",
   "| `VMWARE_VCENTER_NAME` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the `vmware.vcenter.name` resource attribute. Keep it stable — changing it registers a new vCenter (default: `vmware-vcenter`) |":
     "| `VMWARE_VCENTER_NAME` | हाँ | वह नाम जिससे यह vCenter OneUptime में दर्ज होता है। हर मेट्रिक पर `vmware.vcenter.name` रिसोर्स एट्रिब्यूट के रूप में लगता है। इसे स्थिर रखें — बदलने पर नया vCenter दर्ज होता है (डिफ़ॉल्ट: `vmware-vcenter`) |",
   "| `VCENTER_ENDPOINT` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** `/sdk`, e.g. `https://vcsa.example.com` |":
@@ -182,8 +182,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `VCENTER_INSECURE_SKIP_VERIFY=true` vCenter का डिफ़ॉल्ट स्व-हस्ताक्षरित (VMCA) प्रमाणपत्र स्वीकार करता है।",
   "It holds a password, so make it private, then start the agent:":
     "इसमें पासवर्ड है, इसलिए इसे निजी बनाएँ, फिर एजेंट शुरू करें:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "`<YOUR_API_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "`<YOUR_INGESTION_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "एजेंट इन्हें `docker-compose.yml` के बगल वाली `.env` फ़ाइल से पढ़ता है। किसी एक को बदलने के बाद उसे `docker-compose.yml` वाले फ़ोल्डर में `docker compose up -d` से लागू करें।",
   "| `VCENTER_PASSWORD` | Yes | That user's password. If it contains `$`, `#`, spaces or quotes, single-quote it in `.env` — see **vCenter rejects the login** under Troubleshooting |":
@@ -273,6 +273,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "vCenter की पहचान `VMWARE_VCENTER_NAME` से आती है, जो हर मेट्रिक पर `vmware.vcenter.name` के रूप में लगती है। इसे `/opt/oneuptime-vmware-agent/.env` में ठीक करें और `sudo systemctl restart oneuptime-vmware-agent` से लागू करें — ध्यान दें कि नया नाम एक नया vCenter दर्ज करता है।",
   "The vCenter identity comes from `VMWARE_VCENTER_NAME`, stamped on every metric as `vmware.vcenter.name`. This vCenter is **`vcenter-1`**. Fix it in `/opt/oneuptime-vmware-agent/.env` and apply it with `sudo systemctl restart oneuptime-vmware-agent` — note that a new name registers a new vCenter.":
     "vCenter की पहचान `VMWARE_VCENTER_NAME` से आती है, जो हर मेट्रिक पर `vmware.vcenter.name` के रूप में लगती है। यह vCenter **`vcenter-1`** है। इसे `/opt/oneuptime-vmware-agent/.env` में ठीक करें और `sudo systemctl restart oneuptime-vmware-agent` से लागू करें — ध्यान दें कि नया नाम एक नया vCenter दर्ज करता है।",
+  "| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-vmware-agent`). A second vCenter's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `VMWARE_AGENT_CONTAINER_NAME` | नहीं | कलेक्टर के कंटेनर का नाम (डिफ़ॉल्ट: `oneuptime-vmware-agent`)। उसी मशीन पर दूसरे vCenter के एजेंट को अपने अलग नाम चाहिए: अगर आप इन्हें सेट नहीं करते, तो इंस्टॉल स्क्रिप्ट नए एजेंट के कंटेनरों के नाम उसके फ़ोल्डर पर रखती है, और स्क्रिप्ट फिर से चलाने पर उन्हें बनाए रखती है |",
+  "| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-vmware-ai-agent`). The install script names a second vCenter's AI agent after its collector (`oneuptime-vmware-ai-agent-vcenter2` beside `oneuptime-vmware-agent-vcenter2`) unless you set it, and keeps it when you run the script again |":
+    "| `VMWARE_AI_AGENT_CONTAINER_NAME` | नहीं | AI एजेंट के कंटेनर का नाम (डिफ़ॉल्ट: `oneuptime-vmware-ai-agent`)। अगर आप इसे सेट नहीं करते, तो इंस्टॉल स्क्रिप्ट दूसरे vCenter के AI एजेंट का नाम उसके कलेक्टर के नाम पर रखती है (`oneuptime-vmware-ai-agent-vcenter2`, `oneuptime-vmware-agent-vcenter2` के बगल में), और स्क्रिप्ट फिर से चलाने पर उसे बनाए रखती है |",
+  "One agent reads one vCenter. For a second vCenter, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "एक एजेंट एक vCenter पढ़ता है। दूसरे vCenter के लिए, दूसरा एजेंट उसके अपने फ़ोल्डर में, उसके अपने कंटेनर नामों के साथ इंस्टॉल करें — दो कंटेनर एक ही नाम नहीं रख सकते:",
+  "The script names the containers after the folder, such as `oneuptime-vmware-agent-vcenter2`, unless you set their variables, such as `VMWARE_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "अगर आप उनके वेरिएबल सेट नहीं करते, जैसे `VMWARE_AGENT_CONTAINER_NAME`, तो स्क्रिप्ट कंटेनरों के नाम फ़ोल्डर पर रखती है, जैसे `oneuptime-vmware-agent-vcenter2`। स्क्रिप्ट ये नाम उस एजेंट की `.env` में सहेज लेती है, इसलिए एजेंट अपग्रेड करने के लिए उसी `INSTALL_DIR` के साथ स्क्रिप्ट फिर से चलाने पर भी नाम बने रहते हैं, और जिस एजेंट का `container_name` आपने कभी `docker-compose.yml` में बदला था, वह वही नाम रखता है।",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "हर फ़ोल्डर को अपना अलग नाम दें: Docker Compose किसी प्रोजेक्ट का नाम सिर्फ़ उसके फ़ोल्डर पर रखता है, इसलिए स्क्रिप्ट ऐसे फ़ोल्डर को अस्वीकार करती है जिसका नाम उस फ़ोल्डर जैसा हो जो पहले से कहीं और एजेंट चला रहा है। फ़ोल्डर को डायग्नोस्टिक स्क्रिप्ट को `-d` से दें।",
+  "| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-vmware-agent`). A second vCenter's agent on the same machine needs one of its own |":
+    "| `VMWARE_AGENT_CONTAINER_NAME` | नहीं | कलेक्टर के कंटेनर का नाम (डिफ़ॉल्ट: `oneuptime-vmware-agent`)। उसी मशीन पर दूसरे vCenter के एजेंट को अपना अलग नाम चाहिए |",
+  "| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-vmware-ai-agent`). A second vCenter's agent on the same machine needs one of its own |":
+    "| `VMWARE_AI_AGENT_CONTAINER_NAME` | नहीं | AI एजेंट के कंटेनर का नाम (डिफ़ॉल्ट: `oneuptime-vmware-ai-agent`)। उसी मशीन पर दूसरे vCenter के एजेंट को अपना अलग नाम चाहिए |",
+  "One agent reads one vCenter. For a second vCenter, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "एक एजेंट एक vCenter पढ़ता है। दूसरे vCenter के लिए, दूसरा एजेंट उसके अपने फ़ोल्डर में, उसके अपने कंटेनर नामों के साथ सेट अप करें — दो कंटेनर एक ही नाम नहीं रख सकते। नाम उस एजेंट की `.env` में सेट करें:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "हर फ़ोल्डर को अपना अलग नाम दें: Docker Compose किसी प्रोजेक्ट का नाम सिर्फ़ उसके फ़ोल्डर पर रखता है, इसलिए उसी नाम का दूसरा फ़ोल्डर पहले एजेंट के कंटेनरों की जगह ले लेगा। नाम `docker-compose.yml` में न रखें, जिसे अपग्रेड बदल देता है।",
 };
 
 export default TRANSLATION;

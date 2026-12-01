@@ -3,6 +3,7 @@ import TelemetryIngest, {
 } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -49,8 +50,8 @@ import TelemetryQueueService from "../Services/Queue/TelemetryQueueService";
  * the application identifier header, and the mobile app identifier for a
  * native recorder. Then the batch's own gate
  * (ProductAnalyticsEventIngestService.gateBatch), the batch id claimed for
- * the day, and the job queued BEFORE the answer, so a recorder that is
- * told 202 knows its batch will be filed.
+ * the deduplication window, and the job queued BEFORE the answer, so a
+ * recorder that is told 202 knows its batch will be filed.
  *
  * Answers, and what the recorder does with each:
  *
@@ -143,6 +144,7 @@ function readBodyJson(body: Buffer): unknown {
 router.post(
   "/session-replay/v1/events",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("events", TelemetryIngestSurface.SessionReplay),
   TelemetryIngest.forSurface(TelemetryIngestSurface.SessionReplay),
   SessionReplayRequestMiddleware.parseBody,
   async (

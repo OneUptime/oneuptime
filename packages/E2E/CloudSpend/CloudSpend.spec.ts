@@ -1454,15 +1454,16 @@ test.describe("Costs", () => {
       "Tags",
       "Cost groups",
     ]);
+    // It names every choice above, cost groups too (#11570), and no account.
     await expect(
       page.getByText(
-        "What cost the most: by service, Region or resource, by App Platforms environment or app, or by tag.",
+        "What cost the most: by service, Region or resource, by App Platforms environment or app, by tag, or by cost group.",
         { exact: true },
       ),
     ).toBeVisible();
     await expect(
       page.getByText(
-        "What cost the most: by service, Region, account or resource, by App Platforms environment or app, or by tag.",
+        "What cost the most: by service, Region, account or resource, by App Platforms environment or app, by tag, or by cost group.",
         { exact: true },
       ),
     ).toHaveCount(0);
@@ -2408,6 +2409,16 @@ test.describe("a resource's page and an account's Overview", () => {
   }: {
     page: Page;
   }) => {
+    /*
+     * Pin to mid-month so "this month" (14 days) is strictly shorter than
+     * "last 30 days" on every calendar date, including the 30th and 31st.
+     */
+    const midMonth: Date = new Date("2026-03-14T12:00:00Z");
+    if (SUITE_CLOCK) {
+      await page.clock.setSystemTime(midMonth);
+    } else {
+      await page.clock.install({ time: midMonth });
+    }
     await page.setViewportSize(LAPTOP);
     await open(page, `${CLOUD}/${ETL_RUNNER_ID}`);
 

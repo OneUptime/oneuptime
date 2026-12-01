@@ -2,8 +2,10 @@ import logger from "../Utils/Logger";
 import {
   ClickHouseClientConfigOptions,
   dataSourceOptions,
+  hasClickhouseReadReplica,
   ingestDataSourceOptions,
   migrationDataSourceOptions,
+  readDataSourceOptions,
   testDataSourceOptions,
 } from "./ClickhouseConfig";
 import { PingResult, createClient, ClickHouseClient } from "@clickhouse/client";
@@ -23,6 +25,8 @@ export type ClickhouseClient = ClickHouseClient;
 export default class ClickhouseDatabase {
   private dataSource!: ClickhouseClient | null;
   private options: ClickHouseClientConfigOptions;
+  private readonly isReadReplica: boolean;
+  private readonly poolRole: "read" | "ingest" | "migration" | undefined;
 
   /*
    * Each instance owns its own pool (App vs. Ingest), so each needs a
@@ -34,8 +38,18 @@ export default class ClickhouseDatabase {
 
   public constructor(
     options: ClickHouseClientConfigOptions = dataSourceOptions,
+    config?: {
+      isReadReplica?: boolean | undefined;
+      poolRole?: "read" | "ingest" | "migration" | undefined;
+    },
   ) {
     this.options = options;
+    this.isReadReplica = Boolean(config?.isReadReplica);
+    this.poolRole = config?.poolRole;
+  }
+
+  public isReadReplicaDatabase(): boolean {
+    return this.isReadReplica;
   }
 
   public getDatasourceOptions(): ClickHouseClientConfigOptions {
@@ -65,15 +79,23 @@ export default class ClickhouseDatabase {
       const connectToDatabase: ConnectToDatabaseFunction =
         async (): Promise<ClickhouseClient> => {
           try {
-            const defaultDbClient: ClickhouseClient = createClient({
-              ...dataSourceOptions,
-              database: "default",
-            });
-            await defaultDbClient.exec({
-              query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}`,
-            });
+            /*
+             * Skip database-creation DDL on dedicated read replicas: a read
+             * replica user may be read-only, and ClickhouseIngestInstance /
+             * ClickhouseMigrationInstance run CREATE DATABASE IF NOT EXISTS
+             * against the primary.
+             */
+            if (!this.isReadReplica) {
+              const defaultDbClient: ClickhouseClient = createClient({
+                ...dataSourceOptions,
+                database: "default",
+              });
+              await defaultDbClient.exec({
+                query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}`,
+              });
 
-            await defaultDbClient.close();
+              await defaultDbClient.close();
+            }
 
             const clickhouseClient: ClickhouseClient =
               createClient(dataSourceOptions);
@@ -82,6 +104,7 @@ export default class ClickhouseDatabase {
             ClickhouseQuerySpans.instrument(clickhouseClient, {
               url: dataSourceOptions.url,
               database: dataSourceOptions.database,
+              poolRole: this.poolRole,
             });
 
             this.dataSource = clickhouseClient;
@@ -198,8 +221,14 @@ export default class ClickhouseDatabase {
   }
 }
 
+/*
+ * Interactive read pool. Routes to dedicated read replicas when
+ * CLICKHOUSE_READ_HOST is configured (with prefer_localhost_replica = 1);
+ * falls back cleanly to the primary CLICKHOUSE_HOST when unset.
+ */
 export const ClickhouseAppInstance: ClickhouseDatabase = new ClickhouseDatabase(
-  dataSourceOptions,
+  readDataSourceOptions,
+  { isReadReplica: hasClickhouseReadReplica, poolRole: "read" },
 );
 
 /*
@@ -208,7 +237,7 @@ export const ClickhouseAppInstance: ClickhouseDatabase = new ClickhouseDatabase(
  * sockets when ingest is bursting.
  */
 export const ClickhouseIngestInstance: ClickhouseDatabase =
-  new ClickhouseDatabase(ingestDataSourceOptions);
+  new ClickhouseDatabase(ingestDataSourceOptions, { poolRole: "ingest" });
 
 /*
  * Separate pool for schema sync + data migrations. Identical to the App pool
@@ -219,4 +248,4 @@ export const ClickhouseIngestInstance: ClickhouseDatabase =
  * MigrationExecuteOptions (AnalyticsDatabaseService).
  */
 export const ClickhouseMigrationInstance: ClickhouseDatabase =
-  new ClickhouseDatabase(migrationDataSourceOptions);
+  new ClickhouseDatabase(migrationDataSourceOptions, { poolRole: "migration" });

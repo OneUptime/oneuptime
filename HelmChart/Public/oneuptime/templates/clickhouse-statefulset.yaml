@@ -39,6 +39,7 @@ spec:
       {{- if ne ((.Values.clickhouse.serviceAccount).create) false }}
       serviceAccountName: {{ .Release.Name }}-clickhouse
       {{- end }}
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .Values.clickhouse.terminationGracePeriodSeconds "Default" 120) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" .Values.clickhouse.nodeSelector | nindent 8 }}
       {{- with .Values.clickhouse.affinity }}
@@ -72,9 +73,34 @@ spec:
         - /bin/sh
         - -c
         - |
-          sed -e "s/\${CLICKHOUSE_USER}/$CLICKHOUSE_USER/g" \
-              -e "s/\${CLICKHOUSE_PASSWORD}/$CLICKHOUSE_PASSWORD/g" \
-              /etc/clickhouse-server/config-template/config.xml > /etc/clickhouse-server/config-output/config.xml
+          set -e
+          # Substitute credentials literally via awk (safe for passwords with /, &, \, <, >, etc.)
+          awk '
+            function replace_all(str, pat, rep,    out, pos, plen) {
+              out = ""
+              plen = length(pat)
+              while ((pos = index(str, pat)) > 0) {
+                out = out substr(str, 1, pos - 1) rep
+                str = substr(str, pos + plen)
+              }
+              return out str
+            }
+            function xml_escape(str) {
+              str = replace_all(str, "&", "&amp;")
+              str = replace_all(str, "<", "&lt;")
+              str = replace_all(str, ">", "&gt;")
+              return str
+            }
+            BEGIN {
+              ch_user = ENVIRON["CLICKHOUSE_USER"]
+              ch_pass = xml_escape(ENVIRON["CLICKHOUSE_PASSWORD"])
+            }
+            {
+              line = replace_all($0, "${CLICKHOUSE_USER}", ch_user)
+              line = replace_all(line, "${CLICKHOUSE_PASSWORD}", ch_pass)
+              print line
+            }
+          ' /etc/clickhouse-server/config-template/config.xml > /etc/clickhouse-server/config-output/config.xml
         env:
         # The user the app connects as (its CLICKHOUSE_USER), written the same
         # way: through oneuptime.envValue, without the whitespace around it.
@@ -141,6 +167,9 @@ spec:
               {{- end }}
         - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
           value: "1"
+        {{- if (.Values.clickhouse.tieredStorage).enabled }}
+        {{- include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" .Values.clickhouse.tieredStorage) | nindent 8 }}
+        {{- end }}
         # ClickHouse can be slow to answer /ping while it loads a large number of
         # data parts at startup, or replays/cleans up merges that were interrupted
         # by a previous restart. The startupProbe grants a generous window (default
@@ -181,9 +210,10 @@ spec:
           periodSeconds: {{ $rp.periodSeconds | default 10 }}
           timeoutSeconds: {{ $rp.timeoutSeconds | default 5 }}
           failureThreshold: {{ $rp.failureThreshold | default 3 }}
-        {{- with .Values.clickhouse.resources }}
+        {{- $chEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "clickhouse" "Configured" .Values.clickhouse.resources) | fromYaml }}
+        {{- if $chEffResources }}
         resources:
-          {{- toYaml . | nindent 10 }}
+          {{- toYaml $chEffResources | nindent 10 }}
         {{- end }}
         volumeMounts:
         - name: data
@@ -199,6 +229,11 @@ spec:
         - name: clickhouse-config-template
           mountPath: /etc/clickhouse-server/users.d/distributed-insert-tuning.xml
           subPath: distributed-insert-tuning.xml
+        {{- if (.Values.clickhouse.tieredStorage).enabled }}
+        - name: clickhouse-config-template
+          mountPath: /etc/clickhouse-server/config.d/tiered-storage.xml
+          subPath: tiered-storage.xml
+        {{- end }}
         - name: clickhouse-initdb
           mountPath: /docker-entrypoint-initdb.d
       volumes:
@@ -207,9 +242,11 @@ spec:
           name: {{ .Release.Name }}-clickhouse-config
       - name: clickhouse-config
         emptyDir: {}
+      {{- if not .Values.clickhouse.auth.existingSecret.name }}
       - name: clickhouse-secrets
         secret:
           secretName: {{ .Release.Name }}-clickhouse
+      {{- end }}
       - name: clickhouse-initdb
         emptyDir: {}
   volumeClaimTemplates:
@@ -234,5 +271,5 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ .Values.clickhouse.persistence.size }}
+          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "clickhouse" "Configured" .Values.clickhouse.persistence.size "StockDefault" "25Gi") }}
 {{- end }}

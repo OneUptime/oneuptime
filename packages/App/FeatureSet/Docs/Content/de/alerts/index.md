@@ -58,10 +58,10 @@ Lösen Sie eine Warnung aus, wenn Ihr Team nachsehen sollte, bevor jemand außer
 | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Warnungen** | **Alle Warnungen** und **Aktive Warnungen**, deren rotes Abzeichen die noch nicht behobenen Warnungen zählt.                |
 | **Episoden** | **Alle Episoden** und **Aktive Episoden**: zusammengehörige Warnungen, gebündelt zu einem Problem, an dem Sie arbeiten. |
-| **KI**        | **Einblicke**, **Protokolle** und **Einstellungen**: was OneUptime AI aus Ihren Warnungen gelernt hat, alles, was es getan hat, und was es darf. |
+| **KI**        | **Einblicke**, **Aktivität** und **Einstellungen**: was OneUptime AI aus Ihren Warnungen gelernt hat, alles, was es getan hat, und was es darf. |
 | **Arbeitsbereich** | **Slack**, **Microsoft Teams** und **Mattermost**, je nachdem, was das Projekt verbunden hat, oder **Arbeitsbereich verbinden**, wenn es keines hat. |
-| **Regeln**    | **Gruppierungsregeln**, **Bereitschaftsregeln**, **Vorfallsregeln**, **Eigentümerregeln**, **Runbook-Regeln**, **Datenschutzregeln**, **Beschriftungsregeln**, **Erinnerungsregeln**, **Audit-Protokolle**. |
-| **Einstellungen** | **Warnungsstatus**, **Warnungsschweregrad**, **Notiz-Vorlagen**, **Benutzerdefinierte Felder**, **Messungen**, **Episodenzugehörigkeit**, **Nummerierung**, **Datenaufbewahrung**. |
+| **Regeln** | **Alle Regeln**, **Gruppierungsregeln**, **Bereitschaftsregeln**, **Vorfallsregeln**, **Eigentümerregeln**, **Runbook-Regeln**, **Datenschutzregeln**, **Beschriftungsregeln**, **Erinnerungsregeln**, **Audit-Protokolle**. |
+| **Einstellungen** | **Status & Schweregrade**, **Vorlagen & Felder**, **Nummerierung**, **Datenaufbewahrung**. |
 
 **Warnungen** und **Episoden** sind geöffnet; **KI**, **Arbeitsbereich**, **Regeln**, **Einstellungen** und **Entwickler** sind zunächst eingeklappt, und ein Bereich öffnet sich von selbst, wenn Sie auf einer seiner Seiten sind. Die Konfiguration von Warnungen liegt hier, nicht in den **Projekteinstellungen**.
 
@@ -137,7 +137,7 @@ Während Sie daran arbeiten, halten Sie Erkenntnisse als **Private Notizen** fes
 | **Übersicht** | **Übersicht** und **Zustands-Zeitachse** |
 | **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebung**, **Runbooks**, **Verknüpfte Vorfälle**, **Private Notizen** |
 | **Team** | **Bereitschaftsausführungen** und **Eigentümer**: wer für die Warnung alarmiert wurde und wem sie gehört |
-| **Benachrichtigungen**    | **Benachrichtigungsprotokolle** und **KI-Protokolle**: jede Nachricht über die Warnung, und alles, was die KI für sie getan hat |
+| **Benachrichtigungen**    | **Benachrichtigungsprotokolle** und **KI-Aktivität**: jede Nachricht über die Warnung, und alles, was die KI für sie getan hat |
 | **Entwickler**    | **Terraform**, **Crossplane**, **API**, **CLI** und **KI-Assistenten**: die Warnung aus Code verwaltet                         |
 | **Erweitert** | **Benutzerdefinierte Felder**, **Einstellungen**, **Audit-Protokolle**, **Warnung löschen** |
 

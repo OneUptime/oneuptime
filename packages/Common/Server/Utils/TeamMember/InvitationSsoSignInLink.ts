@@ -14,7 +14,7 @@ import ObjectID from "../../../Types/ObjectID";
 import EmailVerificationToken from "../../../Models/DatabaseModels/EmailVerificationToken";
 import EmailVerificationTokenService from "../../Services/EmailVerificationTokenService";
 import TokenSigningKey from "../TokenSigningKey";
-import { REGISTRATION_TOKEN_EXPIRY_IN_DAYS } from "../UserRegistrationToken";
+import { REGISTRATION_TOKEN_EXPIRY_IN_DAYS } from "../UserRegistrationTokenExpiry";
 
 /*
  * THE SINGLE-USE LINK AN INVITATION GIVES SOMEONE WHO HAS SIGNED UP, TO ITS

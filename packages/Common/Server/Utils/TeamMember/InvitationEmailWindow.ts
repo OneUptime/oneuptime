@@ -1,6 +1,8 @@
+import crypto from "crypto";
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import logger from "../Logger";
 import PublicMessageRateLimit from "../RateLimit/PublicMessageRateLimit";
+import Email from "../../../Types/Email";
 import ObjectID from "../../../Types/ObjectID";
 
 /*
@@ -38,6 +40,14 @@ import ObjectID from "../../../Types/ObjectID";
 // The namespace of the windows' keys: no limit's counter shares it.
 const KEY_PREFIX: string = "invitation-email-window:";
 
+/*
+ * Private status page invitations have their own window namespace, keyed by
+ * status page and a digest of the canonical email address (#10259), so a
+ * status page SCIM create-delete-create loop emails once per hour just as a
+ * project SCIM loop does.
+ */
+const STATUS_PAGE_KEY_PREFIX: string = "status-page-invitation-email-window:";
+
 // What claim answers: whether this invitation sends the email.
 export interface InvitationEmailWindowClaim {
   /*
@@ -74,6 +84,24 @@ export default class InvitationEmailWindow {
       .toLowerCase()}`;
   }
 
+  // The key of one status page's window for one private user address (#10259).
+  public static getStatusPageKey(data: {
+    statusPageId: ObjectID;
+    email: Email | string;
+  }): string {
+    const normalized: string = InvitationEmailWindow.canonicalizeEmail(
+      data.email,
+    );
+    const digest: string = crypto
+      .createHash("sha256")
+      .update(normalized)
+      .digest("hex");
+
+    return `${STATUS_PAGE_KEY_PREFIX}${data.statusPageId
+      .toString()
+      .toLowerCase()}:${digest}`;
+  }
+
   /*
    * For an invitation about to email a person: opens the project's window
    * for them and answers that it may send, or answers that the project
@@ -83,13 +111,89 @@ export default class InvitationEmailWindow {
     projectId: ObjectID;
     userId: ObjectID;
   }): Promise<InvitationEmailWindowClaim> {
+    return await InvitationEmailWindow.claimKey(
+      InvitationEmailWindow.getKey(data),
+    );
+  }
+
+  /*
+   * For a private status page invitation about to email an address (#10259):
+   * opens the status page's window for that address and answers whether this
+   * invitation may send.
+   */
+  public static async claimForStatusPage(data: {
+    statusPageId: ObjectID;
+    email: Email | string;
+  }): Promise<InvitationEmailWindowClaim> {
+    return await InvitationEmailWindow.claimKey(
+      InvitationEmailWindow.getStatusPageKey(data),
+    );
+  }
+
+  /*
+   * A Resend Invitation sent the person their email again: the project's
+   * window for them starts again from now.
+   */
+  public static async renew(data: {
+    projectId: ObjectID;
+    userId: ObjectID;
+  }): Promise<void> {
+    await InvitationEmailWindow.renewKey(InvitationEmailWindow.getKey(data));
+  }
+
+  /*
+   * A resend of a private status page invitation starts its window again from
+   * now (#10259).
+   */
+  public static async renewForStatusPage(data: {
+    statusPageId: ObjectID;
+    email: Email | string;
+  }): Promise<void> {
+    await InvitationEmailWindow.renewKey(
+      InvitationEmailWindow.getStatusPageKey(data),
+    );
+  }
+
+  /*
+   * The person accepted an invitation into the project, or declined one:
+   * the project's window for them ends, so its next invitation emails them.
+   */
+  public static async end(data: {
+    projectId: ObjectID;
+    userIds: Array<ObjectID>;
+  }): Promise<void> {
+    await InvitationEmailWindow.deleteKeys(
+      data.userIds.map((userId: ObjectID): string => {
+        return InvitationEmailWindow.getKey({
+          projectId: data.projectId,
+          userId: userId,
+        });
+      }),
+    );
+  }
+
+  /*
+   * The private user signed in to the status page (or claimed their
+   * invitation by setting a password, or removed themselves): end the window
+   * early so a future invitation emails them (#10259).
+   */
+  public static async endForStatusPage(data: {
+    statusPageId: ObjectID;
+    email: Email | string;
+  }): Promise<void> {
+    await InvitationEmailWindow.deleteKeys([
+      InvitationEmailWindow.getStatusPageKey(data),
+    ]);
+  }
+
+  private static async claimKey(
+    key: string,
+  ): Promise<InvitationEmailWindowClaim> {
     const client: ClientType | null = InvitationEmailWindow.getClient();
 
     if (!client) {
       return { isClaimed: true, release: NOTHING_TO_RELEASE };
     }
-
-    const key: string = InvitationEmailWindow.getKey(data);
 
     try {
       const opened: string | null = await client.set(
@@ -127,14 +231,7 @@ export default class InvitationEmailWindow {
     };
   }
 
-  /*
-   * A Resend Invitation sent the person their email again: the project's
-   * window for them starts again from now.
-   */
-  public static async renew(data: {
-    projectId: ObjectID;
-    userId: ObjectID;
-  }): Promise<void> {
+  private static async renewKey(key: string): Promise<void> {
     const client: ClientType | null = InvitationEmailWindow.getClient();
 
     if (!client) {
@@ -143,7 +240,7 @@ export default class InvitationEmailWindow {
 
     try {
       await client.set(
-        InvitationEmailWindow.getKey(data),
+        key,
         "1",
         "EX",
         InvitationEmailWindow.getWindowSeconds(),
@@ -156,22 +253,12 @@ export default class InvitationEmailWindow {
     }
   }
 
-  /*
-   * The person accepted an invitation into the project, or declined one:
-   * the project's window for them ends, so its next invitation emails them.
-   */
-  public static async end(data: {
-    projectId: ObjectID;
-    userIds: Array<ObjectID>;
-  }): Promise<void> {
-    await InvitationEmailWindow.deleteKeys(
-      data.userIds.map((userId: ObjectID): string => {
-        return InvitationEmailWindow.getKey({
-          projectId: data.projectId,
-          userId: userId,
-        });
-      }),
-    );
+  private static canonicalizeEmail(email: Email | string): string {
+    try {
+      return PublicMessageRateLimit.forEmail(email).canonical;
+    } catch {
+      return email.toString().trim().toLowerCase();
+    }
   }
 
   private static async deleteKeys(keys: Array<string>): Promise<void> {

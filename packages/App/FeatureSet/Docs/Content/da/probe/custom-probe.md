@@ -50,6 +50,8 @@ Projektejere og Projektadministratorer kan også klikke på sonden: kortet **Set
 
 Kør den på den valgte maskine med sondens ID og nøgle. Hvis du selv hoster OneUptime, så sæt `ONEUPTIME_URL` til din installations URL i stedet for `https://oneuptime.com`.
 
+Hver OneUptime leverer installationsscriptet fra sin egen udgivelse: kommandoen nedenfor henter det fra `https://oneuptime.com`, så på en selvhostet OneUptime erstatter du det med din egen URL. Installationsscriptet gemmes først som `install.sh`, så du kan læse det, før du kører det.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Anvend den derefter med `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Med værtsnetværk (`--network host`, `network_mode: host`) bruger sonden værtens eget netværk, IPv6 inklusive. Læs [Overvåg IPv6-destinationer](#overvåg-ipv6-destinationer), før du kører den uden værtsnetværk.
@@ -128,7 +138,7 @@ Monitorer, som sonder ikke tjekker (Manuel, Indgående anmodning, Indgående e-m
 :::
 
 > [!TIP]
-> En sonde, der skal tjekke private adresser som `http://10.0.0.5/health`, skal have `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder afviser private adresser, indtil du tillader dem: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
+> En sonde, der skal tjekke private adresser som `http://10.0.0.5/health`, skal have `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder afviser private adresser, indtil du tillader dem: se [Adgang til privat netværk](/docs/self-hosted/private-network-access). Hvis du ikke har brug for passiv Syslog- eller flow-indsamling på værtsporte, kan du sætte `PROBE_SYSLOG_RECEIVER_ENABLED=false` og `PROBE_NETFLOW_RECEIVER_ENABLED=false` (eller bruge din servers `/install/probe`-script, som slår dem fra som standard).
 
 ## Opdater en sonde
 
@@ -333,8 +343,8 @@ Sonden læser sine indstillinger fra sit miljø, når den starter: ændr en, og 
 
 | Variabel | Standard | Hvad den gør |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hvor mange portioner af monitorer sonden tjekker ad gangen. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hvor mange monitorer der er i en portion. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hvor mange portioner af monitorer sonden tjekker ad gangen. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hvor mange monitorer der er i en portion. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nye forsøg efter det første forsøg på et mislykket tjek, brugt når et trin ikke angiver sit eget antal, altså op til 4 forsøg. `0` slår nye forsøg fra. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist for at tjekke én monitor, hvorefter tjekket opgives og prøves igen i næste cyklus. Standarden vokser, når tidsgrænsen for syntetiske scripts hæves, så et script aldrig afbrydes. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgrænse for syntetiske monitorers scripts, i millisekunder. |
@@ -354,6 +364,9 @@ De grænser, en syntetisk monitor kører inden for (hvor mange ad gangen, deres 
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Frist for hver forespørgsel, sonden sender til OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Log en advarsel for forespørgsler til OneUptime, der er langsommere end dette. |
 | `PROBE_HOST_IP_ADDRESSES` | ingen | Værtens IP-adresser, adskilt af kommaer, for en sonde uden værtens netværk: angivet ved siden af sondens egne, hver gang den melder sig. Se [Kør sonden](#kør-sonden). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimum antal kontrolresultater, sonden samler i én batchforespørgsel til OneUptime, fra 1 til 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder, før sonden sender en delvis batch med kontrolresultater, fra 0 til 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimum antal usendte kontrolresultater i hukommelsen på sonden, mens OneUptime har travlt, fra 1 til 50000. |
 
 ### Netværks-discovery
 
@@ -440,9 +453,11 @@ På OneUptime-serverens side logges også en sondeforespørgsel, der besvares la
 
 ### En sonde er bagud
 
-En sonde er **Bagud**, når dens monitorer venter mere end et minut efter deres tjektidspunkt, så de tjekkes sjældnere end indstillet. Dens **Status** i tabellen **Brugerdefinerede sonder** viser så **Bagud**, og dens side siger under **Monitortjek**, siden hvornår. For de sonder, som en selvhostet OneUptime selv kører, siger OneUptime-tilstand i Admin-dashboardet det. Det samme gælder de netværksenheder, den poller: Når de venter mere end et minut efter deres pollingtidspunkt, viser dens **Status** også **Bagud**, og dens side viser **Polling af netværksenheder** med siden hvornår. Hovedadministratorer får besked, når en global sonde kommer bagud, og en [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan udløse en advarsel, når en af dine gør.
+En sonde er **Bagud**, når dens monitorer venter mere end et minut efter deres tjektidspunkt, så de tjekkes sjældnere end indstillet. Dens **Status** i tabellen **Brugerdefinerede sonder** viser så, hvor langt bagud den er, for eksempel 15 minutter: så længe har dens monitor, der har ventet længst, ventet efter sit tjektidspunkt. Dens side siger det samme under **Monitortjek**, og siden hvornår. For de sonder, som en selvhostet OneUptime selv kører, siger OneUptime-tilstand i Admin-dashboardet det også, med hvor langt bagud og siden hvornår. Det samme gælder de netværksenheder, den poller: Når de venter mere end et minut efter deres pollingtidspunkt, viser dens **Status** også **Bagud**, og dens side viser **Polling af netværksenheder** med hvor langt og siden hvornår. Hovedadministratorer får besked, når en global sonde kommer bagud, og en [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan udløse en advarsel, når en af dine gør.
 
-En sonde tjekker op til `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer ad gangen, 10 med sine standardindstillinger, og beder om flere, så snart den har plads. Den kommer bagud, når flere monitorer står for tur, end den kan tjekke, for eksempel når mange af deres tjek løber, til de får timeout. Sådan indhenter den det:
+En sonde kan også komme bagud, fordi OneUptime ikke giver den dens arbejde: OneUptimes App-replikaer afviser de fleste af sondernes anmodninger om arbejde, fordi de har for travlt, og alle sonder kommer bagud på én gang. Dens side siger det så, og siden hvornår, i stedet for hvad der skal ændres på sonden. Intet på sonden skal ændres, og den indhenter det, så snart OneUptime deler arbejdet ud igen. På en selvhostet OneUptime nævner OneUptime-tilstand i Admin-dashboardet de App-replikaer og siger, hvad du skal gøre, først at genstarte dem. Hovedadministratorer får besked via deres [Besked om nedbrud](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper), og hver af de replikaer skriver en linje `Probe alarm:` i sin log.
+
+En sonde tjekker op til `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer ad gangen, 10 med sine standardindstillinger, og beder om flere, så snart den har plads. Den beder om sine monitorer på samme tidspunkt hvert minut, og når det, der står for tur, ikke kan nås før det næste minut, beder den fra da af tidligere i minuttet, så dens monitorer stadig tjekkes hvert minut. Den kommer bagud, når flere monitorer står for tur, end den kan tjekke, for eksempel når mange af deres tjek løber, til de får timeout. Sådan indhenter den det:
 
 - Opdater sonden. En ældre sonde beder kun om sine monitorer én gang i minuttet, så den tjekker højst `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer i minuttet.
 - Lad den tjekke flere monitorer ad gangen: hæv `PROBE_MONITORING_WORKERS`, og genstart sonden. For de sonder, som en selvhostet OneUptime kører, er det `GLOBAL_PROBE_1_MONITORING_WORKERS` i `config.env` med Docker Compose eller sondens `monitoringWorkers` i Helm-chartets værdier.

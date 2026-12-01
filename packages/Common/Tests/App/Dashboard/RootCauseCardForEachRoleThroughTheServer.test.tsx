@@ -84,6 +84,10 @@ jest.mock("isolated-vm", () => {
 interface ChartedCard {
   metricNames: Array<string>;
   chartedFromMonitorNow: unknown;
+  startedAt: Date | undefined;
+  endedAt: Date | undefined;
+  stateTimeline: Array<unknown>;
+  states: Array<unknown>;
 }
 
 const mockCharted: Array<ChartedCard> = [];
@@ -102,6 +106,10 @@ jest.mock(
           };
         };
         chartedFromMonitorNow?: unknown;
+        startedAt?: Date | undefined;
+        endedAt?: Date | undefined;
+        stateTimeline?: Array<unknown> | undefined;
+        states?: Array<unknown> | undefined;
       }): React.ReactElement => {
         const metricNames: Array<string> = (
           props.telemetryQuery.metricViewData?.queryConfigs || []
@@ -116,6 +124,10 @@ jest.mock(
         mockCharted.push({
           metricNames: metricNames,
           chartedFromMonitorNow: props.chartedFromMonitorNow,
+          startedAt: props.startedAt,
+          endedAt: props.endedAt,
+          stateTimeline: props.stateTimeline || [],
+          states: props.states || [],
         });
 
         return (
@@ -129,25 +141,41 @@ jest.mock(
 );
 
 import AlertRootCauseMetricChart from "../../../../App/FeatureSet/Dashboard/src/Components/Alert/AlertRootCauseMetricChart";
+import AlertEpisodeRootCauseMetricChart from "../../../../App/FeatureSet/Dashboard/src/Components/AlertEpisode/AlertEpisodeRootCauseMetricChart";
 import IncidentRootCauseMetricChart from "../../../../App/FeatureSet/Dashboard/src/Components/Incident/IncidentRootCauseMetricChart";
+import IncidentEpisodeRootCauseMetricChart from "../../../../App/FeatureSet/Dashboard/src/Components/IncidentEpisode/IncidentEpisodeRootCauseMetricChart";
+import * as EpisodeFirstMember from "../../../../App/FeatureSet/Dashboard/src/Components/EpisodeView/EpisodeFirstMember";
+import EventRootCauseMetricChart, {
+  RootCauseEventReader,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/EventRootCauseMetricChart";
+import { EventMetricSubject } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventMetricInvestigation";
+import { StateListType } from "../../../Utils/StateOrder";
 import AlertAPI from "../../../Server/API/AlertAPI";
 import BaseAPI from "../../../Server/API/BaseAPI";
 import CommonAPI from "../../../Server/API/CommonAPI";
 import IncidentAPI from "../../../Server/API/IncidentAPI";
 import MonitorAPI from "../../../Server/API/MonitorAPI";
 import AlertService from "../../../Server/Services/AlertService";
+import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
+import AlertEpisodeStateTimelineService from "../../../Server/Services/AlertEpisodeStateTimelineService";
 import AlertStateService from "../../../Server/Services/AlertStateService";
 import AlertStateTimelineService from "../../../Server/Services/AlertStateTimelineService";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import IncidentService from "../../../Server/Services/IncidentService";
+import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
+import IncidentEpisodeStateTimelineService from "../../../Server/Services/IncidentEpisodeStateTimelineService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import IncidentStateTimelineService from "../../../Server/Services/IncidentStateTimelineService";
 import MonitorService from "../../../Server/Services/MonitorService";
 import Alert from "../../../Models/DatabaseModels/Alert";
+import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
+import AlertEpisodeStateTimeline from "../../../Models/DatabaseModels/AlertEpisodeStateTimeline";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
 import AlertStateTimeline from "../../../Models/DatabaseModels/AlertStateTimeline";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
+import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
+import IncidentEpisodeStateTimeline from "../../../Models/DatabaseModels/IncidentEpisodeStateTimeline";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -308,6 +336,21 @@ const INCIDENT_READERS: Array<Reader> = [
     ],
     readsMonitors: false,
   },
+  {
+    // #10473: a custom role that reads only incidents still gets the charts without moments.
+    name: "a custom role that reads incidents without timelines or states",
+    permissions: [Permission.ReadProjectIncident],
+    readsMonitors: false,
+  },
+  {
+    // #10473: reads incidents and timelines, but not project incident states.
+    name: "a custom role that reads incidents and timelines without states",
+    permissions: [
+      Permission.ReadProjectIncident,
+      Permission.ReadIncidentStateTimeline,
+    ],
+    readsMonitors: false,
+  },
 ];
 
 const ALERT_READERS: Array<Reader> = [
@@ -335,6 +378,18 @@ const ALERT_READERS: Array<Reader> = [
       Permission.ReadAlertStateTimeline,
       Permission.ReadAlertState,
     ],
+    readsMonitors: false,
+  },
+  {
+    // #10473: a custom role that reads only alerts still gets the charts without moments.
+    name: "a custom role that reads alerts without timelines or states",
+    permissions: [Permission.ReadAlert],
+    readsMonitors: false,
+  },
+  {
+    // #10473: reads alerts and timelines, but not project alert states.
+    name: "a custom role that reads alerts and timelines without states",
+    permissions: [Permission.ReadAlert, Permission.ReadAlertStateTimeline],
     readsMonitors: false,
   },
 ];
@@ -452,6 +507,14 @@ beforeAll(async () => {
   await server.start([
     new IncidentAPI().getRouter(),
     new AlertAPI().getRouter(),
+    new BaseAPI<IncidentEpisode, DatabaseService<BaseModel>>(
+      IncidentEpisode,
+      IncidentEpisodeService as unknown as DatabaseService<BaseModel>,
+    ).getRouter(),
+    new BaseAPI<AlertEpisode, DatabaseService<BaseModel>>(
+      AlertEpisode,
+      AlertEpisodeService as unknown as DatabaseService<BaseModel>,
+    ).getRouter(),
     new MonitorAPI().getRouter(),
     new BaseAPI<IncidentStateTimeline, DatabaseService<BaseModel>>(
       IncidentStateTimeline,
@@ -461,6 +524,10 @@ beforeAll(async () => {
       IncidentState,
       IncidentStateService as unknown as DatabaseService<BaseModel>,
     ).getRouter(),
+    new BaseAPI<IncidentEpisodeStateTimeline, DatabaseService<BaseModel>>(
+      IncidentEpisodeStateTimeline,
+      IncidentEpisodeStateTimelineService as unknown as DatabaseService<BaseModel>,
+    ).getRouter(),
     new BaseAPI<AlertStateTimeline, DatabaseService<BaseModel>>(
       AlertStateTimeline,
       AlertStateTimelineService as unknown as DatabaseService<BaseModel>,
@@ -468,6 +535,10 @@ beforeAll(async () => {
     new BaseAPI<AlertState, DatabaseService<BaseModel>>(
       AlertState,
       AlertStateService as unknown as DatabaseService<BaseModel>,
+    ).getRouter(),
+    new BaseAPI<AlertEpisodeStateTimeline, DatabaseService<BaseModel>>(
+      AlertEpisodeStateTimeline,
+      AlertEpisodeStateTimelineService as unknown as DatabaseService<BaseModel>,
     ).getRouter(),
   ]);
 });
@@ -553,7 +624,7 @@ describe("an event that kept a metric snapshot is charted for every reader of it
         expect(screen.getByTestId("root-cause-card-charted")).toBeVisible();
       });
 
-      expect(mockCharted[mockCharted.length - 1]).toEqual({
+      expect(mockCharted[mockCharted.length - 1]).toMatchObject({
         metricNames: [SNAPSHOT_METRIC],
         chartedFromMonitorNow: undefined,
       });
@@ -673,6 +744,279 @@ describe("the read the card sent until #10309 is refused to every reader: no rel
       expect(String((sent.answer as JSONObject)["error"] || "")).toBe(
         "Column monitorSteps on Monitor does not support read on relation query.",
       );
+    },
+    FLOW_TIMEOUT_IN_MS,
+  );
+});
+
+/*
+ * #10473: a reader who may read the event but not its state timeline or the
+ * project's states - or whose moments read fails - still sees the charts
+ * anchored on when the event started, without state markers and without
+ * sending reads the server will refuse.
+ */
+describe("best-effort moments reading when the reader lacks timeline or state permissions (#10473)", () => {
+  const INCIDENT_EPISODE_ID: string = "10309000-0000-4000-8000-0000000000e1";
+  const ALERT_EPISODE_ID: string = "10309000-0000-4000-8000-0000000000e2";
+  const RESOLVED_AT: Date = new Date("2026-11-20T09:30:00.000Z");
+
+  test(
+    "incident Root Cause card skips refused timeline/state reads and anchors on declaredAt",
+    async () => {
+      setCaller([Permission.ReadProjectIncident]);
+      CARDS[0]!.useEvent(STORED_SNAPSHOT);
+
+      await renderCard(CARDS[0]!);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("root-cause-card-charted")).toBeVisible();
+      });
+
+      const charted: ChartedCard = mockCharted[mockCharted.length - 1]!;
+      expect(charted.metricNames).toEqual([SNAPSHOT_METRIC]);
+      expect(charted.startedAt?.toISOString()).toBe(STARTED_AT.toISOString());
+      expect(charted.stateTimeline).toEqual([]);
+      expect(charted.states).toEqual([]);
+      expect(
+        server.sentTo("POST", "/api/incident-state-timeline/get-list"),
+      ).toEqual([]);
+      expect(server.sentTo("POST", "/api/incident-state/get-list")).toEqual([]);
+    },
+    FLOW_TIMEOUT_IN_MS,
+  );
+
+  test(
+    "alert Root Cause card skips refused timeline/state reads and anchors on createdAt",
+    async () => {
+      setCaller([Permission.ReadAlert]);
+      CARDS[1]!.useEvent(STORED_SNAPSHOT);
+
+      await renderCard(CARDS[1]!);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("root-cause-card-charted")).toBeVisible();
+      });
+
+      const charted: ChartedCard = mockCharted[mockCharted.length - 1]!;
+      expect(charted.metricNames).toEqual([SNAPSHOT_METRIC]);
+      expect(charted.startedAt?.toISOString()).toBe(STARTED_AT.toISOString());
+      expect(charted.stateTimeline).toEqual([]);
+      expect(charted.states).toEqual([]);
+      expect(
+        server.sentTo("POST", "/api/alert-state-timeline/get-list"),
+      ).toEqual([]);
+      expect(server.sentTo("POST", "/api/alert-state/get-list")).toEqual([]);
+    },
+    FLOW_TIMEOUT_IN_MS,
+  );
+
+  test(
+    "incident episode Root Cause card draws charts anchored on the episode row without timeline or state permissions",
+    async () => {
+      setCaller([
+        Permission.ReadIncidentEpisode,
+        Permission.ReadIncidentEpisodeMember,
+        Permission.ReadProjectIncident,
+      ]);
+
+      const firstIncident: Incident = new Incident();
+      firstIncident._id = INCIDENT_ID;
+      firstIncident.telemetryQuery = JSONFunctions.deserialize(
+        STORED_SNAPSHOT,
+      ) as never;
+      firstIncident.monitors = [];
+
+      jest
+        .spyOn(EpisodeFirstMember, "fetchFirstEpisodeMember")
+        .mockResolvedValue(firstIncident as never);
+
+      useInMemoryTable(
+        IncidentEpisodeService as unknown as DatabaseService<BaseModel>,
+        [
+          {
+            _id: INCIDENT_EPISODE_ID,
+            projectId: PROJECT_ID.toString(),
+            title: "Checkout incident episode",
+            isPrivate: false,
+            declaredAt: STARTED_AT,
+            createdAt: STARTED_AT,
+            resolvedAt: RESOLVED_AT,
+            labels: [],
+          },
+        ],
+        { answersOnlySelectedColumns: true },
+      );
+      useInMemoryTable(
+        IncidentEpisodeStateTimelineService as unknown as DatabaseService<BaseModel>,
+        [],
+      );
+
+      await act(async () => {
+        render(
+          <IncidentEpisodeRootCauseMetricChart
+            incidentEpisodeId={new ObjectID(INCIDENT_EPISODE_ID)}
+          />,
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("root-cause-card-charted")).toBeVisible();
+      });
+
+      const charted: ChartedCard = mockCharted[mockCharted.length - 1]!;
+      expect(charted.metricNames).toEqual([SNAPSHOT_METRIC]);
+      expect(charted.startedAt?.toISOString()).toBe(STARTED_AT.toISOString());
+      expect(charted.endedAt?.toISOString()).toBe(RESOLVED_AT.toISOString());
+      expect(charted.stateTimeline).toEqual([]);
+      expect(charted.states).toEqual([]);
+      expect(
+        server.sentTo("POST", "/api/incident-episode-state-timeline/get-list"),
+      ).toEqual([]);
+      expect(server.sentTo("POST", "/api/incident-state/get-list")).toEqual([]);
+      for (const status of statuses()) {
+        expect(status).toMatch(/ 200$/);
+      }
+    },
+    FLOW_TIMEOUT_IN_MS,
+  );
+
+  test(
+    "alert episode Root Cause card draws charts anchored on the episode row without timeline or state permissions",
+    async () => {
+      setCaller([
+        Permission.ReadAlertEpisode,
+        Permission.ReadAlertEpisodeMember,
+        Permission.ReadAlert,
+      ]);
+
+      const firstAlert: Alert = new Alert();
+      firstAlert._id = ALERT_ID;
+      firstAlert.telemetryQuery = JSONFunctions.deserialize(
+        STORED_SNAPSHOT,
+      ) as never;
+
+      jest
+        .spyOn(EpisodeFirstMember, "fetchFirstEpisodeMember")
+        .mockResolvedValue(firstAlert as never);
+
+      useInMemoryTable(
+        AlertEpisodeService as unknown as DatabaseService<BaseModel>,
+        [
+          {
+            _id: ALERT_EPISODE_ID,
+            projectId: PROJECT_ID.toString(),
+            title: "Checkout alert episode",
+            isPrivate: false,
+            createdAt: STARTED_AT,
+            resolvedAt: RESOLVED_AT,
+            labels: [],
+          },
+        ],
+        { answersOnlySelectedColumns: true },
+      );
+      useInMemoryTable(
+        AlertEpisodeStateTimelineService as unknown as DatabaseService<BaseModel>,
+        [],
+      );
+
+      await act(async () => {
+        render(
+          <AlertEpisodeRootCauseMetricChart
+            alertEpisodeId={new ObjectID(ALERT_EPISODE_ID)}
+          />,
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("root-cause-card-charted")).toBeVisible();
+      });
+
+      const charted: ChartedCard = mockCharted[mockCharted.length - 1]!;
+      expect(charted.metricNames).toEqual([SNAPSHOT_METRIC]);
+      expect(charted.startedAt?.toISOString()).toBe(STARTED_AT.toISOString());
+      expect(charted.endedAt?.toISOString()).toBe(RESOLVED_AT.toISOString());
+      expect(charted.stateTimeline).toEqual([]);
+      expect(charted.states).toEqual([]);
+      expect(
+        server.sentTo("POST", "/api/alert-episode-state-timeline/get-list"),
+      ).toEqual([]);
+      expect(server.sentTo("POST", "/api/alert-state/get-list")).toEqual([]);
+      for (const status of statuses()) {
+        expect(status).toMatch(/ 200$/);
+      }
+    },
+    FLOW_TIMEOUT_IN_MS,
+  );
+
+  test("EventRootCauseMetricChart still draws the charts when readMoments rejects", async () => {
+    const readerWithFailingMoments: RootCauseEventReader = {
+      subject: EventMetricSubject.Incident,
+      stateList: StateListType.IncidentState,
+      readEvent: async () => {
+        return {
+          startedAt: STARTED_AT,
+          impactStartedAt: undefined,
+          telemetryQuery: JSONFunctions.deserialize(STORED_SNAPSHOT) as never,
+          seriesLabels: null,
+          monitors: [],
+          createdCriteriaId: null,
+        };
+      },
+      readMoments: async () => {
+        throw new Error(
+          "You do not have permissions to read Incident State Timeline.",
+        );
+      },
+    };
+
+    await act(async () => {
+      render(
+        <EventRootCauseMetricChart
+          eventId={new ObjectID(INCIDENT_ID)}
+          reader={readerWithFailingMoments}
+        />,
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("root-cause-card-charted")).toBeVisible();
+    });
+
+    const charted: ChartedCard = mockCharted[mockCharted.length - 1]!;
+    expect(charted.metricNames).toEqual([SNAPSHOT_METRIC]);
+    expect(charted.startedAt?.toISOString()).toBe(STARTED_AT.toISOString());
+    expect(charted.stateTimeline).toEqual([]);
+    expect(charted.states).toEqual([]);
+  });
+
+  test(
+    "incident Root Cause card still charts when the server refuses timeline and state reads without a client permission snapshot",
+    async () => {
+      setCaller([Permission.ReadProjectIncident]);
+      // Simulate no client permission snapshot loaded yet: the reads go to the server and get 400 refused.
+      jest
+        .spyOn(PermissionGate, "hasPermissionSnapshot")
+        .mockReturnValue(false);
+      CARDS[0]!.useEvent(STORED_SNAPSHOT);
+
+      await renderCard(CARDS[0]!);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("root-cause-card-charted")).toBeVisible();
+      });
+
+      const charted: ChartedCard = mockCharted[mockCharted.length - 1]!;
+      expect(charted.metricNames).toEqual([SNAPSHOT_METRIC]);
+      expect(charted.startedAt?.toISOString()).toBe(STARTED_AT.toISOString());
+      expect(charted.stateTimeline).toEqual([]);
+      expect(charted.states).toEqual([]);
+      expect(
+        server.sentTo("POST", "/api/incident-state-timeline/get-list")[0]
+          ?.status,
+      ).toBe(422);
+      expect(
+        server.sentTo("POST", "/api/incident-state/get-list")[0]?.status,
+      ).toBe(422);
     },
     FLOW_TIMEOUT_IN_MS,
   );

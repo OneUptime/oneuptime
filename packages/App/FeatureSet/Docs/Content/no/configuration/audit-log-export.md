@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Åpne eksportsiden
 
-For et prosjekt går du til **Prosjektinnstillinger → Revisjonslogger → Eksport**. For hele instansen går du til **Innstillinger → Eksport av revisjonslogg** i Admin Dashboard.
+For et prosjekt går du til **Prosjektinnstillinger → Sikkerhet → Revisjonslogger** og åpne **Eksport**-fanen. For hele instansen går du til **Innstillinger → Eksport av revisjonslogg** i Admin Dashboard.
 
 ### Velg et mål
 

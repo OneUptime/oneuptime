@@ -16,6 +16,7 @@ import {
 } from "../../../Server/Utils/Express";
 import PublicMessageRateLimit from "../../../Server/Utils/RateLimit/PublicMessageRateLimit";
 import Response from "../../../Server/Utils/Response";
+import StatusPageSubscriberWebhookUtil from "../../../Server/Utils/StatusPageSubscriberWebhook";
 import MicrosoftTeamsUtil from "../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
 import SlackUtil from "../../../Server/Utils/Workspace/Slack/Slack";
 import Hostname from "../../../Types/API/Hostname";
@@ -367,6 +368,7 @@ describe("StatusPageAPI manage-subscription link recipient", () => {
         statusPage.enableSlackSubscribers = enableSlackSubscribers;
         statusPage.enableMicrosoftTeamsSubscribers =
           enableMicrosoftTeamsSubscribers;
+        statusPage.enableWebhookSubscribers = true;
         return Promise.resolve(statusPage);
       });
 
@@ -414,6 +416,9 @@ describe("StatusPageAPI manage-subscription link recipient", () => {
       .mockResolvedValue({} as never);
     jest
       .spyOn(MicrosoftTeamsUtil, "sendMessageToChannelViaIncomingWebhook")
+      .mockResolvedValue({} as never);
+    jest
+      .spyOn(StatusPageSubscriberWebhookUtil, "sendWebhookNotification")
       .mockResolvedValue({} as never);
 
     mockResponse = {
@@ -847,6 +852,50 @@ describe("StatusPageAPI manage-subscription link recipient", () => {
       expect(toVictim.length).toBe(1);
       expect(toVictim[0]!.text).toContain(
         workspace.subscriber().id!.toString(),
+      );
+    });
+  });
+
+  describe("webhook lookup", () => {
+    it("sends the manage link payload only to the stored webhook URL", async () => {
+      const victimWebhookUrl: string = "https://hooks.example.com/status-page";
+      const webhookSubscriber: StatusPageSubscriber = buildSubscriber({
+        subscriberWebhook: URL.fromString(victimWebhookUrl),
+        isAddedByTeam: true,
+      });
+      storedSubscribers.push(webhookSubscriber);
+
+      await callManageSubscription({ subscriberWebhook: victimWebhookUrl });
+
+      expect(nextFunction).not.toHaveBeenCalled();
+      expectNothingSent();
+
+      const webhookCalls: Array<Array<unknown>> = (
+        StatusPageSubscriberWebhookUtil.sendWebhookNotification as unknown as jest.Mock
+      ).mock.calls as Array<Array<unknown>>;
+
+      expect(webhookCalls).toHaveLength(1);
+      const sent: {
+        webhookUrl: URL;
+        isAddedByTeam: boolean | undefined;
+        payload: {
+          eventType: string;
+          data: { manageSubscriptionUrl: string };
+        };
+      } = webhookCalls[0]![0] as {
+        webhookUrl: URL;
+        isAddedByTeam: boolean | undefined;
+        payload: {
+          eventType: string;
+          data: { manageSubscriptionUrl: string };
+        };
+      };
+
+      expect(sent.webhookUrl.toString()).toBe(victimWebhookUrl);
+      expect(sent.isAddedByTeam).toBe(true);
+      expect(sent.payload.eventType).toBe("SubscriberManageSubscription");
+      expect(sent.payload.data.manageSubscriptionUrl).toContain(
+        webhookSubscriber.id!.toString(),
       );
     });
   });

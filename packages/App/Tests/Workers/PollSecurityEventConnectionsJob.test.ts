@@ -258,7 +258,19 @@ describe("PollSecurityEventConnections - the job is wired into the worker at all
 
     expect(appIndexSource).toMatch(/WorkersRoutes\s*\.\s*init\s*\(/);
 
-    expect(appIndexSource).not.toContain("DisableQueueWorkers");
+    /*
+     * DisableQueueWorkers may only guard startup queue-cleanup bookkeeping,
+     * never WorkersRoutes.init() itself.
+     */
+    const disableGates: Array<RegExpMatchArray> = Array.from(
+      appIndexSource.matchAll(
+        /if\s*\(\s*!?\s*DisableQueueWorkers\s*\)\s*\{([^}]*)\}/g,
+      ),
+    );
+
+    for (const gate of disableGates) {
+      expect(gate[1]).not.toMatch(/WorkersRoutes/);
+    }
   });
 });
 

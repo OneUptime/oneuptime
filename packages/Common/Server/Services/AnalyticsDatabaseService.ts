@@ -14,6 +14,11 @@ import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import FindOneBy from "../Types/AnalyticsDatabase/FindOneBy";
 import FindOneByID from "../Types/AnalyticsDatabase/FindOneByID";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
+import SpanUtil from "../Utils/Telemetry/SpanUtil";
+import TelemetryUsageIngestTracker, {
+  TelemetryUsageRowSummary,
+} from "../Utils/TelemetryUsage/TelemetryUsageIngestTracker";
 import { EventLoopBudget } from "../Utils/EventLoop";
 import {
   DatabaseTriggerType,
@@ -30,6 +35,7 @@ import UpdateBy from "../Types/AnalyticsDatabase/UpdateBy";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "../Utils/AnalyticsDatabase/StatementGenerator";
 import {
+  getGlobalReadGuardrailSettings,
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
   TimeoutOverflowMode,
@@ -66,7 +72,6 @@ import {
   ResponseJSON,
   ResultSet,
 } from "@clickhouse/client";
-import { nextInsertDedupToken } from "../Utils/AnalyticsDatabase/InsertDedupContext";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import { WorkflowRoute } from "../../ServiceRoute";
 import Protocol from "../../Types/API/Protocol";
@@ -206,45 +211,92 @@ export const MigrationExecuteOptions: ClickhouseExecuteOptions = {
 };
 
 /*
- * The insert-dedup ambient context lives in
- * Utils/AnalyticsDatabase/InsertDedupContext so that both this service and
- * TelemetryFanInWriter can consume deterministic tokens without an import
- * cycle. Re-exported here for existing callers.
+ * The settings an insertJsonRows sends (#11536). A dedup token rides only a
+ * SYNCHRONOUS insert: OneUptime inserts into Distributed tables, and
+ * through one an async flush is deduplicated under its first entry's token
+ * alone, so a retry under a token that led an earlier flush drops a later
+ * flush it leads whole - other inserts' rows with it - while a synchronous
+ * insert keeps its own token for its own block, on a local shard and
+ * through a batched background send to a remote one (#11441, App's
+ * InsertDedupTokensAsyncClickhouse). So:
  *
- * The ack mode is independent of tokening: TELEMETRY_WAIT_FOR_ASYNC_INSERT
- * (shouldWaitForAsyncInsert below) is applied to EVERY insertJsonRows call,
- * with or without a dedup token. Whether a telemetry queue job's writes
- * carry per-job tokens from this context is a separate policy decided in
- * the worker: the high-volume signals (traces/logs/metrics) run untokened
- * so the fan-in writer can merge them into cross-job INSERTs under minted
- * per-batch tokens — see shouldUseInsertDedup in
- * App/FeatureSet/Telemetry/Jobs/TelemetryIngest/ProcessTelemetry.ts.
+ *   - an explicit token makes the insert synchronous, carrying it;
+ *   - a caller that asks for an async insert (async_insert: 1) - the fan-in
+ *     writer always does - is sent without its token: a retry may then land
+ *     twice, and never drops anyone else's rows;
+ *   - with no token, the insert is async as it always was.
+ *
+ * Only an explicit token counts. No telemetry job carries one of its own
+ * (ProcessTelemetry, #11545), so a job's direct inserts stay async however
+ * much it sends. TELEMETRY_WAIT_FOR_ASYNC_INSERT (shouldWaitForAsyncInsert
+ * below) is the ack mode of every async insert.
  */
-export {
-  runWithInsertDedup,
-  nextInsertDedupToken,
-  type InsertDedupContextStore,
-} from "../Utils/AnalyticsDatabase/InsertDedupContext";
+export function getInsertJsonRowsSettings(data: {
+  dedupToken?: string | undefined;
+  clickhouseSettings?: ClickHouseSettings | undefined;
+  waitsForAsyncInsert: boolean;
+}): ClickHouseSettings {
+  const asked: ClickHouseSettings = data.clickhouseSettings || {};
+  const asksForAsync: boolean = String(asked.async_insert) === "1";
+
+  if (data.dedupToken && !asksForAsync) {
+    return {
+      ...asked,
+      async_insert: 0,
+      insert_deduplication_token: data.dedupToken,
+    };
+  }
+
+  const settings: ClickHouseSettings = {
+    async_insert: 1,
+    wait_for_async_insert: data.waitsForAsyncInsert ? 1 : 0,
+    ...asked,
+  };
+
+  // Never a token on an async insert, whoever asked for one.
+  delete settings.insert_deduplication_token;
+  delete settings.async_insert_deduplicate;
+
+  return settings;
+}
 
 /*
  * Ack mode for telemetry ClickHouse inserts.
  *
- * Default (false): wait_for_async_insert=0 — fire-and-forget. ClickHouse
- * acks as soon as the batch is accepted into its async-insert buffer and
- * owns flushing from there; inserts release their query slot almost
- * immediately. The trade: flush-time errors surface only in server logs
- * (system.asynchronous_inserts / part log), and a ClickHouse crash between
- * buffer-accept and flush loses that buffer even though callers were acked.
+ * Default (true): wait_for_async_insert=1 — an insert is acked once
+ * ClickHouse has flushed its async-insert buffer into a part, so an ack
+ * means the rows are stored, and a flush that fails (TOO_MANY_PARTS,
+ * MEMORY_LIMIT_EXCEEDED) fails the insert that carried them: the fan-in
+ * writer retries it, and holds it while ClickHouse keeps refusing (HOLD,
+ * DON'T DROP), instead of the rows vanishing after the job completed.
  *
- * Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true to make every tokened insert
- * wait for the durable flush before acking (ack-after-flush end to end
- * through the fan-in writer and writer tier) — at the cost of each waiting
- * insert holding a ClickHouse query slot until its buffer flushes.
+ * Until 2026-11-30 the default was false, fire-and-forget: ClickHouse acked
+ * once a batch was in its buffer, and a flush that failed - or a ClickHouse
+ * that restarted before flushing - lost rows whose jobs had completed, with
+ * nothing but a line in system.asynchronous_insert_log to say so. On
+ * 2026-11-27 ClickHouse refused metric inserts for an hour; whatever it
+ * refused at flush time is gone without a record.
+ *
+ * The cost of waiting is time, not throughput: the fan-in writer sends few,
+ * large inserts (TelemetryFanInWriter), each insert waits at most the
+ * buffer's busy timeout (about a second) for its flush, and a pod never has
+ * more than TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS inserts open, so
+ * ClickHouse sees at most (pods × that) inserts waiting at once - the
+ * telemetry-writer tier makes it (writer pods × that).
+ *
+ * Every create of an analytics row follows it too (createMany, #11819):
+ * audit log entries, incident and alert metrics, the REST API's creates. A
+ * create's rows wait in the buffer at most StatementGenerator's
+ * CREATE_ASYNC_INSERT_BUSY_TIMEOUT_MS (200 ms), and then for their write.
+ *
+ * TELEMETRY_WAIT_FOR_ASYNC_INSERT=false keeps the fire-and-forget acks, for
+ * both.
  */
 export function shouldWaitForAsyncInsert(): boolean {
-  const raw: string | undefined =
-    process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
-  return raw === "true" || raw === "1";
+  const raw: string = (process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] || "")
+    .trim()
+    .toLowerCase();
+  return raw !== "false" && raw !== "0";
 }
 
 /*
@@ -341,10 +393,11 @@ export default class AnalyticsDatabaseService<
     rows: Array<JSONObject>,
     options?: {
       /**
-       * Explicit deduplication token for this insert. Overrides the
-       * ambient runWithInsertDedup context. Callers must guarantee the
-       * token is stable across retries of the same logical insert and
-       * unique otherwise.
+       * Explicit deduplication token for this insert, which makes it
+       * synchronous (getInsertJsonRowsSettings, #11536) - unless the
+       * caller asks for an async insert, which is then sent without it.
+       * Callers must guarantee the token is stable across retries of the
+       * same logical insert and unique otherwise.
        */
       dedupToken?: string | undefined;
       /** Extra per-insert ClickHouse settings, merged last. */
@@ -366,45 +419,11 @@ export default class AnalyticsDatabaseService<
       );
     }
 
-    let dedupToken: string | undefined = options?.dedupToken;
-
-    if (!dedupToken) {
-      dedupToken = nextInsertDedupToken(tableName);
-    }
-
-    const waitForAsyncInsert: 0 | 1 = shouldWaitForAsyncInsert() ? 1 : 0;
-
-    let clickhouseSettings: ClickHouseSettings = {
-      async_insert: 1,
-      wait_for_async_insert: waitForAsyncInsert,
-    };
-
-    if (dedupToken) {
-      /*
-       * Dedup settings ride along in both ack modes. For async inserts
-       * ClickHouse dedups by content hash of the insert body when
-       * async_insert_deduplicate=1 (the explicit token is not yet honored
-       * for async inserts — ClickHouse #52018), so byte-identical queue
-       * retries are still dropped. The ack mode is a separate, deliberate
-       * trade (see shouldWaitForAsyncInsert): by default ClickHouse owns
-       * flushing and an ack means "accepted into the async-insert buffer";
-       * with TELEMETRY_WAIT_FOR_ASYNC_INSERT=true the ack waits for the
-       * durable flush instead.
-       */
-      clickhouseSettings = {
-        async_insert: 1,
-        wait_for_async_insert: waitForAsyncInsert,
-        async_insert_deduplicate: 1,
-        insert_deduplication_token: dedupToken,
-      };
-    }
-
-    if (options?.clickhouseSettings) {
-      clickhouseSettings = {
-        ...clickhouseSettings,
-        ...options.clickhouseSettings,
-      };
-    }
+    const clickhouseSettings: ClickHouseSettings = getInsertJsonRowsSettings({
+      dedupToken: options?.dedupToken,
+      clickhouseSettings: options?.clickhouseSettings,
+      waitsForAsyncInsert: shouldWaitForAsyncInsert(),
+    });
 
     try {
       /*
@@ -415,6 +434,16 @@ export default class AnalyticsDatabaseService<
        * a request is made, as they did in the client's encoder.
        */
       const body: Array<Buffer> = JsonEachRowBody.encode(rows);
+      let encodedBytes: number = 0;
+      for (const chunk of body) {
+        encodedBytes += chunk.byteLength;
+      }
+
+      SpanUtil.addAttributesToCurrentSpan({
+        "db.collection.name": tableName,
+        "db.clickhouse.rows": rows.length,
+        "db.clickhouse.bytes": encodedBytes,
+      });
 
       const result: ExecResult<Stream> = (await client.exec({
         query: `INSERT INTO ${tableName} FORMAT JSONEachRow`,
@@ -425,9 +454,27 @@ export default class AnalyticsDatabaseService<
       // Read to its end, so the connection goes back to the pool.
       await JsonEachRowBody.drain(result.stream);
 
+      try {
+        const persistedAttributes: Record<string, string> = {
+          "db.collection.name": tableName,
+        };
+        AppMetrics.getIngestPersistedRowsCounter().add(
+          rows.length,
+          persistedAttributes,
+        );
+        if (encodedBytes > 0) {
+          AppMetrics.getIngestPersistedBytesCounter().add(
+            encodedBytes,
+            persistedAttributes,
+          );
+        }
+      } catch {
+        // Self-observability metrics must never fail ClickHouse inserts.
+      }
+
       logger.debug(
-        `ClickHouse insert succeeded for table ${tableName} at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
-        { tableName } as LogAttributes,
+        `ClickHouse insert succeeded for table ${tableName} (${rows.length} rows, ${encodedBytes} bytes) at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
+        { tableName, rows: rows.length, bytes: encodedBytes } as LogAttributes,
       );
     } catch (error) {
       logger.error(
@@ -731,7 +778,7 @@ export default class AnalyticsDatabaseService<
             checkReadPermissionType.query,
           ),
         )
-        .append(this.getRetentionReadFilter())
+        .append(this.getReadFilter())
         .append(" GROUP BY windowStart ORDER BY windowStart ASC")
         .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
 
@@ -874,7 +921,7 @@ export default class AnalyticsDatabaseService<
             type: timeColumn.type,
           }}`,
         )
-        .append(this.getRetentionReadFilter())
+        .append(this.getReadFilter())
         .append(" GROUP BY countedValue")
         .append(
           getQuerySettings({
@@ -1154,22 +1201,65 @@ export default class AnalyticsDatabaseService<
 
     this.assertTelemetryUsageAttributeFilter(data.attributeFilter);
 
+    /*
+     * Fast path (#11741): when incremental ingest byte/row tracking has been
+     * active for the full UTC day and the Redis daily hash is populated, serve
+     * usage directly without running a full-column `sum(byteSize(*))` scan
+     * across petabytes of ClickHouse data. Falls back transparently to
+     * ClickHouse for historical days, rollout days, partial windows, or when
+     * Redis counters are absent.
+     */
+    const trackedUsage: Array<TelemetryUsageRowSummary> | null =
+      await TelemetryUsageIngestTracker.getDailyUsageByService({
+        tableName: this.model.tableName,
+        projectId: data.projectId,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        excludeNames: data.excludeNames,
+        attributeFilter: data.attributeFilter,
+      });
+
+    if (trackedUsage !== null) {
+      return trackedUsage;
+    }
+
     if (!this.database) {
       this.useDefaultDatabase();
     }
     const databaseName: string =
       this.database!.getDatasourceOptions().database!;
 
-    const statement: Statement = SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, sum(byteSize(*)) AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
-      type: TableColumnType.ObjectID,
-      value: data.projectId,
-    }} AND ${timestampColumnName} >= ${{
-      type: TableColumnType.DateTime64,
-      value: data.startDate,
-    }} AND ${timestampColumnName} <= ${{
-      type: TableColumnType.DateTime64,
-      value: data.endDate,
-    }}`;
+    /*
+     * Optional operator escape hatch for catch-up / historical days without
+     * Redis tracker data: skip `sum(byteSize(*))` so ClickHouse never has to
+     * decompress body/attributes/stackTrace/events/links columns; returning 0
+     * causes TelemetryUsageBillingService to estimate bytes from
+     * `rowCount * Average*RowSizeInBytes`.
+     */
+    const skipByteSizeScan: boolean =
+      process.env["TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN"] === "true";
+
+    const statement: Statement = skipByteSizeScan
+      ? SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, 0 AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND ${timestampColumnName} >= ${{
+          type: TableColumnType.DateTime64,
+          value: data.startDate,
+        }} AND ${timestampColumnName} <= ${{
+          type: TableColumnType.DateTime64,
+          value: data.endDate,
+        }}`
+      : SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, sum(byteSize(*)) AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND ${timestampColumnName} >= ${{
+          type: TableColumnType.DateTime64,
+          value: data.startDate,
+        }} AND ${timestampColumnName} <= ${{
+          type: TableColumnType.DateTime64,
+          value: data.endDate,
+        }}`;
 
     /*
      * Inside the WHERE, before the grouping, so an excluded row is never
@@ -2007,7 +2097,7 @@ export default class AnalyticsDatabaseService<
     statement
       .append(SQL` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `)
       .append(this.statementGenerator.toWhereStatement(input.query))
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     /*
      * 'throw', as an exact count stops (issue #4707). This count is one side
@@ -2080,6 +2170,18 @@ export default class AnalyticsDatabaseService<
     return " AND retentionDate >= now()";
   }
 
+  /**
+   * What every centrally generated read of this model's own table is held
+   * to after its query: the retention filter, and whatever else a model
+   * leaves out of its reads - a metric's stale markers (MetricService,
+   * #11647). Its columns are named through the table, so a SELECT that
+   * names an aggregate after a column (`count(...) as count`) cannot
+   * shadow them. Returns "" or a fragment that starts with " AND ".
+   */
+  protected getReadFilter(): string {
+    return this.getRetentionReadFilter();
+  }
+
   public toCountStatement(countBy: CountBy<TBaseModel>): Statement {
     if (!this.database) {
       this.useDefaultDatabase();
@@ -2109,7 +2211,7 @@ export default class AnalyticsDatabaseService<
             WHERE TRUE `,
       )
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     if (countBy.limit) {
       statement.append(SQL`
@@ -2184,7 +2286,7 @@ export default class AnalyticsDatabaseService<
             FROM ${databaseName}.${this.model.tableName}
             WHERE TRUE `
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     statement.append(SQL` LIMIT 1`);
 
@@ -2275,7 +2377,7 @@ export default class AnalyticsDatabaseService<
     statement
       .append(SQL` WHERE TRUE `)
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     /*
      * The time bucket is a grouping key only when we ARE bucketing by
@@ -2642,7 +2744,7 @@ export default class AnalyticsDatabaseService<
       SQL` FROM (SELECT ${leadingSortKey} FROM ${options.databaseName}.${this.model.tableName} WHERE TRUE `,
     );
     withClause.append(narrowWhereStatement);
-    withClause.append(this.getRetentionReadFilter());
+    withClause.append(this.getReadFilter());
     withClause.append(SQL` ORDER BY ${leadingSortKey} `);
     withClause.append(isDescending ? SQL`DESC` : SQL`ASC`);
     withClause.append(
@@ -2744,7 +2846,7 @@ export default class AnalyticsDatabaseService<
     statement
       .append(SQL` WHERE TRUE `)
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     if (pageBound) {
       statement.append(pageBound.whereCondition);
@@ -3250,9 +3352,24 @@ export default class AnalyticsDatabaseService<
   }
 
   private getClientFor(options?: ClickhouseExecuteOptions): ClickhouseClient {
-    return options?.useMigrationConnection
-      ? this.getMigrationClient()
-      : this.getDatabaseClient();
+    if (options?.useMigrationConnection) {
+      return this.getMigrationClient();
+    }
+
+    /*
+     * execute() / executeAndReadText() run write statements (INSERT, ALTER
+     * DELETE/UPDATE, DDL). When ClickhouseAppInstance points at a dedicated
+     * read replica (CLICKHOUSE_READ_HOST), route writes to the primary ingest
+     * pool instead of the read replica.
+     */
+    if (
+      typeof this.database?.isReadReplicaDatabase === "function" &&
+      this.database.isReadReplicaDatabase()
+    ) {
+      return this.getIngestClient();
+    }
+
+    return this.getDatabaseClient();
   }
 
   private toExecParams(
@@ -3423,12 +3540,20 @@ export default class AnalyticsDatabaseService<
     hasTimeLimit: boolean;
     useMigrationConnection: boolean;
   }): ClickHouseSettings | undefined {
-    if (data.useMigrationConnection || !data.hasTimeLimit) {
+    if (data.useMigrationConnection) {
+      return data.clickhouseSettings;
+    }
+
+    const globalGuardrails: Record<string, string> | undefined =
+      getGlobalReadGuardrailSettings();
+
+    if (!data.hasTimeLimit && !globalGuardrails) {
       return data.clickhouseSettings;
     }
 
     return {
-      http_wait_end_of_query: 1,
+      ...(globalGuardrails || {}),
+      ...(data.hasTimeLimit ? { http_wait_end_of_query: 1 } : {}),
       ...(data.clickhouseSettings || {}),
     };
   }
@@ -3705,8 +3830,15 @@ export default class AnalyticsDatabaseService<
     );
 
     try {
+      /*
+       * Acknowledged once ClickHouse has stored the rows, so a create that
+       * resolves is stored and one ClickHouse refuses fails here (#11819).
+       */
       const insertStatement: string = this.statementGenerator.toCreateStatement(
-        { item: items },
+        {
+          item: items,
+          waitsForAsyncInsert: shouldWaitForAsyncInsert(),
+        },
       );
 
       await this.execute(insertStatement);

@@ -50,6 +50,8 @@ Projektägare och Projektadministratörer kan också klicka på sonden: kortet *
 
 Kör den på maskinen du valde, med sondens ID och nyckel. Om du själv hostar OneUptime sätter du `ONEUPTIME_URL` till din installations URL i stället för `https://oneuptime.com`.
 
+Varje OneUptime tillhandahåller installationsskriptet från sin egen version: Kommandot nedan laddar ned det från `https://oneuptime.com`, så på en egenvärdad OneUptime ersätter du den adressen med din URL. Installationsskriptet sparas först som `install.sh`, så att du kan läsa det innan du kör det.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Tillämpa den sedan med `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Med värdnätverk (`--network host`, `network_mode: host`) använder sonden värdens eget nätverk, IPv6 inräknat. Läs [Övervaka IPv6-mål](#övervaka-ipv6-mål) innan du kör den utan värdnätverk.
@@ -128,7 +138,7 @@ Monitorer som sonder inte kontrollerar (Manuell, Inkommande förfrågan, Inkomma
 :::
 
 > [!TIP]
-> En sond som ska kontrollera privata adresser, som `http://10.0.0.5/health`, behöver `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder avvisar privata adresser tills du tillåter dem: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
+> En sond som ska kontrollera privata adresser, som `http://10.0.0.5/health`, behöver `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder avvisar privata adresser tills du tillåter dem: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access). Om du inte behöver passiv Syslog- eller flödesinsamling på värdportar, sätt `PROBE_SYSLOG_RECEIVER_ENABLED=false` och `PROBE_NETFLOW_RECEIVER_ENABLED=false` (eller använd serverns `/install/probe`-skript, som stänger av dem som standard).
 
 ## Uppdatera en sond
 
@@ -333,8 +343,8 @@ Sonden läser sina inställningar från sin miljö när den startar: ändra en o
 
 | Variabel | Standard | Vad den gör |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hur många omgångar monitorer sonden kontrollerar samtidigt. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hur många monitorer en omgång innehåller. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hur många omgångar monitorer sonden kontrollerar samtidigt. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hur många monitorer en omgång innehåller. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nya försök efter det första försöket på en misslyckad kontroll, som används när ett steg inte anger sitt eget antal, alltså upp till 4 försök. `0` stänger av nya försök. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Tidsfrist för att kontrollera en monitor, varefter kontrollen överges och görs om i nästa cykel. Standardvärdet växer när tidsgränsen för syntetiska skript höjs, så att ett skript aldrig avbryts. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgräns för syntetiska monitorers skript, i millisekunder. |
@@ -354,6 +364,9 @@ Gränserna som en syntetisk monitor körs inom (hur många samtidigt, deras minn
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Tidsfrist för varje förfrågan som sonden skickar till OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Logga en varning för förfrågningar till OneUptime som är långsammare än så. |
 | `PROBE_HOST_IP_ADDRESSES` | ingen | Värdens IP-adresser, åtskilda med kommatecken, för en sond utan värdens nätverk: listas bredvid sondens egna varje gång den hör av sig. Se [Kör sonden](#kör-sonden). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Högsta antal kontrollresultat som sonden samlar i en batchbegäran till OneUptime, från 1 till 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Längsta väntetid i millisekunder innan sonden skickar en partiell batch med resultat, från 0 till 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Högsta antal oskickade kontrollresultat i sondens minne när OneUptime är upptaget, från 1 till 50000. |
 
 ### Nätverks-discovery
 
@@ -440,9 +453,11 @@ På OneUptime-serverns sida loggas också en sondförfrågan som besvaras långs
 
 ### En sond ligger efter
 
-En sond **Ligger efter** när dess monitorer väntar mer än en minut efter sin kontrolltid, så att de kontrolleras mer sällan än inställt. Dess **Status** i tabellen **Anpassade sonder** visar då **Ligger efter**, och dess sida säger under **Monitorkontroller** sedan när. För de sonder som en självhostad OneUptime själv kör, säger OneUptime-hälsa i Administratörspanelen till. Detsamma gäller nätverksenheterna den avfrågar: när de väntar mer än en minut efter sin avfrågningstid visar dess **Status** också **Ligger efter**, och dess sida visar **Avfrågningar av nätverksenheter** med sedan när. Huvudadministratörer meddelas när en global sond hamnar efter, och en [sondstatusmonitor](/docs/monitor/probe-status-monitor) kan larma när en av dina gör det.
+En sond **Ligger efter** när dess monitorer väntar mer än en minut efter sin kontrolltid, så att de kontrolleras mer sällan än inställt. Dess **Status** i tabellen **Anpassade sonder** visar då hur långt efter den ligger, till exempel 15 minuter: så länge har dess monitor som väntat längst väntat efter sin kontrolltid. Dess sida säger detsamma under **Monitorkontroller**, och sedan när. För de sonder som en självhostad OneUptime själv kör, säger OneUptime-hälsa i Administratörspanelen också till, med hur långt efter och sedan när. Detsamma gäller nätverksenheterna den avfrågar: när de väntar mer än en minut efter sin avfrågningstid visar dess **Status** också **Ligger efter**, och dess sida visar **Avfrågningar av nätverksenheter** med hur långt och sedan när. Huvudadministratörer meddelas när en global sond hamnar efter, och en [sondstatusmonitor](/docs/monitor/probe-status-monitor) kan larma när en av dina gör det.
 
-En sond kontrollerar upp till `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer samtidigt, 10 med sina standardinställningar, och ber om fler så snart den har plats. Den hamnar efter när fler monitorer står på tur än den hinner kontrollera, till exempel när många av deras kontroller pågår tills de når sin tidsgräns. Så kommer den ikapp:
+En sond kan också hamna efter för att OneUptime inte ger den dess arbete: OneUptimes App-repliker avvisar de flesta av sondernas förfrågningar om arbete eftersom de inte hinner, och alla sonder hamnar efter samtidigt. Dess sida säger det då, och sedan när, i stället för vad som ska ändras på sonden. Inget på sonden behöver ändras, och den kommer ikapp så snart OneUptime delar ut arbetet igen. På en självhostad OneUptime nämner OneUptime-hälsa i Administratörspanelen de App-replikerna och säger vad du ska göra, först att starta om dem. Huvudadministratörer meddelas genom sina [Aviseringar om avbrott](/docs/emails/email-providers#få-veta-när-e-post-eller-sonderna-slutar-fungera), och var och en av de replikerna skriver en rad `Probe alarm:` i sin logg.
+
+En sond kontrollerar upp till `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer samtidigt, 10 med sina standardinställningar, och ber om fler så snart den har plats. Den ber om sina monitorer vid samma tidpunkt varje minut, och när det som står på tur inte hinns med före nästa minut, ber den från och med då tidigare i minuten, så att dess monitorer fortfarande kontrolleras varje minut. Den hamnar efter när fler monitorer står på tur än den hinner kontrollera, till exempel när många av deras kontroller pågår tills de når sin tidsgräns. Så kommer den ikapp:
 
 - Uppdatera sonden. En äldre sond ber om sina monitorer bara en gång i minuten, så den kontrollerar högst `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer i minuten.
 - Låt den kontrollera fler monitorer samtidigt: höj `PROBE_MONITORING_WORKERS` och starta om sonden. För de sonder som en självhostad OneUptime kör är det `GLOBAL_PROBE_1_MONITORING_WORKERS` i `config.env` med Docker Compose, eller sondens `monitoringWorkers` i Helm-chartets värden.

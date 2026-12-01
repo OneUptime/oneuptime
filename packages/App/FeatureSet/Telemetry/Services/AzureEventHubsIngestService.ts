@@ -5,8 +5,12 @@ import {
   AzureStreamDelivered,
 } from "Common/Server/Utils/CloudConnection/CloudStreamReader";
 import { KafkaRecord } from "Common/Server/Utils/CloudConnection/Kafka/KafkaProtocol";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import { JSONArray } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
+import IngestRequestMetrics from "../Middleware/IngestRequestMetrics";
 import {
   AzureDiagnosticDecoded,
   decodeAzureDiagnosticEvents,
@@ -37,55 +41,90 @@ import MetricsQueueService from "./Queue/MetricsQueueService";
 export const AZURE_EVENT_HUBS_PATH: string = "/azure-event-hubs";
 
 export default class AzureEventHubsIngestService {
+  @CaptureSpan()
   public static async deliver(data: {
     context: AzureStreamContext;
     namespaceRegion: string;
     records: Array<KafkaRecord>;
   }): Promise<AzureStreamDelivered> {
+    const startNs: bigint = process.hrtime.bigint();
+    let payloadBytes: number = 0;
+    for (const record of data.records) {
+      if (record.value instanceof Uint8Array) {
+        payloadBytes += record.value.byteLength;
+      }
+    }
+
     // Taken and dropped, as every ingest path does with ingestion off.
     if (TelemetryIngestionDisabled.isDisabled()) {
+      AppMetrics.getIngestRejectedCounter().add(1, {
+        "telemetry.signal": "logs",
+        "telemetry.surface": "azure-event-hubs",
+        reason: "disabled",
+      });
       return { sightings: [] };
     }
 
-    const decoded: AzureDiagnosticDecoded = decodeAzureDiagnosticEvents({
-      records: data.records,
-      context: data.context,
-      namespaceRegion: data.namespaceRegion,
-      observedAtMs: Date.now(),
-    });
+    return TelemetryContext.runWithContext(
+      { projectId: data.context.projectId.toString() },
+      async (): Promise<AzureStreamDelivered> => {
+        let outcome: "accepted" | "error" = "error";
+        try {
+          const decoded: AzureDiagnosticDecoded = decodeAzureDiagnosticEvents({
+            records: data.records,
+            context: data.context,
+            namespaceRegion: data.namespaceRegion,
+            observedAtMs: Date.now(),
+          });
 
-    for (const resourceMetrics of AwsFirehoseIngestService.chunk(
-      decoded.resourceMetrics,
-      MAX_DATAPOINTS_PER_JOB,
-    )) {
-      const job: Partial<TelemetryRequest> = {
-        body: { resourceMetrics: resourceMetrics as unknown as JSONArray },
-        headers: {},
-        projectId: data.context.projectId,
-        productType: ProductType.Metrics,
-        path: AZURE_EVENT_HUBS_PATH,
-        url: AZURE_EVENT_HUBS_PATH,
-      };
+          for (const resourceMetrics of AwsFirehoseIngestService.chunk(
+            decoded.resourceMetrics,
+            MAX_DATAPOINTS_PER_JOB,
+          )) {
+            const job: Partial<TelemetryRequest> = {
+              body: {
+                resourceMetrics: resourceMetrics as unknown as JSONArray,
+              },
+              headers: {},
+              projectId: data.context.projectId,
+              productType: ProductType.Metrics,
+              path: AZURE_EVENT_HUBS_PATH,
+              url: AZURE_EVENT_HUBS_PATH,
+            };
 
-      await MetricsQueueService.addMetricIngestJob(job as TelemetryRequest);
-    }
+            await MetricsQueueService.addMetricIngestJob(
+              job as TelemetryRequest,
+            );
+          }
 
-    for (const resourceLogs of AwsFirehoseIngestService.chunk(
-      decoded.resourceLogs,
-      MAX_LOG_RECORDS_PER_JOB,
-    )) {
-      const job: Partial<TelemetryRequest> = {
-        body: { resourceLogs: resourceLogs as unknown as JSONArray },
-        headers: {},
-        projectId: data.context.projectId,
-        productType: ProductType.Logs,
-        path: AZURE_EVENT_HUBS_PATH,
-        url: AZURE_EVENT_HUBS_PATH,
-      };
+          for (const resourceLogs of AwsFirehoseIngestService.chunk(
+            decoded.resourceLogs,
+            MAX_LOG_RECORDS_PER_JOB,
+          )) {
+            const job: Partial<TelemetryRequest> = {
+              body: { resourceLogs: resourceLogs as unknown as JSONArray },
+              headers: {},
+              projectId: data.context.projectId,
+              productType: ProductType.Logs,
+              path: AZURE_EVENT_HUBS_PATH,
+              url: AZURE_EVENT_HUBS_PATH,
+            };
 
-      await LogsQueueService.addLogIngestJob(job as TelemetryRequest);
-    }
+            await LogsQueueService.addLogIngestJob(job as TelemetryRequest);
+          }
 
-    return { sightings: decoded.sightings };
+          outcome = "accepted";
+          return { sightings: decoded.sightings };
+        } finally {
+          IngestRequestMetrics.recordProtocolIngest({
+            signal: "logs",
+            surface: "azure-event-hubs",
+            outcome: outcome,
+            durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+            payloadBytes: payloadBytes,
+          });
+        }
+      },
+    );
   }
 }

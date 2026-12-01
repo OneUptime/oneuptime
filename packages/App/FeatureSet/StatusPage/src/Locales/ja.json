@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: データなし、インシデント {{total}} 件",
     "dayLabelMonitoringOff": "{{date}}: 未監視",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: 未監視、インシデント {{total}} 件",
+    "dayLabelPausedByIncident": "{{date}}: インシデントにより一時停止",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: インシデントにより一時停止、インシデント {{total}} 件",
+    "dayLabelPausedForMaintenance": "{{date}}: 定期メンテナンスのため一時停止",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: 定期メンテナンスのため一時停止、インシデント {{total}} 件",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: インシデントと定期メンテナンスにより一時停止",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: インシデントと定期メンテナンスにより一時停止、インシデント {{total}} 件",
     "uptime": "稼働率",
     "noMonitoringData": "この日の監視データはありません",
     "monitoringOffOnThisDay": "この日は監視されていませんでした",
     "monitoringOffFor": "{{duration}} にわたり未監視",
+    "pausedByIncidentOnThisDay": "この日はインシデントにより監視が一時停止されていました",
+    "pausedForMaintenanceOnThisDay": "この日は定期メンテナンスのため監視が一時停止されていました",
+    "pausedByIncidentAndMaintenanceOnThisDay": "この日はインシデントと定期メンテナンスにより監視が一時停止されていました",
+    "pausedByIncidentFor": "{{duration}} にわたりインシデントにより一時停止",
+    "pausedForMaintenanceFor": "{{duration}} にわたり定期メンテナンスのため一時停止",
+    "pausedByIncidentAndMaintenanceFor": "{{duration}} にわたりインシデントと定期メンテナンスにより一時停止",
     "incidents": "インシデント",
     "noIncidents": "インシデントなし",
     "noIncidentsDescription": "この日に報告されたインシデントはありません。",
@@ -125,7 +137,16 @@
     "declaredAtTime": "発生日時: {{time}}",
     "report": "インシデントレポート",
     "notFound": "リンクを確認するか、このページの「インシデント」タブを開いてください。",
-    "notFoundTitle": "インシデントが見つかりません"
+    "notFoundTitle": "インシデントが見つかりません",
+    "searchLabel": "インシデントを検索",
+    "searchPlaceholder": "インシデントを検索",
+    "filterByResourceLabel": "リソースで絞り込み",
+    "allResources": "すべてのリソース",
+    "clearFilters": "フィルターをクリア",
+    "noMatchingTitle": "一致するインシデントはありません",
+    "noMatchingDescription": "検索キーワードまたはリソースフィルターを変更してみてください。",
+    "loadOlder": "過去のインシデントを読み込む",
+    "showingCount": "{{total}}件中{{shown}}件を表示"
   },
   "announcements": {
     "title": "お知らせ",
@@ -187,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "メールで購読する",
@@ -238,7 +260,9 @@
       "description": "すべての更新はJSON POSTリクエストとしてこのWebhook URLに送信されます。",
       "webhookUrl": "Webhook URL",
       "webhookUrlDescription": "ステータスページのイベントが発生するたびに、このURLにJSON POSTリクエストが送信されます。",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "購読に使用したWebhook URLを入力してください",
+      "manageDescription": "このWebhook URLに購読管理リンクを送信します。"
     },
     "resources": {
       "all": "すべてのリソースを購読する",
@@ -267,7 +291,10 @@
       "title": "購読を確認",
       "success": "購読が正常に確認されました",
       "linkNotValid": "この購読確認リンクは有効期限が切れているか、無効です。リンクは送信から 24 時間有効です。新しいリンクを受け取るには、もう一度購読してください。",
-      "subscribeAgain": "もう一度購読する"
+      "subscribeAgain": "もう一度購読する",
+      "successTitle": "購読が確認されました",
+      "returnToStatusPage": "ステータスページに戻る",
+      "managePreferences": "設定を管理"
     },
     "unsubscribe": {
       "title": "購読解除",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "OneUptime によって提供"
+    "poweredBy": "OneUptime によって提供",
+    "rssFeed": "RSSフィード"
   },
   "statusNames": {
     "identified": "原因特定",

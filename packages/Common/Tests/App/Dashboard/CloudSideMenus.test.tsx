@@ -260,7 +260,7 @@ describe("a cloud account's menu", () => {
     ]);
     // What AI did first, its agent last, as every resource's AI section.
     expect(linksIn("AI")).toEqual([
-      { title: "Logs", href: `${ACCOUNT_PATH}/ai/logs` },
+      { title: "Activity", href: `${ACCOUNT_PATH}/ai/logs` },
       { title: "AI agent", href: `${ACCOUNT_PATH}/ai/agent` },
     ]);
     /*

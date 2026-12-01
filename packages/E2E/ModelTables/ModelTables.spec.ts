@@ -4,6 +4,7 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { NO_BREAK_SPACE, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Tables (ModelTable -> BaseModelTable -> Table) in real Chromium, against
@@ -148,10 +149,19 @@ async function open(
 ): Promise<void> {
   await page.setViewportSize({ width: width, height: height });
   await page.goto(address);
+  /*
+   * A page in German, Japanese or Persian awaits its locale chunk at top level
+   * in Fixture.js (after window.load) before mounting React, so wait until
+   * #root has mounted before checking fonts, skeletons, or settled rows.
+   */
+  await expect(page.locator("#root > *").first()).toBeAttached();
+  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await page.evaluate(async (): Promise<void> => {
     await document.fonts.ready;
   });
-  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
+  await expect(
+    page.locator('[data-testid="table-content"][data-settling="true"]'),
+  ).toHaveCount(0);
   await finishFirstPaintTransitions(page);
 }
 
@@ -213,25 +223,6 @@ async function rowHeights(rows: Locator): Promise<Array<number>> {
       return Math.round(element.getBoundingClientRect().height);
     });
   });
-}
-
-/*
- * The buttons beside an opened search fold away over 300ms (their max-width
- * runs down to none): measured before that, the header has not settled.
- */
-async function waitForFoldedButtons(page: Page): Promise<void> {
-  const buttons: Locator = page
-    .getByTestId("model-table-header-toolbar")
-    .locator("> div")
-    .last();
-
-  await expect
-    .poll(async (): Promise<number> => {
-      return Math.round((await box(buttons)).width);
-    })
-    .toBe(0);
-  // And a frame more, for whatever the fold moved.
-  await page.waitForTimeout(100);
 }
 
 /*
@@ -1532,8 +1523,10 @@ test.describe("the Alerts list of the screenshot", () => {
     const chip: Locator = bar
       .getByTestId("filter-chip")
       .filter({ hasText: FIRST_MONITOR });
-    const chipBox: Box = await box(chip);
-    const barBox: Box = await box(bar);
+    const [chipBox, barBox] = (await boxesInOneFrame([chip, bar])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(
       barBox.x + barBox.width + 1,
@@ -1652,8 +1645,10 @@ test.describe("the Alerts list of the screenshot", () => {
     expect(await drawnChips(bar)).toEqual([]);
 
     // Folded: the row is one line, Filter alone.
-    const folded: Box = await box(bar);
-    const button: Box = await box(filter);
+    const [folded, button] = (await boxesInOneFrame([bar, filter])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(folded.height).toBeLessThanOrEqual(button.height + 1);
 
     // The first alert's card starts on the first screen, its number and title in sight.
@@ -1723,11 +1718,11 @@ test.describe("the Alerts list of the screenshot", () => {
      * holds the filter on the line under them: two lines, not three. At the
      * row's end it wrapped onto a line of its own under the chip.
      */
-    const filterBox: Box = await box(filter);
-    const clearBox: Box = await box(clearAll);
-    const chipBox: Box = await box(
+    const [filterBox, clearBox, chipBox] = (await boxesInOneFrame([
+      filter,
+      clearAll,
       bar.locator('[data-filter-chip-set="true"]').first(),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(
       Math.abs(
         clearBox.y + clearBox.height / 2 - (filterBox.y + filterBox.height / 2),
@@ -2304,10 +2299,10 @@ test.describe("a row's labels, one under another, in natural order", () => {
       expect(heights[3]).toBe(heights[1]);
 
       // Its box starts where the labels do, its words just inside it.
-      const firstPill: Box = await box(
+      const [firstPill, link] = (await boxesInOneFrame([
         assign.getByTestId("table-labels").getByTestId("pill").first(),
-      );
-      const link: Box = await box(more);
+        more,
+      ])) as [FrameBox, FrameBox];
 
       expect(Math.abs(link.x - firstPill.x)).toBeLessThan(1);
       expect(Math.round(link.height)).toBe(20);
@@ -4111,10 +4106,10 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const card: Box = await box(page.getByTestId("card").first());
-    const title: Box = await box(
+    const [card, title] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
       page.getByTestId("card-details-heading").first(),
-    );
+    ])) as [FrameBox, FrameBox];
     const cards: Locator = page.locator("#Monitors-table-body > div");
 
     await expect(cards).toHaveCount(4);
@@ -4169,10 +4164,10 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const title: Box = await box(
+    const [title, card] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
-    );
-    const card: Box = await box(page.getByTestId("card").first());
+      page.getByTestId("card").first(),
+    ])) as [FrameBox, FrameBox];
     // The card's text runs from its title's start to as far from its right edge.
     const textRight: number = card.x + card.width - (title.x - card.x);
     const slot: Locator = page.getByTestId("model-table-search-slot");
@@ -4191,18 +4186,20 @@ test.describe("on a phone", () => {
     expect(create.y).toBeGreaterThan(search.y + search.height - 1);
     expect(Math.round(create.height)).toBeLessThanOrEqual(42);
 
-    // Opened: the card's width, the folded buttons clipped to nothing.
+    // Opened: the card's width, with the buttons remaining usable below it (#11678).
     await page.getByRole("button", { name: "Open search" }).click();
     await expect(
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
-    await waitForFoldedButtons(page);
 
     search = await box(slot);
     expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(search.x + search.width - textRight)).toBeLessThanOrEqual(
       1,
     );
+    await expect(
+      page.getByRole("button", { name: "Create Monitor" }),
+    ).toBeVisible();
     await expectNoSidewaysScroll(page);
 
     await screenshot(page, "monitors-search-open-390");
@@ -4215,25 +4212,27 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${INCIDENTS}?data=rich`, 640, 900);
 
-    const title: Box = await box(
+    const [title, search, filter, declare] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
-    );
-    const search: Box = await box(page.getByTestId("model-table-search-slot"));
-    const declare: Box = await box(
+      page.getByTestId("model-table-search-slot"),
+      page.getByTestId("model-table-filter-button"),
       page.getByRole("button", { name: "Declare Incident" }),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
-    // On one line with the buttons, up to them.
+    // On one line with Filter and Declare Incident, filling what they leave.
+    expect(
+      Math.abs(search.y + search.height / 2 - (filter.y + filter.height / 2)),
+    ).toBeLessThanOrEqual(1);
     expect(
       Math.abs(search.y + search.height / 2 - (declare.y + declare.height / 2)),
     ).toBeLessThanOrEqual(1);
-    expect(declare.x - (search.x + search.width)).toBeLessThanOrEqual(13);
+    expect(filter.x - (search.x + search.width)).toBeLessThanOrEqual(13);
   });
 });
 
 test.describe("the header's search, opened on a wide screen", () => {
-  test("stays level with the card's title: the buttons folded beside it keep to one line", async ({
+  test("stays level with the card's title while keeping the toolbar buttons usable beside it (#11678)", async ({
     page,
   }: {
     page: Page;
@@ -4241,24 +4240,21 @@ test.describe("the header's search, opened on a wide screen", () => {
     await open(page, `${MONITORS}?data=rich`, 1280, 900);
 
     const header: Locator = page.getByTestId("card-header").first();
-    const before: Box = await box(header);
-    const title: Box = await box(
+    const [before, title] = (await boxesInOneFrame([
+      header,
       page.getByTestId("card-details-heading").first(),
-    );
+    ])) as [FrameBox, FrameBox];
 
     await page.getByRole("button", { name: "Open search" }).click();
     await expect(
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
-    await waitForFoldedButtons(page);
 
     const search: Box = await box(page.getByTestId("model-table-search-slot"));
 
     /*
-     * Squeezed to no width, "Create Monitor" broke over two lines and the
-     * opened search dropped 10px below the title. The header's controls
-     * are centred on the title (CardHeaders.spec.ts), so the opened search
-     * is too.
+     * The opened search stays centred on the title and keeps the header on
+     * one line while Filter, Create Monitor and ⋯ stay visible beside it.
      */
     expect(
       Math.abs(search.y + search.height / 2 - (title.y + title.height / 2)),
@@ -4267,26 +4263,12 @@ test.describe("the header's search, opened on a wide screen", () => {
       Math.round(before.height),
     );
 
-    // Tab from the opened search skips the buttons folded out of sight.
+    // Tab from the opened search moves into the toolbar buttons kept beside it.
     await page.keyboard.press("Tab");
+    await expect(page.getByTestId("model-table-filter-button")).toBeFocused();
     await expect(
       page.getByRole("button", { name: "Create Monitor" }),
-    ).not.toBeFocused();
-    expect(
-      await page.evaluate((): boolean => {
-        const focused: Element | null = document.activeElement;
-        const toolbar: Element | null = document.querySelector(
-          '[data-testid="model-table-header-toolbar"]',
-        );
-
-        return Boolean(
-          focused &&
-            toolbar &&
-            toolbar.lastElementChild &&
-            toolbar.lastElementChild.contains(focused),
-        );
-      }),
-    ).toBe(false);
+    ).toBeVisible();
     await expectNoSidewaysScroll(page);
   });
 });

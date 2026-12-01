@@ -6,6 +6,7 @@ import ComponentMetadata, {
   ComponentType,
 } from "./../Component";
 import { translationKey } from "../../Translator";
+import { RETRY_ARGUMENTS } from "./RetryConfig";
 
 const components: Array<ComponentMetadata> = [
   {
@@ -37,6 +38,7 @@ const components: Array<ComponentMetadata> = [
         required: true,
         placeholder: "Test Discord message from OneUptime",
       },
+      ...RETRY_ARGUMENTS,
     ],
     returnValues: [
       {

@@ -32,15 +32,14 @@ flowchart LR
 
 | 部分 | 页面 | 详细阅读 |
 | --- | --- | --- |
-| **基础** | **项目**、**产品**、**标签** | [项目详情](#项目详情)、[名称唯一](#名称唯一)、[产品](#产品)、[标签](#标签) |
-| **工作区** | **Slack**、**Microsoft Teams**、**Mattermost**、**视频通话** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[视频通话](/docs/workspace-connections/video-calls) |
-| **遥测与 APM** | **摄取密钥**、**数据保留**、**用量** | [摄取密钥](/docs/telemetry/ingestion-keys)、[数据保留](/docs/telemetry/data-retention)、[遥测用量](/docs/telemetry/usage) |
+| **基础** | **项目**、**产品**、**标签**、**连接数据源** | [项目详情](#项目详情)、[名称唯一](#名称唯一)、[产品](#产品)、[标签](#标签) |
+| **工作区** | **Slack**、**Microsoft Teams**、**Mattermost**、**通知规则**、**视频通话** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[视频通话](/docs/workspace-connections/video-calls) |
+| **遥测与 APM** | **摄取密钥**、**数据保留**、**隐私与脱敏**、**用量** | [摄取密钥](/docs/telemetry/ingestion-keys)、[数据保留](/docs/telemetry/data-retention)、[丢弃过滤器与清理规则](/docs/telemetry/drop-filters-and-scrub-rules)、[遥测用量](/docs/telemetry/usage) |
 | **通知** | **通知渠道**、**通知日志**、**移动应用** | [通知](#通知) |
-| **人工智能** | **AI 功能**、**LLM 提供商**、**外部 MCP 服务器**、**AI 积分**、**AI 成效**、**AI 日志**、**MCP 服务器** | [LLM 提供商](/docs/ai/llm-provider)、[外部 MCP 服务器](/docs/ai/external-mcp-servers)、[MCP 服务器](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#成本控制) |
+| **人工智能** | **AI 功能**、**LLM 提供商**、**AI 积分**、**MCP 服务器**、**外部 MCP 服务器**、**AI 成效**、**AI 活动** | [LLM 提供商](/docs/ai/llm-provider)、[外部 MCP 服务器](/docs/ai/external-mcp-servers)、[MCP 服务器](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#成本控制) |
 | **高级** | **域名**、**API 密钥**、**从其他工具导入** | [自定义域名](/docs/status-pages/branding-and-domains#自定义域名)、[API 密钥](/docs/permissions/index#api-密钥)、[从 Opsgenie 迁移](/docs/moving-to-oneuptime/opsgenie)及其他迁移指南 |
-| **安全** | **SSO**、**SCIM** | [SSO](/docs/identity/sso)、[SCIM](/docs/identity/scim) |
 | **账单和发票** | **账单**、**发票** | [账单与用量](/docs/configuration/billing) |
-| **审计日志** | **审计日志**、**设置**、**导出** | [审计日志](/docs/configuration/audit-logs)、[审计日志导出](/docs/configuration/audit-log-export) |
+| **安全** | **SSO**、**SCIM**、**审计日志** | [SSO](/docs/identity/sso)、[SCIM](/docs/identity/scim)、[审计日志](/docs/configuration/audit-logs)、[审计日志导出](/docs/configuration/audit-log-export) |
 | **危险区域** | **删除项目** | [删除项目](#删除项目) |
 
 **账单和发票**和**AI 积分**仅存在于 OneUptime Cloud：自托管安装没有账单功能。
@@ -83,7 +82,7 @@ flowchart LR
 
 在有人于此处隐藏某个产品之前，所有产品都会显示。产品不会被自动隐藏：项目所有者或项目管理员在首页上回答的项目用途只会在那里安排最初的步骤，尚未设置的产品也会留在菜单中原来的位置。
 
-每个产品都会说明它对此项目而言的状态：**使用中**、**未设置**，或在 OneUptime Cloud 上它需要的套餐。当隐藏的产品开始收到数据时，首页会告诉项目所有者和管理员，并提供 **显示** 或 **保持隐藏**。
+每个产品都会说明它对此项目而言的状态：**使用中**、**未设置**，或在 OneUptime Cloud 上它需要的套餐。当隐藏的产品开始收到数据时，首页会告诉项目所有者和项目管理员，并提供 **显示** 或 **保持隐藏**。
 
 项目所有者、项目管理员以及可以编辑项目的人可以更改它；项目中的其他所有人都可以查看。
 
@@ -120,7 +119,7 @@ flowchart LR
 **项目设置 → 通知**包含项目发送通知的方式：
 
 - **通知渠道**：**通知渠道**卡片为项目打开或关闭短信、电话、WhatsApp 和 Telegram。四者默认均为关闭。由项目所有者、**账单管理员** 或拥有 **Manage Billing** 的人打开它们。该页面的 **更多设置** 中还包含成员默认的呼叫方式，位于 **新成员的默认联系顺序** 和 **值班人员的电话** 下（参见[默认联系顺序](/docs/notifications/on-call-rules#默认联系顺序)）、值班电话是否区分语音信箱和人，位于 **值班电话的语音信箱** 下（参见[值班电话的语音信箱](/docs/self-hosted/twilio-integration#值班电话的语音信箱)）、项目自己的邮件服务器，位于**自定义 SMTP 配置**下（参见[SMTP](/docs/emails/smtp)），以及项目自己的 Twilio 账户（参见[Twilio 集成](/docs/self-hosted/twilio-integration)）。在 OneUptime Cloud 上，它还包含支付这些消息的余额：参见[预付余额](/docs/configuration/billing#预付余额)。
-- **通知日志**：项目发送的每条通知，每个渠道一个选项卡：**电子邮件**、**SMS**、**WhatsApp**、**Telegram**、**Webhook**、**调用**、**推送**和**工作区**。 **Webhook** 选项卡只保留每个地址的协议和主机，其余部分是 Webhook 的密钥。各状态的含义见[通知日志](/docs/notifications/notification-logs)。
+- **通知日志**：项目发送的每条通知，每个渠道一个选项卡：**电子邮件**、**SMS**、**WhatsApp**、**Telegram**、**Webhook**、**电话**、**推送**和**工作区**。 **Webhook** 选项卡只保留每个地址的协议和主机，其余部分是 Webhook 的密钥。各状态的含义见[通知日志](/docs/notifications/notification-logs)。
 - **移动应用**：获取 iOS 和 Android 应用的位置。参见[应用概览](/docs/mobile-desktop-apps/index)。
 
 ## 删除项目

@@ -144,6 +144,17 @@ jest.mock("Common/Server/Services/OnCallDutyPolicyScheduleService", () => {
   };
 });
 
+jest.mock("Common/Server/Services/UserCallService", () => {
+  return {
+    __esModule: true,
+    default: {
+      findOneBy: jest.fn(async () => {
+        return null;
+      }),
+    },
+  };
+});
+
 jest.mock("Common/Server/Services/UserIncomingCallNumberService", () => {
   return { __esModule: true, default: { findOneBy: jest.fn() } };
 });

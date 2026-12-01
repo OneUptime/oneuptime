@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "لم يتم إنشاء {{itemName}}.",
   "The {{itemName}} was not saved.": "لم يتم حفظ {{itemName}}.",
   "The {{itemName}} could not be loaded.": "تعذّر تحميل {{itemName}}.",
-  "Page Did Not Load": "لم يتم تحميل الصفحة"
+  "Page Did Not Load": "لم يتم تحميل الصفحة",
+  "Could Not Load Dashboard": "تعذر تحميل لوحة المعلومات",
+  "We could not load this dashboard right now due to a server or network error.": "تعذر تحميل لوحة المعلومات هذه الآن بسبب خطأ في الخادم أو الشبكة.",
+  "Try again in a moment, or check your internet connection.": "حاول مرة أخرى بعد لحظة، أو تحقق من اتصالك بالإنترنت.",
+  "Refreshing": "جارٍ التحديث",
+  "Reset Zoom": "إعادة ضبط التكبير",
+  "Reset to the time range before the zoom": "إعادة الضبط إلى النطاق الزمني قبل التكبير",
+  "Auto-refresh settings": "إعدادات التحديث التلقائي",
+  "Full Screen": "ملء الشاشة",
+  "Exit Full Screen": "إنهاء ملء الشاشة",
+  "Untitled Dashboard": "لوحة معلومات بدون عنوان",
+  "Switch language": "تبديل اللغة"
 }

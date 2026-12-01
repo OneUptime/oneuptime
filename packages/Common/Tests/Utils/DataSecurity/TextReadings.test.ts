@@ -338,6 +338,51 @@ describe("TextReadings", () => {
   });
 });
 
+describe("TextReadings: a URL inside a form's query string, read as its own query string reads it (#11341)", () => {
+  const text: string =
+    "q=red+shoes&return=%2Fcheckout%3Fcard%3D4539%2B1488%2B0343%2B6467";
+
+  test("is read beside the form's reading, by a detector that reads a query string", () => {
+    const readings: TextReadings = new TextReadings(text);
+
+    expect(
+      textsOfReadings(
+        readings.readingsFor({
+          readsPercentEncoded: true,
+          readsPlusAsSpace: true,
+        }),
+      ),
+    ).toEqual([
+      text,
+      "q=red+shoes&return=/checkout?card=4539+1488+0343+6467",
+      "q=red shoes&return=/checkout?card=4539+1488+0343+6467",
+      "q=red shoes&return=/checkout?card=4539 1488 0343 6467",
+    ]);
+    expect(readings.getNestedPlusAsSpace()?.text).toBe(
+      "q=red shoes&return=/checkout?card=4539 1488 0343 6467",
+    );
+  });
+
+  test("is no reading of a detector that reads no query string, nor of a text no form wrote", () => {
+    expect(
+      textsOfReadings(
+        new TextReadings(text).readingsFor({ readsPercentEncoded: true }),
+      ),
+    ).toEqual([text, "q=red+shoes&return=/checkout?card=4539+1488+0343+6467"]);
+    expect(
+      new TextReadings(
+        "return=%2Fcheckout%3Fcard%3D4539%2B1488%2B0343%2B6467",
+      ).getNestedPlusAsSpace(),
+    ).toBe(null);
+  });
+
+  test("its card is found by the card's detectors and placed on its escapes, as the scanner finds it", () => {
+    expect(
+      textsOf(text, findDetectorRanges(CARD_NUMBER_DETECTORS, text)),
+    ).toEqual(["4539%2B1488%2B0343%2B6467"]);
+  });
+});
+
 describe("cutsAnEscape", () => {
   test("a range that starts or ends on an escape's hex digit cuts it", () => {
     const text: string = "q=%2212345678901%22&x=1";
@@ -699,6 +744,13 @@ describe("TextReadings: a number's fullwidth forms (#11115)", () => {
     const text: string = "＋８１ ３－１２３４－５６７８";
     const readings: TextReadings = new TextReadings(text);
 
+    /*
+     * Its digits are read in the fullwidth forms' reading alone (#11340):
+     * read where it is written, "＋81 3－1234－5678", its hyphens are no
+     * separator a pattern takes, and a look-around takes them for no part
+     * of a value - so T１３．D８V５８ held the diagnosis code T13, which its
+     * ".D" says it is none.
+     */
     expect(
       textsOfReadings(
         readings.readingsFor({
@@ -706,17 +758,25 @@ describe("TextReadings: a number's fullwidth forms (#11115)", () => {
           readsFullwidthForms: true,
         }),
       ),
-    ).toEqual([
-      text,
-      // As every script's digits read it: its hyphens no separator a pattern takes.
-      "＋81 3－1234－5678",
-      "+８１ ３-１２３４-５６７８",
-      "+81 3-1234-5678",
-    ]);
+    ).toEqual([text, "+８１ ３-１２３４-５６７８", "+81 3-1234-5678"]);
     // A detector of every script's digits that reads no fullwidth form reads what it always did.
     expect(
       textsOfReadings(readings.readingsFor({ readsDigitsOfEveryScript: true })),
     ).toEqual([text, "＋81 3－1234－5678"]);
+  });
+
+  test("reads a text's digits where they are written when it holds no form beside a digit (#11340)", () => {
+    const text: string = "カード４５３９１４８８０３４３６４６７";
+    const readings: TextReadings = new TextReadings(text);
+
+    expect(
+      textsOfReadings(
+        readings.readingsFor({
+          readsDigitsOfEveryScript: true,
+          readsFullwidthForms: true,
+        }),
+      ),
+    ).toEqual([text, "カード4539148803436467"]);
   });
 
   test("reads a form escaped in a URL in the escapes' reading, placed on its escapes", () => {

@@ -5,6 +5,7 @@ import ColumnRefusalMessage from "./ColumnRefusalMessage";
 import OwnedScopePermission from "./OwnedScopePermission";
 import OwnerOnlyColumnPermission from "./OwnerOnlyColumnPermission";
 import QueryPermission from "./QueryPermission";
+import RelatedRecordReach from "./RelatedRecordReach";
 import RelationListPermission from "./RelationListPermission";
 import PrivateRecordReadFilter from "../../../Utils/Permission/PrivateRecordReadFilter";
 import BaseModel, {
@@ -260,7 +261,7 @@ export default class SortValidator {
       ).columns;
 
     const alwaysReadable: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(data.props);
 
     for (const field of named) {
       const column: TableColumnMetadata | undefined = getTableColumn(
@@ -341,7 +342,7 @@ export default class SortValidator {
     const relatedModel: BaseModel = new data.relatedModelType();
 
     const alwaysReadable: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(data.props);
 
     for (const relatedField of Object.keys(data.fields)) {
       const value: unknown = data.fields[relatedField];
@@ -417,8 +418,34 @@ export default class SortValidator {
               relatedModel,
               relatedField,
             ),
+            why: QueryPermission.getNoneReadWhy(relatedModel, data.held),
           }),
         );
+      }
+
+      /*
+       * Through more than one relation, by a column the caller reads on
+       * some of the related records only (RelatedRecordReach, #10472):
+       * refused, since nothing can hold the order to them. A level deep, it
+       * is checked against the rows the read matches
+       * (RelatedRecordReach.checkRelationSortOfRows, DatabaseService).
+       */
+      if (
+        data.relationPath.includes(".") &&
+        !alwaysReadable.includes(relatedField) &&
+        !RelationReadersUtil.isReadByEveryReaderOfTheRelation(column)
+      ) {
+        const deepRefusal: string | null =
+          RelatedRecordReach.getDeepSortRefusal({
+            relatedModelType: data.relatedModelType as { new (): BaseModel },
+            column: relatedField,
+            relationPath: data.relationPath,
+            props: data.props,
+          });
+
+        if (deepRefusal) {
+          throw new NotAuthorizedException(deepRefusal);
+        }
       }
 
       if (
@@ -695,7 +722,7 @@ export default class SortValidator {
         ).columns;
 
     const alwaysReadable: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(level.props);
 
     const keptToOwners: Array<string> =
       OwnedScopePermission.getColumnsKeptToOwners(

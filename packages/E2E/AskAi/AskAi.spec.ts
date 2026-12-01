@@ -10,7 +10,7 @@ import { readFileSync } from "fs";
 import fs from "fs/promises";
 import path from "path";
 import { inflateSync } from "zlib";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import {
@@ -696,8 +696,10 @@ test.describe("Ask AI beside the page", () => {
     await expect(page.getByTestId("side-over-title")).toBeVisible();
     await settle(page);
 
-    const panel: Box = await boxOf(askAi(page));
-    const layer: Box = await boxOf(page.getByTestId("side-over-layer"));
+    const [panel, layer] = (await boxesInOneFrame([
+      askAi(page),
+      page.getByTestId("side-over-layer"),
+    ])) as [FrameBox, FrameBox];
     expect(layer.x + layer.width).toBe(panel.x);
     await screenshot(page, "side-over-beside-1280");
 
@@ -1006,6 +1008,13 @@ test.describe("the start", () => {
       "What would you like to know?",
     );
     await expect(page.getByTestId("ai-chat-context")).toHaveText(INCIDENT_CHIP);
+    // On an incident, the Code handoff pill sits beside the context pill (#11669).
+    await expect(
+      askAi(page).getByRole("link", {
+        name: "Ask Code to open a PR for this",
+        exact: true,
+      }),
+    ).toBeVisible();
     // What the pill says is not said again under the question.
     await expect(askAi(page).getByText(HOME_SENTENCE)).toHaveCount(0);
 
@@ -1017,21 +1026,22 @@ test.describe("the start", () => {
     );
 
     // The question, then the suggestions, then the box at the panel's foot.
-    const heading: Box = await boxOf(
+    const [heading, suggestions, box] = (await boxesInOneFrame([
       askAi(page).getByRole("heading", { level: 3 }),
-    );
-    const suggestions: Box = await boxOf(
       page.getByTestId("ai-chat-suggestions"),
-    );
-    const box: Box = await boxOf(page.getByTestId("ai-chat-composer"));
+      page.getByTestId("ai-chat-composer"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(heading.y).toBeLessThan(suggestions.y);
     expect(suggestions.y + suggestions.height).toBeLessThanOrEqual(box.y);
     expect(800 - (box.y + box.height)).toBeLessThanOrEqual(16);
 
-    // Quiet: the start is a handful of words, not eight cards and two paragraphs.
+    /*
+     * Quiet: the start is a handful of words (including the 7-word Code handoff
+     * chip beside the incident context pill), not eight cards and two paragraphs.
+     */
     const quiet: Quiet = await quietness(page);
-    expect(quiet.words).toBeLessThanOrEqual(30);
-    expect(quiet.elements).toBeLessThanOrEqual(110);
+    expect(quiet.words).toBeLessThanOrEqual(38);
+    expect(quiet.elements).toBeLessThanOrEqual(115);
   });
 
   test("the start sits in the middle of the room over the composer", async ({
@@ -1042,9 +1052,11 @@ test.describe("the start", () => {
     await load(page);
     await openAskAi(page);
 
-    const panel: Box = await boxOf(askAi(page));
-    const start: Box = await boxOf(page.getByTestId("ai-chat-home"));
-    const box: Box = await boxOf(page.getByTestId("ai-chat-composer"));
+    const [panel, start, box] = (await boxesInOneFrame([
+      askAi(page),
+      page.getByTestId("ai-chat-home"),
+      page.getByTestId("ai-chat-composer"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     // Under the 64px header, its middle is the middle of what is left.
     const roomTop: number = panel.y + 64;
     const roomMiddle: number = roomTop + (box.y - 4 - roomTop) / 2;
@@ -1219,8 +1231,10 @@ test.describe("an answer, written quietly", () => {
     ).toBeVisible();
 
     // The question is at the top of the conversation, the room below it.
-    const thread: Box = await boxOf(page.getByTestId("ai-chat-thread"));
-    const asked: Box = await boxOf(question);
+    const [thread, asked] = (await boxesInOneFrame([
+      page.getByTestId("ai-chat-thread"),
+      question,
+    ])) as [FrameBox, FrameBox];
     expect(asked.y - thread.y).toBeLessThanOrEqual(48);
 
     await addSteps(page, 4);
@@ -1286,13 +1300,13 @@ test.describe("an answer, written quietly", () => {
     const footer: Locator = page.getByTestId("ai-chat-answer-footer");
     const sources: Locator = footer.getByTestId("ai-chat-sources-toggle");
     await expect(sources).toHaveText("4 sources");
-    const row: Array<Box> = [
-      await boxOf(sources),
-      await boxOf(footer.getByTestId("ai-chat-answer-time")),
-      await boxOf(footer.getByTestId("ai-chat-copy-answer")),
-      await boxOf(footer.getByRole("button", { name: "Good answer" })),
-      await boxOf(footer.getByRole("button", { name: "Poor answer" })),
-    ];
+    const row: Array<FrameBox> = await boxesInOneFrame([
+      sources,
+      footer.getByTestId("ai-chat-answer-time"),
+      footer.getByTestId("ai-chat-copy-answer"),
+      footer.getByRole("button", { name: "Good answer" }),
+      footer.getByRole("button", { name: "Poor answer" }),
+    ]);
     const middles: Array<number> = row.map((box: Box): number => {
       return box.y + box.height / 2;
     });
@@ -2175,11 +2189,11 @@ test.describe("by keyboard", () => {
     ).toBeVisible();
     await settle(page);
     // From the composer at the panel's foot it opens up, whole, inside the panel.
-    const menu: Box = await boxOf(
+    const [menu, button, panel] = (await boxesInOneFrame([
       page.getByRole("menu", { name: "AI permissions" }),
-    );
-    const button: Box = await boxOf(mode);
-    const panel: Box = await boxOf(askAi(page));
+      mode,
+      askAi(page),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(menu.y + menu.height).toBeLessThanOrEqual(button.y);
     expect(menu.y).toBeGreaterThanOrEqual(panel.y);
     await screenshot(page, "start-menu-up-1280");
@@ -2908,8 +2922,10 @@ test.describe("in Persian", () => {
     ).toEqual({ dir: "rtl", lang: "fa" });
 
     // The mark and the title on the right, Close on the left.
-    const title: Box = await boxOf(page.getByTestId("ask-ai-title"));
-    const close: Box = await boxOf(page.getByTestId("ask-ai-close"));
+    const [title, close] = (await boxesInOneFrame([
+      page.getByTestId("ask-ai-title"),
+      page.getByTestId("ask-ai-close"),
+    ])) as [FrameBox, FrameBox];
     expect(close.x).toBeLessThan(title.x);
     await expect(page.getByTestId("ai-chat-context")).toHaveText(
       "این حادثه \u{2022} #42 Checkout latency above 2s",
@@ -2933,8 +2949,10 @@ test.describe("in Persian", () => {
     const question: Locator = page
       .getByTestId("ai-chat-question")
       .locator("[dir=auto]");
-    const asked: Box = await boxOf(question);
-    const thread: Box = await boxOf(page.getByTestId("ai-chat-thread"));
+    const [asked, thread] = (await boxesInOneFrame([
+      question,
+      page.getByTestId("ai-chat-thread"),
+    ])) as [FrameBox, FrameBox];
     expect(asked.x - thread.x).toBeLessThan(
       thread.x + thread.width - (asked.x + asked.width),
     );
@@ -4363,8 +4381,10 @@ test.describe("monitors looked up, and the monitors table", () => {
           urlLayout.room - PART_ROUNDING,
         );
       }
-      const tableBox: Box = await boxOf(table);
-      const urlBox: Box = await boxOf(url);
+      const [tableBox, urlBox] = (await boxesInOneFrame([table, url])) as [
+        FrameBox,
+        FrameBox,
+      ];
       expect(urlBox.x + urlBox.width).toBeLessThanOrEqual(
         tableBox.x + tableBox.width + 0.5,
       );

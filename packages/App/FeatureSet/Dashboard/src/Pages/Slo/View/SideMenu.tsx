@@ -28,16 +28,16 @@ import React, {
 } from "react";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
-import { isEventSliType } from "Common/Utils/Slo/SloRequestSli";
 import { getDeveloperSideMenuSection } from "../../../Components/DeveloperDocs/DeveloperDocsMenuSection";
 import { DeveloperDocsScope } from "../../../Components/DeveloperDocs/DeveloperDocsPages";
 
 export interface ComponentProps {
   modelId: ObjectID;
   /*
-   * What the SLO measures, once the layout has read it. A request SLO
-   * measures its services' requests, so it has no Monitors or Monitor Rules
-   * pages to offer; until the type is known, every page is listed.
+   * What the SLO measures, once the layout has read it. Monitors and Monitor
+   * Rules only apply to Monitor Uptime SLOs and are shown once sliType is
+   * known to be MonitorUptime — never flashed while sliType is loading for
+   * Request or Metric SLOs (#11676).
    */
   sliType?: SliType | null | undefined;
 }
@@ -46,7 +46,7 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-  const measuresRequests: boolean = isEventSliType(props.sliType);
+  const showMonitorPages: boolean = props.sliType === SliType.MonitorUptime;
 
   /*
    * The Alerts and Incidents badges count what is still OPEN, which takes the
@@ -129,9 +129,7 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
          * Configuration section of their own, for this one entry (#9216). An
          * SLO that measures requests has no monitors.
          */}
-        {measuresRequests ? (
-          <></>
-        ) : (
+        {showMonitorPages ? (
           <SideMenuItem
             link={{
               title: "Monitors",
@@ -142,6 +140,8 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
             }}
             icon={IconProp.AltGlobe}
           />
+        ) : (
+          <></>
         )}
         <SideMenuItem
           link={{
@@ -227,9 +227,7 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
        * (SideMenuSectionState.ts).
        */}
       <SideMenuSection title="Rules">
-        {measuresRequests ? (
-          <></>
-        ) : (
+        {showMonitorPages ? (
           <SideMenuItem
             link={{
               title: "Monitor Rules",
@@ -240,6 +238,8 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
             }}
             icon={IconProp.Filter}
           />
+        ) : (
+          <></>
         )}
         <SideMenuItem
           link={{
@@ -269,7 +269,7 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
         modelId: props.modelId,
       })}
 
-      <SideMenuSection title="Management">
+      <SideMenuSection title="Advanced">
         <SideMenuItem
           link={{
             title: "Owners",

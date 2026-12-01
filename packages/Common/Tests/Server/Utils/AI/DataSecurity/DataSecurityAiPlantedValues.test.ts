@@ -2164,6 +2164,8 @@ type RumPlantedName =
   | "sessionLabel"
   | "sessionTrait"
   | "sessionAttribute"
+  // A tag the page gave the session with setTags() (#11458).
+  | "sessionTag"
   | "replayDomText"
   | "sourcesContent"
   | "sessionId"
@@ -2180,6 +2182,7 @@ const RUM_PLANTED: Readonly<Record<RumPlantedName, string>> = {
   sessionLabel: "planted.rum.label@example.com",
   sessionTrait: "PLANTED-TRAIT-RUM",
   sessionAttribute: "PLANTED-SESSATTR-RUM",
+  sessionTag: "PLANTED-SESSTAG-RUM tagged.rum@example.com",
   replayDomText: "PLANTED-DOMTEXT-RUM Ada Lovelace, 12 Downing St",
   sourcesContent: "PLANTED-SRCCONTENT-RUM",
   sessionId: "PLANTED-SESSIONID-0192f1a0",
@@ -2279,6 +2282,12 @@ function useRumTables(): void {
       location: "sessions.identifiedUserLabel",
       record: { sessionId: RUM_PLANTED["sessionId"] },
     }),
+    // A tag the page gave its sessions (#11458): its place, never its value.
+    finding({
+      id: "10933000-0000-4000-8000-0000000000d3",
+      location: "sessions.tags.customer",
+      record: { sessionId: RUM_PLANTED["sessionId"] },
+    }),
   ]);
   // The application's newest release's source map, its embedded sources planted.
   useInMemoryTable(asService(TelemetrySourceMapService), [
@@ -2335,6 +2344,7 @@ function plantedRumSessionRows(): Array<JSONObject> {
       readLabel: RUM_PLANTED["sessionLabel"],
       readTraits: JSON.stringify({ plan: RUM_PLANTED["sessionTrait"] }),
       readAttributes: JSON.stringify({ cart: RUM_PLANTED["sessionAttribute"] }),
+      readTags: JSON.stringify({ customer: RUM_PLANTED["sessionTag"] }),
       readPayload: RUM_PLANTED["replayDomText"],
       domText: RUM_PLANTED["replayDomText"],
     },
@@ -2441,6 +2451,9 @@ describe("a RUM application's leaks reach OneUptime AI without a value in them (
       "src/checkout/payment.js",
       "Payment declined for <value>",
       "identify",
+      // The tag's recorder call and place (#11458).
+      "setTags",
+      "sessions.tags.customer",
       "/checkout/",
       "/account/",
       "browser",
@@ -2492,6 +2505,8 @@ describe("a RUM application's leaks reach OneUptime AI without a value in them (
       "identifiedUserLabel",
       "identifiedUserTraits",
       "attributes",
+      // A session's tags (#11458).
+      "tags",
       "payload",
       "chunk",
     ]) {
@@ -2903,5 +2918,134 @@ describe("a line read from several records never puts a value they all share in 
     expect(asked).toContain("Opened <value> for <value>");
     expect(asked).toContain("src/account/tabs.js");
     expect(sharedValuesIn(asked)).toEqual([]);
+  });
+});
+
+/*
+ * A LINE WRITTEN IN ANOTHER LANGUAGE (#11339): the code's words of it kept
+ * in the plan and the code agent's request - German's, French's, Japanese's
+ * - read from one record or from several, and never the name, the username
+ * or anything else of a person in it, written in that language's letters.
+ */
+const OTHER_LANGUAGE_VALUES: Readonly<Record<string, string>> = {
+  given: "Jürgen",
+  family: "Weißenbrücker",
+  username: "jweissenbruecker",
+  frenchGiven: "Gaëlle",
+  frenchFamily: "Quéméner",
+  japaneseFamily: "鷺沼",
+  japaneseGiven: "璃緒",
+};
+
+function otherLanguageValuesIn(sent: string): Array<string> {
+  return Object.entries(OTHER_LANGUAGE_VALUES)
+    .filter(([, value]: [string, string]): boolean => {
+      return sent.toLowerCase().includes(value.toLowerCase());
+    })
+    .map(([key]: [string, string]): string => {
+      return key;
+    });
+}
+
+function otherLanguageRows(bodies: Array<string>): Array<JSONObject> {
+  return bodies.map((body: string, index: number): JSONObject => {
+    return {
+      recordTime: 1795000000000 + index,
+      readLogId: `${PLANTED["sampleRecordLog"]}-${index}`,
+      readFile1: "/usr/src/app/src/checkout.js",
+      readLine1: "71",
+      readFunction1: "charge",
+      readScope: "checkout",
+      readBody: body,
+    };
+  });
+}
+
+async function planAndRequestOf(
+  bodies: Array<string>,
+): Promise<{ shown: string; asked: string }> {
+  useOneRecordServiceRead();
+  jest.spyOn(LogService, "executeQuery").mockResolvedValue({
+    json: async (): Promise<{ data: Array<JSONObject> }> => {
+      return { data: otherLanguageRows(bodies) };
+    },
+  } as never);
+  jest
+    .spyOn(CodeRepositoryServiceClass, "getRepositoryTreePaths")
+    .mockResolvedValue(["package.json", "src/checkout.js"]);
+  const queued: SpyInstance<typeof SubjectCodeFixRun.enqueueSubjectCodeFixRun> =
+    jest
+      .spyOn(SubjectCodeFixRun, "enqueueSubjectCodeFixRun")
+      .mockResolvedValue(new AIRun(RUN_ID));
+
+  const plan: SentRequest = await post(
+    DATA_SECURITY_API_ROUTES.issueFixPlan(TELEMETRY_ISSUE_ID),
+  );
+
+  expect(plan.status).toBe(200);
+
+  const fixed: SentRequest = await post(
+    DATA_SECURITY_API_ROUTES.fixIssueWithAi(TELEMETRY_ISSUE_ID),
+  );
+
+  expect(fixed.status).toBe(200);
+  expect(queued).toHaveBeenCalledTimes(1);
+
+  return {
+    shown: JSON.stringify(plan.answer),
+    asked: JSON.stringify(queued.mock.calls[0]![0]),
+  };
+}
+
+describe("a line written in another language puts its words in a plan and a prompt, never a person's (#11339)", () => {
+  test("German, read from one record: the line's words, never the name", async () => {
+    const { shown, asked } = await planAndRequestOf([
+      `Zahlung für ${OTHER_LANGUAGE_VALUES["given"]} ${OTHER_LANGUAGE_VALUES["family"]} abgelehnt`,
+    ]);
+
+    for (const sent of [shown, asked]) {
+      expect(sent).toContain("Zahlung für <value> abgelehnt");
+      expect(otherLanguageValuesIn(sent)).toEqual([]);
+    }
+
+    expect(asked).toContain("src/checkout.js");
+  });
+
+  test("French, read from several records that share a name: the line's words, never what they share", async () => {
+    const name: string = `${OTHER_LANGUAGE_VALUES["frenchGiven"]} ${OTHER_LANGUAGE_VALUES["frenchFamily"]}`;
+    const { shown, asked } = await planAndRequestOf([
+      `Paiement refusé pour ${name} : carte expirée`,
+      `Paiement refusé pour ${name} : solde insuffisant`,
+      `Paiement refusé pour ${name} : banque injoignable`,
+    ]);
+
+    for (const sent of [shown, asked]) {
+      expect(sent).toContain("Paiement refusé pour <value>");
+      expect(otherLanguageValuesIn(sent)).toEqual([]);
+    }
+  });
+
+  test("German, read from several records that share a username: never the username", async () => {
+    const { shown, asked } = await planAndRequestOf(
+      ["dringend", "normal", "niedrig"].map((priority: string): string => {
+        return `Ticket an ${OTHER_LANGUAGE_VALUES["username"]} zugewiesen (${priority})`;
+      }),
+    );
+
+    for (const sent of [shown, asked]) {
+      expect(sent).toContain("zugewiesen");
+      expect(otherLanguageValuesIn(sent)).toEqual([]);
+    }
+  });
+
+  test("Japanese, which runs its words together: the code's words of it, never the name inside them", async () => {
+    const { shown, asked } = await planAndRequestOf([
+      `${OTHER_LANGUAGE_VALUES["japaneseFamily"]}${OTHER_LANGUAGE_VALUES["japaneseGiven"]}さんの注文の支払いが拒否されました`,
+    ]);
+
+    for (const sent of [shown, asked]) {
+      expect(sent).toContain("<value>の注文の支払いが拒否されました");
+      expect(otherLanguageValuesIn(sent)).toEqual([]);
+    }
   });
 });

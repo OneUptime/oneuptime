@@ -10,6 +10,7 @@ import TelemetryIngestionKeyRefusalService, {
   TelemetryIngestRefusalBatch,
 } from "../../Services/TelemetryIngestionKeyRefusalService";
 import logger from "../Logger";
+import AppMetrics from "./AppMetrics";
 
 /*
  * COUNTS THE TELEMETRY THE INGEST GUARDS REFUSE, PER KEY, REASON AND
@@ -125,6 +126,15 @@ export class TelemetryIngestRefusalCounter {
       }
 
       const surface: string = data.surface || UNNAMED_TELEMETRY_INGEST_SURFACE;
+      try {
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": "all",
+          "telemetry.surface": surface,
+          reason: String(data.reason),
+        });
+      } catch {
+        // OTel metric emission must never block refusal recording.
+      }
       const id: string = `${data.ingestionKeyId.toString()}|${data.reason}|${surface}`;
       const nowMs: number = this.now();
 

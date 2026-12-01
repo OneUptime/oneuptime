@@ -3,6 +3,7 @@ import {
   OpenApiGeneratorV3,
   RouteConfig,
 } from "@asteasolutions/zod-to-openapi";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import type {
   HeadersObject,
   ParameterObject,
@@ -38,6 +39,10 @@ import {
   getListOrderFacts,
   listOrderFactsToJSON,
 } from "../../Utils/DeveloperDocs/ListOrderFacts";
+import {
+  doesTableMatchOpenApiGroups,
+  OpenApiSpecGroupKey,
+} from "../../Utils/ApiResourceCategories";
 import crypto from "crypto";
 import zlib from "zlib";
 
@@ -54,6 +59,11 @@ export interface OpenAPISpecResponse {
 
 export default class OpenAPIUtil {
   private static specResponse: OpenAPISpecResponse | null = null;
+  private static readonly MAX_SCOPED_SPEC_CACHE_ENTRIES: number = 64;
+  private static scopedSpecResponses: OldestKeyMap<
+    string,
+    OpenAPISpecResponse
+  > = new OldestKeyMap<string, OpenAPISpecResponse>();
 
   /**
    * Helper method to check if permissions should exclude API generation.
@@ -116,32 +126,87 @@ export default class OpenAPIUtil {
    * it is) and gunzipped for one that does not. Tests/Server/Utils/
    * OpenAPISpecBudget holds both sizes to a budget.
    */
+  private static toGzippedSpecResponse(spec: JSONObject): OpenAPISpecResponse {
+    const json: Buffer = Buffer.from(JSON.stringify(spec), "utf8");
+    const hash: string = crypto
+      .createHash("sha1")
+      .update(json)
+      .digest("base64")
+      .slice(0, 27);
+
+    return {
+      gzip: zlib.gzipSync(json),
+      // Weak: the gzipped and the plain body are the same document.
+      etag: `W/"${json.length.toString(16)}-${hash}"`,
+      bytes: json.length,
+    };
+  }
+
   public static getOpenAPISpecResponse(): OpenAPISpecResponse {
     if (!OpenAPIUtil.specResponse) {
       // The document scripts or tests built already, or a new one, not kept.
       const spec: JSONObject =
         (LocalCache.getJSON("openapi", "spec") as JSONObject | undefined) ||
         OpenAPIUtil.buildOpenAPISpec();
-      const json: Buffer = Buffer.from(JSON.stringify(spec), "utf8");
-      const hash: string = crypto
-        .createHash("sha1")
-        .update(json)
-        .digest("base64")
-        .slice(0, 27);
-
-      OpenAPIUtil.specResponse = {
-        gzip: zlib.gzipSync(json),
-        // Weak: the gzipped and the plain body are the same document.
-        etag: `W/"${json.length.toString(16)}-${hash}"`,
-        bytes: json.length,
-      };
+      OpenAPIUtil.specResponse = OpenAPIUtil.toGzippedSpecResponse(spec);
     }
 
     return OpenAPIUtil.specResponse;
   }
 
-  // The spec, built anew from every model. Nothing is kept.
-  public static buildOpenAPISpec(): JSONObject {
+  /*
+   * Category-scoped OpenAPI spec for GET /api/openapi/spec?group=<category>.
+   * Keeps the response small enough for Swagger Editor, Postman, and browser
+   * tools without loading the full 22+ MB spec.
+   */
+  public static getScopedOpenAPISpecResponse(
+    groups: ReadonlyArray<OpenApiSpecGroupKey>,
+  ): OpenAPISpecResponse {
+    const canonicalGroups: Array<OpenApiSpecGroupKey> = Array.from(
+      new Set<OpenApiSpecGroupKey>(groups),
+    ).sort();
+
+    if (canonicalGroups.length === 0) {
+      return OpenAPIUtil.getOpenAPISpecResponse();
+    }
+
+    const cacheKey: string = canonicalGroups.join(",");
+    const cached: OpenAPISpecResponse | undefined =
+      OpenAPIUtil.scopedSpecResponses.get(cacheKey);
+
+    if (cached) {
+      return cached;
+    }
+
+    const spec: JSONObject = OpenAPIUtil.buildOpenAPISpec({
+      groups: canonicalGroups,
+    });
+    const response: OpenAPISpecResponse =
+      OpenAPIUtil.toGzippedSpecResponse(spec);
+
+    if (
+      OpenAPIUtil.scopedSpecResponses.size >=
+      OpenAPIUtil.MAX_SCOPED_SPEC_CACHE_ENTRIES
+    ) {
+      const oldestKey: string | undefined =
+        OpenAPIUtil.scopedSpecResponses.oldestKey();
+      if (oldestKey !== undefined) {
+        OpenAPIUtil.scopedSpecResponses.delete(oldestKey);
+      }
+    }
+
+    OpenAPIUtil.scopedSpecResponses.set(cacheKey, response);
+
+    return response;
+  }
+
+  // The spec, built anew from every model (or only the requested groups). Nothing is kept.
+  public static buildOpenAPISpec(options?: {
+    groups?: ReadonlyArray<OpenApiSpecGroupKey>;
+  }): JSONObject {
+    const requestedGroups: ReadonlyArray<OpenApiSpecGroupKey> =
+      options?.groups || [];
+    const isScoped: boolean = requestedGroups.length > 0;
     const registry: OpenAPIRegistry = new OpenAPIRegistry();
     const tags: Array<{
       name: string;
@@ -158,6 +223,13 @@ export default class OpenAPIUtil {
       const modelName: string | null = model.tableName;
 
       if (!modelName) {
+        continue;
+      }
+
+      if (
+        isScoped &&
+        !doesTableMatchOpenApiGroups(modelName, requestedGroups)
+      ) {
         continue;
       }
 
@@ -248,6 +320,13 @@ export default class OpenAPIUtil {
         continue;
       }
 
+      if (
+        isScoped &&
+        !doesTableMatchOpenApiGroups(modelName, requestedGroups)
+      ) {
+        continue;
+      }
+
       if (!analyticsModel.crudApiPath) {
         continue;
       }
@@ -308,10 +387,13 @@ export default class OpenAPIUtil {
     const spec: JSONObject = generator.generateDocument({
       openapi: "3.0.0",
       info: {
-        title: "OneUptime OpenAPI Specification",
+        title: isScoped
+          ? `OneUptime OpenAPI Specification (${requestedGroups.join(", ")})`
+          : "OneUptime OpenAPI Specification",
         version: "1.0.0",
-        description:
-          "OpenAPI specification for OneUptime. This document describes the API endpoints, request and response formats, and other details necessary for developers to interact with the OneUptime API.",
+        description: isScoped
+          ? `Scoped OpenAPI specification for OneUptime covering the ${requestedGroups.join(", ")} resource group(s). Pass ?group=<name> to filter or omit it for the complete specification.`
+          : "OpenAPI specification for OneUptime. This document describes the API endpoints, request and response formats, and other details necessary for developers to interact with the OneUptime API.",
       },
       servers: [
         {

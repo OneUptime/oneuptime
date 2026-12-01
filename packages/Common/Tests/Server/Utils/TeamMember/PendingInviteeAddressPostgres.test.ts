@@ -464,6 +464,7 @@ describePostgres(
     }, 120000);
 
     afterAll(async () => {
+      PendingInviteeProfiles.clearCache();
       if (database?.isInitialized) {
         await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
         await database.destroy();
@@ -728,6 +729,7 @@ describePostgres(
             [id],
           );
         }
+        PendingInviteeProfiles.clearCache();
 
         try {
           const shown: Array<{ person: string; email: string }> =
@@ -749,6 +751,7 @@ describePostgres(
               [id],
             );
           }
+          PendingInviteeProfiles.clearCache();
         }
       });
     });

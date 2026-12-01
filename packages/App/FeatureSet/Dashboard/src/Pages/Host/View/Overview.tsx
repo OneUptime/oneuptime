@@ -355,7 +355,6 @@ const HostOverview: FunctionComponent<
           lastSeenAt: true,
           dockerHostId: true,
           kubernetesClusterId: true,
-          containerRuntime: true,
           cpuCores: true,
           totalMemoryBytes: true,
           processCount: true,
@@ -1408,12 +1407,6 @@ const HostOverview: FunctionComponent<
       specChips.push({
         icon: IconProp.SquareStack,
         label: formatMemoryBytes(Number(host.totalMemoryBytes)),
-      });
-    }
-    if (host.containerRuntime) {
-      specChips.push({
-        icon: IconProp.ServerStack,
-        label: String(host.containerRuntime),
       });
     }
     /*
@@ -2485,13 +2478,6 @@ const HostOverview: FunctionComponent<
                 );
               },
             },
-            {
-              field: {
-                containerRuntime: true,
-              },
-              title: "Container Runtime",
-              fieldType: FieldType.Text,
-            },
             /*
              * When it last started, from the uptime its collector reports:
              * the hero's "Up 12d 4h" chip, as a date to look up.
@@ -2535,11 +2521,16 @@ const HostOverview: FunctionComponent<
                  * guide pins opens how to upgrade it: the config saved again
                  * from the setup guide (it holds the ingestion key), then the
                  * new release, for the install methods this host's OS can
-                 * have.
+                 * have. Android devices run the OneUptime Android agent, which
+                 * is released alongside OneUptime itself.
                  */
                 return (
                   <AgentVersion
-                    kind={AgentKind.HostCollector}
+                    kind={
+                      HostOperatingSystem.isAndroid(item.osType)
+                        ? AgentKind.AndroidAgent
+                        : AgentKind.HostCollector
+                    }
                     version={item.agentVersion}
                     setupGuideRoute={RouteUtil.populateRouteParams(
                       RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,

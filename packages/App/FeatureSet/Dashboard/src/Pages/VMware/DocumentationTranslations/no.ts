@@ -55,8 +55,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabel | Påkrevd | Beskrivelse |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | URL-en til OneUptime-instansen din (f.eks. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Telemetri-inntaksnøkkelen, den som ble valgt i trinn 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Telemetri-inntaksnøkkelen, den som ble valgt i trinn 1 |",
   "| `VMWARE_VCENTER_NAME` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the `vmware.vcenter.name` resource attribute. Keep it stable — changing it registers a new vCenter (default: `vmware-vcenter`) |":
     "| `VMWARE_VCENTER_NAME` | Ja | Navnet denne vCenteren registreres under i OneUptime. Settes på hver måling som ressursattributtet `vmware.vcenter.name`. Hold det stabilt — endrer du det, registreres en ny vCenter (standard: `vmware-vcenter`) |",
   "| `VCENTER_ENDPOINT` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** `/sdk`, e.g. `https://vcsa.example.com` |":
@@ -184,8 +184,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `VCENTER_INSECURE_SKIP_VERIFY=true` godtar vCenters selvsignerte standardsertifikat (VMCA).",
   "It holds a password, so make it private, then start the agent:":
     "Den inneholder et passord, så gjør den privat, og start deretter agenten:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Velg en inntaksnøkkel i trinn 1 for å fylle inn `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Velg en inntaksnøkkel i trinn 1 for å fylle inn `<YOUR_INGESTION_KEY>`.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "Agenten leser disse fra `.env`-filen ved siden av `docker-compose.yml`. Når du har endret en, tar du den i bruk med `docker compose up -d` i mappen med `docker-compose.yml`.",
   "| `VCENTER_PASSWORD` | Yes | That user's password. If it contains `$`, `#`, spaces or quotes, single-quote it in `.env` — see **vCenter rejects the login** under Troubleshooting |":
@@ -275,6 +275,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "vCenterens identitet kommer fra `VMWARE_VCENTER_NAME`, som settes på hver måling som `vmware.vcenter.name`. Rett det i `/opt/oneuptime-vmware-agent/.env`, og ta det i bruk med `sudo systemctl restart oneuptime-vmware-agent` — merk at et nytt navn registrerer en ny vCenter.",
   "The vCenter identity comes from `VMWARE_VCENTER_NAME`, stamped on every metric as `vmware.vcenter.name`. This vCenter is **`vcenter-1`**. Fix it in `/opt/oneuptime-vmware-agent/.env` and apply it with `sudo systemctl restart oneuptime-vmware-agent` — note that a new name registers a new vCenter.":
     "vCenterens identitet kommer fra `VMWARE_VCENTER_NAME`, som settes på hver måling som `vmware.vcenter.name`. Denne vCenteren er **`vcenter-1`**. Rett det i `/opt/oneuptime-vmware-agent/.env`, og ta det i bruk med `sudo systemctl restart oneuptime-vmware-agent` — merk at et nytt navn registrerer en ny vCenter.",
+  "| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-vmware-agent`). A second vCenter's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `VMWARE_AGENT_CONTAINER_NAME` | Nei | Containernavnet til innsamleren (standard: `oneuptime-vmware-agent`). Agenten for et andre vCenter på samme maskin trenger sine egne navn: installasjonsskriptet navngir containerne til en ny agent etter mappen dens med mindre du angir dem, og beholder dem når du kjører skriptet på nytt |",
+  "| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-vmware-ai-agent`). The install script names a second vCenter's AI agent after its collector (`oneuptime-vmware-ai-agent-vcenter2` beside `oneuptime-vmware-agent-vcenter2`) unless you set it, and keeps it when you run the script again |":
+    "| `VMWARE_AI_AGENT_CONTAINER_NAME` | Nei | Containernavnet til AI-agenten (standard: `oneuptime-vmware-ai-agent`). Installasjonsskriptet navngir AI-agenten for et andre vCenter etter innsamleren (`oneuptime-vmware-ai-agent-vcenter2` ved siden av `oneuptime-vmware-agent-vcenter2`) med mindre du angir det, og beholder det når du kjører skriptet på nytt |",
+  "One agent reads one vCenter. For a second vCenter, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "Én agent leser ett vCenter. For et andre vCenter installerer du en andre agent i en egen mappe, med sine egne containernavn, for to containere kan ikke dele et navn:",
+  "The script names the containers after the folder, such as `oneuptime-vmware-agent-vcenter2`, unless you set their variables, such as `VMWARE_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "Skriptet navngir containerne etter mappen, for eksempel `oneuptime-vmware-agent-vcenter2`, med mindre du angir variablene deres, for eksempel `VMWARE_AGENT_CONTAINER_NAME`. Det lagrer navnene i `.env` til den agenten, så når du kjører skriptet på nytt med samme `INSTALL_DIR` for å oppgradere agenten, beholdes navnene, og en agent der du en gang redigerte `container_name` i `docker-compose.yml`, beholder det navnet.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "Gi hver mappe sitt eget navn: Docker Compose navngir et prosjekt etter mappen alene, så skriptet avviser en mappe med samme navn som en som allerede kjører en agent et annet sted. Send mappen til diagnoseskriptet med `-d`.",
+  "| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-vmware-agent`). A second vCenter's agent on the same machine needs one of its own |":
+    "| `VMWARE_AGENT_CONTAINER_NAME` | Nei | Containernavnet til innsamleren (standard: `oneuptime-vmware-agent`). Agenten for et andre vCenter på samme maskin trenger sitt eget |",
+  "| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-vmware-ai-agent`). A second vCenter's agent on the same machine needs one of its own |":
+    "| `VMWARE_AI_AGENT_CONTAINER_NAME` | Nei | Containernavnet til AI-agenten (standard: `oneuptime-vmware-ai-agent`). Agenten for et andre vCenter på samme maskin trenger sitt eget |",
+  "One agent reads one vCenter. For a second vCenter, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "Én agent leser ett vCenter. For et andre vCenter setter du opp en andre agent i en egen mappe, med sine egne containernavn, for to containere kan ikke dele et navn. Angi dem i `.env` til den agenten:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "Gi hver mappe sitt eget navn: Docker Compose navngir et prosjekt etter mappen alene, så en andre mappe med samme navn ville erstattet containerne til den første agenten. Hold navnene utenfor `docker-compose.yml`, som en oppgradering erstatter.",
 };
 
 export default TRANSLATION;

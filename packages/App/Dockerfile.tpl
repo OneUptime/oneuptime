@@ -236,9 +236,11 @@ RUN npm run build-frontends:prod
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which
 # the pruned stages keep (they remove /usr/src/app/build, the type-check's).
 RUN npm run build-docs-css
-# Type-check app source. The JavaScript the image runs is compiled in the
-# pruned stages below, after every bundle is built.
-RUN npm run compile
+# Type-check app server source (not packages/App/Tests, which the pruned stages
+# delete and the Compile workflow type-checks separately via `npm run compile`).
+# The JavaScript the image runs is compiled in the pruned stages below, after
+# every bundle is built.
+RUN npm run compile-server
 # The license terms travel with both images: LICENSE (the Apache License 2.0,
 # after a preamble that carves ee/ out of it) and the NOTICE that repeats that
 # split (the enterprise target adds ee/LICENSE with ee/). Root-owned, so the
@@ -267,9 +269,11 @@ COPY ./agents/XcpNgAgent /usr/src/agents/XcpNgAgent
 COPY ./HelmChart/Public/kubernetes-agent/troubleshoot.sh /usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh
 # The air-gapped image bundle script, served at /install/air-gapped.
 COPY ./HelmChart/AirGap/install.sh /usr/src/HelmChart/AirGap/install.sh
-# The CLI's installer, served at /install/cli: it installs the npm package of
-# this release's version.
+# The CLI, Probe, and Runner installers, served at /install/cli, /install/probe,
+# and /install/runner.
 COPY ./packages/CLI/Install /usr/src/packages/CLI/Install
+COPY ./packages/Probe/Install /usr/src/packages/Probe/Install
+COPY ./packages/Runner/Install /usr/src/packages/Runner/Install
 
 # ---------------------------------------------------------------------------
 # enterprise-build: community-build plus ee/.
@@ -442,7 +446,7 @@ USER node
 # after Common's PrecompiledSourceMaps.js: it gives stack traces the TypeScript
 # files, lines and columns from the maps the build wrote, and refuses to load
 # any TypeScript (Tests/Ops/ImagesRunJavaScript.test.js).
-CMD [ "sh", "-c", "heap=8096; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; [ $heap -le 8096 ] || heap=8096; break ;; esac; done; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
+CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
 
 # ---------------------------------------------------------------------------
 # community-pruned: community-build with only what the Community Edition runs,
@@ -496,5 +500,5 @@ USER node
 # Run the app through sh, not npm, so node is the container's only process,
 # with a heap sized to the container's memory limit, and run the JavaScript the
 # build compiled; see the enterprise stage above.
-CMD [ "sh", "-c", "heap=8096; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; [ $heap -le 8096 ] || heap=8096; break ;; esac; done; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
+CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
 {{ end }}

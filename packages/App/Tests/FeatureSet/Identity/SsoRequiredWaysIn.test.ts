@@ -165,6 +165,8 @@ const WAYS_IN: Record<string, MintingFile> = {
     calls: {
       "UserSessionService.createSession(": 1,
       "CookieUtil.setUserCookie(": 1,
+      // The access token the mobile app is handed.
+      "JSONWebToken.signUserLoginToken(": 1,
     },
     ways: [
       {

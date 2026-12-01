@@ -1933,9 +1933,9 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       'assert_eq "every image of the agent comes from ${REGISTRY}"',
     ),
     fact(
-      "These are the images a default install runs",
+      "These are the images the full profile runs",
       "HelmChart/Tests/suites/air-gapped.sh",
-      'assert_eq "a stock agent chart runs the six images the values name" "6"',
+      'assert_eq "a full-profile agent chart runs the six images the values name" "6"',
     ),
   ],
   "kubernetes/faq/0": [
@@ -2874,7 +2874,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "at an https address",
       THREAT_INTEL,
-      "For a list, an `https` address that downloads a text file with one indicator a line.",
+      "For a list, an `https` address that downloads a text file with one indicator a line, freely or with a username and password.",
     ),
     fact(
       "Public lists",

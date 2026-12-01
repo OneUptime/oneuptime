@@ -371,7 +371,7 @@ Aviseringar för incidenter och incidentepisoder — skapad, tillstånd ändrat,
 - **Alla prenumeranter nås.** En statussidas prenumeranter läses 10 000 åt gången fram till den sista, med 20 meddelanden på väg samtidigt. En avisering slutar starta nya meddelanden 20 minuter efter att den startade: statussidorna och prenumeranterna den inte nådde till dess listas som inte skickade, och den markeras som **Misslyckades**.
 - **Antalen registreras per statussida.** Statusmeddelandet listar för varje statussida hur många meddelanden som skickades och misslyckades i varje kanal, till exempel `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` Posten **Prenumerantavisering skickad** i incidentens flöde listar samma antal med ämnet som varje sidas e-postmeddelande skickades med. **Aviseringsloggar** på varje statussida visar varje meddelande.
 
-Aviseringar om schemalagt underhåll och meddelanden räknas ännu inte på det här sättet. Deras meddelanden lämnas över till avsändarna utan att vänta på svar, så **Aviseringar skickade** betyder att de har lämnats över, och ett utskick når högst 10 000 prenumeranter på varje statussida.
+Aviseringar om schemalagt underhåll och meddelanden räknas ännu inte på det här sättet. Deras meddelanden lämnas över till avsändarna i siduppdelade omgångar utan att vänta på svar, så **Aviseringar skickade** betyder att de har lämnats över.
 
 ### Utskick som avbröts
 

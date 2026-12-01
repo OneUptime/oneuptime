@@ -7,12 +7,19 @@ import {
   ScrubRegExp,
   scrubRegExpFromBuiltIn,
   scrubRegExpFromRanges,
+  scrubRegExpReadingNumbers,
 } from "../../../../Types/Telemetry/ScrubRule";
 import {
   readScrubRuleKeys,
   ScrubRuleKeyMatcher,
 } from "../../../../Types/Telemetry/ScrubRuleKeys";
+import { DataTypeDetector } from "../../../../Utils/DataSecurity/Detector";
+import { findDetectorRanges } from "../../../../Utils/DataSecurity/TextReadings";
 import { compileBuiltInScrubPattern } from "../../../../Utils/Telemetry/ScrubBuiltInPatterns";
+import {
+  dataTypesOfScrubPattern,
+  getContextFreeDetectorsOf,
+} from "../../../../Utils/Telemetry/ScrubPatternOfDataType";
 
 /*
  * A SCRUB RULE AS INGEST RUNS IT, COMPILED ONCE (#10366).
@@ -82,6 +89,46 @@ export function isKeyTargetedRule(rule: ScrubEngineRule): boolean {
 }
 
 /*
+ * A CUSTOM PATTERN SCRUB IT MADE FOR A TYPE READS A NUMBER AS THE TYPE'S
+ * DETECTORS DO (#11565).
+ *
+ * Data Security finds a value of some types in a number's digits alone:
+ * a PESEL, a CPF or a Turkish identity number sent as a JSON number under
+ * a key that names nothing, which the table stores as its text. Its
+ * coverage counts Scrub It's Custom Regex rule for the type for such a
+ * finding (TelemetryScrubCoverage), so that rule hides such a number too -
+ * where the type's own detectors find a value in its text and validate it,
+ * checksum and all. The pattern itself validates nothing: eleven digits of
+ * a PESEL's shape are most numbers that long, a timestamp among them, and
+ * those stay the numbers they are. A pattern a person wrote, which
+ * coverage never counts, reads a number as it always has.
+ */
+function withNumbersOfScrubItsTypes(
+  regex: ScrubRegExp,
+  customRegex: string | null | undefined,
+): ScrubRegExp {
+  const dataTypeIds: ReadonlyArray<string> =
+    typeof customRegex === "string" ? dataTypesOfScrubPattern(customRegex) : [];
+
+  if (dataTypeIds.length === 0) {
+    return regex;
+  }
+
+  const detectors: Array<DataTypeDetector> = dataTypeIds.flatMap(
+    (dataTypeId: string): Array<DataTypeDetector> => {
+      return getContextFreeDetectorsOf(dataTypeId);
+    },
+  );
+
+  return scrubRegExpReadingNumbers(
+    regex,
+    (numberText: string): Array<[number, number]> => {
+      return findDetectorRanges(detectors, numberText);
+    },
+  );
+}
+
+/*
  * What a rule finds in a value, as ingest compiles it - or null when it
  * finds nothing at all. A Named Attributes rule's is NO_TEXT.
  */
@@ -96,7 +143,11 @@ export function getScrubRuleRegex(rule: ScrubEngineRule): ScrubRegExp | null {
      * pattern with Common/Types/Telemetry/ScrubRule, so they cannot
      * disagree on what ingest does with it.
      */
-    return compileScrubRuleCustomRegex(rule.customRegex);
+    const regex: ScrubRegExp | null = compileScrubRuleCustomRegex(
+      rule.customRegex,
+    );
+
+    return regex ? withNumbersOfScrubItsTypes(regex, rule.customRegex) : null;
   }
 
   /*
@@ -189,6 +240,26 @@ export function compileScrubRule<TRule extends ScrubEngineRule>(
   }
 
   return { rule, regex, keys: new ScrubRuleKeyMatcher(keys) };
+}
+
+/*
+ * Whether a rule reads a number in an attribute it names as the text the
+ * table stores it as (#11565): a Custom Regex rule that names attributes -
+ * Scrub It's for a type told apart by the key it sits under, a bank
+ * account number under `bank.account_number`, or a project's own type
+ * where it was found - reads only theirs, so a value there is what it was
+ * made for, sent as a number or as text. Data Security proves such a rule
+ * on the stored text, where a number is its digits; the rule hides those
+ * digits however they arrive. A rule that names no attribute reads a
+ * number only where its pattern says (ScrubRegExp.underKey).
+ */
+export function readsNumbersOfNamed(
+  compiled: Pick<CompiledScrubRule, "rule" | "keys">,
+): boolean {
+  return (
+    compiled.keys !== undefined &&
+    (compiled.rule.patternType || "") === LogScrubPatternType.Custom
+  );
 }
 
 /*

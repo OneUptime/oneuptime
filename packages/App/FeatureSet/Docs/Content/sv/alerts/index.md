@@ -58,10 +58,10 @@ Utlös ett larm när ditt team bör titta innan någon utanför märker något, 
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Larm**     | **Alla larm** och **Aktiva larm**, där det röda märket räknar larmen som inte är lösta ännu.                     |
 | **Episoder** | **Alla episoder** och **Aktiva episoder**: relaterade larm samlade i ett problem att arbeta med. |
-| **AI**            | **Insikter**, **Loggar** och **Inställningar**: vad OneUptime AI har lärt sig av dina larm, allt den har gjort och vad den får göra. |
+| **AI**            | **Insikter**, **Aktivitet** och **Inställningar**: vad OneUptime AI har lärt sig av dina larm, allt den har gjort och vad den får göra. |
 | **Arbetsyta**     | **Slack**, **Microsoft Teams** och **Mattermost**, beroende på vad projektet har anslutit, eller **Anslut en arbetsyta** när det inte har någon av dem. |
-| **Regler**        | **Grupperingsregler**, **Jourregler**, **Incidentregler**, **Ägarregler**, **Runbook-regler**, **Sekretessregler**, **Etikettregler**, **Påminnelseregler**, **Granskningsloggar**. |
-| **Inställningar** | **Larmstatus**, **Larmallvar**, **Anteckningsmallar**, **Anpassade fält**, **Mätningar**, **Medlemskap i episoder**, **Numrering**, **Datalagring**.         |
+| **Regler** | **Alla regler**, **Grupperingsregler**, **Jourregler**, **Incidentregler**, **Ägarregler**, **Runbook-regler**, **Sekretessregler**, **Etikettregler**, **Påminnelseregler**, **Granskningsloggar**. |
+| **Inställningar** | **Statusar och allvarlighetsgrad**, **Mallar och fält**, **Numrering**, **Datalagring**. |
 
 **Larm** och **Episoder** är öppna; **AI**, **Arbetsyta**, **Regler**, **Inställningar** och **Utvecklare** börjar hopfällda, och ett avsnitt öppnar sig självt när du är på en av dess sidor. Konfigurationen av larm finns här, inte i **Projektinställningar**.
 
@@ -137,7 +137,7 @@ Medan du arbetar med det skriver du ner det du lär dig som **Privata anteckning
 | **Översikt** | **Översikt** och **Tillståndstidslinje** |
 | **Utredning** | **Beskrivning**, **Rotorsak**, **Åtgärd**, **Runbooks**, **Länkade incidenter**, **Privata anteckningar** |
 | **Team** | **Jourexekveringar** och **Ägare**: vem som larmades för larmet, och vem som äger det |
-| **Aviseringar**           | **Aviseringsloggar** och **AI-loggar**: varje meddelande som skickats om larmet, och allt AI har gjort för det |
+| **Aviseringar**           | **Aviseringsloggar** och **AI-aktivitet**: varje meddelande som skickats om larmet, och allt AI har gjort för det |
 | **Utvecklare**       | **Terraform**, **Crossplane**, **API**, **CLI** och **AI-assistenter**: larmet hanterat från kod                            |
 | **Avancerad** | **Anpassade fält**, **Inställningar**, **Granskningsloggar**, **Ta bort larm** |
 

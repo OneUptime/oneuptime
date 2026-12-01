@@ -112,6 +112,7 @@ import AlertVideoCallService, {
 import WorkspaceNotificationSummaryAPI from "Common/Server/API/WorkspaceNotificationSummaryAPI";
 import DashboardAPI from "Common/Server/API/DashboardAPI";
 import DashboardDomainAPI from "Common/Server/API/DashboardDomainAPI";
+import DashboardHeaderCountsAPI from "Common/Server/API/DashboardHeaderCountsAPI";
 import StatusPageDomainAPI from "Common/Server/API/StatusPageDomainAPI";
 import DomainAPI from "Common/Server/API/DomainAPI";
 import ApiKeyAPI from "Common/Server/API/ApiKeyAPI";
@@ -158,6 +159,7 @@ import RuleRunAPI from "./API/RuleRun";
 import NetworkSiteHierarchyAPI from "./API/NetworkSiteHierarchy";
 import NetworkSummaryAPI from "./API/NetworkSummary";
 import InventoryOverviewAPI from "./API/InventoryOverview";
+import InventoryPlacementOptionsAPI from "./API/InventoryPlacementOptions";
 import ServiceDependencyTimeseriesAPI from "./API/ServiceDependencyTimeseries";
 import MessageQueueTopologyAPI from "./API/MessageQueueTopology";
 import ReceivingGapsAPI from "./API/ReceivingGaps";
@@ -265,6 +267,10 @@ import InventoryItemCustomField from "Common/Models/DatabaseModels/InventoryItem
 import InventoryItemCustomFieldServiceInstance, {
   Service as InventoryItemCustomFieldServiceType,
 } from "Common/Server/Services/InventoryItemCustomFieldService";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
+import ServiceCustomFieldServiceInstance, {
+  Service as ServiceCustomFieldServiceType,
+} from "Common/Server/Services/ServiceCustomFieldService";
 import InventoryItemRelationshipServiceInstance, {
   InventoryItemRelationshipService as InventoryItemRelationshipServiceType,
 } from "Common/Server/Services/InventoryItemRelationshipService";
@@ -493,6 +499,9 @@ import VMwareVCenterLabelRuleService, {
 import VMwareHealthSettingService, {
   Service as VMwareHealthSettingServiceType,
 } from "Common/Server/Services/VMwareHealthSettingService";
+import VMwareHealthRuleOverrideService, {
+  Service as VMwareHealthRuleOverrideServiceType,
+} from "Common/Server/Services/VMwareHealthRuleOverrideService";
 import IoTFleetLabelRuleService, {
   Service as IoTFleetLabelRuleServiceType,
 } from "Common/Server/Services/IoTFleetLabelRuleService";
@@ -1750,6 +1759,7 @@ import ProxmoxClusterLabelRule from "Common/Models/DatabaseModels/ProxmoxCluster
 import OpenStackCloudLabelRule from "Common/Models/DatabaseModels/OpenStackCloudLabelRule";
 import VMwareVCenterLabelRule from "Common/Models/DatabaseModels/VMwareVCenterLabelRule";
 import VMwareHealthSetting from "Common/Models/DatabaseModels/VMwareHealthSetting";
+import VMwareHealthRuleOverride from "Common/Models/DatabaseModels/VMwareHealthRuleOverride";
 import IoTFleetLabelRule from "Common/Models/DatabaseModels/IoTFleetLabelRule";
 import DockerSwarmClusterLabelRule from "Common/Models/DatabaseModels/DockerSwarmClusterLabelRule";
 import CephClusterOwnerRule from "Common/Models/DatabaseModels/CephClusterOwnerRule";
@@ -2297,6 +2307,7 @@ import ScheduledMaintenanceExternalCalendarAPI from "Common/Server/API/Scheduled
 import OnCallScheduleTimelineAPI from "Common/Server/API/OnCallScheduleTimelineAPI";
 import WorkspaceChannelLinkAPI from "Common/Server/API/WorkspaceChannelLinkAPI";
 import WorkspaceChannelMembersAPI from "Common/Server/API/WorkspaceChannelMembersAPI";
+import FormFollowUpRecordAPI from "Common/Server/API/FormFollowUpRecordAPI";
 import WorkspaceAskToConnectAPI from "Common/Server/API/WorkspaceAskToConnectAPI";
 import OnCallPagePassOnAPI from "Common/Server/API/OnCallPagePassOnAPI";
 import UserNotificationMethodAdminAPI from "Common/Server/API/UserNotificationMethodAdminAPI";
@@ -2671,6 +2682,14 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CustomFieldDefinitionAPI<
+        ServiceCustomField,
+        ServiceCustomFieldServiceType
+      >(ServiceCustomField, ServiceCustomFieldServiceInstance).getRouter(),
+    );
+
     /*
      * The Inventory Overview's counts and "Recently added" rows. Safe beside
      * the InventoryItem CRUD router: the only single-segment routes BaseAPI
@@ -2680,6 +2699,12 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new InventoryOverviewAPI().getRouter(),
+    );
+
+    // What the Inventory list's Cluster, Host and Datacenter chips offer (#11470).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new InventoryPlacementOptionsAPI().getRouter(),
     );
 
     // Project SCIM
@@ -3754,6 +3779,15 @@ const BaseAPIFeatureSet: FeatureSet = {
         VMwareHealthSetting,
         VMwareHealthSettingService,
       ).getRouter(),
+    );
+
+    // A vCenter's, cluster's, host's or VM's own health rules (#11469).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        VMwareHealthRuleOverride,
+        VMwareHealthRuleOverrideServiceType
+      >(VMwareHealthRuleOverride, VMwareHealthRuleOverrideService).getRouter(),
     );
 
     app.use(
@@ -7540,6 +7574,14 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, WorkspaceChannelMembersAPI);
 
     /*
+     * A form submission's follow-up on the page of the record it created
+     * (/form-follow-up/<record type>/<id>, .../reply, .../people): read with
+     * the caller's own permissions on the record and its private notes;
+     * replying and changing who follows needs permission to edit it.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, FormFollowUpRecordAPI);
+
+    /*
      * Asking every member of the project to connect their Slack or
      * Microsoft Teams account, by direct message
      * (/workspace-ask-to-connect/<workspace type>). For project owners and
@@ -8720,6 +8762,12 @@ const BaseAPIFeatureSet: FeatureSet = {
      * claims.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, new TopologyAPI().getRouter());
+    /*
+     * Batched notification-bell counts for the Dashboard header (#11751):
+     * POST /api/dashboard/header-counts runs all permitted counts in parallel
+     * in a single HTTP request.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHeaderCountsAPI);
   },
 };
 

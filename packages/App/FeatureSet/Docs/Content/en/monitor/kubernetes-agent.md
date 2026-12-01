@@ -3,7 +3,7 @@
 The OneUptime Kubernetes agent is a Helm chart that collects your cluster's metrics, events and pod logs, application traces captured with eBPF, and per-node OS metrics, and sends them to OneUptime. One `helm install` puts it in place, with no code changes in your apps. [Kubernetes monitors](/docs/monitor/kubernetes-monitor) alert on what it sends.
 
 > [!NOTE]
-> This page installs the agent with Helm, step by step, with a preset for your platform. Every option, the Amazon EKS add-on, OpenShift and the Kubernetes AI agent are on [Kubernetes Agent](/docs/telemetry/kubernetes-agent), its full reference.
+> This page and Kubernetes Agent install the same OneUptime Kubernetes Agent Helm chart. Use this page for a quick step-by-step Helm install with a preset for your platform, or open [Kubernetes Agent](/docs/telemetry/kubernetes-agent) for the canonical full reference (every option, the Amazon EKS add-on, OpenShift and the Kubernetes AI agent).
 
 :::cards
 - [Install the agent](#install-the-agent): Four steps with Helm.
@@ -33,9 +33,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | Cluster collector | Deployment | Cluster metrics, Kubernetes events and the full specs of pods, nodes and workloads, from the Kubernetes API. | Yes |
 | Node collector | DaemonSet | Pod logs from `/var/log/pods`, kubelet and cAdvisor metrics, and the node's OS metrics. | Yes |
-| eBPF instrumentation (OBI) | DaemonSet | HTTP, gRPC, SQL and Redis traces and request metrics from every pod, and the service map. | Yes |
-| Kubernetes AI agent | Deployment | Lets OneUptime AI run read-only `kubectl` while it investigates an incident or alert on this cluster. | Yes |
-| Cost engine and poller | Deployments | What each namespace and workload costs: OpenCost, the small Prometheus it needs, and the cost agent that sends what they work out. | Yes, except with the `gke-autopilot` and `eks-fargate` presets |
+| eBPF instrumentation (OBI) | DaemonSet | HTTP, gRPC, SQL and Redis traces and request metrics from every pod, and the service map. | No |
+| Kubernetes AI agent | Deployment | Lets OneUptime AI run read-only `kubectl` while it investigates an incident or alert on this cluster. | No |
+| Cost engine and poller | Deployments | What each namespace and workload costs: OpenCost, the small Prometheus it needs, and the cost agent that sends what they work out. | No (when turned on, runs except with the `gke-autopilot` and `eks-fargate` presets) |
 | Log tailer | Deployment | Pod logs through the Kubernetes API, where the node collector cannot read them. | With the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets |
 | eBPF profiler | DaemonSet | Continuous CPU flame graphs of every process. | No |
 | kube-state-metrics | Deployment | Pod phases, container waiting reasons and resource quotas. | No |
@@ -68,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER>
 ```
 
@@ -111,7 +111,7 @@ On OpenShift, the default security context constraint (SCC), `restricted-v2`, re
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod
 ```
 @tab GKE Autopilot
@@ -119,7 +119,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-gke-autopilot \
   --set preset=gke-autopilot
 ```
@@ -128,7 +128,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-eks-fargate \
   --set preset=eks-fargate
 ```
@@ -137,7 +137,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-openshift \
   --set preset=openshift
 ```
@@ -154,7 +154,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -166,7 +166,7 @@ Or keep them in a values file:
 ```yaml title="values.yaml"
 oneuptime:
   url: https://oneuptime.com
-  apiKey: <YOUR_API_KEY>
+  ingestionKey: <YOUR_INGESTION_KEY>
   labels:
     team: payments
     env: production
@@ -318,7 +318,7 @@ ebpf:
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | Runs the eBPF DaemonSet. `false` leaves it out. |
+| `ebpf.enabled` | `false` | Runs the eBPF DaemonSet. `false` leaves it out. |
 | `ebpf.image.tag` | `v0.14.0` | The OBI image. OBI is before 1.0: pin a version you tested, and test again before you move it. |
 | `ebpf.autoTargetExe` | `*` | Globs of the executables to instrument, comma-separated. Narrow it, as in `*/python,*/java`, to instrument fewer runtimes. |
 | `ebpf.excludeExePaths` | Shells, cluster plumbing, service-mesh sidecars, CNI agents, browsers, ClickHouse, collectors and OBI itself | Globs of executables to skip, comma-separated. A broad glob skips your own binaries too. |
@@ -365,14 +365,14 @@ Profiling needs **Linux 5.10** or later, and a privileged pod with the node's pr
 | `csi.enabled` | off | The metrics of CSI storage drivers, from pods labelled `app=csi-driver` or `app.kubernetes.io/component=csi-driver`: volume attach and detach times, provisioning failures, IOPS. |
 | `coreDns.enabled` | off | CoreDNS's metrics on `:9153/metrics`: query rate, latency, cache hits and errors. |
 | `controlPlane.enabled` | off | The API server, at its in-cluster address, and etcd, the scheduler and the controller manager at the endpoints you list ([Enable control plane monitoring](/docs/telemetry/kubernetes-agent#enable-control-plane-monitoring)). Self-managed clusters only: managed ones do not expose them. |
-| `cost.enabled` | `auto` | What each namespace and workload costs, with idle capacity and efficiency, also as metrics to alert on: on, except with the `gke-autopilot` and `eks-fargate` presets; `false` turns it off. See [Kubernetes Cost](/docs/telemetry/kubernetes-cost). |
+| `cost.enabled` | `false` | What each namespace and workload costs, with idle capacity and efficiency, also as metrics to alert on: off by default; when enabled, runs except with the `gke-autopilot` and `eks-fargate` presets; `false` leaves it off. See [Kubernetes Cost](/docs/telemetry/kubernetes-cost). |
 
 ## Common options
 
 | Option | Default | What it does |
 | --- | --- | --- |
 | `oneuptime.url` | (required) | Your OneUptime URL. |
-| `oneuptime.apiKey` | (required) | The ingestion key, from **Project Settings → Telemetry & APM → Ingestion Keys**. Sent as the `x-oneuptime-token` header; a project API key does not work. |
+| `oneuptime.ingestionKey` | (required) | The ingestion key, from **Project Settings → Telemetry & APM → Ingestion Keys**. Sent as the `x-oneuptime-token` header; a project API key does not work. Legacy alias: `oneuptime.apiKey` (deprecated, still supported). |
 | `clusterName` | (required) | The cluster's name, unique in the project. Every record carries it as `k8s.cluster.name`. |
 | `preset` | (empty: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` or `openshift-restricted`. See [Pick a preset](#pick-a-preset). |
 | `oneuptime.labels` | `{}` | Labels for every record from this agent. See [Tag the cluster with labels](#tag-the-cluster-with-labels). |
@@ -385,10 +385,10 @@ Profiling needs **Linux 5.10** or later, and a privileged pod with the node's pr
 | `logs.windowsPods.enabled` | `false` | Also tails pods on Windows nodes. See [Mixed-OS clusters](#mixed-os-clusters-windows-node-pools). |
 | `logs.api.replicas` | `1` | Log tailer replicas, in `api` mode. |
 | `logs.extraOperators` | `[]` | Collector operators of your own, for a log format the agent does not read, in `daemonset` mode. See [Reading a log format of your own](/docs/telemetry/kubernetes-agent#reading-a-log-format-of-your-own). |
-| `ebpf.enabled` | `true` | eBPF traces and request metrics. See [Application traces with eBPF](#application-traces-with-ebpf). |
+| `ebpf.enabled` | `false` | eBPF traces and request metrics. See [Application traces with eBPF](#application-traces-with-ebpf). |
 | `profiling.enabled` | `false` | CPU flame graphs. See [Continuous CPU profiling](#continuous-cpu-profiling). |
 | `kubeStateMetrics.enabled` | `false` | Cluster state from kube-state-metrics. |
-| `aiAgent.enabled` | `true` | The Kubernetes AI agent. See [Kubernetes AI agent](/docs/telemetry/kubernetes-agent#kubernetes-ai-agent) for what it may do. |
+| `aiAgent.enabled` | `false` | The Kubernetes AI agent. See [Kubernetes AI agent](/docs/telemetry/kubernetes-agent#kubernetes-ai-agent) for what it may do. |
 
 The chart's [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) lists and explains every option, and [Kubernetes Agent](/docs/telemetry/kubernetes-agent) covers filtering, sampling and keeping the volume of data down.
 

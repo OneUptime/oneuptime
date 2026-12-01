@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > 保存后，使用提供商的 **测试** 检查连接、模型名称和基础 URL。
 
+**推理模型。** 推理模型（如 DeepSeek-R1、QwQ 或 Qwen3 的思考模型）会先思考再回答。无论你的服务器把思考单独发送（用 `--reasoning-parser` 启动的 vLLM 或 SGLang、DeepSeek 的 API、Ollama），还是把它留在文本里（在 `<think>` 标签中，或在关闭模型聊天模板所打开的块的 `</think>` 之前），OneUptime 都会把思考从每个回答、摘要、事后复盘和标题中去掉。思考绝不会作为回答显示或保存。AI 日志只保留回答，思考的令牌仍计入该次调用的令牌和成本。提供商只以流式方式提供的模型，例如 Alibaba Cloud Model Studio 上的 QwQ，需要在 **附加参数** 中设置 `{"stream": true}`：OneUptime 会完整读取流式回答。
+
 ### 在 Kubernetes 上自托管 vLLM（Helm）
 
 如果你用 Helm chart 自托管 OneUptime，就可以在集群内运行 [vLLM](https://docs.vllm.ai)（一个兼容 OpenAI 的推理服务器），在你自己的 GPU 上提供本地模型。任何数据都不会离开你的基础设施。
@@ -280,7 +282,7 @@ API Key: (leave blank unless vllm.apiKey is set)
 - **为提供商起清晰的名称**，例如 "Production OpenAI" 或 "Development Ollama"，让队友知道哪个是哪个。
 - **把密钥放在 API 密钥字段中。** API 密钥在存储时会被加密，只有项目所有者和项目管理员能读取。
 - **每次修改后都进行测试**，使用提供商的 **测试**。
-- **留意 AI 的成本。** 每次调用及其令牌和成本都列在 **项目设置 → 人工智能 → AI 日志** 下。
+- **留意 AI 的成本。** 每次调用及其令牌和成本都列在 **项目设置 → 人工智能 → AI 活动** 下。在 OneUptime Cloud 上，AI 日志会保留 30 天然后删除；自托管安装会无限期保留。
 
 ## 故障排除
 
@@ -300,6 +302,10 @@ API Key: (leave blank unless vllm.apiKey is set)
 :::details 上下文窗口太小
 - **"…the request is larger than the model's context window"**：请求放不进模型的上下文窗口，通常是因为 AI 调查收集了大量证据。请在提供商的 **附加参数** 中提高 `num_ctx`，或在 Ollama 服务器上提高 `OLLAMA_CONTEXT_LENGTH`；请参阅 [Ollama（自托管）](#ollama自托管)
 - **"no user query found in messages"**：同一个问题，这是 Qwen 的报告方式。OneUptime 总是会发送问题；是 Ollama 为了放下请求的其余部分而把它丢弃了
+:::
+
+:::details 模型没有给出回答就停止了
+**"The model stopped without an answer: its reply was only its reasoning."** 推理模型在思考之后、写出回答或调用工具之前就停止了，因此没有可显示的回答。请重试，或为该提供商选择另一个模型。
 :::
 
 还是没有解决？请在 [OneUptime 的 GitHub issues](https://github.com/OneUptime/oneuptime/issues) 中搜索你的错误，如果你的套餐包含支持服务，也可以联系支持。

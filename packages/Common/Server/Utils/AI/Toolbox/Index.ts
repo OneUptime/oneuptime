@@ -151,11 +151,14 @@ import {
 import {
   AddMonitorsToStatusPageTool,
   AddToOnCallPolicyTool,
+  ApplySetupHealthFixTool,
   InvitePeopleTool,
   PublishStatusPageTool,
   SetHowToReachMeTool,
+  SetUpMonitorTool,
   SetUpPagingTool,
   SetUpServiceMonitorTool,
+  SetUpSloTool,
   SetUpWebsiteMonitoringTool,
 } from "./SetupTools";
 import { WhoIsToldTool } from "./WhoIsToldTools";
@@ -183,17 +186,18 @@ export interface ToolCallOutcome {
 const TOOL_EXECUTION_TIMEOUT_MS: number = 45 * 1000;
 
 /*
- * The curated tool belt for AI features (chat today, the Investigation Engine
- * later). Read tools wrap an existing deterministic query; write tools mutate
- * the project (create/acknowledge/resolve). Every tool executes under the
- * requesting user's permission props. A write tool makes the change the
- * dashboard makes for the same action, with those props, and runs only for a
- * signed-in person (executeTool; ToolboxWritesAsThePersonGuard holds every
- * write to it); write tools are additionally gated by the conversation's
- * permission mode (see ChatAgentRunner).
+ * Every tool, in the order the model is offered them - built on first use
+ * (AIToolbox.getTools), never as this module loads. The toolbox is reached
+ * from inside the services' import cycle (from IncidentStateTimelineService
+ * on), and so are the tools' own modules: a list built as this module
+ * loaded held undefined for the tools of each one still loading, for the
+ * life of the process - with AlertWriteTools loaded first, its four
+ * (#11566). By the first call, every module has loaded.
  */
-export default class AIToolbox {
-  private static readonly tools: Array<ObservabilityTool> = [
+let tools: Array<ObservabilityTool> | null = null;
+
+function buildTools(): Array<ObservabilityTool> {
+  return [
     LookupContextTool,
     QueryIncidentsTool,
     SearchIncidentsTool,
@@ -389,15 +393,34 @@ export default class AIToolbox {
     InvitePeopleTool,
     SetUpPagingTool,
     AddToOnCallPolicyTool,
+    ApplySetupHealthFixTool,
     SetHowToReachMeTool,
     SetUpWebsiteMonitoringTool,
+    SetUpMonitorTool,
     SetUpServiceMonitorTool,
+    SetUpSloTool,
     PublishStatusPageTool,
     AddMonitorsToStatusPageTool,
   ];
+}
 
+/*
+ * The curated tool belt for AI features (chat today, the Investigation Engine
+ * later). Read tools wrap an existing deterministic query; write tools mutate
+ * the project (create/acknowledge/resolve). Every tool executes under the
+ * requesting user's permission props. A write tool makes the change the
+ * dashboard makes for the same action, with those props, and runs only for a
+ * signed-in person (executeTool; ToolboxWritesAsThePersonGuard holds every
+ * write to it); write tools are additionally gated by the conversation's
+ * permission mode (see ChatAgentRunner).
+ */
+export default class AIToolbox {
   public static getTools(): Array<ObservabilityTool> {
-    return this.tools;
+    if (!tools) {
+      tools = buildTools();
+    }
+
+    return tools;
   }
 
   /*
@@ -561,7 +584,7 @@ export default class AIToolbox {
   > = new Map();
 
   public static getToolByName(name: string): ObservabilityTool | undefined {
-    return this.tools.find((tool: ObservabilityTool) => {
+    return this.getTools().find((tool: ObservabilityTool) => {
       return tool.name === name;
     });
   }
@@ -594,7 +617,7 @@ export default class AIToolbox {
     const includeMutations: boolean = mode !== AIChatPermissionMode.ReadOnly;
 
     const definitions: ReadonlyArray<LLMToolDefinition> = Object.freeze(
-      this.tools
+      this.getTools()
         .filter((tool: ObservabilityTool) => {
           return includeMutations || !tool.isMutation;
         })
@@ -683,7 +706,7 @@ export default class AIToolbox {
     if (!tool) {
       return {
         success: false,
-        textForLlm: `Error: unknown tool "${data.name}". Available tools: ${this.tools
+        textForLlm: `Error: unknown tool "${data.name}". Available tools: ${this.getTools()
           .map((availableTool: ObservabilityTool) => {
             return availableTool.name;
           })

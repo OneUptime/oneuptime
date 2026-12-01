@@ -34,6 +34,7 @@ import {
   ScrubProofRowReader,
 } from "./TelemetryScrubProof";
 import {
+  pickUnprovenScrubRuleCandidate,
   planScrubRuleCandidates,
   ProjectDataTypePattern,
   ScrubPlanFinding,
@@ -59,9 +60,10 @@ import { ScrubTarget } from "../../../../Types/DataSecurity/TelemetryScrubTarget
  *    above the threshold, only the named-keys rule). That one is offered
  *    whatever it changes, with what it changes said;
  *  - where no candidate could be proven - the records are gone, or are of
- *    a kind no rule is proven on (exceptions, replays) - the first
+ *    a kind no rule is proven on (a session's user or traits) - the first
  *    candidate is the rule, unproven: Scrub It makes it as it always did,
- *    and OneUptime AI only proposes it.
+ *    and OneUptime AI only proposes it. A session replay's tags, browser
+ *    logs and spans are proven on the application's records (#11534).
  *
  * A finding the names-and-addresses model made is proven with the model
  * (#10926): one read of it a plan, every candidate's proof sharing it, so
@@ -106,6 +108,12 @@ export interface ScrubPlanFindingRecord {
   aiScrubRules?: unknown;
   // The names-and-addresses model made it (DataStoreFinding.isFoundByModel).
   isFoundByModel?: boolean | undefined;
+  /*
+   * Some of its values were found only beside their words or under its
+   * location's name (DataStoreFinding.isFoundByContext, #11502): null for a
+   * finding written before that was kept.
+   */
+  isFoundByContext?: boolean | null | undefined;
 }
 
 /*
@@ -150,6 +158,7 @@ export async function readScrubPlanFindingRecord(data: {
         aiScrubRuleInputHash: true,
         aiScrubRules: true,
         isFoundByModel: true,
+        isFoundByContext: true,
       },
       props: { isRoot: true },
     });
@@ -168,6 +177,10 @@ export async function readScrubPlanFindingRecord(data: {
     sampleRecords: readFindingSampleRecords(finding.sampleRecords),
     lastSeenAt: finding.lastSeenAt || null,
     isFoundByModel: finding.isFoundByModel === true,
+    isFoundByContext:
+      typeof finding.isFoundByContext === "boolean"
+        ? finding.isFoundByContext
+        : null,
     projectType: await readProjectDataTypePattern({
       projectId: data.projectId,
       dataTypeId: finding.dataTypeId,
@@ -296,6 +309,12 @@ export async function planProvenScrubRule(data: {
   readRows?: ScrubProofRowReader | undefined;
   // Stands in for the process's model in a test.
   getRecognizer?: (() => Promise<RecognizerAvailability>) | undefined;
+  /*
+   * Who the finding's records were sent under, when that is not the
+   * rule's service: a RUM application's, whose session replay rule is
+   * every service's (#11534).
+   */
+  ownerId?: string | undefined;
 }): Promise<ScrubRulePlanOfFinding> {
   const now: Date = data.now || OneUptimeDate.getCurrentDate();
   const planFinding: ScrubPlanFinding = {
@@ -358,6 +377,7 @@ export async function planProvenScrubRule(data: {
       now,
       readRows,
       model,
+      ownerId: data.ownerId,
     });
     const proven: ProvenScrubCandidate = {
       candidate,
@@ -386,9 +406,29 @@ export async function planProvenScrubRule(data: {
     return { chosen: proven, isProven: true, tried };
   }
 
-  // Nothing could be proven at all: the narrowest candidate, as Scrub It always made it.
+  /*
+   * Nothing could be proven at all: the narrowest candidate, as Scrub It
+   * always made it - for a secret in an attribute, the attribute whole
+   * (pickUnprovenScrubRuleCandidate, #11458).
+   */
   if (cannotProve && tried.length > 0) {
-    return { chosen: tried[0]!, isProven: false, tried };
+    const unproven: ScrubRuleCandidate | null = pickUnprovenScrubRuleCandidate({
+      candidates: tried.map(
+        (each: ProvenScrubCandidate): ScrubRuleCandidate => {
+          return each.candidate;
+        },
+      ),
+      finding: planFinding,
+    });
+
+    return {
+      chosen:
+        tried.find((each: ProvenScrubCandidate): boolean => {
+          return each.candidate === unproven;
+        }) || tried[0]!,
+      isProven: false,
+      tried,
+    };
   }
 
   return { chosen: null, isProven: false, tried };

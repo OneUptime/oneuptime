@@ -32,6 +32,7 @@ export const FormsCopy: {
   descriptionDescription: string;
   createsTitle: string;
   createsDescription: string;
+  createFormNoTargetPermission: string;
   statusTitle: string;
   statusAccepting: string;
   statusOff: string;
@@ -221,6 +222,33 @@ export const FormsCopy: {
   stepPublishing: string;
   deletedRecord: string;
 
+  // On Submit: follow-ups.
+  followUpsCardTitle: string;
+  followUpsCardDescription: string;
+  followUpsToggle: string;
+  followUpsOn: string;
+  followUpsOff: string;
+
+  // A record's page: its follow-up.
+  followUpRecordTitle: string;
+  followUpRecordDescription: string;
+  followUpRecordOff: string;
+  followUpSubmittedThrough: string;
+  followUpPeopleTitle: string;
+  followUpSubmitterBadge: string;
+  followUpAddPerson: string;
+  followUpAddPersonDescription: string;
+  followUpRemovePerson: string;
+  followUpRemovePersonTitle: string;
+  followUpRemovePersonDescription: string;
+  followUpConversationTitle: string;
+  followUpNoMessages: string;
+  followUpTeamBadge: string;
+  followUpReplyLabel: string;
+  followUpReplyHelp: string;
+  followUpSendReply: string;
+  followUpReplySent: string;
+
   // Share.
   statusCardTitle: string;
   statusCardDescription: string;
@@ -304,6 +332,8 @@ export const FormsCopy: {
     "Shown at the top of the form's public page: what the form is for and what happens after it is sent.",
   createsTitle: "Each Submission Creates",
   createsDescription: "You can change this later on the form's On Submit page.",
+  createFormNoTargetPermission:
+    "You need permission to create incidents, alerts or maintenance events to create a form.",
   statusTitle: "Status",
   statusAccepting: "Accepting submissions",
   statusOff: "Off",
@@ -333,9 +363,9 @@ export const FormsCopy: {
   paletteAdded: "Added",
   paletteFull: "This form has as many questions as a form can have.",
   noCustomFieldsIncident:
-    "No incident custom fields yet. Create them in Incidents > Settings > Custom Fields.",
+    "No incident custom fields yet. Create them in Incidents > Settings > Fields & Workflow.",
   noCustomFieldsAlert:
-    "No alert custom fields yet. Create them in Alerts > Settings > Custom Fields.",
+    "No alert custom fields yet. Create them in Alerts > Settings > Templates & Fields.",
   noCustomFieldsScheduledMaintenance:
     "No scheduled maintenance custom fields yet. Create them in Scheduled Maintenance > Settings > Custom Fields.",
   manageCustomFields: "Manage Custom Fields",
@@ -553,6 +583,39 @@ export const FormsCopy: {
   stepOwners: "Owners",
   stepPublishing: "Publishing",
   deletedRecord: "Deleted",
+
+  followUpsCardTitle: "Follow-Ups",
+  followUpsCardDescription:
+    "Let the people who submit the form follow what they sent, write to your team and add others.",
+  followUpsToggle: "Follow-Ups",
+  followUpsOn:
+    "Submitters are emailed a private link to what they sent. Your team replies from the record's page.",
+  followUpsOff:
+    "Nothing is sent to the people who submit the form, and nobody can follow what they sent.",
+
+  followUpRecordTitle: "Follow-Ups",
+  followUpRecordDescription:
+    "The people following this form request are emailed every reply. What they write arrives here and as a private note.",
+  followUpRecordOff:
+    "Follow-ups are off for this form, so nobody is emailed and nobody can write. Turn them on in the form's On Submit page.",
+  followUpSubmittedThrough: "Submitted Through",
+  followUpPeopleTitle: "People Following",
+  followUpSubmitterBadge: "Submitted It",
+  followUpAddPerson: "Add Person",
+  followUpAddPersonDescription:
+    "They are emailed a private link to this request, and every reply after.",
+  followUpRemovePerson: "Remove",
+  followUpRemovePersonTitle: "Remove This Person?",
+  followUpRemovePersonDescription:
+    "They get no more emails about this request, and their link stops working.",
+  followUpConversationTitle: "Conversation",
+  followUpNoMessages: "No messages yet.",
+  followUpTeamBadge: "Team",
+  followUpReplyLabel: "Reply",
+  followUpReplyHelp:
+    "Emailed to everybody following this request, and kept as your private note on this record.",
+  followUpSendReply: "Send Reply",
+  followUpReplySent: "Reply sent",
 
   statusCardTitle: "Status",
   statusCardDescription:

@@ -25,7 +25,7 @@ flowchart TB
     ack["Reconoces el aviso"] -.->|"detiene el resto"| third
 ```
 
-La mayoría de los mensajes pueden reconocer el aviso: los correos, los SMS y los mensajes de WhatsApp, Telegram, Slack, Microsoft Teams y Mattermost llevan un enlace para reconocerlo, y una llamada te pide que pulses 1. Si no puedes atender un aviso, los mismos mensajes te permiten escalarlo, y una llamada te pide que pulses 2: la política avisa de inmediato a su siguiente nivel, y no te vuelven a avisar de ello. Consulta [Escalar un aviso](/docs/on-call/escalation-rules#escalar-un-aviso). Cada aviso que recibes aparece en **Ajustes de usuario → Registros de guardia**, donde **Ver cronología** muestra cada mensaje enviado y si se entregó.
+La mayoría de los mensajes pueden reconocer el aviso: los correos, los SMS y los mensajes de WhatsApp, Telegram, Slack, Microsoft Teams y Mattermost llevan un enlace para reconocerlo, y una llamada te pide que pulses 1. Si no puedes atender un aviso, los mismos mensajes te permiten escalarlo, y una llamada te pide que pulses 2: la política avisa de inmediato a su siguiente nivel, y no te vuelven a avisar de ello. Consulta [Escalar un aviso](/docs/on-call/escalation-rules#escalar-un-aviso). Cada aviso que recibes aparece en **Ajustes de usuario → Registros de guardia**, donde **Ver cronología** muestra cada mensaje enviado y qué fue de él, tal como lo dice su registro de notificación: **Entregados** para un SMS que su operador entregó, **Leído** para un mensaje de WhatsApp que abriste, y **Llamando** mientras una llamada aún suena.
 
 ### Qué dice una llamada
 
@@ -49,6 +49,8 @@ Si pulsas una tecla que la llamada no ofrecía, como 3, # o *, la llamada dice �
 La llamada nombra tu proyecto. Una llamada que no es de un proyecto, como un código de verificación, nombra OneUptime o el nombre que usa tu instalación autoalojada. Un título de más de unos 100 caracteres se corta tras una palabra completa, y OneUptime guarda el título entero. Las letras de un número como `INC-42` se dicen una a una, para que la voz nunca las lea como una palabra.
 
 Una llamada es en el idioma en que usas OneUptime cuando la cuenta de Twilio por la que sale habla con una de las voces de OneUptime: todo lo que dice, incluidas las respuestas a tus teclas, con una voz de tu idioma, una voz femenina si la voz de la cuenta es femenina y una masculina si es masculina. Las teclas son las mismas: 1 para reconocer, 2 para escalar. Una llamada a través de una cuenta que mantiene su voz predeterminada es en inglés, y también lo es una llamada a alguien que usa OneUptime en persa, que ninguna voz habla: consulta [La voz con la que hablan las llamadas](/docs/self-hosted/twilio-integration#la-voz-con-la-que-hablan-las-llamadas).
+
+La llamada que verifica tu número de teléfono también es en tu idioma: dice su código dígito a dígito, con una pausa entre dígitos, tres veces. El SMS con tu código de verificación también llega en tu idioma, con el código al final en cifras simples, y cabe en un solo SMS sea cual sea tu idioma. Una llamada a través de la propia [Pasarela de SMS y llamadas](/docs/self-hosted/sms-and-call-gateway) de tu instalación recibe sus palabras en tu idioma, y la pasarela elige la voz.
 
 ## Una sola secuencia para todo
 

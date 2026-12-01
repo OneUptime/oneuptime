@@ -8,6 +8,7 @@ Brug en formular, når de mennesker, der opdager et problem eller har brug for e
 - [Opret din første formular](#opret-din-første-formular): Fra en tom formular til et link, du kan dele.
 - [Byg en formular](/docs/forms/building): Spørgsmål, svartyper, skjulte spørgsmål, skabeloner og branding.
 - [Hvad en indsendelse opretter](/docs/forms/on-submit): Hvordan svarene og indstillingerne bliver til en hændelse eller en vedligeholdelseshændelse.
+- [Opfølgning på en indsendelse](/docs/forms/follow-ups): Den, der sender, følger sin anmodning, skriver til dit team og tilføjer andre.
 - [Deling & sikkerhed](/docs/forms/sharing-and-security): Linket, IP-tilladelseslisten, hastighedsgrænser og fejlfinding.
 :::
 
@@ -55,7 +56,7 @@ Når du opretter en formular, vælger du, hvad **Hver indsendelse opretter**. Du
 | **Advarsel** | Advarselstegn og ting, der skal tjekkes | En advarsel oprettes, så dens ejere får besked, og dens vagtpolitikker og regler kører, uden at der erklæres en hændelse. En, der starter i en senere tilstand, som **Bekræftet**, tilkalder ingen. |
 | **Planlagt vedligeholdelse** | Ændrings- og vedligeholdelsesanmodninger | En vedligeholdelseshændelse planlægges for det tidsrum, indsenderen beder om. Medmindre formularen siger andet, holdes den væk fra sine statussider og giver ingen abonnenter besked. |
 
-At sætte en formular op, der opretter advarsler, kræver også tilladelse til at oprette advarsler: se [Tilladelser](#tilladelser).
+At sætte en formular op kræver også tilladelse til at oprette det, hver indsendelse opretter: se [Tilladelser](#tilladelser).
 
 ## Før du begynder
 
@@ -98,11 +99,11 @@ Under **Del** kopierer du linket og sender det til dem, der skal bruge formulare
 | **Byg** | Formularens navn og beskrivelse, dens **Branding** (logo og favicon, foldet sammen) og editoren: dens spørgsmål, spørgsmålspaletten og **Forhåndsvisning**. |
 | **Skabeloner** | Navngivne sæt af svar, man kan starte formularen fra, hvordan hver stiller spørgsmålene, den formularen åbner med, og hver skabelons eget link. |
 | **Ved indsendelse** | Hvad hver indsendelse opretter, og hvordan hvert felt i den udfyldes. **Rediger indstillinger** ændrer standardværdierne og det, der altid gælder. |
+| **Indsendelser** | Hver indsendelse via formularen, nyeste først, med dens svar og det, den oprettede. |
 | **Del** | **Modtager indsendelser**, **Delingslink**, **Hvem der kan åbne denne formular**, beskeden efter indsendelse og, under **Yderligere indstillinger**, **IP-tilladelsesliste**. |
 | **Brugerdefinerede domæner** | Formularens egne domæner, som `report.acme.com`, med deres DNS-poster og certifikater. Se [Brugerdefinerede domæner](/docs/forms/sharing-and-security#brugerdefinerede-domæner). |
 | **Private brugere** | De personer, der må logge ind for at åbne formularen, når kun personer, der logger ind, kan åbne den. Se [Kun personer, der logger ind](/docs/forms/sharing-and-security#kun-personer-der-logger-ind). |
 | **Single sign-on** | De SAML- og OpenID Connect-identitetsudbydere, der logger personer ind på formularen, og **Kræv SSO for at logge ind**. |
-| **Indsendelser** | Hver indsendelse via formularen, nyeste først, med dens svar og det, den oprettede. |
 | **Duplikér formular** | Under **Avanceret**: en kopi af formularen, navngivet for dig, med dens spørgsmål, skabeloner, indstillinger under Ved indsendelse, branding, takkebesked og IP-tilladelsesliste og sit eget link. Kopien starter slået fra og åbner i sin editor. |
 | **Auditlogs** | Under **Avanceret**: hver ændring af formularen, dens brugerdefinerede domæner og dens indsendelser, hvem der lavede den, og hvornår. |
 | **Slet formular** | Sletning af formularen, under **Avanceret**. Dens indsendelser slettes med den; de hændelser og begivenheder, den oprettede, gør ikke. |
@@ -149,7 +150,7 @@ Formularer lader folk uden for dit team oprette hændelser og vedligeholdelsesh�
 | **Delete Form Domain** | Fjerne en formulars brugerdefinerede domæner. | Projektejer, Projektadministrator og **Edit Form** |
 | **Read Form Domain** | Se en formulars brugerdefinerede domæner, deres DNS-poster og hvor langt hvert er på vejen mod HTTPS. | Alle med **Read Form** |
 
-**En formular, der opretter advarsler, kræver tilladelse til at oprette advarsler.** Alle med dens link kan oprette advarsler, give deres ejere besked og tilkalde deres vagthavende, så for at oprette en formular, der opretter advarsler, gøre en formular til en sådan eller ændre en advarselsformulars spørgsmål, skabeloner eller indstillinger under **Ved indsendelse** kræves der i hvert tilfælde også en tilladelse, der giver lov til at oprette advarsler: Projektejer, Projektadministrator, Projektmedlem, Advarselsadministrator, Advarselsmedlem eller **Create Alert**. Dens navn, link, **Modtager indsendelser**, branding og **IP-tilladelsesliste** kræver alene tilladelserne **Form**. Uden den tilladelse tilbydes **Advarsel** ikke, når du opretter en formular, og den er låst på formularens side **Ved indsendelse**, med et værktøjstip, der nævner tilladelsen; en anmodning, der sendes alligevel, afvises med "Only people who may create alerts can set up a form that creates them." Hændelses- og vedligeholdelsesformularer kræver alene tilladelserne **Form**, som de altid har gjort.
+**At sætte en formular op kræver tilladelse til at oprette det, den opretter.** Alle med en formulars link kan oprette poster i dit projekt, give deres ejere besked og tilkalde vagthavende, så for at oprette en formular, ændre hvad en formular opretter eller ændre en formulars spørgsmål, skabeloner eller indstillinger under **Ved indsendelse** kræves der i hvert tilfælde også tilladelse til at oprette den type post: Projektejer, Projektadministrator eller Projektmedlem, samt Hændelsesadministrator, Hændelsesmedlem eller **Create Incident** for hændelser, Advarselsadministrator, Advarselsmedlem eller **Create Alert** for advarsler, og Vedligeholdelsesadministrator, Vedligeholdelsesmedlem eller **Create Scheduled Maintenance** for vedligeholdelseshændelser. Dens navn, link, **Modtager indsendelser**, branding og **IP-tilladelsesliste** kræver alene tilladelserne **Form**. Uden tilladelse til at oprette en type tilbydes den ikke, når du opretter en formular — og uden tilladelse til nogen af dem er **Opret formular** låst — og på formularens side **Ved indsendelse** er den låst med et værktøjstip, der nævner tilladelsen; en anmodning, der sendes alligevel, afvises med "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." eller "Only people who may create maintenance events can set up a form that creates them."
 
 Indsendelser indeholder det, fremmede har skrevet (navne, e-mailadresser og svar, der måske aldrig når posten), så kun Projektejere og Projektadministratorer ser dem, medmindre du giver **Read Form Submission**. Alle, der kan læse en formular, kan se og dele dens link. Det kræver ingen tilladelse at indsende en formular. Hvordan roller og detaljerede tilladelser spiller sammen, kan du læse om i [Brugere, teams og tilladelser](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ De gamle dashboardsider viderestiller til de nye.
 :::cards
 - [Byg en formular](/docs/forms/building): Spørgsmål, svartyper, tilknyttede felter, brugerdefinerede felter og forhåndsvisningen.
 - [Hvad en indsendelse opretter](/docs/forms/on-submit): Hvordan svarene og indstillingerne under Ved indsendelse bliver til en hændelse eller en vedligeholdelseshændelse.
+- [Opfølgning på en indsendelse](/docs/forms/follow-ups): Den, der sender, følger sin anmodning, skriver til dit team og tilføjer andre.
 - [Deling & sikkerhed](/docs/forms/sharing-and-security): Linket, IP-tilladelseslisten, hastighedsgrænser, captcha og fejlfinding.
 - [Opret en hændelse](/docs/incidents/declaring-incidents): De andre måder at oprette hændelser på.
 :::

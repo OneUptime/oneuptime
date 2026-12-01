@@ -8,7 +8,12 @@ import {
   ConnectorFieldChoice,
   ConnectorFieldChoicesReport,
 } from "../../Types/SecurityEvent/Connectors/ConnectorFieldChoices";
-import { getSecurityEventConnectorTitle } from "../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
+import {
+  PUSHED_ALERTS_NOTHING_TO_POLL,
+  areSecurityEventConnectorAlertsPushed,
+  getSecurityEventConnectorTitle,
+} from "../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
+import { SecurityEventConnectionRunOptions } from "../../Types/SecurityEvent/Connectors/SecurityEventConnectionDiagnostics";
 import UserMiddleware from "../Middleware/UserAuthorization";
 import SecurityEventConnectionService, {
   Service as SecurityEventConnectionServiceType,
@@ -19,6 +24,7 @@ import {
   NextFunction,
 } from "../Utils/Express";
 import Response from "../Utils/Response";
+import CrowdSecOwnAddressBans from "../Utils/SecurityEvent/Connectors/CrowdSec/CrowdSecOwnAddressBans";
 import SecurityEventConnectionRunExecutor from "../Utils/SecurityEvent/Connectors/SecurityEventConnectionRunExecutor";
 import SecurityEventConnectionTester, {
   CONNECTION_TEST_REQUEST_TIMEOUT_IN_MS,
@@ -40,6 +46,10 @@ import OneUptimeDate from "../../Types/Date";
 // Who may turn blocking on and off: whoever may change the connection.
 export const BLOCKING_REFUSED_MESSAGE: string =
   "Project Owners, Project Admins and Security Admins can turn blocking on and off.";
+
+// Who may lift CrowdSec's ban of the project's own address through a connection (#11519).
+export const LIFT_CROWDSEC_BAN_REFUSED_MESSAGE: string =
+  "Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host.";
 
 // What the blocking route does (`/:connectionId/blocking/:action`).
 export const BLOCKING_ACTIONS: ReadonlyArray<string> = [
@@ -72,6 +82,61 @@ export default class SecurityEventConnectionAPI extends BaseAPI<
       new this.entityType().getCrudApiPath()?.toString() || "";
 
     /*
+     * Lift CrowdSec's ban of one of the project's own addresses through
+     * the connection (#11519), as the case of that ban offers it in its
+     * Response Plan. Body: { value, securityCaseId? }. It changes CrowdSec,
+     * so it takes what changing the connection takes, and the connection's
+     * own leave to change CrowdSec (Block addresses with CrowdSec); the
+     * case, when named, says it was done. Answers how many decisions ended.
+     */
+    this.router.post(
+      `${basePath}/:connectionId/crowdsec/lift-ban`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.SecurityEvents),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+          CommonAPI.assertPermittedInProject({
+            databaseProps: props,
+            allowedPermissions:
+              new SecurityEventConnection().getUpdatePermissions(),
+            errorMessage: LIFT_CROWDSEC_BAN_REFUSED_MESSAGE,
+          });
+
+          const connectionId: string | undefined = req.params["connectionId"];
+
+          if (!connectionId || !ObjectID.isValidUUID(connectionId)) {
+            throw new BadDataException("A valid connection ID is required.");
+          }
+
+          const body: JSONObject = SecurityEventConnectionAPI.readBody(req);
+          const caseId: JSONValue | undefined = body["securityCaseId"];
+
+          const lifted: { ended: number } = await CrowdSecOwnAddressBans.lift({
+            projectId,
+            connectionId: new ObjectID(connectionId),
+            value: typeof body["value"] === "string" ? body["value"] : "",
+            securityCaseId:
+              typeof caseId === "string" && ObjectID.isValidUUID(caseId)
+                ? new ObjectID(caseId)
+                : undefined,
+            userId: props.userId,
+          });
+
+          return Response.sendJsonObjectResponse(req, res, {
+            ended: lifted.ended,
+          });
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
+    /*
      * Queue an operation (test, poll, preview, backfill) for the worker.
      * Same gate as editing the connection: whoever may configure it may
      * operate it.
@@ -98,7 +163,7 @@ export default class SecurityEventConnectionAPI extends BaseAPI<
           const connection: SecurityEventConnection | null =
             await this.service.findOneBy({
               query: { _id: connectionId, projectId },
-              select: { _id: true, projectId: true },
+              select: { _id: true, projectId: true, provider: true },
               props,
             });
           CommonAPI.assertResourceBelongsToProject({
@@ -106,13 +171,22 @@ export default class SecurityEventConnectionAPI extends BaseAPI<
             projectId,
           });
 
+          const options: SecurityEventConnectionRunOptions =
+            SecurityEventConnectionRunExecutor.validateOptions(req.body);
+
+          // A product that sends its alerts (CrowdSec, #11158) has nothing to poll.
+          if (
+            options.type !== "test" &&
+            areSecurityEventConnectorAlertsPushed(connection?.provider)
+          ) {
+            throw new BadDataException(PUSHED_ALERTS_NOTHING_TO_POLL);
+          }
+
           const runId: ObjectID =
             await SecurityEventConnectionRunExecutor.enqueue({
               projectId,
               connectionId: new ObjectID(connectionId),
-              options: SecurityEventConnectionRunExecutor.validateOptions(
-                req.body,
-              ),
+              options,
               requestedByUserId: props.userId,
             });
 

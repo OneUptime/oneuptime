@@ -17,11 +17,14 @@ import {
   ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME,
   ADD_TO_ON_CALL_POLICY_TOOL_NAME,
   AI_SETUP_ACTION_TOOL_NAMES,
+  APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
   INVITE_PEOPLE_TOOL_NAME,
   PUBLISH_STATUS_PAGE_TOOL_NAME,
   SET_HOW_TO_REACH_ME_TOOL_NAME,
+  SET_UP_MONITOR_TOOL_NAME,
   SET_UP_PAGING_TOOL_NAME,
   SET_UP_SERVICE_MONITOR_TOOL_NAME,
+  SET_UP_SLO_TOOL_NAME,
   SET_UP_WEBSITE_MONITORING_TOOL_NAME,
   WHO_IS_TOLD_TOOL_NAME,
 } from "../../../../../Types/AI/AISetupActions";
@@ -150,16 +153,22 @@ describe("every tool belongs to its products, or to none", () => {
       ProductKey.Monitors,
       ProductKey.Services,
     ]);
+    // Expanded monitor setup and SLO setup (#11669).
+    expect(getToolProducts(SET_UP_MONITOR_TOOL_NAME)).toEqual([
+      ProductKey.Monitors,
+    ]);
+    expect(getToolProducts(SET_UP_SLO_TOOL_NAME)).toEqual([ProductKey.Slos]);
 
     /*
-     * Two of no one product, as their own routes are
+     * Three of no one product, as their own routes are
      * (ProductCustomRoutesGuard): the project's people, always on (#7242),
-     * and how pages reach a person, which incidents, alerts and on-call
-     * all use (#7454).
+     * how pages reach a person (#7454), and Setup Health fixes spanning
+     * project notifications and on-call rules (#11669).
      */
     const OF_NO_PRODUCT: Array<string> = [
       INVITE_PEOPLE_TOOL_NAME,
       SET_HOW_TO_REACH_ME_TOOL_NAME,
+      APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
     ];
 
     for (const name of OF_NO_PRODUCT) {

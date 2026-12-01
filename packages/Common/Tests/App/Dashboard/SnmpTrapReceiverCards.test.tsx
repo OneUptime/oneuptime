@@ -46,16 +46,29 @@ import {
   SNMP_TRAPS_REFUSED_TITLE,
   SNMP_TRAPS_TURNED_OFF,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Probe/SnmpTrapReceiverCopy";
+import {
+  DNS_NAMED_ACME_PROJECT_ID,
+  DNS_NAMED_DEVICES,
+  DnsNamedDevice,
+  DnsNamedDeviceKey,
+  dnsNamedProbeReport,
+  refusedDnsNamedTraps,
+} from "../../Helpers/Snmp/DnsNamedDeviceSnmpV3Traps";
 import GlobalProbeSnmpTrapReport from "../../../Models/DatabaseModels/GlobalProbeSnmpTrapReport";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import Probe from "../../../Models/DatabaseModels/Probe";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../Types/ObjectID";
 import {
   SnmpTrapReceiverReport,
   SnmpTrapRefusal,
   SnmpTrapRefusalReason,
 } from "../../../Types/Probe/SnmpTrapReceiver";
+import SnmpTrapRefusalShares, {
+  SnmpTrapRefusalShareDevice,
+} from "../../../Types/Probe/SnmpTrapRefusalShares";
+import type { Mock } from "jest-mock";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -95,6 +108,8 @@ const PROBE_ID: ObjectID = new ObjectID("30000000-0000-4000-8000-000000000001");
 const DEVICE_ID: ObjectID = new ObjectID(
   "40000000-0000-4000-8000-000000000001",
 );
+// Another device of the project, on the same probe.
+const OTHER_DEVICE_ID: string = "40000000-0000-4000-8000-000000000002";
 
 const ENGINE_ID: string = "8000B98380A1B2C3D4E5F60718293A4B";
 
@@ -691,6 +706,80 @@ describe("a device's refused SNMPv3 traps", () => {
     ).toHaveTextContent("12 SNMPv3 traps from this device were refused");
   });
 
+  test("a device added by its DNS name alone says the refusals OneUptime found came from it, though the page resolves no name (#11406)", async () => {
+    device = { hostname: "san-switch-01.example.com", hasProbe: true };
+    report = {
+      ...listening(),
+      refusals: [
+        // From the address its name resolves to, which OneUptime matched it by.
+        refusal({
+          sourceAddress: "10.20.0.40",
+          userName: "san-switch-01",
+          count: 4,
+          deviceIds: [DEVICE_ID.toString()],
+        }),
+        // Another device's, at its own address.
+        refusal({
+          sourceAddress: "10.20.0.41",
+          userName: "neighbour",
+          count: 9,
+          deviceIds: [OTHER_DEVICE_ID],
+        }),
+        // An address nobody has.
+        refusal({ sourceAddress: "10.20.0.99", userName: "scanner" }),
+      ],
+    };
+
+    await renderDevicePage();
+    const banner: HTMLElement = await screen.findByTestId(
+      "device-snmp-trap-refusals",
+    );
+
+    expect(banner).toHaveTextContent(
+      "4 SNMPv3 traps from this device were refused",
+    );
+
+    const refused: Array<HTMLElement> =
+      within(banner).getAllByTestId("snmp-trap-refusal");
+
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toHaveTextContent("from 10.20.0.40 failed");
+    expect(refused[0]).toHaveTextContent("unknown user “san-switch-01”");
+    expect(banner).not.toHaveTextContent("10.20.0.41");
+    expect(banner).not.toHaveTextContent("neighbour");
+    expect(banner).not.toHaveTextContent("scanner");
+  });
+
+  test("a DNS-named device that also sends from an Other Address says both, each once", async () => {
+    device = {
+      hostname: "san-switch-01.example.com",
+      otherAddresses: "10.20.0.5",
+      hasProbe: true,
+    };
+    report = {
+      ...listening(),
+      refusals: [
+        refusal({ deviceIds: [DEVICE_ID.toString()] }),
+        refusal({
+          sourceAddress: "10.20.0.40",
+          userName: "san-switch-01",
+          count: 4,
+          deviceIds: [DEVICE_ID.toString()],
+        }),
+      ],
+    };
+
+    await renderDevicePage();
+    const banner: HTMLElement = await screen.findByTestId(
+      "device-snmp-trap-refusals",
+    );
+
+    expect(within(banner).getAllByTestId("snmp-trap-refusal")).toHaveLength(2);
+    expect(banner).toHaveTextContent(
+      "16 SNMPv3 traps from this device were refused",
+    );
+  });
+
   test.each([
     [
       "none of its addresses was refused",
@@ -865,6 +954,66 @@ describe("a device on a global probe's refused SNMPv3 traps", () => {
     expect(refused[1]).toHaveTextContent("from 10.20.0.12 failed");
     expect(banner).not.toHaveTextContent("10.20.0.9");
     expect(banner).not.toHaveTextContent("fabric-monitor");
+  });
+
+  test("a device added by its DNS name says the refusals of its project's share that name it (#11406)", async () => {
+    device = {
+      hostname: "san-switch-01.example.com",
+      hasProbe: true,
+      isGlobalProbe: true,
+    };
+    share = [
+      refusal({
+        sourceAddress: "10.20.0.40",
+        userName: "san-switch-01",
+        count: 6,
+        deviceIds: [DEVICE_ID.toString()],
+      }),
+      refusal({
+        sourceAddress: "10.20.0.41",
+        userName: "neighbour",
+        deviceIds: [OTHER_DEVICE_ID],
+      }),
+    ];
+
+    await renderDevicePage();
+    const banner: HTMLElement = await screen.findByTestId(
+      "device-snmp-trap-refusals",
+    );
+
+    expect(banner).toHaveTextContent(
+      "6 SNMPv3 traps from this device were refused",
+    );
+    expect(within(banner).getAllByTestId("snmp-trap-refusal")).toHaveLength(1);
+    expect(banner).toHaveTextContent("from 10.20.0.40 failed");
+    expect(banner).not.toHaveTextContent("neighbour");
+  });
+
+  test("a device the probe's row names is never shown off it: only its project's share counts (#11406)", async () => {
+    device = {
+      hostname: "san-switch-01.example.com",
+      hasProbe: true,
+      isGlobalProbe: true,
+    };
+    // A row that somehow names the device: never read for a global probe.
+    report = {
+      ...listening(),
+      refusals: [
+        refusal({
+          sourceAddress: "10.20.0.40",
+          deviceIds: [DEVICE_ID.toString()],
+        }),
+      ],
+    };
+    share = [];
+
+    const container: HTMLElement = await renderDevicePage();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container).toBeEmptyDOMElement();
   });
 
   test("an inform sent to another engine ID says the global probe's engine ID, to copy", async () => {
@@ -1116,5 +1265,404 @@ describe("a device's probe's SNMPv3 engine ID, on its Logs page", () => {
     expect(
       within(block).getByTestId("device-probe-snmp-engine-id-value"),
     ).toHaveAttribute("dir", "ltr");
+  });
+});
+
+/*
+ * THE DEVICES EACH REFUSED TRAP CAME FROM, ON THE PROBE'S CARD (#11557).
+ *
+ * Acme's own probe refused the five SNMPv3 traps Net-SNMP 5.9.4 sent from
+ * Acme's devices and others (Common/Tests/Helpers/Snmp/DnsNamedDeviceSnmpV3Traps;
+ * the probe's SnmpTrapReceiverDnsNamedDevices refuses the same datagrams),
+ * and OneUptime kept each refusal with the devices it came from, as the
+ * server does (SnmpTrapRefusalShares.attributeToDevices): Acme's core switch
+ * and edge firewall by the addresses their DNS names resolve to, its branch
+ * router by the address typed in, its lab switch by its DNS name. The card
+ * names them, each linked to its page, for a reader who may read them, and
+ * only those that reader may read: a probe's readers are not all its
+ * devices' readers.
+ */
+describe("a probe's SNMP Traps card names the devices each refusal came from", () => {
+  const ACME_DEVICE_KEYS: Array<DnsNamedDeviceKey> = [
+    "acmeCore",
+    "acmeEdge",
+    "acmeBranch",
+    "acmeLab",
+  ];
+
+  // What the server kept: the probe's refusals, named by Acme's devices.
+  function keptReport(): SnmpTrapReceiverReport {
+    return {
+      ...dnsNamedProbeReport(),
+      refusals: SnmpTrapRefusalShares.attributeToDevices({
+        refusals: refusedDnsNamedTraps(),
+        devices: ACME_DEVICE_KEYS.map(
+          (key: DnsNamedDeviceKey): SnmpTrapRefusalShareDevice => {
+            const known: DnsNamedDevice = DNS_NAMED_DEVICES[key];
+
+            return {
+              id: known.id,
+              projectId: known.projectId,
+              addresses:
+                known.resolvesTo.length > 0
+                  ? known.resolvesTo
+                  : [known.hostname],
+            };
+          },
+        ),
+      }),
+    };
+  }
+
+  // The devices this reader may read, as the list read returns them.
+  let readableIds: Set<string>;
+  let namesError: Error | null;
+
+  function namesAsked(): Array<{ ids: Array<string>; select: unknown }> {
+    return (ModelAPI.getList as unknown as Mock).mock.calls
+      .map((call: Array<unknown>) => {
+        return call[0] as {
+          modelType: unknown;
+          query: { _id: Includes };
+          select: unknown;
+        };
+      })
+      .filter((data: { modelType: unknown }): boolean => {
+        return data.modelType === NetworkDevice;
+      })
+      .map((data: { query: { _id: Includes }; select: unknown }) => {
+        return {
+          ids: (data.query._id.values as Array<ObjectID>)
+            .map((id: ObjectID): string => {
+              return id.toString();
+            })
+            .sort(),
+          select: data.select,
+        };
+      });
+  }
+
+  function mayReadDevices(isAllowed: boolean): void {
+    jest.spyOn(PermissionGate, "hasPermissionSnapshot").mockReturnValue(true);
+    jest.spyOn(PermissionGate, "canReadColumn").mockReturnValue(true);
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: isAllowed,
+    } as never);
+  }
+
+  function rowFrom(address: string): HTMLElement {
+    const row: HTMLElement | undefined = rows().find(
+      (candidate: HTMLElement): boolean => {
+        return (candidate.textContent || "").includes(` ${address} `);
+      },
+    );
+
+    expect(row).toBeDefined();
+    return row!;
+  }
+
+  function namesIn(row: HTMLElement): Array<string> {
+    return within(row)
+      .queryAllByTestId("snmp-trap-refusal-device")
+      .map((link: HTMLElement): string => {
+        return link.textContent || "";
+      });
+  }
+
+  beforeEach(() => {
+    report = keptReport();
+    readableIds = new Set(
+      ACME_DEVICE_KEYS.map((key: DnsNamedDeviceKey): string => {
+        return DNS_NAMED_DEVICES[key].id;
+      }),
+    );
+    namesError = null;
+
+    jest.spyOn(ModelAPI, "getList").mockImplementation(((data: {
+      modelType: unknown;
+      query: { _id: Includes };
+    }): Promise<unknown> => {
+      if (data.modelType !== NetworkDevice) {
+        return Promise.reject(new Error("not asked for in these tests"));
+      }
+
+      if (namesError) {
+        return Promise.reject(namesError);
+      }
+
+      const asked: Array<string> = (
+        data.query._id.values as Array<ObjectID>
+      ).map((id: ObjectID): string => {
+        return id.toString();
+      });
+
+      const rowsRead: Array<NetworkDevice> = Object.values(DNS_NAMED_DEVICES)
+        .filter((known: DnsNamedDevice): boolean => {
+          return asked.includes(known.id) && readableIds.has(known.id);
+        })
+        .map((known: DnsNamedDevice): NetworkDevice => {
+          const item: NetworkDevice = new NetworkDevice();
+          item._id = known.id;
+          item.name = known.name;
+          return item;
+        });
+
+      return Promise.resolve({
+        data: rowsRead,
+        count: rowsRead.length,
+        skip: 0,
+        limit: asked.length,
+      });
+    }) as never);
+  });
+
+  test("the server kept each refusal with the devices it came from, as the card reads them", () => {
+    const kept: SnmpTrapReceiverReport = keptReport();
+
+    expect(
+      kept.refusals
+        .map((one: SnmpTrapRefusal): [string, Array<string> | undefined] => {
+          return [one.sourceAddress, one.deviceIds];
+        })
+        .sort(),
+    ).toEqual([
+      ["127.0.11.10", [DNS_NAMED_DEVICES.acmeLab.id]],
+      ["127.0.11.6", [DNS_NAMED_DEVICES.acmeCore.id]],
+      ["127.0.11.7", [DNS_NAMED_DEVICES.acmeEdge.id]],
+      // Globex's switch's address: no device of Acme's has it.
+      ["127.0.11.8", undefined],
+      ["127.0.11.9", [DNS_NAMED_DEVICES.acmeBranch.id]],
+    ]);
+  });
+
+  test("a reader who may read devices: each refusal names its device, linked to its page, and the names are read once, of exactly those devices", async () => {
+    mayReadDevices(true);
+    await renderProbeCard();
+    await findCardBody("probe-snmp-traps");
+
+    expect(namesIn(rowFrom("127.0.11.6"))).toEqual(["acme core switch"]);
+    expect(namesIn(rowFrom("127.0.11.7"))).toEqual(["acme edge firewall"]);
+    expect(namesIn(rowFrom("127.0.11.9"))).toEqual(["acme branch router"]);
+    expect(namesIn(rowFrom("127.0.11.10"))).toEqual(["acme lab switch"]);
+
+    expect(
+      within(rowFrom("127.0.11.6")).getByTestId("snmp-trap-refusal-devices"),
+    ).toHaveTextContent("Device: acme core switch");
+
+    // Each name opens its device's page.
+    const link: HTMLElement = within(rowFrom("127.0.11.6")).getByTestId(
+      "snmp-trap-refusal-device",
+    );
+    expect(link.closest("a")?.getAttribute("href") || "").toContain(
+      DNS_NAMED_DEVICES.acmeCore.id,
+    );
+
+    expect(namesAsked()).toEqual([
+      {
+        ids: ACME_DEVICE_KEYS.map((key: DnsNamedDeviceKey): string => {
+          return DNS_NAMED_DEVICES[key].id;
+        }).sort(),
+        select: { _id: true, name: true },
+      },
+    ]);
+  });
+
+  test("a refusal no device sent names none, and reads as it did", async () => {
+    mayReadDevices(true);
+    await renderProbeCard();
+    await findCardBody("probe-snmp-traps");
+
+    const row: HTMLElement = rowFrom("127.0.11.8");
+
+    expect(
+      within(row).queryByTestId("snmp-trap-refusal-devices"),
+    ).not.toBeInTheDocument();
+    expect(row).toHaveTextContent(
+      "1 SNMPv3 trap from 127.0.11.8 failed: unknown user “globex-dist”",
+    );
+  });
+
+  test("a reader who may not read devices sees the list as it was, and no device is asked for", async () => {
+    mayReadDevices(false);
+    await renderProbeCard();
+    await findCardBody("probe-snmp-traps");
+
+    expect(rows()).toHaveLength(5);
+    expect(
+      screen.queryByTestId("snmp-trap-refusal-devices"),
+    ).not.toBeInTheDocument();
+    expect(namesAsked()).toEqual([]);
+    expect(rowFrom("127.0.11.6")).toHaveTextContent(
+      "1 SNMPv3 trap from 127.0.11.6 failed: unknown user “acme-core”",
+    );
+  });
+
+  test("a reader who may read some of the devices sees those only: the others are neither named nor counted", async () => {
+    mayReadDevices(true);
+    readableIds = new Set([DNS_NAMED_DEVICES.acmeCore.id]);
+    await renderProbeCard();
+    await findCardBody("probe-snmp-traps");
+
+    expect(namesIn(rowFrom("127.0.11.6"))).toEqual(["acme core switch"]);
+
+    for (const address of ["127.0.11.7", "127.0.11.9", "127.0.11.10"]) {
+      expect(
+        within(rowFrom(address)).queryByTestId("snmp-trap-refusal-devices"),
+      ).not.toBeInTheDocument();
+    }
+
+    expect(
+      screen.queryByTestId("snmp-trap-refusal-more-devices"),
+    ).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("acme edge firewall");
+  });
+
+  test("a read of the names that fails leaves the list as it was, and says nothing of it", async () => {
+    mayReadDevices(true);
+    namesError = new Error("names not read");
+    await renderProbeCard();
+    await findCardBody("probe-snmp-traps");
+
+    expect(rows()).toHaveLength(5);
+    expect(
+      screen.queryByTestId("snmp-trap-refusal-devices"),
+    ).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("names not read");
+  });
+
+  test("a device the read was not asked for is never named: nothing but the report's own devices", async () => {
+    mayReadDevices(true);
+    (ModelAPI.getList as unknown as Mock).mockImplementation(
+      ((): Promise<unknown> => {
+        const foreign: NetworkDevice = new NetworkDevice();
+        foreign._id = DNS_NAMED_DEVICES.globexDist.id;
+        foreign.name = DNS_NAMED_DEVICES.globexDist.name;
+
+        return Promise.resolve({
+          data: [foreign],
+          count: 1,
+          skip: 0,
+          limit: 4,
+        });
+      }) as never,
+    );
+
+    await renderProbeCard();
+    await findCardBody("probe-snmp-traps");
+
+    expect(
+      screen.queryByTestId("snmp-trap-refusal-devices"),
+    ).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(
+      DNS_NAMED_DEVICES.globexDist.name,
+    );
+  });
+
+  test("devices that send from one address: three named, by name, and the rest counted", async () => {
+    mayReadDevices(true);
+
+    const blades: Array<DnsNamedDevice> = [5, 3, 1, 4, 2].map(
+      (blade: number): DnsNamedDevice => {
+        return {
+          id: `11557000-0000-4000-8000-00000000000${blade}`,
+          projectId: DNS_NAMED_ACME_PROJECT_ID,
+          name: `chassis 7 blade ${blade}`,
+          hostname: "127.0.11.6",
+          resolvesTo: [],
+        };
+      },
+    );
+
+    report = {
+      ...keptReport(),
+      refusals: [
+        {
+          ...refusedDnsNamedTraps()[0]!,
+          deviceIds: blades.map((blade: DnsNamedDevice): string => {
+            return blade.id;
+          }),
+        },
+      ],
+    };
+    readableIds = new Set(
+      blades.map((blade: DnsNamedDevice): string => {
+        return blade.id;
+      }),
+    );
+    (ModelAPI.getList as unknown as Mock).mockImplementation(
+      ((): Promise<unknown> => {
+        const read: Array<NetworkDevice> = blades.map(
+          (blade: DnsNamedDevice): NetworkDevice => {
+            const item: NetworkDevice = new NetworkDevice();
+            item._id = blade.id;
+            item.name = blade.name;
+            return item;
+          },
+        );
+
+        return Promise.resolve({
+          data: read,
+          count: read.length,
+          skip: 0,
+          limit: 5,
+        });
+      }) as never,
+    );
+
+    await renderProbeCard();
+    await findCardBody("probe-snmp-traps");
+
+    const [row] = rows();
+
+    expect(namesIn(row!)).toEqual([
+      "chassis 7 blade 1",
+      "chassis 7 blade 2",
+      "chassis 7 blade 3",
+    ]);
+    expect(
+      within(row!).getByTestId("snmp-trap-refusal-devices"),
+    ).toHaveTextContent(
+      "Devices: chassis 7 blade 1, chassis 7 blade 2, chassis 7 blade 3, and 2 more devices",
+    );
+  });
+
+  test("a device's own pages name no devices: the banner is the device's own", async () => {
+    mayReadDevices(true);
+    device = { hostname: "core-sw-01.acme.example", hasProbe: true };
+    jest
+      .spyOn(ModelAPI, "getItem")
+      .mockImplementation(((): Promise<unknown> => {
+        const probe: Probe = new Probe();
+        probe._id = PROBE_ID.toString();
+        probe.snmpTrapReceiver = keptReport();
+
+        const item: NetworkDevice = new NetworkDevice();
+        item._id = DNS_NAMED_DEVICES.acmeCore.id;
+        item.hostname = DNS_NAMED_DEVICES.acmeCore.hostname;
+        item.probeId = PROBE_ID;
+        item.probe = probe;
+
+        return Promise.resolve(item);
+      }) as never);
+
+    render(
+      <MemoryRouter>
+        <DeviceSnmpTrapRefusals
+          modelId={new ObjectID(DNS_NAMED_DEVICES.acmeCore.id)}
+        />
+      </MemoryRouter>,
+    );
+
+    const banner: HTMLElement = await screen.findByTestId(
+      "device-snmp-trap-refusals",
+    );
+
+    expect(banner).toHaveTextContent(
+      "1 SNMPv3 trap from 127.0.11.6 failed: unknown user “acme-core”",
+    );
+    expect(
+      within(banner).queryByTestId("snmp-trap-refusal-devices"),
+    ).not.toBeInTheDocument();
+    expect(namesAsked()).toEqual([]);
   });
 });

@@ -31,7 +31,7 @@ La carte **Ce que crée chaque soumission** contient le choix que vous avez fait
 - **Alerte** — chaque soumission crée une alerte, pour que ses propriétaires soient prévenus sans qu'un incident soit déclaré. Utilisez-le pour les avertissements et les points à vérifier.
 - **Maintenance planifiée** — chaque soumission planifie un événement de maintenance. Utilisez-le pour les demandes de changement et de maintenance.
 
-L'option **Alerte** n'est proposée qu'aux personnes qui peuvent créer des alertes : voir [Autorisations](/docs/forms/index#autorisations). Choisir une autre option demande une confirmation, car le formulaire change avec elle :
+Chaque choix n'est proposé qu'aux personnes qui peuvent créer ce type d'élément : voir [Autorisations](/docs/forms/index#autorisations). Choisir une autre option demande une confirmation, car le formulaire change avec elle :
 
 - Le titre, la description et les étiquettes restent liés : chaque type d'enregistrement les a. Entre un incident et un événement de maintenance, les moniteurs restent liés aussi. Une alerte a ses propres gravités et un seul moniteur ; une question de gravité ou de moniteurs ne garde donc pas son lien vers ou depuis une alerte.
 - Toute autre question liée — une gravité, un choix de moniteur ou de page de statut, un champ personnalisé de l'ancien type — devient une question propre au formulaire, avec le même libellé, dont la réponse est listée sur la note privée.
@@ -201,5 +201,6 @@ Une question de fichiers garde dans le navigateur les fichiers que choisit la pe
 - [Créer un formulaire](/docs/forms/building): Les questions qui remplissent ces champs, les questions masquées et les modèles.
 - [Paramètres et automatisation des incidents](/docs/incidents/settings): Modèles d'incident et champs personnalisés.
 - [Notes, propriétaires et fil d'incident](/docs/incidents/notes-owners-and-feed): Notes privées, notes publiques et propriétaires.
+- [Suivre une soumission](/docs/forms/follow-ups): Les personnes qui envoient suivent leur demande, écrivent à votre équipe et ajoutent d'autres personnes.
 - [Partage et sécurité](/docs/forms/sharing-and-security): Qui peut soumettre, et à quelle fréquence.
 :::

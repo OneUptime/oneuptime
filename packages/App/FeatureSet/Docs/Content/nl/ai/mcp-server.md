@@ -41,7 +41,7 @@ De server is stateless: hij geeft geen sessie-id's uit en elk verzoek staat op z
 - **Gepland onderhoud**: onderhoudsgebeurtenissen aanmaken en beheren.
 - **Telemetrie**: logs, metrieken, traces, uitzonderingen, monitorlogs, beveiligingsgebeurtenissen en meer opvragen, alleen lezen.
 
-Er zijn tools om aan te maken, op te halen, op te sommen, bij te werken, te verwijderen en te tellen voor 60 soorten records, tools om op te sommen en te tellen voor 9 soorten telemetrie, en tools speciaal voor incidentrespons. Een soort record zonder veld dat je na het aanmaken kunt wijzigen, zoals de koppeling van een incident aan een waarschuwing, heeft geen tool om bij te werken. Alleen-lezen-tools hebben `readOnlyHint` en elke tool die iets wijzigt heeft `destructiveHint`, zodat een client alleen-lezen-aanroepen zelf kan uitvoeren en je vóór elke wijziging iets kan vragen. `openWorldHint` markeert de tools die verder reiken dan je project: de tools voor openbare statuspagina's; de wijzigingen die op een statuspagina worden getoond en naar de abonnees ervan worden gestuurd, zoals een nieuw incident, een wijziging van de toestand ervan of een openbare notitie; uitnodigingen, die worden gemaild naar mensen die nog niet in je project hoeven te zitten; en de tools die een monitor, een datastore of een BI-tool aanmaken of wijzigen, omdat OneUptime daarna het adres benadert dat je opgeeft. Een mislukte toolaanroep komt terug als toolresultaat (`isError: true`) met een `statusCode`, de details en een suggestie, niet als MCP-protocolfout, zodat de agent de fout kan lezen en zichzelf kan corrigeren.
+Er zijn tools om aan te maken, op te halen, op te sommen, bij te werken, te verwijderen en te tellen voor 66 soorten records, tools om op te sommen en te tellen voor 9 soorten telemetrie, en tools speciaal voor incidentrespons. Een soort record zonder veld dat je na het aanmaken kunt wijzigen, zoals de koppeling van een incident aan een waarschuwing, heeft geen tool om bij te werken. Alleen-lezen-tools hebben `readOnlyHint` en elke tool die iets wijzigt heeft `destructiveHint`, zodat een client alleen-lezen-aanroepen zelf kan uitvoeren en je vóór elke wijziging iets kan vragen. `openWorldHint` markeert de tools die verder reiken dan je project: de tools voor openbare statuspagina's; de wijzigingen die op een statuspagina worden getoond en naar de abonnees ervan worden gestuurd, zoals een nieuw incident, een wijziging van de toestand ervan of een openbare notitie; uitnodigingen, die worden gemaild naar mensen die nog niet in je project hoeven te zitten; en de tools die een monitor, een datastore of een BI-tool aanmaken of wijzigen, omdat OneUptime daarna het adres benadert dat je opgeeft. Een mislukte toolaanroep komt terug als toolresultaat (`isError: true`) met een `statusCode`, de details en een suggestie, niet als MCP-protocolfout, zodat de agent de fout kan lezen en zichzelf kan corrigeren. Standaard geeft `tools/list` de geselecteerde `core`-toolset terug (minder dan 60 tools) zodat IDE-clients binnen hun toollimiet blijven; voeg `?toolsets=core,incidents,monitors,telemetry` of `?toolsets=all` toe om te kiezen welke toolgroepen worden getoond. Datum- en kleurvelden accepteren naast getypeerde objecten ook gewone ISO-8601-tekenreeksen (`"2026-07-04T00:00:00Z"`) en hex-kleuren (`"#ff0000"`).
 
 ## Voordat je begint
 
@@ -88,7 +88,7 @@ Voeg dit toe aan je MCP-configuratie (zie [VS Code met GitHub Copilot](#vs-code-
 
 Elke andere client die MCP-autorisatie ondersteunt, werkt op dezelfde manier: geef hem het adres en hij ontdekt de rest zelf. Zie [Aanmelden (OAuth 2.1)](#aanmelden-oauth-21) voor het protocol.
 
-Het dashboard heeft deze stappen ook, met het adres van je instantie al ingevuld: **Projectinstellingen → AI → MCP-server**. En vanuit elke resource (een monitor, een incident, een statuspagina enzovoort) klap je **Ontwikkelaars** uit in het zijmenu en kies je **AI-assistenten**: die pagina stelt ook prompts voor die de resource en de ID ervan noemen, zodat de assistent hem meteen vindt. Voor een resource waarvoor de MCP-server nog geen tools heeft, zoals een workflow, laat de pagina zien hoe een assistent die opdrachten kan uitvoeren er in plaats daarvan via de REST API mee kan werken.
+Het dashboard heeft deze stappen ook, met het adres van je instantie al ingevuld: **Projectinstellingen → AI → MCP-server**. En vanuit elke resource (een monitor, een incident, een statuspagina enzovoort) klap je **Ontwikkelaars** uit in het zijmenu en kies je **AI-assistenten**: die pagina stelt ook prompts voor die de resource en de ID ervan noemen, zodat de assistent hem meteen vindt. Voor een resource waarvoor de MCP-server nog geen tools heeft, zoals een monitorgroep, laat de pagina zien hoe een assistent die opdrachten kan uitvoeren er in plaats daarvan via de REST API mee kan werken.
 
 ## Aanmelden met OneUptime
 
@@ -251,6 +251,8 @@ Zonder API-sleutel of aanmelding kan een client de openbare tools gebruiken:
 - **`oneuptime_help`**: hulp en uitleg over de MCP-tools van OneUptime
 - **`oneuptime_list_resources`**: de resources en wat je met elk kunt doen
 - **`oneuptime_describe_resource`**: de velden van een resource en hoe je erop filtert, sorteert en selecteert
+- **`search_docs`**: zoek in de ingebouwde documentatie van OneUptime
+- **`read_docs`**: lees een documentatiepagina volledig in Markdown
 - **`get_public_status_page_overview`**: het overzicht van een openbare statuspagina
 - **`get_public_status_page_incidents`**: de incidenten van een openbare statuspagina
 - **`get_public_status_page_scheduled_maintenance`**: de onderhoudsgebeurtenissen ervan
@@ -269,7 +271,7 @@ De tools voor openbare statuspagina's nemen de ID van een statuspagina (een UUID
 }
 ```
 
-De eigenaren van een statuspagina kunnen MCP-toegang voor die pagina uitzetten: open op de statuspagina **MCP** in de sectie **Geavanceerd** van het zijmenu en zet **MCP-server inschakelen** uit. De schakelaar slaat op zodra hij wordt omgezet. MCP-toegang staat standaard aan. Zolang die uit staat, geven de vier tools `get_public_status_page_*` een fout voor die statuspagina; de website van de statuspagina, de RSS-feed en de openbare JSON-API ervan worden niet geraakt, en de statuspaginatools die aanmelding vereisen (`get_status_page`, `list_status_pages` enzovoort) blijven werken voor het eigen project van de pagina.
+De eigenaren van een statuspagina kunnen MCP-toegang voor die pagina uitzetten: open op de statuspagina **Delen & rapporten** in de sectie **Geavanceerd** van het zijmenu, open het tabblad **MCP** en zet **MCP-server inschakelen** uit. De schakelaar slaat op zodra hij wordt omgezet. MCP-toegang staat standaard aan. Zolang die uit staat, geven de vier tools `get_public_status_page_*` een fout voor die statuspagina; de website van de statuspagina, de RSS-feed en de openbare JSON-API ervan worden niet geraakt, en de statuspaginatools die aanmelding vereisen (`get_status_page`, `list_status_pages` enzovoort) blijven werken voor het eigen project van de pagina.
 
 ### Aanmelden (OAuth 2.1)
 
@@ -336,6 +338,8 @@ Naast de tools voor elk soort record heeft de server tools speciaal voor het rea
 Een typische lus: `list_incidents` → `acknowledge_incident` → onderzoeken met `list_logs` → `add_incident_note` (openbaar) → `resolve_incident`.
 
 De tool **`oneuptime_whoami`** geeft het project terug waartoe je inloggegevens behoren (de ID en de naam). Voor een client die zich heeft aangemeld, zegt hij ook als wie hij is aangemeld en of hij wijzigingen mag aanbrengen. Het is een goede eerste aanroep voor een agent om zich te oriënteren, en omdat aanmaaktools `projectId` uit de inloggegevens halen, hoeft de agent nooit een project-ID mee te geven.
+
+De tool **`get_setup_health`** controleert wat er in het project verkeerd is geconfigureerd of ontbreekt (monitors zonder oproepbeleid, niet-geverifieerde meldingsmethoden, losgekoppelde sondes, statuspagina's zonder monitors) en geeft voor elke bevinding de aanbevolen oplossing terug. Deze tool wijzigt niets.
 
 De tool **`get_data_table_freshness`** vertelt een agent of een tabel die Data Observability bewaakt actueel is voordat hij de gegevens gebruikt: actueel of te laat volgens het eigen ritme van de tabel, wanneer die voor het laatst veranderde, de open waarschuwingen, en hoe de laatste run ging van elke pipeline die de tabel schrijft. Geef `table` op als `schema.table`, alleen de naam van de tabel of de ID. Hij verandert niets.
 
@@ -527,8 +531,10 @@ De MCP-server is stateless: hij geeft geen sessie-id's uit en houdt ze niet bij,
 | Waarschuwingen | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statuspagina's | Status Page, Status Page Announcement |
 | Gepland onderhoud | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Teams en bereikbaarheid | Team, On-Call Policy |
+| Teams en bereikbaarheid | Team, On-Call Policy, On-Call Schedule |
 | Labels | Label |
+| Services, SLO's en hosts | Service, Service Level Objective, Host |
+| Workflows en runbooks | Workflow, Runbook |
 | Beveiliging | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
 | Gegevensbeveiliging | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Gegevensobserveerbaarheid | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |

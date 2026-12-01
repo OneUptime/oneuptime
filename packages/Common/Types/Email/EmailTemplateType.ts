@@ -46,6 +46,12 @@ enum EmailTemplateType {
   ProbeMajorReleaseBehind = "ProbeMajorReleaseBehind.hbs",
   // A cloud budget passed an early threshold (#11008).
   CloudBudgetThresholdPassed = "CloudBudgetThresholdPassed.hbs",
+  /*
+   * An XCP-ng connection's Xen Orchestra API token expires soon, told to
+   * the owners of the pools it reads (#11316, Server/Utils/XcpNg/
+   * XcpNgApiTokenExpiryNotice).
+   */
+  XcpNgApiTokenExpiring = "XcpNgApiTokenExpiring.hbs",
   AIAgentConnectionStatusChange = "AIAgentConnectionStatusChange.hbs",
   AIAgentOwnerAdded = "AIAgentOwnerAdded.hbs",
   ConfirmStatusPageSubscription = "ConfirmStatusPageSubscription.hbs",
@@ -112,6 +118,14 @@ enum EmailTemplateType {
   PrivateUserInvitation = "PrivateUserInvitation.hbs",
   PrivateUserForgotPassword = "PrivateUserForgotPassword.hbs",
   PrivateUserPasswordChanged = "PrivateUserPasswordChanged.hbs",
+  /*
+   * A form's follow-ups (Server/Utils/Form/FormFollowUp): to the person who
+   * submitted, their link to what they sent; to somebody added, their link
+   * and who added them; and to everybody following, a new message.
+   */
+  FormFollowUpStarted = "FormFollowUpStarted.hbs",
+  FormFollowUpPersonAdded = "FormFollowUpPersonAdded.hbs",
+  FormFollowUpMessage = "FormFollowUpMessage.hbs",
   SubscriberScheduledMaintenanceEventNoteCreated = "SubscriberScheduledMaintenanceEventNoteCreated.hbs",
   SubscriberScheduledMaintenanceEventNoteUpdated = "SubscriberScheduledMaintenanceEventNoteUpdated.hbs",
   SMTPTest = "SMTPTest.hbs",

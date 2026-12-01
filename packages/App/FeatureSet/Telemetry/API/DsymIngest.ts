@@ -13,6 +13,7 @@ import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBody
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 import { SourceMapMaxFilesPerRequest } from "Common/Server/EnvironmentConfig";
 import DsymIngestService from "../Services/DsymIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -69,6 +70,7 @@ const mapBearerTokenMiddleware: RequestHandler = (
 router.post(
   "/dsyms/v1/upload",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("symbols", TelemetryIngestSurface.Dsym),
   mapBearerTokenMiddleware,
   TelemetryIngest.forSurface(TelemetryIngestSurface.Dsym),
   readDsymUpload,

@@ -44,7 +44,7 @@ All configuration is via environment variables:
 | Variable                 | Required | Default                               | Description                                                                                                      |
 | ------------------------ | -------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `ONEUPTIME_URL`          | yes      | —                                     | Base URL of your OneUptime instance (e.g. `https://oneuptime.example.com`).                                      |
-| `ONEUPTIME_API_KEY`      | yes      | —                                     | Project API key.                                                                                                 |
+| `ONEUPTIME_INGESTION_KEY` (legacy fallback: `ONEUPTIME_API_KEY`) | yes | — | Telemetry ingestion key (Project Settings → Telemetry & APM → Ingestion Keys). |
 | `CLUSTER_NAME`           | yes      | —                                     | Stamped as `k8s.cluster.name` on every log record.                                                               |
 | `NAMESPACE_INCLUDE`      | no       | (empty)                               | Comma-separated namespace-pattern allowlist. `*` is a wildcard; if set, only matching namespaces are tailed.     |
 | `NAMESPACE_EXCLUDE`      | no       | `kube-system`                         | Comma-separated namespace-pattern denylist. `*` is a wildcard and exclude always wins.                           |

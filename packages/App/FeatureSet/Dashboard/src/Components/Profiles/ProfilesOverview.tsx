@@ -8,17 +8,29 @@ import React, {
   useState,
 } from "react";
 import Route from "Common/Types/API/Route";
+import URL from "Common/Types/API/URL";
+import InBetween from "Common/Types/BaseDatabase/InBetween";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
+import RangeStartAndEndDateTime, {
+  RangeStartAndEndDateTimeUtil,
+} from "Common/Types/Time/RangeStartAndEndDateTime";
+import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Icon from "Common/UI/Components/Icon/Icon";
 import TableEmptyState, {
   TableEmptyStateAction,
   TableEmptyStateKind,
 } from "Common/UI/Components/Table/TableEmptyState";
+import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import Navigation from "Common/UI/Utils/Navigation";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import {
   ResolvedTelemetryEntity,
   TelemetryEntityNameMap,
@@ -33,14 +45,24 @@ import {
 } from "Common/Utils/Profiles/ProfileComparison";
 import { ProfileFrameOrigin } from "Common/Utils/Profiles/ProfileFrames";
 import { ProfileTypeActivity } from "Common/Utils/Profiles/ProfileTypes";
+import {
+  toLogsExplorerQueryParams,
+  toTracesExplorerQueryParams,
+} from "Common/Utils/Telemetry/CrossSignalScope";
 import AppLink from "../AppLink/AppLink";
 import { getChangeEventMarkerLabel } from "../Metrics/Utils/UseEventTimeReferenceLines";
+import AddTelemetryToDashboardModal, {
+  buildProfileSummaryWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import TelemetryExplorerActionBar from "../Telemetry/TelemetryExplorerActionBar";
 import TelemetryFirstStepsEmptyState from "../Telemetry/TelemetryFirstStepsEmptyState";
 import { useReportTelemetryDataShown } from "../Telemetry/TelemetryFirstRunHost";
 import {
   SHOW_PAST_WEEK_ACTION,
   TelemetryFirstStepsSignal,
 } from "../Telemetry/TelemetryFirstSteps";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import {
@@ -52,12 +74,15 @@ import {
 } from "../../Utils/ProfilesUrlState";
 import {
   MIN_MINUTES_AFTER_A_CHANGE,
+  PROFILE_KIND_LABELS,
+  ProfileFunctionRow,
   ProfileFunctionView,
   ProfileHeadlineFacts,
   ProfileKindChoice,
   ProfileKindChoices,
   ProfilesWindow,
   ProfilesWindowPair,
+  buildProfileMonitorRoute,
   getDefaultProfileSelection,
   getFunctionListSort,
   getProfileHeadlineFacts,
@@ -68,6 +93,7 @@ import {
   ProfileServiceHotSpot,
   getProfilesWindow,
   resolveProfileKind,
+  suggestFunctionShareThreshold,
 } from "../../Utils/ProfilesView";
 import {
   ALL_PROFILES_LINK,
@@ -90,6 +116,7 @@ import ProfileHeadline, { ProfileHeadlineComparison } from "./ProfileHeadline";
 import ProfileScopeBar, {
   ProfileDeployOption,
   ProfileScopeService,
+  TIME_RANGE_TO_MINUTES,
 } from "./ProfileScopeBar";
 import ProfileServicesCard, { isKernelThread } from "./ProfileServicesCard";
 import { formatAgo, formatWindow } from "./ProfileTimeText";
@@ -189,6 +216,21 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
   const [refreshCount, setRefreshCount] = useState<number>(0);
   const [functionView, setFunctionView] = useState<ProfileFunctionView>("self");
   const [highlight, setHighlight] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
+  const canCreateMonitor: boolean = useMemo(() => {
+    return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
 
   // The address follows the view; a locked page's service is its route's.
   useEffect(() => {
@@ -688,6 +730,254 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
     return query ? new Route(`${base.toString()}?${query}`) : base;
   }, [serviceId, kind.selection, kind.isRawType]);
 
+  const tracesPivotRoute: Route = useMemo(() => {
+    const base: Route = RouteUtil.populateRouteParams(
+      RouteMap[PageMap.TRACES] as Route,
+    );
+    const { params } = toTracesExplorerQueryParams({
+      serviceIds: serviceId ? [serviceId] : undefined,
+      startTime: shownWindow.startTime,
+      endTime: shownWindow.endTime,
+    });
+    const queryString: string = new URLSearchParams(params).toString();
+    return queryString ? new Route(`${base.toString()}?${queryString}`) : base;
+  }, [
+    serviceId,
+    shownWindow.startTime.getTime(),
+    shownWindow.endTime.getTime(),
+  ]);
+
+  const logsPivotRoute: Route = useMemo(() => {
+    const base: Route = RouteUtil.populateRouteParams(
+      RouteMap[PageMap.LOGS] as Route,
+    );
+    const { params } = toLogsExplorerQueryParams({
+      serviceIds: serviceId ? [serviceId] : undefined,
+      startTime: shownWindow.startTime,
+      endTime: shownWindow.endTime,
+    });
+    const queryString: string = new URLSearchParams(params).toString();
+    return queryString ? new Route(`${base.toString()}?${queryString}`) : base;
+  }, [
+    serviceId,
+    shownWindow.startTime.getTime(),
+    shownWindow.endTime.getTime(),
+  ]);
+
+  const profileKindLabel: string =
+    translator.translateText(PROFILE_KIND_LABELS[kind.category]) ||
+    kind.selection;
+
+  const handleTimeRangeChange: (value: RangeStartAndEndDateTime) => void =
+    useCallback(
+      (value: RangeStartAndEndDateTime): void => {
+        const mappedMinutes: number | undefined =
+          TIME_RANGE_TO_MINUTES[value.range];
+
+        if (mappedMinutes !== undefined) {
+          setNow(OneUptimeDate.getCurrentDate());
+          updateState({
+            rangeMinutes: mappedMinutes,
+            startTime: undefined,
+            endTime: undefined,
+          });
+          return;
+        }
+
+        const resolved: InBetween<Date> =
+          RangeStartAndEndDateTimeUtil.getStartAndEndDate(value);
+        updateState({
+          startTime: resolved.startValue,
+          endTime: resolved.endValue,
+          rangeMinutes: undefined,
+        });
+      },
+      [updateState],
+    );
+
+  const handleCreateProfileMonitor: () => void = useCallback((): void => {
+    const targetFunction: string | undefined =
+      urlState.functionName || headlineFacts?.leader?.functionName;
+
+    if (targetFunction) {
+      const share: number = headlineFacts?.leaderShare ?? 25;
+      Navigation.navigate(
+        buildProfileMonitorRoute({
+          serviceId: serviceId || undefined,
+          functionName: targetFunction,
+          profileType: kind.selection,
+          threshold: suggestFunctionShareThreshold(share),
+        }),
+      );
+      return;
+    }
+
+    const base: Route = RouteUtil.populateRouteParams(
+      RouteMap[PageMap.MONITOR_CREATE] as Route,
+    );
+    Navigation.navigate(
+      new Route(
+        `${base.toString()}?monitorType=${encodeURIComponent(MonitorType.Profiles)}`,
+      ),
+    );
+  }, [urlState.functionName, headlineFacts, serviceId, kind.selection]);
+
+  const handleDeclareProfileIncident: () => void = useCallback((): void => {
+    const topFn: string | undefined =
+      urlState.functionName || headlineFacts?.leader?.functionName;
+    const englishKindLabel: string =
+      PROFILE_KIND_LABELS[kind.category] || kind.selection;
+    const summaryLines: Array<string> = [
+      `**Profile type:** ${englishKindLabel}`,
+      `**Window:** ${shownWindow.startTime.toISOString()} to ${shownWindow.endTime.toISOString()}`,
+    ];
+
+    if (topFn) {
+      summaryLines.push(`**Hot function:** \`${topFn}\``);
+    }
+
+    if (searchQuery.trim()) {
+      summaryLines.push(`**Filter:** \`${searchQuery.trim()}\``);
+    }
+
+    const title: string = topFn
+      ? serviceName
+        ? `${serviceName} ${englishKindLabel} hotspot in ${topFn}`
+        : `${englishKindLabel} hotspot in ${topFn}`
+      : serviceName
+        ? `${serviceName} ${englishKindLabel} profile issue`
+        : `${englishKindLabel} profile issue`;
+
+    const currentUrl: URL = Navigation.getCurrentURL();
+    const url: URL = buildTelemetryIncidentUrl({
+      currentUrl,
+      context: {
+        signal: "profiles",
+        title,
+        serviceId,
+        serviceName,
+        summaryLines,
+        explorerUrl: currentUrl.toString(),
+      },
+    });
+
+    Navigation.navigate(url);
+  }, [
+    urlState.functionName,
+    headlineFacts,
+    kind.category,
+    kind.selection,
+    shownWindow.startTime,
+    shownWindow.endTime,
+    searchQuery,
+    serviceName,
+    serviceId,
+  ]);
+
+  const buildProfilesDashboardComponent: () => DashboardBaseComponent =
+    useCallback((): DashboardBaseComponent => {
+      const topFn: string | undefined =
+        urlState.functionName || headlineFacts?.leader?.functionName;
+      const title: string = serviceName
+        ? `${serviceName} · ${profileKindLabel}`
+        : `Profiles · ${profileKindLabel}`;
+
+      return buildProfileSummaryWidget({
+        title,
+        serviceName,
+        profileKindLabel,
+        topFunctionName: topFn,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      });
+    }, [urlState.functionName, headlineFacts, serviceName, profileKindLabel]);
+
+  const scopeBarActions: ReactElement = (
+    <>
+      <Tooltip text="View traces in this time window.">
+        <span>
+          <AppLink
+            to={tracesPivotRoute}
+            dataTestId="profiles-pivot-traces"
+            className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+          >
+            <Icon icon={IconProp.RectangleStack} className="h-3.5 w-3.5" />
+            <span>{translator.translateText("View Traces")}</span>
+          </AppLink>
+        </span>
+      </Tooltip>
+      <Tooltip text="View logs for this service in this time window.">
+        <span>
+          <AppLink
+            to={logsPivotRoute}
+            dataTestId="profiles-pivot-logs"
+            className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+          >
+            <Icon icon={IconProp.Terminal} className="h-3.5 w-3.5" />
+            <span>{translator.translateText("View Logs")}</span>
+          </AppLink>
+        </span>
+      </Tooltip>
+      <TelemetryExplorerActionBar
+        testIdPrefix="profiles"
+        onCreateMonitor={
+          canCreateMonitor ? handleCreateProfileMonitor : undefined
+        }
+        createMonitorTooltip="Create a profile monitor for this scope."
+        onAddToDashboard={
+          canAddToDashboard
+            ? () => {
+                setShowAddToDashboardModal(true);
+              }
+            : undefined
+        }
+        addToDashboardTooltip="Add this profile view to a dashboard."
+        onDeclareIncident={
+          canDeclareIncident ? handleDeclareProfileIncident : undefined
+        }
+        declareIncidentTooltip="Declare an incident with this profile context pre-filled."
+      />
+    </>
+  );
+
+  const normalizedSearchQuery: string = searchQuery.trim().toLowerCase();
+
+  const filteredFunctions: Array<ProfileFunctionRow> | undefined =
+    useMemo(() => {
+      const list: Array<ProfileFunctionRow> | undefined =
+        functions.data?.functions;
+
+      if (!list || !normalizedSearchQuery) {
+        return list;
+      }
+
+      return list.filter((row: ProfileFunctionRow): boolean => {
+        return (
+          row.functionName.toLowerCase().includes(normalizedSearchQuery) ||
+          row.fileName.toLowerCase().includes(normalizedSearchQuery)
+        );
+      });
+    }, [functions.data?.functions, normalizedSearchQuery]);
+
+  const filteredChanges: Array<ProfileFunctionChange> | undefined =
+    useMemo(() => {
+      if (!comparison) {
+        return undefined;
+      }
+
+      const list: Array<ProfileFunctionChange> = compared.data?.changes || [];
+
+      if (!normalizedSearchQuery) {
+        return list;
+      }
+
+      return list.filter((change: ProfileFunctionChange): boolean => {
+        return (
+          change.functionName.toLowerCase().includes(normalizedSearchQuery) ||
+          change.fileName.toLowerCase().includes(normalizedSearchQuery)
+        );
+      });
+    }, [comparison, compared.data?.changes, normalizedSearchQuery]);
+
   const scopeBar: ReactElement = (
     <ProfileScopeBar
       services={isLocked ? null : scopeServices}
@@ -722,6 +1012,9 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
           endTime: undefined,
         });
       }}
+      onTimeRangeChange={handleTimeRangeChange}
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
       compareMode={urlState.compare || null}
       changeTime={urlState.changeTime || null}
       deploys={deploys}
@@ -733,6 +1026,7 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
         });
       }}
       onRefresh={refresh}
+      actions={scopeBarActions}
     />
   );
 
@@ -743,6 +1037,7 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
         functionName={urlState.functionName}
         fileName={urlState.fileName || ""}
         serviceId={serviceId}
+        serviceName={serviceName}
         kind={kind}
         startTime={shownWindow.startTime}
         endTime={shownWindow.endTime}
@@ -755,6 +1050,8 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
         onHighlight={() => {
           toggleHighlight(urlState.functionName || "");
         }}
+        tracesPivotRoute={tracesPivotRoute}
+        logsPivotRoute={logsPivotRoute}
         onOpenFunction={openFunction}
         onClose={() => {
           updateState({ functionName: undefined, fileName: undefined });
@@ -962,7 +1259,7 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
           comparison={comparison}
           serviceIds={serviceObjectIds}
           kind={kind}
-          searchTerm={highlight}
+          searchTerm={highlight || searchQuery}
           onSearchTermChange={setHighlight}
           onOpenFunction={openFunction}
           refreshCount={refreshCount}
@@ -977,9 +1274,9 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
             error={comparison ? compared.error : functions.error}
             onRetry={comparison ? compared.reload : functions.reload}
             unit={kind.unit}
-            rows={functions.data?.functions}
+            rows={filteredFunctions}
             windowTotal={functions.data?.windowTotal}
-            changes={comparison ? compared.data?.changes || [] : undefined}
+            changes={filteredChanges}
             view={shownView}
             truncated={Boolean(
               comparison ? compared.data?.truncated : functions.data?.truncated,
@@ -1008,6 +1305,15 @@ const ProfilesOverview: FunctionComponent<ComponentProps> = (
       </div>
 
       {panel}
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={buildProfilesDashboardComponent}
+          defaultNewDashboardName="Profiles Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </Fragment>
   );
 };

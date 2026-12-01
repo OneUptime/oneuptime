@@ -697,7 +697,7 @@ describe("the pages the budget holds", () => {
     ).toEqual([
       "Accounts src/Pages/Login.tsx",
       "Accounts src/Pages/Register.tsx",
-      "StatusPage src/Pages/AllPages.tsx",
+      "StatusPage src/Pages/Overview/Overview.tsx",
       "PublicDashboard src/Pages/AllPages.tsx",
     ]);
   });

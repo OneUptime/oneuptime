@@ -266,6 +266,8 @@ Naast de melding bevat elke zulke weigering een `refusalCode` die zegt wat de na
 - `"refusalCode": "name_taken"`: een record in dienst heeft hem. Er is niets geschreven, dus hetzelfde verzoek kan opnieuw worden gestuurd zodra dat record de naam opgeeft: de Terraform-provider vraagt het tot 30 seconden lang opnieuw.
 - `"refusalCode": "name_taken_by_archived"`: alleen een gearchiveerd record heeft hem. Haal dat record uit het archief, of kies een andere naam: het verzoek opnieuw sturen helpt niet, en de Terraform-provider doet dat niet.
 
+Elke zulke weigering bevat ook `takenById`, de ID van het record dat de naam heeft, als je sleutel het mag lezen, zodat een programma dat record kan openen, of in Terraform kan importeren, in plaats van ernaar te zoeken. Mag je sleutel het record niet lezen, dan zegt de weigering alleen dat de naam bezet is.
+
 Een update die de eigen naam van een record opnieuw stuurt, in welke hoofdletters ook, is geen hernoeming, dus records die eerder een naam deelden, kunnen nog steeds worden gewijzigd en elk een eigen naam krijgen, maar nooit de naam van een ander record. Voor teams, labels, bereikbaarheidsbeleid en bereikbaarheidsschema's antwoordt `GET /api/shared-names/team` (of `label`, `on-call-policy`, `on-call-schedule`) welke een naam delen: `{"groups": [["<id>", "<id>"]]}`, elke groep de ID's die je sleutel mag lezen van de records waarvan de namen hetzelfde luiden. Gearchiveerde labels en gearchiveerd bereikbaarheidsbeleid tellen niet mee.
 
 Een project dat unieke namen vereist, zoals een nieuw project doet, houdt de meeste andere soorten die u een naam geeft aan dezelfde regel, waaronder monitoren, monitorgroepen, sondes, sjablonen, API-sleutels en pipelines, met dezelfde codes. De `requireUniqueNames` van het project zegt of het dat doet, en een Projecteigenaar of Projectbeheerder wijzigt het in de projectinstellingen in het dashboard:
@@ -274,7 +276,7 @@ Een project dat unieke namen vereist, zoals een nieuw project doet, houdt de mee
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-Zo'n weigering bevat ook `takenById`, de ID van het record dat de naam heeft, als uw sleutel het mag lezen. Records die een naam deelden voordat het project unieke namen vereiste, houden die tot ze worden hernoemd, en één update kan meerdere records van hetzelfde soort niet dezelfde naam geven. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` beantwoordt of een naam bezet is voordat u hem verstuurt, en `GET /api/unique-names/duplicates` toont de namen die het project meer dan eens heeft, soort voor soort. `GET /api/shared-names/Monitor`, of de tabelnaam van elke andere soort waarvoor de instelling geldt, antwoordt welke van zijn records een naam delen, zoals de lijsten in het dashboard ze markeren: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, elke groep twee of meer records die uw sleutel mag lezen, met het moment waarop elk is gemaakt. Gearchiveerde records worden apart gegroepeerd van de records in dienst.
+Records die een naam deelden voordat het project unieke namen vereiste, houden die tot ze worden hernoemd, en één update kan meerdere records van hetzelfde soort niet dezelfde naam geven. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` beantwoordt of een naam bezet is voordat u hem verstuurt, en `GET /api/unique-names/duplicates` toont de namen die het project meer dan eens heeft, soort voor soort. `GET /api/shared-names/Monitor`, of de tabelnaam van elke andere soort waarvoor de instelling geldt, antwoordt welke van zijn records een naam delen, zoals de lijsten in het dashboard ze markeren: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, elke groep twee of meer records die uw sleutel mag lezen, met het moment waarop elk is gemaakt. Gearchiveerde records worden apart gegroepeerd van de records in dienst.
 
 #### Waarden die een ander record al heeft
 
@@ -315,6 +317,12 @@ Een waarde wordt ook aan haar woord gehouden. Het wekelijkse venster van een laa
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+De `workingHours` van een bereikbaarheidsregel en de `activeHours` van een monitorcriterium bevatten wekelijkse vensters van dezelfde vorm, en worden op dezelfde manier aan hun dagen gehouden: in de `workingHoursTimezone` van de regel, of de `activeHoursTimezone` van het criterium. De weigering van een criterium noemt eerst het criterium. Die van een regel luidt:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Waar een project is gekocht
@@ -431,7 +439,7 @@ Vroeger antwoordde het `200` met een lege body. Een lijst (`get-list`) en een te
 
 ### Afbeeldingen in de Markdown van een record
 
-Een afbeelding die in Markdown is geplakt, zoals een schermafbeelding in de beschrijving van een incident, een aangepast Markdown-veld of een notitie, is een privébestand. Het adres ervan (`/file/image/access-token/...`) opent het alleen voor iemand die in het project is aangemeld, dus een API-sleutel leest het in plaats daarvan via het record dat het toont:
+Een afbeelding die in Markdown is geplakt, zoals een schermafbeelding in de beschrijving van een incident, een aangepast Markdown-veld of een notitie, is een privébestand. Het adres ervan (`/file/image/access-token/...`) opent het alleen voor iemand die in het project is aangemeld en een record mag lezen dat het toont, of die het heeft toegevoegd, dus een API-sleutel leest het in plaats daarvan via het record dat het toont:
 
 ```bash
 curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
@@ -465,7 +473,7 @@ Het record wordt gelezen als de sleutel, zoals `get-item` het leest: de sleutel 
 }
 ```
 
-Alleen afbeeldingen die in het eigen project van het record zijn geüpload worden afgegeven, tot 20 en 10 MB in totaal, en nooit een SVG. Elk soort record met Markdown heeft dezelfde aanvraag, zoals `/api/incident-public-note/<id>/markdown-files` of `/api/alert/<id>/markdown-files`. Een record dat niet bestaat, of dat de sleutel niet mag lezen, antwoordt `404` zoals `get-item` doet, en `422` wanneer de sleutel dat soort record helemaal niet mag lezen. Een workflow leest dezelfde afbeeldingen met [Bestanden uit Markdown ophalen](/docs/workflows/components#get-files-from-markdown).
+Alleen afbeeldingen die in het eigen project van het record zijn geüpload worden afgegeven, tot 20 en 10 MB in totaal, en nooit een SVG. Elk soort record met Markdown heeft dezelfde aanvraag, zoals `/api/incident-public-note/<id>/markdown-files` of `/api/alert/<id>/markdown-files`. Een record dat niet bestaat, of dat de sleutel niet mag lezen, antwoordt `404` zoals `get-item` doet, en `422` wanneer de sleutel dat soort record helemaal niet mag lezen. Een workflow leest dezelfde afbeeldingen met [Bestanden uit Markdown ophalen](/docs/workflows/components#get-files-from-markdown), en de bestanden die een record bevat, zoals de bijlagen van een notitie en zijn aangepaste bestandsvelden, met [Bijlagen uit record ophalen](/docs/workflows/components#get-attachments-from-record).
 
 ## De volledige endpointreferentie
 
@@ -481,8 +489,8 @@ De header `ApiKey` is leeg, is geen sleutel, of noemt een sleutel die is verlope
 In OneUptime Cloud werken API-sleutels alleen zolang het project op het abonnement **Growth** of hoger zit. De sleutels blijven bewaard en werken weer zoals ze zijn zodra het project terug is op het abonnement: zie [API-sleutels en SCIM onder hun abonnement](#api-sleutels-en-scim-onder-hun-abonnement).
 :::
 
-:::details Elk verzoek antwoordt 422 You do not have permissions
-De API-sleutel heeft geen machtiging voor dat soort record. Een sleutel die met **Machtigingen later kiezen** is gemaakt, kan niets tot hij er een krijgt: open hem onder **Projectinstellingen → Geavanceerd → API-sleutels** en klik dan op **Rol toevoegen** of **Machtiging toevoegen**. De melding noemt de machtigingen waarmee het verzoek wel door zou komen.
+:::details Elk verzoek antwoordt 422 You do not have permission
+De API-sleutel heeft geen machtiging voor dat soort record. Een sleutel die met **Machtigingen later kiezen** is gemaakt, kan niets tot hij er een krijgt: open hem onder **Projectinstellingen → Geavanceerd → API-sleutels** en klik dan op **Rol toevoegen** of **Machtiging toevoegen**. De melding noemt de machtigingen waarmee het verzoek wel door zou komen, en wie er een kan geven.
 :::
 
 :::details Een record dat ik in het dashboard zie, antwoordt 404

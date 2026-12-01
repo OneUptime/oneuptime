@@ -21,6 +21,7 @@ import NetworkDeviceOwnerUserService from "../../../Server/Services/NetworkDevic
 import ProjectService from "../../../Server/Services/ProjectService";
 import logger from "../../../Server/Utils/Logger";
 import MonitorDependencySuppression from "../../../Server/Utils/Monitor/MonitorDependencySuppression";
+import MonitorEvaluationConfigCache from "../../../Server/Utils/Monitor/MonitorEvaluationConfigCache";
 import MonitorLogUtil from "../../../Server/Utils/Monitor/MonitorLogUtil";
 import MonitorMaintenanceSuppression from "../../../Server/Utils/Monitor/MonitorMaintenanceSuppression";
 import MonitorMetricUtil from "../../../Server/Utils/Monitor/MonitorMetricUtil";
@@ -150,6 +151,16 @@ export function mockMonitorRecordTables(input: {
   jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);
   jest.spyOn(Semaphore, "lock").mockResolvedValue({} as never);
   jest.spyOn(Semaphore, "release").mockResolvedValue(undefined as never);
+  MonitorEvaluationConfigCache.clear();
+  jest
+    .spyOn(MonitorEvaluationConfigCache, "getOrLoad")
+    .mockImplementation(
+      async (cacheInput: {
+        read: () => Promise<Monitor | null>;
+      }): Promise<Monitor | null> => {
+        return await cacheInput.read();
+      },
+    );
   jest.spyOn(MonitorService, "findOneById").mockImplementation((async () => {
     return input.getMonitor();
   }) as never);

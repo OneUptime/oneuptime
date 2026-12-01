@@ -164,8 +164,14 @@ import UpgradeLibraryRuleCopiesForHashedAddresses from "./UpgradeLibraryRuleCopi
 import AddSensitiveFileRuleToScannersPolicies from "./AddSensitiveFileRuleToScannersPolicies";
 import MetricScrubRulesMatchTheirPatternType from "./MetricScrubRulesMatchTheirPatternType";
 import MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType from "./MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType";
+import ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType from "./ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType";
 import RepairScheduleLayerRestrictionTypes from "./RepairScheduleLayerRestrictionTypes";
 import MoveWeeklyWindowsOntoTheirDays from "./MoveWeeklyWindowsOntoTheirDays";
+import MoveWorkingAndActiveHoursOntoTheirDays from "./MoveWorkingAndActiveHoursOntoTheirDays";
+import ArchiveHostsRegisteredFromNonHostTelemetry from "./ArchiveHostsRegisteredFromNonHostTelemetry";
+import ScopeTemplateDashboardVariablesToTheirResources from "./ScopeTemplateDashboardVariablesToTheirResources";
+import GroupHostsDashboardChartsByHost from "./GroupHostsDashboardChartsByHost";
+import RecordPoliciesMonitorsWereLetGoFrom from "./RecordPoliciesMonitorsWereLetGoFrom";
 import RemoveNotificationSettingsOfFormerMembers from "./RemoveNotificationSettingsOfFormerMembers";
 import NotifyOwnersOfStoppedApiKeysAndScim from "./NotifyOwnersOfStoppedApiKeysAndScim";
 import RepairGoogleSecOpsDetectionSeverity from "./RepairGoogleSecOpsDetectionSeverity";
@@ -227,8 +233,12 @@ import DeleteStatusPageResourcesThatShowNothing from "./DeleteStatusPageResource
 import EndOnCallTimeLogsOfDeletedPolicies from "./EndOnCallTimeLogsOfDeletedPolicies";
 import WorkOutMonitorsPausedByIncidents from "./WorkOutMonitorsPausedByIncidents";
 import LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime from "./LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime";
+import RecordWhatPausedMonitorsOnStatusTimelines from "./RecordWhatPausedMonitorsOnStatusTimelines";
 import AddSensitiveFileServedToRecommendedRules from "./AddSensitiveFileServedToRecommendedRules";
 import MergeBackExceptionsSplitByFailedLookups from "./MergeBackExceptionsSplitByFailedLookups";
+import AddMonitorStepIdToMetricTable from "./AddMonitorStepIdToMetricTable";
+import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricRollups";
+import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCostBudgets";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1749,6 +1759,17 @@ const DataMigrations: Array<DataMigrationBase> = [
    */
   new LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime(),
   /*
+   * Says what paused a monitor - an incident declared by hand, scheduled
+   * maintenance, or both - on every status event that left its time out of
+   * uptime because of a pause (MonitorStatusTimeline.pausedBy, #11433), from
+   * the note each was written with, so the day bars and the Status Timeline
+   * say "paused" for that time and keep "monitoring off" for monitoring
+   * turned off. After the schema migration that adds the column, and after
+   * the migration above, whose marks it reads. Postgres, paged by monitor,
+   * idempotent; before the two slots kept last.
+   */
+  new RecordWhatPausedMonitorsOnStatusTimelines(),
+  /*
    * The on-call schedule layers stored with no restriction type the engine
    * read - written with restrictionType, the key's natural spelling, or
    * another key - which put nobody on call, are stored with the type they
@@ -1770,6 +1791,89 @@ const DataMigrations: Array<DataMigrationBase> = [
    * paged and idempotent; before the two slots kept last.
    */
   new MoveWeeklyWindowsOntoTheirDays(),
+  /*
+   * The Hosts an earlier release registered from a Docker or Podman host's,
+   * Kubernetes' or an application's telemetry are archived, each saying why
+   * in its feed, and the container runtime is cleared off the Hosts kept
+   * (#11257). Postgres only, idempotent; no ordering requirement of its
+   * own; before the two slots kept last.
+   */
+  new ArchiveHostsRegisteredFromNonHostTelemetry(),
+  /*
+   * A dashboard made from an infrastructure template has its template
+   * variable name the kind of resource it picks among, as the template now
+   * ships it, so "All" reads that kind and not the whole project (#11258).
+   * Postgres only, idempotent; no ordering requirement of its own; before
+   * the two slots kept last.
+   */
+  new ScopeTemplateDashboardVariablesToTheirResources(),
+  /*
+   * The Hosts Dashboard's six charts by host, on a dashboard made before
+   * they grouped by resource.host.name, which every host's row carries:
+   * each drew every host as one line (#11258). Postgres only, idempotent;
+   * no ordering requirement of its own; before the two slots kept last.
+   */
+  new GroupHostsDashboardChartsByHost(),
+  /*
+   * The log and trace scrub rules Scrub It made for a postal code or a
+   * precise location use the Postal Code and Coordinates pattern types
+   * instead of the frozen Custom Regex of the type's shapes, and the metric
+   * rules it made match those pattern types (#11502): each hides a ZIP
+   * code and a lone coordinate beside their words or under their keys too,
+   * and covers its findings. After the code that knows the pattern types;
+   * Postgres only, idempotent; no ordering requirement of its own; before
+   * the two slots kept last.
+   */
+  new ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType(),
+  /*
+   * The alert policy each monitor a person moved off a policy, before this
+   * release, was let go from (Monitor.releasedFromNetworkAlertPolicyId,
+   * #11541), so the policy gives its device no second monitor once it is
+   * pointed at another template. After the schema migration that adds the
+   * column; Postgres only, idempotent; before the two slots kept last.
+   */
+  new RecordPoliciesMonitorsWereLetGoFrom(),
+  /*
+   * The weekly windows of on-call rules' working hours and of monitor
+   * criteria's and monitor templates' active hours whose times fall on
+   * other days than they name (#11522), by the rule MoveWeeklyWindowsOnto-
+   * TheirDays read layers by: a day left out is filled in; a time on its
+   * day in no time zone - a Monday dated on a Wednesday - is moved onto its
+   * day at the same time of day, and said on the monitor's feed or the
+   * feed of each on-call policy the rule pages; one a time zone could
+   * explain is left as it pages, and logged, for the forms to mark.
+   * Postgres only, paged and idempotent; no ordering requirement of its
+   * own; before the two slots kept last.
+   */
+  new MoveWorkingAndActiveHoursOntoTheirDays(),
+  /*
+   * The metric table gains monitorStepId, the step of the monitor whose
+   * check wrote a row, filled by its DEFAULT from attributes['monitorStepId']
+   * (#11581): a window of one step filters it instead of the map. Boot
+   * schema-sync adds it with the model; this makes sure the local table and
+   * the Distributed wrapper both have it WITH its DEFAULT. Metadata-only (no
+   * part rewritten, no mutation) and idempotent; ClickHouse only; no ordering
+   * requirement of its own; before the two slots kept last.
+   */
+  new AddMonitorStepIdToMetricTable(),
+  /*
+   * The metric rollups' views - the minute rollup, the per-host, -cluster,
+   * -container and -service ones, and the hourly baseline - leave stale
+   * markers out of what they roll up, instead of rolling each one up as an
+   * observation of 0 (#11647). ALTER TABLE ... MODIFY QUERY on each view,
+   * ON CLUSTER, the model's own SELECT: atomic, so no insert goes by with no
+   * view. After every migration that recreates one of those views;
+   * idempotent; before the two slots kept last.
+   */
+  new LeaveStaleMarkersOutOfMetricRollups(),
+  /*
+   * Provider-account LLM cost budgets count provider bills, which name no
+   * telemetry service (#6557): clears any stale serviceId left on a budget
+   * switched from AI calls to Provider accounts before LlmCostBudgetService
+   * cleared it on write. Postgres only, idempotent; before the two slots
+   * kept last.
+   */
+  new ClearServiceOnProviderLlmCostBudgets(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

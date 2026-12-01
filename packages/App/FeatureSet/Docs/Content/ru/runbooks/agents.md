@@ -1,4 +1,4 @@
-# Агенты runbook-ов
+# Runner-ы
 
 **Агент runbook-ов**, который в панели называется **Runner**, — это небольшой самостоятельно размещаемый процесс, выполняющий шаги JavaScript, Bash, SSH и kubectl ваших runbook-ов **в вашей собственной инфраструктуре**. OneUptime Worker никогда не выполняет ваши скрипты: он ставит их в очередь, а Runner, выбранный автором шага, забирает каждое задание, выполняет его и отправляет результат обратно. Эта страница для тех, кто устанавливает и эксплуатирует Runner-ы. Шаг, который не выбирает Runner, выполняется на [Runner-е проекта по умолчанию](#runner-проекта-по-умолчанию), если вы его задали; иначе шаг JavaScript выполняется на [глобальном Runner-е](#глобальные-runner-ы) — одном из тех, что OneUptime запускает для всех проектов.
 
@@ -126,6 +126,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   -d oneuptime/runner:release
+```
+
+Каждый OneUptime раздаёт скрипт установки своего релиза: команда ниже скачивает его с `https://oneuptime.com`, поэтому на самостоятельно размещённом OneUptime замените этот адрес на свой URL. Скрипт установки сначала сохраняется в файл `install.sh`, чтобы вы могли прочитать его перед запуском.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Убедитесь, что агент подключён

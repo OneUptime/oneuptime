@@ -3,7 +3,7 @@
 OneUptime Kubernetes 代理是一个 Helm chart，它采集集群的指标、事件和 Pod 日志，并借助 eBPF 采集每个 Pod 的追踪、请求指标、服务图和网络流，无需修改代码，也无需 SDK。它还运行 [Kubernetes AI 代理](#kubernetes-ai-代理)，让 OneUptime AI 在调查事件或警报时运行只读的 `kubectl`。一条 `helm install` 即可部署；[Kubernetes 监控](/docs/monitor/kubernetes-monitor) 会根据它发送的数据发出警报。
 
 > [!NOTE]
-> 本页是代理的完整参考。第一次安装？[Kubernetes 代理(Helm 安装)](/docs/monitor/kubernetes-agent) 会带你逐步完成，并提供适用于你的平台的预设。
+> 本页是 OneUptime Kubernetes Agent Helm Chart 的完整权威参考。首次安装？[Kubernetes 代理（Helm 安装）](/docs/monitor/kubernetes-agent) 会按平台预设逐步引导安装同一个 Chart。
 
 :::cards
 - [安装代理](#安装代理): 使用 Helm 的四个步骤。
@@ -68,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true
 ```
@@ -78,7 +78,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=gke-autopilot
@@ -89,7 +89,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=eks-fargate
@@ -100,7 +100,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=openshift
@@ -400,7 +400,7 @@ Amazon EKS 附加组件不接受 Helm 的 `--set`，因此页面会改为给出�
 
 ### 将摄取密钥保存在 Secret 中
 
-`--set oneuptime.apiKey` 会把密钥保存在发布的值中，而 Helm 会随每个修订版本存储这些值。若要让密钥不出现在这些值中，请将密钥以 `api-key` 为键存入代理所在命名空间中的一个 Secret，并改为指定该 Secret 的名称：
+`--set oneuptime.ingestionKey` (或旧的 `--set oneuptime.apiKey`) 会把密钥保存在发布的值中，而 Helm 会随每个修订版本存储这些值。若要让密钥不出现在这些值中，请将密钥以 `api-key` 为键存入代理所在命名空间中的一个 Secret，并改为指定该 Secret 的名称：
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -409,11 +409,11 @@ kubectl create secret generic oneuptime-ingestion-key \
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
-  --set oneuptime.apiKey="" \
+  --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-之后，代理的每个工作负载都会从该 Secret 中读取密钥，chart 也不会创建自己的 Secret。请设置 `oneuptime.apiKey` 或 `oneuptime.existingSecretName`，而不要同时设置两者：chart 会拒绝同时设置这两项。该 Secret 可以来自任何能写入 Secret 的工具，例如 External Secrets Operator。
+之后，代理的每个工作负载都会从该 Secret 中读取密钥，chart 也不会创建自己的 Secret。请设置 `oneuptime.ingestionKey` (或旧的 `oneuptime.apiKey`) 或 `oneuptime.existingSecretName`，而不要同时设置两者：chart 会拒绝同时设置这两项。该 Secret 可以来自任何能写入 Secret 的工具，例如 External Secrets Operator。
 
 ### 命名空间过滤
 
@@ -435,7 +435,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production","staging"],"scopes":["podLogs","ebpfDiscovery"]}]'
 ```
@@ -612,7 +612,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set logs.enabled=false
 ```
@@ -744,7 +744,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="prod" \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -810,7 +810,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set ebpf.enabled=false
 ```
@@ -836,7 +836,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 当此集群上出现事件或警报时，OneUptime AI 会进行调查。chart 中的 **Kubernetes AI 代理** 为它提供一个终端：它像值班工程师那样运行只读的 `kubectl`（describe 出故障的 Pod、读取其事件、查看崩溃容器的日志、检查节点容量），并在事件页面上引用它运行的每一条命令。
 
-该代理 **默认开启** 且 **只读**：一个小型 Deployment（`kubernetes-agent-ai-agent`，Pod 标签 `component=ai-agent`，镜像 `oneuptime/kubernetes-ai-agent`），其 ServiceAccount 只能读取。它使用与 Collector 相同的 `oneuptime.apiKey` 和 `clusterName` 自行注册，因此无需在仪表板中进行任何设置：集群的 **AI 代理** 页面（Kubernetes → 集群 → 人工智能 → 智能体）会在一分钟内显示其为已连接，该状态旁边 **⋯** 菜单中的 **测试连接** 会通过它运行 `kubectl version` 和 `kubectl auth can-i --list`。AI 用它做过的一切都在集群的 **AI 日志** 页面（人工智能 → 日志）上，而关于该集群值得了解的内容——反复出现的问题及其原因、导致其中大多数问题的节点或工作负载、AI 修复了什么——则在 **AI 洞察** 页面（人工智能 → Insights）上。该代理内置一个固定版本的 kubectl（v1.36.7）。它不是 Runner，也永远不会出现在 Runbooks → Runners 下：OneUptime 从不向它提供凭据，从不在它上面运行 runbook，它也永远不会被接受为 AI 规则的命令 Runner。
+该代理 **默认开启** 且 **只读**：一个小型 Deployment（`kubernetes-agent-ai-agent`，Pod 标签 `component=ai-agent`，镜像 `oneuptime/kubernetes-ai-agent`），其 ServiceAccount 只能读取。它使用与 Collector 相同的 `oneuptime.ingestionKey` (或旧的 `oneuptime.apiKey`) 和 `clusterName` 自行注册，因此无需在仪表板中进行任何设置：集群的 **AI 代理** 页面（Kubernetes → 集群 → 人工智能 → 智能体）会在一分钟内显示其为已连接，该状态旁边 **⋯** 菜单中的 **测试连接** 会通过它运行 `kubectl version` 和 `kubectl auth can-i --list`。AI 用它做过的一切都在集群的 **AI 日志** 页面（人工智能 → 日志）上，而关于该集群值得了解的内容——反复出现的问题及其原因、导致其中大多数问题的节点或工作负载、AI 修复了什么——则在 **AI 洞察** 页面（人工智能 → Insights）上。该代理内置一个固定版本的 kubectl（v1.36.7）。它不是 Runner，也永远不会出现在 Runbooks → Runners 下：OneUptime 从不向它提供凭据，从不在它上面运行 runbook，它也永远不会被接受为 AI 规则的命令 Runner。
 
 对于在 AI 代理出现之前安装的代理，请先刷新 chart 索引，然后升级（在自托管的 OneUptime 上，请先升级 OneUptime——见 [升级代理](#升级代理)）：
 
@@ -903,7 +903,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | 值 | 默认 | 作用 |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | 以只读 RBAC（整个集群范围）运行 Kubernetes AI 代理。`false` 会移除它。 |
+| `aiAgent.enabled` | `false` | 以只读 RBAC（整个集群范围）运行 Kubernetes AI 代理。`false` 会移除它。 |
 | `aiAgent.investigation` | 未设置（`true`） | OneUptime AI 在调查时是否运行只读的 `kubectl`。集群的 AI 代理页面会以只读方式显示它。 |
 | `aiAgent.fixes` | 未设置（`off`） | `off`、`ask-for-approval`、`automatic` 或 `bypass-approval`。除 `off` 外的每个级别都会授予下面的写入动词。集群的 AI 代理页面会以只读方式显示它。 |
 | `aiAgent.remediation.enabled` | `false` | 已被 `aiAgent.fixes` 取代，仅在后者未设置时读取。同样授予 OneUptime AI 的修复所用的写入动词：对 Deployments、StatefulSets、DaemonSets、ReplicaSets（及其 scale 子资源）、Jobs、CronJobs、Pods 和 HPA 的 patch/update；对 Jobs 和 HPA 的 create；仅对 Pods 和 Jobs 的 delete。它从不授予 Secrets、`exec`、`attach`、`port-forward`、CRD 或 RBAC 写入权限，因此对任何其他类型的更改——删除 Deployment、给 Service 或 ConfigMap 打标签——即使获得批准也会以 `Forbidden` 失败。 |
@@ -1123,7 +1123,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | 网络流序列翻倍 |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | 更多 Prometheus 抓取任务 |
 
-而成本可观测性（`cost.enabled`）是默认开启的：三个小 Pod、每个容器每小时一行成本，以及对每个节点、卷和负载均衡器各一个价格序列的抓取。如果你不用它，请用 `--set cost.enabled=false` 关闭它。
+成本可观测性（`cost.enabled`）同样默认关闭：开启它会增加三个小 Pod、每个容器每小时一行成本，以及对每个节点、卷和负载均衡器各一个价格序列的抓取。需要时可用 `--set cost.enabled=auto`（或 `--set profile=full`）开启它。
 
 ### 对追踪采样而不是丢弃
 
@@ -1232,7 +1232,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 3. 询问 OneUptime 是否接受你的密钥（`200` 表示有效，`401` 表示未知或已撤销）：
 
 ```bash
-curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/validate
+curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/v1/validate
 ```
 
 4. 如果返回 `401`，说明你发布中的密钥错误或已被撤销。从 **项目设置 → 遥测与 APM → 摄取密钥** 复制一个有效的密钥并部署它：
@@ -1240,7 +1240,7 @@ curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/val
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --reset-then-reuse-values \
-  --set oneuptime.apiKey=<LIVE_KEY>
+  --set oneuptime.ingestionKey=<LIVE_KEY>
 ```
 
 5. 检查 `oneuptime.url` 是否正确，以及集群能否通过网络访问它。

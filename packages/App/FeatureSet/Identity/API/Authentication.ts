@@ -171,6 +171,8 @@ import logger, {
   getLogAttributesFromRequest,
   type RequestLike,
 } from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import Response from "Common/Server/Utils/Response";
 import TotpAuth from "Common/Server/Utils/TotpAuth";
 import TwoFactorWrongCodes, {
@@ -204,6 +206,53 @@ import PasswordHash from "Common/Server/Utils/PasswordHash";
 import { URL as NodeURL } from "url";
 
 const router: ExpressRouter = Express.getRouter();
+
+type AuthMetricMethod =
+  | "password"
+  | "passkey"
+  | "magic_link"
+  | "signup"
+  | "refresh_token";
+
+function trackAuthAttempt(
+  res: ExpressResponse,
+  method: AuthMetricMethod,
+): void {
+  if (
+    typeof Telemetry.isMetricsEnabled !== "function" ||
+    !Telemetry.isMetricsEnabled() ||
+    typeof AppMetrics.getAuthAttemptCounter !== "function"
+  ) {
+    return;
+  }
+
+  let recorded: boolean = false;
+  const record: () => void = (): void => {
+    if (recorded) {
+      return;
+    }
+
+    recorded = true;
+
+    try {
+      const outcome: "success" | "failure" =
+        res.statusCode >= 200 && res.statusCode < 400 ? "success" : "failure";
+
+      AppMetrics.getAuthAttemptCounter().add(1, {
+        "auth.method": method,
+        outcome,
+      });
+    } catch {
+      // Never fail an authentication response because of metrics emission.
+    }
+  };
+
+  if (typeof res.once === "function") {
+    res.once("finish", record);
+  } else if (typeof res.on === "function") {
+    res.on("finish", record);
+  }
+}
 
 /*
  * The two requests of a security key set up at sign-in (#9764, login()'s
@@ -453,6 +502,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "passkey");
     try {
       assertPasskeyOrigin(req);
       const challengeCookie: unknown = req.cookies?.[PASSKEY_LOGIN_COOKIE];
@@ -507,6 +557,7 @@ router.post(
           isBlocked: true,
           profilePictureId: true,
           timezone: true,
+          clockFormat: true,
         },
         props: { isRoot: true },
       });
@@ -601,6 +652,7 @@ router.post(
           isBlocked: true,
           profilePictureId: true,
           timezone: true,
+          clockFormat: true,
         },
         props: { isRoot: true },
       });
@@ -839,6 +891,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "signup");
     try {
       /*
        * While the whole server requires single sign-on, an account is made
@@ -953,6 +1006,7 @@ router.post(
           email: true,
           password: true,
           timezone: true,
+          clockFormat: true,
           isBlocked: true,
           // Whether SSO manages their sign-in is not asked of a master admin.
           isMasterAdmin: true,
@@ -1211,6 +1265,7 @@ const claimInvitedAccount: ClaimInvitedAccountFunction = async (data: {
       name: true,
       isMasterAdmin: true,
       timezone: true,
+      clockFormat: true,
     },
     props: {
       isRoot: true,
@@ -1660,6 +1715,7 @@ router.post(
           email: true,
           isMasterAdmin: true,
           timezone: true,
+          clockFormat: true,
         },
         props: {
           isRoot: true,
@@ -1714,6 +1770,7 @@ router.post(
           requestOrigin: RequestOriginUtil.getEmailVars({
             origin: RequestOriginUtil.fromRequest(req),
             timezone: alreadySavedUser.timezone,
+            clockFormat: alreadySavedUser.clockFormat,
           }),
         }).catch((err: Error) => {
           logger.error(err, getLogAttributesFromRequest(req as RequestLike));
@@ -1778,6 +1835,7 @@ router.post(
             ...RequestOriginUtil.getEmailVars({
               origin: RequestOriginUtil.fromRequest(req),
               timezone: alreadySavedUser.timezone,
+              clockFormat: alreadySavedUser.clockFormat,
             }),
           },
         }).catch((err: Error) => {
@@ -1882,6 +1940,7 @@ router.post(
           isBlocked: true,
           isMasterAdmin: true,
           timezone: true,
+          clockFormat: true,
         },
         props: {
           isRoot: true,
@@ -1947,6 +2006,7 @@ router.post(
             ...RequestOriginUtil.getEmailVars({
               origin: RequestOriginUtil.fromRequest(req),
               timezone: account.timezone,
+              clockFormat: account.clockFormat,
             }),
           },
         }).catch((err: Error) => {
@@ -2083,10 +2143,13 @@ const confirmEmailChange: ConfirmEmailChangeFunction = async (data: {
   /*
    * In the misc data the verify page's request already reads (ModelAPI keeps
    * `_miscData` beside the token it parses), so the page can say the address
-   * changed rather than that it was verified.
+   * changed rather than that it was verified, and prefill Sign in with it.
    */
   Response.sendEntityResponse(req, res, null, EmailVerificationToken, {
-    miscData: { emailChanged: true },
+    miscData: {
+      emailChanged: true,
+      email: token.email?.toString(),
+    },
   });
 
   return true;
@@ -2235,7 +2298,21 @@ router.post(
         getLogAttributesFromRequest(req as RequestLike),
       );
 
-      return Response.sendEmptySuccessResponse(req, res);
+      /*
+       * Return the verified address in miscData (still no session) so the
+       * Verify Email page can link to Sign in with ?email= prefilled.
+       */
+      return Response.sendEntityResponse(
+        req,
+        res,
+        null,
+        EmailVerificationToken,
+        {
+          miscData: {
+            email: user.email?.toString(),
+          },
+        },
+      );
     } catch (err) {
       return next(err);
     }
@@ -2857,6 +2934,7 @@ const resendSignUpEmail: ResendSignUpEmailFunction = async (data: {
       isEmailVerified: true,
       password: true,
       timezone: true,
+      clockFormat: true,
     },
     props: {
       isRoot: true,
@@ -3228,13 +3306,23 @@ const refuseEndedSession: (data: {
   );
 };
 
+const refreshTokenRateLimitMiddleware: (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+) => Promise<void> = IdentityRateLimit.getMiddleware(
+  IdentityRateLimitBucket.RefreshToken,
+);
+
 router.post(
   "/refresh-token",
+  refreshTokenRateLimitMiddleware,
   async (
     req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "refresh_token");
     try {
       // Try cookie first, then fallback to request body (for mobile clients)
       const refreshToken: string | undefined =
@@ -3302,6 +3390,7 @@ router.post(
           isMasterAdmin: true,
           profilePictureId: true,
           timezone: true,
+          clockFormat: true,
           enableTwoFactorAuth: true,
           isBlocked: true,
         },
@@ -3906,6 +3995,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "password");
     return login({
       req: req,
       res: res,
@@ -3952,6 +4042,7 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    trackAuthAttempt(res, "magic_link");
     Response.setNoCacheHeaders(res);
 
     return login({
@@ -4456,6 +4547,7 @@ const login: LoginFunction = async (options: {
       isBlocked: true,
       profilePictureId: true,
       timezone: true,
+      clockFormat: true,
       enableTwoFactorAuth: true,
     };
 

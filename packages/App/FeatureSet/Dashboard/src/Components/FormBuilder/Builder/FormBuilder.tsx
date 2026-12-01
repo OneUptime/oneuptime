@@ -25,6 +25,7 @@ import {
   updateFormField,
 } from "../FormBuilderState";
 import FormsCopy from "../FormsCopy";
+import { getFormTargetSetUpGate } from "../OnSubmit/FormTargetChoices";
 import LeaveWithoutSavingQuestion from "../../UnsavedChanges/LeaveWithoutSavingQuestion";
 import FormPreviewModal from "./FormPreviewModal";
 import QuestionCard from "./QuestionCard";
@@ -185,10 +186,20 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
    */
   const leavePrompt: LeavePrompt = useLeaveGuard(isDirty);
 
-  const updateGate: PermissionGateResult = PermissionGate.check(
+  /*
+   * Name, description and branding are the form's own and take Edit Form
+   * alone; changing the questions takes permission to create the kind of
+   * record the form creates as well (FormService.assertMaySetUpTarget).
+   */
+  const formUpdateGate: PermissionGateResult = PermissionGate.check(
     new Form(),
     ModelAction.Update,
   );
+  const updateGate: PermissionGateResult =
+    form && formUpdateGate.isAllowed
+      ? getFormTargetSetUpGate(targetType)
+      : formUpdateGate;
+  const isFormDetailsReadOnly: boolean = !formUpdateGate.isAllowed;
   const isReadOnly: boolean = !updateGate.isAllowed;
 
   /*
@@ -558,7 +569,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
         formId={props.formId}
         formName={details.name}
         values={branding}
-        isReadOnly={isReadOnly}
+        isReadOnly={isFormDetailsReadOnly}
         error={brandingError}
         onSaved={() => {
           void reloadBranding();
@@ -668,7 +679,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
                 >
                   {details.name}
                 </h3>
-                {isReadOnly ? (
+                {isFormDetailsReadOnly ? (
                   <></>
                 ) : (
                   <Button
@@ -736,6 +747,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
                                     >
                                       <QuestionCard
                                         field={field}
+                                        allFields={fields}
                                         index={index}
                                         count={fields.length}
                                         targetType={targetType}

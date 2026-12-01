@@ -341,7 +341,7 @@ const IncidentMemberRoleAssignment: FunctionComponent<ComponentProps> = (
       onUnassignMember={handleUnassignMember}
       onReassignMember={handleReassignMember}
       onRefresh={fetchData}
-      emptyStateMessage="Configure incident roles in Incidents → Settings → Incident Roles to start assigning team members."
+      emptyStateMessage="Configure incident roles in Incidents → Settings → Fields & Workflow to start assigning team members."
       className={props.className || ""}
       headerLayout={props.headerLayout}
       /*

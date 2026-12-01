@@ -32,15 +32,14 @@ flowchart LR
 
 | Abschnitt | Seiten | Wo Sie mehr lesen |
 | --- | --- | --- |
-| **Grundlegend** | **Projekt**, **Produkte**, **Beschriftungen** | [Die Details des Projekts](#die-details-des-projekts), [Eindeutige Namen](#eindeutige-namen), [Produkte](#produkte), [Beschriftungen](#beschriftungen) |
-| **Arbeitsbereich** | **Slack**, **Microsoft Teams**, **Mattermost**, **Videoanrufe** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videoanrufe](/docs/workspace-connections/video-calls) |
-| **Telemetrie & APM** | **Ingestion-Schlüssel**, **Datenaufbewahrung**, **Nutzung** | [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys), [Datenaufbewahrung](/docs/telemetry/data-retention), [Telemetrie-Nutzung](/docs/telemetry/usage) |
+| **Grundlegend** | **Projekt**, **Produkte**, **Beschriftungen**, **Datenquellen verbinden** | [Die Details des Projekts](#die-details-des-projekts), [Eindeutige Namen](#eindeutige-namen), [Produkte](#produkte), [Beschriftungen](#beschriftungen) |
+| **Arbeitsbereich** | **Slack**, **Microsoft Teams**, **Mattermost**, **Benachrichtigungsregeln**, **Videoanrufe** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videoanrufe](/docs/workspace-connections/video-calls) |
+| **Telemetrie & APM** | **Ingestion-Schlüssel**, **Datenaufbewahrung**, **Datenschutz & Bereinigung**, **Nutzung** | [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys), [Datenaufbewahrung](/docs/telemetry/data-retention), [Drop-Filter & Scrub-Regeln](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetrie-Nutzung](/docs/telemetry/usage) |
 | **Benachrichtigungen** | **Benachrichtigungskanäle**, **Benachrichtigungsprotokolle**, **Mobile Apps** | [Benachrichtigungen](#benachrichtigungen) |
-| **KI** | **KI-Funktionen**, **LLM-Anbieter**, **Externe MCP-Server**, **KI-Guthaben**, **KI-Ergebnisse**, **KI-Protokolle**, **MCP-Server** | [LLM-Anbieter](/docs/ai/llm-provider), [Externe MCP-Server](/docs/ai/external-mcp-servers), [MCP-Server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#kostenkontrollen) |
+| **KI** | **KI-Funktionen**, **LLM-Anbieter**, **KI-Guthaben**, **MCP-Server**, **Externe MCP-Server**, **KI-Ergebnisse**, **KI-Aktivität** | [LLM-Anbieter](/docs/ai/llm-provider), [Externe MCP-Server](/docs/ai/external-mcp-servers), [MCP-Server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#kostenkontrollen) |
 | **Erweitert** | **Domänen**, **API-Schlüssel**, **Import aus anderem Tool** | [Eigene Domains](/docs/status-pages/branding-and-domains#eigene-domains), [API-Schlüssel](/docs/permissions/index#api-schlüssel), [Wechsel von Opsgenie](/docs/moving-to-oneuptime/opsgenie) und die anderen Umzugsanleitungen |
-| **Sicherheit** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **Abrechnung und Rechnungen** | **Abrechnung**, **Rechnungen** | [Abrechnung & Nutzung](/docs/configuration/billing) |
-| **Audit-Protokolle** | **Audit-Protokolle**, **Einstellungen**, **Export** | [Audit-Protokolle](/docs/configuration/audit-logs), [Audit-Protokoll-Export](/docs/configuration/audit-log-export) |
+| **Sicherheit** | **SSO**, **SCIM**, **Audit-Protokolle** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [Audit-Protokolle](/docs/configuration/audit-logs), [Audit-Protokoll-Export](/docs/configuration/audit-log-export) |
 | **Gefahrenzone** | **Projekt löschen** | [Das Projekt löschen](#das-projekt-löschen) |
 
 **Abrechnung und Rechnungen** und **KI-Guthaben** gibt es nur in OneUptime Cloud: Eine selbst gehostete Installation hat keine Abrechnung.
@@ -83,7 +82,7 @@ Auf einem selbst gehosteten Server kann ein Master-Administrator ein Produkt au�
 
 Jedes Produkt wird angezeigt, bis jemand es hier ausblendet. Von selbst wird kein Produkt ausgeblendet: Wofür das Projekt laut einem Projektinhaber oder Projektadministrator auf der Startseite da ist, richtet dort nur die ersten Schritte ein, und ein Produkt, das noch nicht eingerichtet ist, bleibt an seinem Platz im Menü.
 
-Jedes Produkt sagt, was es für dieses Projekt ist: **In Verwendung**, **Nicht eingerichtet** oder, in OneUptime Cloud, den Tarif, den es braucht. Sobald ein ausgeblendetes Produkt Daten empfängt, sagt die Startseite es den Projektinhabern und -administratoren und bietet **Anzeigen** oder **Ausgeblendet lassen** an.
+Jedes Produkt sagt, was es für dieses Projekt ist: **In Verwendung**, **Nicht eingerichtet** oder, in OneUptime Cloud, den Tarif, den es braucht. Sobald ein ausgeblendetes Produkt Daten empfängt, sagt die Startseite es den Projektinhabern und Projektadministratoren und bietet **Anzeigen** oder **Ausgeblendet lassen** an.
 
 Projektinhaber, Projektadministratoren und alle, die das Projekt bearbeiten dürfen, ändern sie; alle anderen im Projekt können sie sehen.
 

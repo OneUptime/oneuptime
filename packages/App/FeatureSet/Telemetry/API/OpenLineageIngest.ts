@@ -20,6 +20,7 @@ import {
   readOpenLineageEvents,
 } from "Common/Server/Utils/DataObservability/OpenLineageEvent";
 import OpenLineageIngest from "Common/Server/Utils/DataObservability/OpenLineageIngest";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 
@@ -86,6 +87,7 @@ const readLineageBody: RequestHandler = RequestBodyAfterAuthentication.readBody(
 router.post(
   "/openlineage/api/v1/lineage",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("lineage", TelemetryIngestSurface.OpenLineage),
   readBearerIngestionKey,
   setOpenLineageProductType,
   TelemetryIngest.forSurface(

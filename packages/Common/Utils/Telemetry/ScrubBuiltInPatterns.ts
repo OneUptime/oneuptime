@@ -1,6 +1,7 @@
 import LogScrubPatternType from "../../Types/Log/LogScrubPatternType";
 import {
   FindRangesUnderKey,
+  FoundUnderKey,
   SCRUB_RULE_BUILT_IN_PATTERNS,
   ScrubRegExp,
   scrubRegExpFromBuiltIn,
@@ -8,8 +9,10 @@ import {
 } from "../../Types/Telemetry/ScrubRule";
 import { DataTypeDetector } from "../DataSecurity/Detector";
 import {
+  COORDINATE_DETECTORS,
   EMAIL_ADDRESS_DETECTORS,
   PHONE_NUMBER_DETECTORS,
+  POSTAL_CODE_DETECTORS,
 } from "../DataSecurity/Detectors/ContactDetectors";
 import { CARD_NUMBER_DETECTORS } from "../DataSecurity/Detectors/FinancialDetectors";
 import { US_SSN_DETECTORS } from "../DataSecurity/Detectors/GovernmentIdDetectors";
@@ -28,6 +31,7 @@ import {
 import { readOwnValue } from "../LookupTable";
 import ScrubIpAddress from "./ScrubIpAddress";
 import {
+  placeRangesOnNumbers,
   placeRangesOnStrings,
   readStoredText,
   StoredText,
@@ -114,11 +118,6 @@ import {
  * its words looks for them only around its candidates.
  */
 
-// Every match of a built-in pattern in a text, as String.prototype.replace finds them.
-function patternRanges(pattern: RegExp, text: string): Array<TextRange> {
-  return scrubRegExpFromBuiltIn(pattern).matchRanges(text);
-}
-
 const EMAIL_PATTERN: RegExp =
   SCRUB_RULE_BUILT_IN_PATTERNS[LogScrubPatternType.Email]!;
 const CREDIT_CARD_PATTERN: RegExp =
@@ -128,8 +127,38 @@ const PHONE_NUMBER_PATTERN: RegExp =
 const SSN_PATTERN: RegExp =
   SCRUB_RULE_BUILT_IN_PATTERNS[LogScrubPatternType.SSN]!;
 
-// The fullwidth commercial at, which an address typed in fullwidth is written with (#11385).
-const FULLWIDTH_AT_SIGN: string = "\uFF20";
+const EMAIL_SCRUB_REGEX: ScrubRegExp = scrubRegExpFromBuiltIn(EMAIL_PATTERN);
+const CREDIT_CARD_SCRUB_REGEX: ScrubRegExp =
+  scrubRegExpFromBuiltIn(CREDIT_CARD_PATTERN);
+const PHONE_NUMBER_SCRUB_REGEX: ScrubRegExp =
+  scrubRegExpFromBuiltIn(PHONE_NUMBER_PATTERN);
+const SSN_SCRUB_REGEX: ScrubRegExp = scrubRegExpFromBuiltIn(SSN_PATTERN);
+
+/*
+ * Whether a text holds at least `minDigits` ASCII digits, or a character that
+ * can read as digits ("%" escape or a non-ASCII script's digit, U+0660+): a
+ * cheap single-pass check that skips texts with too few digits to hold a card,
+ * phone or Social Security number.
+ */
+function hasEnoughDigitsOrSpecial(text: string, minDigits: number): boolean {
+  let digits: number = 0;
+
+  for (let index: number = 0; index < text.length; index++) {
+    const code: number = text.charCodeAt(index);
+
+    if (code >= 0x30 && code <= 0x39) {
+      digits++;
+
+      if (digits >= minDigits) {
+        return true;
+      }
+    } else if (code === 0x25 || code >= 0x0660) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /*
  * Every reading an email address is read in: as written, with its
@@ -148,14 +177,50 @@ const EVERY_READING_OF_AN_ADDRESS: ReadingNeeds = {
  * detectors find, ranges two of them share made one.
  */
 export function findEmailAddressRanges(text: string): Array<TextRange> {
-  // No "@", no escape one could be written as (%40) and no fullwidth one: no address.
-  if (
-    !text ||
-    (text.indexOf("@") === -1 &&
-      text.indexOf("%") === -1 &&
-      text.indexOf(FULLWIDTH_AT_SIGN) === -1)
-  ) {
+  if (!text) {
     return [];
+  }
+
+  // Single-pass scan for "@", "%", "+", fullwidth "@", non-ASCII and "--" (punycode xn--).
+  let hasAt: boolean = false;
+  let hasPercentOrPlus: boolean = false;
+  let hasNonAscii: boolean = false;
+  let hasFullwidthAt: boolean = false;
+  let hasDoubleDash: boolean = false;
+  let prevCode: number = 0;
+
+  for (let index: number = 0; index < text.length; index++) {
+    const code: number = text.charCodeAt(index);
+
+    if (code === 0x40) {
+      hasAt = true;
+    } else if (code === 0x25 || code === 0x2b) {
+      hasPercentOrPlus = true;
+    } else if (code >= 0x80) {
+      hasNonAscii = true;
+
+      if (code === 0xff20) {
+        hasFullwidthAt = true;
+      }
+    } else if (code === 0x2d && prevCode === 0x2d) {
+      hasDoubleDash = true;
+    }
+
+    prevCode = code;
+  }
+
+  // No "@", no escape one could be written as (%40) and no fullwidth one: no address.
+  if (!hasAt && !hasPercentOrPlus && !hasFullwidthAt) {
+    return [];
+  }
+
+  /*
+   * On pure ASCII with no "%", no "+" and no "--" (so no punycode TLD such as
+   * .xn--p1ai), the text has only one reading (as written) and both email
+   * detectors are strict subsets of EMAIL_PATTERN.
+   */
+  if (!hasNonAscii && !hasPercentOrPlus && !hasDoubleDash) {
+    return EMAIL_SCRUB_REGEX.matchRanges(text);
   }
 
   const readings: TextReadings = new TextReadings(text);
@@ -165,7 +230,7 @@ export function findEmailAddressRanges(text: string): Array<TextRange> {
       text,
       needs: EVERY_READING_OF_AN_ADDRESS,
       findIn: (reading: string): Array<TextRange> => {
-        return patternRanges(EMAIL_PATTERN, reading);
+        return EMAIL_SCRUB_REGEX.matchRanges(reading);
       },
       readings,
     }),
@@ -194,10 +259,16 @@ const EVERY_READING_OF_A_NUMBER: ReadingNeeds = {
  * Where a Credit Card rule's matches are: its pattern's, in every reading
  * of a number - as written, in a URL with %20 or "+" between its groups,
  * in every script's digits - and every card the card detectors find,
- * ranges two of them share made one.
+ * ranges two of them share made one. `hintedDataTypeIds`: as
+ * findPhoneNumberRanges' - under `payment.card_number` a whole value of a
+ * card's shape that passes its check is one, written in groups no brand
+ * prints, 4111 11 1111 1111 1111 (#11502).
  */
-export function findCardNumberRanges(text: string): Array<TextRange> {
-  if (!text) {
+export function findCardNumberRanges(
+  text: string,
+  hintedDataTypeIds?: ReadonlySet<string> | undefined,
+): Array<TextRange> {
+  if (!text || !hasEnoughDigitsOrSpecial(text, 12)) {
     return [];
   }
 
@@ -208,11 +279,13 @@ export function findCardNumberRanges(text: string): Array<TextRange> {
       text,
       needs: EVERY_READING_OF_A_NUMBER,
       findIn: (reading: string): Array<TextRange> => {
-        return patternRanges(CREDIT_CARD_PATTERN, reading);
+        return CREDIT_CARD_SCRUB_REGEX.matchRanges(reading);
       },
       readings,
     }),
-    ...findDetectorRanges(CARD_NUMBER_DETECTORS, text, readings),
+    ...findDetectorRanges(CARD_NUMBER_DETECTORS, text, readings, {
+      hintedDataTypeIds,
+    }),
   ]);
 }
 
@@ -231,7 +304,9 @@ export function findPhoneNumberRanges(
   text: string,
   hintedDataTypeIds?: ReadonlySet<string> | undefined,
 ): Array<TextRange> {
-  if (!text) {
+  const minDigits: number = hintedDataTypeIds?.has("phone-number") ? 2 : 8;
+
+  if (!text || !hasEnoughDigitsOrSpecial(text, minDigits)) {
     return [];
   }
 
@@ -242,7 +317,7 @@ export function findPhoneNumberRanges(
       text,
       needs: EVERY_READING_OF_A_NUMBER,
       findIn: (reading: string): Array<TextRange> => {
-        return patternRanges(PHONE_NUMBER_PATTERN, reading);
+        return PHONE_NUMBER_SCRUB_REGEX.matchRanges(reading);
       },
       readings,
     }),
@@ -264,7 +339,7 @@ export function findSsnRanges(
   text: string,
   hintedDataTypeIds?: ReadonlySet<string> | undefined,
 ): Array<TextRange> {
-  if (!text) {
+  if (!text || !hasEnoughDigitsOrSpecial(text, 9)) {
     return [];
   }
 
@@ -275,7 +350,7 @@ export function findSsnRanges(
       text,
       needs: EVERY_READING_OF_A_NUMBER,
       findIn: (reading: string): Array<TextRange> => {
-        return patternRanges(SSN_PATTERN, reading);
+        return SSN_SCRUB_REGEX.matchRanges(reading);
       },
       readings,
     }),
@@ -283,6 +358,56 @@ export function findSsnRanges(
       hintedDataTypeIds,
     }),
   ]);
+}
+
+/*
+ * Where a Postal Code rule's matches are (#11502): every postal code the
+ * detectors find - a UK postcode and a Canadian postal code on their own,
+ * in every reading they read, and a US ZIP code or ZIP+4 beside a word
+ * that names it ("zip 94107"), as the scanner judges the word near it.
+ * `hintedDataTypeIds`: as findPhoneNumberRanges' - under `address.zip` a
+ * ZIP code needs no word, and a whole value of its shape is one.
+ */
+export function findPostalCodeRanges(
+  text: string,
+  hintedDataTypeIds?: ReadonlySet<string> | undefined,
+): Array<TextRange> {
+  if (!text) {
+    return [];
+  }
+
+  return findDetectorRanges(POSTAL_CODE_DETECTORS, text, undefined, {
+    hintedDataTypeIds,
+  });
+}
+
+/*
+ * Where a Coordinates rule's matches are (#11502): every precise location
+ * the detectors find - a latitude and longitude pair on its own, and one
+ * coordinate beside a word that names it ("lat 51.50722").
+ * `hintedDataTypeIds`: as findPhoneNumberRanges' - under `location.lat` a
+ * lone coordinate needs no word, and a whole value of its shape is one.
+ */
+export function findCoordinateRanges(
+  text: string,
+  hintedDataTypeIds?: ReadonlySet<string> | undefined,
+): Array<TextRange> {
+  if (!text) {
+    return [];
+  }
+
+  return findDetectorRanges(COORDINATE_DETECTORS, text, undefined, {
+    hintedDataTypeIds,
+  });
+}
+
+// What a pattern reads, as a RegExp's source would say it: its detectors' patterns side by side.
+function sourceOfDetectors(detectors: ReadonlyArray<DataTypeDetector>): string {
+  return detectors
+    .map((detector: DataTypeDetector): string => {
+      return `(?:${detector.pattern.source})`;
+    })
+    .join("|");
 }
 
 // The most keys whose hints are remembered: a project's attributes are a few hundred.
@@ -316,32 +441,76 @@ export function getHintsOfKey(key: string): ReadonlySet<string> {
 }
 
 /*
- * A PHONE NUMBER OR SSN RULE READS A VALUE UNDER ITS KEY AS DATA SECURITY
- * READS IT (#11383).
+ * A NUMBER UNDER A KEY THAT NAMES NOTHING, AS DATA SECURITY READS IT
+ * (#11565).
+ *
+ * The table stores a number as its text, and Data Security finds a value
+ * of some types in a number's digits alone, with no word or key beside
+ * them: a card number sent as a JSON number, payment.ref: 4539148803436467,
+ * is one by its shape, its brand's range and length and its Luhn check.
+ * Its coverage counts the type's rule for that finding, so the rule hides
+ * such a number too - where the type's own detectors find a value in its
+ * text and validate it, never by the type's looser pattern (sixteen digits
+ * of any kind, ten for a phone number), so a timestamp, a count or an id
+ * that passes no check stays the number it is. An id that does pass every
+ * check is a card number to Data Security as well, and is hidden with it.
+ * A number the detectors find nothing in, or only a value that needs a word
+ * a number has none of, is kept: null.
+ */
+function readsNumberAlone(
+  detectors: ReadonlyArray<DataTypeDetector>,
+  value: number,
+): FoundUnderKey | null {
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+
+  const findRanges: (text: string) => Array<TextRange> = (
+    text: string,
+  ): Array<TextRange> => {
+    return findDetectorRanges(detectors, text);
+  };
+
+  return findRanges(String(value)).length > 0 ? { findRanges } : null;
+}
+
+/*
+ * A RULE OF A TYPE DATA SECURITY FINDS BY A KEY OR A WORD READS A VALUE
+ * UNDER ITS KEY AS DATA SECURITY READS IT (#11383, #11500, #11502).
  *
  * Data Security finds a national number of 9 to 12 digits, or an SSN as
  * nine digits in a row, beside a word that names it - and in a field whose
  * name names it: `user.phone` holding 02012345678, `customer.ssn` holding
  * 536221234 (TextScanner's hintedDataTypeIds), and a whole value of a
- * phone's shape there, "020 1234 5678" (FieldClassifier). A rule handed
- * the value alone kept those values, while Data Security's coverage said
- * the rule hid them. So an engine hands a rule the key a value is held
- * under (ScrubRegExp.underKey), and the rule reads the value as Data
- * Security reads it:
+ * phone's shape there, "020 1234 5678" (FieldClassifier). So it finds a US
+ * ZIP code beside "zip" or under `address.zip`, a lone coordinate beside
+ * "lat" or under `location.lat`, and a card under `payment.card_number`
+ * written in groups no brand prints. A rule handed the value alone kept
+ * those values, while Data Security's coverage said the rule hid them. So
+ * an engine hands a rule the key a value is held under
+ * (ScrubRegExp.underKey), and the rule reads the value as Data Security
+ * reads it:
  *
  *  - a text under a key whose name hints the type is read with the name
  *    for the word every candidate needs, and whole by the type's shape
  *    (TextReadings.findDetectorRanges) - and so is a number sent under
  *    such a key, 536221234 under `customer.ssn`, which the table stores and
  *    Data Security reads as its text; under any other key a number stays
- *    the number it is, as a timestamp or an id must;
+ *    the number it is, as a timestamp or an id must - unless the type's
+ *    detectors find a value in its digits alone, as a card number's, which
+ *    Data Security finds there too (readsNumberAlone, #11565);
  *  - a list or a map is read as the JSON text the table stores it as
  *    (ScrubStoredText), with its key's name for that word when it hints the
  *    type, as Data Security reads it there: a map's key is a word right
  *    beside its value, and a word another of its texts writes is near it,
- *    [{"system":"phone","value":"02012345678"}]. What the detectors that
- *    need words find there is hidden in the texts that hold it, and each
- *    text is read as itself as well, as before.
+ *    [{"system":"phone","value":"02012345678"}]. What the type's detectors
+ *    find there is hidden in the texts that hold it, and each text is read
+ *    as itself as well, as before - and in the numbers that hold it
+ *    (#11500): [{"system":"phone","value":2012345678}], [536221234] under
+ *    `customer.ssn`, and a pair of coordinates sent as two numbers,
+ *    [51.50722,-0.12750], have their numbers written as the rule's text, as
+ *    a number alone under its key is. A number nothing found there stays
+ *    the number it is.
  *
  * A key that hints nothing, over a text, changes nothing: the rule reads
  * the value alone, as it always has.
@@ -354,17 +523,7 @@ function readsUnderKey(data: {
     hintedDataTypeIds?: ReadonlySet<string> | undefined,
   ) => Array<TextRange>;
 }): FindRangesUnderKey {
-  // The detectors whose finds depend on the words around a value.
-  const wordDetectors: ReadonlyArray<DataTypeDetector> = data.detectors.filter(
-    (detector: DataTypeDetector): boolean => {
-      return Boolean(detector.requiresContext);
-    },
-  );
-
-  return (
-    key: string,
-    value: unknown,
-  ): ((text: string) => Array<TextRange>) | null => {
+  return (key: string, value: unknown): FoundUnderKey | null => {
     const hints: ReadonlySet<string> = getHintsOfKey(key);
     const hinted: ReadonlySet<string> | undefined = hints.has(data.dataTypeId)
       ? hints
@@ -372,10 +531,16 @@ function readsUnderKey(data: {
 
     // A text, or a number, which the table stores and Data Security reads as its text.
     if (typeof value === "string" || typeof value === "number") {
-      return hinted
-        ? (text: string): Array<TextRange> => {
+      if (hinted) {
+        return {
+          findRanges: (text: string): Array<TextRange> => {
             return data.findRanges(text, hinted);
-          }
+          },
+        };
+      }
+
+      return typeof value === "number"
+        ? readsNumberAlone(data.detectors, value)
         : null;
     }
 
@@ -386,24 +551,75 @@ function readsUnderKey(data: {
     }
 
     const found: Array<TextRange> = findDetectorRanges(
-      wordDetectors,
+      data.detectors,
       stored.text,
       undefined,
       { hintedDataTypeIds: hinted },
     );
-    const placed: Map<string, Array<TextRange>> = found.length > 0
-      ? placeRangesOnStrings(stored, found)
-      : new Map();
 
-    if (placed.size === 0) {
+    if (found.length === 0) {
       return null;
     }
 
-    return (text: string): Array<TextRange> => {
-      const own: Array<TextRange> = data.findRanges(text);
-      const inStoredText: Array<TextRange> | undefined = placed.get(text);
+    const placed: Map<string, Array<TextRange>> = placeRangesOnStrings(
+      stored,
+      found,
+    );
+    const onNumbers: Map<string, Array<TextRange>> = placeRangesOnNumbers(
+      stored,
+      found,
+    );
 
-      return inStoredText ? mergeRanges([...own, ...inStoredText]) : own;
+    if (placed.size === 0 && onNumbers.size === 0) {
+      return null;
+    }
+
+    for (const [keyText, keyRanges] of placed.entries()) {
+      if (keyRanges.length > 1) {
+        placed.set(keyText, mergeRanges(keyRanges));
+      }
+    }
+
+    return {
+      findRanges: (text: string): Array<TextRange> => {
+        const own: Array<TextRange> = data.findRanges(text);
+        const inStoredText: Array<TextRange> | undefined = placed.get(text);
+
+        if (!inStoredText) {
+          return own;
+        }
+
+        if (own.length === 0) {
+          return inStoredText;
+        }
+
+        if (own.length === inStoredText.length) {
+          let same: boolean = true;
+
+          for (let index: number = 0; index < own.length; index++) {
+            if (
+              own[index]![0] !== inStoredText[index]![0] ||
+              own[index]![1] !== inStoredText[index]![1]
+            ) {
+              same = false;
+              break;
+            }
+          }
+
+          if (same) {
+            return own;
+          }
+        }
+
+        return mergeRanges([...own, ...inStoredText]);
+      },
+      // Only what was found on a number's characters: never the type's own pattern (#11500).
+      findNumberRanges:
+        onNumbers.size > 0
+          ? (numberText: string): Array<TextRange> => {
+              return mergeRanges(onNumbers.get(numberText) || []);
+            }
+          : undefined,
     };
   };
 }
@@ -419,6 +635,27 @@ const SSN_UNDER_KEY: FindRangesUnderKey = readsUnderKey({
   detectors: US_SSN_DETECTORS,
   findRanges: findSsnRanges,
 });
+
+const CARD_NUMBER_UNDER_KEY: FindRangesUnderKey = readsUnderKey({
+  dataTypeId: "credit-card-number",
+  detectors: CARD_NUMBER_DETECTORS,
+  findRanges: findCardNumberRanges,
+});
+
+const POSTAL_CODE_UNDER_KEY: FindRangesUnderKey = readsUnderKey({
+  dataTypeId: "postal-code",
+  detectors: POSTAL_CODE_DETECTORS,
+  findRanges: findPostalCodeRanges,
+});
+
+const COORDINATES_UNDER_KEY: FindRangesUnderKey = readsUnderKey({
+  dataTypeId: "geolocation",
+  detectors: COORDINATE_DETECTORS,
+  findRanges: findCoordinateRanges,
+});
+
+const POSTAL_CODE_SOURCE: string = sourceOfDetectors(POSTAL_CODE_DETECTORS);
+const COORDINATES_SOURCE: string = sourceOfDetectors(COORDINATE_DETECTORS);
 
 /*
  * A built-in pattern as a rule runs it - or null for a pattern type no
@@ -441,7 +678,10 @@ export function compileBuiltInScrubPattern(
       return scrubRegExpFromRanges({
         source: CREDIT_CARD_PATTERN.source,
         flags: CREDIT_CARD_PATTERN.flags,
-        findRanges: findCardNumberRanges,
+        findRanges: (text: string): Array<TextRange> => {
+          return findCardNumberRanges(text);
+        },
+        findRangesUnderKey: CARD_NUMBER_UNDER_KEY,
       });
     case LogScrubPatternType.PhoneNumber:
       return scrubRegExpFromRanges({
@@ -460,6 +700,24 @@ export function compileBuiltInScrubPattern(
           return findSsnRanges(text);
         },
         findRangesUnderKey: SSN_UNDER_KEY,
+      });
+    case LogScrubPatternType.PostalCode:
+      return scrubRegExpFromRanges({
+        source: POSTAL_CODE_SOURCE,
+        flags: "g",
+        findRanges: (text: string): Array<TextRange> => {
+          return findPostalCodeRanges(text);
+        },
+        findRangesUnderKey: POSTAL_CODE_UNDER_KEY,
+      });
+    case LogScrubPatternType.Coordinates:
+      return scrubRegExpFromRanges({
+        source: COORDINATES_SOURCE,
+        flags: "g",
+        findRanges: (text: string): Array<TextRange> => {
+          return findCoordinateRanges(text);
+        },
+        findRangesUnderKey: COORDINATES_UNDER_KEY,
       });
     default: {
       /*

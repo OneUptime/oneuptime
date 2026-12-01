@@ -1,12 +1,16 @@
 import ClickhouseDatabase from "../Infrastructure/ClickhouseDatabase";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import { ResponseJSON, ResultSet } from "@clickhouse/client";
 import AnalyticsDatabaseService from "./AnalyticsDatabaseService";
+import { OnFind } from "../Types/AnalyticsDatabase/Hooks";
 import { MutableMetricService as MutableMetricServiceClass } from "./MutableMetricService";
 import Metric from "../../Models/AnalyticsModels/Metric";
+import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import AggregateBy, {
   AggregateUtil,
 } from "../Types/AnalyticsDatabase/AggregateBy";
 import DeleteBy from "../Types/AnalyticsDatabase/DeleteBy";
+import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import Query from "../Types/AnalyticsDatabase/Query";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import {
@@ -42,7 +46,13 @@ import {
   keyForService,
 } from "../../Utils/Telemetry/EntityKey";
 import { keyForContainer } from "../Utils/Telemetry/TelemetryEntity";
-import TelemetryReadScopeUtil from "../Utils/Telemetry/TelemetryReadScope";
+import TelemetryReadScopeUtil, {
+  TelemetryServiceFilter,
+} from "../Utils/Telemetry/TelemetryReadScope";
+import SnappedWindowCache, {
+  SnappedWindowBucket,
+} from "../Utils/Telemetry/SnappedWindowCache";
+import SingleFlight from "../Utils/SingleFlight";
 import TelemetryRowRetention from "../Utils/Telemetry/TelemetryRowRetention";
 import { getEntityBudget } from "../Utils/Telemetry/EntityRegistry";
 import { EntityScopeQueryValue } from "../Utils/AnalyticsDatabase/StatementGenerator";
@@ -53,10 +63,12 @@ import MinuteRollupRange, {
 } from "../Utils/AnalyticsDatabase/MinuteRollupRange";
 import {
   METRIC_ROLLUP_BUCKET_FROM_RAW_ROWS,
+  METRIC_ROLLUP_ROWS_FROM_RAW_ROWS,
   METRIC_ROLLUP_STATE_COLUMNS,
   METRIC_ROLLUP_STATES_FROM_RAW_ROWS,
 } from "../Utils/AnalyticsDatabase/MetricRollupStates";
 import EqualTo from "../../Types/BaseDatabase/EqualTo";
+import NotEqual from "../../Types/BaseDatabase/NotEqual";
 import InventoryItemService from "./InventoryItemService";
 import InventoryItem from "../../Models/DatabaseModels/InventoryItem";
 import EntityType from "../../Types/Telemetry/EntityType";
@@ -70,6 +82,12 @@ import ModelPermission, {
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { MetricSeriesArrivalAggregates } from "../../Utils/Metrics/MetricSeriesArrivalUtil";
 import { readOwnValue } from "../../Utils/LookupTable";
+import { getMetricRowHasRecordedValueSql } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
+import MonitorStepColumnReads from "../Utils/Monitor/MonitorStepColumnReads";
+import {
+  MONITOR_STEP_ID_ATTRIBUTE,
+  MONITOR_STEP_ID_COLUMN,
+} from "../../Types/Monitor/MonitorStepIdColumn";
 
 const MAX_GROUP_BY_ATTRIBUTE_KEYS: number = 10;
 const MAX_GROUP_BY_ATTRIBUTE_KEY_LENGTH: number = 256;
@@ -157,6 +175,14 @@ export interface MetricSeriesArrivalRow {
 
 export class MetricService extends AnalyticsDatabaseService<Metric> {
   /*
+   * Whether a monitor's reads filter its step by the monitorStepId column
+   * now, or by the attributes map while a table refuses the column
+   * (MonitorStepColumnReads, #11581).
+   */
+  public readonly monitorStepColumn: MonitorStepColumnReads =
+    new MonitorStepColumnReads();
+
+  /*
    * (projectId|metricName) -> metricPointType, resolved lazily on the
    * aggregate path so scalar aggregations of distribution metrics can
    * skip the MVs (whose states collapse `value` — the histogram sum)
@@ -212,6 +238,22 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     super({ modelType: Metric, database: clickhouseDatabase });
   }
 
+  /*
+   * Every read of the raw table leaves a stale marker out, after the
+   * retention filter: a row with no value and no count ends its series and
+   * is no reading (#11647, MetricRecordedValue). So a bucket that holds only
+   * markers is no bucket, and a marker beside real values changes none of
+   * them: what a chart, a monitor, an export and the AI's tools read. A read
+   * of a rollup keeps the retention filter alone (buildRollupSource): its
+   * views roll no marker up. PromQL reads the markers on purpose, to end a
+   * series where Prometheus would (PromQLMetricSeriesSource).
+   */
+  protected override getReadFilter(): string {
+    return `${super.getReadFilter()} AND ${getMetricRowHasRecordedValueSql(
+      this.model.tableName,
+    )}`;
+  }
+
   // Its resource's retention for metrics, as on ingest.
   protected override async getRetentionDateOnCreate(
     metric: Metric,
@@ -220,6 +262,319 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       row: metric,
       pillar: "metrics",
     });
+  }
+
+  private isExemplarListQuery(query: Query<Metric> | undefined): boolean {
+    if (!query || typeof query !== "object") {
+      return false;
+    }
+
+    const traceIdFilter: unknown = (
+      query as unknown as Record<string, unknown>
+    )["traceId"];
+
+    return (
+      traceIdFilter instanceof NotEqual &&
+      (traceIdFilter.value === "" ||
+        traceIdFilter.value === null ||
+        traceIdFilter.value === undefined)
+    );
+  }
+
+  protected override async onBeforeFind(
+    findBy: FindBy<Metric>,
+  ): Promise<OnFind<Metric>> {
+    if (this.isExemplarListQuery(findBy.query)) {
+      return {
+        findBy: {
+          ...findBy,
+          query: this.withRawEntityKeyPrune(findBy.query),
+        },
+        carryForward: null,
+      };
+    }
+
+    return { findBy, carryForward: null };
+  }
+
+  /*
+   * Exemplar list reads (`traceId != ''`) scan raw `MetricItemV3` across the
+   * full chart window for the 95%+ of metrics that never emit exemplars.
+   * Cache permission-scoped exemplar reads in Redis with snapped window keys
+   * and SingleFlight coalescing — using a 5-minute negative TTL when zero
+   * exemplars are found so repeated chart mounts / auto-refresh ticks stop
+   * re-scanning raw rows.
+   */
+  public override async findBy(findBy: FindBy<Metric>): Promise<Array<Metric>> {
+    if (
+      !this.isExemplarListQuery(findBy.query) ||
+      !findBy.props?.tenantId ||
+      findBy.props.ignoreHooks
+    ) {
+      return await super.findBy(findBy);
+    }
+
+    const permitted: CheckReadPermissionType<Metric> =
+      await ModelPermission.checkReadPermission(
+        this.modelType,
+        { ...(findBy.query || {}) },
+        findBy.select || {},
+        findBy.props,
+      );
+
+    const timeFilter: unknown = (
+      findBy.query as unknown as Record<string, unknown>
+    )["time"];
+    const startDate: Date | undefined =
+      timeFilter instanceof InBetween && timeFilter.startValue instanceof Date
+        ? timeFilter.startValue
+        : undefined;
+    const endDate: Date | undefined =
+      timeFilter instanceof InBetween && timeFilter.endValue instanceof Date
+        ? timeFilter.endValue
+        : undefined;
+
+    const bucket: SnappedWindowBucket = SnappedWindowCache.getBucketForWindow(
+      startDate,
+      endDate,
+    );
+    const tenantId: string = findBy.props.tenantId.toString();
+    const cacheNamespace: string = "metric-exemplars";
+    const cacheKey: string = `${tenantId}:${SnappedWindowCache.hashKey(
+      SnappedWindowCache.stableSerialize(
+        {
+          scopedQuery: permitted.query,
+          rawQuery: findBy.query,
+          select: findBy.select || {},
+          sort: findBy.sort || {},
+          limit: findBy.limit,
+          skip: findBy.skip,
+        },
+        bucket.bucketMs,
+      ),
+    )}`;
+
+    try {
+      const cached: JSONObject | null = await GlobalCache.getJSONObject(
+        cacheNamespace,
+        cacheKey,
+      );
+      if (cached && Array.isArray(cached["items"])) {
+        return AnalyticsBaseModel.fromJSONArray<Metric>(
+          cached["items"] as Array<JSONObject>,
+          Metric,
+        );
+      }
+    } catch (err) {
+      logger.debug("metric-exemplars cache read failed");
+      logger.debug(err);
+    }
+
+    return await SingleFlight.run<Array<Metric>>(
+      `${cacheNamespace}:${cacheKey}`,
+      async (): Promise<Array<Metric>> => {
+        const items: Array<Metric> = await super.findBy(findBy);
+
+        try {
+          const serialized: Array<JSONObject> = AnalyticsBaseModel.toJSONArray(
+            items,
+            Metric,
+          );
+          await GlobalCache.setJSON(
+            cacheNamespace,
+            cacheKey,
+            { items: serialized as unknown as JSONObject },
+            {
+              // 5-minute negative cache for zero-exemplar metrics; snapped TTL otherwise.
+              expiresInSeconds: items.length === 0 ? 300 : bucket.ttlSeconds,
+            },
+          );
+        } catch (err) {
+          logger.debug("metric-exemplars cache write failed");
+          logger.debug(err);
+        }
+
+        return items;
+      },
+    );
+  }
+
+  /**
+   * Batched, cached check reporting which metric names in `metricNames` have
+   * at least one exemplar row (`traceId != ''`) in the requested window.
+   *
+   * Used by `MetricCharts` before firing per-chart `fetchExemplars` reads so
+   * the 95%+ of metrics without exemplars never trigger raw `MetricItemV3`
+   * scans on chart mount or auto-refresh.
+   */
+  public async checkMetricsHaveExemplars(data: {
+    projectId: ObjectID;
+    metricNames: Array<string>;
+    startTime: Date;
+    endTime: Date;
+    serviceFilter?: TelemetryServiceFilter | undefined;
+  }): Promise<Record<string, boolean>> {
+    const uniqueNames: Array<string> = Array.from(
+      new Set(
+        data.metricNames
+          .map((name: string): string => {
+            return typeof name === "string" ? name.trim() : "";
+          })
+          .filter((name: string): boolean => {
+            return name.length > 0;
+          }),
+      ),
+    ).slice(0, 200);
+
+    const result: Record<string, boolean> = {};
+    if (uniqueNames.length === 0) {
+      return result;
+    }
+
+    const projectIdStr: string = data.projectId.toString();
+    const serviceScopeKey: string = SnappedWindowCache.hashKey(
+      SnappedWindowCache.stableSerialize({
+        serviceIds: (data.serviceFilter?.serviceIds || [])
+          .map((id: ObjectID): string => {
+            return id.toString();
+          })
+          .sort(),
+        excludedServiceIds: (data.serviceFilter?.excludedServiceIds || [])
+          .map((id: ObjectID): string => {
+            return id.toString();
+          })
+          .sort(),
+      }),
+    );
+    const cacheNamespace: string = "metric-has-exemplars";
+    const snappedBucketMs: number = 5 * 60 * 1000;
+    const windowKey: string = `${SnappedWindowCache.snapDateToIso(
+      data.startTime,
+      snappedBucketMs,
+    )}|${SnappedWindowCache.snapDateToIso(data.endTime, snappedBucketMs)}`;
+
+    const uncachedNames: Array<string> = [];
+    for (const metricName of uniqueNames) {
+      const entryKey: string = `${projectIdStr}:${SnappedWindowCache.hashKey(
+        `${projectIdStr}|${serviceScopeKey}|${windowKey}|${metricName}`,
+      )}`;
+      try {
+        const cached: JSONObject | null = await GlobalCache.getJSONObject(
+          cacheNamespace,
+          entryKey,
+        );
+        if (cached && typeof cached["hasExemplars"] === "boolean") {
+          result[metricName] = cached["hasExemplars"] as boolean;
+          continue;
+        }
+      } catch (err) {
+        logger.debug("metric-has-exemplars cache read failed");
+        logger.debug(err);
+      }
+      uncachedNames.push(metricName);
+    }
+
+    if (uncachedNames.length === 0) {
+      return result;
+    }
+
+    const flightKey: string = `${cacheNamespace}:${projectIdStr}:${serviceScopeKey}:${windowKey}:${SnappedWindowCache.hashKey(
+      uncachedNames.slice().sort().join("\n"),
+    )}`;
+
+    const foundSet: Set<string> = await SingleFlight.run<Set<string>>(
+      flightKey,
+      async (): Promise<Set<string>> => {
+        if (!this.database) {
+          this.useDefaultDatabase();
+        }
+        const databaseName: string =
+          this.database.getDatasourceOptions().database!;
+
+        const statement: Statement = SQL`SELECT DISTINCT name FROM `;
+        statement.append(`${databaseName}.${this.model.tableName}`);
+        statement.append(
+          SQL` WHERE projectId = ${{
+            value: projectIdStr,
+            type: TableColumnType.ObjectID,
+          }} AND name IN (${{
+            value: new Includes(uncachedNames),
+            type: TableColumnType.Text,
+          }}) AND time >= ${{
+            value: data.startTime,
+            type: TableColumnType.Date,
+          }} AND time <= ${{
+            value: data.endTime,
+            type: TableColumnType.Date,
+          }} AND retentionDate >= now() AND traceId != ''`,
+        );
+
+        if (data.serviceFilter) {
+          TelemetryReadScopeUtil.appendServiceFilter(
+            statement,
+            data.serviceFilter,
+          );
+        }
+
+        statement.append(
+          SQL` LIMIT ${{
+            value: uncachedNames.length,
+            type: TableColumnType.Number,
+          }}`,
+        );
+        statement.append(
+          getQuerySettings({
+            maxExecutionTimeInSeconds: 5,
+            timeoutOverflowMode: "break",
+            additionalSettings: {
+              optimize_move_to_prewhere: 1,
+              max_threads: 2,
+            },
+          }),
+        );
+
+        const startedAt: number = Date.now();
+        const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+        const elapsedMs: number = Date.now() - startedAt;
+        const responseJSON: ResponseJSON<JSONObject> =
+          await dbResult.json<JSONObject>();
+
+        const found: Set<string> = new Set<string>();
+        for (const row of responseJSON.data || []) {
+          if (typeof row["name"] === "string" && row["name"]) {
+            found.add(row["name"]);
+          }
+        }
+
+        // If query approached the 5s break cap, keep negative cache shorter (60s) vs 5m.
+        const negativeTtlSeconds: number = elapsedMs >= 4000 ? 60 : 300;
+        for (const metricName of uncachedNames) {
+          const hasAny: boolean = found.has(metricName);
+          const entryKey: string = `${projectIdStr}:${SnappedWindowCache.hashKey(
+            `${projectIdStr}|${serviceScopeKey}|${windowKey}|${metricName}`,
+          )}`;
+          try {
+            await GlobalCache.setJSON(
+              cacheNamespace,
+              entryKey,
+              { hasExemplars: hasAny },
+              { expiresInSeconds: hasAny ? 300 : negativeTtlSeconds },
+            );
+          } catch (err) {
+            logger.debug("metric-has-exemplars cache write failed");
+            logger.debug(err);
+          }
+        }
+
+        return found;
+      },
+    );
+
+    for (const metricName of uncachedNames) {
+      result[metricName] = foundSet.has(metricName);
+    }
+
+    return result;
   }
 
   public override async aggregateBy(
@@ -252,13 +607,15 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
      * Only scalar aggregations over `value` need the point type — the
      * percentile path is already distribution-aware via the bucket
      * fanout, and MV routing is the only decision the hint drives.
-     * Grouped queries (model-column or attribute-key) never route to
-     * the MVs, so the lookup would be dead weight there.
+     * Queries grouped on attribute keys or non-MV columns never route to
+     * the MVs, so the lookup is skipped there; queries ungrouped OR grouped
+     * solely on MV key columns (name, primaryEntityId, entity key columns)
+     * DO route to the MVs and need the point-type & service-key hints.
      */
     if (
       !isPercentileAggregation(aggregateBy.aggregationType) &&
       aggregateBy.aggregateColumnName.toString() === "value" &&
-      (!aggregateBy.groupBy || Object.keys(aggregateBy.groupBy).length === 0) &&
+      this.hasOnlyMVGroupableColumns(aggregateBy.groupBy) &&
       (!aggregateBy.groupByAttributeKeys ||
         aggregateBy.groupByAttributeKeys.length === 0)
     ) {
@@ -284,10 +641,75 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     return super.aggregateBy(aggregateBy);
   }
 
+  private hasOnlyMVGroupableColumns(
+    groupBy: AggregateBy<Metric>["groupBy"],
+  ): boolean {
+    if (!groupBy) {
+      return true;
+    }
+
+    const mvGroupableColumns: Set<string> = new Set<string>([
+      "name",
+      "primaryEntityId",
+      "hostEntityKey",
+      "k8sClusterEntityKey",
+      "containerEntityKey",
+      "serviceEntityKey",
+    ]);
+
+    for (const key of Object.keys(groupBy)) {
+      if (!mvGroupableColumns.has(key)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  private extractStringValuesFromEqualityOrIncludes(
+    value: unknown,
+  ): Array<string> | null {
+    if (typeof value === "string") {
+      return value ? [value] : null;
+    }
+
+    if (value instanceof EqualTo) {
+      return typeof value.value === "string" && value.value
+        ? [value.value]
+        : null;
+    }
+
+    if (value instanceof Includes) {
+      const rawValues: Array<unknown> = (value.values as Array<unknown>) || [];
+      if (rawValues.length === 0) {
+        return null;
+      }
+      const out: Array<string> = [];
+      for (const item of rawValues) {
+        if (typeof item !== "string" || !item) {
+          return null;
+        }
+        if (!out.includes(item)) {
+          out.push(item);
+        }
+      }
+      return out.length > 0 ? out : null;
+    }
+
+    return null;
+  }
+
+  private isNonEmptyEntityFilter(value: unknown): boolean {
+    return (
+      value instanceof NotEqual &&
+      (value.value === "" || value.value === null || value.value === undefined)
+    );
+  }
+
   /**
    * Resolves the serviceEntityKey set for a query whose only entity
-   * filter is a `resource.service.name` equality — the shape (and the
-   * only shape) the entity-MV builder routes to the per-service rollup.
+   * filter is a `resource.service.name` equality or `Includes` — the
+   * shapes the entity-MV builder routes to the per-service rollup.
    * Returns null for every other query shape so no lookup is wasted.
    */
   private async resolveServiceEntityKeysHint(
@@ -315,11 +737,13 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       return null;
     }
     const [attrKey, attrValue] = attrEntries[0]!;
-    if (
-      attrKey !== "resource.service.name" ||
-      typeof attrValue !== "string" ||
-      !attrValue
-    ) {
+    if (attrKey !== "resource.service.name") {
+      return null;
+    }
+
+    const serviceNames: Array<string> | null =
+      this.extractStringValuesFromEqualityOrIncludes(attrValue);
+    if (!serviceNames || serviceNames.length === 0) {
       return null;
     }
 
@@ -334,39 +758,72 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       return null;
     }
 
-    const cacheKey: string = `${projectId}|${canonicalizeEntityValue(
-      attrValue,
-    )}`;
-    const cached: { keys: Array<string>; expiresAt: number } | undefined =
-      this.serviceEntityKeysCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.keys;
-    }
+    const resolveSingleServiceKeys: (
+      serviceName: string,
+    ) => Promise<Array<string>> = async (
+      serviceName: string,
+    ): Promise<Array<string>> => {
+      const cacheKey: string = `${projectId}|${canonicalizeEntityValue(
+        serviceName,
+      )}`;
+      const cached: { keys: Array<string>; expiresAt: number } | undefined =
+        this.serviceEntityKeysCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.keys;
+      }
 
-    const inFlight: Promise<Array<string>> | undefined =
-      this.inFlightServiceEntityKeyLookups.get(cacheKey);
-    if (inFlight) {
-      return inFlight;
-    }
+      const inFlight: Promise<Array<string>> | undefined =
+        this.inFlightServiceEntityKeyLookups.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
 
-    const lookup: Promise<Array<string>> = this.lookupServiceEntityKeys(
-      projectId,
-      attrValue,
-    )
-      .then((keys: Array<string>) => {
-        this.evictExpiredServiceEntityKeyCacheEntries();
-        this.serviceEntityKeysCache.set(cacheKey, {
-          keys,
-          expiresAt: Date.now() + SERVICE_ENTITY_KEYS_CACHE_TTL_MS,
+      const lookup: Promise<Array<string>> = this.lookupServiceEntityKeys(
+        projectId,
+        serviceName,
+      )
+        .then((keys: Array<string>) => {
+          this.evictExpiredServiceEntityKeyCacheEntries();
+          this.serviceEntityKeysCache.set(cacheKey, {
+            keys,
+            expiresAt: Date.now() + SERVICE_ENTITY_KEYS_CACHE_TTL_MS,
+          });
+          return keys;
+        })
+        .finally(() => {
+          this.inFlightServiceEntityKeyLookups.delete(cacheKey);
         });
-        return keys;
-      })
-      .finally(() => {
-        this.inFlightServiceEntityKeyLookups.delete(cacheKey);
-      });
 
-    this.inFlightServiceEntityKeyLookups.set(cacheKey, lookup);
-    return lookup;
+      this.inFlightServiceEntityKeyLookups.set(cacheKey, lookup);
+      return lookup;
+    };
+
+    if (serviceNames.length === 1) {
+      return resolveSingleServiceKeys(serviceNames[0]!);
+    }
+
+    const perServiceKeys: Array<Array<string>> = await Promise.all(
+      serviceNames.map((serviceName: string) => {
+        return resolveSingleServiceKeys(serviceName);
+      }),
+    );
+
+    const combined: Set<string> = new Set<string>();
+    for (const keys of perServiceKeys) {
+      /*
+       * Every requested service must resolve in the registry — a single
+       * miss or budget-capped service would make an IN(...) MV read return
+       * fewer rows than the raw predicate it replaces.
+       */
+      if (keys.length === 0) {
+        return [];
+      }
+      for (const key of keys) {
+        combined.add(key);
+      }
+    }
+
+    return Array.from(combined).sort();
   }
 
   /**
@@ -510,9 +967,11 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       metricName: string;
       cacheKey: string;
     } | null = this.getMetricPointTypeTarget(aggregateBy);
+
     if (!target) {
-      return null;
+      return this.resolveMultiMetricPointType(aggregateBy);
     }
+
     const { projectId, metricName, cacheKey } = target;
 
     const cached: { pointType: string | null; expiresAt: number } | undefined =
@@ -552,6 +1011,121 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
     this.inFlightPointTypeLookups.set(cacheKey, lookup);
     return lookup;
+  }
+
+  /*
+   * Multi-metric point-type check for `name: new Includes([...])` queries
+   * (such as batched sparkline reads): if ANY requested metric is a
+   * distribution metric (Histogram/ExponentialHistogram/Summary), return
+   * that point type so MV routing declines and the raw count-weighted
+   * builder runs instead. Uses the shared per-metric point-type cache and
+   * fetches misses in a single GROUP BY query.
+   */
+  private async resolveMultiMetricPointType(
+    aggregateBy: AggregateBy<Metric>,
+  ): Promise<string | null> {
+    const queryRecord: Record<string, unknown> =
+      (aggregateBy.query as unknown as Record<string, unknown>) || {};
+    const metricNames: Array<string> | null =
+      this.extractStringValuesFromEqualityOrIncludes(queryRecord["name"]);
+    if (!metricNames || metricNames.length <= 1 || metricNames.length > 200) {
+      return null;
+    }
+
+    const projectIdValue: unknown = queryRecord["projectId"];
+    let projectId: string = "";
+    if (projectIdValue instanceof ObjectID) {
+      projectId = projectIdValue.toString();
+    } else if (typeof projectIdValue === "string") {
+      projectId = projectIdValue;
+    }
+    if (!projectId) {
+      return null;
+    }
+
+    const now: number = Date.now();
+    const missingNames: Array<string> = [];
+    for (const metricName of metricNames) {
+      const cacheKey: string = `${projectId}|${metricName}`;
+      const cached:
+        | { pointType: string | null; expiresAt: number }
+        | undefined = this.metricPointTypeCache.get(cacheKey);
+      if (cached && cached.expiresAt > now) {
+        if (isDistributionPointType(cached.pointType)) {
+          return cached.pointType;
+        }
+      } else {
+        missingNames.push(metricName);
+      }
+    }
+
+    if (missingNames.length === 0) {
+      return null;
+    }
+
+    try {
+      if (!this.database) {
+        this.useDefaultDatabase();
+      }
+      const databaseName: string =
+        this.database.getDatasourceOptions().database!;
+
+      const statement: Statement = SQL`SELECT name, any(metricPointType) AS resolvedMetricPointType FROM `;
+      statement.append(`${databaseName}.${this.model.tableName}`);
+      statement.append(
+        SQL` WHERE projectId = ${{
+          value: projectId,
+          type: TableColumnType.ObjectID,
+        }} AND name IN ${{
+          value: missingNames,
+          type: TableColumnType.ArrayText,
+        }} AND isNotNull(metricPointType)`,
+      );
+
+      if (aggregateBy.startTimestamp && aggregateBy.endTimestamp) {
+        statement.append(
+          ` AND time >= toDateTime('${this.formatDateTime(
+            aggregateBy.startTimestamp,
+          )}') AND time <= toDateTime('${this.formatDateTime(
+            aggregateBy.endTimestamp,
+          )}')`,
+        );
+      }
+
+      statement.append(` GROUP BY name`);
+
+      const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+      const responseJSON: ResponseJSON<JSONObject> =
+        await dbResult.json<JSONObject>();
+      const foundByName: Map<string, string | null> = new Map();
+      for (const row of responseJSON.data || []) {
+        const name: unknown = row["name"];
+        const pt: unknown = row["resolvedMetricPointType"];
+        if (typeof name === "string") {
+          foundByName.set(name, typeof pt === "string" ? pt : null);
+        }
+      }
+
+      let distributionFound: string | null = null;
+      const expiresAt: number = Date.now() + POINT_TYPE_CACHE_TTL_MS;
+      for (const metricName of missingNames) {
+        const pt: string | null = foundByName.get(metricName) ?? null;
+        this.evictExpiredPointTypeCacheEntries();
+        this.metricPointTypeCache.set(`${projectId}|${metricName}`, {
+          pointType: pt,
+          expiresAt,
+        });
+        if (!distributionFound && isDistributionPointType(pt)) {
+          distributionFound = pt;
+        }
+      }
+
+      return distributionFound;
+    } catch (err) {
+      logger.debug("Batch metric point type lookup failed");
+      logger.debug(err);
+      return null;
+    }
   }
 
   private async lookupMetricPointType(
@@ -979,7 +1553,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
     );
     statement.append(whereStatement);
-    statement.append(this.getRetentionReadFilter());
+    statement.append(this.getReadFilter());
     statement.append(SQL`) `);
 
     if (input.attributeGroupKeys.length > 0) {
@@ -1156,115 +1730,191 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
   }
 
   /**
-   * Appends the Top-K group restriction predicate:
+   * Builds a single-pass Top-K grouped aggregation using nested subqueries
+   * and ClickHouse window functions so `MetricItemV3` is scanned ONCE
+   * instead of three times (main read + GLOBAL IN ranking subquery +
+   * `uniqExact` total-groups subquery).
    *
-   *   ` AND (<group exprs>) GLOBAL IN (SELECT <group exprs> FROM <table>
-   *      WHERE ... GROUP BY <group exprs>
-   *      ORDER BY max|avg(<column>) DESC LIMIT <k>)`
+   * - For `Total` (whole-window, 1 row per group): ranks groups directly
+   *   with `count() OVER () AS __total_groups` before `LIMIT {topK.count}`,
+   *   then applies the caller's outer `ORDER BY / LIMIT / OFFSET`.
+   * - For bucketed intervals: aggregates once per `(bucket, group)` while
+   *   tracking whole-window ranking inputs (`max(value)` or exact
+   *   `sum / count` for `avg(value)` on scalar reads; `max/avg(__agg_value)`
+   *   on percentiles), computes the per-group whole-window score with a
+   *   `PARTITION BY <group>` window, assigns a deterministic rank via
+   *   `dense_rank() OVER (ORDER BY __group_score DESC NULLS LAST, <group>)`,
+   *   computes `max(__group_rank) OVER () AS __total_groups` before trimming,
+   *   and filters `WHERE __group_rank <= {topK.count}`.
    *
-   * The ranking subquery scores each group over the WHOLE query window
-   * (no time bucketing) so a series that spiked early ranks the same as
-   * one spiking late. Must be appended in raw-table WHERE scope — the
-   * innermost WHERE of the surrounding builder — where the group
-   * expressions are valid. Ranking uses plain max/avg of the raw
-   * column (not the distribution-aware expressions): for distribution
-   * metrics that scores by per-export-interval sums, which preserves
-   * relative group ordering well enough for series selection.
-   *
-   * GLOBAL IN is load-bearing: this predicate sits in a query on the
-   * Distributed Metric table whose subquery reads the SAME Distributed
-   * table, which multi-shard ClickHouse rejects outright as a
-   * double-distributed subquery (Code 288, distributed_product_mode =
-   * 'deny' by default) — every grouped Top-K chart would 500 on a
-   * 2+-shard cluster. A shard-local rewrite would be wrong anyway: the
-   * sharding key is cityHash64(projectId, name, primaryEntityId), so
-   * one project+metric's groups span shards and the ranking must be
-   * computed once globally, not per shard. On a single shard GLOBAL is
-   * a semantic no-op. (The mutable-metric twin below deliberately stays
-   * plain IN: its predicate lives in an initiator-evaluated outer query
-   * over a subquery-FROM, which is not subject to the denial.)
+   * Because there is no `GLOBAL IN`, this avoids double-distributed
+   * subqueries on multi-shard clusters and handles Nullable group columns
+   * natively without `transform_null_in`.
    */
-  private appendTopKGroupRestriction(data: {
-    statement: Statement;
-    databaseName: string;
-    aggregateBy: AggregateBy<Metric>;
-    topK: { count: number; rankBy: "max" | "avg" };
+  private buildSinglePassTopKStatement(data: {
+    aggregationColumn: string;
+    aggregationTimestampColumn: string;
+    resolvedInterval: AggregationInterval;
+    bucketByTime: boolean;
+    timezone: AggregateBy<Metric>["timezone"];
+    valueSelectExpression: string;
     groupByKeys: Array<string>;
     attributeGroupKeys: Array<string>;
-  }): void {
-    const statement: Statement = data.statement;
-    const aggregationColumn: string =
-      data.aggregateBy.aggregateColumnName.toString();
+    withSampleAttributes: boolean;
+    topK: { count: number; rankBy: "max" | "avg" };
+    rankFromRawValue: boolean;
+    appendFromSource: (statement: Statement) => void;
+    sortStatement: Statement;
+    limit: number;
+    skip: number;
+  }): Statement {
+    AggregateUtil.readTimezone(data.timezone);
 
-    statement.append(` AND (`);
-    this.appendRawGroupExpressionList(
+    const attrGroupAliases: Array<string> = data.attributeGroupKeys.map(
+      (_key: string, index: number): string => {
+        return `__attr_grp_${index}`;
+      },
+    );
+    const groupTerms: Array<string> = [
+      ...data.groupByKeys,
+      ...attrGroupAliases,
+    ];
+    const groupListSql: string = groupTerms.join(", ");
+    const tieBreakerOrderSql: string = groupTerms
+      .map((term: string): string => {
+        return `${term} ASC NULLS LAST`;
+      })
+      .join(", ");
+
+    const hasAttrMap: boolean = data.attributeGroupKeys.length > 0;
+    const outputPassThroughCols: Array<string> = [
+      ...data.groupByKeys,
+      ...(hasAttrMap ? ["attributes"] : []),
+    ];
+    const passThroughClause: string =
+      outputPassThroughCols.length > 0
+        ? `, ${outputPassThroughCols.join(", ")}`
+        : "";
+
+    const carryGroupCols: Array<string> = [
+      ...data.groupByKeys,
+      ...attrGroupAliases,
+      ...(hasAttrMap ? ["attributes"] : []),
+    ];
+    const carryGroupClause: string =
+      carryGroupCols.length > 0 ? `, ${carryGroupCols.join(", ")}` : "";
+
+    const statement: Statement = SQL``;
+
+    if (!data.bucketByTime) {
+      statement.append(
+        `SELECT __agg_value AS ${data.aggregationColumn}, __agg_time AS ${data.aggregationTimestampColumn}${passThroughClause}, __total_groups FROM (SELECT ${data.valueSelectExpression} AS __agg_value, min(${data.aggregationTimestampColumn}) AS __agg_time`,
+      );
+      for (const key of data.groupByKeys) {
+        statement.append(`, ${key}`);
+      }
+      this.appendAttributeGroupMapColumn(
+        statement,
+        data.attributeGroupKeys,
+        data.withSampleAttributes,
+      );
+      if (data.rankFromRawValue) {
+        statement.append(
+          `, ${data.topK.rankBy}(${data.aggregationColumn}) AS __group_score`,
+        );
+      }
+      statement.append(`, count() OVER () AS __total_groups`);
+      data.appendFromSource(statement);
+      statement.append(` GROUP BY ${groupListSql}`);
+      statement.append(
+        ` ORDER BY ${data.rankFromRawValue ? "__group_score" : "__agg_value"} DESC NULLS LAST, ${tieBreakerOrderSql}`,
+      );
+      statement.append(
+        SQL` LIMIT ${{
+          value: data.topK.count,
+          type: TableColumnType.Number,
+        }}`,
+      );
+      statement.append(`) ORDER BY `).append(data.sortStatement);
+      statement.append(
+        SQL` LIMIT ${{
+          value: Number(data.limit),
+          type: TableColumnType.Number,
+        }}`,
+      );
+      statement.append(
+        SQL` OFFSET ${{
+          value: Number(data.skip),
+          type: TableColumnType.Number,
+        }} `,
+      );
+      return statement;
+    }
+
+    const scoreWindowExpr: string = data.rankFromRawValue
+      ? data.topK.rankBy === "max"
+        ? `max(__rank_val) OVER (PARTITION BY ${groupListSql})`
+        : `sum(__rank_sum) OVER (PARTITION BY ${groupListSql}) / nullIf(sum(__rank_cnt) OVER (PARTITION BY ${groupListSql}), 0)`
+      : `${data.topK.rankBy}(__agg_value) OVER (PARTITION BY ${groupListSql})`;
+
+    statement.append(
+      `SELECT __agg_value AS ${data.aggregationColumn}, __agg_time AS ${data.aggregationTimestampColumn}${passThroughClause}, __total_groups FROM (SELECT __agg_value, __agg_time${passThroughClause}, __group_rank, max(__group_rank) OVER () AS __total_groups FROM (SELECT __agg_value, __agg_time${passThroughClause}, dense_rank() OVER (ORDER BY __group_score DESC NULLS LAST, ${tieBreakerOrderSql}) AS __group_rank FROM (SELECT __agg_value, __agg_time${carryGroupClause}, ${scoreWindowExpr} AS __group_score FROM (SELECT ${data.valueSelectExpression} AS __agg_value, `,
+    );
+    statement
+      .append(
+        AggregateUtil.buildBucketTimestampStatement(
+          data.resolvedInterval,
+          data.aggregationTimestampColumn,
+          data.timezone,
+        ),
+      )
+      .append(` AS __agg_time`);
+
+    for (const key of data.groupByKeys) {
+      statement.append(`, ${key}`);
+    }
+    for (const alias of attrGroupAliases) {
+      statement.append(`, ${alias}`);
+    }
+    this.appendAttributeGroupMapColumn(
       statement,
-      data.groupByKeys,
       data.attributeGroupKeys,
+      data.withSampleAttributes,
     );
-    statement.append(`) GLOBAL IN (SELECT `);
-    this.appendRawGroupExpressionList(
-      statement,
-      data.groupByKeys,
-      data.attributeGroupKeys,
-    );
+    if (data.rankFromRawValue) {
+      if (data.topK.rankBy === "max") {
+        statement.append(`, max(${data.aggregationColumn}) AS __rank_val`);
+      } else {
+        statement.append(
+          `, ifNull(sum(toFloat64(${data.aggregationColumn})), 0) AS __rank_sum, count(${data.aggregationColumn}) AS __rank_cnt`,
+        );
+      }
+    }
+
+    data.appendFromSource(statement);
+    statement.append(` GROUP BY __agg_time, ${groupListSql}`);
+    statement.append(`)))) WHERE __group_rank <= `);
     statement.append(
-      ` FROM ${data.databaseName}.${this.model.tableName} WHERE TRUE `,
-    );
-    statement.append(
-      this.statementGenerator.toWhereStatement(data.aggregateBy.query),
-    );
-    statement.append(this.getRetentionReadFilter());
-    statement.append(` GROUP BY `);
-    this.appendRawGroupExpressionList(
-      statement,
-      data.groupByKeys,
-      data.attributeGroupKeys,
-    );
-    statement.append(
-      ` ORDER BY ${data.topK.rankBy}(${aggregationColumn}) DESC`,
-    );
-    statement.append(
-      SQL` LIMIT ${{
+      SQL`${{
         value: data.topK.count,
         type: TableColumnType.Number,
       }}`,
     );
-    statement.append(`)`);
-  }
-
-  /**
-   * Appends `, (SELECT uniqExact(<group exprs>) FROM <table>
-   * WHERE ...) AS __total_groups` — a scalar subquery counting every
-   * distinct group in the window BEFORE Top-K trims them. The value is
-   * constant across result rows; AnalyticsDatabaseService._aggregateBy
-   * reads it off the first row into AggregatedResult.totalGroups and it
-   * never reaches the per-row payload. Must be appended in SELECT-list
-   * position of the outer query.
-   */
-  private appendTotalGroupsColumn(data: {
-    statement: Statement;
-    databaseName: string;
-    aggregateBy: AggregateBy<Metric>;
-    groupByKeys: Array<string>;
-    attributeGroupKeys: Array<string>;
-  }): void {
-    const statement: Statement = data.statement;
-
-    statement.append(`, (SELECT uniqExact(`);
-    this.appendRawGroupExpressionList(
-      statement,
-      data.groupByKeys,
-      data.attributeGroupKeys,
+    statement.append(SQL` ORDER BY `).append(data.sortStatement);
+    statement.append(
+      SQL` LIMIT ${{
+        value: Number(data.limit),
+        type: TableColumnType.Number,
+      }}`,
     );
     statement.append(
-      `) FROM ${data.databaseName}.${this.model.tableName} WHERE TRUE `,
+      SQL` OFFSET ${{
+        value: Number(data.skip),
+        type: TableColumnType.Number,
+      }} `,
     );
-    statement.append(
-      this.statementGenerator.toWhereStatement(data.aggregateBy.query),
-    );
-    statement.append(this.getRetentionReadFilter());
-    statement.append(`) AS __total_groups`);
+
+    return statement;
   }
 
   /*
@@ -1649,57 +2299,11 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
     const innerSelectClause: string = `${innerSelectColumns.join(", ")}, arrayJoin(${fanoutExpression}) AS __pcl_pair`;
 
-    const statement: Statement = SQL``;
-
-    /*
-     * Outer SELECT: time bucket + weighted quantile + carry-forward
-     * group-by columns. Quantile weight must be UInt for
-     * quantileExactWeighted; we round to nearest integer (a count of
-     * 0.5 rounds to 0 which drops the sample, but bucket counts are
-     * always whole numbers in practice).
-     */
-    statement
-      .append(
-        `SELECT quantileExactWeighted(${percentileLevel})(__pcl_pair.1, toUInt64(greatest(0, round(__pcl_pair.2)))) as ${aggregationColumn}, `,
-      )
-      .append(
-        AggregateUtil.buildBucketTimestampSelectStatement(
-          resolvedInterval,
-          aggregationTimestampColumn,
-          aggregateBy.timezone,
-        ),
-      );
-
-    for (const key of groupByKeys) {
-      statement.append(`, ${key}`);
-    }
-
-    /*
-     * Attribute-key grouping: the inner subquery extracts each selected
-     * key into `__attr_grp_<i>`; the outer query groups on those and
-     * folds them back into a per-row `attributes` map so the result
-     * shape matches what series splitters read. Grouping happens on the
-     * individual keys — NOT the whole attributes map, which would
-     * fragment the quantile into one near-constant series per unique
-     * attribute combination.
-     */
     const percentileSampleAttributes: boolean = this.wantsSampleAttributes(
       aggregateBy,
       attributeGroupKeys,
     );
-    this.appendAttributeGroupMapColumn(
-      statement,
-      attributeGroupKeys,
-      percentileSampleAttributes,
-    );
 
-    /*
-     * Server-side Top-K: rank groups over the whole window, restrict
-     * the bucketed quantile to the winners, and surface the pre-trim
-     * group count. Only meaningful when the aggregation is grouped —
-     * p95-by-host must get the same series selection as the scalar
-     * paths.
-     */
     const percentileTopK: { count: number; rankBy: "max" | "avg" } | null =
       this.getSanitizedTopK(aggregateBy);
     const percentileApplyTopK: boolean = Boolean(
@@ -1707,103 +2311,151 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         (groupByKeys.length > 0 || attributeGroupKeys.length > 0),
     );
 
-    if (percentileApplyTopK) {
-      this.appendTotalGroupsColumn({
-        statement,
-        databaseName,
-        aggregateBy,
-        groupByKeys,
-        attributeGroupKeys,
-      });
-    }
-
-    statement.append(SQL` FROM (`);
-    statement.append(`SELECT ${innerSelectClause}`);
-    this.appendAttributeGroupExtractionColumns(
-      statement,
-      attributeGroupKeys,
-      percentileSampleAttributes
-        ? { timestampColumn: aggregationTimestampColumn }
-        : undefined,
-    );
-    // The query's raw-table conditions, after `WHERE TRUE`.
     const appendPercentileFilters: (target: Statement) => void = (
       target: Statement,
     ): void => {
       target.append(whereStatement);
-      target.append(this.getRetentionReadFilter());
-      if (percentileApplyTopK) {
-        this.appendTopKGroupRestriction({
-          statement: target,
-          databaseName,
-          aggregateBy,
-          topK: percentileTopK!,
-          groupByKeys,
-          attributeGroupKeys,
-        });
-      }
+      target.append(this.getReadFilter());
     };
 
-    if (isClassicHistogram) {
-      // Each series' scrape as one histogram (ClassicHistogramPercentile).
-      statement.append(` FROM `);
-      appendClassicHistogramBucketSource({
-        statement,
-        table: `${databaseName}.${this.model.tableName}`,
-        timestampColumn: aggregationTimestampColumn,
-        groupByColumns: groupByKeys,
-        appendFilters: appendPercentileFilters,
+    const appendPercentileFromSource: (target: Statement) => void = (
+      target: Statement,
+    ): void => {
+      target.append(SQL` FROM (`);
+      target.append(`SELECT ${innerSelectClause}`);
+      this.appendAttributeGroupExtractionColumns(
+        target,
+        attributeGroupKeys,
+        percentileSampleAttributes
+          ? { timestampColumn: aggregationTimestampColumn }
+          : undefined,
+      );
+
+      if (isClassicHistogram) {
+        // Each series' scrape as one histogram (ClassicHistogramPercentile).
+        target.append(` FROM `);
+        appendClassicHistogramBucketSource({
+          statement: target,
+          table: `${databaseName}.${this.model.tableName}`,
+          timestampColumn: aggregationTimestampColumn,
+          groupByColumns: groupByKeys,
+          appendFilters: appendPercentileFilters,
+        });
+      } else {
+        target.append(
+          ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
+        );
+        appendPercentileFilters(target);
+      }
+      target.append(SQL`) `);
+    };
+
+    const quantileSelectExpr: string = `quantileExactWeighted(${percentileLevel})(__pcl_pair.1, toUInt64(greatest(0, round(__pcl_pair.2))))`;
+
+    let statement: Statement;
+
+    if (percentileApplyTopK) {
+      statement = this.buildSinglePassTopKStatement({
+        aggregationColumn,
+        aggregationTimestampColumn,
+        resolvedInterval,
+        bucketByTime,
+        timezone: aggregateBy.timezone,
+        valueSelectExpression: quantileSelectExpr,
+        groupByKeys,
+        attributeGroupKeys,
+        withSampleAttributes: percentileSampleAttributes,
+        topK: percentileTopK!,
+        rankFromRawValue: false,
+        appendFromSource: appendPercentileFromSource,
+        sortStatement,
+        limit: Number(aggregateBy.limit),
+        skip: Number(aggregateBy.skip),
       });
     } else {
-      statement.append(
-        ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
-      );
-      appendPercentileFilters(statement);
-    }
-    statement.append(SQL`) `);
+      statement = SQL``;
 
-    /*
-     * `Total` collapses the window into one row per group: the timestamp
-     * becomes an aggregate (`min(...)`) and drops out of GROUP BY, and
-     * when nothing else is grouped the clause is omitted entirely.
-     */
-    const percentileGroupByTerms: Array<string> = [];
-    if (bucketByTime) {
-      percentileGroupByTerms.push(aggregationTimestampColumn);
-    }
-    for (const key of groupByKeys) {
-      percentileGroupByTerms.push(key);
-    }
-    attributeGroupKeys.forEach((_key: string, index: number) => {
-      percentileGroupByTerms.push(`__attr_grp_${index}`);
-    });
-    if (percentileGroupByTerms.length > 0) {
-      statement
-        .append(SQL` GROUP BY `)
-        .append(percentileGroupByTerms.join(", "));
-    } else {
       /*
-       * Group-less Total: suppress the single phantom row an empty window
-       * would otherwise return (min(time) → 1970 epoch). Only reachable
-       * under Total — a bucketed query always groups by the time column.
+       * Outer SELECT: time bucket + weighted quantile + carry-forward
+       * group-by columns. Quantile weight must be UInt for
+       * quantileExactWeighted; we round to nearest integer (a count of
+       * 0.5 rounds to 0 which drops the sample, but bucket counts are
+       * always whole numbers in practice).
        */
-      statement.append(SQL` HAVING count() > 0`);
+      statement
+        .append(`SELECT ${quantileSelectExpr} as ${aggregationColumn}, `)
+        .append(
+          AggregateUtil.buildBucketTimestampSelectStatement(
+            resolvedInterval,
+            aggregationTimestampColumn,
+            aggregateBy.timezone,
+          ),
+        );
+
+      for (const key of groupByKeys) {
+        statement.append(`, ${key}`);
+      }
+
+      /*
+       * Attribute-key grouping: the inner subquery extracts each selected
+       * key into `__attr_grp_<i>`; the outer query groups on those and
+       * folds them back into a per-row `attributes` map so the result
+       * shape matches what series splitters read. Grouping happens on the
+       * individual keys — NOT the whole attributes map, which would
+       * fragment the quantile into one near-constant series per unique
+       * attribute combination.
+       */
+      this.appendAttributeGroupMapColumn(
+        statement,
+        attributeGroupKeys,
+        percentileSampleAttributes,
+      );
+
+      appendPercentileFromSource(statement);
+
+      /*
+       * `Total` collapses the window into one row per group: the timestamp
+       * becomes an aggregate (`min(...)`) and drops out of GROUP BY, and
+       * when nothing else is grouped the clause is omitted entirely.
+       */
+      const percentileGroupByTerms: Array<string> = [];
+      if (bucketByTime) {
+        percentileGroupByTerms.push(aggregationTimestampColumn);
+      }
+      for (const key of groupByKeys) {
+        percentileGroupByTerms.push(key);
+      }
+      attributeGroupKeys.forEach((_key: string, index: number) => {
+        percentileGroupByTerms.push(`__attr_grp_${index}`);
+      });
+      if (percentileGroupByTerms.length > 0) {
+        statement
+          .append(SQL` GROUP BY `)
+          .append(percentileGroupByTerms.join(", "));
+      } else {
+        /*
+         * Group-less Total: suppress the single phantom row an empty window
+         * would otherwise return (min(time) → 1970 epoch). Only reachable
+         * under Total — a bucketed query always groups by the time column.
+         */
+        statement.append(SQL` HAVING count() > 0`);
+      }
+
+      statement.append(SQL` ORDER BY `).append(sortStatement);
+
+      statement.append(
+        SQL` LIMIT ${{
+          value: Number(aggregateBy.limit),
+          type: TableColumnType.Number,
+        }}`,
+      );
+      statement.append(
+        SQL` OFFSET ${{
+          value: Number(aggregateBy.skip),
+          type: TableColumnType.Number,
+        }} `,
+      );
     }
-
-    statement.append(SQL` ORDER BY `).append(sortStatement);
-
-    statement.append(
-      SQL` LIMIT ${{
-        value: Number(aggregateBy.limit),
-        type: TableColumnType.Number,
-      }}`,
-    );
-    statement.append(
-      SQL` OFFSET ${{
-        value: Number(aggregateBy.skip),
-        type: TableColumnType.Number,
-      }} `,
-    );
 
     /*
      * Match the read-path settings the base aggregator now appends (see
@@ -1811,14 +2463,6 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
      * execution cap and the caller-selected overflow mode. The
      * percentile path bypasses the base method, so we mirror them here
      * to keep cluster behavior consistent across aggregation kinds.
-     *
-     * transform_null_in=1 rides along only when the Top-K restriction
-     * is present: grouping by a Nullable model column (metricPointType,
-     * unit, ...) puts NULL group keys in play, and under the ClickHouse
-     * default (transform_null_in=0) NULL never matches an IN — a
-     * NULL-keyed group could win a ranking slot yet return zero rows.
-     * Query-wide it is safe here: user-filter IN lists are
-     * parameter-bound scalar arrays that never carry NULL.
      */
     statement.append(
       getQuerySettings({
@@ -1828,7 +2472,6 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
           optimize_aggregation_in_order: 1,
           optimize_move_to_prewhere: 1,
           max_threads: 4,
-          ...(percentileApplyTopK ? { transform_null_in: 1 } : {}),
         },
       }),
     );
@@ -1932,160 +2575,150 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         aggregationColumn,
       );
 
-    const statement: Statement = SQL``;
-
-    /*
-     * Server-side Top-K: rank groups over the whole window, restrict
-     * the bucketed aggregation to the winners, and surface the pre-trim
-     * group count. Only meaningful when the aggregation is grouped.
-     */
     const scalarTopK: { count: number; rankBy: "max" | "avg" } | null =
       this.getSanitizedTopK(aggregateBy);
     const scalarApplyTopK: boolean = Boolean(
       scalarTopK && (groupByKeys.length > 0 || attributeGroupKeys.length > 0),
     );
-
-    statement
-      .append(`SELECT ${aggregationExpression} as ${aggregationColumn}, `)
-      .append(
-        AggregateUtil.buildBucketTimestampSelectStatement(
-          resolvedInterval,
-          aggregationTimestampColumn,
-          aggregateBy.timezone,
-        ),
-      );
-    for (const key of groupByKeys) {
-      statement.append(`, ${key}`);
-    }
     const scalarSampleAttributes: boolean = this.wantsSampleAttributes(
       aggregateBy,
       attributeGroupKeys,
     );
-    this.appendAttributeGroupMapColumn(
-      statement,
-      attributeGroupKeys,
-      scalarSampleAttributes,
-    );
+
+    const appendScalarFromSource: (target: Statement) => void = (
+      target: Statement,
+    ): void => {
+      if (attributeGroupKeys.length > 0) {
+        /*
+         * Subquery form: extract the selected keys into `__attr_grp_<i>`
+         * one level down so the outer `map(...) AS attributes` alias can
+         * never shadow (or cycle with) the real `attributes` column the
+         * extraction and WHERE filters read. Mirrors the percentile path.
+         */
+        const innerColumns: Array<string> = [
+          aggregationTimestampColumn,
+          "value",
+          "sum",
+          "count",
+          "min",
+          "max",
+        ];
+        for (const key of groupByKeys) {
+          if (!innerColumns.includes(key)) {
+            innerColumns.push(key);
+          }
+        }
+
+        target.append(SQL` FROM (`);
+        target.append(`SELECT ${innerColumns.join(", ")}`);
+        this.appendAttributeGroupExtractionColumns(
+          target,
+          attributeGroupKeys,
+          scalarSampleAttributes
+            ? { timestampColumn: aggregationTimestampColumn }
+            : undefined,
+        );
+        target.append(
+          ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
+        );
+        target.append(whereStatement);
+        target.append(this.getReadFilter());
+        target.append(SQL`) `);
+      } else {
+        target.append(
+          ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
+        );
+        target.append(whereStatement);
+        target.append(this.getReadFilter());
+      }
+    };
+
+    let statement: Statement;
+
     if (scalarApplyTopK) {
-      this.appendTotalGroupsColumn({
-        statement,
-        databaseName,
-        aggregateBy,
+      statement = this.buildSinglePassTopKStatement({
+        aggregationColumn,
+        aggregationTimestampColumn,
+        resolvedInterval,
+        bucketByTime,
+        timezone: aggregateBy.timezone,
+        valueSelectExpression: aggregationExpression,
         groupByKeys,
         attributeGroupKeys,
+        withSampleAttributes: scalarSampleAttributes,
+        topK: scalarTopK!,
+        rankFromRawValue: true,
+        appendFromSource: appendScalarFromSource,
+        sortStatement,
+        limit: Number(aggregateBy.limit),
+        skip: Number(aggregateBy.skip),
       });
-    }
+    } else {
+      statement = SQL``;
 
-    if (attributeGroupKeys.length > 0) {
-      /*
-       * Subquery form: extract the selected keys into `__attr_grp_<i>`
-       * one level down so the outer `map(...) AS attributes` alias can
-       * never shadow (or cycle with) the real `attributes` column the
-       * extraction and WHERE filters read. Mirrors the percentile path.
-       */
-      const innerColumns: Array<string> = [
-        aggregationTimestampColumn,
-        "value",
-        "sum",
-        "count",
-        "min",
-        "max",
-      ];
+      statement
+        .append(`SELECT ${aggregationExpression} as ${aggregationColumn}, `)
+        .append(
+          AggregateUtil.buildBucketTimestampSelectStatement(
+            resolvedInterval,
+            aggregationTimestampColumn,
+            aggregateBy.timezone,
+          ),
+        );
       for (const key of groupByKeys) {
-        if (!innerColumns.includes(key)) {
-          innerColumns.push(key);
-        }
+        statement.append(`, ${key}`);
       }
-
-      statement.append(SQL` FROM (`);
-      statement.append(`SELECT ${innerColumns.join(", ")}`);
-      this.appendAttributeGroupExtractionColumns(
+      this.appendAttributeGroupMapColumn(
         statement,
         attributeGroupKeys,
-        scalarSampleAttributes
-          ? { timestampColumn: aggregationTimestampColumn }
-          : undefined,
+        scalarSampleAttributes,
       );
-      statement.append(
-        ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
-      );
-      statement.append(whereStatement);
-      statement.append(this.getRetentionReadFilter());
-      if (scalarApplyTopK) {
-        this.appendTopKGroupRestriction({
-          statement,
-          databaseName,
-          aggregateBy,
-          topK: scalarTopK!,
-          groupByKeys,
-          attributeGroupKeys,
-        });
-      }
-      statement.append(SQL`) `);
-    } else {
-      statement.append(
-        ` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `,
-      );
-      statement.append(whereStatement);
-      statement.append(this.getRetentionReadFilter());
-      if (scalarApplyTopK) {
-        this.appendTopKGroupRestriction({
-          statement,
-          databaseName,
-          aggregateBy,
-          topK: scalarTopK!,
-          groupByKeys,
-          attributeGroupKeys,
-        });
-      }
-    }
 
-    /*
-     * `Total` drops the time bucket from GROUP BY (it becomes an
-     * aggregate `min(...)`), leaving one row per group — or a single
-     * global row when nothing else is grouped, in which case the GROUP
-     * BY clause is omitted entirely.
-     */
-    const scalarGroupByTerms: Array<string> = [];
-    if (bucketByTime) {
-      scalarGroupByTerms.push(aggregationTimestampColumn);
-    }
-    for (const key of groupByKeys) {
-      scalarGroupByTerms.push(key);
-    }
-    attributeGroupKeys.forEach((_key: string, index: number) => {
-      scalarGroupByTerms.push(`__attr_grp_${index}`);
-    });
-    if (scalarGroupByTerms.length > 0) {
-      statement.append(SQL` GROUP BY `).append(scalarGroupByTerms.join(", "));
-    } else {
+      appendScalarFromSource(statement);
+
       /*
-       * Group-less Total: suppress the single phantom row an empty window
-       * would otherwise return (min(time) → 1970 epoch). Only reachable
-       * under Total — a bucketed query always groups by the time column.
+       * `Total` drops the time bucket from GROUP BY (it becomes an
+       * aggregate `min(...)`), leaving one row per group — or a single
+       * global row when nothing else is grouped, in which case the GROUP
+       * BY clause is omitted entirely.
        */
-      statement.append(SQL` HAVING count() > 0`);
+      const scalarGroupByTerms: Array<string> = [];
+      if (bucketByTime) {
+        scalarGroupByTerms.push(aggregationTimestampColumn);
+      }
+      for (const key of groupByKeys) {
+        scalarGroupByTerms.push(key);
+      }
+      attributeGroupKeys.forEach((_key: string, index: number) => {
+        scalarGroupByTerms.push(`__attr_grp_${index}`);
+      });
+      if (scalarGroupByTerms.length > 0) {
+        statement.append(SQL` GROUP BY `).append(scalarGroupByTerms.join(", "));
+      } else {
+        /*
+         * Group-less Total: suppress the single phantom row an empty window
+         * would otherwise return (min(time) → 1970 epoch). Only reachable
+         * under Total — a bucketed query always groups by the time column.
+         */
+        statement.append(SQL` HAVING count() > 0`);
+      }
+
+      statement.append(SQL` ORDER BY `).append(sortStatement);
+
+      statement.append(
+        SQL` LIMIT ${{
+          value: Number(aggregateBy.limit),
+          type: TableColumnType.Number,
+        }}`,
+      );
+      statement.append(
+        SQL` OFFSET ${{
+          value: Number(aggregateBy.skip),
+          type: TableColumnType.Number,
+        }} `,
+      );
     }
 
-    statement.append(SQL` ORDER BY `).append(sortStatement);
-
-    statement.append(
-      SQL` LIMIT ${{
-        value: Number(aggregateBy.limit),
-        type: TableColumnType.Number,
-      }}`,
-    );
-    statement.append(
-      SQL` OFFSET ${{
-        value: Number(aggregateBy.skip),
-        type: TableColumnType.Number,
-      }} `,
-    );
-
-    /*
-     * transform_null_in=1 only when the Top-K IN restriction is present
-     * — see the percentile path's settings comment for the rationale.
-     */
     statement.append(
       getQuerySettings({
         maxExecutionTimeInSeconds: 45,
@@ -2094,7 +2727,6 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
           optimize_aggregation_in_order: 1,
           optimize_move_to_prewhere: 1,
           max_threads: 4,
-          ...(scalarApplyTopK ? { transform_null_in: 1 } : {}),
         },
       }),
     );
@@ -2567,17 +3199,8 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       endDate: aggregateBy.endTimestamp!,
       aggregationInterval: aggregateBy.aggregationInterval,
     });
-    /*
-     * The MV is bucketed at 1 minute, so every time-bucketed interval
-     * (Minute / FiveMinutes / ... / Year) is >= MV resolution and
-     * acceptable — the honored interval flows into the shared bucket
-     * expression below. `Total` (whole-window, no bucketing) is the one
-     * exception: fall back to the raw-table builder, which knows how to
-     * collapse the window.
-     */
-    if (AggregateUtil.isTotalAggregation(interval)) {
-      return null;
-    }
+    const bucketByTime: boolean = !AggregateUtil.isTotalAggregation(interval);
+    AggregateUtil.readTimezone(aggregateBy.timezone);
 
     const queryRecord: Record<string, unknown> =
       (aggregateBy.query as unknown as Record<string, unknown>) || {};
@@ -2593,7 +3216,18 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       return null;
     }
 
-    if (aggregateBy.groupBy && Object.keys(aggregateBy.groupBy).length > 0) {
+    const mvGroupByKeys: Array<string> = [];
+    if (aggregateBy.groupBy) {
+      for (const key of Object.keys(aggregateBy.groupBy)) {
+        if (key !== "name" && key !== "primaryEntityId") {
+          return null;
+        }
+        mvGroupByKeys.push(key);
+      }
+    }
+
+    // Grouped Top-K needs __total_groups — let the single-pass Top-K builder handle it.
+    if (aggregateBy.topK && mvGroupByKeys.length > 0) {
       return null;
     }
 
@@ -2602,6 +3236,19 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       aggregateBy.groupByAttributeKeys.length > 0
     ) {
       return null;
+    }
+
+    if (aggregateBy.sort) {
+      const allowedSortColumns: Set<string> = new Set<string>([
+        "value",
+        "time",
+        ...mvGroupByKeys,
+      ]);
+      for (const sortKey of Object.keys(aggregateBy.sort)) {
+        if (!allowedSortColumns.has(sortKey)) {
+          return null;
+        }
+      }
     }
 
     /*
@@ -2646,26 +3293,42 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
     const statement: Statement = SQL``;
 
-    statement
-      .append(`SELECT ${mergedExpr} as value, `)
-      .append(
-        AggregateUtil.buildBucketTimestampStatement(
-          interval,
-          "bucketTime",
-          aggregateBy.timezone,
-        ),
-      )
-      .append(` as time`);
+    statement.append(`SELECT ${mergedExpr} as value, `);
+    if (bucketByTime) {
+      statement
+        .append(
+          AggregateUtil.buildBucketTimestampStatement(
+            interval,
+            "bucketTime",
+            aggregateBy.timezone,
+          ),
+        )
+        .append(` as time`);
+    } else {
+      statement.append(`min(bucketTime) as time`);
+    }
+    for (const key of mvGroupByKeys) {
+      statement.append(`, ${key}`);
+    }
     statement.append(
       this.buildRollupSource({
         aggregateBy: aggregateBy,
         databaseName: databaseName,
         rollupTableName: AnalyticsTableName.MetricItemAggMV1m,
         filter: SQL` `.append(nonTimeWhere),
+        groupByKeys: mvGroupByKeys,
       }),
     );
 
-    statement.append(SQL` GROUP BY `).append(`time`);
+    const mvGroupByTerms: Array<string> = [
+      ...(bucketByTime ? ["time"] : []),
+      ...mvGroupByKeys,
+    ];
+    if (mvGroupByTerms.length > 0) {
+      statement.append(SQL` GROUP BY `).append(mvGroupByTerms.join(", "));
+    } else {
+      statement.append(SQL` HAVING count() > 0`);
+    }
     statement.append(SQL` ORDER BY `).append(sortStatement);
     statement.append(
       SQL` LIMIT ${{
@@ -2703,6 +3366,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       columns: [
         aggregateBy.aggregateColumnName.toString(),
         aggregateBy.aggregationTimestampColumnName.toString(),
+        ...mvGroupByKeys,
       ],
     };
   }
@@ -2791,10 +3455,6 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       return null;
     }
 
-    if (aggregateBy.groupBy && Object.keys(aggregateBy.groupBy).length > 0) {
-      return null;
-    }
-
     if (
       aggregateBy.groupByAttributeKeys &&
       aggregateBy.groupByAttributeKeys.length > 0
@@ -2821,10 +3481,44 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       return null;
     }
 
-    const resolved: { route: EntityMVRoute; keys: Array<string> } | null =
-      this.resolveEntityMVRouteAndKeys(aggregateBy, queryRecord, projectId);
+    const resolved: {
+      route: EntityMVRoute;
+      keys: Array<string> | null;
+    } | null = this.resolveEntityMVRouteAndKeys(
+      aggregateBy,
+      queryRecord,
+      projectId,
+    );
     if (!resolved) {
       return null;
+    }
+
+    const mvGroupByKeys: Array<string> = [];
+    if (aggregateBy.groupBy) {
+      for (const key of Object.keys(aggregateBy.groupBy)) {
+        if (key !== "name" && key !== resolved.route.keyColumn) {
+          return null;
+        }
+        mvGroupByKeys.push(key);
+      }
+    }
+
+    // Grouped Top-K needs __total_groups — let the single-pass Top-K builder handle it.
+    if (aggregateBy.topK && mvGroupByKeys.length > 0) {
+      return null;
+    }
+
+    if (aggregateBy.sort) {
+      const allowedSortColumns: Set<string> = new Set<string>([
+        "value",
+        "time",
+        ...mvGroupByKeys,
+      ]);
+      for (const sortKey of Object.keys(aggregateBy.sort)) {
+        if (!allowedSortColumns.has(sortKey)) {
+          return null;
+        }
+      }
     }
 
     /*
@@ -2853,15 +3547,8 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       endDate: aggregateBy.endTimestamp!,
       aggregationInterval: aggregateBy.aggregationInterval,
     });
-    /*
-     * `Total` (whole-window, no bucketing) is not served by these
-     * time-bucketed per-entity MVs — fall back to the raw-table builder.
-     * Every other interval is >= the MVs' 1-minute resolution and flows
-     * into the shared bucket expression below.
-     */
-    if (AggregateUtil.isTotalAggregation(interval)) {
-      return null;
-    }
+    const bucketByTime: boolean = !AggregateUtil.isTotalAggregation(interval);
+    AggregateUtil.readTimezone(aggregateBy.timezone);
 
     if (!this.database) {
       this.useDefaultDatabase();
@@ -2888,21 +3575,30 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
     const statement: Statement = SQL``;
 
-    statement
-      .append(`SELECT ${mergedExpr} as value, `)
-      .append(
-        AggregateUtil.buildBucketTimestampStatement(
-          interval,
-          "bucketTime",
-          aggregateBy.timezone,
-        ),
-      )
-      .append(` as time`);
-    // The entity's rows: its key, which the rollup and the raw rows both hold.
+    statement.append(`SELECT ${mergedExpr} as value, `);
+    if (bucketByTime) {
+      statement
+        .append(
+          AggregateUtil.buildBucketTimestampStatement(
+            interval,
+            "bucketTime",
+            aggregateBy.timezone,
+          ),
+        )
+        .append(` as time`);
+    } else {
+      statement.append(`min(bucketTime) as time`);
+    }
+    for (const key of mvGroupByKeys) {
+      statement.append(`, ${key}`);
+    }
+    // The entity's rows: its key (or non-empty key for scoped "All"), which the rollup and the raw rows both hold.
     const entityFilter: Statement = new Statement().append(
       ` AND ${resolved.route.keyColumn}`,
     );
-    if (resolved.keys.length === 1) {
+    if (resolved.keys === null) {
+      entityFilter.append(` != ''`);
+    } else if (resolved.keys.length === 1) {
       entityFilter.append(
         SQL` = ${{
           value: resolved.keys[0]!,
@@ -2925,10 +3621,19 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         databaseName: databaseName,
         rollupTableName: resolved.route.tableName,
         filter: entityFilter,
+        groupByKeys: mvGroupByKeys,
       }),
     );
 
-    statement.append(SQL` GROUP BY `).append(`time`);
+    const mvGroupByTerms: Array<string> = [
+      ...(bucketByTime ? ["time"] : []),
+      ...mvGroupByKeys,
+    ];
+    if (mvGroupByTerms.length > 0) {
+      statement.append(SQL` GROUP BY `).append(mvGroupByTerms.join(", "));
+    } else {
+      statement.append(SQL` HAVING count() > 0`);
+    }
     statement.append(SQL` ORDER BY `).append(sortStatement);
     statement.append(
       SQL` LIMIT ${{
@@ -2966,24 +3671,23 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       columns: [
         aggregateBy.aggregateColumnName.toString(),
         aggregateBy.aggregationTimestampColumnName.toString(),
+        ...mvGroupByKeys,
       ],
     };
   }
 
   /**
    * The single entity filter of a query, resolved to the MV route that
-   * serves it and the exact entity-key set to filter by — or null when
-   * no branch of the routing decision table (see
-   * tryBuildEntityAggregateMVStatement) matches. Never guesses: every
-   * shape it accepts is one whose MV predicate provably covers the raw
-   * predicate it replaces (modulo the accepted pre-entity-key-column
-   * rows).
+   * serves it and the exact entity-key set to filter by (`null` when the
+   * query is a scoped "All" `NotEqual("")` over a recognized entity
+   * attribute, which maps to `<keyColumn> != ''` on that entity's MV) —
+   * or null when no branch of the routing decision table matches.
    */
   private resolveEntityMVRouteAndKeys(
     aggregateBy: AggregateBy<Metric>,
     queryRecord: Record<string, unknown>,
     projectId: string,
-  ): { route: EntityMVRoute; keys: Array<string> } | null {
+  ): { route: EntityMVRoute; keys: Array<string> | null } | null {
     const attrs: unknown = queryRecord["attributes"];
     if (attrs !== undefined && attrs !== null && typeof attrs !== "object") {
       return null;
@@ -3015,38 +3719,34 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
           return candidate.attributeKey === attrKey;
         },
       );
-      if (!route || typeof attrValue !== "string" || !attrValue) {
+      if (!route) {
         return null;
       }
 
-      if (scope) {
-        /*
-         * The host/k8s Metrics tabs send the attribute filter AND a
-         * matching entityScope in the same query. When the scope is
-         * provably the SAME entity filter (same attributeKey/value), the
-         * conjunction reduces to the attribute equality — the scope's
-         * OR-fallback is subsumed — so route on the attribute alone. Any
-         * disagreement means a genuine second filter: fall back. Service
-         * is excluded outright: its scope keys cannot be verified against
-         * a computed key (namespace variants).
-         */
-        if (route.keyForValue === null) {
+      /*
+       * Scoped "All" view (#11475): e.g. `resource.k8s.cluster.name != ''`
+       * on the Kubernetes / Containers / Services / Hosts overview pages.
+       * Every per-entity MV already filters `WHERE <keyColumn> != ''`, so
+       * querying the entity MV with `<keyColumn> != ''` serves the exact
+       * entity-scoped rows without scanning raw MetricItemV3.
+       */
+      if (this.isNonEmptyEntityFilter(attrValue)) {
+        if (scope) {
           return null;
         }
-        if (
-          scope.attributeKey !== attrKey ||
-          String(scope.attributeValue ?? "") !== attrValue
-        ) {
-          return null;
-        }
+        return { route, keys: null };
       }
 
       if (route.keyForValue === null) {
-        /*
-         * Service: the registry-resolved key set was handed over by
-         * aggregateBy(). Absent or empty (sync caller, registry miss,
-         * lookup failure) -> raw path.
-         */
+        // Service: equality / EqualTo / Includes resolved via registry hint.
+        if (scope) {
+          return null;
+        }
+        const serviceNames: Array<string> | null =
+          this.extractStringValuesFromEqualityOrIncludes(attrValue);
+        if (!serviceNames || serviceNames.length === 0) {
+          return null;
+        }
         const hintKeys: Array<string> | undefined =
           this.serviceEntityKeysHintByAggregate.get(aggregateBy);
         if (!hintKeys || hintKeys.length === 0) {
@@ -3055,7 +3755,43 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         return { route, keys: hintKeys };
       }
 
-      return { route, keys: [route.keyForValue(projectId, attrValue)] };
+      const derivedKeys: Array<string> | null =
+        this.getEntityKeysForAttributeFilter({
+          route,
+          projectId,
+          attributeValue: attrValue,
+        });
+      if (!derivedKeys || derivedKeys.length === 0) {
+        return null;
+      }
+
+      if (scope) {
+        /*
+         * The host/k8s Metrics tabs send the attribute filter AND a
+         * matching entityScope in the same query. When the scope is
+         * provably the SAME single entity filter (same attributeKey/value),
+         * the conjunction reduces to the attribute equality — the scope's
+         * OR-fallback is subsumed — so route on the attribute alone. Any
+         * disagreement (or multi-value Includes + scope) means a genuine
+         * second filter: fall back.
+         */
+        const singleValue: string | null =
+          typeof attrValue === "string"
+            ? attrValue
+            : attrValue instanceof EqualTo &&
+                typeof attrValue.value === "string"
+              ? attrValue.value
+              : null;
+        if (
+          !singleValue ||
+          scope.attributeKey !== attrKey ||
+          String(scope.attributeValue ?? "") !== singleValue
+        ) {
+          return null;
+        }
+      }
+
+      return { route, keys: derivedKeys };
     }
 
     // No attribute filter: entityScope-only shape.
@@ -3313,10 +4049,16 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       this.serviceEntityKeysHintByAggregate.set(aggregateBy, serviceKeys);
     }
 
-    const resolved: { route: EntityMVRoute; keys: Array<string> } | null =
-      this.resolveEntityMVRouteAndKeys(aggregateBy, queryRecord, projectId);
+    const resolved: {
+      route: EntityMVRoute;
+      keys: Array<string> | null;
+    } | null = this.resolveEntityMVRouteAndKeys(
+      aggregateBy,
+      queryRecord,
+      projectId,
+    );
 
-    return resolved
+    return resolved && resolved.keys !== null
       ? {
           tableName: resolved.route.tableName,
           keyColumn: resolved.route.keyColumn,
@@ -3403,13 +4145,17 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
    * `filter` is what the read filters by beyond its time - its project and
    * metric, an entity's key - on columns the rollup and the raw table both
    * have, so the raw rows of an edge are the rows the rollup's view rolled
-   * up into that minute's bucket, and no others.
+   * up into that minute's bucket, and no others. The rows a view rolls up
+   * at all are held to them too (METRIC_ROLLUP_ROWS_FROM_RAW_ROWS): never a
+   * stale marker (#11647). The rollup's own rows keep the retention filter
+   * alone: it has no value to filter by, and its views left markers out.
    */
   private buildRollupSource(data: {
     aggregateBy: AggregateBy<Metric>;
     databaseName: string;
     rollupTableName: string;
     filter: Statement;
+    groupByKeys?: ReadonlyArray<string> | undefined;
   }): Statement {
     const split: MinuteRollupSplit | null = this.canRollupServe(
       data.aggregateBy,
@@ -3428,9 +4174,14 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
         .append(data.filter);
     }
 
+    const extraCols: string =
+      data.groupByKeys && data.groupByKeys.length > 0
+        ? `, ${data.groupByKeys.join(", ")}`
+        : "";
+
     const source: Statement = new Statement()
       .append(
-        ` FROM (SELECT bucketTime, ${METRIC_ROLLUP_STATE_COLUMNS.join(", ")}`,
+        ` FROM (SELECT bucketTime${extraCols}, ${METRIC_ROLLUP_STATE_COLUMNS.join(", ")}`,
       )
       .append(SQL` FROM ${data.databaseName}.`)
       .append(data.rollupTableName)
@@ -3446,15 +4197,16 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
 
       source
         .append(
-          ` UNION ALL SELECT ${METRIC_ROLLUP_BUCKET_FROM_RAW_ROWS}, ${METRIC_ROLLUP_STATES_FROM_RAW_ROWS.join(", ")}`,
+          ` UNION ALL SELECT ${METRIC_ROLLUP_BUCKET_FROM_RAW_ROWS}${extraCols}, ${METRIC_ROLLUP_STATES_FROM_RAW_ROWS.join(", ")}`,
         )
         .append(SQL` FROM ${data.databaseName}.`)
         .append(this.model.tableName)
         .append(` WHERE TRUE `)
         .append(edgeTime)
         .append(retention)
+        .append(` AND ${METRIC_ROLLUP_ROWS_FROM_RAW_ROWS}`)
         .append(data.filter)
-        .append(` GROUP BY bucketTime`);
+        .append(` GROUP BY bucketTime${extraCols}`);
     }
 
     return source.append(`)`);
@@ -3549,94 +4301,111 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       );
     };
 
-    const statement: Statement = SQL`SELECT `;
+    const toStatement: (readsStepColumn: boolean) => Statement = (
+      readsStepColumn: boolean,
+    ): Statement => {
+      const statement: Statement = SQL`SELECT `;
 
-    groupKeys.forEach((_key: string, index: number): void => {
-      statement.append(`g${index}, `);
-    });
+      groupKeys.forEach((_key: string, index: number): void => {
+        statement.append(`g${index}, `);
+      });
 
-    statement.append(
-      ` checkCount, matchCount, firstAt, lastAt, states[1] AS firstState, states[length(states)] AS lastState, arraySum(arrayMap((a, b) -> a != b, arrayPopBack(states), arrayPopFront(states))) AS changeCount FROM (SELECT `,
-    );
-
-    groupKeys.forEach((key: string, index: number): void => {
-      statement
-        .append(SQL`attributes[${{ value: key, type: TableColumnType.Text }}]`)
-        .append(` AS g${index}, `);
-    });
-
-    statement
-      .append(` count() AS checkCount, sum(`)
-      .append(conditionStatement())
-      .append(
-        ` ) AS matchCount, min(time) AS firstAt, max(time) AS lastAt, arrayMap(x -> x.2, arraySort(x -> x.1, groupArray((time, `,
-      )
-      .append(conditionStatement())
-      .append(`)))) AS states FROM ${databaseName}.${this.model.tableName}`)
-      .append(
-        SQL` WHERE projectId = ${{
-          value: data.projectId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND name = ${{
-          value: data.metricName,
-          type: TableColumnType.Text,
-        }} AND primaryEntityId = ${{
-          value: data.monitorId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND time >= ${{
-          value: data.windowStart,
-          type: TableColumnType.DateTime64,
-        }} AND time <= ${{
-          value: data.windowEnd,
-          type: TableColumnType.DateTime64,
-        }} AND isNotNull(value)`,
-      );
-
-    MetricService.appendMonitorCheckAttributeFilter({
-      statement: statement,
-      attributes: data.attributes,
-    });
-
-    statement.append(this.getRetentionReadFilter());
-
-    if (groupKeys.length > 0) {
       statement.append(
-        ` GROUP BY ${groupKeys
-          .map((_key: string, index: number): string => {
-            return `g${index}`;
-          })
-          .join(", ")}`,
+        ` checkCount, matchCount, firstAt, lastAt, states[1] AS firstState, states[length(states)] AS lastState, arraySum(arrayMap((a, b) -> a != b, arrayPopBack(states), arrayPopFront(states))) AS changeCount FROM (SELECT `,
       );
-    }
 
-    statement
-      .append(`)`)
-      .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+      groupKeys.forEach((key: string, index: number): void => {
+        statement
+          .append(
+            SQL`attributes[${{ value: key, type: TableColumnType.Text }}]`,
+          )
+          .append(` AS g${index}, `);
+      });
 
-    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
-    const responseJSON: ResponseJSON<JSONObject> =
-      await dbResult.json<JSONObject>();
+      statement
+        .append(` count() AS checkCount, sum(`)
+        .append(conditionStatement())
+        .append(
+          ` ) AS matchCount, min(time) AS firstAt, max(time) AS lastAt, arrayMap(x -> x.2, arraySort(x -> x.1, groupArray((time, `,
+        )
+        .append(conditionStatement())
+        .append(`)))) AS states FROM ${databaseName}.${this.model.tableName}`)
+        /*
+         * The sort key in PREWHERE, the attributes after it: only this
+         * monitor's rows of the window go on to the WHERE, so the attributes
+         * map is read for them alone, not for the other series' rows the
+         * same granules hold (readMonitorWindowRows says more). On ClickHouse
+         * 26.7, 36 million rows, an hour's count of one step's checks: 146 ms
+         * of CPU and 145 MiB read with the four conditions in WHERE, 71 ms
+         * and 58 MiB here.
+         */
+        .append(
+          SQL` PREWHERE projectId = ${{
+            value: data.projectId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND name = ${{
+            value: data.metricName,
+            type: TableColumnType.Text,
+          }} AND primaryEntityId = ${{
+            value: data.monitorId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND time >= ${{
+            value: data.windowStart,
+            type: TableColumnType.DateTime64,
+          }} AND time <= ${{
+            value: data.windowEnd,
+            type: TableColumnType.DateTime64,
+          }} WHERE isNotNull(value)`,
+        );
 
-    return (responseJSON.data || []).map(
-      (row: JSONObject): MonitorCheckSummaryRow => {
-        const group: Record<string, string> = {};
+      MetricService.appendMonitorCheckAttributeFilter({
+        statement: statement,
+        attributes: data.attributes,
+        readsStepColumn: readsStepColumn,
+      });
 
-        groupKeys.forEach((key: string, index: number): void => {
-          group[key] = String(row[`g${index}`] ?? "");
-        });
+      statement.append(this.getRetentionReadFilter());
 
-        return {
-          group: group,
-          checkCount: Number(row["checkCount"] || 0),
-          matchCount: Number(row["matchCount"] || 0),
-          changeCount: Number(row["changeCount"] || 0),
-          firstAt: MetricService.readSummaryTime(row["firstAt"]),
-          lastAt: MetricService.readSummaryTime(row["lastAt"]),
-          firstMatched: Number(row["firstState"]) === 1,
-          lastMatched: Number(row["lastState"]) === 1,
-        };
-      },
-    );
+      if (groupKeys.length > 0) {
+        statement.append(
+          ` GROUP BY ${groupKeys
+            .map((_key: string, index: number): string => {
+              return `g${index}`;
+            })
+            .join(", ")}`,
+        );
+      }
+
+      return statement
+        .append(`)`)
+        .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    };
+
+    const rows: Array<JSONObject> = await this.readMonitorCheckRows({
+      attributes: data.attributes,
+      // Grouped by attributes of the map: the step is read from it too.
+      readAttributeKeys: groupKeys,
+      toStatement: toStatement,
+    });
+
+    return rows.map((row: JSONObject): MonitorCheckSummaryRow => {
+      const group: Record<string, string> = {};
+
+      groupKeys.forEach((key: string, index: number): void => {
+        group[key] = String(row[`g${index}`] ?? "");
+      });
+
+      return {
+        group: group,
+        checkCount: Number(row["checkCount"] || 0),
+        matchCount: Number(row["matchCount"] || 0),
+        changeCount: Number(row["changeCount"] || 0),
+        firstAt: MetricService.readSummaryTime(row["firstAt"]),
+        lastAt: MetricService.readSummaryTime(row["lastAt"]),
+        firstMatched: Number(row["firstState"]) === 1,
+        lastMatched: Number(row["lastState"]) === 1,
+      };
+    });
   }
 
   /**
@@ -3689,80 +4458,93 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       Math.floor(data.before.getTime() / 1000) * 1000,
     );
 
-    const statement: Statement = SQL`SELECT `;
+    const toStatement: (readsStepColumn: boolean) => Statement = (
+      readsStepColumn: boolean,
+    ): Statement => {
+      const statement: Statement = SQL`SELECT `;
 
-    groupKeys.forEach((key: string, index: number): void => {
-      statement
-        .append(SQL`attributes[${{ value: key, type: TableColumnType.Text }}]`)
-        .append(` AS g${index}, `);
-    });
+      groupKeys.forEach((key: string, index: number): void => {
+        statement
+          .append(
+            SQL`attributes[${{ value: key, type: TableColumnType.Text }}]`,
+          )
+          .append(` AS g${index}, `);
+      });
 
-    /*
-     * The value is Nullable, like each check's state in
-     * summarizeMonitorChecks: the WHERE keeps only checks with a value, so
-     * it is read as one.
-     */
-    // The newest row's own text, as its value is: of the same row.
-    if (data.textAttributeKey) {
+      /*
+       * The value is Nullable, like each check's state in
+       * summarizeMonitorChecks: the WHERE keeps only checks with a value, so
+       * it is read as one.
+       */
+      // The newest row's own text, as its value is: of the same row.
+      if (data.textAttributeKey) {
+        statement
+          .append(
+            SQL`argMax(attributes[${{
+              value: data.textAttributeKey,
+              type: TableColumnType.Text,
+            }}], time)`,
+          )
+          .append(` AS previousText, `);
+      }
+
       statement
         .append(
-          SQL`argMax(attributes[${{
-            value: data.textAttributeKey,
-            type: TableColumnType.Text,
-          }}], time)`,
+          ` argMax(assumeNotNull(value), time) AS previousValue, max(time) AS previousAt FROM ${databaseName}.${this.model.tableName}`,
         )
-        .append(` AS previousText, `);
-    }
+        // The sort key in PREWHERE, as summarizeMonitorChecks reads it.
+        .append(
+          SQL` PREWHERE projectId = ${{
+            value: data.projectId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND name = ${{
+            value: data.metricName,
+            type: TableColumnType.Text,
+          }} AND primaryEntityId = ${{
+            value: data.monitorId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND time >= ${{
+            value: data.windowStart,
+            type: TableColumnType.DateTime64,
+          }} AND time < ${{
+            value: before,
+            type: TableColumnType.DateTime64,
+          }} WHERE isNotNull(value)`,
+        );
 
-    statement
-      .append(
-        ` argMax(assumeNotNull(value), time) AS previousValue, max(time) AS previousAt FROM ${databaseName}.${this.model.tableName}`,
-      )
-      .append(
-        SQL` WHERE projectId = ${{
-          value: data.projectId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND name = ${{
-          value: data.metricName,
-          type: TableColumnType.Text,
-        }} AND primaryEntityId = ${{
-          value: data.monitorId.toString(),
-          type: TableColumnType.ObjectID,
-        }} AND time >= ${{
-          value: data.windowStart,
-          type: TableColumnType.DateTime64,
-        }} AND time < ${{
-          value: before,
-          type: TableColumnType.DateTime64,
-        }} AND isNotNull(value)`,
+      MetricService.appendMonitorCheckAttributeFilter({
+        statement: statement,
+        attributes: data.attributes,
+        readsStepColumn: readsStepColumn,
+      });
+
+      statement.append(this.getRetentionReadFilter());
+
+      if (groupKeys.length > 0) {
+        statement.append(
+          ` GROUP BY ${groupKeys
+            .map((_key: string, index: number): string => {
+              return `g${index}`;
+            })
+            .join(", ")}`,
+        );
+      }
+
+      return statement.append(
+        getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }),
       );
-
-    MetricService.appendMonitorCheckAttributeFilter({
-      statement: statement,
-      attributes: data.attributes,
-    });
-
-    statement.append(this.getRetentionReadFilter());
-
-    if (groupKeys.length > 0) {
-      statement.append(
-        ` GROUP BY ${groupKeys
-          .map((_key: string, index: number): string => {
-            return `g${index}`;
-          })
-          .join(", ")}`,
-      );
-    }
-
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
-
-    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
-    const responseJSON: ResponseJSON<JSONObject> =
-      await dbResult.json<JSONObject>();
+    };
 
     const rows: Array<MonitorPreviousCheckRow> = [];
 
-    for (const row of responseJSON.data || []) {
+    for (const row of await this.readMonitorCheckRows({
+      attributes: data.attributes,
+      // Grouped by attributes of the map, and its text read from it.
+      readAttributeKeys: data.textAttributeKey
+        ? [...groupKeys, data.textAttributeKey]
+        : groupKeys,
+      toStatement: toStatement,
+    })) {
       const value: number = Number(row["previousValue"]);
       const at: Date | null = MetricService.readSummaryTime(row["previousAt"]);
 
@@ -3789,17 +4571,424 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     return rows;
   }
 
+  /**
+   * One monitor's rows of one series over a window, newest first, at most
+   * `limit` of them: the window an over-time filter judges
+   * (EvaluateOverTime.readWindowRows) and the window a match history is
+   * read from (CriteriaFilterMatchHistory). Each row carries its time, its
+   * value and the attributes `readAttributeKeys` names, nothing else; a row
+   * with no value is left out, as both readers leave it out.
+   *
+   * Every probe result reads one of these for each window its over-time
+   * filters judge (EvaluateOverTime's OverTimeWindowReads), so this is the
+   * read monitoring sends ClickHouse most.
+   * It reads in one pass over the table's own sort key (projectId, name,
+   * primaryEntityId, time), with those four conditions in PREWHERE: only
+   * the rows of this monitor's series in the window go on to the WHERE,
+   * so the attributes map - the widest column, about 450 bytes a row -
+   * is read for them alone, not for the other series' rows the same
+   * granules hold. A find through findBy read `_id` and sorted by it as a
+   * tiebreaker, and so read the window's granules twice to page exactly
+   * (toSortKeyPageBound), none of which a window needs. On ClickHouse 26.7,
+   * 36 million rows of telemetry and monitor checks, a ten-minute window of
+   * one monitor's step: 352 ms of CPU and 170 MiB read through findBy, 108
+   * ms and 41 MiB with the step read from the map, 65 ms and 15 MiB with it
+   * read from the monitorStepId column (#11581) - what the read costs with
+   * no step filter at all (Tests/Server/Services/MetricServiceMonitorWindow
+   * pins the statement).
+   *
+   * Each attribute filter is one of a fixed shape with its values bound
+   * (appendMonitorCheckAttributeFilter), as a counted window's is, the step
+   * by its column (readMonitorCheckRows).
+   */
+  public async readMonitorWindowRows(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID;
+    metricName: string;
+    windowStart: Date;
+    windowEnd: Date;
+    /*
+     * Rows whose attribute equals the value, or one of the values: a step
+     * of a series (MonitorStepSeries), a disk, a match history's filter key.
+     */
+    attributes?: MonitorCheckAttributeFilter | undefined;
+    // The attributes each row hands back, as its `attributes`: probeId.
+    readAttributeKeys?: Array<string> | undefined;
+    limit: number;
+  }): Promise<Array<Metric>> {
+    const limit: number = Math.floor(Number(data.limit));
+
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new BadDataException(
+        "A monitor's window is read up to a whole number of rows.",
+      );
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+
+    const readAttributeKeys: Array<string> = data.readAttributeKeys || [];
+
+    const toStatement: (readsStepColumn: boolean) => Statement = (
+      readsStepColumn: boolean,
+    ): Statement => {
+      const statement: Statement = SQL`SELECT time, value`;
+
+      readAttributeKeys.forEach((key: string, index: number): void => {
+        statement
+          .append(
+            SQL`, attributes[${{ value: key, type: TableColumnType.Text }}]`,
+          )
+          .append(` AS attribute${index}`);
+      });
+
+      statement
+        .append(` FROM ${databaseName}.${this.model.tableName}`)
+        .append(
+          SQL` PREWHERE projectId = ${{
+            value: data.projectId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND name = ${{
+            value: data.metricName,
+            type: TableColumnType.Text,
+          }} AND primaryEntityId = ${{
+            value: data.monitorId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND time >= ${{
+            value: data.windowStart,
+            type: TableColumnType.DateTime64,
+          }} AND time <= ${{
+            value: data.windowEnd,
+            type: TableColumnType.DateTime64,
+          }}`,
+        )
+        .append(` WHERE isNotNull(value)`);
+
+      MetricService.appendMonitorCheckAttributeFilter({
+        statement: statement,
+        attributes: data.attributes,
+        readsStepColumn: readsStepColumn,
+      });
+
+      return statement
+        .append(this.getRetentionReadFilter())
+        .append(
+          SQL` ORDER BY time DESC LIMIT ${{
+            value: limit,
+            type: TableColumnType.Number,
+          }}`,
+        )
+        .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    };
+
+    const rows: Array<JSONObject> = (
+      await this.readMonitorCheckRows({
+        attributes: data.attributes,
+        readAttributeKeys: readAttributeKeys,
+        toStatement: toStatement,
+      })
+    ).map((row: JSONObject): JSONObject => {
+      const item: JSONObject = {
+        time: row["time"],
+        value: row["value"],
+      };
+
+      if (readAttributeKeys.length > 0) {
+        const attributes: JSONObject = {};
+
+        readAttributeKeys.forEach((key: string, index: number): void => {
+          const value: unknown = row[`attribute${index}`];
+
+          // A map reads a missing key as "": the row has no such attribute.
+          if (value !== undefined && value !== null && value !== "") {
+            attributes[key] = String(value);
+          }
+        });
+
+        item["attributes"] = attributes;
+      }
+
+      return item;
+    });
+
+    return AnalyticsBaseModel.fromJSONArray<Metric>(rows, Metric);
+  }
+
+  /**
+   * Computes over-time window aggregates directly in ClickHouse SQL
+   * (`count`, `avg`, `sum`, `min`, `max`, `quantileExactInclusive`, `countIf`,
+   * `min(time)`, `max(time)`) instead of transferring up to 10,000 raw rows
+   * into Node.js (#10823, #11746).
+   *
+   * Scans the table's sort key in PREWHERE (projectId, name, primaryEntityId,
+   * time), uses the `monitorStepId` column when filtering only by step so the
+   * wide `attributes` map is never decoded, and returns a single aggregated
+   * row covering the ENTIRE window regardless of sample count.
+   */
+  public async aggregateMonitorWindow(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID;
+    metricName: string;
+    windowStart: Date;
+    windowEnd: Date;
+    attributes?: MonitorCheckAttributeFilter | undefined;
+    /*
+     * Optional percentile in [0, 100] (e.g. 95 for P95). When provided,
+     * ClickHouse computes `quantileExactInclusive(level)(assumeNotNull(value))`
+     * matching CompareCriteria.getPercentileOf's linear rank interpolation.
+     */
+    percentile?: number | undefined;
+    /*
+     * Optional comparison condition for `countIf(...)` (used by AnyValue /
+     * AllValues equality / inequality checks such as `statusCode != 200`).
+     */
+    condition?: MonitorCheckCondition | undefined;
+    /*
+     * When true (rare: AllValues on a monitor with no monitoringInterval),
+     * also computes the widest consecutive timestamp gap in milliseconds inside
+     * ClickHouse so cadence inference never needs raw rows.
+     */
+    includeWidestGap?: boolean | undefined;
+  }): Promise<MonitorWindowAggregate> {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+
+    let quantileLevel: number | null = null;
+    if (data.percentile !== undefined) {
+      const clamped: number =
+        Number.isFinite(data.percentile) &&
+        data.percentile > 0 &&
+        data.percentile < 100
+          ? data.percentile
+          : 95;
+      quantileLevel = clamped / 100;
+    }
+
+    let conditionOperator: string | null = null;
+    if (data.condition) {
+      const op: string | undefined =
+        MONITOR_CHECK_CONDITION_OPERATORS[data.condition.comparison];
+      if (!op || !Number.isFinite(data.condition.threshold)) {
+        throw new BadDataException(
+          "A window condition must compare against a finite number.",
+        );
+      }
+      conditionOperator = op;
+    }
+
+    const toStatement: (readsStepColumn: boolean) => Statement = (
+      readsStepColumn: boolean,
+    ): Statement => {
+      const statement: Statement = SQL`SELECT count() AS sampleCount, avg(assumeNotNull(value)) AS avgValue, sum(assumeNotNull(value)) AS sumValue, min(assumeNotNull(value)) AS minValue, max(assumeNotNull(value)) AS maxValue, min(time) AS firstAt, max(time) AS lastAt`;
+
+      if (quantileLevel !== null) {
+        statement.append(
+          `, quantileExactInclusive(${quantileLevel})(assumeNotNull(value)) AS quantileValue`,
+        );
+      }
+
+      if (conditionOperator !== null && data.condition) {
+        const thresholdParam: { value: number; type: TableColumnType } = {
+          value: data.condition.threshold,
+          type: TableColumnType.Decimal,
+        };
+        statement
+          .append(`, countIf(assumeNotNull(value) ${conditionOperator} `)
+          .append(SQL`${thresholdParam}) AS matchCount`)
+          .append(
+            `, minIf(assumeNotNull(value), assumeNotNull(value) ${conditionOperator} `,
+          )
+          .append(SQL`${thresholdParam}) AS matchMinValue`)
+          .append(
+            `, maxIf(assumeNotNull(value), assumeNotNull(value) ${conditionOperator} `,
+          )
+          .append(SQL`${thresholdParam}) AS matchMaxValue`);
+      }
+
+      if (data.includeWidestGap) {
+        statement.append(
+          `, if(count() >= 2, arrayMax(arrayDifference(arraySort(groupArray(toUnixTimestamp64Milli(time))))), NULL) AS widestGapMs`,
+        );
+      }
+
+      statement
+        .append(` FROM ${databaseName}.${this.model.tableName}`)
+        .append(
+          SQL` PREWHERE projectId = ${{
+            value: data.projectId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND name = ${{
+            value: data.metricName,
+            type: TableColumnType.Text,
+          }} AND primaryEntityId = ${{
+            value: data.monitorId.toString(),
+            type: TableColumnType.ObjectID,
+          }} AND time >= ${{
+            value: data.windowStart,
+            type: TableColumnType.DateTime64,
+          }} AND time <= ${{
+            value: data.windowEnd,
+            type: TableColumnType.DateTime64,
+          }}`,
+        )
+        .append(` WHERE isNotNull(value)`);
+
+      MetricService.appendMonitorCheckAttributeFilter({
+        statement: statement,
+        attributes: data.attributes,
+        readsStepColumn: readsStepColumn,
+      });
+
+      return statement
+        .append(this.getRetentionReadFilter())
+        .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    };
+
+    const rows: Array<JSONObject> = await this.readMonitorCheckRows({
+      attributes: data.attributes,
+      readAttributeKeys: [],
+      toStatement: toStatement,
+    });
+
+    const row: JSONObject | undefined = rows[0];
+    const sampleCount: number = Number(row?.["sampleCount"] || 0);
+
+    if (!row || !Number.isFinite(sampleCount) || sampleCount <= 0) {
+      return {
+        sampleCount: 0,
+        avgValue: null,
+        sumValue: null,
+        minValue: null,
+        maxValue: null,
+        quantileValue: null,
+        matchCount: conditionOperator !== null ? 0 : null,
+        matchMinValue: null,
+        matchMaxValue: null,
+        firstAt: null,
+        lastAt: null,
+        widestGapMs: null,
+      };
+    }
+
+    const toFiniteNumberOrNull: (raw: unknown) => number | null = (
+      raw: unknown,
+    ): number | null => {
+      if (raw === undefined || raw === null || raw === "") {
+        return null;
+      }
+      const parsed: number = Number(raw);
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    const matchCount: number | null =
+      conditionOperator !== null
+        ? toFiniteNumberOrNull(row["matchCount"])
+        : null;
+
+    return {
+      sampleCount: sampleCount,
+      avgValue: toFiniteNumberOrNull(row["avgValue"]),
+      sumValue: toFiniteNumberOrNull(row["sumValue"]),
+      minValue: toFiniteNumberOrNull(row["minValue"]),
+      maxValue: toFiniteNumberOrNull(row["maxValue"]),
+      quantileValue:
+        quantileLevel !== null
+          ? toFiniteNumberOrNull(row["quantileValue"])
+          : null,
+      matchCount: matchCount,
+      matchMinValue:
+        matchCount !== null && matchCount > 0
+          ? toFiniteNumberOrNull(row["matchMinValue"])
+          : null,
+      matchMaxValue:
+        matchCount !== null && matchCount > 0
+          ? toFiniteNumberOrNull(row["matchMaxValue"])
+          : null,
+      firstAt: MetricService.readSummaryTime(row["firstAt"]),
+      lastAt: MetricService.readSummaryTime(row["lastAt"]),
+      widestGapMs: data.includeWidestGap
+        ? toFiniteNumberOrNull(row["widestGapMs"])
+        : null,
+    };
+  }
+
+  /*
+   * The rows of a monitor check read - readMonitorWindowRows,
+   * summarizeMonitorChecks, readPreviousMonitorChecks - with its step
+   * filtered by the monitorStepId column (#11581) when the step is all the
+   * read takes from the attributes map (MonitorStepColumnReads
+   * .filtersOnlyByStep): an over-time window then reads no part of the map.
+   * A read that decodes the map anyway, for an attribute it filters by,
+   * groups by or hands back (`readAttributeKeys`), reads the step from it
+   * too, as before the column. When ClickHouse refuses the column, because a
+   * table the read goes through has not been given it yet, the read is sent
+   * again with the step read from the map, and so are the reads after it for
+   * a while. Both read the same rows: the column holds what the map holds
+   * under the step's key.
+   */
+  private async readMonitorCheckRows(data: {
+    attributes: MonitorCheckAttributeFilter | undefined;
+    readAttributeKeys: Array<string>;
+    toStatement: (readsStepColumn: boolean) => Statement;
+  }): Promise<Array<JSONObject>> {
+    const readsStepColumn: boolean =
+      MonitorStepColumnReads.filtersOnlyByStep({
+        attributes: data.attributes,
+        readAttributeKeys: data.readAttributeKeys,
+      }) && this.monitorStepColumn.readsColumn();
+
+    try {
+      return await this.readRowsOf(data.toStatement(readsStepColumn));
+    } catch (error) {
+      if (
+        !readsStepColumn ||
+        !MonitorStepColumnReads.isMissingColumnError(error)
+      ) {
+        throw error;
+      }
+
+      this.monitorStepColumn.markRefused(error);
+
+      return await this.readRowsOf(data.toStatement(false));
+    }
+  }
+
+  private async readRowsOf(statement: Statement): Promise<Array<JSONObject>> {
+    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+    const responseJSON: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+
+    return responseJSON.data || [];
+  }
+
   /*
    * The attribute filter of a monitor check read: each attribute equal to
    * its value, or to one of its values - "" for a row that does not have
    * the attribute, as a map reads a missing key. Every value a bound
    * parameter.
+   *
+   * With readsStepColumn, the step is read from the monitorStepId column
+   * instead of attributes['monitorStepId'] (#11581): what the map holds under
+   * the key, and "" where it holds nothing, read without the map - the
+   * table's widest column - for the monitor's rows. A part stored before the
+   * column was added reads it from the map, through its DEFAULT, until a
+   * merge writes it out.
    */
   public static appendMonitorCheckAttributeFilter(data: {
     statement: Statement;
     attributes: MonitorCheckAttributeFilter | undefined;
+    readsStepColumn?: boolean | undefined;
   }): void {
     for (const [key, value] of Object.entries(data.attributes || {})) {
+      const readsColumn: boolean =
+        Boolean(data.readsStepColumn) && key === MONITOR_STEP_ID_ATTRIBUTE;
+
       if (Array.isArray(value)) {
         /*
          * No value at all matches no row: never a filter left out, which
@@ -3807,6 +4996,17 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
          */
         if (value.length === 0) {
           data.statement.append(` AND 0`);
+          continue;
+        }
+
+        if (readsColumn) {
+          data.statement.append(` AND ${MONITOR_STEP_ID_COLUMN}`).append(
+            SQL` IN ${{
+              value: new Includes(value),
+              type: TableColumnType.Text,
+            }}`,
+          );
+
           continue;
         }
 
@@ -3819,6 +5019,14 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
             type: TableColumnType.Text,
           }}`,
         );
+
+        continue;
+      }
+
+      if (readsColumn) {
+        data.statement
+          .append(` AND ${MONITOR_STEP_ID_COLUMN}`)
+          .append(SQL` = ${{ value: value, type: TableColumnType.Text }}`);
 
         continue;
       }
@@ -3912,6 +5120,22 @@ export interface MonitorPreviousCheckRow {
    * (textAttributeKey): a DNS answer beside its fingerprint.
    */
   text?: string | undefined;
+}
+
+// Aggregated statistics of one monitor series over a window (aggregateMonitorWindow).
+export interface MonitorWindowAggregate {
+  sampleCount: number;
+  avgValue: number | null;
+  sumValue: number | null;
+  minValue: number | null;
+  maxValue: number | null;
+  quantileValue: number | null;
+  matchCount: number | null;
+  matchMinValue?: number | null | undefined;
+  matchMaxValue?: number | null | undefined;
+  firstAt: Date | null;
+  lastAt: Date | null;
+  widestGapMs: number | null;
 }
 
 export default new MetricService();

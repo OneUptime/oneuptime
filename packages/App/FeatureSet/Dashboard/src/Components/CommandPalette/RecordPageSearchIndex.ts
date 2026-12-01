@@ -146,15 +146,25 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.STATUS_PAGE_VIEW_BRANDING,
         section: "Branding",
-        title: "Branding",
+        title: "Appearance",
         formerTitles: [
+          "Branding",
+          "HTML, CSS & JavaScript",
           "Essential Branding",
           "Header",
           "Footer",
           "Languages",
           "Overview Page",
         ],
-        keywords: ["logo", "favicon", "colors"],
+        keywords: [
+          "logo",
+          "favicon",
+          "colors",
+          "custom code",
+          "custom css",
+          "custom html",
+          "custom javascript",
+        ],
       },
       {
         page: PageMap.STATUS_PAGE_VIEW_DOMAINS,
@@ -163,56 +173,32 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         keywords: ["custom domain", "cname"],
       },
       {
-        page: PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS,
-        section: "Branding",
-        title: "HTML, CSS & JavaScript",
-        keywords: [
-          "custom code",
-          "custom css",
-          "custom html",
-          "custom javascript",
-        ],
-      },
-      {
         page: PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
-        section: "Security",
-        title: "Access",
-        formerTitles: ["Authentication Settings"],
-        keywords: ["password", "private status page", "who can see"],
-      },
-      {
-        page: PageMap.STATUS_PAGE_VIEW_PRIVATE_USERS,
-        section: "Security",
-        title: "Private Users",
-      },
-      {
-        page: PageMap.STATUS_PAGE_VIEW_SSO,
-        section: "Security",
-        title: "Single Sign-On",
-        formerTitles: ["SSO", "OIDC"],
-        keywords: ["saml", "openid connect"],
-      },
-      {
-        page: PageMap.STATUS_PAGE_VIEW_SCIM,
-        section: "Security",
-        title: "SCIM",
-      },
-      {
-        page: PageMap.STATUS_PAGE_VIEW_MCP,
         section: "Advanced",
-        title: "MCP",
-        keywords: ["mcp server"],
-      },
-      {
-        page: PageMap.STATUS_PAGE_VIEW_EMBEDDED,
-        section: "Advanced",
-        title: "Embedded Status",
-        keywords: ["embed", "badge", "widget"],
+        title: "Access & Security",
+        formerTitles: [
+          "Access",
+          "Authentication Settings",
+          "Private Users",
+          "Single Sign-On",
+          "SSO",
+          "OIDC",
+          "SCIM",
+        ],
+        keywords: [
+          "password",
+          "private status page",
+          "who can see",
+          "saml",
+          "openid connect",
+        ],
       },
       {
         page: PageMap.STATUS_PAGE_VIEW_REPORTS,
         section: "Advanced",
-        title: "Reports",
+        title: "Sharing & Reports",
+        formerTitles: ["Reports", "Embedded Status", "MCP"],
+        keywords: ["embed", "badge", "widget", "mcp server"],
       },
       {
         page: PageMap.STATUS_PAGE_VIEW_CUSTOM_FIELDS,
@@ -378,7 +364,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.INCIDENT_VIEW_AI_LOGS,
         section: "Notifications",
-        title: "AI Logs",
+        title: "AI Activity",
+        formerTitles: ["AI Logs"],
       },
       {
         page: PageMap.INCIDENT_VIEW_INTERNAL_NOTE,
@@ -469,7 +456,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.ALERT_VIEW_AI_LOGS,
         section: "Notifications",
-        title: "AI Logs",
+        title: "AI Activity",
+        formerTitles: ["AI Logs"],
       },
       {
         page: PageMap.ALERT_VIEW_CUSTOM_FIELDS,
@@ -574,6 +562,11 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         page: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_LAYERS,
         section: "Basic",
         title: "Layers",
+      },
+      {
+        page: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES,
+        section: "Basic",
+        title: "Overrides",
       },
       {
         page: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_NOTIFICATION_LOGS,
@@ -689,16 +682,6 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         title: "Owners",
       },
       {
-        page: PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS,
-        section: "Notifications",
-        title: "Notification Logs",
-      },
-      {
-        page: PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS,
-        section: "Notifications",
-        title: "AI Logs",
-      },
-      {
         page: PageMap.SCHEDULED_MAINTENANCE_INTERNAL_NOTE,
         section: "Notes",
         title: "Private Notes",
@@ -717,6 +700,11 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         page: PageMap.SCHEDULED_MAINTENANCE_VIEW_SETTINGS,
         section: "Advanced",
         title: "Settings",
+      },
+      {
+        page: PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS,
+        section: "Advanced",
+        title: "Notification Logs",
       },
       {
         page: PageMap.SCHEDULED_MAINTENANCE_VIEW_AUDIT_LOGS,
@@ -744,8 +732,26 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "Basic",
         title: "Recommendations",
       },
+      {
+        page: PageMap.SERVICE_VIEW_MONITORS,
+        section: "Basic",
+        title: "Monitors",
+        keywords: ["monitors", "checks", "uptime"],
+      },
+      {
+        page: PageMap.SERVICE_VIEW_DEPENDENCIES,
+        section: "Basic",
+        title: "Dependencies",
+        keywords: ["service map", "upstream", "downstream", "topology"],
+      },
       { page: PageMap.SERVICE_VIEW_SLOS, section: "Basic", title: "SLOs" },
       { page: PageMap.SERVICE_VIEW_OWNERS, section: "Basic", title: "Owners" },
+      {
+        page: PageMap.SERVICE_VIEW_CUSTOM_FIELDS,
+        section: "Basic",
+        title: "Custom Fields",
+        keywords: ["metadata", "fields"],
+      },
       { page: PageMap.SERVICE_VIEW_FEED, section: "Basic", title: "Feed" },
       { page: PageMap.SERVICE_VIEW_LOGS, section: "Telemetry", title: "Logs" },
       {
@@ -854,7 +860,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         keywords: ["install agent"],
       },
       { page: PageMap.HOST_VIEW_AI_INSIGHTS, section: "AI", title: "Insights" },
-      { page: PageMap.HOST_VIEW_AI_LOGS, section: "AI", title: "Logs" },
+      {
+        page: PageMap.HOST_VIEW_AI_LOGS,
+        section: "AI",
+        title: "Activity",
+        formerTitles: ["Logs"],
+      },
       { page: PageMap.HOST_VIEW_AI_AGENT, section: "AI", title: "AI agent" },
       {
         page: PageMap.HOST_VIEW_METRICS,
@@ -1096,6 +1107,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         formerTitles: ["Block Permissions"],
       },
       {
+        page: PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS,
+        section: "Members & Access",
+        title: "Effective Permissions",
+        keywords: ["access", "resolved permissions", "blocks", "roles"],
+      },
+      {
         page: PageMap.TEAM_VIEW_CUSTOM_FIELDS,
         section: "Settings",
         title: "Custom Fields",
@@ -1145,6 +1162,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       { page: PageMap.USER_VIEW, section: "Overview", title: "Profile" },
       { page: PageMap.USER_VIEW_TEAMS, section: "Overview", title: "Teams" },
       {
+        page: PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS,
+        section: "Overview",
+        title: "Effective Permissions",
+        keywords: ["permissions", "access", "roles", "blocks"],
+      },
+      {
         page: PageMap.USER_VIEW_DELETE,
         section: "Settings",
         title: "Remove from Project",
@@ -1187,7 +1210,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.INCIDENT_EPISODE_VIEW_REMEDIATION,
         section: "Investigation",
-        title: "Remediation Notes",
+        title: "Remediation",
+        formerTitles: ["Remediation Notes"],
       },
       {
         page: PageMap.INCIDENT_EPISODE_VIEW_POSTMORTEM,
@@ -1271,7 +1295,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.ALERT_EPISODE_VIEW_REMEDIATION,
         section: "Investigation",
-        title: "Remediation Notes",
+        title: "Remediation",
+        formerTitles: ["Remediation Notes"],
       },
       {
         page: PageMap.ALERT_EPISODE_VIEW_INTERNAL_NOTE,
@@ -1403,20 +1428,20 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "Rules",
         title: "Error Budget Policy",
       },
-      { page: PageMap.SLO_VIEW_OWNERS, section: "Management", title: "Owners" },
+      { page: PageMap.SLO_VIEW_OWNERS, section: "Advanced", title: "Owners" },
       {
         page: PageMap.SLO_VIEW_SETTINGS,
-        section: "Management",
+        section: "Advanced",
         title: "Settings",
       },
       {
         page: PageMap.SLO_VIEW_AUDIT_LOGS,
-        section: "Management",
+        section: "Advanced",
         title: "Audit Logs",
       },
       {
         page: PageMap.SLO_VIEW_DELETE,
-        section: "Management",
+        section: "Advanced",
         title: "Delete SLO",
       },
     ],
@@ -1681,7 +1706,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.DATABASE_SERVER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.DATABASE_SERVER_VIEW_AI_AGENT,
@@ -2004,7 +2030,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.KUBERNETES_CLUSTER_VIEW_AI_AGENT,
@@ -2213,7 +2240,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "AI",
         title: "Insights",
       },
-      { page: PageMap.DOCKER_HOST_VIEW_AI_LOGS, section: "AI", title: "Logs" },
+      {
+        page: PageMap.DOCKER_HOST_VIEW_AI_LOGS,
+        section: "AI",
+        title: "Activity",
+        formerTitles: ["Logs"],
+      },
       {
         page: PageMap.DOCKER_HOST_VIEW_AI_AGENT,
         section: "AI",
@@ -2343,7 +2375,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.DOCKER_SWARM_CLUSTER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.DOCKER_SWARM_CLUSTER_VIEW_AI_AGENT,
@@ -2480,7 +2513,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "AI",
         title: "Insights",
       },
-      { page: PageMap.PODMAN_HOST_VIEW_AI_LOGS, section: "AI", title: "Logs" },
+      {
+        page: PageMap.PODMAN_HOST_VIEW_AI_LOGS,
+        section: "AI",
+        title: "Activity",
+        formerTitles: ["Logs"],
+      },
       {
         page: PageMap.PODMAN_HOST_VIEW_AI_AGENT,
         section: "AI",
@@ -2761,7 +2799,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.CLOUD_ACCOUNT_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.CLOUD_ACCOUNT_VIEW_AI_AGENT,
@@ -2929,7 +2968,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.PROXMOX_CLUSTER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.PROXMOX_CLUSTER_VIEW_AI_AGENT,
@@ -3038,7 +3078,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.OPENSTACK_CLOUD_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.OPENSTACK_CLOUD_VIEW_AI_AGENT,
@@ -3253,7 +3294,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.VMWARE_VCENTER_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.VMWARE_VCENTER_VIEW_AI_AGENT,
@@ -3388,7 +3430,8 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
       {
         page: PageMap.XCP_NG_POOL_VIEW_AI_LOGS,
         section: "AI",
-        title: "Logs",
+        title: "Activity",
+        formerTitles: ["Logs"],
       },
       {
         page: PageMap.XCP_NG_POOL_VIEW_AI_AGENT,
@@ -3496,7 +3539,12 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "AI",
         title: "Insights",
       },
-      { page: PageMap.CEPH_CLUSTER_VIEW_AI_LOGS, section: "AI", title: "Logs" },
+      {
+        page: PageMap.CEPH_CLUSTER_VIEW_AI_LOGS,
+        section: "AI",
+        title: "Activity",
+        formerTitles: ["Logs"],
+      },
       {
         page: PageMap.CEPH_CLUSTER_VIEW_AI_AGENT,
         section: "AI",
@@ -4161,28 +4209,32 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "Form",
         title: "On Submit",
       },
-      { page: PageMap.FORM_VIEW_SHARE, section: "Form", title: "Share" },
+      {
+        page: PageMap.FORM_VIEW_SUBMISSIONS,
+        section: "Form",
+        title: "Submissions",
+      },
+      {
+        page: PageMap.FORM_VIEW_SHARE,
+        section: "Public Link",
+        title: "Share",
+      },
       {
         page: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
-        section: "Form",
+        section: "Public Link",
         title: "Custom Domains",
       },
       {
         page: PageMap.FORM_VIEW_PRIVATE_USERS,
-        section: "Form",
+        section: "Public Link",
         title: "Private Users",
         keywords: ["sign in", "invite"],
       },
       {
         page: PageMap.FORM_VIEW_SINGLE_SIGN_ON,
-        section: "Form",
+        section: "Public Link",
         title: "Single Sign-On",
         keywords: ["sso", "saml", "oidc"],
-      },
-      {
-        page: PageMap.FORM_VIEW_SUBMISSIONS,
-        section: "Form",
-        title: "Submissions",
       },
       {
         page: PageMap.FORM_VIEW_DUPLICATE,

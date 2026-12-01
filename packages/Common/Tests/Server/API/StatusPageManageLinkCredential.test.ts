@@ -98,7 +98,6 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import StatusPageSubscriber from "../../../Models/DatabaseModels/StatusPageSubscriber";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../Types/Exception/BadDataException";
-import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticatedException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
@@ -571,27 +570,58 @@ describe("the manage page's routes take the link's credential", () => {
 });
 
 describe("a private status page", () => {
-  test("still asks for the page's own sign-in first, the link's token or not", async () => {
-    for (const token of [PRIVATE_TOKEN, ""]) {
-      const read: Error | undefined = await readSubscription({
-        statusPageId: PRIVATE_PAGE_ID,
-        subscriberId: PRIVATE_SUBSCRIBER_ID,
-        token: token,
-      });
-      const cancel: Error | undefined = await cancelSubscription({
-        statusPageId: PRIVATE_PAGE_ID,
-        subscriberId: PRIVATE_SUBSCRIBER_ID,
-        token: token,
-      });
-
-      expect(read).toBeInstanceOf(NotAuthenticatedException);
-      expect(cancel).toBeInstanceOf(NotAuthenticatedException);
+  test("allows token-authenticated preference management without signing in, and refuses missing or wrong tokens", async () => {
+    for (const badToken of ["", TOKEN, OTHER_TOKEN]) {
+      expectRefusedAsAnInvalidLink(
+        await readSubscription({
+          statusPageId: PRIVATE_PAGE_ID,
+          subscriberId: PRIVATE_SUBSCRIBER_ID,
+          token: badToken,
+        }),
+      );
+      expectRefusedAsAnInvalidLink(
+        await cancelSubscription({
+          statusPageId: PRIVATE_PAGE_ID,
+          subscriberId: PRIVATE_SUBSCRIBER_ID,
+          token: badToken,
+        }),
+      );
+      expectRefusedAsAnInvalidLink(
+        await callRoute(
+          "POST",
+          "/status-page/resources/:statusPageId/:subscriberId/:token",
+          {
+            params: {
+              statusPageId: PRIVATE_PAGE_ID,
+              subscriberId: PRIVATE_SUBSCRIBER_ID,
+              token: badToken,
+            },
+          },
+        ),
+      );
     }
 
     expect(isCancelled(PRIVATE_SUBSCRIBER_ID)).toBe(false);
+
+    // The subscription's own token works without a private-page session.
+    expect(
+      await readSubscription({
+        statusPageId: PRIVATE_PAGE_ID,
+        subscriberId: PRIVATE_SUBSCRIBER_ID,
+        token: PRIVATE_TOKEN,
+      }),
+    ).toBeUndefined();
+    expect(
+      await cancelSubscription({
+        statusPageId: PRIVATE_PAGE_ID,
+        subscriberId: PRIVATE_SUBSCRIBER_ID,
+        token: PRIVATE_TOKEN,
+      }),
+    ).toBeUndefined();
+    expect(isCancelled(PRIVATE_SUBSCRIBER_ID)).toBe(true);
   });
 
-  test("a signed-in reader of the page needs the subscription's token too", async () => {
+  test("a signed-in reader of the page still needs the subscription's token too", async () => {
     // The page's sign-in, as StatusPageService checks it, passed.
     jest
       .spyOn(StatusPageService, "hasReadAccess")
@@ -644,7 +674,7 @@ describe("who can read about a subscription cannot change it with what they read
 
       expect(edit).toBeDefined();
       expect(edit!.message).toContain(
-        "You do not have permissions to update Status Page Subscriber",
+        "You do not have permission to update status page subscribers",
       );
       expect(isCancelled(SUBSCRIBER_ID)).toBe(false);
     },

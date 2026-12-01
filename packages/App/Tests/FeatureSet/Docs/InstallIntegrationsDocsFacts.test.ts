@@ -6,6 +6,7 @@ import WorkspaceProjectAuthToken from "Common/Models/DatabaseModels/WorkspacePro
 import ServerTwilioEnvironment, {
   SERVER_TWILIO_CALL_VOICE_VARIABLE,
   SERVER_TWILIO_ENVIRONMENT_VARIABLES,
+  SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
   SERVER_TWILIO_USED_FOR_VALUES,
   ServerTwilioEnvironmentVariable,
 } from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
@@ -1843,7 +1844,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(job).toContain("if (!ProvisionSsl) {");
     expect(job).toContain("if (!Domain.isValidDomain(hostnameOnly)) {");
-    expect(job).toContain("logger.error(`${JOB_NAME}: failed to provision SSL");
+    expect(job).toMatch(
+      /logger\.error\(\s*`\$\{JOB_NAME\}: failed to provision SSL/,
+    );
     expect(Domain.isValidDomain("localhost")).toBe(false);
     expect(Domain.isValidDomain("203.0.113.10")).toBe(false);
     expect(Domain.isValidDomain("oneuptime.example.com")).toBe(true);
@@ -1871,18 +1874,45 @@ describe("Docker Compose, against the compose files and scripts", () => {
   it("the Nginx example keeps the limits of OneUptime's own ingress, and keeps MCP streams open", () => {
     const ingress: string = readSource("ingressConfig");
     const api: string = blockFrom(ingress, "location /api {", "\n    }\n");
+    const aiApi: string = blockFrom(
+      ingress,
+      'location ~ "^/api/(ai-chat/',
+      "\n    }\n",
+    );
+    const customDomainApi: string = blockFrom(
+      ingress,
+      'location ~ "^/api/(status-page-domain|',
+      "\n    }\n",
+    );
     const mcp: string = blockFrom(ingress, "location /mcp {", "\n    }\n");
     const example: string = fencedBlocks(
       page,
       'nginx title="/etc/nginx/conf.d/oneuptime.conf"',
     )[0] as string;
 
+    expect({
+      limit: "client_max_body_size 50M;",
+      ingress: api.includes("client_max_body_size 50M;"),
+    }).toEqual({
+      limit: "client_max_body_size 50M;",
+      ingress: true,
+    });
+    expect({
+      limit: "client_max_body_size 50M;",
+      example: example.includes("client_max_body_size 50M;"),
+    }).toEqual({
+      limit: "client_max_body_size 50M;",
+      example: true,
+    });
+
     for (const limit of [
-      "client_max_body_size 50M;",
       "proxy_read_timeout 300s;",
       "proxy_send_timeout 300s;",
     ]) {
-      expect({ limit, ingress: api.includes(limit) }).toEqual({
+      expect({
+        limit,
+        ingress: aiApi.includes(limit) && customDomainApi.includes(limit),
+      }).toEqual({
         limit,
         ingress: true,
       });
@@ -1894,8 +1924,8 @@ describe("Docker Compose, against the compose files and scripts", () => {
 
     for (const stream of [
       "proxy_buffering off;",
-      "proxy_read_timeout 86400s;",
-      "proxy_send_timeout 86400s;",
+      "proxy_read_timeout 120s;",
+      "proxy_send_timeout 120s;",
     ]) {
       expect(mcp).toContain(stream);
       expect(blockFrom(example, "location /mcp {", "}")).toContain(stream);
@@ -2039,7 +2069,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     }
   });
 
-  it("every container's log is capped at 1000 MB", () => {
+  it("every container's log is capped at 50 MB with 3 rotated files", () => {
     const base: Record<string, ComposeService> = composeServices("baseCompose");
 
     expect(Object.keys(base).length).toBeGreaterThan(8);
@@ -2048,35 +2078,40 @@ describe("Docker Compose, against the compose files and scripts", () => {
       expect({
         service,
         cap: valueAt(definition, "logging.options.max-size"),
-      }).toEqual({ service, cap: "1000m" });
+        maxFile: valueAt(definition, "logging.options.max-file"),
+      }).toEqual({ service, cap: "50m", maxFile: "3" });
     }
 
-    expect(page).toContain("each container's log is capped at 1000 MB");
+    expect(page).toContain(
+      "each container's log is capped at 50 MB (3 rotated files)",
+    );
   });
 
-  it("the backup reads config.env as text, asks for sudo and writes one file per day of the month", () => {
+  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, and writes one file per day of the month", () => {
     const backup: string = readSource("backup");
     const config: Map<string, string> = configExample();
 
     expect(scriptsOf("rootPackage")["backup"]).toBe("bash backup.sh");
+    expect(scriptsOf("rootPackage")["restore"]).toBe("bash ./restore.sh");
     // config.env read as text, value by value (Scripts/Install/WithConfig.sh).
     expect(backup).toContain(
       'exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
     );
-    expect(backup).toContain("sudo docker run");
+    expect(backup).not.toContain("sudo docker run");
+    expect(backup).toContain("docker run --net=host --rm");
     // One name a run, worked out once: a backup past midnight is reported under the name it wrote.
     expect(backup).toContain('BACKUP_FILE_NAME="db-$(date +%d).backup"');
     expect(backup).toContain(
       '--file="/var/lib/postgresql/data/$BACKUP_FILE_NAME"',
     );
-    expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("/Backups");
-    expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("${DATABASE_PASSWORD}");
+    expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("./Backups");
+    expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "The script reads `config.env` as plain text, so the `${DATABASE_PASSWORD}` it ships with is never filled in.",
+      "Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWORD` automatically",
     );
     expect(page).toContain(
-      "It asks for your sudo password and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
+      "It runs Docker directly without `sudo` and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
     );
   });
 
@@ -2110,12 +2145,10 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(command).toContain("--clean --if-exists");
     expect(command).not.toContain("--create");
     expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("db-31.backup");
-    expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe(
-      "${DATABASE_PASSWORD}",
-    );
+    expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `bash restore.sh`. The database it restores into has to exist already",
+      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already",
     );
     expect(page).toContain(
       "`restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.",
@@ -3635,7 +3668,13 @@ describe("Twilio Integration, against the notification server and the forms", ()
       [SOURCES["twilioHttpClient"]!, SOURCES["twilioMigration"]!].sort(),
     );
     expect(
-      readSource("twilioHttpClient").match(/process\.env\["TWILIO_[A-Z_]+"\]/g),
+      Array.from(
+        new Set(
+          readSource("twilioHttpClient").match(
+            /process\.env\["TWILIO_[A-Z_]+"\]/g,
+          ),
+        ),
+      ),
     ).toEqual(['process.env["TWILIO_CA_BUNDLE"]']);
 
     for (const variable of [
@@ -3676,7 +3715,10 @@ describe("Twilio Integration, against the notification server and the forms", ()
       );
     });
 
-    // The account's, in their order, then the call voice's of its own (#11064).
+    /*
+     * The account's, in their order, then the call voice's of its own
+     * (#11064), then the switch's that lets projects choose theirs (#11462).
+     */
     it("lists every variable the server reads, in its order, and no other", () => {
       expect(
         rows.map((row: Array<string>): string => {
@@ -3685,6 +3727,7 @@ describe("Twilio Integration, against the notification server and the forms", ()
       ).toEqual([
         ...SERVER_TWILIO_ENVIRONMENT_VARIABLES,
         SERVER_TWILIO_CALL_VOICE_VARIABLE,
+        SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
       ]);
     });
 
@@ -3730,6 +3773,7 @@ describe("Twilio Integration, against the notification server and the forms", ()
       for (const variable of [
         ...SERVER_TWILIO_ENVIRONMENT_VARIABLES,
         SERVER_TWILIO_CALL_VOICE_VARIABLE,
+        SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
       ]) {
         expect({
           variable,
@@ -3784,12 +3828,27 @@ describe("Twilio Integration, against the notification server and the forms", ()
       const helpers: string = readSource("chartHelpers");
 
       expect(section).toContain(
-        "The chart also refuses other `twilio` values without `twilio.accountSid` (all but `twilio.callVoice`, which sets the voice whoever sets the account), an Account SID without an auth token, an auth token given both in `twilio.authToken` and in a Secret, and a `twilio.callVoice` that is not one of the voices.",
+        "The chart also refuses other `twilio` values without `twilio.accountSid` (all but `twilio.callVoice` and `twilio.letProjectsChooseCallVoice`, which apply whoever sets the account), an Account SID without an auth token, an auth token given both in `twilio.authToken` and in a Secret, a `twilio.callVoice` that is not one of the voices, and a `twilio.letProjectsChooseCallVoice` that is not `true` or `false`.",
       );
-      // The voice is never counted among the values nothing reads (#11064)...
+      /*
+       * Neither the voice (#11064) nor the switch (#11462) is counted among
+       * the values nothing reads...
+       */
       expect(helpers).toContain(
         '{{- range $key := list "authToken" "usedFor" "primaryPhoneNumber" "secondaryPhoneNumbers" "smsPhoneNumbers" }}',
       );
+      // ...and the schema takes only true, false or nothing for the switch.
+      expect(
+        valueAt(
+          JSON.parse(
+            fs.readFileSync(
+              path.join(REPO_DIR, CHART, "values.schema.json"),
+              "utf8",
+            ),
+          ),
+          "properties.twilio.properties.letProjectsChooseCallVoice.enum",
+        ),
+      ).toEqual([null, "", true, false, "true", "false"]);
       // ...and the schema takes only OneUptime's voices.
       expect(
         valueAt(

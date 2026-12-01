@@ -177,7 +177,14 @@ export default class MonitorProbe extends BaseModel {
       Permission.MonitorViewer,
       Permission.ReadMonitorProbe,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.EditMonitorProbe,
+    ],
   })
   @TableColumn({
     manyToOneRelationColumn: "probeId",
@@ -217,7 +224,14 @@ export default class MonitorProbe extends BaseModel {
       Permission.MonitorViewer,
       Permission.ReadMonitorProbe,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.EditMonitorProbe,
+    ],
   })
   /*
    * No bare @Index() here on purpose: ("probeId", "isEnabled", "nextPingAt",

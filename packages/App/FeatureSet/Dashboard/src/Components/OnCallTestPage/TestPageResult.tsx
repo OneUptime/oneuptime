@@ -17,6 +17,7 @@ import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
   OnCallTestPageDelivery,
+  OnCallTestPageDeliveryStatus,
   OnCallTestPageLine,
   OnCallTestPageResult,
   OnCallTestPageStatus,
@@ -25,6 +26,11 @@ import {
 } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ResultLine from "./ResultLine";
+import DeliveryReasonLine, {
+  DeliveryReason,
+  getDeliveryReason,
+} from "../NotificationLogs/DeliveryReason";
+import NotificationLogStatusPill from "../NotificationLogs/NotificationLogStatusPill";
 import readAsWritten from "Common/UI/Components/IsolatedText/ReadAsWritten";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { formatInline, Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -88,7 +94,10 @@ export function describeAnswerTime(
 
 /*
  * A line of the result as its reader reads it: in their own words, from
- * the code the server sent with it (#7260), or else as the server wrote it,
+ * the code the server sent with it (#7260); a provider's delivery report,
+ * an SMS's Twilio code and a call's end in their words too - what the code
+ * means and what to do, the code linked to Twilio's page, never the
+ * message's id (#11524, DeliveryReason); or else as the server wrote it,
  * set apart on a page read the other way (ResultLine, which the on-call
  * logs draw their lines with too).
  */
@@ -96,20 +105,46 @@ interface CodedLineProps {
   line: {
     statusMessage: string;
     statusMessageCode?: OnCallTestPageLine | undefined;
+    // An SMS's: the code its log keeps of why it failed.
+    errorCode?: string | undefined;
   };
   className: string;
 }
+
+export const TEST_PAGE_LINE_TEST_ID: string = "test-page-line";
 
 const CodedLine: FunctionComponent<CodedLineProps> = (
   props: CodedLineProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const words: string | null = getResultLineSentence(
+    translator,
+    props.line.statusMessageCode,
+  );
+
+  if (words === null) {
+    const reason: DeliveryReason | null = getDeliveryReason(translator, {
+      statusMessage: props.line.statusMessage,
+      errorCode: props.line.errorCode,
+    });
+
+    if (reason) {
+      return (
+        <DeliveryReasonLine
+          reason={reason}
+          className={props.className}
+          dataTestId={TEST_PAGE_LINE_TEST_ID}
+        />
+      );
+    }
+  }
 
   return (
     <ResultLine
       statusMessage={props.line.statusMessage}
-      words={getResultLineSentence(translator, props.line.statusMessageCode)}
+      words={words}
       className={props.className}
+      dataTestId={TEST_PAGE_LINE_TEST_ID}
     />
   );
 };
@@ -208,6 +243,10 @@ export function getResultSentenceWords(
   return sentence;
 }
 
+// A message's status, as its log draws it.
+export const TEST_PAGE_DELIVERY_STATUS_TEST_ID: string =
+  "test-page-delivery-status";
+
 const DeliveryLine: FunctionComponent<{
   delivery: OnCallTestPageDelivery;
 }> = (props: { delivery: OnCallTestPageDelivery }): ReactElement => {
@@ -223,6 +262,12 @@ const DeliveryLine: FunctionComponent<{
     ? getFixLink({ fix: delivery.fix, channel: delivery.channel })
     : null;
   const isFailed: boolean = delivery.status === "Failed";
+  // A call that rang out or met a busy line: how it ended, under it (#11524).
+  const isNotAnswered: boolean =
+    delivery.status === OnCallTestPageDeliveryStatus.NotAnswered;
+  // Acknowledged from it: the test's own word, before anything its log says.
+  const isAcknowledged: boolean =
+    delivery.status === OnCallTestPageDeliveryStatus.Acknowledged;
 
   return (
     <li
@@ -247,9 +292,26 @@ const DeliveryLine: FunctionComponent<{
         ) : (
           <></>
         )}
-        <Pill text={status.text} color={status.color} size={PillSize.Small} />
+        {delivery.logStatus && !isAcknowledged ? (
+          /*
+           * As its log draws it (#11416): a call still ringing is Calling
+           * and an answered one Success, an SMS waiting for its carrier's
+           * receipt a blue Sent and one the gateway took a green one - with
+           * what it means on hover, tap or focus.
+           */
+          <NotificationLogStatusPill
+            kind={delivery.logStatus.kind}
+            status={delivery.logStatus.status}
+            line={delivery.logStatus.line}
+            isAwayFromItsLog={true}
+            size={PillSize.Small}
+            dataTestId={TEST_PAGE_DELIVERY_STATUS_TEST_ID}
+          />
+        ) : (
+          <Pill text={status.text} color={status.color} size={PillSize.Small} />
+        )}
       </div>
-      {isFailed && delivery.statusMessage ? (
+      {(isFailed || isNotAnswered) && delivery.statusMessage ? (
         <CodedLine
           line={delivery}
           className="text-sm text-gray-600 break-words"

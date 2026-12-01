@@ -94,13 +94,15 @@ curl -fsSLO https://oneuptime.com/install/vmware-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 `$`, `#`, 공백, 따옴표가 들어간 암호는 작은따옴표로 감쌉니다([vCenter가 로그인을 거부함](#문제-해결) 참고). 에이전트를 시작하세요:
@@ -141,7 +143,7 @@ sudoedit /opt/oneuptime-vmware-agent/.env
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -195,13 +197,15 @@ Docker Compose는 이 값들을 `.env`(`docker-compose.yml` 옆의 파일)에서
 | 변수 | 필수 | 설명 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 예 | OneUptime URL(예: `https://oneuptime.com` 또는 자체 호스팅 인스턴스). 인스턴스가 HTTP 전용이면 `http://`와 해당 포트를 사용하세요. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
+| `ONEUPTIME_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
 | `VMWARE_VCENTER_NAME` | 아니요 | OneUptime에서의 vCenter 이름으로, 모든 메트릭에 `vmware.vcenter.name` 리소스 속성으로 붙습니다. 바꾸지 마세요. 나중에 바꾸면 별도의 vCenter가 등록됩니다. 기본값은 `vmware-vcenter`입니다. |
 | `VCENTER_ENDPOINT` | 예 | vCenter Server 또는 독립형 ESXi 호스트의 스킴과 호스트로, `/sdk`는 **붙이지 않습니다**. 예: `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | 예 | Read-Only 역할을 가진 vSphere 사용자. 예: `oneuptime@vsphere.local`(Active Directory ID 소스라면 `DOMAIN\user`). |
 | `VCENTER_PASSWORD` | 예 | 그 사용자의 암호. `$`, `#`, 공백, 따옴표가 들어 있으면 Docker 설치의 `.env`에서는 작은따옴표로 감싸고(`install.sh`가 대신 해 줍니다), systemd 설치의 파일에서는 큰따옴표로 감쌉니다([문제 해결](#문제-해결) 참고). |
 | `VCENTER_INSECURE_SKIP_VERIFY` | 아니요 | `true`는 vCenter의 기본 자체 서명(VMCA) 인증서를 받아들입니다. `false`는 TLS 검증을 켠 상태로 둡니다. 기본값은 `false`입니다. |
 | `VCENTER_COLLECTION_INTERVAL` | 아니요 | 인벤토리 전체를 읽는 간격. 매우 큰 vCenter에서는 `5m`이나 `10m`으로 늘리세요. 기본값은 `2m`입니다. |
+| `VMWARE_AGENT_CONTAINER_NAME` | 아니요 | Collector의 컨테이너 이름입니다. 기본값은 `oneuptime-vmware-agent`입니다. 같은 머신에 있는 두 번째 vCenter의 에이전트에는 고유한 이름이 필요합니다. [여러 vCenter 모니터링](#여러-vcenter-모니터링)을 참고하세요. 설치 스크립트는 이 값을 설정하지 않으면 새 에이전트의 컨테이너 이름을 폴더 이름을 따서 짓고, 스크립트를 다시 실행해도 그 이름을 유지합니다. |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | 아니요 | AI 에이전트의 컨테이너 이름입니다. 기본값은 `oneuptime-vmware-ai-agent`이고, 두 번째 에이전트에서는 `oneuptime-vmware-ai-agent-vcenter2`처럼 Collector 이름과 나란한 이름이 됩니다. |
 
 AI 에이전트 자체의 설정은 [AI 에이전트](#ai-에이전트)에 있습니다.
 
@@ -219,7 +223,7 @@ AI 에이전트 자체의 설정은 [AI 에이전트](#ai-에이전트)에 있�
 | 데이터스토어 | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
 | 리소스 풀 | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
-개수와 용량 메트릭은 **데이터 포인트 속성**으로 나뉘며, 이것이 바로 모니터 조건에서 필터링하고 그룹화하는 기준입니다:
+개수와 용량 메트릭은 **데이터 포인트 속성**으로 나뉘며, 이것이 바로 모니터 기준에서 필터링하고 그룹화하는 대상입니다:
 
 | 속성 | 값 | 붙는 메트릭 |
 | --- | --- | --- |
@@ -232,7 +236,9 @@ AI 에이전트 자체의 설정은 [AI 에이전트](#ai-에이전트)에 있�
 | `cpu_reservation_type` | `total` / `used` | `vcenter.host.cpu.reserved` |
 | `type` | 메모리: `guest` / `host` / `overhead`, `private` / `shared`; vSAN: `read` / `write` / `unmap` | 리소스 풀 메모리 시리즈, vSAN 지연 시간과 작업 |
 
-단위는 리시버 자체의 OTLP 단위이며 OneUptime이 표시용으로 환산합니다. CPU 사용량과 용량은 `MHz`, 사용률과 CPU 레디는 `%`, 호스트·VM·리소스 풀의 메모리는 `MiBy`, 클러스터와 데이터센터의 메모리 및 모든 디스크 공간은 `By`, 호스트와 VM의 디스크 지연 시간은 `ms`, vSAN 지연 시간은 `us`(마이크로초)입니다. 모니터 조건에서 식별 속성에는 `resource.` 접두사가 붙고(`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), 데이터 포인트 속성은 접두사 없이 그대로 씁니다(`disk_state`, `power_state`, `status`).
+단위는 리시버 자체의 OTLP 단위이며 OneUptime이 표시용으로 환산합니다. CPU 사용량과 용량은 `MHz`, 사용률과 CPU 레디는 `%`, 호스트·VM·리소스 풀의 메모리는 `MiBy`, 클러스터와 데이터센터의 메모리 및 모든 디스크 공간은 `By`, 호스트와 VM의 디스크 지연 시간은 `ms`, vSAN 지연 시간은 `us`(마이크로초)입니다. 모니터 기준에서 식별 속성에는 `resource.` 접두사가 붙고(`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), 데이터 포인트 속성은 접두사 없이 그대로 씁니다(`disk_state`, `power_state`, `status`).
+
+OneUptime은 각 VM과 리소스 풀을 판단하는 데 쓰는 스왑 속도인 `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate`와 `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`도 리시버가 보내는 데이터로 기록합니다. [스왑된 메모리는 지금 스왑 중인 것이 아님](#스왑된-메모리는-지금-스왑-중인-것이-아님)을 참고하세요.
 
 `vcenter.host.memory.capacity`는 업스트림에서 기본적으로 꺼져 있지만, 함께 제공되는 구성에서는 켜 둡니다. OneUptime이 호스트 메모리 사용률을 계산할 때 이 값으로 나누기 때문입니다. `otel-collector-config.yaml`의 주석에 다른 선택 메트릭(`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`)이 나열되어 있으며, 어느 것이든 같은 방식으로 켤 수 있습니다.
 
@@ -268,20 +274,22 @@ vCenter는 호스트가 연결되어 실행 중인 동안에만 호스트의 CPU
 
 `vcenter.vm.memory.swapped`는 VM의 메모리 중 호스트의 스왑 파일에 있는 양입니다. ESXi는 VM이 다시 접근할 때까지 스왑된 페이지를 그대로 두므로, VM은 그 메모리를 그곳으로 보낸 메모리 압박이 사라진 뒤에도 몇 주 동안 몇 MiB를 스왑된 채로 둘 수 있습니다. 이전부터 남아 있는 메모리는 그 자체로는 문제가 아닙니다. 문제는 호스트가 지금 메모리를 스왑 아웃하는 것입니다.
 
-에이전트의 `vcenter` 리시버도 프로브도 스왑 속도를 보내지 않으므로, OneUptime은 두 보고 사이에 VM의 스왑된 메모리가 어떻게 바뀌는지로 속도를 구합니다. VM 페이지는 **현재 스왑** 아래에 어느 방향으로 움직이는지 보여 줍니다. 기본 규칙에서는 다음과 같습니다.
+프로브가 vCenter를 수집하는 경우, 프로브는 vSphere 자체의 스왑 속도인 `mem.swapoutRate`와 `mem.swapinRate`를 이전 수집 이후의 평균으로 읽습니다. 이 값에는 두 보고 사이에 스왑 아웃되었다가 다시 읽힌 메모리도 반영됩니다. 에이전트의 `vcenter` 리시버는 스왑 속도를 보내지 않으므로, 에이전트가 수집하는 vCenter에서는 OneUptime이 두 보고 사이에 VM의 스왑된 메모리가 어떻게 바뀌는지로 속도를 구합니다. VM 페이지는 **현재 스왑** 아래에 메모리가 어느 방향으로 움직이는지와 속도의 출처(**vSphere에서 측정** 또는 **최근 두 보고로 계산됨**)를 보여 줍니다. 기본 규칙에서는 다음과 같습니다.
 
 | VM의 스왑된 메모리 | 확인 필요의 표시 |
 | --- | --- |
-| 늘어남: 호스트가 지금 스왑 아웃하고 있음 | 심각 |
-| 1 MiB/s보다 빠르게 줄어듦: VM이 스왑된 메모리를 다시 읽고 있음 | 확인이 필요함 |
+| 호스트가 지금 스왑 아웃하고 있음 | 심각 |
+| VM이 스왑된 메모리를 1 MiB/s보다 빠르게 다시 읽고 있음 | 확인이 필요함 |
 | 그대로, 1 GiB 초과 | 확인이 필요함(이전에 스왑된 것으로) |
 | 그대로, 1 GiB 이하 | 없음 |
 
-속도를 구하려면 15분 미만 간격의 보고 두 개가 필요하므로, VM의 첫 보고나 공백 뒤의 보고는 스왑된 양만 알려 줍니다. 리소스 풀은 메모리가 스왑 아웃되는 동안에만 확인이 필요합니다.
+계산으로 구하는 속도에는 15분 미만 간격의 보고 두 개가 필요하므로, VM의 첫 보고나 공백 뒤의 보고는 스왑된 양만 알려 줍니다. 리소스 풀은 메모리가 스왑 아웃되는 동안에만 확인이 필요합니다. vSphere에는 풀 자체의 스왑 속도가 없으므로 풀의 속도는 항상 계산한 값입니다.
+
+OneUptime은 판단에 쓰는 속도를 자체 메트릭인 `oneuptime.vmware.vm.memory.swap_out.rate`와 `oneuptime.vmware.resource_pool.memory.swap_out.rate`(그리고 각각의 `swap_in` 짝)로 기록하며, 프로브와 에이전트 중 무엇이 vCenter를 수집하든 마찬가지입니다. **VM Memory Swapping** 및 **Resource Pool Memory Swapping** [경고 템플릿](/docs/monitor/vmware-monitor#미리-만든-경고-템플릿)이 이 메트릭을 읽습니다.
 
 ### 상태 규칙
 
-위의 각 임계값은 프로젝트에서 바꿀 수 있는 규칙입니다. **제품 → 인프라 → VMware**를 연 다음 **설정 → 상태 규칙**을 여세요. 규칙은 프로젝트의 모든 vCenter에 적용됩니다. **확인 필요**, 각 객체의 페이지, 목록의 상태 열과 막대, 그리고 토폴로지입니다. 호스트나 VM 전체의 평균을 보여 주는 개요의 타일은 자체 임계값을 유지합니다. 임계값을 비워 두면 해당 규칙이 꺼집니다. 임계값이 없는 것은 항상 표시됩니다. vCenter가 연결할 수 없는 호스트, 호스트 하나를 잃을 만큼의 메모리가 없는 클러스터, 그리고 vCenter가 세는 알람입니다.
+위의 각 임계값은 프로젝트에서 바꿀 수 있는 규칙입니다. **제품 → 인프라 → VMware**를 연 다음 **설정 → 상태 규칙**을 여세요. 규칙은 프로젝트의 모든 vCenter에 적용됩니다([자체 규칙](#개별-vcenter-클러스터-호스트-또는-vm의-규칙)이 있는 경우 제외). **확인 필요**, 각 객체의 페이지, 목록의 상태 열과 막대, 그리고 토폴로지입니다. 호스트나 VM 전체의 평균을 보여 주는 개요의 타일은 자체 임계값을 유지합니다. 임계값을 비워 두면 해당 규칙이 꺼집니다. 임계값이 없는 것은 항상 표시됩니다. vCenter가 연결할 수 없는 호스트, 호스트 하나를 잃을 만큼의 메모리가 없는 클러스터, 그리고 vCenter가 세는 알람입니다.
 
 | 카드 | 규칙 | 기본값 |
 | --- | --- | --- |
@@ -293,7 +301,15 @@ vCenter는 호스트가 연결되어 실행 중인 동안에만 호스트의 CPU
 | **VM 벌루닝 및 CPU Ready** | 벌루닝으로 회수된 메모리, CPU 레디 | 0 MiB 초과 시 경고(조금이라도 있으면), 10% 초과 시 경고 |
 | **리소스 풀 스왑** | 지금의 스왑 아웃 | 0 KiB/s 초과 시 경고: 조금이라도 있으면 |
 
-기본값은 [경고 템플릿](/docs/monitor/vmware-monitor#미리-만든-경고-템플릿)이 발생하는 값과 같습니다. 단, 스왑은 예외로, VM Memory Swapping 템플릿은 스왑된 메모리가 조금이라도 있으면 발생합니다. 규칙을 바꾸면 페이지가 표시하는 것이 바뀔 뿐 모니터는 바뀌지 않으며, 모니터는 자체 기준을 유지합니다.
+기본값은 [경고 템플릿](/docs/monitor/vmware-monitor#미리-만든-경고-템플릿)이 발생하는 값과 같습니다. VM Memory Swapping은 호스트가 VM의 메모리를 스왑 아웃하는 동안 발생하고, VM Swapped Memory High는 스왑 파일에 1 GiB가 넘게 남아 있으면 발생합니다. 규칙을 바꾸면 페이지가 표시하는 것이 바뀔 뿐 모니터는 바뀌지 않으며, 모니터는 자체 기준을 유지합니다.
+
+**최소 지속 시간.** 각 카드는 객체를 표시하기 전에 기다릴 수 있습니다. 카드에서 **추가 필드**를 열고 **최소 지속 시간(분)** 값을 설정하세요. 그러면 그 시간 동안의 모든 보고가 임계값을 넘었을 때만 객체가 표시되므로, 보고 한 번만 바빴던 호스트가 내내 바빴던 호스트처럼 표시되지 않습니다. 기본값인 0은 최신 보고로 판단하며, 가장 긴 대기 시간은 30분입니다. **확인 필요**는 기다린 규칙이 언제부터 충족되기 시작했는지 보여 줍니다.
+
+#### 개별 vCenter, 클러스터, 호스트 또는 VM의 규칙
+
+같은 페이지 하단의 **재정의**에서 **재정의 추가**를 사용하면 vCenter, 클러스터, ESXi 호스트 또는 VM 하나에 자체 규칙을 줄 수 있습니다. 예를 들어 아무도 호출하면 안 되는 테스트용 vCenter나 높은 부하로 운영하는 배치 호스트 클러스터입니다. 적용 위치를 고른 다음 바꿀 규칙을 고르세요. 각 규칙에는 무엇을 대체하는지 표시됩니다. 재정의에 없는 규칙은 그대로 유지됩니다.
+
+규칙마다 가장 구체적인 재정의가 우선합니다. VM의 재정의가 호스트의 재정의보다, 호스트의 재정의가 클러스터의 재정의보다, 클러스터의 재정의가 vCenter의 재정의보다, vCenter의 재정의가 프로젝트의 규칙보다 우선합니다. 클러스터의 규칙은 그 호스트, 호스트의 VM, 클러스터의 리소스 풀도 판단하고, 호스트의 규칙은 그 VM을 판단합니다. 데이터스토어는 소속 vCenter의 규칙을 따릅니다. **재정의**의 각 행은 무엇에 적용되는지, 어느 vCenter인지, 무엇을 바꾸는지 보여 줍니다. 재정의를 삭제하면 해당 객체는 더 넓은 규칙으로 돌아갑니다.
 
 ### ESXi 호스트
 
@@ -316,7 +332,7 @@ vCenter가 호스트 보고를 멈추면 페이지가 탭 위에 이를 알리�
 
 전원이 꺼진 가상 머신과 템플릿도 목록에 나옵니다. vCenter는 전원이 켜진 VM에 대해서만 CPU 카운터를 보고하므로, 이들의 CPU 열에는 오해를 부르는 0 대신 N/A가 표시됩니다.
 
-VM 페이지는 VM이 무엇을 하고 있는지(**실행 중**, **전원 꺼짐**, **템플릿**, 또는 vCenter가 호스트에 연결할 수 없는 동안 **연결 끊김**)와 어디에서 실행되는지 보여 주며, 호스트와 클러스터로 한 번에 갈 수 있습니다. **개요**에는 VM의 **확인 필요**, CPU, CPU 레디, 메모리, 디스크, VM에서 열려 있는 인시던트와 경고, 일곱 가지 VM 경고 중 켜져 있는 것, 그리고 메모리 중 스왑된 양과 호스트가 지금 그것을 옮기고 있는지(**현재 스왑**)를 포함한 세부 정보가 있습니다. **메트릭**에는 차트가 있습니다.
+VM 페이지는 VM이 무엇을 하고 있는지(**실행 중**, **전원 꺼짐**, **템플릿**, 또는 vCenter가 호스트에 연결할 수 없는 동안 **연결 끊김**)와 어디에서 실행되는지 보여 주며, 호스트와 클러스터로 한 번에 갈 수 있습니다. **개요**에는 VM의 **확인 필요**, CPU, CPU 레디, 메모리, 디스크, VM에서 열려 있는 인시던트와 경고, 여덟 가지 VM 경고 중 켜져 있는 것, 그리고 메모리 중 스왑된 양과 호스트가 지금 그것을 옮기고 있는지(**현재 스왑**)를 포함한 세부 정보가 있습니다. **메트릭**에는 차트가 있습니다.
 
 ### 데이터스토어
 
@@ -377,6 +393,20 @@ processors:
 
 Collector는 시작할 때만 구성을 읽습니다. `docker compose restart oneuptime-vmware-agent`를 실행하거나, systemd라면 `sudo systemctl restart oneuptime-vmware-agent`를 실행하세요. 그러면 vCenter에 `team:platform`과 `env:production` 레이블이 표시됩니다. 레이블은 대소문자를 구분하지 않고 비교되므로 기존 `Production` 레이블은 중복되지 않고 재사용되며, 에이전트는 누군가 OneUptime에서 추가한 레이블을 절대 제거하지 않습니다.
 
+## 여러 vCenter 모니터링
+
+에이전트 하나는 vCenter 하나를 읽습니다. 같은 머신에서 여러 vCenter를 모니터링하려면 두 컨테이너가 같은 이름을 가질 수는 없으므로 각 에이전트를 전용 `.env`와 고유한 컨테이너 이름을 가진 전용 폴더에 설치하세요:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+스크립트는 폴더 이름을 따서 에이전트의 컨테이너 이름을 `oneuptime-vmware-agent-vcenter2`와 `oneuptime-vmware-ai-agent-vcenter2`로 짓습니다. 직접 정하려면 스크립트를 실행할 때 `VMWARE_AGENT_CONTAINER_NAME`과 `VMWARE_AI_AGENT_CONTAINER_NAME`을 설정하세요. 스크립트는 그 이름을 해당 에이전트의 `.env`에 보관하므로 에이전트를 업그레이드하려고 스크립트를 다시 실행해도 이름이 유지되며, `container_name`을 예전에 `docker-compose.yml`에서 직접 수정한 에이전트도 그 이름을 유지합니다. 폴더마다 고유한 이름을 붙이세요. Docker Compose는 폴더 이름만으로 프로젝트 이름을 짓기 때문에, 스크립트는 다른 곳에서 이미 에이전트를 실행 중인 폴더와 같은 이름의 폴더를 거부합니다. Docker Compose를 쓴다면 대신 각 에이전트의 `.env`에 이름을 설정하세요.
+
+systemd 유닛은 `/opt/oneuptime-vmware-agent`를 가정합니다. 다른 폴더라면 `oneuptime-vmware-agent-vcenter2.service`처럼 다른 이름으로 저장하고 `WorkingDirectory`를 바꾸세요. 진단 스크립트에는 `-d`로 폴더를 넘기세요.
+
+첫 번째 에이전트가 [syslog](#선택-사항-esxi-syslog-보내기) 포트를 게시한다면 두 번째 에이전트의 포트는 `5515:5514`처럼 다른 포트로 게시하고, 그 vCenter의 호스트가 그 포트를 가리키게 하세요. Docker 없는 설치는 컨테이너를 실행하지 않습니다. 그 경우 두 번째 에이전트는 다른 이름으로 저장한 두 번째 유닛이며, 그 `EnvironmentFile`과 `ExecStart`는 자체 폴더를 가리키고, 그 Collector는 `8890`이 아닌 다른 포트에서 자체 메트릭을 보고합니다.
+
 ## systemd 서비스로 실행
 
 Docker 설치도 systemd에서 실행해 머신과 함께 시작하고 실패하면 다시 시작하게 할 수 있습니다. 그 유닛은 Docker Compose를 감싸며, 설치 스크립트가 에이전트를 두는 `/opt/oneuptime-vmware-agent`에 에이전트가 있다고 가정합니다:
@@ -397,7 +427,7 @@ Collector는 `docker-compose.yml`에(Docker 없이 설치했다면 내려받은 
 
 :::tabs
 @tab install.sh
-`install.sh`를 다시 실행하세요. 기존 `.env`의 모든 값을 재사용하고(아무것도 다시 묻지 않음), `docker-compose.yml`과 `otel-collector-config.yaml`을 새로 고치고, 에이전트를 다시 만들어 Collector가 새 구성을 읽게 합니다.
+`install.sh`를 다시 실행하세요. 기존 `.env`의 모든 값을 재사용하고(아무것도 다시 묻지 않음), `docker-compose.yml`과 `otel-collector-config.yaml`을 새로 고치고, 에이전트를 다시 만들어 Collector가 새 구성을 읽게 합니다. `/opt/oneuptime-vmware-agent` 밖에 설치한 에이전트에는 폴더를 지정해야 하며(`INSTALL_DIR=<folder> bash install.sh`), 컨테이너 이름은 유지됩니다.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh

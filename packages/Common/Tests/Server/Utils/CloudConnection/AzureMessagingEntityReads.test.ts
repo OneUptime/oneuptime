@@ -951,8 +951,8 @@ describe("reading Service Bus and Event Hubs namespaces through the connection",
 
     expect(callsTo(fake, SERVICE_BUS)).toHaveLength(4);
     expect(result.warnings).toEqual([
-      // Azure's own words, its error code redacted as everything stored on a connection is.
-      'Could not read the metrics of 1 resource this time: Azure Monitor was busy (Azure metrics request failed with HTTP 529: {"code":"[REDACTED]","message":"Too many metric queries."}). The next read asks again.',
+      // Azure's own words, keeping its identifier error code readable (#10391).
+      'Could not read the metrics of 1 resource this time: Azure Monitor was busy (Azure metrics request failed with HTTP 529: {"code":"ServerBusy","message":"Too many metric queries."}). The next read asks again.',
     ]);
     expect(
       written(result).some((point: WrittenPoint): boolean => {

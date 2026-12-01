@@ -100,6 +100,7 @@ import ProjectService from "../../../../Server/Services/ProjectService";
 import CreateBy from "../../../../Server/Types/Database/CreateBy";
 import logger from "../../../../Server/Utils/Logger";
 import MonitorCriteriaEvaluator from "../../../../Server/Utils/Monitor/MonitorCriteriaEvaluator";
+import MonitorEvaluationConfigCache from "../../../../Server/Utils/Monitor/MonitorEvaluationConfigCache";
 import MonitorResourceUtil from "../../../../Server/Utils/Monitor/MonitorResource";
 import MonitorOpenRecords from "../../../../Server/Utils/Monitor/MonitorOpenRecords";
 import MonitorResourceContextUtil from "../../../../Server/Utils/Monitor/MonitorResourceContext";
@@ -386,6 +387,7 @@ describePostgres("statements one monitor result costs (Postgres)", () => {
 
     stubCache();
     stubRecordWrites();
+    MonitorEvaluationConfigCache.clear();
 
     jest
       .spyOn(MonitorResourceContextUtil, "resolveLinkedResourcesForMonitor")
@@ -462,6 +464,19 @@ describePostgres("statements one monitor result costs (Postgres)", () => {
       );
 
     jest
+      .spyOn(GlobalCache, "setStrings")
+      .mockImplementation(
+        async (
+          namespace: string,
+          entries: Array<{ key: string; value: string }>,
+        ) => {
+          for (const entry of entries) {
+            cache.set(`${namespace}-${entry.key}`, entry.value);
+          }
+        },
+      );
+
+    jest
       .spyOn(GlobalCache, "setStringIfNotExists")
       .mockImplementation(
         async (namespace: string, key: string, value: string) => {
@@ -527,6 +542,10 @@ describePostgres("statements one monitor result costs (Postgres)", () => {
               timeline.monitorStatusId!.toString(),
               timeline.monitorId!.toString(),
             ],
+          );
+
+          await MonitorEvaluationConfigCache.invalidateMonitor(
+            timeline.monitorId,
           );
 
           return timeline;

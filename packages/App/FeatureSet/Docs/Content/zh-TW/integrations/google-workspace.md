@@ -45,7 +45,7 @@ OneUptime 每分鐘輪詢一次已過輪詢間隔的每個已啟用連線。一�
 1. 在 [Google 管理控制台](https://admin.google.com) 中，以超級管理員身分開啟 **Security → Access and data control → API controls → Manage domain-wide delegation**，然後選擇 **Add new**。
 2. 把服務帳戶的 **Unique ID** 填為 **Client ID**，把 `https://www.googleapis.com/auth/admin.reports.audit.readonly` 填為 **OAuth scope**。選擇 **Authorize**。Google 可能需要幾分鐘才能生效。
 3. 若要讓劇本停用、解除停用和登出使用者（請參閱 [圍堵](/docs/telemetry/security-cases#圍堵)），請把 `https://www.googleapis.com/auth/admin.directory.user` 和 `https://www.googleapis.com/auth/admin.directory.user.security` 新增到同一用戶端的範圍中，以逗號分隔。此時，連線所代表的管理員必須是管理這些使用者的管理員。
-4. 若要讓 [安全案例](/docs/telemetry/security-cases#oneuptime-如何檢查一個步驟) 檢查攻擊新增到群組中的帳戶已被移出該群組，請以同樣的方式新增 `https://www.googleapis.com/auth/admin.directory.group.member.readonly`。它只讀取群組的成員，不讀取其他任何內容，需要一位可以讀取群組的管理員。沒有它時，案例會列出每一項此類變更，由你來確認，並說明要新增哪個範圍。
+4. 若要讓 [安全案例](/docs/telemetry/security-cases#oneuptime-如何檢查一個步驟) 檢查攻擊新增到群組中的帳戶已被移出該群組，請以同樣的方式新增 `https://www.googleapis.com/auth/admin.directory.group.member.readonly`。它只讀取群組的成員，不讀取其他任何內容，需要一位可以讀取群組的管理員。沒有它時，案例會列出每一項此類變更，由你來確認，並說明要新增哪個範圍，還會為可以變更該連線的人附上指向 **安全事件 → 連線** 中此連線表單的連結。在案例需要之前，**測試連線** 就會在 **Read groups for security cases** 下說明該範圍是否已就位。
 
 ### 在 OneUptime 中新增連線
 
@@ -118,6 +118,7 @@ OneUptime 每分鐘輪詢一次已過輪詢間隔的每個已啟用連線。一�
 | **Authenticate with Google** | Google 允許服務帳戶以管理員身分行事：全網域委派已就位。 |
 | **Read the audit logs** | 可以讀取過去 24 小時的登入日誌和管理日誌。 |
 | **Read Drive activity** | 僅在開啟該選項時：可以讀取雲端硬碟的日誌。 |
+| **Read groups for security cases** | Google 允許服務帳戶以管理員身分，透過 `https://www.googleapis.com/auth/admin.directory.group.member.readonly` 讀取群組的成員：安全案例用它來檢查群組的變更。缺少該範圍時為警告，並寫明要新增的範圍，因為輪詢不需要它也能運作。 |
 | **Activities available to import** | 過去 24 小時內有多少登入活動和管理活動，每種最多數到 1,000，因此 `1000+` 表示更多。一個都沒有時為警告。 |
 | **Background workers**、**Poll scheduler**、**Security event storage** | OneUptime 自身的一側：有程序在處理 Worker 佇列的作業，輪詢作業每分鐘執行一次，安全性事件儲存能夠回應。 |
 | **排定的輪詢** | 針對已儲存的連線：輪詢已開啟，沒有執行卡在等待工作程序的狀態，並且輪詢按時執行。 |

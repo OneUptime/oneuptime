@@ -12,6 +12,8 @@ import { hashesUsers } from "Common/Server/Utils/SecurityEvent/UserVault/Securit
 import { JSONObject } from "Common/Types/JSON";
 import LogScrubAction from "Common/Types/Log/LogScrubAction";
 import LogScrubPatternType from "Common/Types/Log/LogScrubPatternType";
+import { parseSecurityCaseMatches } from "Common/Types/SecurityCase/SecurityCaseMatches";
+import SecurityCaseStage from "Common/Types/SecurityCase/SecurityCaseStage";
 import {
   SecurityEntityType,
   canActOnSecurityEntity,
@@ -26,6 +28,16 @@ import {
   readEventUser,
 } from "Common/Utils/SecurityEvent/ScrubbedUser";
 import { TRACE_SCAN_ATTRIBUTE_KEYS } from "Common/Utils/SecurityEvent/TelemetryScan/TraceSignals";
+import { buildResponsePlan } from "Common/Utils/SecurityCase/ResponsePlan/ResponsePlanBuilder";
+import { RESPONSE_STEP_KINDS } from "Common/Utils/SecurityCase/ResponsePlan/ResponsePlanKeys";
+import {
+  ResponsePlan,
+  ResponseStep,
+} from "Common/Utils/SecurityCase/ResponsePlan/ResponsePlanTypes";
+import {
+  ACTION_OPEN_SCRUB_RULES,
+  RESPONSE_TITLE,
+} from "Common/Utils/SecurityCase/ResponsePlan/ResponsePlanWords";
 import { describe, expect, it } from "@jest/globals";
 
 /*
@@ -33,7 +45,8 @@ import { describe, expect, it } from "@jest/globals";
  * does it (#10435, #10632): the Security Events page's "Hidden by a scrub
  * rule" (Principal User and Target User say so; a Hash rule's user named by
  * the user vault, what the rule left kept beside it, a token with no user
- * kept staying the user and never acted on), and the scrub rules page's
+ * kept staying the user and never acted on, a case whose every event lost
+ * its user saying so on its Response Plan), and the scrub rules page's
  * user vault (which users it keeps, for how long, and that a Redact, Mask
  * or IP Address rule keeps none). Their other languages are held line for
  * line by AiToolingAndSecurityDocsTranslations and
@@ -99,7 +112,7 @@ describe("the Security Events page on a user a scrub rule hid", () => {
 
   it("says it as the code does", () => {
     expect(line).toBe(
-      "A rule that redacts or masks a user hides them the same way: where the event would name the user, **Principal User** or **Target User** says a scrub rule hid them. Where Security Events reads a user, a rule that hashes keeps the user for it: a request's `enduser.id` or `user.id`, an AI call's user, and a user a log line names, such as a cloud audit log's principal. So the event names the user behind the token, a case about them names the account, and a playbook can act on it as on any other user. What the rule left is in `oneuptime.principal_user_hashed_as` or `oneuptime.target_user_hashed_as`, so you can find the user in your logs and traces, which hold only the token. A token with no user kept for it, such as one made before tokens had a key, stays the event's user: rules count it as one account, and no playbook acts on it.",
+      "A rule that redacts or masks a user hides them the same way: where the event would name the user, **Principal User** or **Target User** says a scrub rule hid them. Where Security Events reads a user, a rule that hashes keeps the user for it: a request's `enduser.id` or `user.id`, an AI call's user, and a user a log line names, such as a cloud audit log's principal. So the event names the user behind the token, a case about them names the account, and a playbook can act on it as on any other user. What the rule left is in `oneuptime.principal_user_hashed_as` or `oneuptime.target_user_hashed_as`, so you can find the user in your logs and traces, which hold only the token. A token with no user kept for it, such as one made before tokens had a key, stays the event's user: rules count it as one account, and no playbook acts on it. A case whose events all had their user hidden says so on its **Response Plan**: in place of suspending the account, it tells you to find it in your identity provider's or your app's own logs, with **Open Scrub Rules**.",
     );
   });
 
@@ -193,6 +206,60 @@ describe("the Security Events page on a user a scrub rule hid", () => {
     expect(readEventUser(TOKEN).user).toBe(TOKEN);
     expect(
       canActOnSecurityEntity({ type: SecurityEntityType.User, value: TOKEN }),
+    ).toBe(false);
+  });
+
+  it("says on a case's Response Plan, in place of suspending the account, to find it, with Open Scrub Rules", () => {
+    const plan: ResponsePlan = buildResponsePlan({
+      entities: [],
+      mitreTactics: [],
+      mitreTechniques: [],
+      isAssigned: false,
+      hasIncident: false,
+      stage: SecurityCaseStage.New,
+      hasContainedStatus: true,
+      matches: parseSecurityCaseMatches({
+        detections: [
+          {
+            id: "66666666-6666-4666-8666-666666666666",
+            isOpening: true,
+            events: [
+              {
+                eventUid: "log:abc:0",
+                time: "2026-11-30T10:00:05.000Z",
+                principalUser: "",
+                attributes: {
+                  [SCRUBBED_USER_ATTRIBUTES[ScrubbedUserRole.Principal].hidden]:
+                    USER_HIDDEN_BY_SCRUB_RULE,
+                  [SCRUBBED_USER_ATTRIBUTES[ScrubbedUserRole.Principal]
+                    .scrubbed]: "[REDACTED]",
+                  [SCRUBBED_USER_ATTRIBUTES[ScrubbedUserRole.Principal].in]:
+                    "log",
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      playbooks: [],
+      ranPlaybookIds: [],
+      tasks: [],
+      ai: null,
+    });
+    const step: ResponseStep | undefined = plan.steps.find(
+      (candidate: ResponseStep): boolean => {
+        return candidate.key === RESPONSE_STEP_KINDS.hiddenUser;
+      },
+    );
+
+    expect(line).toContain(`**${RESPONSE_TITLE}**`);
+    expect(line).toContain(`**${ACTION_OPEN_SCRUB_RULES}**`);
+    expect(step?.isOutsideOneUptime).toBe(true);
+    expect(step?.action?.title).toBe(ACTION_OPEN_SCRUB_RULES);
+    expect(
+      plan.steps.some((candidate: ResponseStep): boolean => {
+        return candidate.key.startsWith(`${RESPONSE_STEP_KINDS.user}:`);
+      }),
     ).toBe(false);
   });
 });

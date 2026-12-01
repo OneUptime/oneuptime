@@ -24,6 +24,7 @@ Cliquez sur votre photo en haut à droite du tableau de bord.
 | Élément | Ce qu'il fait |
 | --- | --- |
 | **Profil utilisateur** | Ouvre **Profil utilisateur** : votre nom, votre adresse e-mail, votre fuseau horaire, votre langue, votre photo et la sécurité de votre connexion. |
+| **Mes notifications et astreintes** | Ouvre **Paramètres utilisateur** pour le projet en cours : comment OneUptime vous joint et quand il vous alerte. |
 | **Tableau de bord admin** | Ouvre l'Admin Dashboard. Seuls les administrateurs principaux d'une installation auto-hébergée le voient. |
 | **Thème** | Règle le thème du tableau de bord : **Clair**, **Sombre** ou **Système**, qui est clair ou sombre selon le réglage de votre appareil. |
 | **Se déconnecter** | Vous déconnecte, aussitôt sur chaque serveur OneUptime. Là où votre administrateur l'a prévu, vous déconnecte aussi de votre fournisseur d'identité. |
@@ -44,6 +45,7 @@ Cliquez sur **Modifier : Utilisateur** et changez ce dont vous avez besoin :
 - **E-mail** : l'adresse avec laquelle vous vous connectez. Si vous la changez, OneUptime envoie un lien à la nouvelle adresse, et votre adresse change dès que vous l'ouvrez. D'ici là, vous vous connectez avec l'adresse actuelle, et **Annuler la modification** arrête la modification. L'adresse d'un administrateur principal change aussitôt. Si le lien expire, **Renvoyer le lien** en envoie un nouveau. Chaque fois que votre adresse change, OneUptime écrit à l'adresse que vous aviez.
 - **Nom complet** : le nom que votre équipe voit partout dans OneUptime.
 - **Fuseau horaire** : le fuseau dans lequel le tableau de bord affiche et lit les heures, et celui des heures indiquées dans les notifications qui vous sont envoyées.
+- **Format de l'heure** : **12 heures** (5:14 PM) ou **24 heures** (17:14), pour toutes les heures que le tableau de bord affiche, graphiques compris, et pour les heures des notifications qui vous sont envoyées. **Automatique (selon votre navigateur)**, le réglage par défaut, suit votre navigateur dans le tableau de bord, et les notifications sont alors au format 12 heures, sauf les deux qui ont toujours écrit leurs heures au format 24 heures : le rappel d'une permanence d'astreinte, et la notification d'une étape d'un dossier de sécurité qui ne tient plus.
 - **Langue** : la langue du tableau de bord dans chaque navigateur où vous vous connectez, et celle de vos alertes d'astreinte. Non définie, vos alertes sont en anglais et le tableau de bord suit votre navigateur.
 
 Cliquez sur **Enregistrer les modifications**.

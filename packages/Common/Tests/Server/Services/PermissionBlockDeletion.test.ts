@@ -253,6 +253,7 @@ describe.each(serviceCases)(
     let findMembers: jest.SpyInstance;
     let refreshGlobal: jest.SpyInstance;
     let refreshTenant: jest.SpyInstance;
+    let invalidateTenant: jest.SpyInstance;
 
     function editorProps(
       permissions: Array<UserPermission> = [],
@@ -344,6 +345,10 @@ describe.each(serviceCases)(
       refreshTenant = getJestSpyOn(
         AccessTokenService,
         "refreshUserTenantAccessPermission",
+      ).mockResolvedValue(undefined);
+      invalidateTenant = getJestSpyOn(
+        AccessTokenService,
+        "invalidateUserTenantAccessPermissions",
       ).mockResolvedValue(undefined);
       stubProjectDirectory({});
     });
@@ -820,7 +825,7 @@ describe.each(serviceCases)(
         ).rejects.toBeInstanceOf(NotAuthorizedException);
       });
 
-      test("successful deletion refreshes both permission caches for affected members", async () => {
+      test("successful deletion invalidates tenant permission caches for affected members without eager rebuilds", async () => {
         rows = [makeRow(serviceCase, { isBlockPermission: false })];
         const member: TeamMember = new TeamMember();
         member.userId = userId;
@@ -830,13 +835,12 @@ describe.each(serviceCases)(
         const result: OnDelete<PermissionRow> = await deleteAs();
         expect(refreshGlobal).not.toHaveBeenCalled();
         expect(refreshTenant).not.toHaveBeenCalled();
+        expect(invalidateTenant).not.toHaveBeenCalled();
         await hooks.onDeleteSuccess(result, [rows[0]!.id!]);
 
-        // Only the project's refresh tells their open live updates.
-        expect(refreshGlobal).toHaveBeenCalledWith(userId, {
-          forgetLiveUpdateReaders: false,
-        });
-        expect(refreshTenant).toHaveBeenCalledWith(userId, projectId);
+        expect(refreshGlobal).not.toHaveBeenCalled();
+        expect(refreshTenant).not.toHaveBeenCalled();
+        expect(invalidateTenant).toHaveBeenCalledWith([{ userId, projectId }]);
         expect(findMembers).toHaveBeenCalledWith(
           expect.objectContaining({
             query: { teamId: targetId, projectId },

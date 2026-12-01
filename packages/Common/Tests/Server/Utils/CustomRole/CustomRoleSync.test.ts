@@ -137,6 +137,10 @@ describe("CustomRoleSync", () => {
     );
     getJestSpyOn(
       AccessTokenService,
+      "invalidateUserTenantAccessPermissions",
+    ).mockResolvedValue(undefined);
+    getJestSpyOn(
+      AccessTokenService,
       "refreshUserTenantAccessPermission",
     ).mockResolvedValue(null);
     getJestSpyOn(
@@ -208,23 +212,32 @@ describe("CustomRoleSync", () => {
     expect(String(deletedQueries[0]!.query.projectId)).toBe(PROJECT.toString());
   });
 
-  test("rebuilds the cached permissions of each accepted member of the teams it changed, once each", async () => {
+  test("invalidates the cached permissions of each accepted member of the teams it changed, once each, without eager rebuilds", async () => {
     await CustomRoleSync.syncRoles({
       projectId: PROJECT,
       customRoleIds: [ROLE],
     });
 
-    const refreshed: Array<string> = (
-      AccessTokenService.refreshUserTenantAccessPermission as jest.Mock
-    ).mock.calls.map((call: Array<unknown>): string => {
-      expect(String(call[1])).toBe(PROJECT.toString());
-      return String(call[0]);
-    });
+    expect(
+      AccessTokenService.refreshUserTenantAccessPermission,
+    ).not.toHaveBeenCalled();
+    expect(
+      AccessTokenService.invalidateUserTenantAccessPermissions,
+    ).toHaveBeenCalledTimes(1);
 
-    expect(refreshed).toEqual([USER_1.toString(), USER_2.toString()]);
+    const targets: Array<{ userId: ObjectID; projectId: ObjectID }> = (
+      AccessTokenService.invalidateUserTenantAccessPermissions as jest.Mock
+    ).mock.calls[0]![0] as Array<{ userId: ObjectID; projectId: ObjectID }>;
+
+    expect(
+      targets.map((target: { userId: ObjectID; projectId: ObjectID }) => {
+        expect(target.projectId.toString()).toBe(PROJECT.toString());
+        return target.userId.toString();
+      }),
+    ).toEqual([USER_1.toString(), USER_2.toString()]);
   });
 
-  test("changes nothing, and rebuilds nobody's permissions, when the copies are right", async () => {
+  test("changes nothing, and invalidates nobody's permissions, when the copies are right", async () => {
     await CustomRoleSync.syncRoles({
       projectId: PROJECT,
       customRoleIds: [ROLE],
@@ -235,7 +248,7 @@ describe("CustomRoleSync", () => {
     });
     writes = [];
     (
-      AccessTokenService.refreshUserTenantAccessPermission as jest.Mock
+      AccessTokenService.invalidateUserTenantAccessPermissions as jest.Mock
     ).mockClear();
 
     const changed: Array<ObjectID> = await CustomRoleSync.syncRoles({
@@ -246,7 +259,7 @@ describe("CustomRoleSync", () => {
     expect(changed).toEqual([]);
     expect(writes).toEqual([]);
     expect(
-      AccessTokenService.refreshUserTenantAccessPermission,
+      AccessTokenService.invalidateUserTenantAccessPermissions,
     ).not.toHaveBeenCalled();
   });
 
@@ -275,9 +288,9 @@ describe("CustomRoleSync", () => {
     expect(
       locks.isHeld(PROJECT.toString(), CustomRoleSync.LOCK_NAMESPACE),
     ).toBe(false);
-    // Nobody's cached permissions are rebuilt for a sync that did not finish.
+    // Nobody's cached permissions are invalidated for a sync that did not finish.
     expect(
-      AccessTokenService.refreshUserTenantAccessPermission,
+      AccessTokenService.invalidateUserTenantAccessPermissions,
     ).not.toHaveBeenCalled();
   });
 
@@ -299,30 +312,17 @@ describe("CustomRoleSync", () => {
     expect(logged).toHaveBeenCalled();
   });
 
-  test("drops a member's cached permissions when they cannot be rebuilt, so the next request rebuilds them", async () => {
-    getJestSpyOn(AccessTokenService, "refreshUserTenantAccessPermission")
-      .mockRejectedValueOnce(new Error("cache is down"))
-      .mockResolvedValue(null);
-    getJestSpyOn(logger, "error").mockImplementation(() => {
-      return undefined;
-    });
+  test("skips invalidation when the teams have no accepted members", async () => {
+    getJestSpyOn(TeamMemberService, "findAllBy").mockResolvedValue([]);
 
     await CustomRoleSync.refreshMembersOfTeams({
       projectId: PROJECT,
       teamIds: [TEAM_A],
     });
 
-    expect(AccessTokenService.clearCachedPermissions).toHaveBeenCalledTimes(1);
     expect(
-      String(
-        (AccessTokenService.clearCachedPermissions as jest.Mock).mock
-          .calls[0]![0],
-      ),
-    ).toBe(USER_1.toString());
-    // The next member is still rebuilt.
-    expect(
-      AccessTokenService.refreshUserTenantAccessPermission,
-    ).toHaveBeenCalledTimes(2);
+      AccessTokenService.invalidateUserTenantAccessPermissions,
+    ).not.toHaveBeenCalled();
   });
 
   test("asks nothing of the database for no roles and no teams", async () => {

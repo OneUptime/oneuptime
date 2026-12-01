@@ -336,8 +336,11 @@ See `SecurityPage/README.md`. Screenshots of each are written to
   two moments, and a gap or an alignment between them can be off by a hundred
   pixels. Compare boxes read with it. An element that is not displayed fails
   the read, naming it, where `boundingBox()` would answer null. Two boxes read
-  one after the other with `boundingBox()` fail
-  `Tests/Ops/E2EBoxesInOneFrame`: read them with this instead.
+  one after the other with `boundingBox()`, or with a spec's own `boxOf` that
+  returns one, fail `Tests/Ops/E2EBoxesInOneFrame`, in statements in a row, in
+  one statement or in a `Promise.all`: read them with this instead. A `boxOf`
+  that waits first (for the page to be at rest, say) gets a `boxesOf` beside
+  it that waits once and then calls this.
 - `PageFit.ts`: `expectNoSidewaysScroll(page)` holds a page to its window's
   width, reading it until it fits for as long as an expect waits: a table
   fits its columns to its card a frame after it paints (and on a phone turns
@@ -373,6 +376,17 @@ See `SecurityPage/README.md`. Screenshots of each are written to
   the page shows through instead. `readDrawnPopup(popup)` reads the same in one
   frame, with the side Popper put it on; `contrastOf` and `luminanceOf` read a
   dark popup's colours.
+- `Axe.ts`: `axeViolations(page, { include, exclude, rules })` runs axe's
+  rules (`@axe-core/playwright`, a devDependency of this package) on the
+  part of a page the selectors in `include` find, and returns each rule
+  broken with the elements it is broken on. `expectNoAxeViolations` fails
+  naming them. Left out, `rules` is `SHARED_UI_AXE_RULES`: the bugs the
+  shared UI's accessibility fixes were for (`aria-required-children`,
+  `landmark-unique`, `nested-interactive`, `aria-roles`,
+  `aria-allowed-role`, `button-name`, `link-name`, #10297). The shared UI
+  and navigation search suites run them light and dark, at 1280 and 390,
+  with menus and dialogs open; `npm run test-suite-helpers-ui` holds the
+  helper to finding each rule on a page that breaks it.
 - `Edition.ts`: `readFixtureEdition(request)` asks a fixture which edition it
   bundled (`/edition.json`), and `skipUnlessEnterprise(edition, reason)` skips
   an Enterprise spec where `ee/` is not checked out - or fails it where

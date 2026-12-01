@@ -927,7 +927,7 @@ export function getDatabaseAgentEnvFile(data: {
   );
   return `${ENV_FILE_ESCAPE_LINE}
 ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}
+ONEUPTIME_INGESTION_KEY=${data.apiKey}
 DATABASE_SYSTEM=${system}
 DATABASE_ENDPOINT=${getDatabaseAgentEndpoint(data.engine, data.identity)}
 DATABASE_ENDPOINT_HOST=${endpoint.host}
@@ -986,11 +986,11 @@ spec:
           env:
             - name: ONEUPTIME_URL
               value: "${data.oneuptimeUrl}"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "${system}"
             - name: DATABASE_ENDPOINT
@@ -1064,7 +1064,7 @@ ${codeBlock(
   `${getEngineConfigDownloadCommand({ oneuptimeUrl: data.oneuptimeUrl, engine: data.engine, destination: "config.yaml" })}
 kubectl -n ${namespace} create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n ${namespace} create secret generic oneuptime-database-agent \\
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='${data.apiKey}' \\
+  --from-literal=ONEUPTIME_INGESTION_KEY='${data.apiKey}' \\
   --from-literal=DATABASE_PASSWORD='a-strong-password'`,
 )}
 
@@ -1351,7 +1351,7 @@ const COMPOSE_PASSWORD_NOTE: string =
 const ENVIRONMENT_VARIABLES_TABLE: string = `| Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime URL |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | The telemetry ingestion key selected above |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | The telemetry ingestion key selected above |
 | \`DATABASE_SYSTEM\` | Yes | The engine, stamped as \`db.system.name\`: \`postgresql\`, \`mysql\`, \`mariadb\`, \`redis\`, \`valkey\`, \`keydb\`, \`dragonfly\`, \`mongodb\`, \`microsoft.sql_server\`, \`oracle.db\`, \`elasticsearch\`, \`opensearch\` or \`memcached\` |
 | \`DATABASE_ENDPOINT\` | Yes | \`host:port\` the agent connects to (a \`http://\` or \`https://\` URL for Elasticsearch / OpenSearch) |
 | \`DATABASE_ENDPOINT_HOST\` | SQL Server | \`DATABASE_ENDPOINT\`'s host (install.sh writes it) |
@@ -1556,7 +1556,7 @@ function joinWithAnd(parts: Array<string>): string {
 }
 
 /*
- * install.sh reads ONEUPTIME_URL and ONEUPTIME_TELEMETRY_INGESTION_KEY from
+ * install.sh reads ONEUPTIME_URL and ONEUPTIME_INGESTION_KEY from
  * its environment before it prompts for them (`if [ -z "$ONEUPTIME_URL" ]`),
  * so once a key is picked both go on the command line. Never a
  * placeholder: the script would store it in `.env` as given.
@@ -1577,7 +1577,7 @@ function prefilledConnectionWords(data: {
   if (data.oneuptimeUrl && data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
     words.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
   }
-  words.push(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`);
+  words.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   return words;
 }
 

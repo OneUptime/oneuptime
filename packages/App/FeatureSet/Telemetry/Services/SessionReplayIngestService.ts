@@ -3,6 +3,9 @@ import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import RumSessionChunkService from "Common/Server/Services/RumSessionChunkService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import GlobalCache, {
+  CacheStringEntry,
+} from "Common/Server/Infrastructure/GlobalCache";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import { isSessionErased } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
@@ -59,6 +62,9 @@ import {
   SESSION_REPLAY_INLINE_STAGING_MAX_BYTES,
 } from "../Config";
 import SessionReplayChunkStore from "../Utils/SessionReplayChunkStore";
+import SessionReplayFormFields, {
+  SessionReplayFormFieldNames,
+} from "../Utils/SessionReplayFormFields";
 import SessionReplaySignalMetrics from "../Utils/SessionReplaySignalMetrics";
 import SessionReplayEnvelopeParser, {
   ParsedSessionReplayFrame,
@@ -151,6 +157,15 @@ export class SessionReplayStorageFlushError extends Error {
  *                                       written by the first chunk processed
  *                                       and reused by every later chunk of the
  *                                       session (audit finding ingest-6).
+ *   replay:form-fields:<projectId>:<sessionId>
+ *                                       HASH node id -> JSON list of the names
+ *                                       of a form field that change what a
+ *                                       scrub rule reads: what a later chunk's
+ *                                       input events are read under (#11563,
+ *                                       Utils/SessionReplayFormFields). Field
+ *                                       names only, never what was typed. Same
+ *                                       TTL as the session-start memo; nothing
+ *                                       outside this file reads it.
  */
 const ACTIVE_SESSION_KEY_PREFIX: string = "replay:active:";
 /*
@@ -892,24 +907,33 @@ export default class SessionReplayIngestService {
     sessionIds: Array<string>;
     sealedReason: SessionReplaySealedReason;
   }): Promise<void> {
+    if (data.sessionIds.length === 0) {
+      return;
+    }
+
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
       return;
     }
 
+    const projectIdStr: string = data.projectId.toString();
+    const entries: Array<CacheStringEntry> = Array.from(
+      new Set<string>(data.sessionIds),
+    ).map((sessionId: string): CacheStringEntry => {
+      return {
+        key: `${SEAL_HINT_KEY_PREFIX}${projectIdStr}:${sessionId}`,
+        value: data.sealedReason,
+      };
+    });
+
     try {
-      for (const sessionId of data.sessionIds) {
-        await client.set(
-          `${SEAL_HINT_KEY_PREFIX}${data.projectId.toString()}:${sessionId}`,
-          data.sealedReason,
-          "EX",
-          SESSION_SIDECAR_TTL_SECONDS,
-        );
-      }
+      await GlobalCache.setStrings("", entries, {
+        expiresInSeconds: SESSION_SIDECAR_TTL_SECONDS,
+      });
     } catch (err) {
       logger.warn(
-        `SessionReplayIngestService: could not record the ${data.sealedReason} seal hint for project ${data.projectId.toString()}`,
+        `SessionReplayIngestService: could not record the ${data.sealedReason} seal hint for project ${projectIdStr}`,
       );
       logger.warn(err);
     }
@@ -1083,6 +1107,17 @@ export default class SessionReplayIngestService {
       SessionHeaderCarry
     >();
 
+    /*
+     * Each session's form fields for this job (#11563): read from Valkey for
+     * its first chunk here, and added to by every chunk after it, so an
+     * input event reads its field's names whichever chunk serialized the
+     * field (SessionReplayFormFields).
+     */
+    const formFieldsCache: Map<string, SessionReplayFormFieldNames> = new Map<
+      string,
+      SessionReplayFormFieldNames
+    >();
+
     for (const frame of parsed.frames) {
       const envelope: SessionReplayChunkEnvelope = frame.envelope;
 
@@ -1232,8 +1267,37 @@ export default class SessionReplayIngestService {
 
       const events: Array<JSONValue> = decoded.events;
 
+      /*
+       * The session's form fields its earlier chunks serialized: what an input
+       * event of a field this chunk never serialized is read under (#11563).
+       * Read only where a rule reads them.
+       */
+      let formFields: SessionReplayFormFieldNames | undefined =
+        formFieldsCache.get(envelope.sessionId);
+
+      if (!formFields && compiledRules.length > 0) {
+        formFields = await SessionReplayFormFields.load({
+          projectId: projectId,
+          sessionId: envelope.sessionId,
+        });
+        formFieldsCache.set(envelope.sessionId, formFields);
+      }
+
       const scrubResult: SessionReplayScrubResult =
-        await SessionReplayScrubService.scrubEvents(events, compiledRules);
+        await SessionReplayScrubService.scrubEvents(
+          events,
+          compiledRules,
+          formFields,
+        );
+
+      // The fields this chunk serialized, for the session's chunks after it.
+      if (formFields) {
+        await SessionReplayFormFields.save({
+          projectId: projectId,
+          sessionId: envelope.sessionId,
+          names: formFields,
+        });
+      }
 
       if (!scrubResult.isComplete) {
         /*
@@ -1320,6 +1384,7 @@ export default class SessionReplayIngestService {
           policy: policy,
           envelope: envelope,
           cache: headerCarryCache,
+          compiledRules: compiledRules,
         });
 
         headerRows.push(
@@ -1646,6 +1711,8 @@ export default class SessionReplayIngestService {
     policy: SessionReplayGatePolicy;
     envelope: SessionReplayChunkEnvelope;
     cache: Map<string, SessionHeaderCarry>;
+    // The project's rules for the application, which a session's tags go through.
+    compiledRules: Array<CompiledScrubRule>;
   }): Promise<SessionHeaderCarry> {
     const envelope: SessionReplayChunkEnvelope = data.envelope;
 
@@ -1694,7 +1761,17 @@ export default class SessionReplayIngestService {
       identifiedUserKey: identity.identifiedUserKey,
       identifiedUserLabel: identity.identifiedUserLabel,
       identifiedUserTraits: identity.identifiedUserTraits,
-      tags: this.deriveChunkTags(envelope),
+      /*
+       * Scrubbed before they reach the carry, Redis or a row (#11458): the
+       * project's rules hide what they find in a session's tags as they do
+       * in a log's attributes, so a rule Scrub It made for a tag reaches it.
+       */
+      tags: SessionReplayScrubService.scrubTags({
+        tags: this.deriveChunkTags(envelope),
+        compiledRules: data.compiledRules,
+        rumApplicationId: data.policy.rumApplicationId,
+        appVersion: envelope.meta?.appVersion,
+      }),
     };
 
     const key: string = `${SESSION_CARRY_KEY_PREFIX}${data.projectId.toString()}:${envelope.sessionId}`;

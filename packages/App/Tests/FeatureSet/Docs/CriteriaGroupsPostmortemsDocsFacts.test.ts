@@ -721,6 +721,9 @@ const PROJECT_SERVICE: string = readCommonSource(
 const MONITOR_SERVICE: string = readCommonSource(
   "Server/Services/MonitorService.ts",
 );
+const MONITOR_CRITERIA_REPLACED: string = readCommonSource(
+  "Server/Utils/Monitor/MonitorCriteriaReplaced.ts",
+);
 const MONITOR_STATUS_SERVICE: string = readCommonSource(
   "Server/Services/MonitorStatusService.ts",
 );
@@ -1176,18 +1179,20 @@ describe("what a criteria holds", () => {
   const criteriaPage: string = english(CRITERIA_AND_STATUSES);
   const parts: string = section(criteriaPage, "## What a criteria holds");
 
-  it("is a name and three sections, each folding to a one-line summary, as the parts table lists them", () => {
+  it("is a name and three sections, with Settings folding to a one-line summary, as the parts table lists them", () => {
     expect(CRITERIA_INSTANCE_FORM).toContain('title={"Criteria Name"}');
     expect(CRITERIA_INSTANCE_FORM).toContain(
-      '? "Alert Rules"\n            : "Filters"',
+      'data-criteria-section-title={isMetricOnly ? "Alert Rules" : "Filters"}',
     );
-    expect(CRITERIA_INSTANCE_FORM).toContain('title="Actions"');
+    expect(CRITERIA_INSTANCE_FORM).toContain(
+      'data-criteria-section-title="Actions"',
+    );
     expect(CRITERIA_INSTANCE_FORM).toContain('title="Settings"');
-    // Each section shows a summary in its header, so it reads folded.
+    // Condition and Actions stay open in a 2-part flow; Settings folds with its status badge.
     expect(CRITERIA_INSTANCE_FORM.split("<CollapsibleSection").length - 1).toBe(
-      3,
+      1,
     );
-    expect(CRITERIA_INSTANCE_FORM.split("badge={").length - 1).toBe(3);
+    expect(CRITERIA_INSTANCE_FORM.split("badge={").length - 1).toBe(1);
     expect(firstColumn(parts)).toEqual([
       "**Criteria Name**",
       "**Filters**",
@@ -1259,9 +1264,21 @@ describe("what a criteria holds", () => {
     );
   });
 
-  it("calls the filters Alert Rules on Kubernetes and Metrics monitors only", () => {
+  it("calls the filters Alert Rules on metric-backed monitors such as Kubernetes and Metrics", () => {
     expect(CRITERIA_INSTANCE_FORM).toContain(
-      'props.monitorType === MonitorType.Kubernetes ||\n          props.monitorType === MonitorType.Metrics\n            ? "Alert Rules"',
+      "const isMetricOnly: boolean = CriteriaFilterUtil.isMetricOnlyMonitorType(",
+    );
+    expect(CRITERIA_INSTANCE_FORM).toContain(
+      'isMetricOnly ? "Alert Rules" : "Filters"',
+    );
+    expect(
+      MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Kubernetes),
+    ).toBe(true);
+    expect(MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Metrics)).toBe(
+      true,
+    );
+    expect(MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Website)).toBe(
+      false,
     );
     expect(parts).toContain(
       "| **Filters** | What the check must show, as one or more filters. Kubernetes and Metrics monitors call them **Alert Rules**. |",
@@ -1357,8 +1374,10 @@ describe("a criteria's filters", () => {
 
     expect(isFilterConditionNeeded(one)).toBe(false);
     expect(isFilterConditionNeeded([...one, ...one])).toBe(true);
-    expect(CRITERIA_INSTANCE_FORM).toContain(
-      "{isFilterConditionNeeded(monitorCriteriaInstance?.data?.filters) && (",
+    expect(compact(CRITERIA_INSTANCE_FORM)).toContain(
+      compact(
+        "{isFilterConditionNeeded(monitorCriteriaInstance?.data?.filters) && (",
+      ),
     );
     expect(CRITERIA_INSTANCE_FORM).toContain('title="Match Condition"');
     expect(new MonitorCriteriaInstance().data?.filterCondition).toBe(
@@ -1652,7 +1671,7 @@ describe("when a criteria's incidents and alerts open and close", () => {
     );
   });
 
-  it("leaves an incident whose criteria was deleted for someone to resolve", () => {
+  it("resolves an incident whose criteria is deleted as the change is saved, and leaves one stranded earlier for someone to resolve", () => {
     // The auto-resolve rules are read from the criteria the monitor has now.
     expect(MONITOR_RESOURCE).toContain(
       'for (const criteriaInstance of criteriaInstances) {\n        criteriaInstanceMap[criteriaInstance.data?.id || ""] = criteriaInstance;',
@@ -1660,8 +1679,29 @@ describe("when a criteria's incidents and alerts open and close", () => {
     expect(MONITOR_INCIDENT).toContain(
       "if (!autoResolveTemplates || autoResolveTemplates.length === 0) {\n      return false;\n    }",
     );
+    /*
+     * So no check resolves it once its criteria is gone: the write that
+     * takes the criteria away resolves it instead (#11453) - an edit, a
+     * template's sync, the API and Terraform alike, one place for all.
+     */
+    expect(MONITOR_SERVICE).toContain(
+      "if (criteriaChange && updatedItemIds.length > 0) {\n      await this.resolveWhatTheWriteTookOff({",
+    );
+    /*
+     * And so does one that keeps the criteria but takes the incident out of
+     * it (#11540): what it opened is resolved by the same write.
+     */
+    expect(MONITOR_CRITERIA_REPLACED).toContain(
+      "MonitorAutoResolveTemplates.ofTemplatesRemoved({",
+    );
     expect(criteriaPage).toContain(
-      "An incident from a criteria you have since deleted is not resolved by the monitor: resolve it by hand.",
+      "Deleting an incident's criteria, or syncing a template that no longer has it, resolves the incident when it was set to resolve on its own, and so does taking the incident out of a criteria you keep, through the API, Terraform or a template's sync. One left open by such a change in an earlier version of OneUptime, or set to be resolved by hand, you resolve yourself.",
+    );
+    expect(criteriaPage).toContain(
+      "An open incident or alert whose criteria you deleted is resolved as you save, when it was set to resolve on its own",
+    );
+    expect(criteriaPage).not.toContain(
+      "An incident from a criteria you have since deleted is not resolved by the monitor",
     );
   });
 
@@ -1988,7 +2028,7 @@ describe("what an incident or alert keeps of the check", () => {
     // The monitor's logs: each check, by the name and the text rules.
     expect(MONITOR_MENU).toContain('title: "Monitoring Logs"');
     expect(MONITOR_LOG_UTIL).toContain(
-      "logBody: MonitorRecordEvidence.redactCheck({",
+      "const logBody: JSONObject = MonitorRecordEvidence.redactCheck({",
     );
 
     const logged: JSONObject = MonitorRecordEvidence.redactCheck({
@@ -2224,7 +2264,8 @@ describe("changing a monitor's criteria", () => {
     );
     expect(MONITOR_TEST_FORM).toContain("if (!isProbeable || !canRunTest) {");
     for (const label of [
-      'title="Test Monitor"',
+      'title={props.buttonTitle || "Test Monitor"}',
+      'title={"Test Monitor"}',
       'submitButtonText="Run Test"',
       'title: "Select Probe",',
       'title="Monitor Test Result"',
@@ -2812,7 +2853,9 @@ describe("a monitor group's status", () => {
 
     expect(summary).toContain("getMonitorGroupDailyUptimeAggregate(");
     expect(timelineService).toContain(
-      compact('${Service.getTimelineSourceCtes({ monitorIds: "$2::uuid[]" })}'),
+      compact(
+        '${Service.getTimelineSourceCtes({ monitorIds: "$2::uuid[]", migrationComplete: data.migrationComplete, })}',
+      ),
     );
     expect(timelineService).toContain(
       compact("public static getFirstCheckCutSql("),
@@ -3810,8 +3853,13 @@ describe("starting a postmortem from a template or an AI draft", () => {
       new IncidentPostmortemTemplate();
 
     expect(sectionByTitle(incidents, "Settings").items).toContain(
-      "Postmortem Templates",
+      "Templates & Notes",
     );
+    expect(
+      readDashboardSource(
+        "Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+      ),
+    ).toContain('name: "Postmortem Templates"');
     expect(template.getCreateBillingPlan()).toBe(PlanType.Growth);
     expect(starting).toContain(
       `You make them under **Incidents → Settings → Postmortem Templates**: see [Postmortem templates](/docs/incidents/settings#postmortem-templates). On OneUptime Cloud, templates need the ${PlanType.Growth} plan.`,
@@ -4836,8 +4884,13 @@ describe("where each postmortem stands", () => {
     const status: IncidentPostmortemStatus = new IncidentPostmortemStatus();
 
     expect(sectionByTitle(incidents, "Settings").items).toContain(
-      "Postmortem Statuses",
+      "Templates & Notes",
     );
+    expect(
+      readDashboardSource(
+        "Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+      ),
+    ).toContain('name: "Postmortem Statuses"');
     expect(status.singularName).toBe("Postmortem Status");
     expect(
       STATE_SETTINGS_COPY[StateListType.IncidentPostmortemStatus]

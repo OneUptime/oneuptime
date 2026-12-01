@@ -90,6 +90,8 @@ En variabel kan skrives med eller uden sit `$`, med store eller små bogstaver. 
 
 En forespørgsel, der tæller, hvad der skete, summen eller antallet af en tæller eller et histogram, har intet datapunkt i et trin, hvor intet skete, så en formel læser den som 0 der: `$b / $a * 100` tegner 0 i et trin uden fejl. En måler, et gennemsnit eller en percentil uden datapunkt er ukendt, og formlen udelader det trin. Den udelader også et trin, som ingen af dens forespørgsler har et datapunkt i, og et, der sluttede for mindre end et minut siden, hvis sidste datapunkter stadig kan være på vej.
 
+En serie, som en collector har markeret som forældet, fordi dens scrape fejlede eller serien er forsvundet, har intet datapunkt fra det øjeblik og indtil dens næste værdi. Et diagram viser et hul der, aldrig et 0, og et gennemsnit, et minimum eller et antal for trinnet læser kun de faktiske værdier.
+
 ## Udforsk omkring et diagram
 
 Knapperne over diagrammerne arbejder med det tidsinterval, du kigger på:
@@ -107,7 +109,7 @@ Træk hen over et diagram for at zoome ind på et øjeblik, og dobbeltklik for a
 ## Brug det, du har vist i diagrammet
 
 - **Handlinger → Opret monitor fra denne visning** åbner en ny metrik-monitor, hvor disse forespørgsler og formler allerede er udfyldt. Se [Metrik-monitor](/docs/monitor/metrics-monitor).
-- **Handlinger → Add to dashboard** tilføjer diagrammet til et dashboard, du vælger. Du skal have tilladelse til at redigere det dashboard.
+- **Handlinger → Tilføj til dashboard** tilføjer diagrammet til et dashboard, du vælger. Du skal have tilladelse til at redigere det dashboard.
 - **Kopiér link** kopierer et link til præcis denne visning: forespørgsler, formler og tidsinterval.
 - **Gemte visninger** gemmer visningen under et navn til alle i projektet. **Seer** har sine egne gemte visninger til sin søgning og sine filtre. Gemte visninger fungerer som i [Protokoludforsker](/docs/telemetry/logs-explorer#gem-en-visning).
 
@@ -151,7 +153,7 @@ Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den 
 ### Se, hvad den gjorde
 
 - **Metrikker → AI → Indsigter** viser, hvad OneUptime fandt, hvert fund med sine beviser og **Åbn i Metrikker**, som åbner dets metrik for dets tjeneste fra den time, det blev fundet i. En tjeneste uden metrikker, eller uden metrikker for sine anmodninger, tilbyder i stedet **Åbn i Spor**: de spans, dens metrikker ville måle.
-- **Metrikker → AI → Protokoller** viser hver undersøgelse og hver pull request, nyeste først, med status for hver og det, hver undersøgelse fandt. En pull request siger, hvordan dens opgave i Code står nu: en rettelse, der blev bedt om igen med Prøv igen, efter at den mislykkedes, står ikke længere som mislykket og nævner den pull request, den åbnede.
+- **Metrikker → AI → Aktivitet** viser hver undersøgelse og hver pull request, nyeste først, med status for hver og det, hver undersøgelse fandt. En pull request siger, hvordan dens opgave i Code står nu: en rettelse, der blev bedt om igen med Prøv igen, efter at den mislykkedes, står ikke længere som mislykket og nævner den pull request, den åbnede.
 - I Kode siger opgaven, at OneUptime startede den, med et link til dens fund, og pull requesten siger, hvorfor den blev åbnet.
 
 ### Registrer anmodningsmetrikker uden at ændre kode
@@ -194,7 +196,7 @@ Genstart collectoren. Hver tjeneste, hvis traces går gennem den, sender derefte
 | Redigér attribut bort | Erstatter en attributs værdi med en pladsholder. |
 | Stikprøve | Beholder en procentdel af de datapunkter, der passer. |
 
-En regel virker på hvert datapunkt, eller kun på dem, dens filtre matcher. Et filter sammenligner metrikkens navn eller én attribut med en værdi eller et regulært udtryk, eller spørger med **Matcher mønstertype**, om den indeholder en e-mailadresse, et kreditkortnummer, et personnummer, et telefonnummer eller en IP-adresse, fundet sådan som en rensningsregel for logs eller traces med den **Mønstertype** finder den, under attributtens nøgle: et nationalt telefonnummer alene under `user.phone` er et sådant. Reglen **Redigér attribut bort**, som [Datasikkerhed](/docs/data-security/telemetry) opretter for en IP-adresse, en e-mailadresse, et kortnummer, et telefonnummer eller et personnummer i en attribut, bruger den. En regel af typen Kassér, Fjern attribut eller Redigér attribut bort, som skjuler data, matcher også sit regulære udtryk i en værdi, der læses, som Datasikkerhed læser den: med dens procent-escapes læst, som en formular skriver en URL's forespørgselsstreng, med et plustegn for hvert mellemrum, med alle skrifters cifre læst som ASCII-cifre, med et nummers tegn og skilletegn i fuld bredde og de andre slags streger mellem dets cifre læst som ASCII-tegn og med bogstaver i fuld bredde læst som ASCII-tegn. De andre regler matcher værdien, som den er skrevet.
+En regel virker på hvert datapunkt, eller kun på dem, dens filtre matcher. Et filter sammenligner metrikkens navn eller én attribut med en værdi eller et regulært udtryk, eller spørger med **Matcher mønstertype**, om den indeholder en e-mailadresse, et kreditkortnummer, et personnummer, et telefonnummer, en IP-adresse, et postnummer eller en koordinat, fundet sådan som en rensningsregel for logs eller traces med den **Mønstertype** finder den, under attributtens nøgle: et nationalt telefonnummer alene under `user.phone` er et sådant, og det samme gælder en amerikansk ZIP-kode alene under `address.zip`. En attribut, der indeholder en liste eller et map, læses som den JSON-tekst, den er gemt som, af **Matcher mønstertype** og af et regulært udtryk, så et telefonnummer sendt som et tal i `[{"system": "phone", "value": 2012345678}]` er et sådant. Reglen **Redigér attribut bort**, som [Datasikkerhed](/docs/data-security/telemetry) opretter for en IP-adresse, en e-mailadresse, et kortnummer, et telefonnummer, et personnummer, et postnummer eller en præcis placering i en attribut, bruger den. En regel af typen Kassér, Fjern attribut eller Redigér attribut bort, som skjuler data, matcher også sit regulære udtryk i en værdi, der læses, som Datasikkerhed læser den: med dens procent-escapes læst, som en formular skriver en URL's forespørgselsstreng, med et plustegn for hvert mellemrum, med alle skrifters cifre læst som ASCII-cifre, med et nummers tegn og skilletegn i fuld bredde og de andre slags streger mellem dets cifre læst som ASCII-tegn og med bogstaver i fuld bredde læst som ASCII-tegn. De andre regler matcher værdien, som den er skrevet.
 
 **Metrikker → Indstillinger → Optagelsesregler** beregner hvert minut nye metrikker ud fra andre metrikker. Se [Optagelsesregler for logs](/docs/telemetry/log-recording-rules) om, hvordan optagelsesregler virker.
 

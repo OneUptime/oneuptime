@@ -234,13 +234,15 @@ Sur un serveur auto-hébergé, **Paramètres > Notifications > E-mails** dans l'
 
 ## Être prévenu quand l'e-mail ou les sondes s'arrêtent
 
-Quand l'e-mail du serveur cesse de fonctionner, qu'aucune sonde globale ne rend plus compte, ou qu'une sonde globale prend du retard (ses moniteurs sont vérifiés, ou ses équipements réseau interrogés, moins souvent que prévu), OneUptime prévient les administrateurs principaux, puis encore une fois quand tout est rétabli. Choisissez où dans la carte **Notifications de panne** de la même page :
+Quand l'e-mail du serveur cesse de fonctionner, qu'aucune sonde globale ne rend plus compte, qu'une sonde globale prend du retard (ses moniteurs sont vérifiés, ou ses équipements réseau interrogés, moins souvent que prévu), ou que les réplicas App cessent de confier leur travail aux sondes (ils refusent la plupart de leurs demandes de travail pendant plusieurs minutes), OneUptime prévient les administrateurs principaux, puis encore une fois quand tout est rétabli. Un serveur dont toutes les sondes sont personnalisées est prévenu aussi pour les réplicas App. Choisissez où dans la carte **Notifications de panne** de la même page :
 
 - **Push sur les appareils des administrateurs principaux** envoie une notification push à chaque appareil sur lequel un administrateur principal s'est connecté à l'app OneUptime. Elle est activée jusqu'à ce que vous la désactiviez.
 - **Envoyer un SMS à ce numéro** envoie un SMS par les paramètres SMS du serveur.
 - L'**E-mail de notification admin** est aussi prévenu pour les sondes.
 
 Un message ne passe jamais par le canal qui s'est arrêté : un message sur l'e-mail ne part donc jamais par e-mail, ni par un canal par lequel le serveur ne peut pas envoyer en ce moment. Seul un changement est signalé, au plus une fois par heure pour chacun, et les membres des projets ne sont jamais prévenus.
+
+Un message sur les réplicas App les nomme, dit depuis combien de temps ils refusent leur travail aux sondes, et à combien de sondes. Il n'est signalé qu'ils distribuent de nouveau le travail qu'une fois qu'aucun n'a refusé pendant une demi-heure, si bien qu'un réplica qui s'arrête et repart sans cesse n'est signalé qu'une fois. Santé OneUptime les liste dans le tableau de bord admin sous **Distribution du travail aux sondes**, avec le moment où cela a commencé, dans votre fuseau horaire et au format horaire de votre choix.
 
 ## Dépannage
 

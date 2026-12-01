@@ -3,6 +3,7 @@ import Metric, {
   MetricPointType,
 } from "../../../Models/AnalyticsModels/Metric";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../../Types/AnalyticsDatabase/MetricRecordedValue";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -213,6 +214,13 @@ export default class SloMetricCounting {
             : MetricPointType.Histogram,
       }}`,
     );
+
+    /*
+     * A stale marker ends its series and holds no count (#11647,
+     * MetricRecordedValue). Read as 0 it was a counter reset: the series'
+     * next point counted its whole total again, as events of that step.
+     */
+    statement.append(` AND ${METRIC_ROW_HAS_RECORDED_VALUE_SQL}`);
 
     for (const term of parseSloMetricSearch(config.filter).terms) {
       statement.append(SloMetricCounting.toTermStatement(term));
@@ -430,7 +438,7 @@ export default class SloMetricCounting {
     from: Date;
     to: Date;
   }): Statement {
-    return SQL`SELECT metricPointType FROM ${TABLE_NAME} WHERE projectId = ${{
+    const statement: Statement = SQL`SELECT metricPointType FROM ${TABLE_NAME} WHERE projectId = ${{
       type: TableColumnType.ObjectID,
       value: data.projectId,
     }} AND name = ${{
@@ -446,6 +454,16 @@ export default class SloMetricCounting {
       type: TableColumnType.DateTime64,
       value: data.to,
     }} AND retentionDate >= now() ORDER BY time DESC LIMIT 1`;
+
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: SLO_METRIC_COUNT_TIME_LIMIT_SECONDS,
+        timeoutOverflowMode: "throw",
+        tier: "interactive",
+      }),
+    );
+
+    return statement;
   }
 
   public static async getNewestPointType(data: {

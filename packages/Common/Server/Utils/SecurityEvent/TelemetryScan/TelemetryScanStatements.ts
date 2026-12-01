@@ -20,7 +20,7 @@ import {
 } from "../../../../Utils/SecurityEvent/TelemetryScan/TraceSignals";
 import { getClickhouseDatabaseName } from "../../AnalyticsDatabase/ClusterConfig";
 import { getQuerySettings } from "../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement } from "../../AnalyticsDatabase/Statement";
+import { SQL, Statement, keptOutList } from "../../AnalyticsDatabase/Statement";
 
 /*
  * THE READS OF "YOUR ONEUPTIME DATA", as statements.
@@ -133,6 +133,7 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
     SQL`, ${{
       type: TableColumnType.ArrayText,
       value: getTraceScanUrlMarkers(),
+      keepOutOfPlan: true,
     }})) OR (kind = ${{
       type: TableColumnType.Text,
       value: SpanKind.Server,
@@ -140,14 +141,15 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
   );
   spanUrlText(statement);
   /*
-   * Sent hex encoded, as the scan's other words are (#6419): a query of
-   * ClickHouse's that it writes down never names /.env or /wp-admin.
+   * Kept out of the query's plan, as the scan's other words are (#6419,
+   * #10571): nothing ClickHouse writes down of the query or prints of its
+   * plan ever names /.env or /wp-admin.
    */
   statement.append(
     SQL`, ${{
       type: TableColumnType.ArrayText,
       value: getTraceScanSensitiveFileWords(),
-      sendAsHex: true,
+      keepOutOfPlan: true,
     }}) AND `,
   );
   spanRefusedStatus(statement);
@@ -167,7 +169,7 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
     SQL`, ${{
       type: TableColumnType.ArrayText,
       value: getTraceScanSecretFileWords(),
-      sendAsHex: true,
+      keepOutOfPlan: true,
     }}) AND `,
   );
   spanServedStatus(statement);
@@ -175,6 +177,7 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
     SQL`) OR (isLlmSpan = 1 AND multiSearchAnyCaseInsensitive(llmUserMessagePreview, ${{
       type: TableColumnType.ArrayText,
       value: [...PROMPT_INJECTION_PHRASES],
+      keepOutOfPlan: true,
     }})))`,
   );
 }
@@ -456,14 +459,15 @@ export function buildFlowsOfAddressesStatement(
   const statement: Statement = SQL`SELECT srcIp, dstIp, dstPort AS topPort, protocol AS topProtocol, sum(octets) AS bytes, sum(packets) AS packets, count() AS flows, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId FROM `;
   statement.append(tableOf(AnalyticsTableName.NetworkFlow));
   flowWhere(statement, data);
+  /*
+   * The window's addresses of interest - a network's hosts and people -
+   * kept out of ClickHouse's records (#11623): sets built from a subquery,
+   * which the bloom filters over srcIp and dstIp prune by as by the list.
+   */
   statement.append(
-    SQL` AND (srcIp IN (${{
-      type: TableColumnType.Text,
-      value: new Includes(data.addresses),
-    }}) OR dstIp IN (${{
-      type: TableColumnType.Text,
-      value: new Includes(data.addresses),
-    }})) GROUP BY srcIp, dstIp, dstPort, protocol ORDER BY bytes DESC, srcIp ASC, dstIp ASC LIMIT ${{
+    SQL` AND (srcIp IN (${keptOutList(data.addresses)}) OR dstIp IN (${keptOutList(
+      data.addresses,
+    )})) GROUP BY srcIp, dstIp, dstPort, protocol ORDER BY bytes DESC, srcIp ASC, dstIp ASC LIMIT ${{
       type: TableColumnType.Number,
       value: Math.max(1, Math.trunc(data.limit)),
     }}`,

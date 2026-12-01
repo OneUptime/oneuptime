@@ -15,8 +15,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Netwerktoegang van het apparaat tot je OneUptime-instantie",
   "Replace `building-a-sensors` and `sensor-001` with your fleet name and device id. Keep `iot.fleet.name` stable: changing it registers a brand-new fleet.":
     "Vervang `building-a-sensors` en `sensor-001` door je vlootnaam en de apparaat-id. Houd `iot.fleet.name` stabiel: wie hem wijzigt, registreert een gloednieuwe vloot.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Kies in stap 1 een ingestiesleutel om `<YOUR_API_KEY>` in te vullen.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Kies in stap 1 een ingestiesleutel om `<YOUR_INGESTION_KEY>` in te vullen.",
   "Emit your readings as metrics named after the `iot_*` conventions, and give every datapoint a `device.id` attribute — for example:":
     "Stuur je metingen als metrieken met namen volgens de `iot_*`-conventies, en geef elk datapunt een `device.id`-attribuut, bijvoorbeeld:",
   "| Metric | Value | Datapoint attribute |":

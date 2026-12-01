@@ -52,6 +52,11 @@ import { setupMcpOAuthRoutes } from "../OAuth/OAuthRoutes";
 import RequestGate, { CredentialResolution } from "../OAuth/RequestGate";
 import { McpCredential } from "../Types/McpCredential";
 import { McpToolInfo } from "../Types/McpTypes";
+import {
+  AVAILABLE_TOOLSET_NAMES,
+  ResolvedRequestTools,
+  resolveRequestTools,
+} from "../Tools/Toolsets";
 import { ROUTE_PREFIXES, API_KEY_HEADERS } from "../Config/ServerConfig";
 import {
   ACCEPT_HEADER,
@@ -74,6 +79,9 @@ import {
 } from "../Utils/TransportNegotiation";
 import logger from "Common/Server/Utils/Logger";
 import McpOAuthConfig from "Common/Server/Utils/Mcp/McpOAuthConfig";
+import McpOAuthRateLimit, {
+  McpOAuthRateLimitBucket,
+} from "Common/Server/Middleware/McpOAuthRateLimit";
 
 const WWW_AUTHENTICATE_HEADER: string = "WWW-Authenticate";
 
@@ -194,9 +202,34 @@ function setupRoutesForPrefix(
     { limit: getRequestBodyLimit(mcpEndpoint).bytes },
   );
 
+  const mcpRateLimitMiddleware: RequestHandler =
+    McpOAuthRateLimit.getMiddleware(
+      McpOAuthRateLimitBucket.McpRequest,
+      (data: {
+        req: ExpressRequest;
+        res: ExpressResponse;
+        statusCode: number;
+      }): void => {
+        data.res.status(data.statusCode).json({
+          jsonrpc: "2.0",
+          error: {
+            code: -32000,
+            message: "Too many MCP requests. Please try again later.",
+          },
+          id: null,
+        });
+      },
+    );
+
   // MCP endpoint for all methods (GET for SSE, POST for requests, DELETE for cleanup)
   app.get(mcpEndpoint, mcpCorsMiddleware, mcpHandler);
-  app.post(mcpEndpoint, mcpCorsMiddleware, readJsonRpcBody, mcpHandler);
+  app.post(
+    mcpEndpoint,
+    mcpCorsMiddleware,
+    mcpRateLimitMiddleware,
+    readJsonRpcBody,
+    mcpHandler,
+  );
   app.delete(mcpEndpoint, mcpCorsMiddleware, mcpHandler);
 
   // OPTIONS handler for CORS preflight requests
@@ -300,6 +333,27 @@ async function handleStatelessRequest(
   res: ExpressResponse,
   tools: McpToolInfo[],
 ): Promise<void> {
+  const resolvedTools: ResolvedRequestTools = resolveRequestTools(
+    tools,
+    req.query?.["toolsets"],
+  );
+
+  if (resolvedTools.invalidToolsets.length > 0) {
+    res.status(400).json({
+      jsonrpc: "2.0",
+      error: {
+        code: -32602,
+        message: `Unknown MCP toolset(s): ${resolvedTools.invalidToolsets.join(", ")}. Valid toolsets are: ${AVAILABLE_TOOLSET_NAMES.join(", ")}.`,
+        data: {
+          invalidToolsets: resolvedTools.invalidToolsets,
+          availableToolsets: AVAILABLE_TOOLSET_NAMES,
+        },
+      },
+      id: null,
+    });
+    return;
+  }
+
   /*
    * Who is calling, read fresh from this request's headers: an API key, an
    * OAuth access token, or nobody (which is enough for the public tools). A
@@ -319,7 +373,7 @@ async function handleStatelessRequest(
 
   const challenge: BearerChallenge | null = RequestGate.getChallenge({
     body: req.body,
-    tools,
+    tools: resolvedTools.callableTools,
     credential,
   });
 
@@ -371,7 +425,12 @@ async function handleStatelessRequest(
         : {},
     );
 
-  registerToolHandlers(mcpServer, tools, credential);
+  registerToolHandlers(
+    mcpServer,
+    resolvedTools.callableTools,
+    credential,
+    resolvedTools.listedTools,
+  );
 
   transport.onerror = (error: Error): void => {
     /*
@@ -632,16 +691,34 @@ function setupToolsEndpoint(
 ): void {
   const endpoint: string = `${prefix}/tools`;
 
-  app.get(endpoint, (_req: ExpressRequest, res: ExpressResponse) => {
-    const toolsList: Array<{ name: string; description: string }> = tools.map(
-      (tool: McpToolInfo) => {
+  app.get(endpoint, (req: ExpressRequest, res: ExpressResponse) => {
+    const resolvedTools: ResolvedRequestTools = resolveRequestTools(
+      tools,
+      req.query?.["toolsets"],
+    );
+
+    if (resolvedTools.invalidToolsets.length > 0) {
+      res.status(400).json({
+        error: `Unknown MCP toolset(s): ${resolvedTools.invalidToolsets.join(", ")}. Valid toolsets are: ${AVAILABLE_TOOLSET_NAMES.join(", ")}.`,
+        invalidToolsets: resolvedTools.invalidToolsets,
+        availableToolsets: AVAILABLE_TOOLSET_NAMES,
+      });
+      return;
+    }
+
+    const toolsList: Array<{ name: string; description: string }> =
+      resolvedTools.listedTools.map((tool: McpToolInfo) => {
         return {
           name: tool.name,
           description: tool.description,
         };
-      },
-    );
-    res.json({ tools: toolsList, count: toolsList.length });
+      });
+    res.json({
+      tools: toolsList,
+      count: toolsList.length,
+      activeToolsets: resolvedTools.activeToolsets,
+      availableToolsets: AVAILABLE_TOOLSET_NAMES,
+    });
   });
 }
 

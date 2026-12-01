@@ -3175,6 +3175,28 @@ AnalyticsModelAPI.getList = async (options) => {
   ) {
     throw stoppedAtTimeLimit();
   }
+  if (
+    modelName === tableName(Metric) &&
+    options.query &&
+    options.query.name === "k8s.node.cpu.utilization" &&
+    options.query.time instanceof InBetween
+  ) {
+    const startMs = toTime(options.query.time.startValue);
+    const endMs = toTime(options.query.time.endValue);
+    const exemplar = new Metric();
+    exemplar.name = "k8s.node.cpu.utilization";
+    exemplar.value = 0.42;
+    exemplar.time = new Date(Math.floor((startMs + endMs) / 2));
+    exemplar.traceId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    exemplar.spanId = "1234567890abcdef";
+    return {
+      data: [projectRecord(options.modelType, exemplar, options.select)],
+      count: 1,
+      skip,
+      limit,
+      hasMore: false,
+    };
+  }
   const records = sortRecords(
     analyticsRows(options.modelType, options.query, "analytics.getList") || [],
     options.sort,
@@ -3230,11 +3252,16 @@ AnalyticsModelAPI.aggregate = async (options) => {
   const modelName = tableName(options.modelType);
   const aggregateBy = options.aggregateBy || {};
   const query = aggregateBy.query || {};
-  const metricName = String(query.name || "");
+  const batchedNames =
+    query.name instanceof Includes ? query.name.values.map(String) : null;
+  const metricName = batchedNames
+    ? batchedNames[0] || ""
+    : String(query.name || "");
   const entry = record({
     kind: "aggregate",
     modelName,
     metricName,
+    metricNames: batchedNames || (metricName ? [metricName] : []),
     attributes: serialize(query.attributes),
     aggregationType: aggregateBy.aggregationType,
     groupBy: serialize(aggregateBy.groupBy),
@@ -3260,6 +3287,40 @@ AnalyticsModelAPI.aggregate = async (options) => {
   if (modelName !== tableName(Metric)) {
     fixture.unhandled.push({ kind: "analytics.aggregate", modelName });
     return { data: [] };
+  }
+  if (batchedNames) {
+    const unknown = batchedNames.filter((name) => {
+      return !MODELLED_METRICS.has(name);
+    });
+    if (unknown.length > 0) {
+      fixture.unhandled.push({
+        kind: "analytics.aggregate",
+        modelName,
+        metricName: unknown.join(","),
+      });
+      return { data: [] };
+    }
+    const allRows = [];
+    let lastInterval = null;
+    for (const name of batchedNames) {
+      const { rows, interval } = aggregateMetric({
+        ...aggregateBy,
+        query: { ...query, name },
+      });
+      lastInterval = interval;
+      for (const row of rows) {
+        allRows.push({ ...row, name });
+      }
+    }
+    entry.interval = lastInterval;
+    entry.rows = allRows.length;
+    return throughGate(
+      fixture.aggregateGate,
+      { seq: entry.seq, metricName, window: entry.window },
+      () => {
+        return { data: allRows };
+      },
+    );
   }
   if (!MODELLED_METRICS.has(metricName)) {
     fixture.unhandled.push({
@@ -3662,6 +3723,25 @@ async function handleApi(method, options) {
    */
   if (isIngestionBudgetRead(method, parsed.pathname)) {
     return ok(ingestionBudgetStatus(NOW));
+  }
+
+  /*
+   * Batched exemplar availability check (#11778): report exemplars on
+   * k8s.node.cpu.utilization so ChartTimeZoom exercises the full exemplar
+   * fetch path across zoom and reset.
+   */
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, name === "k8s.node.cpu.utilization"];
+        }),
+      ),
+    });
   }
 
   /*

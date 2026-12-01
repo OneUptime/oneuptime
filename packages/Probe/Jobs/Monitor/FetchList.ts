@@ -3,9 +3,13 @@ import {
   PROBE_MONITOR_CHECK_TIMEOUT_IN_MS,
   PROBE_MONITOR_FETCH_LIMIT,
   PROBE_MONITORING_WORKERS,
+  PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
 } from "../../Config";
 import MonitorUtil from "../../Utils/Monitors/Monitor";
-import MonitorCheckSlots from "../../Utils/Monitors/MonitorCheckSlots";
+import MonitorCheckSlots, {
+  MonitorCheckLane,
+  SplitMonitorCheckSlots,
+} from "../../Utils/Monitors/MonitorCheckSlots";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
 import ServerBusy from "../../Utils/ServerBusy";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -20,7 +24,9 @@ import logger from "Common/Server/Utils/Logger";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import BasicCron from "Common/Server/Utils/BasicCron";
-import ProbeFetchMoments from "Common/Utils/Probe/ProbeFetchMoments";
+import ProbeFetchMoments, {
+  ProbeFetchMomentKeeper,
+} from "Common/Utils/Probe/ProbeFetchMoments";
 import Sleep from "Common/Types/Sleep";
 
 /*
@@ -40,9 +46,14 @@ import Sleep from "Common/Types/Sleep";
  * from a minute's first ask to its last, lasts as long as the probe takes to
  * get through what is due: a few seconds unless it is busy. The server hands
  * out the monitors due at the same moment in the order it handed them out
- * the minute before, so each keeps its place in the round (issue #11386);
- * when a round runs past the next minute, the ones it reaches after the
- * minute miss one, and go first the next time.
+ * the minute before, so each keeps its place in the round (issue #11386).
+ * A round that runs past the next minute brings the probe's moments earlier
+ * by its overrun and a margin, so the next round ends in its minute, and
+ * they go back towards the moments drawn while rounds stay short
+ * (ProbeFetchMomentKeeper, issue #11508): a round past the minute had the
+ * monitors it reached after the minute miss one, checked the ones it
+ * handed out before the minute twice, and skipped the cron's next tick, so
+ * the worker asked every other minute.
  *
  * It used to ask once a minute and wait for the whole batch to finish, so a
  * probe checked at most PROBE_MONITORING_WORKERS x PROBE_MONITOR_FETCH_LIMIT
@@ -99,29 +110,41 @@ export const MONITOR_FETCH_STAGGER_MAX_MS: number = 45 * 1000;
 /*
  * Each worker's moment of the minute, in ms from its start, worker 1 first:
  * drawn once, as the probe starts, and the same every minute after
- * (ProbeFetchMoments). A replica of a probe shares its id, so the draw is
- * the replica's own.
+ * (ProbeFetchMoments) - brought earlier while its rounds run past the next
+ * minute (ProbeFetchMomentKeeper). A replica of a probe shares its id, so
+ * the draw is the replica's own.
  */
-const workerFetchOffsetsMs: Array<number> =
+const fetchMoments: ProbeFetchMomentKeeper = new ProbeFetchMomentKeeper(
   ProbeFetchMoments.getWorkerOffsetsMs({
     workers: PROBE_MONITORING_WORKERS,
     spreadMs: MONITOR_FETCH_STAGGER_MAX_MS,
     random: Math.random(),
-  });
+  }),
+);
 
-// Exported for tests: each worker's moment of the minute, worker 1 first.
+// Exported for tests: each worker's moment of the minute now, worker 1 first.
 export function getWorkerFetchOffsetsMs(): Array<number> {
-  return [...workerFetchOffsetsMs];
+  return fetchMoments.getOffsetsMs();
+}
+
+// Exported for tests: the moments as drawn, and how much earlier they are now.
+export function getProbeFetchMoments(): ProbeFetchMomentKeeper {
+  return fetchMoments;
 }
 
 // Worker `workerNumber`'s moment of the minute (the first's, for any other).
 export function getWorkerFetchOffsetMs(workerNumber: number): number {
-  return workerFetchOffsetsMs[workerNumber - 1] ?? workerFetchOffsetsMs[0] ?? 0;
+  return fetchMoments.getOffsetMs(workerNumber);
 }
 
-const monitorCheckSlots: MonitorCheckSlots = new MonitorCheckSlots(
-  MONITOR_CHECKS_AT_ONCE,
-);
+const splitMonitorCheckSlots: SplitMonitorCheckSlots =
+  new SplitMonitorCheckSlots({
+    lightweightCapacity: MONITOR_CHECKS_AT_ONCE,
+    syntheticCapacity: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
+  });
+
+const monitorCheckSlots: MonitorCheckSlots = splitMonitorCheckSlots.lightweight;
+const syntheticCheckSlots: MonitorCheckSlots = splitMonitorCheckSlots.synthetic;
 
 // The checks running now: what a test waits for.
 const checksInProgress: Set<Promise<void>> = new Set<Promise<void>>();
@@ -147,14 +170,20 @@ const workerRunsInProgress: Set<number> = new Set<number>();
 // Exported for tests: lets each case start with an idle probe.
 export function resetProbeWorkerRunState(): void {
   workerRunsInProgress.clear();
-  monitorCheckSlots.reset();
+  splitMonitorCheckSlots.reset();
   checksInProgress.clear();
   lastWaitWarningAt = null;
+  fetchMoments.reset();
 }
 
-// Exported for tests: the probe's check slots.
+// Exported for tests: the probe's lightweight check slots.
 export function getMonitorCheckSlots(): MonitorCheckSlots {
   return monitorCheckSlots;
+}
+
+// Exported for tests: the probe's isolated synthetic check slots (#11745).
+export function getSyntheticCheckSlots(): MonitorCheckSlots {
+  return syntheticCheckSlots;
 }
 
 // Exported for tests: how many workers the cron has fetching now.
@@ -314,15 +343,20 @@ export class FetchListAndProbe {
      * moment every minute, which put a one-minute monitor's checks 15 to 105
      * seconds apart.
      */
+    const offsetMs: number = getWorkerFetchOffsetMs(this.workerNumber);
+    const tickMs: number = Date.now();
+    const minuteStartMs: number = Math.floor(tickMs / 60000) * 60000;
     const waitMs: number = ProbeFetchMoments.getWaitMs({
-      offsetMs: getWorkerFetchOffsetMs(this.workerNumber),
-      nowMs: Date.now(),
+      offsetMs: offsetMs,
+      nowMs: tickMs,
     });
     logger.debug(
       `${this.workerName} waits ${waitMs} ms for its moment of the minute.`,
     );
     await Sleep.sleep(waitMs);
 
+    const askedAt: number = Date.now();
+    let handedOut: number = 0;
     let isMoreDue: boolean = false;
 
     for (;;) {
@@ -352,12 +386,21 @@ export class FetchListAndProbe {
       }
 
       this.startChecks(monitors, room);
+      handedOut += monitors.length;
 
       /*
        * A short batch: the server handed out every monitor that was due for
        * this probe, so nothing waits for this worker until the next minute.
+       * How long the round took moves the probe's moments: earlier when it
+       * ran past the next minute (ProbeFetchMomentKeeper, issue #11508).
        */
       if (monitors.length < room) {
+        this.noteRound({
+          minuteStartMs: minuteStartMs,
+          offsetMs: offsetMs,
+          roundMs: Date.now() - askedAt,
+          handedOut: handedOut,
+        });
         return;
       }
 
@@ -365,6 +408,32 @@ export class FetchListAndProbe {
 
       logger.debug(
         `${this.workerName} was handed a full batch of ${monitors.length} monitors; more may be due, so it asks again.`,
+      );
+    }
+  }
+
+  /*
+   * A round that ended with a short batch, for the probe's moments. Says so
+   * when it brings them earlier: once a round, and only while they move.
+   */
+  private noteRound(data: {
+    minuteStartMs: number;
+    offsetMs: number;
+    roundMs: number;
+    handedOut: number;
+  }): void {
+    const moved: { earlierByMs: number; hasMovedEarlier: boolean } =
+      fetchMoments.noteRound({
+        workerNumber: this.workerNumber,
+        minuteStartMs: data.minuteStartMs,
+        offsetMs: data.offsetMs,
+        roundMs: data.roundMs,
+        handedOut: data.handedOut,
+      });
+
+    if (moved.hasMovedEarlier) {
+      logger.info(
+        `${this.workerName}'s round took ${Math.round(data.roundMs / 1000)} s from ${Math.round(data.offsetMs / 1000)} s into the minute, so it ran into the next one: this probe's workers now ask for their monitors ${Math.round(moved.earlierByMs / 1000)} s earlier in the minute, so a round ends before the next minute begins and no monitor misses one.`,
       );
     }
   }
@@ -489,6 +558,41 @@ export class FetchListAndProbe {
     }
 
     for (const monitor of monitors) {
+      const lane: MonitorCheckLane = SplitMonitorCheckSlots.laneForMonitorType(
+        monitor.monitorType,
+      );
+
+      if (lane === MonitorCheckLane.Synthetic) {
+        /*
+         * Synthetic (Playwright) checks move immediately to their own isolated
+         * slot lane so slow browser executions never starve lightweight
+         * HTTP/API/Ping/TCP/DNS workers (#11745).
+         */
+        monitorCheckSlots.release(1);
+
+        const syntheticCheck: Promise<void> = syntheticCheckSlots
+          .reserve(1, 1)
+          .then(async (taken: number): Promise<void> => {
+            if (taken <= 0) {
+              return;
+            }
+            try {
+              await this.probeAndLogMonitor(monitor);
+            } finally {
+              syntheticCheckSlots.release(taken);
+            }
+          })
+          .catch((err: unknown) => {
+            logger.error(err);
+          })
+          .finally(() => {
+            checksInProgress.delete(syntheticCheck);
+          });
+
+        checksInProgress.add(syntheticCheck);
+        continue;
+      }
+
       /*
        * Every check carries its own deadline (probeMonitorWithDeadline).
        * Without one, a single monitor implementation that never settles

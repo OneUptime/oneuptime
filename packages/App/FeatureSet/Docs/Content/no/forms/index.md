@@ -8,6 +8,7 @@ Bruk et skjema når de som oppdager et problem, eller trenger en endring, ikke e
 - [Opprett ditt første skjema](#opprett-ditt-første-skjema): Fra et tomt skjema til en lenke du kan dele.
 - [Bygg et skjema](/docs/forms/building): Spørsmål, svartyper, skjulte spørsmål, maler og merkevare.
 - [Hva en innsending oppretter](/docs/forms/on-submit): Hvordan svarene og innstillingene blir til en hendelse eller en vedlikeholdshendelse.
+- [Følge opp en innsending](/docs/forms/follow-ups): Den som sender, følger forespørselen sin, skriver til teamet ditt og legger til andre.
 - [Deling og sikkerhet](/docs/forms/sharing-and-security): Lenken, IP-tillatelseslisten, hastighetsgrenser og feilsøking.
 :::
 
@@ -55,7 +56,7 @@ Når du oppretter et skjema, velger du hva **Hver innsending oppretter**. Du kan
 | **Varsel** | Advarsler og ting som bør sjekkes | Et varsel opprettes, så eierne får beskjed og vaktpolicyene og reglene for det kjører, uten at det erklæres en hendelse. Et som starter i en senere tilstand, som **Bekreftet**, tilkaller ingen. |
 | **Planlagt vedlikehold** | Endrings- og vedlikeholdsforespørsler | En vedlikeholdshendelse planlegges for tidsrommet innsenderen ber om. Med mindre skjemaet sier noe annet, holdes den borte fra statussidene og varsler ingen abonnenter. |
 
-Å sette opp et skjema som oppretter varsler, krever også tillatelse til å opprette varsler: se [Tillatelser](#tillatelser).
+Å sette opp et skjema krever også tillatelse til å opprette det hver innsending oppretter: se [Tillatelser](#tillatelser).
 
 ## Før du begynner
 
@@ -98,11 +99,11 @@ Under **Del** kopierer du lenken og sender den til dem som skal bruke skjemaet. 
 | **Bygg** | Skjemaets navn og beskrivelse, **Merkevare** (logo og favikon, slått sammen) og byggeverktøyet: spørsmålene, spørsmålspaletten og **Forhåndsvisning**. |
 | **Maler** | Navngitte sett med svar man kan starte skjemaet fra, hvordan hver mal stiller spørsmålene, malen skjemaet åpner med, og hver mals egen lenke. |
 | **Ved innsending** | Hva hver innsending oppretter, og hvordan hvert felt fylles ut. **Rediger innstillinger** endrer standardverdiene og det som alltid gjelder. |
+| **Innsendinger** | Hver innsending gjennom skjemaet, nyeste først, med svarene og det den opprettet. |
 | **Del** | **Tar imot innsendinger**, **Delingslenke**, **Hvem som kan åpne dette skjemaet**, meldingen som vises etter innsending, og, under **Flere innstillinger**, **IP-tillatelsesliste**. |
 | **Egendefinerte domener** | Skjemaets egne domener, som `report.acme.com`, med DNS-postene og sertifikatene deres. Se [Egendefinerte domener](/docs/forms/sharing-and-security#egendefinerte-domener). |
 | **Private brukere** | Personene som kan logge på for å åpne skjemaet, når bare personer som logger inn, kan åpne det. Se [Bare personer som logger inn](/docs/forms/sharing-and-security#bare-personer-som-logger-inn). |
 | **Enkel pålogging** | SAML- og OpenID Connect-identitetsleverandørene som logger personer på skjemaet, og **Krev SSO for å logge på**. |
-| **Innsendinger** | Hver innsending gjennom skjemaet, nyeste først, med svarene og det den opprettet. |
 | **Dupliser skjema** | Under **Avansert**: en kopi av skjemaet, navngitt for deg, med spørsmålene, malene, innstillingene under Ved innsending, merkevaren, takkemeldingen og IP-tillatelseslisten, og en egen lenke. Kopien starter avslått og åpner i byggeverktøyet. |
 | **Revisjonslogger** | Under **Avansert**: hver endring av skjemaet, de egendefinerte domenene og innsendingene, hvem som gjorde den, og når. |
 | **Slett skjema** | Sletting av skjemaet, under **Avansert**. Innsendingene slettes sammen med det; hendelsene det opprettet, gjør ikke det. |
@@ -149,7 +150,7 @@ Skjemaer lar folk utenfor teamet ditt opprette hendelser og vedlikeholdshendelse
 | **Delete Form Domain** | Fjerne et skjemas egendefinerte domener. | Prosjekteier, Prosjektadministrator og **Edit Form** |
 | **Read Form Domain** | Se et skjemas egendefinerte domener, DNS-postene deres og hvor langt hvert har kommet på veien mot HTTPS. | Alle med **Read Form** |
 
-**Et skjema som oppretter varsler, krever tillatelse til å opprette varsler.** Alle med lenken kan opprette varsler, gi eierne deres beskjed og tilkalle vakten deres, så for å opprette et skjema som oppretter varsler, gjøre et skjema om til et slikt eller endre spørsmålene, malene eller innstillingene under **Ved innsending** for et varselskjema kreves det i hvert tilfelle også en tillatelse som gir lov til å opprette varsler: Prosjekteier, Prosjektadministrator, Prosjektmedlem, Varseladministrator, Varselmedlem eller **Create Alert**. Navnet, lenken, **Tar imot innsendinger**, merkevaren og **IP-tillatelsesliste** krever bare tillatelsene **Form**. Uten den tillatelsen tilbys ikke **Varsel** når du oppretter et skjema, og det er låst på skjemaets side **Ved innsending**, med et verktøytips som nevner tillatelsen; en forespørsel som sendes likevel, avvises med "Only people who may create alerts can set up a form that creates them." Hendelses- og vedlikeholdsskjemaer krever bare tillatelsene **Form**, slik de alltid har gjort.
+**Å sette opp et skjema krever tillatelse til å opprette det det oppretter.** Alle med lenken til et skjema kan opprette oppføringer i prosjektet ditt, varsle eierne deres og tilkalle vakt, så å opprette et skjema, endre hva et skjema oppretter og endre et skjemas spørsmål, maler eller innstillinger under **Ved innsending** krever i hvert tilfelle også tillatelse til å opprette den typen oppføring: Prosjekteier, Prosjektadministrator eller Prosjektmedlem, pluss Hendelsesadministrator, Hendelsesmedlem eller **Create Incident** for hendelser, Varseladministrator, Varselmedlem eller **Create Alert** for varsler, og Vedlikeholdsadministrator, Vedlikeholdsmedlem eller **Create Scheduled Maintenance** for vedlikeholdshendelser. Navnet, lenken, **Tar imot innsendinger**, profileringen og **IP-tillatelsesliste** krever alene tillatelsene for **Form**. Uten tillatelse til å opprette et mål tilbys ikke det målet når du oppretter et skjema — og uten tillatelse til noen av dem er **Opprett skjema** låst — og på skjemaets side **Ved innsending** er det låst med et verktøytips som nevner tillatelsen; en forespørsel som prøver likevel avvises med "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." eller "Only people who may create maintenance events can set up a form that creates them."
 
 Innsendinger inneholder det fremmede har skrevet (navn, e-postadresser og svar som kanskje aldri havner i posten), så bare Prosjekteiere og Prosjektadministratorer ser dem, med mindre du gir **Read Form Submission**. Alle som kan lese et skjema, kan se og dele lenken. Det krever ingen tillatelse å sende inn et skjema. Hvordan roller og detaljerte tillatelser spiller sammen, finner du i [Brukere, team og tillatelser](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ De gamle dashbordsidene videresender til de nye.
 :::cards
 - [Bygg et skjema](/docs/forms/building): Spørsmål, svartyper, tilknyttede felt, egendefinerte felt og forhåndsvisningen.
 - [Hva en innsending oppretter](/docs/forms/on-submit): Hvordan svarene og innstillingene under Ved innsending blir til en hendelse eller en vedlikeholdshendelse.
+- [Følge opp en innsending](/docs/forms/follow-ups): Den som sender, følger forespørselen sin, skriver til teamet ditt og legger til andre.
 - [Deling og sikkerhet](/docs/forms/sharing-and-security): Lenken, IP-tillatelseslisten, hastighetsgrenser, captcha og feilsøking.
 - [Opprette en hendelse](/docs/incidents/declaring-incidents): De andre måtene å opprette hendelser på.
 :::

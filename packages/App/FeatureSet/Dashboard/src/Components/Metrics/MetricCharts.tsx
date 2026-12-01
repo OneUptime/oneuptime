@@ -195,6 +195,11 @@ export interface ComponentProps {
    */
   minPlotHeight?: boolean | undefined;
   /*
+   * Compact spacing and single-row legend bar for fixed-height dashboard
+   * widgets that already supply their own card frame and padding.
+   */
+  isCompact?: boolean | undefined;
+  /*
    * Called with the FULL replacement queryConfigs array when a chart
    * control changes query-level state (currently: the per-chart Top-N /
    * "Show all" controls writing `metricQueryData.topN`). Passing the
@@ -1284,9 +1289,12 @@ function renderSeriesControls(input: {
   investigatedSeriesName?: string | null | undefined;
   // The reader's language, for every word the panel draws.
   translator: Translator;
+  // Compact single-row legend bar for fixed-height dashboard widgets.
+  isCompact?: boolean | undefined;
 }): ReactElement {
   const {
     translator,
+    isCompact,
     chartId,
     controls,
     updateControls,
@@ -1483,6 +1491,206 @@ function renderSeriesControls(input: {
       : []),
   ];
 
+  const useSingleRowCompact: boolean = Boolean(
+    isCompact &&
+      !showToolbar &&
+      !allSeriesHidden &&
+      !hasStatus &&
+      !serverHasMoreSeries &&
+      !serverTruncatedWithoutTopK &&
+      !warningElement,
+  );
+
+  const unitBadgeElements: Array<ReactElement> = axisUnitBadges.map(
+    (badge: string, badgeIndex: number): ReactElement => {
+      return (
+        <span
+          key={`${badgeIndex}-${badge}`}
+          data-testid={
+            secondAxisUnitLabel ? CHART_AXIS_UNIT_TEST_ID : undefined
+          }
+          className="inline-flex"
+        >
+          <Pill
+            text={badge}
+            isUserContent={true}
+            tone={PillTone.Neutral}
+            isDotHidden={true}
+          />
+        </span>
+      );
+    },
+  );
+
+  const chipElements: Array<ReactElement> = visibleForChips.map(
+    (series: SeriesPoint) => {
+      const isHidden: boolean = controls.hiddenSeries.has(series.seriesName);
+      const color: ChartColorValue | undefined = colorByName.get(
+        series.seriesName,
+      );
+      const showColor: boolean = Boolean(color) && !isHidden;
+      const showCustomColor: boolean = showColor && isHexColorValue(color);
+      const statValue: number | null = computeSeriesStat(series, displayStat);
+      const valueLabel: string | null =
+        statValue === null
+          ? null
+          : valueFormatter(statValue, series.seriesName);
+      /*
+       * The axis it is drawn against, on a chart with two, or that it
+       * has a scale of its own, with no axis (issue #10080).
+       */
+      const seriesAxis: OverlayAxis | undefined = axisOfSeries
+        ? axisOfSeries(series.seriesName)
+        : undefined;
+      const axisLabel: string | null =
+        seriesAxis === undefined
+          ? null
+          : (seriesAxis === OverlayAxis.OwnScale
+              ? translator.translateText("Own scale")
+              : seriesAxis === OverlayAxis.Second
+                ? translator.translateText("Right axis")
+                : translator.translateText("Left axis")) || null;
+      // Its name as the reader reads it: "(unset)" in their words.
+      const readerName: string = getSeriesNameForReader(
+        series.seriesName,
+        translator,
+      );
+      /*
+       * A chip never runs past its row. On a narrow widget - a chart
+       * half of a tablet's board wide - the series' name gives way
+       * first, but keeps its first letters (SERIES_CHIP_NAME_CLASS_NAME);
+       * only then does the value, cut at its end. The value used to
+       * keep its whole width and the name shrank to nothing: "93.9
+       * req per Second" with no name before it.
+       */
+      return (
+        <div
+          key={series.seriesName}
+          className={`group inline-flex min-w-0 max-w-full items-stretch rounded-md border transition ${
+            isHidden
+              ? "border-gray-100 bg-white hover:border-gray-200"
+              : "border-gray-200 bg-white hover:border-gray-300"
+          }`}
+        >
+          <button
+            type="button"
+            aria-pressed={!isHidden}
+            onClick={(): void => {
+              toggleSeries(series.seriesName);
+            }}
+            className={`inline-flex min-w-0 items-center gap-1.5 px-2 py-0.5 text-xs transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+              onInvestigateSeries ? "rounded-l-md" : "rounded-md"
+            } ${
+              isHidden
+                ? "text-gray-400 hover:text-gray-500"
+                : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+            }`}
+            title={translator.translateTemplate(
+              isHidden
+                ? "{{name}} — click to show"
+                : "{{name}} — click to hide",
+              { name: readerName },
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                showColor
+                  ? showCustomColor
+                    ? ""
+                    : getColorClassName(color!, "bg")
+                  : "bg-gray-300"
+              }`}
+              style={
+                showCustomColor
+                  ? { backgroundColor: getColorHex(color!) }
+                  : undefined
+              }
+            />
+            {/*
+             * The series' name and its value are data, in whatever
+             * language they were written: each reads its own way
+             * (IsolatedText), so on a Persian page an English name
+             * cut short keeps its start ("Req...", not "...sts").
+             */}
+            <IsolatedText
+              text={readerName}
+              className={`${SERIES_CHIP_NAME_CLASS_NAME} ${
+                isHidden ? "line-through" : ""
+              }`}
+            />
+            {valueLabel !== null ? (
+              <IsolatedText
+                text={valueLabel}
+                className={`${SERIES_CHIP_VALUE_CLASS_NAME} tabular-nums font-medium ${
+                  isHidden ? "text-gray-300" : "text-gray-500"
+                }`}
+              />
+            ) : null}
+            {axisLabel !== null ? (
+              <span
+                data-testid={SERIES_CHIP_AXIS_TEST_ID}
+                className={`shrink-0 whitespace-nowrap rounded bg-gray-100 px-1 text-[11px] font-medium leading-4 ${
+                  isHidden ? "text-gray-500" : "text-gray-600"
+                }`}
+              >
+                {axisLabel}
+              </span>
+            ) : null}
+          </button>
+          {onInvestigateSeries ? (
+            <button
+              type="button"
+              aria-label={translator.translateTemplate("Investigate {{name}}", {
+                name: readerName,
+              })}
+              aria-haspopup="menu"
+              aria-expanded={investigatedSeriesName === series.seriesName}
+              title={translator.translateText(
+                "Investigate this series — logs, traces, and more",
+              )}
+              onClick={(event: React.MouseEvent<HTMLButtonElement>): void => {
+                event.stopPropagation();
+                const rect: DOMRect =
+                  event.currentTarget.getBoundingClientRect();
+                onInvestigateSeries(
+                  series.seriesName,
+                  {
+                    x: rect.left,
+                    y: rect.bottom + 4,
+                  },
+                  event.currentTarget,
+                );
+              }}
+              /*
+               * Idle gray-500, not gray-300/400: the icon-only
+               * control needs >= 3:1 contrast on the white chip
+               * (WCAG 1.4.11) in its resting state too.
+               */
+              className="inline-flex items-center rounded-r-md border-l border-gray-100 px-1.5 text-gray-500 transition hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+            >
+              <Icon icon={IconProp.MagnifyingGlass} className="h-3 w-3" />
+            </button>
+          ) : null}
+        </div>
+      );
+    },
+  );
+
+  if (useSingleRowCompact) {
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 max-h-14 overflow-y-auto">
+        {chipElements}
+        {unitBadgeElements}
+        {totalSeries > 1 ? (
+          <span className="text-xs text-gray-500">
+            {translator.translatePlural(SERIES_COUNT_TEMPLATE, totalSeries)}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-2">
       {/*
@@ -1491,26 +1699,7 @@ function renderSeriesControls(input: {
        * the same place instead of floating between controls.
        */}
       <div className="flex flex-wrap items-center gap-2">
-        {axisUnitBadges.map(
-          (badge: string, badgeIndex: number): ReactElement => {
-            return (
-              <span
-                key={`${badgeIndex}-${badge}`}
-                data-testid={
-                  secondAxisUnitLabel ? CHART_AXIS_UNIT_TEST_ID : undefined
-                }
-                className="inline-flex"
-              >
-                <Pill
-                  text={badge}
-                  isUserContent={true}
-                  tone={PillTone.Neutral}
-                  isDotHidden={true}
-                />
-              </span>
-            );
-          },
-        )}
+        {unitBadgeElements}
         <span className="text-xs text-gray-500">
           {translator.translatePlural(SERIES_COUNT_TEMPLATE, totalSeries)}
         </span>
@@ -1745,167 +1934,7 @@ function renderSeriesControls(input: {
             })}
           </div>
         ) : (
-          visibleForChips.map((series: SeriesPoint) => {
-            const isHidden: boolean = controls.hiddenSeries.has(
-              series.seriesName,
-            );
-            const color: ChartColorValue | undefined = colorByName.get(
-              series.seriesName,
-            );
-            const showColor: boolean = Boolean(color) && !isHidden;
-            const showCustomColor: boolean =
-              showColor && isHexColorValue(color);
-            const statValue: number | null = computeSeriesStat(
-              series,
-              displayStat,
-            );
-            const valueLabel: string | null =
-              statValue === null
-                ? null
-                : valueFormatter(statValue, series.seriesName);
-            /*
-             * The axis it is drawn against, on a chart with two, or that it
-             * has a scale of its own, with no axis (issue #10080).
-             */
-            const seriesAxis: OverlayAxis | undefined = axisOfSeries
-              ? axisOfSeries(series.seriesName)
-              : undefined;
-            const axisLabel: string | null =
-              seriesAxis === undefined
-                ? null
-                : (seriesAxis === OverlayAxis.OwnScale
-                    ? translator.translateText("Own scale")
-                    : seriesAxis === OverlayAxis.Second
-                      ? translator.translateText("Right axis")
-                      : translator.translateText("Left axis")) || null;
-            // Its name as the reader reads it: "(unset)" in their words.
-            const readerName: string = getSeriesNameForReader(
-              series.seriesName,
-              translator,
-            );
-            /*
-             * A chip never runs past its row. On a narrow widget - a chart
-             * half of a tablet's board wide - the series' name gives way
-             * first, but keeps its first letters (SERIES_CHIP_NAME_CLASS_NAME);
-             * only then does the value, cut at its end. The value used to
-             * keep its whole width and the name shrank to nothing: "93.9
-             * req per Second" with no name before it.
-             */
-            return (
-              <div
-                key={series.seriesName}
-                className={`group inline-flex min-w-0 max-w-full items-stretch rounded-md border transition ${
-                  isHidden
-                    ? "border-gray-100 bg-white hover:border-gray-200"
-                    : "border-gray-200 bg-white hover:border-gray-300"
-                }`}
-              >
-                <button
-                  type="button"
-                  aria-pressed={!isHidden}
-                  onClick={(): void => {
-                    toggleSeries(series.seriesName);
-                  }}
-                  className={`inline-flex min-w-0 items-center gap-1.5 px-2 py-1 text-xs transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                    onInvestigateSeries ? "rounded-l-md" : "rounded-md"
-                  } ${
-                    isHidden
-                      ? "text-gray-400 hover:text-gray-500"
-                      : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
-                  }`}
-                  title={translator.translateTemplate(
-                    isHidden
-                      ? "{{name}} — click to show"
-                      : "{{name}} — click to hide",
-                    { name: readerName },
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      showColor
-                        ? showCustomColor
-                          ? ""
-                          : getColorClassName(color!, "bg")
-                        : "bg-gray-300"
-                    }`}
-                    style={
-                      showCustomColor
-                        ? { backgroundColor: getColorHex(color!) }
-                        : undefined
-                    }
-                  />
-                  {/*
-                   * The series' name and its value are data, in whatever
-                   * language they were written: each reads its own way
-                   * (IsolatedText), so on a Persian page an English name
-                   * cut short keeps its start ("Req...", not "...sts").
-                   */}
-                  <IsolatedText
-                    text={readerName}
-                    className={`${SERIES_CHIP_NAME_CLASS_NAME} ${
-                      isHidden ? "line-through" : ""
-                    }`}
-                  />
-                  {valueLabel !== null ? (
-                    <IsolatedText
-                      text={valueLabel}
-                      className={`${SERIES_CHIP_VALUE_CLASS_NAME} tabular-nums font-medium ${
-                        isHidden ? "text-gray-300" : "text-gray-500"
-                      }`}
-                    />
-                  ) : null}
-                  {axisLabel !== null ? (
-                    <span
-                      data-testid={SERIES_CHIP_AXIS_TEST_ID}
-                      className={`shrink-0 whitespace-nowrap rounded bg-gray-100 px-1 text-[11px] font-medium leading-4 ${
-                        isHidden ? "text-gray-500" : "text-gray-600"
-                      }`}
-                    >
-                      {axisLabel}
-                    </span>
-                  ) : null}
-                </button>
-                {onInvestigateSeries ? (
-                  <button
-                    type="button"
-                    aria-label={translator.translateTemplate(
-                      "Investigate {{name}}",
-                      { name: readerName },
-                    )}
-                    aria-haspopup="menu"
-                    aria-expanded={investigatedSeriesName === series.seriesName}
-                    title={translator.translateText(
-                      "Investigate this series — logs, traces, and more",
-                    )}
-                    onClick={(
-                      event: React.MouseEvent<HTMLButtonElement>,
-                    ): void => {
-                      event.stopPropagation();
-                      const rect: DOMRect =
-                        event.currentTarget.getBoundingClientRect();
-                      onInvestigateSeries(
-                        series.seriesName,
-                        {
-                          x: rect.left,
-                          y: rect.bottom + 4,
-                        },
-                        event.currentTarget,
-                      );
-                    }}
-                    /*
-                     * Idle gray-500, not gray-300/400: the icon-only
-                     * control needs >= 3:1 contrast on the white chip
-                     * (WCAG 1.4.11) in its resting state too.
-                     */
-                    className="inline-flex items-center rounded-r-md border-l border-gray-100 px-1.5 text-gray-500 transition hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-                  >
-                    <Icon icon={IconProp.MagnifyingGlass} className="h-3 w-3" />
-                  </button>
-                ) : null}
-              </div>
-            );
-          })
+          chipElements
         )}
       </div>
     </div>
@@ -1987,27 +2016,42 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       string,
       ExemplarTarget
     >();
-    for (const queryConfig of props.metricViewData.queryConfigs) {
-      const metricName: string =
-        queryConfig.metricQueryData.filterData.metricName?.toString() || "";
-      if (!metricName) {
-        continue;
-      }
-      const key: string = getExemplarStateKey(queryConfig);
-      if (targetsByKey.has(key)) {
-        continue;
-      }
-      targetsByKey.set(key, {
-        key,
-        metricName,
-        attributes: sanitizeAttributeFilters(
-          queryConfig.metricQueryData.filterData.attributes as
-            | Dictionary<DictionaryEntryValue>
-            | undefined,
-        ),
-        serviceIds: MetricQueryServices.getServiceIds(queryConfig),
-      });
-    }
+    props.metricViewData.queryConfigs.forEach(
+      (queryConfig: MetricQueryConfigData, index: number) => {
+        const metricName: string =
+          queryConfig.metricQueryData.filterData.metricName?.toString() || "";
+        if (!metricName) {
+          return;
+        }
+        /*
+         * Skip exemplar scans for queries that plotted zero data points —
+         * an empty chart has no series to attach exemplar dots to.
+         */
+        const queryResult: AggregatedResult | undefined =
+          props.metricResults[index];
+        if (
+          !queryResult ||
+          !queryResult.data ||
+          queryResult.data.length === 0
+        ) {
+          return;
+        }
+        const key: string = getExemplarStateKey(queryConfig);
+        if (targetsByKey.has(key)) {
+          return;
+        }
+        targetsByKey.set(key, {
+          key,
+          metricName,
+          attributes: sanitizeAttributeFilters(
+            queryConfig.metricQueryData.filterData.attributes as
+              | Dictionary<DictionaryEntryValue>
+              | undefined,
+          ),
+          serviceIds: MetricQueryServices.getServiceIds(queryConfig),
+        });
+      },
+    );
     return Array.from(targetsByKey.values());
   })();
 
@@ -2018,8 +2062,25 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     .sort()
     .join("\n");
 
+  /*
+   * Snap exemplar window dependencies to 60s buckets so 10-30s dashboard
+   * auto-refresh ticks do not re-trigger exemplar scans on every beat, and
+   * keep a 5-minute negative cooldown for targets that returned zero exemplars.
+   */
+  const exemplarStartBucket: number | undefined =
+    startMs !== undefined ? Math.floor(startMs / 60_000) * 60_000 : undefined;
+  const exemplarEndBucket: number | undefined =
+    endMs !== undefined ? Math.floor(endMs / 60_000) * 60_000 : undefined;
+  const emptyExemplarCooldownRef: React.MutableRefObject<Map<string, number>> =
+    useRef<Map<string, number>>(new Map());
+
   useEffect(() => {
-    if (startMs === undefined || endMs === undefined) {
+    if (
+      startMs === undefined ||
+      endMs === undefined ||
+      exemplarStartBucket === undefined ||
+      exemplarEndBucket === undefined
+    ) {
       return;
     }
 
@@ -2027,18 +2088,30 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    let cancelled: boolean = false;
     const startAndEndDate: InBetween<Date> = new InBetween<Date>(
       new Date(startMs),
       new Date(endMs),
     );
+    const now: number = Date.now();
 
-    /*
-     * Fetch exemplars once per unique (metric name + sanitized filters)
-     * pair — identically-configured charts share one request, while
-     * differently-filtered charts of the same metric each get dots that
-     * match the rows they actually plot.
-     */
-    for (const target of exemplarTargets) {
+    const activeTargets: Array<ExemplarTarget> = exemplarTargets.filter(
+      (target: ExemplarTarget): boolean => {
+        const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
+        const cooldownUntil: number | undefined =
+          emptyExemplarCooldownRef.current.get(cooldownKey);
+        return !cooldownUntil || cooldownUntil <= now;
+      },
+    );
+
+    if (activeTargets.length === 0) {
+      return;
+    }
+
+    const fetchSingleTarget: (target: ExemplarTarget) => void = (
+      target: ExemplarTarget,
+    ): void => {
+      const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
       MetricUtil.fetchExemplars({
         metricName: target.metricName,
         startAndEndDate,
@@ -2046,6 +2119,15 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         serviceIds: target.serviceIds,
       })
         .then((exemplars: Array<ExemplarPoint>) => {
+          if (cancelled) {
+            return;
+          }
+          if (exemplars.length === 0) {
+            emptyExemplarCooldownRef.current.set(
+              cooldownKey,
+              Date.now() + 5 * 60_000,
+            );
+          }
           setExemplarsByQueryKey(
             (prev: Record<string, Array<ExemplarPoint>>) => {
               return {
@@ -2058,8 +2140,70 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         .catch(() => {
           // Best-effort: don't break charts if exemplar fetch fails
         });
+    };
+
+    const fetchForTargets: (targets: Array<ExemplarTarget>) => void = (
+      targets: Array<ExemplarTarget>,
+    ): void => {
+      for (const target of targets) {
+        fetchSingleTarget(target);
+      }
+    };
+
+    /*
+     * Gate per-chart raw exemplar scans behind a single batched, cached
+     * availability check so metrics with zero exemplars (95%+ of metrics)
+     * never scan raw MetricItemV3. Guarded with `typeof` for unit tests
+     * that mock MetricUtil with only its legacy methods.
+     */
+    if (typeof MetricUtil.checkMetricsHaveExemplars === "function") {
+      const uniqueMetricNames: Array<string> = Array.from(
+        new Set(
+          activeTargets.map((target: ExemplarTarget): string => {
+            return target.metricName;
+          }),
+        ),
+      );
+
+      MetricUtil.checkMetricsHaveExemplars({
+        metricNames: uniqueMetricNames,
+        startAndEndDate,
+      })
+        .then((availability: Record<string, boolean> | null) => {
+          if (cancelled) {
+            return;
+          }
+          if (!availability) {
+            fetchForTargets(activeTargets);
+            return;
+          }
+          const targetsWithExemplars: Array<ExemplarTarget> = [];
+          for (const target of activeTargets) {
+            if (availability[target.metricName] === false) {
+              const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
+              emptyExemplarCooldownRef.current.set(
+                cooldownKey,
+                Date.now() + 5 * 60_000,
+              );
+            } else {
+              targetsWithExemplars.push(target);
+            }
+          }
+          fetchForTargets(targetsWithExemplars);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            fetchForTargets(activeTargets);
+          }
+        });
+    } else {
+      fetchForTargets(activeTargets);
     }
-  }, [startMs, endMs, exemplarTargetsKey]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [exemplarStartBucket, exemplarEndBucket, exemplarTargetsKey]);
 
   /*
    * Exemplar pivot menu. Clicking an exemplar dot no longer jumps straight
@@ -2949,6 +3093,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     const seriesControls: ReactElement | undefined = showControls
       ? renderSeriesControls({
           translator: translator,
+          isCompact: props.isCompact,
           chartId: input.chartId,
           controls,
           updateControls,
@@ -4495,6 +4640,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         chartCssClass={props.chartCssClass}
         syncId={props.chartSyncId}
         minPlotHeight={props.minPlotHeight}
+        isCompact={props.isCompact}
       />
       {/*
        * Both pivot menus render through a body portal: dashboard widget

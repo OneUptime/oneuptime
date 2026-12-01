@@ -3,7 +3,7 @@
 Chiedi all'IA è la chat di OneUptime sui dati del tuo progetto. Chiedile di log, tracce, metriche, eccezioni, incidenti, avvisi, monitor, reperibilità, pagine di stato, SLO, runbook o flussi di lavoro: interroga il progetto in tempo reale, accompagna ogni affermazione con una citazione e, quando glielo permetti, agisce per te.
 
 :::cards
-- [Aprire Chiedi all'IA](#aprire-chiedi-allia): Dall'intestazione, dalla tastiera, da un grafico o dal menu dei prodotti.
+- [Aprire Chiedi all'IA](#aprire-chiedi-allia): Dall'intestazione, dalla tastiera, da un grafico o da un link di conversazione.
 - [Cosa può vedere](#cosa-può-vedere): I dati che legge per risponderti.
 - [Azioni e modalità di autorizzazione](#azioni-e-modalità-di-autorizzazione): Scegli se può agire e quando chiede prima.
 - [Le azioni sono fatte a tuo nome](#le-azioni-sono-fatte-a-tuo-nome): I tuoi permessi, il tuo nome su ogni modifica.
@@ -39,7 +39,7 @@ Una risposta a un «come faccio» termina con un pulsante che apre la pagina del
 | Qualsiasi pagina | Fai clic su **Chiedi all'IA** nell'intestazione, oppure premi `Ctrl` + `I` (`Cmd` + `I` su un Mac). Mentre scrivi in una casella di testo o in un editor, quei tasti restano la scorciatoia del corsivo dell'editor. |
 | La palette dei comandi | Premi `Ctrl` + `K` (`Cmd` + `K` su un Mac) e scegli **Chiedi all'IA**. |
 | Un pattern di errore dei log, o i risultati di un grafico | Fai clic su **Spiega con l'IA**: Chiedi all'IA si apre con le prove sotto forma di domanda che puoi modificare prima di inviarla. |
-| Il menu dei prodotti | Apri **Prodotti → IA → Chiedi all'IA**. Chiedi all'IA si apre accanto alla pagina in cui eri. Ogni conversazione ha un proprio indirizzo, così puoi salvarla nei preferiti e tornarci. |
+| Un link di conversazione | Apri un indirizzo di conversazione salvato (`/ai/chat`). Chiedi all'IA si apre accanto alla pagina in cui eri. Ogni conversazione ha un proprio indirizzo, così puoi salvarla nei preferiti e tornarci. |
 
 Chiedi all'IA si apre sul lato della finestra, e la pagina gli fa spazio: dietro non resta nascosto nulla, così puoi continuare a lavorare sulla pagina, passare ad altre pagine e chiedere di nuovo. Trascina il bordo per allargarlo o restringerlo. Premi `Esc` al suo interno, o fai di nuovo clic su **Chiedi all'IA**, per restituire alla pagina tutta la finestra. Quando è aperto, `Ctrl` + `I` (`Cmd` + `I` su un Mac) passa dalla pagina alla casella in cui scrivi, e da lì lo chiude. La conversazione resta dove l'hai lasciata: riapri Chiedi all'IA per continuare. Se la chiudi mentre sta ancora rispondendo, un promemoria nell'angolo ti dice quando la risposta è pronta, e la apre. Su un tablet o un telefono, dove non c'è spazio per entrambi, si apre sopra la pagina, e su un telefono occupa tutto lo schermo.
 
@@ -106,7 +106,7 @@ Cosa può fare Chiedi all'IA quando una modalità lo consente:
 - Proporre una modifica al codice: fare un commit su un nuovo branch di un repository su GitHub, GitLab, Forgejo o Gitea e aprire una pull request (una merge request su GitLab). Vedi [Modifiche al codice](#modifiche-al-codice).
 - Una pull request che Chiedi all'IA apre la legge in OneUptime solo chi può leggere ogni incidente o avviso privato che contiene: quello su cui gli è stato chiesto, ognuno di quelli che ha aperto nella chat e uno di un elenco di cui la pull request cita il titolo. La pull request stessa la legge chiunque abbia accesso al repository.
 
-Chiedi un incidente quando gli utenti sono colpiti, e un avviso quando qualcosa richiede prima l'attenzione del tuo team, come la memoria di un host che continua a salire. Entrambi vengono creati una volta e non sorvegliano nulla: per essere avvisato ogni volta che la memoria di un host supera il 75%, crea un [monitor host](/docs/monitor/host-monitor#modelli-di-avviso-pronti) dal suo modello per la memoria, con il 75% come soglia. Chiedi all'IA imposta monitor di siti web e di API, e i monitor consigliati per un servizio (vedi [Impostare tutto](#impostare-tutto)). Se gliene chiedi di un altro tipo, lo dice, controlla il valore attuale e propone di creare un avviso se è già oltre.
+Chiedi un incidente quando gli utenti sono colpiti, e un avviso quando qualcosa richiede prima l'attenzione del tuo team, come la memoria di un host che continua a salire. Entrambi vengono creati una volta e non sorvegliano nulla: per essere avvisato ogni volta che la memoria di un host supera il 75%, crea un [monitor host](/docs/monitor/host-monitor#modelli-di-avviso-pronti) dal suo modello per la memoria, con il 75% come soglia. Chiedi all'IA imposta monitor di siti web e di API, monitor di certificati SSL, porte TCP, ping, metriche e log, e i monitor consigliati per un servizio (vedi [Impostare tutto](#impostare-tutto)). Se gliene chiedi di un altro tipo, lo dice, controlla il valore attuale e propone di creare un avviso se è già oltre.
 
 ## Le azioni sono fatte a tuo nome
 

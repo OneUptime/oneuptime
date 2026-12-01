@@ -15,7 +15,7 @@ Cursor exporteert de telemetrie van zijn team vanaf de eigen servers van Cursor.
 | | Beheerders-API-sleutel | OpenTelemetry Export |
 | --- | --- | --- |
 | Abonnement bij Cursor | Teams of Enterprise | Enterprise |
-| Instellen | In OneUptime, onder **Producten → AI / LLM → Koppelen** | In het dashboard van Cursor, onder **Team Settings → OpenTelemetry Export** |
+| Instellen | In OneUptime, onder **Producten → LLM-observability → Koppelen** | In het dashboard van Cursor, onder **Team Settings → OpenTelemetry Export** |
 | Wat binnenkomt | Tokens, verzoeken en wat Cursor in rekening bracht, per uur, persoon en model, en hoeveel leden Cursor gebruiken | Tokens, geschatte kosten en toolaanroepen, en een loggebeurtenis per verzoek |
 | Vanaf wanneer | De laatste 30 dagen, daarna elk uur | Terwijl het gebeurt, vanaf de dag dat je hem inschakelt |
 | Staat in **Gebruik** onder | **Provideraccounts** | **Je AI-aanroepen** |
@@ -78,7 +78,7 @@ Cursor spreekt OTLP over HTTP alleen met binaire protobuf (geen gRPC, geen JSON)
 | Traces | Nee |
 | Alles van voordat je de bestemming inschakelde | Nee |
 
-In OneUptime verschijnt Cursor dus op het tabblad **Gebruik** van **Producten → AI / LLM**, uit `cursor.token.usage` en `cursor.cost.usage`, maar nooit onder **Aanroepen** of **Gesprekken**, die uit traces worden opgebouwd. Het detail per aanvraag is het event `cursor.api.request` in de verkenner van **Logboeken**.
+In OneUptime verschijnt Cursor dus op het tabblad **Gebruik** van **Producten → LLM-observability**, uit `cursor.token.usage` en `cursor.cost.usage`, maar nooit onder **Aanroepen** of **Gesprekken**, die uit traces worden opgebouwd. Het detail per aanvraag is het event `cursor.api.request` in de verkenner van **Logboeken**.
 
 ### Families
 

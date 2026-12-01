@@ -1,6 +1,6 @@
-# Runbook Agents
+# Runners
 
-A **Runbook Agent**, called a **Runner** in the dashboard, is a small self-hosted process that runs the JavaScript, Bash, SSH and kubectl steps of your runbooks **inside your own infrastructure**. The OneUptime Worker never runs your scripts: it queues them, and the Runner the step's author picked claims each one, runs it and posts the result back. This page is for whoever installs and operates Runners. A step that picks no Runner runs on the project's [default Runner](#the-projects-default-runner), if you set one; a JavaScript step otherwise runs on a [global Runner](#global-runners), one OneUptime runs for every project.
+A **Runner** (formerly called a Runbook Agent) is a small self-hosted process that runs the JavaScript, Bash, SSH and kubectl steps of your runbooks **inside your own infrastructure**. The OneUptime Worker never runs your scripts: it queues them, and the Runner the step's author picked claims each one, runs it and posts the result back. This page is for whoever installs and operates Runners. A step that picks no Runner runs on the project's [default Runner](#the-projects-default-runner), if you set one; a JavaScript step otherwise runs on a [global Runner](#global-runners), one OneUptime runs for every project.
 
 :::cards
 - [Install a Runner](#install-a-runner): From the dashboard to a connected container, in five steps.
@@ -126,6 +126,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   -d oneuptime/runner:release
+```
+
+Every OneUptime serves the install script for its own release: the command below downloads it from `https://oneuptime.com`, so on a self-hosted OneUptime replace it with your URL. The install script is saved as `install.sh` first, so you can read it before you run it.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Verify the agent is connected

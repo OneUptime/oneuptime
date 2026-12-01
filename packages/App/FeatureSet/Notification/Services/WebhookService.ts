@@ -1,4 +1,5 @@
 import BadDataException from "Common/Types/Exception/BadDataException";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import ObjectID from "Common/Types/ObjectID";
 import WebhookStatus from "Common/Types/WebhookStatus";
 import { JSONObject } from "Common/Types/JSON";
@@ -95,6 +96,7 @@ export interface WebhookSendOptions {
 }
 
 export default class WebhookService {
+  @CaptureSpan()
   public static async sendWebhook(
     message: WebhookSendInput,
     options: WebhookSendOptions = {},

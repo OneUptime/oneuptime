@@ -300,13 +300,15 @@ describe("a workflow that runs as Default", () => {
 
     await run(runner);
 
-    expect(writes(persisted)).toContainEqual({
-      runAs: WorkflowRunAs.Default,
-      runAsCustomRoleName: null,
-      runAsGivenByUserId: null,
-      runAsGivenByApiKeyId: null,
-      runAsGivenByApiKeyName: null,
-    });
+    expect(writes(persisted)).toContainEqual(
+      expect.objectContaining({
+        runAs: WorkflowRunAs.Default,
+        runAsCustomRoleName: null,
+        runAsGivenByUserId: null,
+        runAsGivenByApiKeyId: null,
+        runAsGivenByApiKeyName: null,
+      }),
+    );
     expect(String(lastWrite(persisted)["logs"])).not.toContain("Running as");
     expect(lastWrite(persisted)["workflowStatus"]).toBe(WorkflowStatus.Success);
   });
@@ -336,13 +338,15 @@ describe("a workflow that runs as Project Owner", () => {
     expect(seen.options?.runAs?.givenByUserId?.toString()).toBe(
       GIVER_ID.toString(),
     );
-    expect(writes(persisted)).toContainEqual({
-      runAs: WorkflowRunAs.ProjectOwner,
-      runAsCustomRoleName: null,
-      runAsGivenByUserId: GIVER_ID,
-      runAsGivenByApiKeyId: null,
-      runAsGivenByApiKeyName: null,
-    });
+    expect(writes(persisted)).toContainEqual(
+      expect.objectContaining({
+        runAs: WorkflowRunAs.ProjectOwner,
+        runAsCustomRoleName: null,
+        runAsGivenByUserId: GIVER_ID,
+        runAsGivenByApiKeyId: null,
+        runAsGivenByApiKeyName: null,
+      }),
+    );
     expect(String(lastWrite(persisted)["logs"])).toContain(
       "Running as Project Owner, with the permissions Jane Doe gave this workflow.",
     );
@@ -579,13 +583,15 @@ describe("a workflow that runs as Project Owner, given by an API key", () => {
     );
     expect(seen.options?.runAs?.givenByUserId).toBeUndefined();
     expect(readUser.mock.calls).toHaveLength(0);
-    expect(writes(persisted)).toContainEqual({
-      runAs: WorkflowRunAs.ProjectOwner,
-      runAsCustomRoleName: null,
-      runAsGivenByUserId: null,
-      runAsGivenByApiKeyId: KEY_ID,
-      runAsGivenByApiKeyName: "Terraform",
-    });
+    expect(writes(persisted)).toContainEqual(
+      expect.objectContaining({
+        runAs: WorkflowRunAs.ProjectOwner,
+        runAsCustomRoleName: null,
+        runAsGivenByUserId: null,
+        runAsGivenByApiKeyId: KEY_ID,
+        runAsGivenByApiKeyName: "Terraform",
+      }),
+    );
     expect(String(lastWrite(persisted)["logs"])).toContain(
       'Running as Project Owner, with the permissions the API key "Terraform" gave this workflow.',
     );

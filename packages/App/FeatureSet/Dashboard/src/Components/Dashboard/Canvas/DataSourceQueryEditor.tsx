@@ -7,7 +7,9 @@ import React, {
 } from "react";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
+import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import DataSourceQueryConfig from "Common/Types/DataSource/DataSourceQueryConfig";
+import MetricType from "Common/Models/DatabaseModels/MetricType";
 import {
   PROJECT_METRICS_DATA_SOURCE_ID,
   ProjectMetricsDataSourceUtil,
@@ -40,6 +42,15 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { getUnnamedText } from "../Components/DashboardWidgetFallbackWords";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import {
+  PROMQL_FUNCTION_SNIPPETS,
+  PromQLSnippet,
+  PromQLValidationIssue,
+  filterMetricSuggestions,
+  insertTokenIntoQuery,
+  toPromQLLabelName,
+  validatePromQLSyntax,
+} from "../Utils/PromQLQueryHelper";
 
 // Each query card's header: its label, and its Remove at the other end.
 export const DATA_SOURCE_QUERY_CARD_HEADER_TEST_ID: string =
@@ -56,6 +67,9 @@ export const PROJECT_METRICS_SOURCE_LABEL: string = translationKey(
 export interface ComponentProps {
   component: DashboardBaseComponent;
   onChange: (component: DashboardBaseComponent) => void;
+  variables?: Array<DashboardVariable> | undefined;
+  metricTypes?: Array<MetricType> | undefined;
+  telemetryAttributes?: Array<string> | undefined;
 }
 
 /*
@@ -76,6 +90,31 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const [dataSources, setDataSources] = useState<Array<DataSourceModel>>([]);
   const [loadError, setLoadError] = useState<string>("");
+  const [metricSearchByCard, setMetricSearchByCard] = useState<
+    Record<string, string>
+  >({});
+
+  const availableMetricNames: Array<string> = useMemo(() => {
+    return (props.metricTypes || [])
+      .map((metricType: MetricType): string => {
+        return metricType.name || "";
+      })
+      .filter(Boolean);
+  }, [props.metricTypes]);
+
+  const availablePromQLLabels: Array<string> = useMemo(() => {
+    const unique: Set<string> = new Set<string>();
+    for (const attr of props.telemetryAttributes || []) {
+      const normalized: string = toPromQLLabelName(attr);
+      if (normalized) {
+        unique.add(normalized);
+      }
+      if (unique.size >= 12) {
+        break;
+      }
+    }
+    return Array.from(unique);
+  }, [props.telemetryAttributes]);
 
   useEffect(() => {
     let isMounted: boolean = true;
@@ -293,11 +332,204 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
         </p>
         <TextArea
           initialValue={config.query || ""}
+          value={config.query || ""}
           placeholder={typeProps?.queryPlaceholder || "Enter your query"}
+          disableSpellCheck={true}
+          readsLeftToRight={true}
+          className="block w-full resize-y rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-xs leading-5 text-gray-900 placeholder-gray-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 min-h-24"
           onChange={(value: string) => {
             updateConfig({ query: value });
           }}
         />
+        {selectedType === DataSourceType.Prometheus &&
+          (() => {
+            const syntaxIssues: Array<PromQLValidationIssue> =
+              validatePromQLSyntax(config.query || "", translator);
+            const cardKey: string = config.id || String(index);
+            const metricFilterText: string = metricSearchByCard[cardKey] || "";
+            const suggestedMetrics: Array<string> = filterMetricSuggestions(
+              availableMetricNames,
+              metricFilterText,
+              10,
+            );
+
+            return (
+              <div className="mt-2 space-y-2">
+                {syntaxIssues.length > 0 && (
+                  <div
+                    className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 space-y-1"
+                    data-testid="promql-syntax-hints"
+                  >
+                    {syntaxIssues.map(
+                      (issue: PromQLValidationIssue, issueIdx: number) => {
+                        return (
+                          <p
+                            key={issueIdx}
+                            className={`text-xs ${
+                              issue.severity === "error"
+                                ? "text-red-700 font-medium"
+                                : "text-amber-800"
+                            }`}
+                          >
+                            {issue.message}
+                          </p>
+                        );
+                      },
+                    )}
+                  </div>
+                )}
+
+                {/* Quick PromQL snippets */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-gray-500">
+                    {translator.translateText("Snippets:")}
+                  </span>
+                  {PROMQL_FUNCTION_SNIPPETS.map((snippet: PromQLSnippet) => {
+                    return (
+                      <button
+                        key={snippet.syntax}
+                        type="button"
+                        data-testid={`promql-snippet-${snippet.syntax}`}
+                        onClick={() => {
+                          updateConfig({
+                            query: insertTokenIntoQuery({
+                              currentQuery: config.query || "",
+                              token: snippet.template,
+                            }),
+                          });
+                        }}
+                        className="rounded-md border border-gray-200 bg-white px-2 py-0.5 font-mono text-xs text-gray-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition-colors cursor-pointer"
+                      >
+                        {snippet.syntax}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Metric autocomplete suggestions when project metrics are loaded */}
+                {availableMetricNames.length > 0 && (
+                  <div
+                    className="rounded-md border border-gray-200 bg-white p-2 space-y-1.5"
+                    data-testid="promql-metric-suggestions"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-gray-600">
+                        {translator.translateText("Insert metric")}
+                      </span>
+                      <div className="w-48">
+                        <Input
+                          value={metricFilterText}
+                          placeholder="Filter metrics..."
+                          isSearchOrFilter={true}
+                          onChange={(value: string) => {
+                            setMetricSearchByCard(
+                              (prev: Record<string, string>) => {
+                                return { ...prev, [cardKey]: value };
+                              },
+                            );
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {suggestedMetrics.length > 0 ? (
+                        suggestedMetrics.map((metricName: string) => {
+                          return (
+                            <button
+                              key={metricName}
+                              type="button"
+                              data-testid={`promql-metric-chip-${metricName}`}
+                              onClick={() => {
+                                updateConfig({
+                                  query: insertTokenIntoQuery({
+                                    currentQuery: config.query || "",
+                                    token: metricName,
+                                  }),
+                                });
+                              }}
+                              className="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 font-mono text-xs text-gray-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition-colors cursor-pointer"
+                            >
+                              {metricName}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <span className="text-xs text-gray-500">
+                          {translator.translateText("No matching metrics")}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Label insertion suggestions when telemetry attributes are loaded */}
+                {availablePromQLLabels.length > 0 && (
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    data-testid="promql-label-suggestions"
+                  >
+                    <span className="text-xs text-gray-500">
+                      {translator.translateText("Labels:")}
+                    </span>
+                    {availablePromQLLabels.map((labelName: string) => {
+                      return (
+                        <button
+                          key={labelName}
+                          type="button"
+                          data-testid={`promql-label-chip-${labelName}`}
+                          onClick={() => {
+                            updateConfig({
+                              query: insertTokenIntoQuery({
+                                currentQuery: config.query || "",
+                                token: labelName,
+                                mode: "label",
+                              }),
+                            });
+                          }}
+                          className="rounded-md border border-gray-200 bg-white px-2 py-0.5 font-mono text-xs text-gray-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition-colors cursor-pointer"
+                        >
+                          {labelName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+        {/* Insert dashboard variable chips for any data source query */}
+        {props.variables && props.variables.length > 0 && (
+          <div
+            className="mt-2 flex flex-wrap items-center gap-1.5"
+            data-testid="data-source-insert-variables"
+          >
+            <span className="text-xs text-gray-500">
+              {translator.translateText("Insert variable:")}
+            </span>
+            {props.variables.map((variable: DashboardVariable) => {
+              return (
+                <button
+                  key={variable.id}
+                  type="button"
+                  data-testid={`insert-variable-chip-${variable.name}`}
+                  onClick={() => {
+                    updateConfig({
+                      query: insertTokenIntoQuery({
+                        currentQuery: config.query || "",
+                        token: `{{${variable.name}}}`,
+                      }),
+                    });
+                  }}
+                  className="rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 font-mono text-xs text-indigo-700 hover:bg-indigo-100 transition-colors cursor-pointer"
+                >
+                  {`{{${variable.name}}}`}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {selectedType && DataSourceTypeUtil.isDatabaseType(selectedType) && (
           <p className="mt-1 text-xs text-gray-500">
             {translator.translateText(
@@ -328,7 +560,7 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
           </p>
         )}
         {selectedType && !DataSourceTypeUtil.isDatabaseType(selectedType) && (
-          <p className="mt-1 text-xs text-gray-400">
+          <p className="mt-1 text-xs text-gray-500">
             <TranslatedSentence
               template="Dashboard variables interpolate with {{variableSyntax}}."
               slots={{

@@ -157,8 +157,9 @@ const EXPECTED_DIALOGS: Array<{ file: string; title: string }> = [
   },
   {
     file: "packages/Common/UI/Components/Workflow/RunModal.tsx",
-    // "Run this workflow now?", kept with the panel's other words.
-    title: "RunModalCopy.confirmTitle",
+    // "Run this workflow now?" / dry-run title, kept with the panel's other words.
+    title:
+      "isDryRun\n                ? RunModalCopy.confirmDryRunTitle\n                : RunModalCopy.confirmTitle",
   },
   {
     file: "packages/App/FeatureSet/Dashboard/src/Components/TelemetryResource/ArchiveResourceCard.tsx",
@@ -466,7 +467,9 @@ describe("the guard catches the faults the audit fixed", () => {
           return `${finding.title} ${finding.rule}`;
         },
       ),
-    ).toEqual(["RunModalCopy.confirmTitle action-not-primary"]);
+    ).toEqual([
+      "isDryRun\n                ? RunModalCopy.confirmDryRunTitle\n                : RunModalCopy.confirmTitle action-not-primary",
+    ]);
   });
 
   test("a primary Close beside a Cancel in a notice", () => {

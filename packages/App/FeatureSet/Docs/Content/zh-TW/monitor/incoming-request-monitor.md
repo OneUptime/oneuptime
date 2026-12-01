@@ -99,7 +99,7 @@ https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
 | `application/cloudevents+json` 或其他 `+json` 類型 | 剖析後的 JSON：Azure Event Grid 就是這樣傳遞 CloudEvents 的。 |
 | 其他任何類型，或沒有 | 空的請求內文（`{}`），因此對 `requestBody` 的參照都不會被解析，範本會將其原封不動地保留。 |
 
-最多接受 50 MB 的請求內文；更大的會以 `413` 拒絕。不要以 `Content-Encoding: gzip` 壓縮請求內文：那樣它就不會以 JSON 形式儲存，其中的路徑也無法解析。
+最多接受 50 MB 的請求內文；更大的會以 `413` 拒絕。使用 `Content-Encoding: gzip` 壓縮的請求內文會被解壓縮（最多 50 MB）並依其內容類型讀取，與未壓縮的請求內文相同。
 
 ### 傳送心跳
 
@@ -200,7 +200,7 @@ Invoke-RestMethod -Method Post `
 :::steps
 ### 建立密鑰
 
-前往 **監測器 → 設定 → 傳入請求密鑰** 並建立一個密鑰。為它命名後，OneUptime 會產生值；從清單中複製它。
+前往 **監測器 → 設定 → 傳入 Webhook 密鑰** 並建立一個密鑰。為它命名後，OneUptime 會產生值；從清單中複製它。
 
 ### 從每個傳送端傳送它
 

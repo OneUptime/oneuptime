@@ -118,6 +118,40 @@ describe("MetricAggregationService.getMetricsForTrace statement building", () =>
       evilSpanId,
     ]);
   });
+
+  test("enforces explicit trace time bounds with ±5m slack and interactive query guardrails", () => {
+    const startTime: Date = new Date("2026-09-10T10:00:00.000Z");
+    const endTime: Date = new Date("2026-09-10T10:05:00.000Z");
+
+    const statement: Statement = buildMetricsForTraceStatement({
+      projectId,
+      traceId: "trace-bounded",
+      startTime,
+      endTime,
+    });
+
+    expect(statement.query).toMatch(/AND time >= \{p\d+:DateTime\}/);
+    expect(statement.query).toMatch(/AND time <= \{p\d+:DateTime\}/);
+    expect(Object.values(decodedQueryParams(statement))).toContain(
+      "2026-09-10 09:55:00",
+    );
+    expect(Object.values(decodedQueryParams(statement))).toContain(
+      "2026-09-10 10:10:00",
+    );
+    expect(statement.query).toContain("max_bytes_to_read =");
+    expect(statement.query).toContain("max_rows_to_read =");
+    expect(statement.query).toContain("max_result_rows =");
+  });
+
+  test("applies a bounded default time window when startTime and endTime are omitted", () => {
+    const statement: Statement = buildMetricsForTraceStatement({
+      projectId,
+      traceId: "trace-default-window",
+    });
+
+    expect(statement.query).toMatch(/AND time >= \{p\d+:DateTime\}/);
+    expect(statement.query).toMatch(/AND time <= \{p\d+:DateTime\}/);
+  });
 });
 
 describe("MetricAggregationService.getMetricsForTrace", () => {

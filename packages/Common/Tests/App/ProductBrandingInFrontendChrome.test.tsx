@@ -349,7 +349,8 @@ describe("the status page footer", () => {
     renderFooter();
 
     expect(screen.getByText("footer.poweredBy").closest("a")).toBeNull();
-    expect(linkAddresses()).toEqual([]);
+    // Only the public RSS feed link remains; no branding link is rendered.
+    expect(linkAddresses()).toEqual(["/rss"]);
   });
 
   test("a status page that hides the line hides it whatever the branding", () => {

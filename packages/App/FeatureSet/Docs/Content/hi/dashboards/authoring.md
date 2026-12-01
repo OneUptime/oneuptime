@@ -37,11 +37,13 @@
 
 | श्रेणी | टेम्पलेट |
 | --- | --- |
-| निगरानी और APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| निगरानी और APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | घटना प्रतिक्रिया | Incident Dashboard, Alert Dashboard |
 | बुनियादी ढांचा | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **सुझाए गए** में Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard और Metrics Dashboard हैं। टेम्पलेट एक शुरुआती बिंदु है, कोई जुड़ाव नहीं: डैशबोर्ड बन जाने के बाद उसे अपनी मर्ज़ी से बदलें। बाद में टेम्पलेट उसे अपडेट नहीं करता।
+
+हर बुनियादी ढांचा टेम्पलेट अपने वेरिएबल के [संसाधन प्रकार](/docs/dashboards/variables#telemetry-attribute) के ज़रिए केवल अपनी तरह के संसाधन दिखाता है: बिना swarm वाले प्रोजेक्ट में Docker Swarm Dashboard बाकी सब के कंटेनर और लॉग दिखाने के बजाय खाली रहता है, और यह बताता भी है।
 
 ## संपादित करें और सहेजें
 
@@ -78,7 +80,7 @@ flowchart TB
 
 ### तय करें कि वह क्या दिखाए
 
-सेटिंग्स डायलॉग विजेट का **Live Preview** उसकी सेटिंग्स के ऊपर दिखाता है, और प्रीव्यू आपके हर बदलाव के साथ बदलता है। चुनें कि विजेट क्या पढ़ता है (एक मेट्रिक क्वेरी, एक फ़िल्टर, एक टेक्स्ट) और वह कैसा दिखता है, फिर **हो गया** पर क्लिक करें।
+सेटिंग्स डायलॉग विजेट का **Live Preview** उसकी सेटिंग्स के ऊपर दिखाता है, और प्रीव्यू आपके हर बदलाव के साथ बदलता है। चुनें कि विजेट क्या पढ़ता है (एक मेट्रिक क्वेरी, एक फ़िल्टर, एक टेक्स्ट) और वह कैसा दिखता है, फिर अपने बदलाव रखने के लिए **लागू करें** पर क्लिक करें या उस विजेट के संपादन रद्द करने के लिए **रद्द करें** पर क्लिक करें।
 
 ### उसे जगह पर रखें
 

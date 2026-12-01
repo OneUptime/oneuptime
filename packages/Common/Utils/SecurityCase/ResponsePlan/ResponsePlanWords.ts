@@ -183,6 +183,25 @@ export const STEP_BLOCK_EVERYWHERE_WAITING: string = translationKey(
   "On the blocklist, waiting for {{product}} to hold it.",
 );
 /*
+ * CrowdSec banned one of the project's own addresses (#11519): lift the
+ * ban - in one click through a CrowdSec connection that may change
+ * CrowdSec, or on the CrowdSec host - then allowlist the address there, so
+ * CrowdSec never bans it again. Never a step to block it.
+ */
+export const STEP_LIFT_CROWDSEC_BAN: string = translationKey(
+  "Lift CrowdSec's ban of {{value}}, your own address, so what it carries gets through again.",
+);
+export const STEP_LIFT_CROWDSEC_BAN_BY_HAND: string = translationKey(
+  "Lift CrowdSec's ban of {{value}}, your own address, on the CrowdSec host.",
+);
+export const STEP_ALLOWLIST_IN_CROWDSEC: string = translationKey(
+  "Allowlist {{value}} in CrowdSec, so it never bans your own address again.",
+);
+// Under it: the allowlist is made once, before the address is added.
+export const STEP_ALLOWLIST_IN_CROWDSEC_DETAIL: string = translationKey(
+  "Make the allowlist once first: {{command}}",
+);
+/*
  * Where the plan would say to block the address, but a scrub rule hid it
  * from every event of the case (#10397): find it where the requests came
  * in, and the line under it says which rule hid it. The Dashboard's
@@ -209,6 +228,19 @@ export const CLAIMED_NOT_VERIFIED: string = translationKey(
 );
 export const CLAIMED_ADDRESS_NOT_VERIFIED: string = translationKey(
   "Claimed by the request, not verified: {{address}}",
+);
+/*
+ * Where the plan would say to suspend the account, but a scrub rule hid the
+ * user from every event of the case (#10435): Redact and Mask leave no user,
+ * and a Hash rule's token Security Events could not name is no account to
+ * act on. Find the account where its sign-ins are still written, and the
+ * line under it says why the case names none, with Open Scrub Rules.
+ */
+export const STEP_FIND_HIDDEN_USER: string = translationKey(
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.",
+);
+export const USER_HIDDEN_FROM_CASE: string = translationKey(
+  "A scrub rule hid the user from every event of this case.",
 );
 export const STEP_DECLARE_INCIDENT: string = translationKey(
   "Declare an incident if customers or production are affected.",
@@ -293,6 +325,17 @@ export const RESPONSE_BLOCKED: string = translationKey(
   "{{value}} is on the blocklist. The step is done once it is blocked on every machine.",
 );
 export const ACTION_COPY: string = translationKey("Copy");
+// Lifts CrowdSec's ban of the project's own address through its connection (#11519).
+export const ACTION_LIFT_CROWDSEC_BAN: string = translationKey(
+  "Lift CrowdSec's Ban",
+);
+// What the card says once it is lifted, or when CrowdSec held nothing on it any more.
+export const RESPONSE_CROWDSEC_BAN_LIFTED: string = translationKey(
+  "CrowdSec's ban of {{value}} is lifted.",
+);
+export const RESPONSE_CROWDSEC_BAN_GONE: string = translationKey(
+  "CrowdSec holds no decision on {{value}} any more.",
+);
 // One click blocks the address for a day; the menu beside it holds the rest (#10342).
 export const ACTION_BLOCK_FOR_A_DAY: string =
   translationKey("Block for 24 Hours");

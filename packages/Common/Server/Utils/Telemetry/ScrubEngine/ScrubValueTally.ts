@@ -30,9 +30,19 @@ const MAX_SERVICE_VERSION_LENGTH: number = 128;
 
 export class ScrubValueTally {
   private counts: Map<string, number> | null = null;
+  private lastCompiled: CompiledScrubRule | null = null;
+  private lastRuleId: string = "";
 
   public add(compiled: CompiledScrubRule): void {
-    const ruleId: string = getScrubRuleIdText(compiled.rule);
+    let ruleId: string;
+
+    if (compiled === this.lastCompiled) {
+      ruleId = this.lastRuleId;
+    } else {
+      ruleId = getScrubRuleIdText(compiled.rule);
+      this.lastCompiled = compiled;
+      this.lastRuleId = ruleId;
+    }
 
     if (!ruleId) {
       return;
@@ -56,6 +66,13 @@ export class ScrubValueTally {
   public entries(): Array<[string, number]> {
     return this.counts ? Array.from(this.counts.entries()) : [];
   }
+}
+
+// A version as the counter keeps it: trimmed, and none past its length.
+export function toCountedServiceVersion(version: string): string {
+  const trimmed: string = (version || "").trim();
+
+  return trimmed.length <= MAX_SERVICE_VERSION_LENGTH ? trimmed : "";
 }
 
 // The version of the service that wrote a record, as its attributes say: "" when they do not.
@@ -88,6 +105,11 @@ export function countScrubbedValues(data: {
   signal: ScrubRuleValueSignal;
   projectId: unknown;
   record: JSONObject;
+  /*
+   * The version to count under, for a record that keeps it outside its
+   * attributes (a session's tags, #11458): held to the counter's length.
+   */
+  serviceVersion?: string | undefined;
 }): void {
   if (data.tally.isEmpty) {
     return;
@@ -98,7 +120,10 @@ export function countScrubbedValues(data: {
       projectId: readScopeId(data.projectId),
       signal: data.signal,
       serviceId: readScopeId(data.record["primaryEntityId"]),
-      serviceVersion: readServiceVersion(data.record),
+      serviceVersion:
+        data.serviceVersion !== undefined
+          ? toCountedServiceVersion(data.serviceVersion)
+          : readServiceVersion(data.record),
       counts: data.tally.entries(),
     });
   } catch {

@@ -13,6 +13,11 @@ import {
 } from "../../Components/Cloud/Connect/CloudConnectRoutes";
 import CloudConnectionTiles from "../../Components/Cloud/Connect/CloudConnectionTiles";
 import CloudConnectionsTable from "../../Components/Cloud/Connect/CloudConnectionsTable";
+import {
+  LinkedConnection,
+  LinkedConnectionState,
+  useLinkedConnection,
+} from "../../Components/Connections/LinkedConnection";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import Route from "Common/Types/API/Route";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
@@ -59,7 +64,9 @@ import React, {
  * form at once, so the empty All Resources page can send people straight
  * to it. A link with ?connection=<id> opens that connection's form to edit
  * it, for someone who may: a security case's step links there to turn
- * Security case checks on for the AWS connection it means (#11039).
+ * Security case checks on for the AWS connection it means (#11039). For
+ * someone who may only see connections, it opens the list on that one
+ * connection, named, until they show them all (#11553).
  */
 
 export const CLOUD_QUERY_PARAM: string = CLOUD_CONNECT_CLOUD_QUERY_PARAM;
@@ -103,6 +110,30 @@ async function readLinkedConnection(
 
     return connection && isCloudConnectionProvider(connection.provider)
       ? connection
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/*
+ * The connection a link names, for a reader who may only see connections
+ * (#11553): its name, for the list to open on it - or null: gone, not a
+ * cloud's, or not readable.
+ */
+async function readLinkedConnectionName(
+  connectionId: string,
+): Promise<LinkedConnection | null> {
+  try {
+    const connection: CloudConnection | null =
+      await ModelAPI.getItem<CloudConnection>({
+        modelType: CloudConnection,
+        id: new ObjectID(connectionId),
+        select: { _id: true, name: true, provider: true },
+      });
+
+    return connection?.id && isCloudConnectionProvider(connection.provider)
+      ? { id: connection.id.toString(), name: connection.name || "" }
       : null;
   } catch {
     return null;
@@ -154,6 +185,16 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
     new CloudConnection(),
     ModelAction.Update,
   );
+  /*
+   * A link naming a connection, for a reader who may only see connections:
+   * the list opens on it, named, until they show them all (#11553).
+   */
+  const linkedConnection: LinkedConnectionState = useLinkedConnection({
+    queryParam: CLOUD_CONNECT_CONNECTION_QUERY_PARAM,
+    isIdInLink: isCloudConnectionIdInLink,
+    isOn: !disableTelemetryForThisProject && !updateGate.isAllowed,
+    read: readLinkedConnectionName,
+  });
 
   useEffect(() => {
     if (disableTelemetryForThisProject) {
@@ -384,6 +425,7 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
           <CloudConnectionsTable
             refreshToggle={String(refreshCounter)}
             updateGate={updateGate}
+            linkedConnection={linkedConnection}
             resourcesRoute={resourcesRoute}
             onEdit={(connection: CloudConnection) => {
               if (connection.provider) {

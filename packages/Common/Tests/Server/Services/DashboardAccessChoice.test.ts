@@ -559,9 +559,18 @@ describe.each([
         );
 
         if (to === DashboardAccess.AnyoneWithLink) {
-          expect(anonymous).toEqual({ hasReadAccess: true });
-          expect(unlocked).toEqual({ hasReadAccess: true });
-          expect(signedIn).toEqual({ hasReadAccess: true });
+          expect(anonymous).toEqual({
+            hasReadAccess: true,
+            isOpenToEveryone: true,
+          });
+          expect(unlocked).toEqual({
+            hasReadAccess: true,
+            isOpenToEveryone: true,
+          });
+          expect(signedIn).toEqual({
+            hasReadAccess: true,
+            isOpenToEveryone: true,
+          });
           return;
         }
 
@@ -572,7 +581,10 @@ describe.each([
             MasterPasswordRequiredException,
           );
           // The password lets a visitor in: the link is not locked.
-          expect(unlocked).toEqual({ hasReadAccess: true });
+          expect(unlocked).toEqual({
+            hasReadAccess: true,
+            isOpenToEveryone: false,
+          });
           // A private user's session is no password.
           expect(signedIn.hasReadAccess).toBe(false);
           expect(signedIn.error).toBeInstanceOf(
@@ -592,7 +604,10 @@ describe.each([
             PUBLIC_DASHBOARD_SIGN_IN_REQUIRED_MESSAGE,
           );
           // ...and signing in does.
-          expect(signedIn).toEqual({ hasReadAccess: true });
+          expect(signedIn).toEqual({
+            hasReadAccess: true,
+            isOpenToEveryone: false,
+          });
           return;
         }
 
@@ -660,6 +675,7 @@ describe.each([
 
       expect(await readAccess(dashboard, signedInRequest())).toEqual({
         hasReadAccess: true,
+        isOpenToEveryone: false,
       });
 
       // Signed out, its password changed, or the private user removed.
@@ -760,6 +776,7 @@ describe.each([
 
       expect(await readAccess(dashboard, unlockedRequest())).toEqual({
         hasReadAccess: true,
+        isOpenToEveryone: false,
       });
       expect(
         (await readAccess(dashboard, anonymousRequest())).error,

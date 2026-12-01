@@ -8,7 +8,7 @@ import {
   TRACE_SCRUB_RULE_FORM_OPTIONS,
 } from "../Telemetry/ScrubRuleForm";
 import DataSecurityApi from "./DataSecurityApi";
-import { getRulesRoute, SCRUB_IT } from "./TelemetryScrubIt";
+import { getPrivacyRulesHubRoute, SCRUB_IT } from "./TelemetryScrubIt";
 import {
   DataSecurityScrubImpact,
   DataSecurityScrubResult,
@@ -348,7 +348,7 @@ const ScrubItModal: FunctionComponent<ComponentProps> = (
             name: (
               <AppLink
                 className="font-medium underline [overflow-wrap:anywhere]"
-                to={getRulesRoute(impact.existingRule.signal)}
+                to={getPrivacyRulesHubRoute(impact.existingRule.signal)}
               >
                 {impact.existingRule.name}
               </AppLink>

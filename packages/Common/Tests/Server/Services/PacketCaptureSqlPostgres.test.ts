@@ -1588,7 +1588,7 @@ describePostgres("packet capture SQL against Postgres", () => {
           props: member([Permission.ProjectMember]),
         }),
       ).rejects.toThrow(
-        "You do not have permissions to create Packet Capture. You need one of these permissions: Project Owner, Project Admin, Start Packet Capture",
+        "You do not have permission to create packet captures. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Start Packet Capture",
       );
       expect(await countRows("PacketCapture")).toBe(1);
 

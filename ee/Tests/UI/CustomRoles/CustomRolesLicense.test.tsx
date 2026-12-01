@@ -75,6 +75,13 @@ jest.mock("../../../Dashboard/CustomRoles/CustomRolePermissionTable", () => {
   return { __esModule: true, default: mockRecorder("permission-table") };
 });
 
+jest.mock(
+  "@oneuptime/dashboard/Components/Permission/CustomRoleProductAccess",
+  () => {
+    return { __esModule: true, default: mockRecorder("product-access") };
+  },
+);
+
 jest.mock("../../../Dashboard/CustomRoles/CustomRoleTeamsTable", () => {
   return { __esModule: true, default: mockRecorder("teams-table") };
 });
@@ -260,6 +267,7 @@ describe("a custom role's page", () => {
 
     expect(lastOf("card-model-detail")["isEditable"]).toBe(true);
     expect(lastOf("permission-table")["isReadOnly"]).toBe(false);
+    expect(lastOf("product-access")["isReadOnly"]).toBe(false);
     expect(lastOf("teams-table")["isReadOnly"]).toBe(false);
     expect(recorded("model-delete").length).toBeGreaterThan(0);
   });
@@ -271,6 +279,7 @@ describe("a custom role's page", () => {
 
     expect(lastOf("card-model-detail")["isEditable"]).toBe(false);
     expect(lastOf("permission-table")["isReadOnly"]).toBe(true);
+    expect(lastOf("product-access")["isReadOnly"]).toBe(true);
     expect(lastOf("teams-table")["isReadOnly"]).toBe(true);
     expect(recorded("model-delete").length).toBeGreaterThan(0);
     expect(
@@ -284,6 +293,7 @@ describe("a custom role's page", () => {
     await renderInAct(<RoleViewPage {...PAGE_PROPS} />);
 
     expect(lastOf("permission-table")["customRoleId"]).toEqual(ROLE_ID);
+    expect(lastOf("product-access")["customRoleId"]).toEqual(ROLE_ID);
     expect(lastOf("teams-table")["customRoleId"]).toEqual(ROLE_ID);
     expect(lastOf("workflows-table")["customRoleId"]).toEqual(ROLE_ID);
   });

@@ -27,10 +27,13 @@ const {
   MINIMUM_FREE_DISK_TO_RUN_BYTES,
   http2SettingOf,
   http2Findings,
+  applySafeConfigFixes,
+  sslConfigFindings,
   reminder,
   configFindings,
   containersOf,
   logLinesOf,
+  coreSslLogLinesOf,
   serviceFindings,
   recentErrorsOf,
   publicUrlOf,
@@ -77,12 +80,18 @@ const settingsOf = (lines) => {
   return readSettings(lines.join("\n"));
 };
 
+const VALID_ACME_KEY = Buffer.from(
+  "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\n-----END PRIVATE KEY-----\n",
+).toString("base64");
+
 // A config.env as `npm start` leaves it: every secret its own.
 const healthyConfig = (overrides) => {
   const lines = [
     "HOST=oneuptime.example.com",
     "HTTP_PROTOCOL=https",
     "PROVISION_SSL=true",
+    `LETS_ENCRYPT_ACCOUNT_KEY=${VALID_ACME_KEY}`,
+    "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.io",
     `ONEUPTIME_SECRET=${SECRET}`,
     `ENCRYPTION_SECRET=${"b".repeat(64)}`,
     `DATABASE_PASSWORD=${"c".repeat(64)}`,
@@ -385,6 +394,27 @@ describe("config.env", () => {
     expect(findings[0].level).toBe("fix");
     expect(findings[0].message).toContain("HOST in config.env is empty");
   });
+
+  test.each(["yes", "1", "on", "TRUE", "True"])(
+    "PROVISION_SSL=%s warns that OneUptime reads it as false (#10207)",
+    (value) => {
+      const findings = configFindings(
+        settingsOf([
+          "HOST=oneuptime.example.com",
+          "HTTP_PROTOCOL=https",
+          `PROVISION_SSL=${value}`,
+        ]),
+        {},
+      );
+
+      expect(findings).toEqual([
+        finding(
+          "warn",
+          `PROVISION_SSL in config.env is ${value}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
+        ),
+      ]);
+    },
+  );
 
   test("PROVISION_SSL with an IP address, and without HTTP_PROTOCOL=https, are each named", () => {
     const messages = configFindings(
@@ -1437,6 +1467,9 @@ describe("the certificate, when PROVISION_SSL is on", () => {
 
       expect(result.certificates).toEqual([]);
       expect(result.output).not.toContain("does not answer over HTTPS");
+      expect(result.output).toContain(
+        `PROVISION_SSL in config.env is ${value}, which OneUptime reads as false`,
+      );
       expect(result.code).toBe(0);
     },
   );
@@ -2170,6 +2203,51 @@ describe("npm run doctor", () => {
     );
     expect(result.output).not.toContain("Server started");
     expect(result.output.split("\n").pop()).toContain("#troubleshooting");
+  });
+
+  test("CoreSSL log capture preserves multi-line errors logged immediately after a CoreSSL line", () => {
+    const output = [
+      "app-1  | Server started",
+      "app-1  | CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com.",
+      "app-1  | ServerException: No lets encrypt account key found in environment variables.",
+      "app-1  |     at GreenlockUtil.orderCertWithLockHeld (Greenlock.ts:911)",
+      "app-1  | Unrelated later log line",
+    ].join("\n");
+
+    const lines = coreSslLogLinesOf(output, 2000);
+    expect(lines).toEqual([
+      "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com.",
+      "ServerException: No lets encrypt account key found in environment variables.",
+      "    at GreenlockUtil.orderCertWithLockHeld (Greenlock.ts:911)",
+    ]);
+    expect(lines.join("\n")).not.toContain("Server started");
+    expect(lines.join("\n")).not.toContain("Unrelated later log line");
+  });
+
+  test("sslConfigFindings flags blank/invalid LETS_ENCRYPT_ACCOUNT_KEY as fix and blank/example email as warn", () => {
+    const missing = sslConfigFindings(
+      settingsOf([
+        "PROVISION_SSL=true",
+        "LETS_ENCRYPT_ACCOUNT_KEY=",
+        "LETS_ENCRYPT_NOTIFICATION_EMAIL=notifications@example.com",
+      ]),
+    );
+
+    expect(missing).toHaveLength(2);
+    expect(missing[0].level).toBe("fix");
+    expect(missing[0].message).toContain("LETS_ENCRYPT_ACCOUNT_KEY");
+    expect(missing[1].level).toBe("warn");
+    expect(missing[1].message).toContain("LETS_ENCRYPT_NOTIFICATION_EMAIL");
+
+    expect(
+      sslConfigFindings(
+        settingsOf([
+          "PROVISION_SSL=true",
+          `LETS_ENCRYPT_ACCOUNT_KEY=${VALID_ACME_KEY}`,
+          "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.io",
+        ]),
+      ),
+    ).toEqual([]);
   });
 
   test("warnings alone exit 0", async () => {
@@ -3018,4 +3096,171 @@ describe("the Docker Compose guide", () => {
       ).toContain("`npm run doctor`");
     },
   );
+});
+
+describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687)", () => {
+  const yaml = require("js-yaml");
+
+  test("configFindings flags ENCRYPTION_SECRET placeholder, CNAME placeholder, and broken backup passwords", () => {
+    const found = configFindings(
+      settingsOf([
+        "HOST=oneuptime.mycompany.io",
+        "HTTP_PROTOCOL=https",
+        "PROVISION_SSL=false",
+        "ENCRYPTION_SECRET=please-change-this-to-random-value",
+        "STATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com",
+        "DASHBOARD_CNAME_RECORD=oneuptime.yourcompany.com",
+        "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
+        "DATABASE_RESTORE_PASSWORD=${DATABASE_PASSWORD}",
+      ]),
+      {},
+    );
+
+    const text = found
+      .map((entry) => {
+        return `${entry.level}:${entry.message}`;
+      })
+      .join("\n");
+
+    expect(text).toContain("warn:ENCRYPTION_SECRET in config.env is still");
+    expect(text).toContain(
+      "warn:STATUS_PAGE_CNAME_RECORD and DASHBOARD_CNAME_RECORD in config.env still point at the example placeholder oneuptime.yourcompany.com",
+    );
+    expect(text).toContain(
+      "warn:DATABASE_BACKUP_PASSWORD and DATABASE_RESTORE_PASSWORD in config.env hold an unexpanded or placeholder password",
+    );
+  });
+
+  test("serviceFindings diagnoses OOMKilled containers and probe passive-port collisions", () => {
+    const oom = serviceFindings(
+      ["app"],
+      [running("app", { State: "exited", ExitCode: 137, OOMKilled: true })],
+      () => {
+        return ["Killed"];
+      },
+    );
+
+    expect(oom[0].level).toBe("fix");
+    expect(oom[0].message).toContain("OOMKilled");
+    expect(oom[0].fix).toContain("docker-compose.low-ram.yml");
+
+    const collision = serviceFindings(
+      ["probe-1"],
+      [running("probe-1", { State: "restarting" })],
+      () => {
+        return [
+          "Error: listen EADDRINUSE: address already in use 0.0.0.0:5140",
+        ];
+      },
+    );
+
+    expect(collision[0].level).toBe("fix");
+    expect(collision[0].fix).toContain("PROBE_SYSLOG_RECEIVER_ENABLED=false");
+    expect(collision[0].fix).toContain("PROBE_NETFLOW_RECEIVER_ENABLED=false");
+  });
+
+  test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD and ENCRYPTION_SECRET untouched", () => {
+    const input = [
+      "HOST=oneuptime.mycompany.io",
+      "HTTP_PROTOCOL=https",
+      "PROVISION_SSL=true",
+      "LETS_ENCRYPT_ACCOUNT_KEY=",
+      "ONEUPTIME_SECRET=please-change-this-to-random-value",
+      "DATABASE_PASSWORD=please-change-this-to-random-value",
+      "ENCRYPTION_SECRET=please-change-this-to-random-value",
+      "STATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com",
+      "DASHBOARD_CNAME_RECORD=oneuptime.yourcompany.com",
+      "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
+      "DATABASE_RESTORE_PASSWORD=${DATABASE_PASSWORD}",
+      "",
+    ].join("\n");
+
+    const fixed = applySafeConfigFixes(input, {
+      makeSecret: () => {
+        return "9".repeat(64);
+      },
+      makeLetsEncryptKey: () => {
+        return VALID_ACME_KEY;
+      },
+    });
+
+    expect(fixed.fixes.length).toBe(3);
+    const updated = readSettings(fixed.contents);
+    expect(updated.get("ONEUPTIME_SECRET")).toBe("9".repeat(64));
+    expect(updated.get("LETS_ENCRYPT_ACCOUNT_KEY")).toBe(VALID_ACME_KEY);
+    expect(updated.get("STATUS_PAGE_CNAME_RECORD")).toBe(
+      "oneuptime.mycompany.io",
+    );
+    expect(updated.get("DASHBOARD_CNAME_RECORD")).toBe(
+      "oneuptime.mycompany.io",
+    );
+    expect(updated.get("DATABASE_BACKUP_PASSWORD")).toBe("");
+    expect(updated.get("DATABASE_RESTORE_PASSWORD")).toBe("");
+    // Must NEVER silently rotate DATABASE_PASSWORD or ENCRYPTION_SECRET.
+    expect(updated.get("DATABASE_PASSWORD")).toBe(
+      "please-change-this-to-random-value",
+    );
+    expect(updated.get("ENCRYPTION_SECRET")).toBe(
+      "please-change-this-to-random-value",
+    );
+
+    // Idempotent on second run.
+    const second = applySafeConfigFixes(fixed.contents);
+    expect(second.fixes).toEqual([]);
+  });
+
+  test("run() with --fix writes safe config fixes before running checks", async () => {
+    const result = await runDoctor({
+      argv: ["--fix"],
+      config: healthyConfig([
+        "LETS_ENCRYPT_ACCOUNT_KEY=",
+        "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
+        "STATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com",
+      ]),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      "Fixed: Generated values for LETS_ENCRYPT_ACCOUNT_KEY",
+    );
+    expect(result.output).toContain(
+      "Fixed: Cleared unexpanded ${DATABASE_PASSWORD}",
+    );
+    expect(result.output).toContain("Fixed: Updated STATUS_PAGE_CNAME_RECORD");
+    expect(result.output).toContain("Everything looks right.");
+  });
+
+  test("docker-compose.base.yml sets 50m x 3 log rotation and docker-compose.low-ram.yml is valid Compose YAML", () => {
+    const base = yaml.load(
+      fs.readFileSync(path.join(REPO_ROOT, "docker-compose.base.yml"), "utf8"),
+    );
+
+    for (const [name, definition] of Object.entries(base.services)) {
+      if (definition.logging && definition.logging.options) {
+        expect({
+          service: name,
+          options: definition.logging.options,
+        }).toEqual({
+          service: name,
+          options: { "max-size": "50m", "max-file": "3" },
+        });
+      }
+    }
+
+    expect(base.services.app.environment).toHaveProperty(
+      "SESSION_REPLAY_ENABLED_BY_DEFAULT",
+    );
+
+    const lowRam = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "docker-compose.low-ram.yml"),
+        "utf8",
+      ),
+    );
+    expect(lowRam.services.app.environment.DISABLE_TELEMETRY_INGESTION).toBe(
+      "true",
+    );
+    expect(lowRam.services.app.environment.GLOBAL_RUNNER_REPLICAS).toBe("0");
+    expect(lowRam.services["global-runner"].profiles).toContain("full-stack");
+  });
 });

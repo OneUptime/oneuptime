@@ -111,16 +111,7 @@ export const registerAndCreateProject: RegisterAndCreateProjectFunction =
     await page.getByTestId("name").fill("E2E Test User");
     await page.getByTestId("name").press("Tab");
 
-    if (IS_BILLING_ENABLED) {
-      await page.getByTestId("companyName").fill("E2E Test Company");
-      await page.getByTestId("companyName").press("Tab");
-      await page.getByTestId("companyPhoneNumber").fill("+1234567890");
-      await page.getByTestId("companyPhoneNumber").press("Tab");
-    }
-
     await page.getByTestId("password").fill(E2E_SIGNUP_PASSWORD);
-    await page.getByTestId("password").press("Tab");
-    await page.getByTestId("confirmPassword").fill(E2E_SIGNUP_PASSWORD);
     await submitSignup({ page, email, password: E2E_SIGNUP_PASSWORD });
 
     const welcomeUrl: string = URL.fromString(BASE_URL.toString())
@@ -143,13 +134,10 @@ export const registerAndCreateProject: RegisterAndCreateProjectFunction =
     await page.waitForURL(welcomeUrl);
 
     await page
-      .getByTestId("create-new-project-button")
+      .getByTestId("welcome-create-project-form")
       .waitFor({ state: "visible" });
-
-    await page.getByTestId("create-new-project-button").click();
-    await page.getByTestId("modal").waitFor({ state: "visible" });
-    const modalSubmitButton: Locator = page.getByTestId(
-      "modal-footer-submit-button",
+    const formSubmitButton: Locator = page.locator(
+      "#create-project-from-submit-button",
     );
 
     const projectName: string =
@@ -161,18 +149,17 @@ export const registerAndCreateProject: RegisterAndCreateProjectFunction =
 
     if (IS_BILLING_ENABLED) {
       /*
-       * One page: the plan picker is under the name, with Free picked, and
-       * Create Project is the dialog's only button besides Cancel.
+       * One page: the plan picker is under the name, with Free picked.
        */
       await selectProjectPlan({
         page,
-        submitButton: modalSubmitButton,
+        submitButton: formSubmitButton,
         preferredPlanName: data.preferredPlanName,
       });
 
-      await modalSubmitButton.click();
+      await formSubmitButton.click();
     } else {
-      await modalSubmitButton.click();
+      await formSubmitButton.click();
     }
 
     /*

@@ -243,26 +243,22 @@ describe("Ask AI", () => {
   });
 
   /*
-   * Products → AI → Ask AI, and a conversation's own address, open the panel
-   * beside the page the person was on (Pages/AICopilot passes the browser
-   * back to it), not a second, full-page design.
+   * A saved /ai/chat conversation address opens the Ask AI panel beside the
+   * page the person was on (Pages/AICopilot passes the browser back to it),
+   * not a second full-page design, while Ask AI itself opens from the header
+   * and command palette rather than as a Products menu redirect stub.
    */
-  it("opens from the products menu beside the page you were on, a conversation at an address of its own", () => {
-    const items: string = dashboardSource("Utils/NavigationItems.tsx");
+  it("opens from a saved conversation address beside the page you were on", () => {
     const routes: string = flat(dashboardSource("Utils/RouteMap.ts"));
     const address: string = dashboardSource("Pages/AICopilot/AICopilot.tsx");
 
-    expect(flat(items)).toContain(
-      'title: t("navbar.items.aiChatTitle", "Ask AI")',
-    );
-    expect(items).toContain('t("navbar.categories.ai", "AI")');
     expect(routes).toContain(
       "[PageMap.AI_COPILOT_CONVERSATION]: new Route( `/dashboard/${RouteParams.ProjectID}/ai/chat/${RouteParams.ModelID}`, )",
     );
     expect(address).toContain("openAskAi({");
     expect(address).toContain("Navigation.goBack();");
-    expect(rowStartingWith(open, "The products menu")[1]).toContain(
-      `Open ${bold("Products → AI → Ask AI")}. Ask AI opens beside the page you were on. Each conversation has its own address`,
+    expect(rowStartingWith(open, "A conversation link")[1]).toContain(
+      "Open a saved conversation address (`/ai/chat`). Ask AI opens beside the page you were on. Each conversation has its own address",
     );
   });
 
@@ -761,7 +757,7 @@ describe("Code", () => {
     const page: string = flat(englishPage(CODE_PAGE));
 
     expect(items).toContain('title: t("navbar.items.codeTitle", "Code")');
-    expect(items).toContain("category: codeCategory,");
+    expect(items).toContain("category: aiCategory,");
     expect(items).not.toContain("navbar.items.aiAgentsTitle");
     expect(repositoryMenu).toContain('title: "Tasks"');
     expect(repositoryMenu).toContain('title: "Settings"');
@@ -2456,9 +2452,11 @@ describe("MCP Server", () => {
      * the tags Cloud requires (Required Tag, #11012), set the way Cloud
      * Budget is; and Cloud's scheduled cost reports (Cloud Cost Report,
      * #11229), so an agent sets up who gets what the clouds cost, weekly or
-     * monthly, as the Cost Reports page does.
+     * monthly, as the Cost Reports page does; and the six missing core SRE
+     * models (Service Level Objective, On-Call Schedule, Workflow, Runbook,
+     * Service, Host, #11689).
      */
-    expect(records()).toHaveLength(60);
+    expect(records()).toHaveLength(66);
     expect(namesIn(0)).toEqual(records());
     /*
      * Every database model with MCP on gets these tools, the update tool
@@ -2496,6 +2494,7 @@ describe("MCP Server", () => {
     const helper: string = readRepoFile(
       "App/FeatureSet/MCP/Tools/HelperTools.ts",
     );
+    const docs: string = readRepoFile("App/FeatureSet/MCP/Tools/DocsTools.ts");
     const status: string = readRepoFile(
       "App/FeatureSet/MCP/Tools/PublicStatusPageTools.ts",
     );
@@ -2513,6 +2512,7 @@ describe("MCP Server", () => {
           "oneuptime_describe_resource",
         ],
       ],
+      [docs, ["search_docs", "read_docs"]],
       [
         status,
         [
@@ -2534,11 +2534,17 @@ describe("MCP Server", () => {
           "get_data_table_freshness",
           "get_data_table_lineage",
           "oneuptime_whoami",
+          "get_setup_health",
         ],
       ],
     ] as Array<[string, Array<string>]>) {
       for (const name of names) {
-        expect({ name, served: source.includes(`name: "${name}"`) }).toEqual({
+        expect({
+          name,
+          served:
+            source.includes(`name: "${name}"`) ||
+            source.includes(`= "${name}"`),
+        }).toEqual({
           name,
           served: true,
         });
@@ -2710,25 +2716,36 @@ describe("MCP Server", () => {
   });
 
   /*
-   * MCP is the first entry of Advanced: its one-entry "AI" section went
-   * (#9216). The menu's JSX comments are dropped before reading the order.
+   * MCP is a tab on Sharing & Reports in Advanced (its one-entry "AI" section
+   * went in #9216, and Reports / Embedded Status / MCP consolidated into
+   * Sharing & Reports). The menu's JSX comments are dropped before reading.
    */
-  it("turns a status page's MCP access off on its MCP page, first in the Advanced section of its menu", () => {
+  it("turns a status page's MCP access off on the MCP tab of Sharing & Reports in the Advanced section of its menu", () => {
     const menu: string = flat(
       dashboardSource("Pages/StatusPages/View/SideMenu.tsx").replace(
         /\{\/\*[\s\S]*?\*\/\}/g,
         "",
       ),
     );
+    const sharingAndReports: string = dashboardSource(
+      "Pages/StatusPages/View/SharingAndReports.tsx",
+    );
+    const tabs: string = dashboardSource(
+      "Components/StatusPage/StatusPageViewTabs.ts",
+    );
     const mcp: string = dashboardSource("Pages/StatusPages/View/Mcp.tsx");
 
-    expect(menu).toContain(
-      '<SideMenuSection title="Advanced"> <SideMenuItem link={{ title: "MCP",',
-    );
+    expect(menu).toContain('<SideMenuSection title="Advanced">');
+    expect(menu).toContain('title: "Sharing & Reports",');
     expect(menu).not.toContain('<SideMenuSection title="AI">');
+    expect(tabs).toContain(
+      '[StatusPageSharingReportsTab.Mcp]: translationKey("MCP")',
+    );
+    expect(sharingAndReports).toContain("StatusPageSharingReportsTab.Mcp");
+    expect(sharingAndReports).toContain("<StatusPageMcp");
     expect(mcp).toContain('title="Enable MCP Server"');
     expect(flat(englishPage(MCP_SERVER))).toContain(
-      `open ${bold("MCP")} in the ${bold("Advanced")} section of its side menu and switch off ${bold("Enable MCP Server")}`,
+      `open ${bold("Sharing & Reports")} in the ${bold("Advanced")} section of its side menu, open the ${bold("MCP")} tab, and switch off ${bold("Enable MCP Server")}`,
     );
   });
 
@@ -3580,7 +3597,15 @@ describe("Production review of pull requests", () => {
       }
 
       expect(row).toContain(
-        "Nor does a session identified by an opaque id, such as the user's id or a hash of their email.",
+        "Nor does a session identified or tagged by an opaque id, such as the user's id or a hash of their email.",
+      );
+
+      // A session's tags too (#11458): setTags() and addTag(), on OneUptime's recorder alone.
+      expect(row).toContain(
+        "So are the tags it gives a session of OneUptime's recorder (`setTags()`, `addTag()`, or the same pushed onto its command queue), which everyone who can list sessions reads.",
+      );
+      expect(rules).toContain(
+        'const SESSION_TAG_METHODS: ReadonlySet<string> = new Set<string>([ "settags", "addtag", ]);',
       );
 
       // A front end's points: its RUM application's session replays.
@@ -3588,8 +3613,10 @@ describe("Production review of pull requests", () => {
         "[SensitiveDataSink.Session]: [DataStoreKind.TelemetrySessionReplays],",
       );
       expect(sensitive).toContain(
-        "For a web or mobile app's code it is where the app's [RUM application](/docs/data-security/telemetry) held it in its session replays: in its browser logs for a log, its browser spans for a span, and its sessions' users for who a session is.",
+        "For a web or mobile app's code it is where the app's [RUM application](/docs/data-security/telemetry) held it in its session replays: in its browser logs for a log, its browser spans for a span, its sessions' users for who a session is, and its sessions' tags for a session's tags.",
       );
+      // A tag's point is told what the sessions' tags held, a user's what their users did.
+      expect(sensitiveData).toContain("getRumSessionPart(");
       // How the repository's application is found, and its code told apart.
       expect(scope).toContain(
         "export async function findRumApplicationsOfRepository(",

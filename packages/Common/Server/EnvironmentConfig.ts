@@ -295,6 +295,30 @@ export const DatabasePassword: string =
 export const DatabaseName: string =
   process.env["DATABASE_NAME"] || "oneuptimedb";
 
+/*
+ * Optional PostgreSQL read-replica endpoint (e.g. CloudNativePG's `-ro`
+ * service or an external RDS/Aurora reader). When DATABASE_READ_REPLICA_HOST
+ * is set, TypeORM opens a standby pool alongside the primary so opt-in read
+ * queries (`useReadReplica: true`) can offload dashboard reads, status page
+ * misses, and historical aggregations without competing with primary writes.
+ * Primary remains the default for all reads (`defaultMode: "master"`).
+ */
+export const DatabaseReadReplicaHost: Hostname | null = process.env[
+  "DATABASE_READ_REPLICA_HOST"
+]?.trim()
+  ? Hostname.fromString(process.env["DATABASE_READ_REPLICA_HOST"].trim())
+  : null;
+
+export const DatabaseReadReplicaPort: Port = new Port(
+  process.env["DATABASE_READ_REPLICA_PORT"]?.trim() || DatabasePort.toString(),
+);
+
+export const DatabaseReadReplicaUsername: string =
+  process.env["DATABASE_READ_REPLICA_USERNAME"]?.trim() || DatabaseUsername;
+
+export const DatabaseReadReplicaPassword: string =
+  process.env["DATABASE_READ_REPLICA_PASSWORD"] || DatabasePassword;
+
 export const DatabaseSslCa: string | undefined =
   process.env["DATABASE_SSL_CA"] || undefined;
 
@@ -811,11 +835,201 @@ export function getCacheEnvVar(suffix: string): string | undefined {
  * party compose files, where the Service has been called `redis` for years.
  * Compose is unaffected either way: its valkey service answers to `redis` too.
  */
+export interface RedisSentinelEndpoint {
+  host: string;
+  port: number;
+}
+
+const DEFAULT_REDIS_SENTINEL_PORT: number = 26379;
+
+/*
+ * Parses a comma-separated Sentinel list (e.g.
+ * "sentinel-0.valkey:26379,sentinel-1.valkey:26379" or "[::1]:26379") into
+ * ioredis Sentinel endpoint objects. Invalid/blank entries are ignored so a
+ * trailing comma never breaks boot.
+ */
+export function parseRedisSentinels(
+  raw: string | undefined,
+): Array<RedisSentinelEndpoint> {
+  if (!raw || !raw.trim()) {
+    return [];
+  }
+
+  const endpoints: Array<RedisSentinelEndpoint> = [];
+
+  for (const part of raw.split(",")) {
+    const trimmed: string = part.trim();
+
+    if (!trimmed) {
+      continue;
+    }
+
+    let host: string = trimmed;
+    let port: number = DEFAULT_REDIS_SENTINEL_PORT;
+
+    if (trimmed.startsWith("[")) {
+      // IPv6 literal: [host]:port or [host]
+      const closingBracket: number = trimmed.indexOf("]");
+
+      if (closingBracket === -1) {
+        continue;
+      }
+
+      host = trimmed.slice(1, closingBracket).trim();
+      const rest: string = trimmed.slice(closingBracket + 1).trim();
+
+      if (rest.startsWith(":")) {
+        const parsedPort: number = Number(rest.slice(1));
+
+        if (
+          Number.isInteger(parsedPort) &&
+          parsedPort > 0 &&
+          parsedPort <= 65535
+        ) {
+          port = parsedPort;
+        }
+      }
+    } else {
+      const lastColon: number = trimmed.lastIndexOf(":");
+
+      if (lastColon > 0 && trimmed.indexOf(":") === lastColon) {
+        host = trimmed.slice(0, lastColon).trim();
+        const parsedPort: number = Number(trimmed.slice(lastColon + 1).trim());
+
+        if (
+          Number.isInteger(parsedPort) &&
+          parsedPort > 0 &&
+          parsedPort <= 65535
+        ) {
+          port = parsedPort;
+        }
+      }
+    }
+
+    if (host) {
+      endpoints.push({ host, port });
+    }
+  }
+
+  return endpoints;
+}
+
+const parsePositiveCacheInt: (suffix: string, fallback: number) => number = (
+  suffix: string,
+  fallback: number,
+): number => {
+  const rawValue: string | undefined = getCacheEnvVar(suffix);
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return fallback;
+  }
+
+  const parsedValue: number = Number(rawValue.trim());
+
+  if (
+    !Number.isFinite(parsedValue) ||
+    !Number.isInteger(parsedValue) ||
+    parsedValue <= 0
+  ) {
+    return fallback;
+  }
+
+  return parsedValue;
+};
+
+const parseNonNegativeCacheInt: (suffix: string, fallback: number) => number = (
+  suffix: string,
+  fallback: number,
+): number => {
+  const rawValue: string | undefined = getCacheEnvVar(suffix);
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return fallback;
+  }
+
+  const parsedValue: number = Number(rawValue.trim());
+
+  if (
+    !Number.isFinite(parsedValue) ||
+    !Number.isInteger(parsedValue) ||
+    parsedValue < 0
+  ) {
+    return fallback;
+  }
+
+  return parsedValue;
+};
+
 export const RedisHostname: string = getCacheEnvVar("HOST") || "redis";
 export const RedisPort: Port = new Port(getCacheEnvVar("PORT") || "6379");
 export const RedisDb: number = Number(getCacheEnvVar("DB")) || 0;
 export const RedisUsername: string = getCacheEnvVar("USERNAME") || "default";
 export const RedisPassword: string = getCacheEnvVar("PASSWORD") || "password";
+
+export const RedisSentinels: Array<RedisSentinelEndpoint> = parseRedisSentinels(
+  getCacheEnvVar("SENTINELS"),
+);
+export const RedisSentinelName: string | undefined =
+  getCacheEnvVar("SENTINEL_NAME")?.trim() || undefined;
+export const RedisSentinelUsername: string | undefined =
+  getCacheEnvVar("SENTINEL_USERNAME") || undefined;
+export const RedisSentinelPassword: string | undefined =
+  getCacheEnvVar("SENTINEL_PASSWORD") || undefined;
+
+/*
+ * Explicit connection and command timeouts protect API and worker pods from
+ * stalling indefinitely when a Valkey node stalls or drops packets during a
+ * failover. `RedisCommandTimeoutMs` is only applied to non-blocking clients
+ * (never to BullMQ blocking worker connections). Set to 0 to disable.
+ */
+export const RedisConnectTimeoutMs: number = parsePositiveCacheInt(
+  "CONNECT_TIMEOUT_MS",
+  10_000,
+);
+export const RedisCommandTimeoutMs: number = parseNonNegativeCacheInt(
+  "COMMAND_TIMEOUT_MS",
+  10_000,
+);
+
+/*
+ * Optional dedicated Valkey/Redis backend for BullMQ queues so high-volume
+ * queue traffic can be isolated from cache, session, and rate-limit traffic.
+ * When unset, BullMQ shares the primary Valkey/Redis connection settings.
+ */
+export const RedisQueueHostname: string | undefined =
+  getCacheEnvVar("QUEUE_HOST")?.trim() || undefined;
+export const RedisQueuePort: Port | undefined = getCacheEnvVar(
+  "QUEUE_PORT",
+)?.trim()
+  ? new Port(getCacheEnvVar("QUEUE_PORT")!.trim())
+  : undefined;
+export const RedisQueueDb: number | undefined = (() => {
+  const raw: string | undefined = getCacheEnvVar("QUEUE_DB")?.trim();
+
+  if (raw === undefined || raw === "") {
+    return undefined;
+  }
+
+  const parsed: number = Number(raw);
+
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    return undefined;
+  }
+
+  return parsed;
+})();
+export const RedisQueueUsername: string | undefined =
+  getCacheEnvVar("QUEUE_USERNAME") || undefined;
+export const RedisQueuePassword: string | undefined =
+  getCacheEnvVar("QUEUE_PASSWORD") || undefined;
+export const RedisQueueSentinels: Array<RedisSentinelEndpoint> =
+  parseRedisSentinels(getCacheEnvVar("QUEUE_SENTINELS"));
+export const RedisQueueSentinelName: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_NAME")?.trim() || undefined;
+export const RedisQueueSentinelUsername: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_USERNAME") || undefined;
+export const RedisQueueSentinelPassword: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_PASSWORD") || undefined;
 
 export const RedisTlsCa: string | undefined = getCacheEnvVar("TLS_CA");
 
@@ -1042,6 +1256,60 @@ export const ClickhouseUsername: string =
 
 export const ClickhousePassword: string =
   process.env["CLICKHOUSE_PASSWORD"] || "password";
+
+/*
+ * Optional dedicated ClickHouse read-replica endpoint for interactive reads
+ * (ClickhouseAppInstance). When CLICKHOUSE_READ_HOST is unset or blank, reads
+ * fall back cleanly to the primary CLICKHOUSE_HOST / PORT / USER / PASSWORD
+ * while ClickhouseIngestInstance and ClickhouseMigrationInstance always stay
+ * on the primary.
+ */
+const clickhouseReadHostRaw: string = (
+  process.env["CLICKHOUSE_READ_HOST"] || ""
+).trim();
+
+export const ClickhouseReadHost: Hostname | null = clickhouseReadHostRaw
+  ? Hostname.fromString(clickhouseReadHostRaw)
+  : null;
+
+export const ClickhouseReadPort: Port = new Port(
+  (process.env["CLICKHOUSE_READ_PORT"] || "").trim() ||
+    ClickhousePort.toString(),
+);
+
+export const ClickhouseReadUsername: string =
+  (
+    process.env["CLICKHOUSE_READ_USERNAME"] ||
+    process.env["CLICKHOUSE_READ_USER"] ||
+    ""
+  ).trim() || ClickhouseUsername;
+
+export const ClickhouseReadPassword: string =
+  process.env["CLICKHOUSE_READ_PASSWORD"] || ClickhousePassword;
+
+const parseOptionalPositiveIntEnv: (envKey: string) => number | undefined = (
+  envKey: string,
+): number | undefined => {
+  const raw: string = (process.env[envKey] || "").trim();
+  if (!raw) {
+    return undefined;
+  }
+  const parsed: number = parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+};
+
+/*
+ * Optional global ClickHouse read-query guardrail ceilings (applied as
+ * safety floors on non-migration reads when set to a positive integer).
+ */
+export const ClickhouseReadMaxBytesToRead: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_BYTES_TO_READ");
+
+export const ClickhouseReadMaxRowsToRead: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_ROWS_TO_READ");
+
+export const ClickhouseReadMaxResultRows: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_RESULT_ROWS");
 
 /*
  * THE DATASTORE PASSWORDS

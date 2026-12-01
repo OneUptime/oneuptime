@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!--
+  Memory bounds and query concurrency tuning for the bundled ClickHouse server.
+
+  - max_concurrent_queries: raised above ClickHouse's default (100) to 10000
+    (matching the Helm built-in StatefulSet and Altinity operator settings) so
+    bursts of dashboard and telemetry queries do not hit
+    TOO_MANY_SIMULTANEOUS_QUERIES.
+  - max_server_memory_usage_to_ram_ratio: cap server memory at 80% of available
+    RAM so ClickHouse leaves 20% headroom for OS page cache and avoids sudden
+    OOM kills under heavy aggregations.
+  - uncompressed_cache_size: disable the 8 GiB default uncompressed cache
+    (pointless for LZ4-compressed telemetry data and wastes gigabytes of RAM).
+  - mark_cache_size / index_mark_cache_size: cap metadata caches at 512 MiB /
+    256 MiB instead of the 5 GiB stock defaults so memory stays predictable at
+    scale.
+  - All tunable limits use ClickHouse's `from_env` + `replace="1"` with inline
+    fallback values, so operators and Compose overlays (low-ram, scale) can
+    override them via environment variables while direct mounts without those
+    env vars keep the defaults below.
+-->
+<clickhouse>
+    <max_concurrent_queries from_env="CLICKHOUSE_MAX_CONCURRENT_QUERIES" replace="1">10000</max_concurrent_queries>
+    <max_server_memory_usage_to_ram_ratio from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO" replace="1">0.8</max_server_memory_usage_to_ram_ratio>
+    <uncompressed_cache_size>0</uncompressed_cache_size>
+    <mark_cache_size from_env="CLICKHOUSE_MARK_CACHE_SIZE" replace="1">536870912</mark_cache_size>
+    <index_mark_cache_size from_env="CLICKHOUSE_INDEX_MARK_CACHE_SIZE" replace="1">268435456</index_mark_cache_size>
+</clickhouse>

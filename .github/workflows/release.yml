@@ -58,6 +58,13 @@ jobs:
       patch: ${{ steps.determine.outputs.patch }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /VERSION
+            /Scripts/Install/SyncPackageVersions.js
+            **/package.json
+            **/package-lock.json
+          sparse-checkout-cone-mode: false
       - name: Check version and verify not already released
         id: determine
         env:
@@ -181,6 +188,8 @@ jobs:
         run: curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: HelmChart/Public
 
       - name: Lint and render the Helm charts
         working-directory: ./HelmChart/Public
@@ -210,18 +219,33 @@ jobs:
   # publish that branch's charts once its e2e passed. It is gated by itself
   # and by push-release-tags, which is gated too
   # (Tests/Ops/ReleaseCriticalPath).
+  #
+  # A chart version OneUptime/helm-chart has is published, and is never
+  # packaged again (#11506): `helm package` stamps every file with the time it
+  # runs and --sign makes another .prov, so a second packaging is other bytes
+  # under the same version, and index.yaml another digest for it, which Flux,
+  # Argo CD and every cache that keeps a chart by its version would not
+  # expect. That second packaging came from re-running a job before this one
+  # after the publish (GitHub re-runs every job after it, read-version's
+  # check of the GitHub release included, as it is not run again), or from a
+  # new run of a version whose GitHub release was not out yet, as 18.0.0 had.
+  # Such a run packages only the charts the repository lacks, and with both
+  # there, pushes nothing (Tests/Ops/HelmChartPublishOnce).
   helm-chart-deploy:
     runs-on: ubuntu-latest
     needs: [generate-build-number, read-version, push-release-tags]
     if: github.ref == 'refs/heads/release'
     env:
         CI_COMMIT_AUTHOR: Continuous Integration
+        VERSION: ${{needs.read-version.outputs.major_minor}}
     steps:
 
       - name: Install Helm
         run: curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: HelmChart/Public
 
       - name:  Build and Package Helm chart
         run: |
@@ -235,11 +259,25 @@ jobs:
           eval `ssh-agent -s`
           ssh-add - <<< '${{ secrets.HELM_CHART_GITHUB_REPO_DEPLOY_KEY }}'
           git clone git@github.com:OneUptime/helm-chart.git
+          # The charts of this version the repository lacks: the only ones
+          # packaged and copied (see the job). One it has stays as it is,
+          # archive, .prov and source.
+          publish=()
+          for chart in oneuptime kubernetes-agent; do
+            if [ -e "helm-chart/${chart}-${VERSION}.tgz" ]; then
+              echo "::notice title=Helm chart published already::OneUptime/helm-chart has ${chart}-${VERSION}.tgz, and a chart version is never packaged again: keeping it as it is."
+            else
+              publish+=("$chart")
+            fi
+          done
+          publishes() { [[ " ${publish[*]} " == *" $1 "* ]]; }
           cd oneuptime/HelmChart/Public
           helm lint oneuptime
           helm template oneuptime --values oneuptime/values.yaml
-          helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
-          echo "OneUptime Helm Chart Package created successfully"
+          if publishes oneuptime; then
+            helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
+            echo "OneUptime Helm Chart Package created successfully"
+          fi
           # chartDefaultsVersion is the version of the chart its values.yaml
           # comes with, so it is stamped with the version the chart is
           # packaged as. The chart's notes compare the two and warn a release
@@ -254,27 +292,59 @@ jobs:
           # throwaway value here; this only proves the templates render.
           helm lint kubernetes-agent --set clusterName=ci-render-check
           helm template kubernetes-agent --values kubernetes-agent/values.yaml --set clusterName=ci-render-check
-          helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg kubernetes-agent --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
-          echo "Kubernetes Agent Helm Chart Package created successfully"
+          if publishes kubernetes-agent; then
+            helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg kubernetes-agent --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
+            echo "Kubernetes Agent Helm Chart Package created successfully"
+          fi
           # The stamp is for the package only. The chart's source is copied to
           # the helm-chart repository below with Chart.yaml's own version, and
           # a stamped values.yaml beside it would warn every install from that
           # copy, so put back the repository's, which carries that version.
           git checkout -- kubernetes-agent/values.yaml
+          if [ "${#publish[@]}" -eq 0 ]; then
+            echo "OneUptime/helm-chart has both charts of ${VERSION} already: nothing to publish."
+            exit 0
+          fi
+          # A chart kept as published keeps its source in the repository too:
+          # it is not copied over it.
+          for chart in oneuptime kubernetes-agent; do
+            if ! publishes "$chart"; then
+              rm -rf "./${chart}"
+            fi
+          done
+          # HelmChart/Public/index.yaml is a stale placeholder; remove it before
+          # copying so cp -r does not overwrite the published index.yaml we
+          # merge into below (#11714).
+          rm -f ./index.yaml
           cd ..
           ls
           echo "Copying the package to helm-chart repo"
-          rm -rf ../../helm-chart/oneuptime
-          rm -rf ../../helm-chart/kubernetes-agent
+          for chart in "${publish[@]}"; do
+            rm -rf "../../helm-chart/${chart}"
+          done
           cp -r ./Public/* ../../helm-chart
           echo "Package copied successfully"
+          # Index only the chart archives this run packaged, merged into the
+          # existing index.yaml, so every earlier chart version keeps its
+          # original created timestamp (#11714).
+          index_dir="$(mktemp -d)"
+          trap 'rm -rf "$index_dir"' EXIT
+          for chart in "${publish[@]}"; do
+            cp "./Public/${chart}-${VERSION}.tgz" "$index_dir/"
+          done
           cd .. && cd .. && cd helm-chart
           echo "Updating helm-chart repo"
           git config --global user.name "${{ env.CI_COMMIT_AUTHOR }}"
           git config --global user.email "hello@oneuptime.com"
           echo "Git config set successfully"
           echo "Adding the package to helm-chart repo"
-          helm repo index .
+          if [ -f index.yaml ]; then
+            helm repo index "$index_dir" --merge index.yaml
+          else
+            helm repo index "$index_dir"
+          fi
+          mv "$index_dir/index.yaml" ./index.yaml
+          rm -rf "$index_dir"
           git add -A
           git commit -m "Helm Chart Release ${{needs.read-version.outputs.major_minor}}"
           git push origin master
@@ -341,38 +411,6 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  nginx-docker-image-merge:
-    needs: [nginx-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image nginx \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-
   e2e-docker-image-build:
     needs: [read-version]
     strategy:
@@ -423,38 +461,6 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  e2e-docker-image-merge:
-    needs: [e2e-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image e2e \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-
   home-docker-image-build:
     needs: [read-version]
     strategy:
@@ -503,19 +509,42 @@ jobs:
 
       - name: Build and push
         run: |
+          set -euo pipefail
+          ARCH="${{ matrix.platform }}"
+          ARCH="${ARCH#linux/}"
+          BLOG_HEAD_SHA="$(git ls-remote https://github.com/oneuptime/blog.git HEAD | awk '{print $1}')"
+          if [[ -z "$BLOG_HEAD_SHA" ]]; then
+            BLOG_HEAD_SHA="${{ github.sha }}"
+          fi
+          echo "Resolved blog HEAD SHA: ${BLOG_HEAD_SHA}"
+
+          EXTRA_ARGS=(
+            --cache-ref "ghcr.io/oneuptime/home:buildcache-${ARCH}"
+            --build-arg "BLOG_HEAD_SHA=${BLOG_HEAD_SHA}"
+          )
+          if docker buildx imagetools inspect "ghcr.io/oneuptime/home:release" >/dev/null 2>&1; then
+            echo "Seeding blog clone from ghcr.io/oneuptime/home:release"
+            EXTRA_ARGS+=(--build-context "blog-seed=docker-image://ghcr.io/oneuptime/home:release")
+          else
+            echo "No existing ghcr.io/oneuptime/home:release image found; blog stage will perform a full clone"
+          fi
+
           bash ./Scripts/GHA/build_docker_images.sh \
             --image home \
             --version "${{needs.read-version.outputs.major_minor}}" \
             --dockerfile ./packages/Home/Dockerfile \
             --context . \
             --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}"
+            --git-sha "${{ github.sha }}" \
+            "${EXTRA_ARGS[@]}"
 
   home-docker-image-merge:
     needs: [home-docker-image-build, read-version]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -593,38 +622,6 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  test-server-docker-image-merge:
-    needs: [test-server-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image test-server \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-
   test-docker-image-build:
     needs: [read-version]
     strategy:
@@ -674,38 +671,6 @@ jobs:
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
-
-  test-docker-image-merge:
-    needs: [test-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image test \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
 
   probe-docker-image-build:
     needs: [read-version]
@@ -757,38 +722,6 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  probe-docker-image-merge:
-    needs: [probe-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image probe \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-
   runner-docker-image-build:
     needs: [read-version]
     strategy:
@@ -839,40 +772,11 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  runner-docker-image-merge:
-    needs: [runner-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image runner \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-
+  # The four standalone release-tagged agent builds wait for the fast
+  # test-docker-image-build (~2m) so they do not flood the 20-runner org limit
+  # at minute 0 and delay the critical-path app and home builds.
   docker-agent-docker-image-build:
-    needs: [generate-build-number, read-version]
+    needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
     # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
     if: github.ref == 'refs/heads/release'
@@ -926,40 +830,8 @@ jobs:
             --extra-tags release \
             --extra-enterprise-tags enterprise-release
 
-  docker-agent-docker-image-merge:
-    needs: [docker-agent-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image docker-agent \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
-
   podman-agent-docker-image-build:
-    needs: [generate-build-number, read-version]
+    needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
     # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
     if: github.ref == 'refs/heads/release'
@@ -1013,40 +885,8 @@ jobs:
             --extra-tags release \
             --extra-enterprise-tags enterprise-release
 
-  podman-agent-docker-image-merge:
-    needs: [podman-agent-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image podman-agent \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
-
   kubernetes-log-tailer-docker-image-build:
-    needs: [generate-build-number, read-version]
+    needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
     # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
     if: github.ref == 'refs/heads/release'
@@ -1100,40 +940,8 @@ jobs:
             --extra-tags release \
             --extra-enterprise-tags enterprise-release
 
-  kubernetes-log-tailer-docker-image-merge:
-    needs: [kubernetes-log-tailer-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image kubernetes-log-tailer \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
-
   kubernetes-cost-agent-docker-image-build:
-    needs: [generate-build-number, read-version]
+    needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
     # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
     if: github.ref == 'refs/heads/release'
@@ -1186,38 +994,6 @@ jobs:
             --git-sha "${{ github.sha }}" \
             --extra-tags release \
             --extra-enterprise-tags enterprise-release
-
-  kubernetes-cost-agent-docker-image-merge:
-    needs: [kubernetes-cost-agent-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image kubernetes-cost-agent \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
 
   # The Kubernetes AI agent is tagged like the Runner, not like the two
   # Kubernetes agents above: build and merge publish only <version> and
@@ -1275,38 +1051,6 @@ jobs:
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
-
-  kubernetes-ai-agent-docker-image-merge:
-    needs: [kubernetes-ai-agent-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image kubernetes-ai-agent \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
 
   # The resource AI agent is tagged like the Kubernetes AI agent above (the
   # Runner's pattern): build and merge publish only <version> and
@@ -1367,38 +1111,6 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  resource-ai-agent-docker-image-merge:
-    needs: [resource-ai-agent-docker-image-build, read-version]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # This job only runs `docker buildx imagetools`, which manipulates
-          # registry manifests directly and needs no buildkit container. The
-          # default docker driver skips booting moby/buildkit (a Docker Hub
-          # image pull that intermittently times out — the "booting buildkit"
-          # failure that broke *-docker-image-merge on master).
-          driver: docker
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Merge multi-arch manifests
-        run: |
-          VERSION="${{needs.read-version.outputs.major_minor}}"
-          SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image resource-ai-agent \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-
   app-docker-image-build:
     needs: [read-version]
     strategy:
@@ -1449,11 +1161,28 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  app-docker-image-merge:
-    needs: [app-docker-image-build, read-version]
+  # Consolidates the 9 non-home core image merges into one job that runs
+  # merge_docker_manifests.sh in parallel, eliminating 8 runner-queue slots and
+  # 8 full repo checkouts. home-docker-image-merge stays separate so
+  # generate-sboms does not wait on the slower home build.
+  merge-core-docker-images:
+    name: Merge core multi-arch manifests
+    needs:
+      - read-version
+      - nginx-docker-image-build
+      - e2e-docker-image-build
+      - test-server-docker-image-build
+      - test-docker-image-build
+      - probe-docker-image-build
+      - runner-docker-image-build
+      - kubernetes-ai-agent-docker-image-build
+      - resource-ai-agent-docker-image-build
+      - app-docker-image-build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -1475,11 +1204,114 @@ jobs:
 
       - name: Merge multi-arch manifests
         run: |
+          set -uo pipefail
           VERSION="${{needs.read-version.outputs.major_minor}}"
           SANITIZED_VERSION="${VERSION//+/-}"
-          bash ./Scripts/GHA/merge_docker_manifests.sh \
-            --image app \
-            --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          IMAGES=()
+          run_merge() {
+            local image="$1"
+            shift
+            IMAGES+=("$image")
+            (
+              rc=0
+              "$@" > "$WORK_DIR/${image}.log" 2>&1 || rc=$?
+              printf '%s\n' "$rc" > "$WORK_DIR/${image}.rc"
+            ) &
+          }
+          run_merge nginx bash ./Scripts/GHA/merge_docker_manifests.sh --image nginx --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge e2e bash ./Scripts/GHA/merge_docker_manifests.sh --image e2e --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge test-server bash ./Scripts/GHA/merge_docker_manifests.sh --image test-server --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge test bash ./Scripts/GHA/merge_docker_manifests.sh --image test --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge probe bash ./Scripts/GHA/merge_docker_manifests.sh --image probe --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge runner bash ./Scripts/GHA/merge_docker_manifests.sh --image runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge kubernetes-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge resource-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image resource-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge app bash ./Scripts/GHA/merge_docker_manifests.sh --image app --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          wait
+          failed=()
+          for image in "${IMAGES[@]}"; do
+            echo "::group::${image}"
+            cat "$WORK_DIR/${image}.log" 2>/dev/null || true
+            echo "::endgroup::"
+            rc="$(cat "$WORK_DIR/${image}.rc" 2>/dev/null || echo 1)"
+            if (( rc != 0 )); then
+              failed+=("$image")
+            fi
+          done
+          if (( ${#failed[@]} > 0 )); then
+            echo "::error title=Manifest merge failed::${failed[*]}"
+            exit 1
+          fi
+
+  # Consolidates the 4 standalone release-tagged agent merges into one job.
+  # Runs only on `release` because these merges move their `release` tags.
+  merge-agent-docker-images:
+    name: Merge standalone agent multi-arch manifests
+    needs:
+      - read-version
+      - docker-agent-docker-image-build
+      - podman-agent-docker-image-build
+      - kubernetes-log-tailer-docker-image-build
+      - kubernetes-cost-agent-docker-image-build
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Scripts/GHA
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+
+      - name: Login to GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+
+      - name: Merge multi-arch manifests
+        run: |
+          set -uo pipefail
+          VERSION="${{needs.read-version.outputs.major_minor}}"
+          SANITIZED_VERSION="${VERSION//+/-}"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          IMAGES=()
+          run_merge() {
+            local image="$1"
+            shift
+            IMAGES+=("$image")
+            (
+              rc=0
+              "$@" > "$WORK_DIR/${image}.log" 2>&1 || rc=$?
+              printf '%s\n' "$rc" > "$WORK_DIR/${image}.rc"
+            ) &
+          }
+          run_merge docker-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image docker-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
+          run_merge podman-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image podman-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
+          run_merge kubernetes-log-tailer bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-log-tailer --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
+          run_merge kubernetes-cost-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-cost-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
+          wait
+          failed=()
+          for image in "${IMAGES[@]}"; do
+            echo "::group::${image}"
+            cat "$WORK_DIR/${image}.log" 2>/dev/null || true
+            echo "::endgroup::"
+            rc="$(cat "$WORK_DIR/${image}.rc" 2>/dev/null || echo 1)"
+            if (( rc != 0 )); then
+              failed+=("$image")
+            fi
+          done
+          if (( ${#failed[@]} > 0 )); then
+            echo "::error title=Manifest merge failed::${failed[*]}"
+            exit 1
+          fi
 
   publish-npm-packages:
     runs-on: ubuntu-latest
@@ -1522,19 +1354,137 @@ jobs:
 
   # ─── Non-Docker jobs (downstream dependencies updated) ───────────────
 
+  # Generates the Terraform provider once at the start of the run and uploads
+  # Terraform/ as an artifact shared by terraform-provider-e2e,
+  # crossplane-provider-e2e, terraform-provider-build, and
+  # publish-terraform-provider (eliminating 3 duplicate 7-8m generations).
+  generate-terraform-provider:
+    name: Generate Terraform provider
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CI_PIPELINE_ID: ${{ github.run_number }}
+      CGO_ENABLED: "0"
+      GOMEMLIMIT: 10GiB
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
+
+      - name: Install root dependencies
+        uses: ./.github/actions/npm-install
+
+      - name: Install Common dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/Common
+
+      - name: Install Script dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Scripts
+
+      - name: Generate Terraform provider
+        run: npm run generate-terraform-provider
+
+      - name: Remove local provider binary before uploading artifact
+        run: rm -f Terraform/terraform-provider-oneuptime/terraform-provider-oneuptime Terraform/terraform-provider-oneuptime/terraform-provider-oneuptime.exe
+
+      - name: Upload generated Terraform provider
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-provider-generated-${{ github.run_id }}
+          path: Terraform/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # Cross-compiles the 19 Terraform provider release targets in 4 parallel
+  # shards while terraform-provider-e2e runs, so publish-terraform-provider
+  # only vets, tests, verifies, checksums, signs, and publishes (~3m instead
+  # of ~68m). Never publishes anything itself.
+  terraform-provider-build:
+    name: Build Terraform provider (shard ${{ matrix.shard }}/4)
+    needs: [read-version, generate-terraform-provider]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: "0"
+      GOMEMLIMIT: 10GiB
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            targets: linux_amd64,linux_arm64,linux_386,linux_arm,solaris_amd64
+          - shard: 2
+            targets: darwin_amd64,darwin_arm64,windows_amd64,windows_arm64,windows_386
+          - shard: 3
+            targets: windows_arm,freebsd_amd64,freebsd_arm64,freebsd_386,freebsd_arm
+          - shard: 4
+            targets: openbsd_amd64,openbsd_arm64,openbsd_386,openbsd_arm
+    steps:
+      - name: Checkout build scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/actions/setup-release-toolchain
+            Scripts/Release
+            Scripts/TerraformProvider
+
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
+
+      - name: Download generated Terraform provider
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-provider-generated-${{ github.run_id }}
+          path: Terraform
+
+      - name: Build Terraform provider shard
+        run: |
+          bash ./Scripts/TerraformProvider/build-release-shard.sh \
+            --version "${{ needs.read-version.outputs.major_minor }}" \
+            --targets "${{ matrix.targets }}" \
+            --provider-dir Terraform/terraform-provider-oneuptime \
+            --output-dir "${{ runner.temp }}/tf-zips" \
+            --parallelism 2
+
+      - name: Upload built shard archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-provider-zips-${{ github.run_id }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/tf-zips/*.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
   # Gate: the provider must pass the full Terraform e2e suite before anything
   # is published to the public provider repo / Terraform Registry.
   terraform-provider-e2e:
+    needs: [generate-terraform-provider]
     uses: ./.github/workflows/terraform-provider-e2e.yml
     # A concurrency group of this run's own, so no other release run cancels
     # this release's suite (see the workflow's concurrency).
     with:
       release_run_id: ${{ github.run_id }}
+      provider_artifact: terraform-provider-generated-${{ github.run_id }}
     secrets: inherit
 
   publish-terraform-provider:
     runs-on: ubuntu-latest
-    needs: [generate-build-number, read-version, terraform-provider-e2e]
+    needs: [generate-build-number, read-version, generate-terraform-provider, terraform-provider-e2e, terraform-provider-build]
     # Publishes the provider, so it runs only for `release`, as every job that
     # publishes does (Tests/Ops/ReleaseCriticalPath).
     if: github.ref == 'refs/heads/release'
@@ -1549,8 +1499,9 @@ jobs:
       cancel-in-progress: false
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
-      # Go's soft memory limit, for every compile of the provider here: the
-      # generation, go vet and go test, and GoReleaser's 19 cross-compiles.
+      CGO_ENABLED: "0"
+      # Go's soft memory limit, for every compile of the provider here: go vet,
+      # go test, and fallback GoReleaser builds in heal mode.
       # A guard rail: as one package, one compile of the provider alone took
       # ~15 GB of the runner's 16 without it; split into packages, a compile
       # holds under 1 GiB (Scripts/TerraformProvider/Core/GoCommand.ts).
@@ -1564,30 +1515,24 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/actions/setup-release-toolchain
+            Scripts/Release
+            Scripts/TerraformProvider
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '26'
-          cache: 'npm'
 
-      # No Go cache: setup-go keys it on a go.sum the repository does not have
-      # at its root, so it restored nothing (terraform-provider-generation.yml
-      # says more).
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: 'stable'
-          cache: false
-
-      - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@v6.1.0
-        with:
-          install-only: true
-          # Pin to the latest GoReleaser v2.x. Without this the action installs
-          # whatever is newest, so a future v3 (with renamed flags/config) could
-          # silently break this release job with no code change on our side.
-          version: '~> v2'
+      # Go and GoReleaser at the exact versions every release build uses
+      # (.github/actions/setup-release-toolchain/versions.env), so the
+      # provider built again from its tag weeks later is the same zips
+      # (#11464). `go-version: stable` and `~> v2` moved. The release's notes
+      # name them (publish-terraform-provider.sh).
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
 
       - name: Determine version
         id: version
@@ -1596,20 +1541,18 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Publishing Terraform provider version: $VERSION"
 
-      # The publish script generates the provider through the root's ts-node,
-      # against Common's sources: it needs all three.
-      - name: Install root dependencies
-        uses: ./.github/actions/npm-install
-
-      - name: Install Common dependencies
-        uses: ./.github/actions/npm-install
+      - name: Download pre-generated Terraform provider
+        uses: actions/download-artifact@v4
         with:
-          working-directory: packages/Common
+          name: terraform-provider-generated-${{ github.run_id }}
+          path: Terraform
 
-      - name: Install Script dependencies
-        uses: ./.github/actions/npm-install
+      - name: Download prebuilt Terraform provider archives
+        uses: actions/download-artifact@v4
         with:
-          working-directory: Scripts
+          pattern: terraform-provider-zips-${{ github.run_id }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/tf-zips
 
       - name: Import GPG key
         run: |
@@ -1641,12 +1584,10 @@ jobs:
           gpg --export-secret-keys > ~/.gnupg/secring.gpg
           echo "GPG key imported and verified"
 
-      # The script generates the provider, then vets and tests the tree it
-      # publishes, and builds and signs every asset, all before it pushes
-      # anything (Scripts/TerraformProvider/publish-terraform-provider.sh), so
-      # a broken generation stops it there. The job used to generate, vet and
-      # test once more first, the same work twice
-      # (Tests/Ops/TerraformProviderPublishOnce.test.js).
+      # The script syncs the pre-generated provider, vets and tests the tree it
+      # publishes, verifies/checksums/signs the sharded release archives (or
+      # builds from the remote tag in heal mode), all before pushing anything
+      # (Scripts/TerraformProvider/publish-terraform-provider.sh).
       #
       # It makes the release a draft, uploads every asset to it, checks them
       # against what it built, and only then publishes it, with notes of its
@@ -1654,8 +1595,8 @@ jobs:
       # this job's summary too. GITHUB_SHA, the commit this run built, is the
       # OneUptime commit the provider's commit names, and the notes read
       # OneUptime's pull requests up to it.
-      - name: Generate and publish Terraform provider
-        run: npm run publish-terraform-provider -- --version "${{ steps.version.outputs.version }}" --github-token "${{ secrets.SIMLARSEN_GITHUB_PAT }}" --github-repo-deploy-key "${{ secrets.TERRAFORM_PROVIDER_GITHUB_REPO_DEPLOY_KEY }}"
+      - name: Publish Terraform provider
+        run: npm run publish-terraform-provider -- --version "${{ steps.version.outputs.version }}" --prebuilt-provider-dir Terraform/terraform-provider-oneuptime --prebuilt-zips-dir "${{ runner.temp }}/tf-zips" --github-token "${{ secrets.SIMLARSEN_GITHUB_PAT }}" --github-repo-deploy-key "${{ secrets.TERRAFORM_PROVIDER_GITHUB_REPO_DEPLOY_KEY }}"
 
   # What registry.terraform.io read for the version just published, against
   # what its release serves, as terraform init checks it, for every platform;
@@ -1676,19 +1617,33 @@ jobs:
 
   # Gate: the Crossplane provider's package must pass its e2e suite (installed
   # by Crossplane in a kind cluster, managing a running OneUptime) before it is
-  # published.
+  # published. On `release`, it also builds the arm64 package while the Go
+  # build cache is warm and uploads both .xpkg packages for
+  # publish-crossplane-provider.
   crossplane-provider-e2e:
+    needs: [generate-terraform-provider]
     uses: ./.github/workflows/crossplane-provider.yml
     # A concurrency group of this run's own, so no other release run cancels
     # this release's suite (see the workflow's concurrency).
     with:
       release_run_id: ${{ github.run_id }}-crossplane
+      provider_artifact: terraform-provider-generated-${{ github.run_id }}
+      upload_packages: true
     secrets: inherit
 
   # The Crossplane provider's package, for amd64 and arm64, as
   # provider-oneuptime:v<version> on GHCR and Docker Hub, signed keyless by
-  # digest as the release's images are. It is made from the Terraform provider
-  # this run generates, so it never differs from the one it wraps.
+  # digest as the release's images are. It verifies and publishes the exact
+  # packages built and E2E-tested in crossplane-provider-e2e (which used the
+  # same generated Terraform provider artifact from generate-terraform-provider).
+  #
+  # A version a registry has is never pushed again (#11506): a job re-run
+  # after the publish, or a new run of the version, built the packages again,
+  # and pushed other bytes under the tag Crossplane had resolved to a digest
+  # (18.0.0's second run replaced sha256:35cd1e05... with sha256:de333107...).
+  # publish-package.sh asks each registry first, and copies a published
+  # package to a registry that lacks it, so both hold the same one
+  # (Tests/Ops/CrossplanePackagePublishOnce).
   publish-crossplane-provider:
     runs-on: ubuntu-latest
     needs: [read-version, crossplane-provider-e2e]
@@ -1697,12 +1652,6 @@ jobs:
     if: github.ref == 'refs/heads/release'
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
-      # Go's soft memory limit: both generations, the test and both
-      # platforms' builds compile the Terraform provider. A guard rail: as
-      # one package, one compile of it alone took ~15 GB of the runner's 16
-      # without it; split into packages, a compile holds under 1 GiB
-      # (Scripts/TerraformProvider/Core/GoCommand.ts).
-      GOMEMLIMIT: 10GiB
     permissions:
       contents: read
       packages: write  # For pushing the package to GHCR
@@ -1710,53 +1659,20 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
         with:
-          node-version: '26'
-          cache: 'npm'
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: 'stable'
-          cache: false
+          sparse-checkout: |
+            .github/actions/setup-crossplane-tools
+            Scripts/CrossplaneProvider
+            Scripts/GHA
 
       - name: Set up the Crossplane tools
         uses: ./.github/actions/setup-crossplane-tools
 
-      # Generation runs both generators through the root's ts-node, against
-      # Common's sources: it needs all three.
-      - name: Install root dependencies
-        uses: ./.github/actions/npm-install
-
-      - name: Install Common dependencies
-        uses: ./.github/actions/npm-install
+      - name: Download built Crossplane packages
+        uses: actions/download-artifact@v4
         with:
-          working-directory: packages/Common
-
-      - name: Install Script dependencies
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: Scripts
-
-      - name: Generate Terraform provider
-        run: npm run generate-terraform-provider
-
-      - name: Generate Crossplane provider
-        run: npm run generate-crossplane-provider
-
-      # Defense in depth, as for the Terraform provider: a broken generation
-      # fails here, before anything is pushed.
-      - name: Test generated Crossplane provider
-        working-directory: ./Crossplane/provider-oneuptime
-        run: go test ./...
-
-      - name: Build the provider's packages
-        run: |
-          bash ./Scripts/CrossplaneProvider/build-package.sh \
-            --version "${{needs.read-version.outputs.major_minor}}"
+          name: crossplane-provider-packages-${{ github.run_id }}-crossplane
+          path: Crossplane/packages
 
       - name: Login to Docker Hub
         run: |
@@ -1851,16 +1767,8 @@ jobs:
       - generate-build-number
       - publish-npm-packages
       - docs-screens
-      - nginx-docker-image-merge
-      - e2e-docker-image-merge
+      - merge-core-docker-images
       - home-docker-image-merge
-      - test-server-docker-image-merge
-      - test-docker-image-merge
-      - probe-docker-image-merge
-      - runner-docker-image-merge
-      - kubernetes-ai-agent-docker-image-merge
-      - resource-ai-agent-docker-image-merge
-      - app-docker-image-merge
       - test-e2e-release-saas
       - test-e2e-release-self-hosted
       - test-e2e-release-enterprise
@@ -1887,6 +1795,8 @@ jobs:
       # Needed for ./Scripts/GHA/docker_login.sh below — without a checkout the
       # login step fails with "No such file or directory" (exit 127).
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -1932,24 +1842,45 @@ jobs:
             echo "::error title=Release tags not moved::RELEASE_TAG_IMAGES names no image"
             exit 1
           fi
+          CONCURRENCY="${PUSH_TAGS_CONCURRENCY:-8}"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          active=0
+          for image in $RELEASE_TAG_IMAGES; do
+            (
+              rc=0
+              if retry_with_backoff "release tags for ${image}" \
+                  docker buildx imagetools create \
+                  --tag "oneuptime/${image}:release" \
+                  --tag "ghcr.io/oneuptime/${image}:release" \
+                  "ghcr.io/oneuptime/${image}:${VERSION}" \
+                && retry_with_backoff "enterprise-release tags for ${image}" \
+                  docker buildx imagetools create \
+                  --tag "oneuptime/${image}:enterprise-release" \
+                  --tag "ghcr.io/oneuptime/${image}:enterprise-release" \
+                  "ghcr.io/oneuptime/${image}:enterprise-${VERSION}"; then
+                echo "Moved ${image}'s release and enterprise-release tags to ${VERSION}"
+              else
+                rc=1
+              fi
+              printf '%s\n' "$rc" > "$WORK_DIR/${image}.rc"
+            ) > "$WORK_DIR/${image}.log" 2>&1 &
+            active=$(( active + 1 ))
+            if (( active >= CONCURRENCY )); then
+              wait -n || true
+              active=$(( active - 1 ))
+            fi
+          done
+          wait
           failed=()
           for image in $RELEASE_TAG_IMAGES; do
             echo "::group::${image}"
-            if retry_with_backoff "release tags for ${image}" \
-                docker buildx imagetools create \
-                --tag "oneuptime/${image}:release" \
-                --tag "ghcr.io/oneuptime/${image}:release" \
-                "ghcr.io/oneuptime/${image}:${VERSION}" \
-              && retry_with_backoff "enterprise-release tags for ${image}" \
-                docker buildx imagetools create \
-                --tag "oneuptime/${image}:enterprise-release" \
-                --tag "ghcr.io/oneuptime/${image}:enterprise-release" \
-                "ghcr.io/oneuptime/${image}:enterprise-${VERSION}"; then
-              echo "Moved ${image}'s release and enterprise-release tags to ${VERSION}"
-            else
+            cat "$WORK_DIR/${image}.log" 2>/dev/null || true
+            echo "::endgroup::"
+            rc="$(cat "$WORK_DIR/${image}.rc" 2>/dev/null || echo 1)"
+            if (( rc != 0 )); then
               failed+=("${image}")
             fi
-            echo "::endgroup::"
           done
           if ((${#failed[@]} > 0)); then
             echo "::error title=Release tags not moved::${failed[*]}"
@@ -1976,10 +1907,7 @@ jobs:
     needs:
       - read-version
       - push-release-tags
-      - docker-agent-docker-image-merge
-      - kubernetes-cost-agent-docker-image-merge
-      - kubernetes-log-tailer-docker-image-merge
-      - podman-agent-docker-image-merge
+      - merge-agent-docker-images
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/release'
     permissions:
@@ -1988,6 +1916,10 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            Scripts/GHA
+            .github/workflows
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -2037,7 +1969,7 @@ jobs:
   # (Tests/Ops/ReleaseE2eImages.test.js).
   test-e2e-release-saas:
     runs-on: ubuntu-latest
-    needs: [app-docker-image-build, home-docker-image-build, probe-docker-image-build, runner-docker-image-build, test-docker-image-build, test-server-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
+    needs: [app-docker-image-build, home-docker-image-build, probe-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
     # Above the suite's own 90-minute globalTimeout, so a hang still reports.
     timeout-minutes: 120
     # One shard of the default suite per job (E2E_SHARD), as in
@@ -2049,11 +1981,21 @@ jobs:
       # Every shard reports its own tests, whatever happens to the others.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/actions/free-disk-space
+            .github/actions/setup-gomplate
+            Clickhouse
+            Scripts/GHA
+            Scripts/Install
+            Tests/Scripts
+            packages/E2E
+            packages/Probe
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -2159,6 +2101,15 @@ jobs:
           # so `docker compose` interpolates ${KEY} straight from the process
           # env and does not depend on the config.env round-trip.
           echo "${KEY}=true" >> "$GITHUB_ENV"
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if [ -f config.env ] && grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together: the App image the check
       # below inspects, the rest of the stack, and the e2e image. compose pulls
       # them in parallel; the check's own `docker pull` then finds the App
@@ -2253,8 +2204,10 @@ jobs:
 
   test-e2e-release-self-hosted:
     runs-on: ubuntu-latest
-    # After all the jobs runs
-    needs: [app-docker-image-build, home-docker-image-build, probe-docker-image-build, runner-docker-image-build, test-docker-image-build, test-server-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
+    # Only the images docker-compose.yml + docker-compose.e2e.yml actually boot
+    # (no home, test, or test-server), so self-hosted starts ~20m earlier once
+    # app finishes instead of waiting on the slower home build.
+    needs: [app-docker-image-build, probe-docker-image-build, runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
     # Above the suite's own 90-minute globalTimeout, so a hang still reports.
     timeout-minutes: 120
     # One shard of the default suite per job (E2E_SHARD), as in
@@ -2271,6 +2224,16 @@ jobs:
       CI_PIPELINE_ID: ${{github.run_number}}
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/actions/free-disk-space
+            .github/actions/setup-gomplate
+            Clickhouse
+            Scripts/GHA
+            Scripts/Install
+            Tests/Scripts
+            packages/E2E
+            packages/Probe
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -2305,6 +2268,15 @@ jobs:
           else
             echo "APP_TAG=${SANITIZED_VERSION}" > config.env
           fi
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together: the App image the check
       # below inspects, the rest of the stack, and the e2e image. compose pulls
       # them in parallel; the check's own `docker pull` then finds the App
@@ -2401,13 +2373,24 @@ jobs:
   # release / enterprise-release.
   test-e2e-release-enterprise:
     runs-on: ubuntu-latest
-    # After all the jobs runs
-    needs: [app-docker-image-build, home-docker-image-build, probe-docker-image-build, runner-docker-image-build, test-docker-image-build, test-server-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
+    # Only the images docker-compose.yml + docker-compose.e2e.yml actually boot
+    # (no home, test, or test-server), matching test-e2e-release-self-hosted.
+    needs: [app-docker-image-build, probe-docker-image-build, runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
     timeout-minutes: 90
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/actions/free-disk-space
+            .github/actions/setup-gomplate
+            Clickhouse
+            Scripts/GHA
+            Scripts/Install
+            Tests/Scripts
+            packages/E2E
+            packages/Probe
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -2467,6 +2450,15 @@ jobs:
           # so `docker compose` interpolates ${KEY} straight from the process
           # env and does not depend on the config.env round-trip.
           echo "${KEY}=true" >> "$GITHUB_ENV"
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if [ -f config.env ] && grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together; see the same step in
       # test-e2e-release-saas.
       - name: Pull the stack's images and the e2e image
@@ -2658,6 +2650,13 @@ jobs:
     permissions:
       contents: write
       pull-requests: read
+    # The release this run fills and publishes, by its id: its own draft, or
+    # the version's published release, which nothing changes (#11466).
+    # finalize-github-release attaches every file to it, and publishes it, by
+    # this id, never by the tag.
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
+      published: ${{ steps.published.outputs.published }}
     steps:
       - uses: actions/checkout@v4
       - run: echo "${{needs.generate-build-number.outputs.build_number}}"
@@ -2676,17 +2675,69 @@ jobs:
       # the header of Scripts/Release/GenerateReleaseNotes.js says how to write
       # them again once it is published. Tests/Ops/ReleaseNotes.test.js holds
       # all of this.
+      #
+      # The notes name the toolchain the infrastructure agent was built with,
+      # as this commit pins it (.github/actions/setup-release-toolchain, which
+      # infrastructure-agent-build installs and checks), so anyone can build
+      # it again from the tag the same way, and get the same bytes (#11464).
       - name: Write the release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: |
+          TOOLCHAIN="$(node ./Scripts/Release/ReleaseToolchain.js describe --with-syft)" || TOOLCHAIN=""
           node ./Scripts/Release/GenerateReleaseNotes.js \
             --version "$VERSION" \
             --to "$GITHUB_SHA" \
+            --toolchain "$TOOLCHAIN" \
             --output "$RUNNER_TEMP/release-notes.md" \
             --fallback-on-error
           cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # This job run again after the release was published changes nothing on
+      # it (#11466). A new run for a published version, and "Re-run all jobs",
+      # stop at read-version; but re-running a job (or the failed ones) re-runs
+      # every job after it too, this one and finalize-github-release among
+      # them. The release's assets are what the apt and yum indexes, the
+      # Homebrew cask and the winget manifest recorded the SHA-256 of.
+      # ncipollo/release-action's allowUpdates found the published release by
+      # its tag and turned it back into a draft (draft: true), and
+      # finalize-github-release then uploaded the run's files over its assets.
+      # So: a published release is looked for first, by the tag (GitHub
+      # answers a tag with a published release only, never a draft), and when
+      # there is one the draft steps below do not run. updateOnlyUnreleased
+      # holds them to it too, should the version be published between this and
+      # them.
+      - name: Look for this version's published release
+        id: published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -uo pipefail
+          for delay in 0 5 15 30; do
+            sleep "$delay"
+            answer="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" --jq '"\(.id) \(.draft)"' 2>&1)" && status=0 || status=$?
+            if [ "$status" = 0 ]; then
+              read -r id draft <<< "$answer"
+              if [ "$draft" = "false" ] && [[ "$id" =~ ^[0-9]+$ ]]; then
+                echo "published=true" >> "$GITHUB_OUTPUT"
+                echo "id=$id" >> "$GITHUB_OUTPUT"
+                echo "::warning title=$VERSION is published already::Release $id of $VERSION is published, and a published release is never changed: this run makes no draft, and attaches nothing to it. It only checks, in finalize-github-release, that the infrastructure agent it built is the one published."
+                exit 0
+              fi
+              break
+            fi
+            if grep -q "HTTP 404" <<< "$answer"; then
+              break
+            fi
+            echo "Looking for $VERSION's release failed: $answer"
+          done
+          if [ "$status" != 0 ] && ! grep -q "HTTP 404" <<< "$answer"; then
+            echo "::error::Could not tell whether $VERSION is published: $answer"
+            exit 1
+          fi
+          echo "published=false" >> "$GITHUB_OUTPUT"
 
       # ncipollo/release-action makes one REST call and has no retry of its own,
       # so a momentary GitHub API failure reds a release run that has already
@@ -2718,8 +2769,15 @@ jobs:
       # sends `commit` when it updates a draft as well as when it creates
       # one, so a draft an earlier run left behind is corrected too. GitHub
       # can refuse to create the tag there; see finalize-github-release.
+      #
+      # None of them runs for a version that is published already (above),
+      # and updateOnlyUnreleased makes each refuse, rather than update, a
+      # release that is not a draft: without it, allowUpdates turned a
+      # published release back into a draft. When the first is skipped its
+      # outcome is 'skipped', so the other two are as well.
       - name: Create draft release
         id: draft_release_1
+        if: steps.published.outputs.published != 'true'
         continue-on-error: true
         uses: ncipollo/release-action@v1
         with:
@@ -2728,6 +2786,7 @@ jobs:
           artifactErrorsFailBuild: true
           draft: true
           allowUpdates: true
+          updateOnlyUnreleased: true
           prerelease: false
           bodyFile: ${{ runner.temp }}/release-notes.md
 
@@ -2746,6 +2805,7 @@ jobs:
           artifactErrorsFailBuild: true
           draft: true
           allowUpdates: true
+          updateOnlyUnreleased: true
           prerelease: false
           bodyFile: ${{ runner.temp }}/release-notes.md
 
@@ -2754,6 +2814,7 @@ jobs:
         run: sleep 150
 
       - name: Create draft release (final attempt)
+        id: draft_release_3
         if: steps.draft_release_1.outcome == 'failure' && steps.draft_release_2.outcome == 'failure'
         uses: ncipollo/release-action@v1
         with:
@@ -2762,8 +2823,28 @@ jobs:
           artifactErrorsFailBuild: true
           draft: true
           allowUpdates: true
+          updateOnlyUnreleased: true
           prerelease: false
           bodyFile: ${{ runner.temp }}/release-notes.md
+
+      # The release finalize-github-release fills and publishes, by its id:
+      # the draft whichever attempt made, or the published release, which it
+      # only reads.
+      - name: The release this run fills, by its id
+        id: release
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+          PUBLISHED_ID: ${{ steps.published.outputs.id }}
+          DRAFT_ID: ${{ steps.draft_release_1.outputs.id || steps.draft_release_2.outputs.id || steps.draft_release_3.outputs.id }}
+        run: |
+          set -euo pipefail
+          id="${PUBLISHED_ID:-$DRAFT_ID}"
+          if [[ ! "$id" =~ ^[0-9]+$ ]]; then
+            echo "::error::GitHub answered no id for the release of $VERSION (\"$id\"), so finalize-github-release could not name it."
+            exit 1
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "The release of $VERSION this run fills is release $id."
 
   # ─── What the GitHub release carries, built ahead of it ───────────────
   #
@@ -2809,25 +2890,18 @@ jobs:
     if: github.ref == 'refs/heads/release'
     needs:
       - read-version
-      - app-docker-image-merge
-      - docker-agent-docker-image-merge
-      - e2e-docker-image-merge
-      - kubernetes-ai-agent-docker-image-merge
-      - kubernetes-cost-agent-docker-image-merge
-      - kubernetes-log-tailer-docker-image-merge
-      - nginx-docker-image-merge
-      - podman-agent-docker-image-merge
-      - probe-docker-image-merge
-      - resource-ai-agent-docker-image-merge
-      - runner-docker-image-merge
-      - test-docker-image-merge
-      - test-server-docker-image-merge
+      - merge-core-docker-images
+      - merge-agent-docker-images
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            Scripts/GHA
+            .github/workflows
 
       # syft reads the manifest over the registry API using the credentials in
       # ~/.docker/config.json — no image pull, so this job stays small and fast.
@@ -2884,6 +2958,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Scripts/GHA
 
       - name: Download the SBOMs
         uses: actions/download-artifact@v4
@@ -2925,30 +3001,19 @@ jobs:
       - name: Free disk space if the runner is short of it
         uses: ./.github/actions/free-disk-space
 
-      - name: Set up Go
-        uses: actions/setup-go@v4
-
-      - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@v6.1.0
+      # Go, GoReleaser and syft at the exact versions every release build uses
+      # (.github/actions/setup-release-toolchain/versions.env): a second build
+      # of the same commit is then the same bytes, every archive, package,
+      # SBOM and the checksums file (#11466, #11464). It used to take the
+      # runner's own Go, the newest GoReleaser and the newest syft. syft
+      # writes the SBOMs (.goreleaser.yaml's sboms:, and build-msi.sh's).
+      # GoReleaser makes the .deb, .rpm, .apk and Arch packages itself, with
+      # the nfpm it is built with: the `go install nfpm@latest` this job had
+      # installed a program nothing ran.
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
         with:
-          install-only: true
-
-      - name: GoReleaser Version
-        run: goreleaser -v
-
-      # This tool is used to generate .rpm and .deb packages
-      - name: Install NFPM
-        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
-
-      # Required by the sboms: block in InfrastructureAgent/.goreleaser.yaml and
-      # by build-msi.sh. syft is not otherwise present in this job — it is
-      # installed only in generate-sboms — and GoReleaser fails the release if
-      # the SBOM command is missing.
-      - name: Install syft
-        uses: anchore/sbom-action/download-syft@v0
-
-      - name: Show GoReleaser version
-        run: goreleaser -v
+          syft: 'true'
 
       - name: Run GoReleaser
         run: cd agents/InfrastructureAgent && export GORELEASER_CURRENT_TAG=${{needs.read-version.outputs.major_minor}} && goreleaser release --clean --snapshot
@@ -2956,15 +3021,19 @@ jobs:
       - name: Release MSI Images
         run: cd agents/InfrastructureAgent && bash build-msi.sh ${{needs.read-version.outputs.major_minor}}
 
-      # What the release gets: the files at the top of dist/, as the upload of
-      # dist/* always attached them - softprops/action-gh-release skips
-      # directories (GoReleaser's per-target build directories) and, like any
-      # glob, dotfiles.
+      # What the release gets: the agent's files at the top of dist/ - its
+      # archives, packages, MSIs, SBOMs and GoReleaser's checksums file - and
+      # nothing else there. Not GoReleaser's own working files, artifacts.json,
+      # metadata.json and config.yaml, which every release had carried under
+      # those names since the first: they say nothing to anyone installing
+      # the agent, and metadata.json holds the time of the build, so no
+      # second build of a release could be its bytes (#11466).
       - name: Collect the files the release attaches
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/release-infrastructure-agent"
-          find agents/InfrastructureAgent/dist -maxdepth 1 -type f ! -name '.*' \
+          find agents/InfrastructureAgent/dist -maxdepth 1 -type f \
+            \( -name 'oneuptime-infrastructure-agent*' -o -name 'oneuptime_*_checksums.txt' \) \
             -exec cp {} "$RUNNER_TEMP/release-infrastructure-agent/" \;
           ls -l "$RUNNER_TEMP/release-infrastructure-agent"
 
@@ -3010,9 +3079,13 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - uses: gradle/actions/setup-gradle@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+          cache: 'npm'
+          cache-dependency-path: packages/MobileApp/package-lock.json
 
       - name: Install dependencies
         uses: ./.github/actions/npm-install
@@ -3064,6 +3137,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+          cache: 'npm'
+          cache-dependency-path: packages/MobileApp/package-lock.json
 
       - name: Install dependencies
         uses: ./.github/actions/npm-install
@@ -3288,17 +3363,37 @@ jobs:
     permissions:
       contents: write
     steps:
-      # Each artifact is downloaded into release-assets/ in the workspace (this
-      # job checks nothing out, so the directory is its own).
+      # Every file goes to the release draft-github-release made for this
+      # run, by its id (Scripts/Release/AttachReleaseAssets.js), never by the
+      # tag, and never over a published release's (#11466). These steps used
+      # softprops/action-gh-release, which looks a release up by its tag and
+      # finds a published release of it before a draft, and which replaced
+      # the assets of the same names on it. So a release run repeated for a
+      # published version would have uploaded its own build of the
+      # infrastructure agent over the published one, whose SHA-256s the apt
+      # and yum indexes, the Homebrew cask and the winget manifest recorded,
+      # as the Terraform provider's second runs did to it (#11016).
       #
-      # target_commitish, on every attach: softprops/action-gh-release's lookup
-      # by tag skips drafts, so it creates a draft of its own, then switches to
-      # the oldest draft for the tag - draft-github-release's, which it leaves
-      # untouched - and deletes its own. If that switch finds nothing (it reads
-      # the newest 200 releases, three times a second apart), it uploads to the
-      # draft it created and keeps it, and that draft targets the default branch
-      # unless this says otherwise. The publish below could then publish it,
-      # and names the run's commit as well.
+      # When the version is published already (a job re-run after the publish
+      # re-runs this one too, and draft-github-release says so), nothing is
+      # attached. The SBOMs, the reports and the apps stay the ones
+      # published (--when-published skip). The infrastructure agent's
+      # checksums file, every file it lists, and its MSIs and their SBOMs,
+      # which build-msi.sh makes after the checksums file, must be the ones
+      # this run built, byte for byte (--when-published verify-checksums): a
+      # second build of the same commit, with the pinned toolchain, is the
+      # same bytes (#11466, #11504).
+      # Otherwise the job fails, and the publish-infrastructure-agent-* jobs,
+      # which need it, do not publish this run's checksums for files the
+      # release does not hold.
+      #
+      # The checkout is for the scripts, and comes first: it would clear what
+      # the downloads put in the workspace. Each artifact is downloaded into
+      # release-assets/, which the repository does not have.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Scripts/Release
+
       - name: Download the SBOMs
         uses: actions/download-artifact@v4
         with:
@@ -3306,15 +3401,11 @@ jobs:
           path: release-assets/sboms
 
       - name: Attach SBOMs to release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/sboms/*.cdx.json
-          fail_on_unmatched_files: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-          draft: true
-          prerelease: false
-          tag_name: ${{needs.read-version.outputs.major_minor}}
-          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/sboms/*.cdx.json
 
       - name: Download the vulnerability reports
         if: needs.scan-sbom-vulnerabilities.result == 'success'
@@ -3325,15 +3416,11 @@ jobs:
 
       - name: Attach vulnerability reports to release
         if: needs.scan-sbom-vulnerabilities.result == 'success'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/vulnerabilities/*
-          fail_on_unmatched_files: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-          draft: true
-          prerelease: false
-          tag_name: ${{needs.read-version.outputs.major_minor}}
-          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/vulnerabilities/*
 
       - name: Download the infrastructure agent
         uses: actions/download-artifact@v4
@@ -3342,15 +3429,11 @@ jobs:
           path: release-assets/infrastructure-agent
 
       - name: Attach the infrastructure agent to release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/infrastructure-agent/*
-          fail_on_unmatched_files: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-          draft: true
-          prerelease: false
-          tag_name: ${{needs.read-version.outputs.major_minor}}
-          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published verify-checksums release-assets/infrastructure-agent/*
 
       - name: Download the Android agent
         if: needs.android-agent-build.result == 'success'
@@ -3361,15 +3444,11 @@ jobs:
 
       - name: Attach the Android agent to release
         if: needs.android-agent-build.result == 'success'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/android-agent/*
-          fail_on_unmatched_files: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-          draft: true
-          prerelease: false
-          tag_name: ${{needs.read-version.outputs.major_minor}}
-          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/android-agent/*
 
       - name: Download the APK
         if: needs.mobile-app-android-build.result == 'success'
@@ -3380,15 +3459,11 @@ jobs:
 
       - name: Upload APK to GitHub Release
         if: needs.mobile-app-android-build.result == 'success'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/android-app/oneuptime-on-call-android-app.apk
-          fail_on_unmatched_files: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-          draft: true
-          prerelease: false
-          tag_name: ${{ needs.read-version.outputs.major_minor }}
-          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/android-app/oneuptime-on-call-android-app.apk
 
       - name: Download the IPA
         if: needs.mobile-app-ios-build.result == 'success'
@@ -3399,15 +3474,11 @@ jobs:
 
       - name: Upload IPA to GitHub Release
         if: needs.mobile-app-ios-build.result == 'success'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/ios-app/oneuptime-on-call-ios-app.ipa
-          fail_on_unmatched_files: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-          draft: true
-          prerelease: false
-          tag_name: ${{ needs.read-version.outputs.major_minor }}
-          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/ios-app/oneuptime-on-call-ios-app.ipa
 
       - name: Publish release
         uses: actions/github-script@v7
@@ -3415,6 +3486,9 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const tag = '${{needs.read-version.outputs.major_minor}}';
+            // The release draft-github-release made for this run, by its id:
+            // never the tag's, which can be another release (#11466).
+            const releaseId = Number('${{ needs.draft-github-release.outputs.release_id }}');
 
             // This is the last gate in the release: everything is built,
             // pushed and tagged, and all that is left is flipping the draft to
@@ -3424,51 +3498,65 @@ jobs:
             // to the draft-creation job on 2026-08-17 — and the recovery was a
             // manual re-run of a 90-minute workflow.
             //
-            // Both calls are safe to repeat: listReleases is a read, and
+            // Both calls are safe to repeat: getRelease is a read, and
             // updateRelease sets the release to a fixed state rather than
-            // mutating it relative to what is already there, so publishing an
-            // already-published release is a no-op.
+            // mutating it relative to what is already there. A release that
+            // is published already (this run is a repeat of the one that
+            // published it) is left as it is.
             const delaysMs = [15000, 45000, 90000];
             const maxAttempts = delaysMs.length + 1;
 
             const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+            // A problem no retry mends.
+            const final = (message) => Object.assign(new Error(message), { final: true });
+
             const publish = async () => {
-              const releases = await github.paginate(github.rest.repos.listReleases, {
+              if (!Number.isInteger(releaseId) || releaseId <= 0) {
+                throw final(`draft-github-release named no release for ${tag}, so there is nothing to publish.`);
+              }
+
+              const { data: release } = await github.rest.repos.getRelease({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                per_page: 100,
+                release_id: releaseId,
               });
 
-              const release = releases.find((item) => item.tag_name === tag);
+              if (release.tag_name !== tag) {
+                throw final(`Release ${releaseId} is ${release.tag_name}'s, not ${tag}'s: it is not published.`);
+              }
 
-              if (!release) {
-                throw new Error(`Release with tag ${tag} not found in repository ${context.repo.owner}/${context.repo.repo}`);
+              if (!release.draft) {
+                console.log(`${tag} is published already (release ${releaseId}): nothing to publish.`);
+                return;
               }
 
               // Publishing is when GitHub cuts the tag, from target_commitish.
               // draft-github-release's `commit` has set it already; naming it
-              // again here holds whichever draft this finds to the run's own
-              // commit, including one an upload step created and kept (see
-              // "Attach SBOMs to release"). context.sha is github.sha.
+              // again here holds the draft to the run's own commit.
+              // context.sha is github.sha.
               await github.rest.repos.updateRelease({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                release_id: release.id,
+                release_id: releaseId,
                 draft: false,
                 prerelease: false,
                 make_latest: 'true',
                 target_commitish: context.sha,
               });
+              console.log(`Published release ${releaseId} for ${tag}`);
             };
 
             for (let attempt = 1; ; attempt++) {
               try {
                 await publish();
-                console.log(`Published release for ${tag}`);
                 break;
               } catch (error) {
                 const message = error.message ?? error;
+
+                if (error.final) {
+                  throw error;
+                }
 
                 // Not transient, so not retried. GITHUB_TOKEN may not create
                 // a ref at a commit whose .github/workflows differ from
@@ -3535,6 +3623,10 @@ jobs:
       MCP_PUBLISHER_SHA256: a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            Scripts/MCP
+            packages/App/FeatureSet/MCP
 
       - name: Install mcp-publisher
         run: |
@@ -3604,6 +3696,11 @@ jobs:
 
       - uses: actions/checkout@v4
         if: steps.secrets.outputs.publish == 'true'
+        with:
+          sparse-checkout: |
+            Scripts/MCP
+            Scripts/PackageManagers
+            packages/App/FeatureSet/MCP
 
       # The build is plain Node.js, which the runner has, with no packages.
       - name: Publish the plugin to its repository
@@ -3673,6 +3770,8 @@ jobs:
 
       - uses: actions/checkout@v4
         if: steps.secrets.outputs.publish == 'true'
+        with:
+          sparse-checkout: Scripts/PackageManagers
 
       - name: Download the infrastructure agent
         if: steps.secrets.outputs.publish == 'true'
@@ -3734,6 +3833,8 @@ jobs:
 
       - uses: actions/checkout@v4
         if: steps.secrets.outputs.publish == 'true'
+        with:
+          sparse-checkout: Scripts/PackageManagers
 
       - name: Download the package manager manifests
         if: steps.secrets.outputs.publish == 'true'
@@ -3788,6 +3889,8 @@ jobs:
 
       - uses: actions/checkout@v4
         if: steps.secrets.outputs.publish == 'true'
+        with:
+          sparse-checkout: Scripts/PackageManagers
 
       - name: Download the package manager manifests
         if: steps.secrets.outputs.publish == 'true'
@@ -3962,9 +4065,13 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - uses: gradle/actions/setup-gradle@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+          cache: 'npm'
+          cache-dependency-path: packages/MobileApp/package-lock.json
 
       - name: Install dependencies
         uses: ./.github/actions/npm-install
@@ -4029,6 +4136,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+          cache: 'npm'
+          cache-dependency-path: packages/MobileApp/package-lock.json
 
       - name: Install dependencies
         uses: ./.github/actions/npm-install

@@ -433,7 +433,7 @@ describe("the fields that take a secret", () => {
 describe("adding a secret", () => {
   const adding: string = section("### Adding a secret");
 
-  it("starts under Monitors → Settings → Secrets", () => {
+  it("starts under Monitors → Settings → Outbound Monitor Secrets", () => {
     const menu: string = readRepoFile(MONITORS_MENU_FILE);
     const settings: string = sourceBetween(
       menu,
@@ -441,10 +441,10 @@ describe("adding a secret", () => {
       'title: "Advanced"',
     );
 
-    expect(settings).toContain('title: "Secrets",');
+    expect(settings).toContain('title: "Outbound Monitor Secrets",');
     expect(settings).toContain("PageMap.MONITORS_SETTINGS_SECRETS");
     expect(adding).toContain(
-      "Go to **Monitors → Settings → Secrets** and click **Create Monitor Secret**.",
+      "Go to **Monitors → Settings → Outbound Monitor Secrets** and click **Create Monitor Secret**.",
     );
   });
 

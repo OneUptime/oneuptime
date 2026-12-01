@@ -25,7 +25,7 @@ flowchart TB
     ack["Você confirma"] -.->|"interrompe o resto"| third
 ```
 
-A maioria das mensagens pode confirmar o acionamento: e-mails, SMS e mensagens do WhatsApp, do Telegram, do Slack, do Microsoft Teams e do Mattermost trazem um link de confirmação, e uma chamada pede que você pressione 1. Se você não puder atender um acionamento, as mesmas mensagens permitem escaloná-lo, e uma chamada pede que você pressione 2: a política aciona o próximo nível na hora, e você não é mais acionado sobre isso. Veja [Escalonar um acionamento](/docs/on-call/escalation-rules#escalonar-um-acionamento). Cada acionamento que você recebe aparece em **Configurações do usuário → Registros de plantão**, onde **Ver linha do tempo** mostra cada mensagem enviada e se ela foi entregue.
+A maioria das mensagens pode confirmar o acionamento: e-mails, SMS e mensagens do WhatsApp, do Telegram, do Slack, do Microsoft Teams e do Mattermost trazem um link de confirmação, e uma chamada pede que você pressione 1. Se você não puder atender um acionamento, as mesmas mensagens permitem escaloná-lo, e uma chamada pede que você pressione 2: a política aciona o próximo nível na hora, e você não é mais acionado sobre isso. Veja [Escalonar um acionamento](/docs/on-call/escalation-rules#escalonar-um-acionamento). Cada acionamento que você recebe aparece em **Configurações do usuário → Registros de plantão**, onde **Ver linha do tempo** mostra cada mensagem enviada e o que aconteceu com ela, como o log de notificação dela diz: **Entregues** para um SMS que a operadora entregou, **Lido** para uma mensagem do WhatsApp que você abriu, e **Chamando** enquanto uma chamada ainda toca.
 
 ### O que uma chamada diz
 
@@ -49,6 +49,8 @@ Se você pressionar uma tecla que a chamada não ofereceu, como 3, # ou *, a cha
 A chamada diz o nome do seu projeto. Uma chamada que não é de um projeto, como um código de verificação, diz OneUptime ou o nome que a sua instalação auto-hospedada usa. Um título com mais de cerca de 100 caracteres é cortado depois de uma palavra inteira, e o OneUptime guarda o título completo. As letras de um número como `INC-42` são ditas uma a uma, para que a voz nunca as leia como uma palavra.
 
 Uma chamada é no idioma em que você usa o OneUptime quando a conta do Twilio pela qual ela sai fala com uma das vozes do OneUptime: tudo o que ela diz, incluindo as respostas às suas teclas, com uma voz do seu idioma, uma voz feminina se a voz da conta for feminina e uma masculina se for masculina. As teclas continuam as mesmas: 1 para confirmar, 2 para escalonar. Uma chamada por uma conta que mantém a voz padrão é em inglês, assim como uma chamada para quem usa o OneUptime em persa, idioma que nenhuma voz fala: veja [A voz com que as chamadas falam](/docs/self-hosted/twilio-integration#a-voz-com-que-as-chamadas-falam).
+
+A chamada que verifica o seu número de telefone também é no seu idioma: ela diz o código um dígito de cada vez, com uma pausa entre os dígitos, três vezes. O SMS com o seu código de verificação também vem no seu idioma, com o código no final em dígitos simples, e cabe em um único SMS qualquer que seja o seu idioma. Uma chamada pelo próprio [Gateway de SMS e chamadas](/docs/self-hosted/sms-and-call-gateway) da sua instalação recebe as palavras dela no seu idioma, e o gateway escolhe a voz.
 
 ## Uma só sequência para tudo
 

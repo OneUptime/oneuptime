@@ -37,11 +37,13 @@
 
 | カテゴリ | テンプレート |
 | --- | --- |
-| 監視と APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監視と APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | インシデント対応 | Incident Dashboard, Alert Dashboard |
 | インフラストラクチャ | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **おすすめ** には Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard、Metrics Dashboard が入っています。テンプレートは出発点であり、つながりではありません。ダッシュボードを作成したら、自由に変更してください。あとからテンプレートがダッシュボードを更新することはありません。
+
+各インフラストラクチャテンプレートは、変数の [リソースタイプ](/docs/dashboards/variables#telemetry-attribute) によって、自分の種類のリソースだけを表示します。swarm のないプロジェクトの Docker Swarm Dashboard は、ほかのすべてのコンテナやログを表示するのではなく、空のままになり、その旨を表示します。
 
 ## 編集と保存
 
@@ -78,7 +80,7 @@ flowchart TB
 
 ### 表示する内容を設定する
 
-設定ダイアログでは、設定の上にウィジェットの **ライブプレビュー** が表示され、変更のたびにプレビューが追従します。ウィジェットが読み取る内容（メトリクスのクエリ、フィルター、テキスト）と見た目を選び、**完了** をクリックします。
+設定ダイアログでは、設定の上にウィジェットの **ライブプレビュー** が表示され、変更のたびにプレビューが追従します。ウィジェットが読み取る内容（メトリクスのクエリ、フィルター、テキスト）と見た目を選び、**適用** をクリックして変更を保持するか、**キャンセル** をクリックしてそのウィジェットの編集を破棄します。
 
 ### 配置する
 

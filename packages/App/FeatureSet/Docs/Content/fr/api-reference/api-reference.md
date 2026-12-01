@@ -266,6 +266,8 @@ Incident Severity with the same name already exists.
 - `"refusalCode": "name_taken"` : un enregistrement en service le porte. Rien n'a été écrit, si bien que la même requête peut être renvoyée dès que cet enregistrement abandonne le nom : le fournisseur Terraform redemande pendant 30 secondes au plus.
 - `"refusalCode": "name_taken_by_archived"` : seul un enregistrement archivé le porte. Désarchivez cet enregistrement, ou choisissez un autre nom : renvoyer la requête n'y change rien, et le fournisseur Terraform ne la renvoie pas.
 
+Chacun de ces refus contient aussi `takenById`, l'ID de l'enregistrement qui porte le nom, quand votre clé peut le lire, si bien qu'un programme peut ouvrir cet enregistrement, ou l'importer dans Terraform, au lieu de le chercher. Pour un enregistrement que votre clé ne peut pas lire, le refus dit seulement que le nom est pris.
+
 Une mise à jour qui renvoie à un enregistrement son propre nom, quelle que soit la casse, n'est pas un renommage : les enregistrements qui partageaient un nom auparavant peuvent donc toujours être modifiés, et renommés pour se distinguer, mais jamais vers le nom d'un autre enregistrement. Pour les équipes, les étiquettes, les politiques d'astreinte et les plannings d'astreinte, `GET /api/shared-names/team` (ou `label`, `on-call-policy`, `on-call-schedule`) indique lesquels partagent un nom : `{"groups": [["<id>", "<id>"]]}`, chaque groupe réunissant les ID, que votre clé peut lire, des enregistrements dont les noms se lisent de la même façon. Les étiquettes et les politiques d'astreinte archivées sont laissées de côté.
 
 Un projet qui exige des noms uniques, comme le fait un nouveau projet, soumet à la même règle la plupart des autres types que vous nommez, dont les moniteurs, les groupes de moniteurs, les sondes, les modèles, les clés d'API et les pipelines, avec les mêmes codes. Le `requireUniqueNames` du projet dit s'il le fait, et un Propriétaire du projet ou un Administrateur du projet le modifie dans les paramètres du projet, dans le tableau de bord :
@@ -274,7 +276,7 @@ Un projet qui exige des noms uniques, comme le fait un nouveau projet, soumet à
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-Un tel refus contient aussi `takenById`, l'ID de l'enregistrement qui porte le nom, quand votre clé peut le lire. Les enregistrements qui partageaient un nom avant que le projet exige des noms uniques le gardent jusqu'à ce qu'ils soient renommés, et une même mise à jour ne peut pas donner le même nom à plusieurs enregistrements d'un même type. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` indique si un nom est pris avant que vous l'envoyiez, et `GET /api/unique-names/duplicates` liste les noms que le projet porte plusieurs fois, type par type. `GET /api/shared-names/Monitor`, ou le nom de table de tout autre type que le paramètre couvre, indique lesquels de ses enregistrements partagent un nom, comme les listes du tableau de bord les signalent : `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, chaque groupe réunissant au moins deux enregistrements que votre clé peut lire, avec le moment où chacun a été créé. Les enregistrements archivés sont regroupés à part de ceux en service.
+Les enregistrements qui partageaient un nom avant que le projet exige des noms uniques le gardent jusqu'à ce qu'ils soient renommés, et une même mise à jour ne peut pas donner le même nom à plusieurs enregistrements d'un même type. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` indique si un nom est pris avant que vous l'envoyiez, et `GET /api/unique-names/duplicates` liste les noms que le projet porte plusieurs fois, type par type. `GET /api/shared-names/Monitor`, ou le nom de table de tout autre type que le paramètre couvre, indique lesquels de ses enregistrements partagent un nom, comme les listes du tableau de bord les signalent : `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, chaque groupe réunissant au moins deux enregistrements que votre clé peut lire, avec le moment où chacun a été créé. Les enregistrements archivés sont regroupés à part de ceux en service.
 
 #### Des valeurs qu'un autre enregistrement porte déjà
 
@@ -315,6 +317,12 @@ Une valeur est aussi prise au mot. La plage hebdomadaire d'une couche est d'astr
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+Les `workingHours` d'une règle d'astreinte et les `activeHours` d'un critère de moniteur contiennent des plages hebdomadaires de même forme, et sont tenues à leurs jours de la même façon : dans le `workingHoursTimezone` de la règle, ou le `activeHoursTimezone` du critère. Le refus d'un critère nomme d'abord le critère. Celui d'une règle se lit ainsi :
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Où un projet a été acheté
@@ -431,7 +439,7 @@ Elle répondait autrefois `200` avec un corps vide. Une liste (`get-list`) et un
 
 ### Images dans le Markdown d'un enregistrement
 
-Une image collée dans du Markdown, comme une capture d'écran dans la description d'un incident, dans un champ personnalisé Markdown ou dans une note, est un fichier privé. Son adresse (`/file/image/access-token/...`) ne l'ouvre que pour une personne connectée au projet ; une clé d'API la lit donc plutôt par l'enregistrement qui la montre :
+Une image collée dans du Markdown, comme une capture d'écran dans la description d'un incident, dans un champ personnalisé Markdown ou dans une note, est un fichier privé. Son adresse (`/file/image/access-token/...`) ne l'ouvre que pour une personne connectée au projet qui peut lire un enregistrement qui la montre, ou qui l'a ajoutée ; une clé d'API la lit donc plutôt par l'enregistrement qui la montre :
 
 ```bash
 curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
@@ -465,7 +473,7 @@ L'enregistrement est lu en tant que clé, comme le lit `get-item` : la clé a be
 }
 ```
 
-Seules sont remises les images téléversées dans le projet de l'enregistrement, jusqu'à 20 et 10 Mo au total, et jamais un SVG. Chaque type d'enregistrement avec du Markdown a la même requête, comme `/api/incident-public-note/<id>/markdown-files` ou `/api/alert/<id>/markdown-files`. Un enregistrement qui n'existe pas, ou que la clé n'a pas le droit de lire, répond `404` comme le fait `get-item`, et `422` quand la clé ne peut pas du tout lire ce type d'enregistrement. Un flux de travail lit les mêmes images avec [Récupérer les fichiers du Markdown](/docs/workflows/components#get-files-from-markdown).
+Seules sont remises les images téléversées dans le projet de l'enregistrement, jusqu'à 20 et 10 Mo au total, et jamais un SVG. Chaque type d'enregistrement avec du Markdown a la même requête, comme `/api/incident-public-note/<id>/markdown-files` ou `/api/alert/<id>/markdown-files`. Un enregistrement qui n'existe pas, ou que la clé n'a pas le droit de lire, répond `404` comme le fait `get-item`, et `422` quand la clé ne peut pas du tout lire ce type d'enregistrement. Un flux de travail lit les mêmes images avec [Récupérer les fichiers du Markdown](/docs/workflows/components#get-files-from-markdown), et les fichiers que contient un enregistrement, comme les pièces jointes d'une note et ses champs personnalisés de type fichier, avec [Récupérer les pièces jointes de l'enregistrement](/docs/workflows/components#get-attachments-from-record).
 
 ## La référence complète des points de terminaison
 
@@ -481,8 +489,8 @@ L'en-tête `ApiKey` est vide, n'est pas une clé, ou nomme une clé qui a expir�
 Sur OneUptime Cloud, les clés API ne fonctionnent que tant que le projet est sur l'offre **Growth** ou supérieure. Les clés sont conservées, et refonctionnent telles quelles dès que le projet revient sur l'offre : voir [Clés API et SCIM sous leur offre](#clés-api-et-scim-sous-leur-offre).
 :::
 
-:::details Chaque requête répond 422 You do not have permissions
-La clé API n'a aucune autorisation pour ce type d'enregistrement. Une clé créée avec **Choisir les autorisations plus tard** ne peut rien faire tant qu'elle n'en a pas reçu : ouvrez-la dans **Paramètres du projet → Avancé → Clés API**, puis cliquez sur **Ajouter un rôle** ou **Ajouter une permission**. Le message nomme les autorisations qui laisseraient passer la requête.
+:::details Chaque requête répond 422 You do not have permission
+La clé API n'a aucune autorisation pour ce type d'enregistrement. Une clé créée avec **Choisir les autorisations plus tard** ne peut rien faire tant qu'elle n'en a pas reçu : ouvrez-la dans **Paramètres du projet → Avancé → Clés API**, puis cliquez sur **Ajouter un rôle** ou **Ajouter une permission**. Le message nomme les autorisations qui laisseraient passer la requête, et qui peut en accorder une.
 :::
 
 :::details Un enregistrement que je vois dans le tableau de bord répond 404

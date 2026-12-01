@@ -663,7 +663,7 @@ describe("the email's words", () => {
     });
 
     expect(email.remediation).toContain(
-      "A longer retention (Project Settings > Audit Logs > Settings) only keeps the entries recorded after the change.",
+      "A longer retention (Project Settings > Security > Audit Logs > Settings) only keeps the entries recorded after the change.",
     );
     expect(email.remediation).not.toMatch(/or keep entries longer/i);
   });
@@ -720,7 +720,7 @@ describe("the email's words", () => {
       "are deleted as they pass the audit log retention they were recorded with, and are never sent.",
     );
     expect(losing.remediation).toContain(
-      "A longer retention in a project's Settings > Audit Logs > Settings only keeps that project's entries recorded after the change.",
+      "A longer retention in a project's Settings > Security > Audit Logs > Settings only keeps that project's entries recorded after the change.",
     );
   });
 
@@ -870,9 +870,9 @@ describe("the email's words", () => {
    */
   describe("once the first entry's date has passed by the try", () => {
     const PROJECT_RETENTION: string =
-      "A longer retention (Project Settings > Audit Logs > Settings) only keeps the entries recorded after the change.";
+      "A longer retention (Project Settings > Security > Audit Logs > Settings) only keeps the entries recorded after the change.";
     const INSTANCE_RETENTION: string =
-      "A longer retention in a project's Settings > Audit Logs > Settings only keeps that project's entries recorded after the change.";
+      "A longer retention in a project's Settings > Security > Audit Logs > Settings only keeps that project's entries recorded after the change.";
 
     // The "losing entries" email for a first entry deleted `offsetInMs` from the try (START).
     const losing: (
@@ -1474,7 +1474,7 @@ describe("who is emailed", () => {
       expect(message.vars["remediation"]).toBe(
         `Fix the destination now, and the export sends the entries the audit log still keeps, oldest first. Since about ${OneUptimeDate.getDateAsUserFriendlyFormattedString(
           LOST_AT,
-        )}, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. A longer retention (Project Settings > Audit Logs > Settings) only keeps the entries recorded after the change.`,
+        )}, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. A longer retention (Project Settings > Security > Audit Logs > Settings) only keeps the entries recorded after the change.`,
       );
     });
 
@@ -1506,7 +1506,7 @@ describe("who is emailed", () => {
         sent.check.remediation.startsWith("Fix the destination now,"),
       ).toBe(true);
       expect(sent.check.remediation).toContain(
-        "A longer retention in a project's Settings > Audit Logs > Settings only keeps that project's entries recorded after the change.",
+        "A longer retention in a project's Settings > Security > Audit Logs > Settings only keeps that project's entries recorded after the change.",
       );
     });
 
@@ -2388,7 +2388,7 @@ describe("the exporter tells people as its failures go on", () => {
     };
 
     const losingNow: (lostAt: Date) => string = (lostAt: Date): string => {
-      return `Fix the destination now, and the export sends the entries the audit log still keeps, oldest first. Since about ${written(lostAt)}, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. A longer retention (Project Settings > Audit Logs > Settings) only keeps the entries recorded after the change.`;
+      return `Fix the destination now, and the export sends the entries the audit log still keeps, oldest first. Since about ${written(lostAt)}, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. A longer retention (Project Settings > Security > Audit Logs > Settings) only keeps the entries recorded after the change.`;
     };
 
     beforeEach(() => {
@@ -2555,7 +2555,7 @@ describe("the exporter tells people as its failures go on", () => {
         text: `about ${written(stamp)}`,
       });
       expect(message.check.remediation).toBe(
-        `Fix the destination now, and the export sends the entries the audit log still keeps, oldest first. Since about ${written(stamp)}, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. A longer retention in a project's Settings > Audit Logs > Settings only keeps that project's entries recorded after the change.`,
+        `Fix the destination now, and the export sends the entries the audit log still keeps, oldest first. Since about ${written(stamp)}, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. A longer retention in a project's Settings > Security > Audit Logs > Settings only keeps that project's entries recorded after the change.`,
       );
     });
 
@@ -2595,7 +2595,7 @@ describe("the exporter tells people as its failures go on", () => {
       expect(losing!.vars["detail5Title"]).toBe("Entries lost from: ");
       expect(losing!.vars["detail5Text"]).toBe(`about ${written(lostAt)}`);
       expect(losing!.vars["remediation"]).toBe(
-        `From about ${written(lostAt)}, the entries this export has not sent are deleted as they pass the audit log retention they were recorded with, and are never sent. Fix the destination before then, and the export sends them, oldest first. A longer retention (Project Settings > Audit Logs > Settings) only keeps the entries recorded after the change.`,
+        `From about ${written(lostAt)}, the entries this export has not sent are deleted as they pass the audit log retention they were recorded with, and are never sent. Fix the destination before then, and the export sends them, oldest first. A longer retention (Project Settings > Security > Audit Logs > Settings) only keeps the entries recorded after the change.`,
       );
     });
 

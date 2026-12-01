@@ -266,6 +266,8 @@ Junto al mensaje, cada uno de estos rechazos incluye un `refusalCode` que dice q
 - `"refusalCode": "name_taken"`: lo tiene un registro en servicio. No se escribió nada, así que la misma solicitud se puede volver a enviar en cuanto ese registro deje el nombre: el proveedor de Terraform vuelve a pedirlo durante hasta 30 segundos.
 - `"refusalCode": "name_taken_by_archived"`: solo lo tiene un registro archivado. Desarchiva ese registro o elige otro nombre: volver a enviar la solicitud no sirve, y el proveedor de Terraform no lo hace.
 
+Cada uno de estos rechazos también incluye `takenById`, el ID del registro que tiene el nombre, cuando tu clave puede leerlo, para que un programa pueda abrir ese registro, o importarlo a Terraform, en lugar de buscarlo. Si tu clave no puede leer el registro, el rechazo solo dice que el nombre está ocupado.
+
 Una actualización que vuelve a enviar a un registro su propio nombre, en mayúsculas o minúsculas, no es un cambio de nombre, así que los registros que antes compartían un nombre se pueden seguir modificando, y renombrar para distinguirlos, pero nunca con el nombre de otro registro. Para los equipos, las etiquetas, las políticas de guardia y las programaciones de guardia, `GET /api/shared-names/team` (o `label`, `on-call-policy`, `on-call-schedule`) responde cuáles comparten un nombre: `{"groups": [["<id>", "<id>"]]}`, cada grupo con los ID que tu clave puede leer de los registros cuyos nombres se leen igual. Las etiquetas y las políticas de guardia archivadas quedan fuera.
 
 Un proyecto que exige nombres únicos, como lo hace un proyecto nuevo, aplica la misma regla a la mayoría de los demás tipos que usted nombra, entre ellos monitores, grupos de monitores, sondas, plantillas, claves de API y pipelines, con los mismos códigos. El `requireUniqueNames` del proyecto indica si lo hace, y un Propietario del proyecto o un Administrador del proyecto lo cambia en los ajustes del proyecto, en el panel:
@@ -274,7 +276,7 @@ Un proyecto que exige nombres únicos, como lo hace un proyecto nuevo, aplica la
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-Un rechazo así también incluye `takenById`, el ID del registro que tiene el nombre, cuando su clave puede leerlo. Los registros que compartían un nombre antes de que el proyecto exigiera nombres únicos lo conservan hasta que se les cambie el nombre, y una sola actualización no puede dar el mismo nombre a varios registros del mismo tipo. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` responde si un nombre está ocupado antes de enviarlo, y `GET /api/unique-names/duplicates` enumera los nombres que el proyecto tiene más de una vez, tipo por tipo. `GET /api/shared-names/Monitor`, o el nombre de la tabla de cualquier otro tipo que abarque el ajuste, responde cuáles de sus registros comparten un nombre, tal como los marcan las listas del panel: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, cada grupo con dos o más registros que su clave puede leer, con el momento en que se creó cada uno. Los registros archivados se agrupan aparte de los registros en servicio.
+Los registros que compartían un nombre antes de que el proyecto exigiera nombres únicos lo conservan hasta que se les cambie el nombre, y una sola actualización no puede dar el mismo nombre a varios registros del mismo tipo. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` responde si un nombre está ocupado antes de enviarlo, y `GET /api/unique-names/duplicates` enumera los nombres que el proyecto tiene más de una vez, tipo por tipo. `GET /api/shared-names/Monitor`, o el nombre de la tabla de cualquier otro tipo que abarque el ajuste, responde cuáles de sus registros comparten un nombre, tal como los marcan las listas del panel: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, cada grupo con dos o más registros que su clave puede leer, con el momento en que se creó cada uno. Los registros archivados se agrupan aparte de los registros en servicio.
 
 #### Valores que ya tiene otro registro
 
@@ -315,6 +317,12 @@ A un valor también se le toma la palabra. La franja semanal de una capa está d
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+El `workingHours` de una regla de guardia y el `activeHours` de un criterio de monitor contienen franjas semanales de la misma forma, y se ciñen a sus días del mismo modo: en la `workingHoursTimezone` de la regla, o en la `activeHoursTimezone` del criterio. El rechazo de un criterio nombra primero el criterio. El de una regla dice:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Dónde se compró un proyecto
@@ -431,7 +439,7 @@ Antes respondía `200` con un cuerpo vacío. Una lista (`get-list`) y un recuent
 
 ### Imágenes en el Markdown de un registro
 
-Una imagen pegada en Markdown, como una captura de pantalla en la descripción de un incidente, en un campo personalizado de Markdown o en una nota, es un archivo privado. Su dirección (`/file/image/access-token/...`) solo la abre para una persona que ha iniciado sesión en el proyecto, así que una clave de API la lee a través del registro que la muestra:
+Una imagen pegada en Markdown, como una captura de pantalla en la descripción de un incidente, en un campo personalizado de Markdown o en una nota, es un archivo privado. Su dirección (`/file/image/access-token/...`) solo la abre para una persona que ha iniciado sesión en el proyecto y puede leer un registro que la muestra, o que la añadió, así que una clave de API la lee a través del registro que la muestra:
 
 ```bash
 curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
@@ -465,7 +473,7 @@ El registro se lee como la clave, igual que lo lee `get-item`: la clave necesita
 }
 ```
 
-Solo se entregan imágenes subidas al proyecto del propio registro, hasta 20 y 10 MB en total, y nunca un SVG. Cada tipo de registro con Markdown tiene la misma solicitud, como `/api/incident-public-note/<id>/markdown-files` o `/api/alert/<id>/markdown-files`. Un registro que no existe, o que la clave no puede leer, responde `404` como hace `get-item`, y `422` cuando la clave no puede leer ese tipo de registro en absoluto. Un flujo de trabajo lee las mismas imágenes con [Obtener archivos del Markdown](/docs/workflows/components#get-files-from-markdown).
+Solo se entregan imágenes subidas al proyecto del propio registro, hasta 20 y 10 MB en total, y nunca un SVG. Cada tipo de registro con Markdown tiene la misma solicitud, como `/api/incident-public-note/<id>/markdown-files` o `/api/alert/<id>/markdown-files`. Un registro que no existe, o que la clave no puede leer, responde `404` como hace `get-item`, y `422` cuando la clave no puede leer ese tipo de registro en absoluto. Un flujo de trabajo lee las mismas imágenes con [Obtener archivos del Markdown](/docs/workflows/components#get-files-from-markdown), y los archivos que contiene un registro, como los adjuntos de una nota y sus campos personalizados de archivo, con [Obtener adjuntos del registro](/docs/workflows/components#get-attachments-from-record).
 
 ## La referencia completa de endpoints
 
@@ -481,8 +489,8 @@ La cabecera `ApiKey` está vacía, no es una clave o nombra una clave que ha cad
 En OneUptime Cloud, las claves de API solo funcionan mientras el proyecto está en el plan **Growth** o superior. Las claves se conservan y vuelven a funcionar tal cual en cuanto el proyecto vuelve al plan: consulta [Claves de API y SCIM por debajo de su plan](#claves-de-api-y-scim-por-debajo-de-su-plan).
 :::
 
-:::details Cada solicitud responde 422 You do not have permissions
-La clave de API no tiene ningún permiso para ese tipo de registro. Una clave creada con **Elegir los permisos más tarde** no puede hacer nada hasta que recibe uno: ábrela en **Ajustes del proyecto → Avanzado → Claves de API** y haz clic en **Añadir rol** o **Añadir permiso**. El mensaje nombra los permisos que dejarían pasar la solicitud.
+:::details Cada solicitud responde 422 You do not have permission
+La clave de API no tiene ningún permiso para ese tipo de registro. Una clave creada con **Elegir los permisos más tarde** no puede hacer nada hasta que recibe uno: ábrela en **Ajustes del proyecto → Avanzado → Claves de API** y haz clic en **Añadir rol** o **Añadir permiso**. El mensaje nombra los permisos que dejarían pasar la solicitud y quién puede dar uno.
 :::
 
 :::details Un registro que veo en el panel responde 404

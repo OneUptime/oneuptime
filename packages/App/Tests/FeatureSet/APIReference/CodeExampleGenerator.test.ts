@@ -2,8 +2,31 @@ import CodeExampleGenerator, {
   ApiRequestParams,
   CodeExamples,
 } from "../../../FeatureSet/APIReference/Utils/CodeExampleGenerator";
+import * as EnvironmentConfig from "Common/Server/EnvironmentConfig";
+import Protocol from "Common/Types/API/Protocol";
 import { JSONObject } from "Common/Types/JSON";
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
+
+jest.mock("Common/Server/EnvironmentConfig", () => {
+  return {
+    __esModule: true,
+    Host: "",
+    HttpProtocol: "https://",
+  };
+});
+
+const mutableEnvironmentConfig: {
+  Host: string;
+  HttpProtocol: Protocol;
+} = EnvironmentConfig as unknown as {
+  Host: string;
+  HttpProtocol: Protocol;
+};
+
+afterEach(() => {
+  mutableEnvironmentConfig.Host = "";
+  mutableEnvironmentConfig.HttpProtocol = Protocol.HTTPS;
+});
 
 /*
  * The snippets on every API reference page. A reader copies one and runs it,
@@ -329,5 +352,40 @@ describe("HTTP verbs are spelled the way each language expects", () => {
     expect(curl).toContain(`-H "ApiKey: ${API_KEY_PLACEHOLDER}"`);
     expect(curl).toContain("-d '");
     expect(generate({ method: "GET" }).curl).not.toContain("-d '");
+  });
+});
+
+describe("CodeExampleGenerator.getBaseUrl", () => {
+  test("falls back to https://oneuptime.com when HOST is unset", () => {
+    expect(CodeExampleGenerator.getBaseUrl()).toBe("https://oneuptime.com");
+  });
+
+  test("uses the configured Host and HttpProtocol when HOST is set", () => {
+    mutableEnvironmentConfig.Host = "localhost";
+    mutableEnvironmentConfig.HttpProtocol = Protocol.HTTP;
+
+    expect(CodeExampleGenerator.getBaseUrl()).toBe("http://localhost");
+    expect(generate().curl).toContain(
+      `curl -X POST "http://localhost${ENDPOINT}"`,
+    );
+
+    mutableEnvironmentConfig.Host = "status.acme.example/";
+    mutableEnvironmentConfig.HttpProtocol = Protocol.HTTPS;
+
+    expect(CodeExampleGenerator.getBaseUrl()).toBe(
+      "https://status.acme.example",
+    );
+  });
+
+  test("prefers an explicit baseUrl override over configured Host", () => {
+    mutableEnvironmentConfig.Host = "localhost";
+    mutableEnvironmentConfig.HttpProtocol = Protocol.HTTP;
+
+    expect(
+      CodeExampleGenerator.getBaseUrl("https://api.custom.example///"),
+    ).toBe("https://api.custom.example");
+    expect(generate({ baseUrl: "https://api.custom.example/" }).curl).toContain(
+      `curl -X POST "https://api.custom.example${ENDPOINT}"`,
+    );
   });
 });

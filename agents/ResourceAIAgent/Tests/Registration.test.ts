@@ -326,7 +326,7 @@ describe("the retry schedule", () => {
       assert.strictEqual(keyRefused.delayMs, OPERATOR_ACTION_RETRY_MS);
       assert.match(
         keyRefused.message,
-        /Check ONEUPTIME_AI_AGENT_KEY \/ ONEUPTIME_API_KEY \/ ONEUPTIME_TELEMETRY_INGESTION_KEY \/ ONEUPTIME_SERVICE_TOKEN/,
+        /Check ONEUPTIME_AI_AGENT_KEY \/ ONEUPTIME_INGESTION_KEY \/ ONEUPTIME_API_KEY \/ ONEUPTIME_TELEMETRY_INGESTION_KEY \/ ONEUPTIME_SERVICE_TOKEN/,
       );
     }
 

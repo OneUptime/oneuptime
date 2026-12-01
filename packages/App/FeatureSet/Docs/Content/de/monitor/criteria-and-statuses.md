@@ -140,6 +140,8 @@ Trifft kein Kriterium zu, das den Status ändert, behält ein Monitor, den ein K
 
 **Diese Kriterien nur an bestimmten Tagen und zu bestimmten Zeiten auswerten** legt die Tage, eine **Startzeit** und eine **Endzeit** sowie eine **Zeitzone** fest, die mit Ihrer beginnt. Außerhalb dieser Zeiten wird das Kriterium wie ein deaktiviertes übersprungen: Es trifft auf nichts zu, also wird behoben, was es geöffnet hat, und das Auswertungsprotokoll vermerkt, dass es außerhalb seiner Zeiten lag. Die Zeiten werden auf der Uhr dieser Zeitzone gelesen, sodass 08:00 nach der Zeitumstellung 08:00 bleibt, und Zeiten, die früher enden, als sie beginnen, reichen bis in den nächsten Morgen.
 
+Aktive Stunden, die über die API, Terraform oder den MCP-Server geschrieben werden, liegen an den Tagen, die sie nennen: `startTime` und `endTime` jedes wöchentlichen Fensters müssen in der `activeHoursTimezone` des Kriteriums auf seinen `startDay` und `endDay` fallen, sonst wird das Schreiben mit einem `400` abgelehnt, der das Kriterium und das Fenster nennt und eine Zeit am genannten Tag angibt, die gesendet werden kann. Ein weggelassener Tag wird aus seiner Zeit ergänzt. Ein Upgrade von OneUptime verschob jedes gespeicherte Fenster, dessen Zeiten auf einen anderen Tag fielen als den, den es nannte, und in keiner Zeitzone auf diesen Tag, zur selben Uhrzeit auf den Tag, den es nennt, und vermerkte das im Feed des Monitors. Ein Fenster, das eine Zeitzone erklären könnte, blieb unverändert, sodass das Kriterium weiter wie bisher ausgewertet wird: Das Kriterium zeigt **Aktive Stunden zu prüfen** neben seinen Zeiten, und seine Einstellungen sagen, als was das Fenster gespeichert wurde. Wählen Sie die gemeinten Tage und speichern Sie dann den Monitor.
+
 ## Wann Vorfälle und Warnungen öffnen und schließen
 
 Ein Kriterium, das Vorfälle deklariert, öffnet einen, wenn es zutrifft. Sobald sich der Monitor erholt, schließt sich der Vorfall von selbst, wenn das Kriterium es so vorsieht.
@@ -182,7 +184,12 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | **Bereitschaftsregeln** | Die Bereitschaftsregeln, die darauf passen. Bei einer Regel, die auf die Eigentümer einer Warnung prüft, steht, welcher Eigentümer sie passen lässt. |
 | **Bereitschaftsrichtlinie** | Jede Richtlinie, die diese Regeln ausführen: wen ihre erste Eskalationsregel gerade erreicht und auf welchem Weg, und wen sie nicht erreicht, und warum. |
 | **Statusseiten** | Die Statusseiten, die es zeigen, jede mit der Monitor-Gruppe, über die sie den Monitor zeigt. |
+| **Chat-Kanäle** | Passende Slack-, Microsoft Teams- und Mattermost-Benachrichtigungsregeln, die bei Statusänderungen, Vorfällen oder Warnungen senden. |
+| **Gruppierungsregel** | Die passende Warnungs- oder Vorfalls-Gruppierungsregel und alle Episoden-Bereitschaftsrichtlinien, an die sie weiterleitet. |
 | **Vorfallsregel** | Bei einer Warnung: die Vorfallsregel für Warnungen, die daraus einen Vorfall eröffnet, sofort oder wenn die Warnung offen bleibt, und dieser Vorfall, beschrieben wie jeder Vorfall. |
+| **Arbeitsabläufe** | Aktivierte Arbeitsabläufe, die ausgelöst werden, wenn dieser Monitor seinen Status ändert oder einen öffentlichen Vorfall oder eine Warnung eröffnet. |
+| **Abhängigkeiten** | Übergeordnete Monitore, von denen dieser Monitor abhängt, mit Hinweis, wenn einer derzeit Warnungen unterdrückt. |
+| **Wartung** | Laufende oder bevorstehende geplante Wartungsfenster, die diesen Monitor betreffen. |
 
 ### Was verhindert, dass jemand benachrichtigt wird
 
@@ -193,6 +200,8 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | Der Monitor eröffnet Warnungen, und nur Vorfälle haben Bereitschaftsregeln. | **Alarmierung einrichten** |
 | Eine Bereitschaftsrichtlinie hat keine Eskalationsregeln. | **Bereitschaftsrichtlinie öffnen** |
 | Eine Bereitschaftsrichtlinie erreicht gerade niemanden. | **Bereitschaftsrichtlinie öffnen** |
+| Eine Bereitschaftsrichtlinie erreicht gerade in einer späteren Eskalationsstufe niemanden. | **Bereitschaftsrichtlinie öffnen** |
+| Bei einer Bereitschaftsrichtlinie ist die Wiederholung mit 0 Wiederholungen aktiviert, sodass sie nach einem Durchlauf stoppt. | **Bereitschaftsrichtlinie öffnen** |
 | Jemand, den eine Richtlinie alarmiert, ist nicht erreichbar: Er hat sich abgemeldet, hat keine verifizierte Methode oder hat keine Regel für den Schweregrad in einem Projekt ohne Rückfallebene. | **Einsatzbereitschaft öffnen** |
 | SMS, Anrufe, WhatsApp oder Telegram sind im Projekt ausgeschaltet. | **Benachrichtigungskanäle öffnen** |
 | Das Projekt hat kein Guthaben mehr für SMS und Anrufe (OneUptime Cloud). | **Abrechnung öffnen** |
@@ -265,7 +274,7 @@ Der Editor zeigt jedes Kriterium aufgeklappt. Klicken Sie auf den Kopf eines Kri
 
 ### Die Kriterien speichern
 
-Klicken Sie auf **Änderungen speichern**. Die nächste Prüfung wird nach den neuen Kriterien bewertet.
+Klicken Sie auf **Änderungen speichern**. Die nächste Prüfung wird nach den neuen Kriterien bewertet. Ein offener Vorfall oder eine offene Warnung, deren Kriterien Sie gelöscht haben, wird beim Speichern behoben, sofern sie sich automatisch beheben sollten, denn danach könnte nichts sie mehr beheben: Ihre Zeitleiste nennt den Grund.
 
 ### Den Monitor testen
 
@@ -352,7 +361,7 @@ Das Kriterium der Warnung ändert keinen Status, also hält es den Monitor nicht
 :::
 
 :::details Der Vorfall bleibt offen, nachdem sich der Monitor erholt hat
-Öffnen Sie das Kriterium des Vorfalls und klappen Sie in seinem Vorfall **Weitere Felder** auf: **Vorfall automatisch beheben** muss eingeschaltet sein. Ein Vorfall eines Kriteriums, das Sie inzwischen gelöscht haben, wird vom Monitor nicht behoben: Beheben Sie ihn von Hand.
+Öffnen Sie das Kriterium des Vorfalls und klappen Sie in seinem Vorfall **Weitere Felder** auf: **Vorfall automatisch beheben** muss eingeschaltet sein. Wird das Kriterium eines Vorfalls gelöscht oder eine Vorlage synchronisiert, die es nicht mehr hat, wird der Vorfall behoben, sofern er sich automatisch beheben sollte, und ebenso, wenn Sie den Vorfall über die API, Terraform oder die Synchronisierung einer Vorlage aus einem Kriterium herausnehmen, das Sie behalten. Einen, der von einer solchen Änderung in einer früheren Version von OneUptime offen geblieben ist oder von Hand behoben werden soll, beheben Sie selbst.
 :::
 
 :::details Die Schaltfläche zum Löschen von Offline ist gesperrt

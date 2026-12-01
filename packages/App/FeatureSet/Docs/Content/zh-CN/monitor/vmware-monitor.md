@@ -4,7 +4,7 @@ VMware 监视器监视一个 vCenter——它的数据中心、集群、ESXi 主
 
 :::cards
 - [创建监视器](#创建-vmware-监视器): 在仪表板中的六个步骤。
-- [模板](#预置警报模板): 二十五个现成的警报，每台主机、每个 VM 或每个数据存储一个事件。
+- [模板](#预置警报模板): 二十六个现成的警报，每台主机、每个 VM 或每个数据存储一个事件。
 - [标识属性](#标识属性): 如何定位一台主机、一个 VM 或一个数据存储。
 - [指标](#采集的指标): 监视器可以据以警报的每个 `vcenter.*` 序列。
 :::
@@ -32,7 +32,7 @@ flowchart TB
 
 ## 开始之前
 
-- **采集 vCenter 的指标**，使用 [VMware Agent](/docs/telemetry/vmware) 或 [无需代理](/docs/telemetry/vmware-agentless)。两者都使用一个在顶层 vCenter 对象上拥有 **Read-Only** 角色、并勾选了 **Propagate to children** 的 vSphere 用户。代理读取 `ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`VMWARE_VCENTER_NAME`、`VCENTER_ENDPOINT`、`VCENTER_USERNAME` 和 `VCENTER_PASSWORD`。
+- **采集 vCenter 的指标**，使用 [VMware Agent](/docs/telemetry/vmware) 或 [无需代理](/docs/telemetry/vmware-agentless)。两者都使用一个在顶层 vCenter 对象上拥有 **Read-Only** 角色、并勾选了 **Propagate to children** 的 vSphere 用户。代理读取 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`VMWARE_VCENTER_NAME`、`VCENTER_ENDPOINT`、`VCENTER_USERNAME` 和 `VCENTER_PASSWORD`。
 - **确认 vCenter 已注册。** 它会出现在 **产品 → 基础设施 → VMware → 所有 vCenter** 下：通过代理时，在第一次完整采集后以代理的 `VMWARE_VCENTER_NAME` 命名；无代理时，从你连接它的那一刻起出现。
 
 ## 创建 VMware 监视器
@@ -106,7 +106,7 @@ vCenter 每个采集间隔(默认 2 分钟)读取一次，因此 1 分钟的窗�
 
 ## 预置警报模板
 
-OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列表会提供全部模板。每个模板都会构建一个完整的监视器：指标查询、其属性过滤器、按对象自身标识属性的分组、一个触发条件和一个恢复条件。阈值是可以编辑的起点。
+OneUptime 为常见的 VMware 问题提供 26 个模板，**警报内容** 列表会提供全部模板。每个模板都会构建一个完整的监视器：指标查询、其属性过滤器、按对象自身标识属性的分组、一个触发条件和一个恢复条件。阈值是可以编辑的起点。
 
 除非表格另有说明，模板读取过去 5 分钟。只有当条件在窗口的每一分钟都成立时，条件才会触发；阈值条件会在越过阈值 10% 后恢复，因此在这条线附近徘徊的值不会来回切换。
 
@@ -123,7 +123,8 @@ OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列�
 | VM CPU Ready Contention | 虚拟机 | 警告 | `vcenter.vm.cpu.readiness`，按 VM 取 Avg | 高于 10%：VM 已准备好运行，但主机没有物理内核分配给它。在客户机内部看不到 | 达到或低于 9% |
 | VM Memory Saturation | 虚拟机 | 警告 | `vcenter.vm.memory.utilization`，按 VM 取 Avg | 高于其内存的 90%：客户机即将开始换页 | 达到或低于 81% |
 | VM Memory Ballooning | 虚拟机 | 警告 | `vcenter.vm.memory.ballooned`，按 VM 取 Max | 高于 0：主机内存不足，正在从这个客户机收回内存 | 恢复为 0 |
-| VM Memory Swapping | 虚拟机 | 严重 | `vcenter.vm.memory.swapped`，按 VM 取 Max | 高于 0：VM 的部分内存位于主机交换文件中，可能是现在换出的，也可能是之前内存压力遗留的，ESXi 会一直保留它，直到 VM 访问它。vCenter 的概览会区分这两种情况：请参阅 [已换出的内存不等于正在交换](/docs/telemetry/vmware#已换出的内存不等于正在交换) | 恢复为 0 |
+| VM Memory Swapping | 虚拟机 | 严重 | `oneuptime.vmware.vm.memory.swap_out.rate`，按 VM 取 Max | 高于 0：主机现在正在把 VM 的内存换出到磁盘。之前内存压力遗留在交换文件中的内存不会触发它：请参阅 [已换出的内存不等于正在交换](/docs/telemetry/vmware#已换出的内存不等于正在交换) | 恢复为 0，或 VM 停止报告后 |
+| VM Swapped Memory High | 虚拟机 | 警告 | `vcenter.vm.memory.swapped`，按 VM 取 Max | 高于 1024 MiB：VM 有超过 1 GiB 的内存位于主机交换文件中。现在并没有在交换，但客户机读回这么多内存时会卡顿 | 达到或低于 921.6 MiB |
 | VM Disk Latency High | 虚拟机 | 警告 | `vcenter.vm.disk.latency.max`，按 VM 取 Max | 高于 50 ms：客户机中的应用程序 I/O 超时 | 达到或低于 45 ms |
 | VM Disk Usage High | 虚拟机 | 警告 | `vcenter.vm.disk.utilization`，按 VM 取 Avg | 已占用其预配存储的 90% 以上：精简置备的 VM 即将占满其全部大小 | 达到或低于 81% |
 | Datastore Capacity Warning | 数据存储 | 警告 | `vcenter.datastore.disk.utilization`，按 `resource.vcenter.datastore.name` 取 Avg | 高于 80%：一个提前的警告，因为精简磁盘和快照会很快用完剩余空间 | 达到或低于 72% |
@@ -136,7 +137,7 @@ OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列�
 | Datacenter Clusters Unhealthy | 数据中心 | 严重 | `vcenter.datacenter.cluster.count` 过滤到 `status = red`，按数据中心取 Max | 高于 0：某个集群有严重警报，例如 HA 故障切换资源不足、HA 选举失败或严重的 vSAN 健康检查 | 恢复为 0 |
 | vSAN Latency High | vSAN | 警告 | `vcenter.cluster.vsan.latency.avg`，按集群取 Avg，**过去 15 分钟** | 高于 20 000 µs (20 ms)：vSAN 数据存储上每个 VM 的存储都变慢。在没有 vSAN 的集群上保持静默 | 达到或低于 18 000 µs |
 | vSAN Congestion | vSAN | 警告 | `vcenter.cluster.vsan.congestions`，按集群取 Max，**过去 15 分钟** | 高于 0：某个磁盘组跟不上，vSAN 正在减慢其客户端的 I/O | 恢复为 0 |
-| Resource Pool Memory Swapped | 集群 | 警告 | `vcenter.resource_pool.memory.swapped`，按 `resource.vcenter.resource_pool.inventory_path` 取 Max | 高于 0：资源池的 VM 正在从主机交换空间获取内存，通常是因为资源池的内存限制或份额过低 | 恢复为 0 |
+| Resource Pool Memory Swapping | 集群 | 警告 | `oneuptime.vmware.resource_pool.memory.swap_out.rate`，按 `resource.vcenter.resource_pool.inventory_path` 取 Max | 高于 0：主机现在正在把资源池中 VM 的内存换出到磁盘，通常是因为资源池的内存限制或份额过低 | 恢复为 0，或资源池停止报告后 |
 
 **严重程度** 是选择器显示的标签。模板创建的事件和警报以项目中最严重的事件和警报严重程度开始；可以在条件中修改。
 
@@ -146,11 +147,16 @@ OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列�
 - **Host Not Responding 使用 Max，并在 0 时触发**：正在运行的 ESXi 主机总会使用内存，因此只要有一次采集报告了正在使用的内存，就说明主机在响应，只有在整个窗口内没有任何一次采集报告时才会触发。
 - **每个模板都按对象自身的标识属性分组**，因此每个受影响的对象各触发一个事件，并且事件中会写出该对象。例外是 **vCenter Stopped Reporting**，它监视整个 vCenter：数据中断时，其他模板没有可比较的数据，会保持最后的状态，因此要靠这个模板告诉你。
 - **数据中心计数模板在序列消失后恢复**：接收器只为存在的状态记录计数，因此最后一台红色主机变绿后就没有序列了，而它们的恢复条件把缺失的序列计为 0。当所有数据中心都没有序列时，只有在同一时间窗口内收到 `vcenter.datacenter.cpu.limit` 才会恢复，因此已停止上报的 vCenter 不会关闭任何内容。
-- **阈值固定在其单位上**(`%`、`ms`、`us`)，因此无论图表显示什么单位，它们的含义都不变。
+- **阈值固定在其单位上**(`%`、`ms`、`us`、`MiBy`)，因此无论图表显示什么单位，它们的含义都不变。
+- **交换模板读取换出速率**，即 `oneuptime.vmware.vm.memory.swap_out.rate` 和 `oneuptime.vmware.resource_pool.memory.swap_out.rate`：OneUptime 根据每次报告写入它们，由探测器采集 vCenter 时为 vSphere 自身的速率，否则为根据已换出内存计算得出的速率。它们的 `source` 属性表明是哪一种(`vsphere` 或 `derived`)。
+
+### 换出速率推出之前创建的监视器
+
+VM Memory Swapping 和 Resource Pool Memory Swapped 过去只要有任何已换出的内存就会触发(`vcenter.vm.memory.swapped` 或 `vcenter.resource_pool.memory.swapped` 高于 0)，因此在内存压力消失后的几周内仍会呼叫。用其中任一模板创建的监视器不会被自动更改。它的 **概览** 和 **标准** 页面会说明它因什么而触发，并提供 **更新为“当前交换”**：这会让它改为读取换出速率，并保留它的阈值、事件、警报和通知对象。**建议** 会把它计为该模板，因此不会重复提供该模板。
 
 ## 采集的指标
 
-下面的指标是监视器表单提供的目录。单位是接收器自己的单位：`MHz`、`%`、`MiBy`(MiB)、`By`(字节)、`KiBy`、`ms`、`us`(微秒)、`{KiBy/s}`、`By/s` 和计数。标记为 _默认关闭_ 的指标在你于代理的 `otel-collector-config.yaml` 中开启之前不会被采集；随附的配置已经开启了 `vcenter.host.memory.capacity`。
+下面的指标是监视器表单提供的目录：接收器的 `vcenter.*` 序列，以及 OneUptime 写入的交换速率 `oneuptime.vmware.*`。单位是接收器自己的单位：`MHz`、`%`、`MiBy`(MiB)、`By`(字节)、`KiBy`、`ms`、`us`(微秒)、`{KiBy/s}`、`By/s` 和计数。标记为 _默认关闭_ 的指标在你于代理的 `otel-collector-config.yaml` 中开启之前不会被采集；随附的配置已经开启了 `vcenter.host.memory.capacity`。
 
 ### 数据中心
 
@@ -198,6 +204,8 @@ OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列�
 | `vcenter.host.network.packet.rate` | `{packets/s}` | 每个物理 NIC 上每秒发送或接收的数据包，按 `direction` 和 `object` |
 | `vcenter.host.network.throughput` | `{KiBy/s}` | 主机每秒发送或接收的千字节数，按 `direction` 和 `object` |
 | `vcenter.host.network.usage` | `{KiBy/s}` | 主机所有 NIC 的发送与接收合计速率，按 `object` |
+| `vcenter.host.memory.swap_in.rate` | `By/s` | 主机从其交换文件读回已换出内存的速度，取自 vSphere 的 `mem.swapinRate`，为自上次采集以来的平均值。仅由探测器发送：代理的接收器不读取它 |
+| `vcenter.host.memory.swap_out.rate` | `By/s` | 主机将内存换出到其交换文件的速度，取自 vSphere 的 `mem.swapoutRate`，为自上次采集以来的平均值。仅由探测器发送 |
 
 ### 虚拟机
 
@@ -214,7 +222,7 @@ OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列�
 | `vcenter.vm.disk.utilization` | `%` | VM 的预配存储中已在数据存储上占用的百分比(0–100)——接近 100% 的精简置备 VM 即将占满其全部大小 |
 | `vcenter.vm.memory.ballooned` | `MiBy` | 气球驱动程序(VMware Tools)从 VM 回收的客户机内存。高于 0 表示 ESXi 主机内存不足 |
 | `vcenter.vm.memory.granted` | `MiBy` | 主机分配给 VM 的机器内存。_默认关闭_——开启 `vcenter.vm.memory.granted` |
-| `vcenter.vm.memory.swapped` | `MiBy` | 从主机交换文件分配给 VM 的内存——气球回收和压缩之后的最后手段。ESXi 会保留已换出的页面，直到 VM 访问它，因此高于 0 的值可能是之前内存压力遗留的 |
+| `vcenter.vm.memory.swapped` | `MiBy` | 从主机交换文件分配给 VM 的内存——气球回收和压缩之后的最后手段。ESXi 会保留已换出的页面，直到 VM 访问它，因此高于 0 的值可能是之前内存压力遗留的；`oneuptime.vmware.vm.memory.swap_out.rate` 才说明主机现在是否正在交换 |
 | `vcenter.vm.memory.swapped_ssd` | `KiBy` | VM 被交换到主机闪存交换缓存中的内存——比交换文件的影响小，但仍然是内存压力 |
 | `vcenter.vm.memory.usage` | `MiBy` | VM 的客户机正在活跃使用的内存。已开机和已关机的 VM 都会发送(关机时为 0) |
 | `vcenter.vm.memory.utilization` | `%` | VM 的内存利用率，占其配置内存的百分比(0–100) |
@@ -224,6 +232,8 @@ OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列�
 | `vcenter.vm.network.packet.rate` | `{packets/s}` | 每个 vNIC 每秒发送或接收的数据包，按 `direction` 和 `object` |
 | `vcenter.vm.network.throughput` | `By/s` | VM 网络每秒发送或接收的字节数，按 `direction` 和 `object` |
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM 的发送与接收合计速率，按 `object` |
+| `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | 主机现在将 VM 的内存换出到磁盘的速度：由探测器采集 vCenter 时为 vSphere 的 `mem.swapoutRate`，否则根据两次报告之间 `vcenter.vm.memory.swapped` 的增长计算得出。由 OneUptime 写入，带有 `source` 属性(`vsphere` 或 `derived`) |
+| `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | VM 读回其已换出内存的速度：vSphere 的 `mem.swapinRate`，否则根据其已换出内存的减少计算得出。由 OneUptime 写入，带有 `source` 属性 |
 
 ### 数据存储
 
@@ -243,6 +253,8 @@ OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列�
 | `vcenter.resource_pool.memory.shares` | `{shares}` | 资源池上配置的内存份额 |
 | `vcenter.resource_pool.memory.swapped` | `MiBy` | 从 ESXi 主机交换空间分配给资源池 VM 的内存——高于 0 的值意味着资源池中至少有一个 VM 在主机交换空间中有内存，可能是现在的，也可能是之前遗留的 |
 | `vcenter.resource_pool.memory.usage` | `MiBy` | 资源池使用的内存，在较新的采集器构建中按 `type`(`guest` / `host` / `overhead`)细分；较旧的构建发送一个不带类型的序列。过滤 `type = guest` |
+| `oneuptime.vmware.resource_pool.memory.swap_out.rate` | `By/s` | 主机现在将资源池中 VM 的内存换出到磁盘的速度，根据两次报告之间 `vcenter.resource_pool.memory.swapped` 的增长计算得出：vSphere 没有资源池的交换速率。由 OneUptime 写入 |
+| `oneuptime.vmware.resource_pool.memory.swap_in.rate` | `By/s` | 资源池中的 VM 读回已换出内存的速度，根据资源池已换出内存的减少计算得出。由 OneUptime 写入 |
 
 ### vSAN
 
@@ -288,7 +300,7 @@ OneUptime 为常见的 VMware 问题提供 25 个模板，**警报内容** 列�
 - **某个数据存储即将写满：** `vcenter.datastore.disk.utilization`，平均值，按 `resource.vcenter.datastore.name` 分组，**大于** `80`。
 - **某个集群失去了一台主机：** `vcenter.cluster.host.count` 过滤到 `effective = false`，最大值，按 `resource.vcenter.cluster.name` 分组，**大于** `0`。
 - **运行的 VM 少于预期：** `vcenter.cluster.vm.count` 过滤到 `power_state = on` 和 `resource.vcenter.cluster.name = Production`，总和，**小于** 你预期的数量。
-- **某个 VM 在主机交换空间中保留了大量内存：** `vcenter.vm.memory.swapped`，最大值，按 `resource.vcenter.vm.name` 分组，**大于** `1024`。内存压力消失很久之后，几 MiB 仍可能留在那里，因此高于 0 的阈值可以避免之前遗留的内存触发该条件。
+- **某个 VM 在主机交换空间中保留了大量内存：** `vcenter.vm.memory.swapped`，最大值，按 `resource.vcenter.vm.name` 分组，**大于** `1024`，与 **VM Swapped Memory High** 模板相同。内存压力消失很久之后，几 MiB 仍可能留在那里，因此高于 0 的阈值可以避免之前遗留的内存触发该条件。
 
 ### 默认条件
 

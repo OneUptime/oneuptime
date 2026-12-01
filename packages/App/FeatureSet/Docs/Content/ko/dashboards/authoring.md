@@ -37,11 +37,13 @@
 
 | 카테고리 | 템플릿 |
 | --- | --- |
-| 모니터링 및 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 모니터링 및 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 인시던트 대응 | Incident Dashboard, Alert Dashboard |
 | 인프라 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **추천**에는 Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard, Metrics Dashboard가 있습니다. 템플릿은 출발점일 뿐 연결이 아닙니다. 대시보드를 만든 뒤에는 원하는 대로 바꾸세요. 나중에 템플릿이 대시보드를 업데이트하는 일은 없습니다.
+
+각 인프라 템플릿은 변수의 [리소스 유형](/docs/dashboards/variables#telemetry-attribute)을 통해 자기 종류의 리소스만 보여 줍니다. swarm이 없는 프로젝트의 Docker Swarm Dashboard는 다른 모든 것의 컨테이너와 로그를 보여 주는 대신 비어 있으며, 비어 있다고 알려 줍니다.
 
 ## 편집과 저장
 
@@ -78,7 +80,7 @@ flowchart TB
 
 ### 표시할 내용 설정
 
-설정 대화 상자는 설정 위에 위젯의 **Live Preview**를 보여 주며, 미리 보기는 변경할 때마다 따라옵니다. 위젯이 읽을 내용(메트릭 쿼리, 필터, 텍스트)과 모양을 고른 다음 **완료**를 클릭합니다.
+설정 대화 상자는 설정 위에 위젯의 **Live Preview**를 보여 주며, 미리 보기는 변경할 때마다 따라옵니다. 위젯이 읽을 내용(메트릭 쿼리, 필터, 텍스트)과 모양을 고른 다음 **적용**을 클릭하여 변경 사항을 유지하거나 **취소**를 클릭하여 해당 위젯의 편집 내용을 취소합니다.
 
 ### 배치하기
 

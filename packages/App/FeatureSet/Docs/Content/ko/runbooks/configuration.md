@@ -87,7 +87,7 @@ Runbook 변수는 `RunbookAdmin`에 포함되지 않으며, 이 역할은 자신
 
 ## 큐와 Worker
 
-Runbook 실행은 `Runbook` BullMQ 큐에서 실행됩니다. 각 Worker 프로세스는 동시에 최대 25개의 실행을 처리합니다. 이 숫자는 코드에 고정되어 있으며 환경 변수로 설정하지 않습니다.
+런북 실행은 `Runbook` BullMQ 대기열에서 처리됩니다. 각 Worker 프로세스는 기본적으로 한 번에 최대 25개의 실행을 처리하며, `RUNBOOK_CONCURRENCY`로 이 값을 높이거나 낮출 수 있습니다.
 
 Manual 단계가 API로 체크되면 실행은 다음 단계부터 계속하기 위해 다시 큐에 들어갑니다. Worker가 다시 가져갈 때까지 `Scheduled`로 기다리며, 큐에 있는 실행이 기다린다는 이유로 실패하는 일은 없습니다.
 

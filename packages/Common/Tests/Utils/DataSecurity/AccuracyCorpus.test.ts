@@ -1,5 +1,32 @@
 import { describe, expect, test } from "@jest/globals";
+import {
+  CoveringScrubRule,
+  isFindingScrubbed,
+} from "../../../Server/Utils/DataSecurity/Telemetry/TelemetryScrubCoverage";
+import {
+  planScrubRuleCandidates,
+  ScrubRuleCandidate,
+} from "../../../Server/Utils/DataSecurity/Telemetry/TelemetryScrubPlanner";
+import {
+  CompiledScrubRule,
+  compileScrubRule,
+} from "../../../Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
+import LogScrubEngine from "../../../Server/Utils/Telemetry/ScrubEngine/LogScrubEngine";
+import TraceScrubEngine from "../../../Server/Utils/Telemetry/ScrubEngine/TraceScrubEngine";
 import DataConfidence from "../../../Types/DataSecurity/DataConfidence";
+import { DataStoreKind } from "../../../Types/DataSecurity/DataStoreKind";
+import {
+  getScrubTarget,
+  ScrubTarget,
+} from "../../../Types/DataSecurity/TelemetryScrubTarget";
+import { JSONObject } from "../../../Types/JSON";
+import LogScrubPatternType from "../../../Types/Log/LogScrubPatternType";
+import {
+  ScrubRegExp,
+  scrubRegExpUnderKey,
+} from "../../../Types/Telemetry/ScrubRule";
+import { compileBuiltInScrubPattern } from "../../../Utils/Telemetry/ScrubBuiltInPatterns";
+import ScrubNestedValuesUtil from "../../../Utils/Telemetry/ScrubNestedValues";
 import {
   DATA_TYPE_CATALOG,
   DataTypeInfo,
@@ -291,6 +318,8 @@ function findAsRead(
         normalized,
         confidence: DataConfidence.Medium,
         isTestValue: Boolean(detector.isTestValue?.(normalized)),
+        // Of its type by the field's name and its shape alone, as FieldClassifier says (#11502).
+        fromContext: true,
       });
     }
   }
@@ -1602,6 +1631,28 @@ function drawnUkPostcode(): string {
   return `${fake("ABCDEFGHKLMNOPRSTUWYZ", 1 + random(2))}${random(10)} ${random(10)}${fake("ABDEFGHJLNPQRSTUWXYZ", 2)}`;
 }
 
+// A device's MAC address in lower case, colons between its groups: never all zeros nor the broadcast one.
+function drawnMac(): string {
+  return Array.from({ length: 6 }, (): string => {
+    return fake("0123456789abcdef", 2);
+  }).join(":");
+}
+
+// An advertising ID's shape: a UUID, lower case.
+function drawnUuid(): string {
+  return `${fake(HEX, 8)}-${fake(HEX, 4)}-4${fake(HEX, 3)}-${fake("89ab", 1)}${fake(HEX, 3)}-${fake(HEX, 12)}`;
+}
+
+// A latitude or a longitude with five decimals, never zero: `bound` its largest whole degrees.
+function drawnDegrees(bound: number): string {
+  return `${random(2) === 0 ? "-" : ""}${1 + random(bound - 1)}.${fake(DIGITS, 5)}`;
+}
+
+// A public IPv4 address, of ranges no network keeps for itself or for documentation.
+function drawnPublicIpv4(): string {
+  return `${[23, 45, 52, 81, 104][random(5)]}.${random(256)}.${random(256)}.${1 + random(254)}`;
+}
+
 const MONTH_NAMES: ReadonlyArray<string> = [
   "January",
   "February",
@@ -2389,6 +2440,285 @@ const READING_CASES_OF: Readonly<
       };
     },
   /*
+   * #11493: a national phone number written in the groups people write it
+   * in, beside a word that names a phone - Tokyo's 03-1234-5678, London's
+   * 020 3123 4567, Paris's 01.23.45.67.89, Madrid's 612 34 56 78, Sydney's
+   * (02) 1234 5678, and Tokyo's with the prolonged sound mark a number typed
+   * in Japanese is set apart by. And what only looks like one beside the
+   * same words: a date and a time, a time, a version, a range of pages, a
+   * range of two numbers of one length, counts, an IPv4 address.
+   */
+  "phone-number: a national number in groups beside the word that names it":
+    (): CorpusEntry => {
+      const tokyo: string = `03-${drawnDigitsOf(4, "1")}-${drawnDigitsOf(4)}`;
+      const london: string = `020 3${drawnDigitsOf(3)} ${drawnDigitsOf(4)}`;
+      const paris: string = `01.${drawnDigitsOf(2, "2")}.${drawnDigitsOf(2, "3")}.${drawnDigitsOf(2, "4")}.${drawnDigitsOf(2, "5")}`;
+      const madrid: string = `6${drawnDigitsOf(2)} ${drawnDigitsOf(2, "3")} ${drawnDigitsOf(2, "4")} ${drawnDigitsOf(2, "5")}`;
+      const sydney: string = `(02) ${drawnDigitsOf(4, "9")} ${drawnDigitsOf(4)}`;
+      const typed: string = `03ー${drawnDigitsOf(4, "2")}ー${drawnDigitsOf(4)}`;
+
+      return {
+        positives: [
+          labelled(
+            "phone-number",
+            `2026-10-27T10:15:02Z INFO customer called back on tel ${tokyo} ok`,
+            tokyo,
+          ),
+          labelled(
+            "phone-number",
+            `{"phone": "${london}", "batch": "nightly"}`,
+            london,
+          ),
+          labelled("phone-number", `fax ${paris} sent`, paris),
+          labelled(
+            "phone-number",
+            `2026-10-27T10:15:02Z INFO mobile ${madrid} verified`,
+            madrid,
+          ),
+          labelled("phone-number", `{"telephone": "${sydney}"}`, sydney),
+          labelled("phone-number", `連絡先 tel ${typed}`, typed),
+        ],
+        nearMisses: [
+          labelled(
+            "phone-number",
+            `2026-10-27T10:15:02Z INFO tel 2026-11-${10 + random(18)} 10:30:00 ok`,
+            "",
+          ),
+          labelled("phone-number", `phone 10:${10 + random(50)}:00 ok`, ""),
+          labelled("phone-number", `tel version 1.2.${random(10)} ok`, ""),
+          labelled("phone-number", `phone pages 10-${20 + random(70)} ok`, ""),
+          labelled(
+            "phone-number",
+            `tel ${10000 + random(40000)}-${60000 + random(30000)} ok`,
+            "",
+          ),
+          labelled(
+            "phone-number",
+            `phone counts 10 ${20 + random(9)} 30 ${40 + random(9)} 50 ok`,
+            "",
+          ),
+          labelled(
+            "phone-number",
+            `tel 192.168.${100 + random(100)}.${100 + random(100)} ok`,
+            "",
+          ),
+          // A Social Security number's own groups, three, two and four, of an area none is issued in.
+          labelled(
+            "phone-number",
+            `tel 666-${drawnDigitsOf(2, "2")}-${drawnDigitsOf(4)} ok`,
+            "",
+          ),
+        ],
+      };
+    },
+  /*
+   * #11496: "call", "cell" and "contact" name a phone number only with a
+   * word after them that names a number - "call me on", "contact number" -
+   * or before a national number dialled with its trunk prefix, 0. A Unix
+   * time after "call", a size after "cell" and an id after "contact" are
+   * no phone numbers.
+   */
+  "phone-number: beside call, cell or contact": (): CorpusEntry => {
+    const onCall: string = `2${drawnDigitsOf(9)}`;
+    const contactNumber: string = `6${drawnDigitsOf(8)}`;
+    const cell: string = `06${drawnDigitsOf(8)}`;
+    const grouped: string = `020 3${drawnDigitsOf(3)} ${drawnDigitsOf(4)}`;
+    const unixTime: string = drawnUntaken(
+      "phone-number",
+      (): string => {
+        return `17${drawnDigitsOf(8)}`;
+      },
+      (drawn: string): string => {
+        return `2026-10-27T10:15:02Z INFO call started at ${drawn} ok`;
+      },
+    );
+    const size: string = drawnUntaken(
+      "phone-number",
+      (): string => {
+        return drawnDigitsOf(9, "1");
+      },
+      (drawn: string): string => {
+        return `2026-10-27T10:15:02Z INFO cell ${drawn} bytes written`;
+      },
+    );
+    const id: string = drawnUntaken(
+      "phone-number",
+      (): string => {
+        return drawnDigitsOf(12, "4");
+      },
+      (drawn: string): string => {
+        return `{"contact": ${drawn}, "batch": "nightly"}`;
+      },
+    );
+
+    return {
+      positives: [
+        labelled(
+          "phone-number",
+          `2026-10-27T10:15:02Z INFO please call me on ${onCall} tomorrow`,
+          onCall,
+        ),
+        labelled(
+          "phone-number",
+          `{"contact number": "${contactNumber}", "batch": "nightly"}`,
+          contactNumber,
+        ),
+        labelled("phone-number", `support cell: ${cell}`, cell),
+        labelled(
+          "phone-number",
+          `2026-10-27T10:15:02Z INFO call ${grouped} queued`,
+          grouped,
+        ),
+      ],
+      nearMisses: [
+        labelled(
+          "phone-number",
+          `2026-10-27T10:15:02Z INFO call started at ${unixTime} ok`,
+          "",
+        ),
+        labelled(
+          "phone-number",
+          `2026-10-27T10:15:02Z INFO cell ${size} bytes written`,
+          "",
+        ),
+        labelled("phone-number", `{"contact": ${id}, "batch": "nightly"}`, ""),
+      ],
+    };
+  },
+  /*
+   * #11502: a US ZIP code or ZIP+4 beside a word that names it, and alone
+   * under a key that names a postal code - what a Postal Code rule hides
+   * and a Custom Regex rule of the UK and Canadian postcodes' shapes keeps.
+   * The same digits beside no such word, or under a key that names
+   * nothing, are no postal code.
+   */
+  "postal-code: a US ZIP code beside its word or under its key":
+    (): CorpusEntry => {
+      const zip: string = drawnDigitsOf(5, "9");
+      const plus4: string = `${drawnDigitsOf(5, "1")}-${drawnDigitsOf(4)}`;
+      const keyed: string = drawnDigitsOf(5, "3");
+      const named: string = drawnDigitsOf(5, "6");
+
+      return {
+        positives: [
+          labelled(
+            "postal-code",
+            `2026-10-27T10:15:02Z INFO parcel shipped to zip ${zip} ok`,
+            zip,
+          ),
+          labelled(
+            "postal-code",
+            `{"zip code": "${plus4}", "batch": "nightly"}`,
+            plus4,
+          ),
+          labelled("postal-code", keyed, keyed, "address.zip"),
+          labelled("postal-code", named, named, "shipping.postal_code"),
+        ],
+        nearMisses: [
+          labelled(
+            "postal-code",
+            `2026-10-27T10:15:02Z INFO order ${zip} shipped ok`,
+            "",
+          ),
+          labelled("postal-code", keyed, "", "order.count"),
+          labelled("postal-code", "00000", "", "address.zip"),
+        ],
+      };
+    },
+  /*
+   * #11502: one coordinate beside a word that names it, and alone under a
+   * key that names one - what a Coordinates rule hides and a Custom Regex
+   * rule of a coordinate pair's shape keeps. A decimal beside no such word,
+   * one under a key that names nothing, and a coordinate too imprecise to
+   * find a building are none.
+   */
+  "geolocation: a lone coordinate beside its word or under its key":
+    (): CorpusEntry => {
+      const latitude: string = `51.${drawnDigitsOf(5)}`;
+      const longitude: string = `-0.${drawnDigitsOf(5)}`;
+      const keyed: string = `40.${drawnDigitsOf(6)}`;
+      const named: string = `-73.${drawnDigitsOf(6)}`;
+
+      return {
+        positives: [
+          labelled(
+            "geolocation",
+            `2026-10-27T10:15:02Z INFO pin dropped at lat ${latitude} ok`,
+            latitude,
+          ),
+          labelled("geolocation", `{"lng": ${longitude}}`, longitude),
+          labelled("geolocation", keyed, keyed, "location.latitude"),
+          labelled("geolocation", named, named, "device.lon"),
+        ],
+        nearMisses: [
+          labelled(
+            "geolocation",
+            `2026-10-27T10:15:02Z INFO ratio 0.${drawnDigitsOf(5)} ok`,
+            "",
+          ),
+          labelled("geolocation", `lat 51.${random(10)} ok`, ""),
+          labelled("geolocation", `0.${drawnDigitsOf(5)}`, "", "metrics.ratio"),
+        ],
+      };
+    },
+  /*
+   * #11500: a number inside a list or a map, read as the JSON text the
+   * table stores it as - beside the key that names it, or under an
+   * attribute whose key does. The same numbers beside no such word, or
+   * under a key that names nothing, are none.
+   */
+  "phone-number and us-ssn: numbers inside a list or a map":
+    (): CorpusEntry => {
+      const national: string = drawnUntaken(
+        "phone-number",
+        (): string => {
+          return `2${drawnDigitsOf(9)}`;
+        },
+        (drawn: string): string => {
+          return `[{"system":"order","value":${drawn}}]`;
+        },
+      );
+      const listed: string = drawnUntaken(
+        "phone-number",
+        (): string => {
+          return `3${drawnDigitsOf(9)}`;
+        },
+        (drawn: string): string => {
+          return `[${drawn}]`;
+        },
+      );
+      const ssn: string = drawnUntaken(
+        "us-ssn",
+        (): string => {
+          return drawnSsn().split("-").join("");
+        },
+        (drawn: string): string => {
+          return `[${drawn}]`;
+        },
+      );
+
+      return {
+        positives: [
+          labelled(
+            "phone-number",
+            `[{"system":"phone","value":${national}}]`,
+            national,
+          ),
+          labelled("phone-number", `[${listed}]`, listed, "user.phone"),
+          labelled("us-ssn", `[${ssn}]`, ssn, "customer.ssn"),
+        ],
+        nearMisses: [
+          labelled(
+            "phone-number",
+            `[{"system":"order","value":${national}}]`,
+            "",
+          ),
+          labelled("phone-number", `[${listed}]`, "", "order.ids"),
+          labelled("us-ssn", `[${ssn}]`, "", "order.ids"),
+        ],
+      };
+    },
+  /*
    * #11385: a phone number whose groups are set apart by another dash -
    * the prolonged sound mark of a number typed in Japanese, a non-breaking
    * hyphen, an en dash, a figure dash - and what reads as no phone number
@@ -2906,6 +3236,378 @@ const READING_CASES_OF: Readonly<
           labelled(
             "person-name",
             `2026-10-27T10:15:02Z INFO GET /download?fname=${fake(LOWER, 6)}.pdf&first_name=null HTTP/1.1 200`,
+            "",
+          ),
+        ],
+      };
+    },
+
+  /*
+   * #11340: a MAC address in a URL, its colons escaped as a query string
+   * writes them, and one after an escaped "=" in a URL inside another's
+   * query string, which its own look-behind refuses as written; and what
+   * is none: five groups, two separators, a time of day escaped so.
+   */
+  "mac-address: in a URL, its colons escaped (#11340)": (): CorpusEntry => {
+    const escaped: string = encodeURIComponent(drawnMac());
+    const nested: string = drawnMac();
+    const short: string = encodeURIComponent(drawnMac().slice(0, 14));
+    const mixed: string = drawnMac().replace(/:([0-9a-f]{2}):/, "-$1:");
+
+    return {
+      positives: [
+        labelled(
+          "mac-address",
+          `2026-10-27T10:15:02Z INFO GET /devices/register?mac=${escaped}&step=2 HTTP/1.1 200`,
+          escaped,
+        ),
+        labelled(
+          "mac-address",
+          `2026-10-27T10:15:02Z INFO GET /login?next=%2Fdevice%3Fmac%3D${nested}&step=2 HTTP/1.1 302`,
+          nested,
+        ),
+      ],
+      nearMisses: [
+        labelled(
+          "mac-address",
+          `2026-10-27T10:15:02Z INFO GET /devices/register?mac=${short}&step=2 HTTP/1.1 200`,
+          "",
+        ),
+        labelled(
+          "mac-address",
+          `2026-10-27T10:15:02Z INFO GET /devices/register?mac=${encodeURIComponent(mixed)}&step=2 HTTP/1.1 200`,
+          "",
+        ),
+        labelled(
+          "mac-address",
+          `2026-10-27T10:15:02Z INFO GET /schedule?at=12%3A30%3A45&step=2 HTTP/1.1 200`,
+          "",
+        ),
+      ],
+    };
+  },
+
+  /*
+   * #11340: a coordinate pair in a URL, its comma escaped, and as a form
+   * writes it with a space after the comma - its comma escaped, its space
+   * a "+"; and what is none: a longitude with three decimals, a pair of
+   * versions.
+   */
+  "geolocation: a coordinate pair in a URL, its comma escaped (#11340)":
+    (): CorpusEntry => {
+      const escaped: string = `${drawnDegrees(80)}%2C${drawnDegrees(170)}`;
+      const spaced: string = asAFormWritesIt(
+        `${drawnDegrees(80)}, ${drawnDegrees(170)}`,
+      );
+      const coarse: string = `${drawnDegrees(80)}%2C${drawnDegrees(170).slice(0, -2)}`;
+
+      return {
+        positives: [
+          labelled(
+            "geolocation",
+            `2026-10-27T10:15:02Z INFO GET /stores/near?ll=${escaped}&radius=5 HTTP/1.1 200`,
+            escaped,
+          ),
+          labelled(
+            "geolocation",
+            `2026-10-27T10:15:02Z INFO GET /stores/near?ll=${spaced}&radius=5 HTTP/1.1 200`,
+            spaced,
+          ),
+        ],
+        nearMisses: [
+          labelled(
+            "geolocation",
+            `2026-10-27T10:15:02Z INFO GET /stores/near?ll=${coarse}&radius=5 HTTP/1.1 200`,
+            "",
+          ),
+          labelled(
+            "geolocation",
+            `2026-10-27T10:15:02Z INFO GET /compat?v=1.2%2C3.4&radius=5 HTTP/1.1 200`,
+            "",
+          ),
+        ],
+      };
+    },
+
+  /*
+   * #11340: an advertising ID after an escaped "=", beside the word that
+   * names it, in a URL inside another's query string; and what is none: a
+   * UUID no such word names.
+   */
+  "advertising-id: in a URL, after an escaped equals sign (#11340)":
+    (): CorpusEntry => {
+      const first: string = drawnUuid();
+      const second: string = drawnUuid();
+
+      return {
+        positives: [
+          labelled(
+            "advertising-id",
+            `2026-10-27T10:15:02Z INFO GET /attribution?next=%2Fapp%3Fidfa%3D${first}&step=2 HTTP/1.1 302`,
+            first,
+          ),
+          labelled(
+            "advertising-id",
+            `2026-10-27T10:15:02Z INFO GET /install?ref=gaid%3D${second}&step=2 HTTP/1.1 200`,
+            second,
+          ),
+        ],
+        nearMisses: [
+          labelled(
+            "advertising-id",
+            `2026-10-27T10:15:02Z INFO GET /attribution?next=%2Fapp%3Ftrace%3D${drawnUuid()}&step=2 HTTP/1.1 302`,
+            "",
+          ),
+          labelled(
+            "advertising-id",
+            `2026-10-27T10:15:02Z INFO GET /install?ref=request%3D${drawnUuid()}&step=2 HTTP/1.1 200`,
+            "",
+          ),
+        ],
+      };
+    },
+
+  /*
+   * #11340: a vehicle identification number after an escaped "=" - its
+   * look-behind refuses the "D" of %3D as written - in a redirect and in a
+   * flat query string; and what is none: one character short, its check
+   * digit off.
+   */
+  "vehicle-identification-number: in a URL, after an escaped equals sign (#11340)":
+    (corpus: Record<string, CorpusEntry>): CorpusEntry => {
+      const first: string =
+        corpus["vehicle-identification-number"]!.positives[0]!.value;
+      const second: string =
+        corpus["vehicle-identification-number"]!.positives[1]!.value;
+      const checkDigitOff: string = `${first.slice(0, 8)}${
+        first[8] === "X" ? "0" : String((Number(first[8]) + 1) % 10)
+      }${first.slice(9)}`;
+
+      return {
+        positives: [
+          labelled(
+            "vehicle-identification-number",
+            `2026-10-27T10:15:02Z INFO GET /login?next=%2Fgarage%3Fvin%3D${first}&step=2 HTTP/1.1 302`,
+            first,
+          ),
+          labelled(
+            "vehicle-identification-number",
+            `2026-10-27T10:15:02Z INFO GET /quote?car=vin%3D${second}&step=2 HTTP/1.1 200`,
+            second,
+          ),
+        ],
+        nearMisses: [
+          labelled(
+            "vehicle-identification-number",
+            `2026-10-27T10:15:02Z INFO GET /login?next=%2Fgarage%3Fvin%3D${first.slice(0, 16)}&step=2 HTTP/1.1 302`,
+            "",
+          ),
+          labelled(
+            "vehicle-identification-number",
+            `2026-10-27T10:15:02Z INFO GET /quote?car=vin%3D${checkDigitOff}&step=2 HTTP/1.1 200`,
+            "",
+          ),
+        ],
+      };
+    },
+
+  /*
+   * #11340: an Ethereum and a Bitcoin address after an escaped "=" in a
+   * wallet's redirect - each look-behind refuses the "D" of %3D as written;
+   * and what is none: an Ethereum address one hex digit short, a Bitcoin
+   * address its last character changed, so its checksum fails.
+   */
+  "wallet addresses: in a URL, after an escaped equals sign (#11340)": (
+    corpus: Record<string, CorpusEntry>,
+  ): CorpusEntry => {
+    const ethereum: string = corpus["ethereum-address"]!.positives[0]!.value;
+    const bitcoin: string = corpus["bitcoin-address"]!.positives[0]!.value;
+    const last: string = bitcoin[bitcoin.length - 1]!;
+    const bitcoinOff: string = `${bitcoin.slice(0, -1)}${last === "2" ? "3" : "2"}`;
+
+    return {
+      positives: [
+        labelled(
+          "ethereum-address",
+          `2026-10-27T10:15:02Z INFO GET /login?next=%2Fwallet%2Fsend%3Fto%3D${ethereum}&step=2 HTTP/1.1 302`,
+          ethereum,
+        ),
+        labelled(
+          "bitcoin-address",
+          `2026-10-27T10:15:02Z INFO GET /login?next=%2Fwallet%2Fsend%3Fto%3D${bitcoin}&step=2 HTTP/1.1 302`,
+          bitcoin,
+        ),
+      ],
+      nearMisses: [
+        labelled(
+          "ethereum-address",
+          `2026-10-27T10:15:02Z INFO GET /login?next=%2Fwallet%2Fsend%3Fto%3D${ethereum.slice(0, 41)}&step=2 HTTP/1.1 302`,
+          "",
+        ),
+        labelled(
+          "bitcoin-address",
+          `2026-10-27T10:15:02Z INFO GET /login?next=%2Fwallet%2Fsend%3Fto%3D${bitcoinOff}&step=2 HTTP/1.1 302`,
+          "",
+        ),
+      ],
+    };
+  },
+
+  /*
+   * #11340: a document's marking as a URL's query string writes its words,
+   * and with its spaces escaped; and what is none: the word beside another
+   * that makes no marking, a policy that keeps data confidential.
+   */
+  "confidential-document: its words in a URL (#11340)": (): CorpusEntry => {
+    return {
+      positives: [
+        labelled(
+          "confidential-document",
+          `2026-10-27T10:15:02Z INFO GET /docs/upload?label=Strictly+Confidential&step=2 HTTP/1.1 200`,
+          "Strictly+Confidential",
+        ),
+        labelled(
+          "internal-document",
+          `2026-10-27T10:15:02Z INFO GET /docs/upload?banner=Internal%20Use%20Only&step=2 HTTP/1.1 200`,
+          "Internal%20Use%20Only",
+        ),
+      ],
+      nearMisses: [
+        labelled(
+          "confidential-document",
+          `2026-10-27T10:15:02Z INFO GET /docs/upload?label=Confidential+Footer&step=2 HTTP/1.1 200`,
+          "",
+        ),
+        labelled(
+          "confidential-document",
+          `2026-10-27T10:15:02Z INFO GET /legal?doc=we+keep+your+data+confidential&step=2 HTTP/1.1 200`,
+          "",
+        ),
+      ],
+    };
+  },
+
+  /*
+   * #11340: a medical record number after its words as a form writes them,
+   * and a Bearer token in a form's body, its header's colon escaped and its
+   * spaces written "+"; and what is none: a room's number, a token too
+   * short to be one.
+   */
+  "words a form writes before a value (#11340)": (): CorpusEntry => {
+    const mrn: string = `${1 + random(9)}${fake(DIGITS, 7)}`;
+    const token: string = fake(ALNUM, 40);
+
+    return {
+      positives: [
+        labelled(
+          "medical-record-number",
+          `2026-10-27T10:15:02Z INFO GET /chart?medical+record+number=${mrn}&step=2 HTTP/1.1 200`,
+          mrn,
+        ),
+        labelled(
+          "authorization-header",
+          `2026-10-27T10:15:02Z INFO POST /proxy body=authorization%3A+Bearer+${token}&forward=1`,
+          token,
+        ),
+      ],
+      nearMisses: [
+        labelled(
+          "medical-record-number",
+          `2026-10-27T10:15:02Z INFO GET /booking?room+number=${mrn}&step=2 HTTP/1.1 200`,
+          "",
+        ),
+        labelled(
+          "authorization-header",
+          `2026-10-27T10:15:02Z INFO POST /proxy body=authorization%3A+Bearer+short&forward=1`,
+          "",
+        ),
+      ],
+    };
+  },
+
+  /*
+   * #11340: an email address a writer escaped but for its "+", in a text a
+   * form wrote - found whole, as before the address read a query string's
+   * "+" (readsPlusAsItsOwn) - and an IPv4 address typed wholly in
+   * fullwidth, as an input method types one; and what is none: a name and
+   * a word, an IPv4 address with an octet past 255.
+   */
+  "addresses: escaped but for a plus, and typed in fullwidth (#11340)":
+    (): CorpusEntry => {
+      const email: string = `${fake(LOWER, 4)}+${fake(LOWER, 4)}%40${drawnDomain()}`;
+      const ip: string = toFullwidth(drawnPublicIpv4());
+
+      return {
+        positives: [
+          labelled(
+            "email-address",
+            `2026-10-27T10:15:02Z INFO GET /search?q=red+shoes&email=${email}&step=2 HTTP/1.1 200`,
+            email,
+          ),
+          labelled(
+            "ip-address",
+            `2026-10-27T10:15:02Z INFO 接続元 ${ip} からのログイン`,
+            ip,
+          ),
+        ],
+        nearMisses: [
+          labelled(
+            "email-address",
+            `2026-10-27T10:15:02Z INFO GET /search?q=red+shoes&user=${fake(LOWER, 4)}+news&step=2 HTTP/1.1 200`,
+            "",
+          ),
+          labelled(
+            "ip-address",
+            `2026-10-27T10:15:02Z INFO 接続元 ${toFullwidth("256.1.1.1")} からのログイン`,
+            "",
+          ),
+        ],
+      };
+    },
+
+  /*
+   * #11341: a card and an IBAN in a URL inside a query string a form wrote
+   * - a redirect's return=, its own query string's spaces "+"s the form
+   * escaped once more - read as that inner query string reads them; and
+   * what is none: a card one digit off its check there, an IBAN whose mod
+   * 97 fails there, and a card's digits joined by escaped "+"s in the
+   * form's own value, where an escaped "+" is the "+" the form escaped.
+   */
+  "credit-card-number and iban: in a URL inside a form's query string, its + escaped (#11341)":
+    (): CorpusEntry => {
+      const card: string = drawnCard();
+      const iban: string = drawnIban();
+      const nestedCard: string = inGroupsOfFour(card, "%2B");
+      const nestedIban: string = ibanInGroups(iban, "%2B");
+      const ibanOff: string = `${iban.slice(0, 2)}${String((Number(iban.slice(2, 4)) + 1) % 100).padStart(2, "0")}${iban.slice(4)}`;
+
+      return {
+        positives: [
+          labelled(
+            "credit-card-number",
+            `2026-10-27T10:15:02Z INFO GET /search?q=red+shoes&return=%2Fcheckout%3Fcard%3D${nestedCard}&step=2 HTTP/1.1 302`,
+            nestedCard,
+          ),
+          labelled(
+            "iban",
+            `2026-10-27T10:15:02Z INFO GET /search?q=red+shoes&return=%2Fverify%3Fiban%3D${nestedIban}&step=2 HTTP/1.1 302`,
+            nestedIban,
+          ),
+        ],
+        nearMisses: [
+          labelled(
+            "credit-card-number",
+            `2026-10-27T10:15:02Z INFO GET /search?q=red+shoes&return=%2Fcheckout%3Fcard%3D${inGroupsOfFour(checkDigitOff(card), "%2B")}&step=2 HTTP/1.1 302`,
+            "",
+          ),
+          labelled(
+            "credit-card-number",
+            `2026-10-27T10:15:02Z INFO GET /search?q=red+shoes&code=${nestedCard}&step=2 HTTP/1.1 200`,
+            "",
+          ),
+          labelled(
+            "iban",
+            `2026-10-27T10:15:02Z INFO GET /search?q=red+shoes&return=%2Fverify%3Fiban%3D${ibanInGroups(ibanOff, "%2B")}&step=2 HTTP/1.1 302`,
             "",
           ),
         ],
@@ -3611,8 +4313,33 @@ describe("values written the ways the detectors now read them too", () => {
         "uk-sort-code",
         "card-verification-code",
         "card-expiration-date",
+        // #11340: every other type found by its value too.
+        "mac-address",
+        "geolocation",
+        "advertising-id",
+        "vehicle-identification-number",
+        "email-address",
+        "ip-address",
+        "bitcoin-address",
+        "ethereum-address",
+        "medical-record-number",
+        "diagnosis-code",
+        "health-plan-id",
+        "drug-code",
+        "aws-access-key-id",
+        "generic-secret",
+        "private-key",
+        "confidential-document",
       ]),
     );
+
+    // Every type found by its value reads a value as a URL writes it (#11340).
+    for (const info of VALUE_TYPES) {
+      expect([info.id, PLUS_AS_SPACE_TYPES.includes(info.id)]).toEqual([
+        info.id,
+        true,
+      ]);
+    }
 
     const written: Array<string> = PLUS_AS_SPACE_TYPES.filter(
       (dataTypeId: string): boolean => {
@@ -3620,29 +4347,38 @@ describe("values written the ways the detectors now read them too", () => {
       },
     );
 
-    expect(written.length).toBeGreaterThan(60);
+    expect(written.length).toBeGreaterThan(120);
 
     for (const dataTypeId of written) {
       const entry: CorpusEntry =
         READING_CASES[`${dataTypeId}: its values in a URL's query string`]!;
+      const original: Array<Labelled> = CORPUS[dataTypeId]!.positives;
 
       expect([dataTypeId, entry.positives.length]).toEqual([dataTypeId, 4]);
 
-      // In a URL indeed: each value's text percent-encoded, then as a form writes it.
-      for (const positive of entry.positives.slice(0, 2)) {
-        expect([dataTypeId, positive.text]).toEqual([
-          dataTypeId,
-          expect.stringContaining("%20"),
-        ]);
-      }
+      /*
+       * In a URL indeed: each value's text percent-encoded - its spaces as
+       * %20, or, in a text written with none (a bitcoin key's own line),
+       * another escape - then as a form writes it, a "+" for each space.
+       */
+      entry.positives
+        .slice(0, 2)
+        .forEach((positive: Labelled, index: number) => {
+          expect([dataTypeId, positive.text]).toEqual([
+            dataTypeId,
+            original[index]!.text.includes(" ")
+              ? expect.stringContaining("%20")
+              : expect.stringMatching(/%[0-9A-F]{2}/),
+          ]);
+        });
 
-      for (const positive of entry.positives.slice(2)) {
+      entry.positives.slice(2).forEach((positive: Labelled, index: number) => {
         expect([
           dataTypeId,
           positive.text.includes("%20"),
           positive.text.includes("+"),
-        ]).toEqual([dataTypeId, false, true]);
-      }
+        ]).toEqual([dataTypeId, false, original[index]!.text.includes(" ")]);
+      });
     }
   });
 
@@ -3976,5 +4712,559 @@ describe("values written the ways the detectors now read them too", () => {
   test("draws each case from a stream of its own, the same for the same seed", () => {
     expect(buildReadingCases(CORPUS_SEED)).toEqual(READING_CASES);
     expect(buildReadingCases(CORPUS_SEED + 1)).not.toEqual(READING_CASES);
+  });
+
+  /*
+   * #11502: a Postal Code or Coordinates rule hides exactly what Data
+   * Security finds of its type - beside the words that name it, under the
+   * key that names it, as a whole value of its shape there - and nothing
+   * its detectors do not find, near misses included. The rule as an engine
+   * runs it: compiled, and read under the field's key.
+   */
+  test("a Postal Code or Coordinates rule hides exactly what Data Security finds of its type, in every case of it", () => {
+    const rules: Readonly<Record<string, ScrubRegExp>> = {
+      "postal-code": compileBuiltInScrubPattern(
+        LogScrubPatternType.PostalCode,
+      )!,
+      geolocation: compileBuiltInScrubPattern(LogScrubPatternType.Coordinates)!,
+    };
+    let texts: number = 0;
+
+    for (const entries of [CORPUS, READING_CASES]) {
+      for (const [name, entry] of Object.entries(entries)) {
+        for (const labelled of [...entry.positives, ...entry.nearMisses]) {
+          const rule: ScrubRegExp | undefined = rules[labelled.dataTypeId];
+
+          if (!rule) {
+            continue;
+          }
+
+          const ranges: Array<TextRange> = scrubRegExpUnderKey(
+            rule,
+            labelled.field,
+            labelled.text,
+          ).matchRanges(labelled.text);
+          const found: Array<TextMatch> = findAsRead(
+            labelled.text,
+            { detectors: getBuiltInDetectorsOf(labelled.dataTypeId) },
+            labelled.field,
+          );
+
+          texts++;
+
+          for (const match of found) {
+            expect([
+              name,
+              labelled.text.slice(match.start, match.end),
+              ranges.some(([start, end]: TextRange): boolean => {
+                return start <= match.start && match.end <= end;
+              }),
+            ]).toEqual([
+              name,
+              labelled.text.slice(match.start, match.end),
+              true,
+            ]);
+          }
+
+          for (const [start, end] of ranges) {
+            expect([
+              name,
+              labelled.text.slice(start, end),
+              found.some((match: TextMatch): boolean => {
+                return start <= match.start && match.end <= end;
+              }),
+            ]).toEqual([name, labelled.text.slice(start, end), true]);
+          }
+        }
+      }
+    }
+
+    expect(texts).toBeGreaterThan(12);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * THE GUARD (#11502): THE RULE SCRUB IT MAKES FOR A FINDING HIDES WHAT ITS
+ * COVERAGE SAYS IT HIDES - FOR EVERY TYPE, IN EVERY CASE OF THE CORPUS.
+ *
+ * Data Security says a finding is scrubbed when a rule covers it
+ * (TelemetryScrubCoverage). For every labelled value of the corpus and of
+ * the cases written the ways the detectors read them - at the corpus seed
+ * and at each other seed the cases are held to - the finding Data Security
+ * would make of it is put together as a scan writes it: its type, its
+ * place (a log's body, or the attribute its field is; a span's attribute),
+ * and whether it was found only with what is around it (TextMatch's
+ * fromContext, as FieldClassifier keeps it). Scrub It's rules for the
+ * finding are the planner's candidates, narrowest first. Wherever coverage
+ * counts one of them for the finding, the rule, run as ingest runs it, must
+ * leave nothing of the type for Data Security to find - in the text, in a
+ * list or a map held as an attribute's value, its numbers too (#11500), and
+ * in the value sent as a bare number where JSON can write it as one, under
+ * its key and under a key that names nothing (#11565). A type whose rule
+ * kept a value its coverage counted fails here, by name: the US ZIP code
+ * and the lone coordinate a Custom Regex rule of their shapes kept, the
+ * Bearer token its Authorization pattern left out, the card number and the
+ * PESEL a rule kept as numbers.
+ * ---------------------------------------------------------------------------
+ */
+
+const GUARD_PROJECT_ID: string = "0192f1a0-0000-7000-8000-0000000d1502";
+
+// Where a labelled value sits as a scan reads it: a record's kind, its place, and the key it is under.
+interface GuardPlace {
+  signal: "log" | "trace";
+  kind: DataStoreKind;
+  location: string;
+  key: string | undefined;
+}
+
+// A value with no field: a log's body, and a span's attribute that names nothing.
+const UNNAMED_SPAN_KEY: string = "log.message";
+
+// A list or a map with no field: an attribute that names nothing.
+const UNNAMED_LIST_KEY: string = "payload";
+
+function placesOf(field: string | undefined): Array<GuardPlace> {
+  return [
+    {
+      signal: "log",
+      kind: DataStoreKind.TelemetryLogs,
+      location: field === undefined ? "body" : `attributes.${field}`,
+      key: field,
+    },
+    {
+      signal: "trace",
+      kind: DataStoreKind.TelemetryTraces,
+      location: `attributes.${field ?? UNNAMED_SPAN_KEY}`,
+      key: field ?? UNNAMED_SPAN_KEY,
+    },
+  ];
+}
+
+// Data Security's real finds of a type in a value, as a scan reads it under its key.
+function findsOfType(
+  dataTypeId: string,
+  text: string,
+  key: string | undefined,
+): Array<TextMatch> {
+  return findAsRead(text, {}, key).filter((match: TextMatch): boolean => {
+    return match.dataTypeId === dataTypeId && !match.isTestValue;
+  });
+}
+
+/*
+ * Scrub It's rules for a finding at a place, narrowest first: the planner's
+ * candidates. Coverage must never count one for a value it keeps (#11565):
+ * the first one Scrub It makes, and every other it may make where the first
+ * is not counted - an attribute's rule, the rule of keys that look secret.
+ */
+function scrubItRulesOf(
+  dataTypeId: string,
+  place: GuardPlace,
+): Array<ScrubRuleCandidate> {
+  const target: ScrubTarget | null = getScrubTarget(place.kind, place.location);
+
+  if (!target || target.signal === "metric") {
+    return [];
+  }
+
+  return planScrubRuleCandidates({
+    finding: {
+      dataTypeId,
+      location: place.location,
+      target: target as ScrubTarget & { signal: "log" | "trace" },
+    },
+  });
+}
+
+// What JSON writes a finite number as: a value of the corpus a JSON number can be sent as.
+const JSON_NUMBER_TEXT: RegExp =
+  /^-?(?:0|[1-9][0-9]{0,40})(?:\.[0-9]{1,40})?(?:[eE][+-]?[0-9]{1,3})?$/;
+
+/*
+ * The number a labelled value may be sent as - a card's 16 digits, a
+ * PESEL's 11, an SSN's 9 - exactly as JSON writes it, or null for one no
+ * number is written as: 02012345678, a value in groups (#11565).
+ */
+function asSentNumber(text: string): number | null {
+  if (!JSON_NUMBER_TEXT.test(text)) {
+    return null;
+  }
+
+  const value: number = Number(text);
+
+  return Number.isFinite(value) && String(value) === text ? value : null;
+}
+
+function coveringRuleOf(candidate: ScrubRuleCandidate): CoveringScrubRule {
+  const rule: CoveringScrubRule = {
+    id: "scrub-it",
+    name: "Scrub It",
+    signal: candidate.signal,
+    patternType: candidate.patternType,
+    customRegex: candidate.customRegex,
+    fieldsToScrub: candidate.fieldsToScrub,
+  };
+
+  if ((candidate.attributeKeys || []).length > 0) {
+    rule.attributeKeys = [...candidate.attributeKeys!];
+  }
+
+  return rule;
+}
+
+// What a rule leaves of a value at its place, run by the engine ingest runs it with.
+function leftAt(
+  candidate: ScrubRuleCandidate,
+  place: GuardPlace,
+  value: unknown,
+): unknown {
+  const compiled: CompiledScrubRule | null = compileScrubRule({
+    projectId: GUARD_PROJECT_ID,
+    patternType: candidate.patternType,
+    customRegex: candidate.customRegex,
+    scrubAction: candidate.scrubAction,
+    fieldsToScrub: candidate.fieldsToScrub,
+    attributeKeys: candidate.attributeKeys,
+  });
+
+  expect(compiled).not.toBeNull();
+
+  if (place.signal === "log") {
+    const row: JSONObject =
+      place.key === undefined
+        ? { body: value as string, attributes: {} }
+        : { body: "", attributes: { [place.key]: value } as JSONObject };
+    const scrubbed: JSONObject = LogScrubEngine.scrubLog(
+      row,
+      [compiled!],
+      null,
+      {
+        countValues: false,
+      },
+    );
+
+    return place.key === undefined
+      ? scrubbed["body"]
+      : (scrubbed["attributes"] as JSONObject)[place.key];
+  }
+
+  const scrubbed: JSONObject = TraceScrubEngine.scrubSpan(
+    {
+      name: "GET /",
+      attributes: { [place.key!]: value } as JSONObject,
+      events: [],
+      links: [],
+    },
+    [compiled!],
+    null,
+    { countValues: false },
+  );
+
+  return (scrubbed["attributes"] as JSONObject)[place.key!];
+}
+
+// What the table stores of a value: a text as it is, anything else as its JSON text.
+function storedTextOf(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+interface GuardTally {
+  // Places where coverage counted Scrub It's rule, and the rule hid the type.
+  covered: number;
+  // Places where it did not count it, by what the finding said.
+  notCoveredByContext: number;
+  notCoveredOtherwise: number;
+  // Lists and maps read as attributes' values, their numbers too.
+  nested: number;
+  // Values sent as a bare number, under their key or one that names nothing (#11565).
+  numbers: number;
+}
+
+function guardCorpus(
+  cases: ReadonlyArray<[string, Record<string, CorpusEntry>]>,
+): { tally: GuardTally; kept: Array<string>; byType: Map<string, GuardTally> } {
+  const tally: GuardTally = {
+    covered: 0,
+    notCoveredByContext: 0,
+    notCoveredOtherwise: 0,
+    nested: 0,
+    numbers: 0,
+  };
+  const byType: Map<string, GuardTally> = new Map<string, GuardTally>();
+  const kept: Array<string> = [];
+
+  const count: (dataTypeId: string, kind: keyof GuardTally) => void = (
+    dataTypeId: string,
+    kind: keyof GuardTally,
+  ): void => {
+    let ofType: GuardTally | undefined = byType.get(dataTypeId);
+
+    if (!ofType) {
+      ofType = {
+        covered: 0,
+        notCoveredByContext: 0,
+        notCoveredOtherwise: 0,
+        nested: 0,
+        numbers: 0,
+      };
+      byType.set(dataTypeId, ofType);
+    }
+
+    ofType[kind]++;
+    tally[kind]++;
+  };
+
+  // One value at one place: kept fails the guard where coverage counts a rule.
+  const guard: (data: {
+    label: string;
+    dataTypeId: string;
+    place: GuardPlace;
+    value: unknown;
+    kind: "covered" | "nested" | "numbers";
+  }) => void = (data: {
+    label: string;
+    dataTypeId: string;
+    place: GuardPlace;
+    value: unknown;
+    kind: "covered" | "nested" | "numbers";
+  }): void => {
+    const stored: string = storedTextOf(data.value);
+    const finds: Array<TextMatch> = findsOfType(
+      data.dataTypeId,
+      stored,
+      data.place.key,
+    );
+
+    if (finds.length === 0) {
+      return;
+    }
+
+    const isFoundByContext: boolean = finds.some(
+      (match: TextMatch): boolean => {
+        return match.fromContext === true;
+      },
+    );
+    let isCounted: boolean = false;
+
+    for (const candidate of scrubItRulesOf(data.dataTypeId, data.place)) {
+      if (
+        !isFindingScrubbed(
+          { rules: [coveringRuleOf(candidate)] },
+          {
+            kind: data.place.kind,
+            dataTypeId: data.dataTypeId,
+            location: data.place.location,
+            isFoundByContext,
+            isFoundByModel: false,
+          },
+        )
+      ) {
+        continue;
+      }
+
+      isCounted = true;
+
+      const left: string = storedTextOf(
+        leftAt(candidate, data.place, data.value),
+      );
+      const remaining: Array<TextMatch> = findsOfType(
+        data.dataTypeId,
+        left,
+        data.place.key,
+      );
+
+      if (remaining.length > 0) {
+        kept.push(
+          `${data.dataTypeId} (${data.label}, ${data.place.signal} ${data.place.location}, ${candidate.source} ${candidate.patternType}${
+            isFoundByContext ? ", found by context" : ""
+          }): ${stored} left ${left}`,
+        );
+      }
+    }
+
+    if (!isCounted) {
+      count(
+        data.dataTypeId,
+        isFoundByContext ? "notCoveredByContext" : "notCoveredOtherwise",
+      );
+      return;
+    }
+
+    count(data.dataTypeId, data.kind);
+  };
+
+  for (const [seedLabel, corpus] of cases) {
+    for (const [name, entry] of Object.entries(corpus)) {
+      for (const positive of entry.positives) {
+        for (const place of placesOf(positive.field)) {
+          guard({
+            label: `${seedLabel} ${name}`,
+            dataTypeId: positive.dataTypeId,
+            place,
+            value: positive.text,
+            kind: "covered",
+          });
+        }
+
+        /*
+         * A labelled value JSON can write as a number, sent as one alone
+         * (#11565): under its field, and under a key that names nothing -
+         * payment.ref: 4539148803436467 - which the table stores as its
+         * digits.
+         */
+        const asNumber: number | null = asSentNumber(positive.value);
+
+        if (asNumber !== null) {
+          for (const place of [
+            ...placesOf(positive.field ?? UNNAMED_LIST_KEY),
+            ...(positive.field === undefined ? [] : placesOf(UNNAMED_LIST_KEY)),
+          ]) {
+            guard({
+              label: `${seedLabel} ${name}, as a number`,
+              dataTypeId: positive.dataTypeId,
+              place,
+              value: asNumber,
+              kind: "numbers",
+            });
+          }
+        }
+
+        // A list or a map written as JSON, held as an attribute's value as OTLP sends one (#11500).
+        const nested: unknown = ScrubNestedValuesUtil.readJsonListOrMap(
+          positive.text,
+        );
+
+        if (nested === null) {
+          continue;
+        }
+
+        const key: string = positive.field ?? UNNAMED_LIST_KEY;
+
+        for (const place of placesOf(key)) {
+          guard({
+            label: `${seedLabel} ${name}, as a list or a map`,
+            dataTypeId: positive.dataTypeId,
+            place,
+            value: nested,
+            kind: "nested",
+          });
+        }
+      }
+    }
+  }
+
+  return { tally, kept, byType };
+}
+
+describe("the guard: Scrub It's rule hides what its coverage counts, for every type (#11502)", () => {
+  test("at the corpus seed: coverage is never claimed for a value the rule keeps", () => {
+    const { tally, kept, byType } = guardCorpus([
+      ["corpus", CORPUS],
+      ["readings", READING_CASES],
+    ]);
+
+    expect(kept).toEqual([]);
+    // Every kind of outcome is reached, so the guard reads what it means to.
+    expect(tally.covered).toBeGreaterThan(400);
+    expect(tally.nested).toBeGreaterThan(20);
+    expect(tally.notCoveredByContext).toBeGreaterThan(10);
+
+    /*
+     * Values sent as bare numbers are read and counted (#11565): a card
+     * number, and the national ids a Custom Regex rule of their shapes
+     * covers, under a key that names nothing.
+     */
+    expect(tally.numbers).toBeGreaterThan(8);
+
+    for (const dataTypeId of ["credit-card-number", "pl-pesel", "br-cpf"]) {
+      expect([dataTypeId, (byType.get(dataTypeId)?.numbers || 0) > 0]).toEqual([
+        dataTypeId,
+        true,
+      ]);
+    }
+
+    // Every type found by value the corpus holds is read, its rule covering it somewhere.
+    for (const info of VALUE_TYPES) {
+      expect([info.id, byType.has(info.id)]).toEqual([info.id, true]);
+    }
+
+    /*
+     * A type whose finds by context a Custom Regex rule would keep: never
+     * counted for those - nine digits beside "ITIN", which the corpus writes
+     * (ScrubCoverageFoundByContext holds every such type to it).
+     */
+    expect((byType.get("us-itin")?.notCoveredByContext || 0) > 0).toBe(true);
+
+    // A ZIP code and a lone coordinate are covered by their built-in rules now, however found.
+    for (const dataTypeId of ["postal-code", "geolocation"]) {
+      expect([
+        dataTypeId,
+        byType.get(dataTypeId)?.notCoveredByContext || 0,
+        (byType.get(dataTypeId)?.covered || 0) > 4,
+      ]).toEqual([dataTypeId, 0, true]);
+    }
+  });
+
+  test.each(
+    OTHER_READING_SEEDS.map((seed: number): [number] => {
+      return [seed];
+    }),
+  )(
+    "at seed %i too: coverage is never claimed for a value the rule keeps",
+    (seed: number) => {
+      const { tally, kept } = guardCorpus([
+        ["corpus", buildCorpus(seed)],
+        ["readings", buildReadingCases(seed)],
+      ]);
+
+      expect({ seed, kept }).toEqual({ seed, kept: [] });
+      expect(tally.covered).toBeGreaterThan(400);
+    },
+  );
+
+  /*
+   * What the guard holds the rules to, shown on the very rules it would
+   * fail: a Custom Regex rule of a type's shapes keeps a value found by
+   * its words, so coverage counting it - as it did before #11502 - is a
+   * claim the guard refuses.
+   */
+  test("would fail a rule that keeps what its coverage counts: a Custom Regex rule of the postcodes' shapes and a ZIP code beside its word", () => {
+    const text: string =
+      "2026-10-27T10:15:02Z INFO parcel shipped to zip 94107 ok";
+    const finds: Array<TextMatch> = findsOfType("postal-code", text, undefined);
+    const candidate: ScrubRuleCandidate = {
+      source: "TypePattern" as never,
+      signal: "log",
+      patternType: LogScrubPatternType.Custom,
+      customRegex:
+        "(?:(?<![A-Za-z0-9])[A-Z]{1,2}[0-9][A-Z0-9]?[ ][0-9][A-BD-HJLNP-UW-Z]{2}(?![A-Za-z0-9]))|(?:(?<![A-Za-z0-9])[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTV-Z][ ]?[0-9][ABCEGHJ-NPRSTV-Z][0-9](?![A-Za-z0-9]))",
+      scrubAction: "redact",
+      fieldsToScrub: "body",
+    };
+    const place: GuardPlace = placesOf(undefined)[0]!;
+    const left: string = storedTextOf(leftAt(candidate, place, text));
+
+    expect(
+      finds.map((match: TextMatch): boolean | undefined => {
+        return match.fromContext;
+      }),
+    ).toEqual([true]);
+    // The rule keeps it...
+    expect(left).toBe(text);
+    expect(findsOfType("postal-code", left, undefined)).toHaveLength(1);
+    // ...and coverage, told how it was found, no longer counts the rule.
+    expect(
+      isFindingScrubbed(
+        { rules: [coveringRuleOf(candidate)] },
+        {
+          kind: DataStoreKind.TelemetryLogs,
+          dataTypeId: "postal-code",
+          location: "body",
+          isFoundByContext: true,
+        },
+      ),
+    ).toBe(false);
   });
 });

@@ -222,8 +222,8 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_SERVICE_TOKEN",
-    keyComposeValue: "${ONEUPTIME_SERVICE_TOKEN}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue: "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}",
     user: "0:0",
     extraServiceLines: [
       "    volumes:",
@@ -259,8 +259,8 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "podman",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_SERVICE_TOKEN",
-    keyComposeValue: "${ONEUPTIME_SERVICE_TOKEN}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue: "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}",
     user: "0:0",
     extraServiceLines: [
       "    volumes:",
@@ -299,8 +299,8 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_SERVICE_TOKEN",
-    keyComposeValue: "${ONEUPTIME_SERVICE_TOKEN}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue: "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}",
     user: "0:0",
     extraServiceLines: [
       "    volumes:",
@@ -336,8 +336,9 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_TELEMETRY_INGESTION_KEY",
-    keyComposeValue: "${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue:
+      "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
     user: "1000:1000",
     extraServiceLines: [],
     connectionVariables: [
@@ -421,8 +422,9 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_TELEMETRY_INGESTION_KEY",
-    keyComposeValue: "${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue:
+      "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
     user: "1000:1000",
     extraServiceLines: [],
     connectionVariables: [
@@ -493,8 +495,9 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_TELEMETRY_INGESTION_KEY",
-    keyComposeValue: "${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue:
+      "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
     user: "1000:1000",
     extraServiceLines: [
       "    volumes:",
@@ -534,8 +537,9 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_TELEMETRY_INGESTION_KEY",
-    keyComposeValue: "${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue:
+      "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
     user: "${OPENSTACK_EXPORTER_USER:-65532:65532}",
     extraServiceLines: [
       '    profiles: ["openstack-ai-agent"]',
@@ -638,8 +642,9 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_TELEMETRY_INGESTION_KEY",
-    keyComposeValue: "${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue:
+      "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
     user: "1000:1000",
     extraServiceLines: [
       '    profiles: ["xcp-ng-ai-agent"]',
@@ -717,8 +722,9 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: false,
-    keyVariable: "ONEUPTIME_TELEMETRY_INGESTION_KEY",
-    keyComposeValue: "${ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue:
+      "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
     user: "1000:1000",
     extraServiceLines: [
       "    extra_hosts:",
@@ -868,8 +874,9 @@ const INSTALL_SPECS: Readonly<
     collectorShipsAgent: true,
     runtime: "docker",
     hasContainerName: true,
-    keyVariable: "ONEUPTIME_TELEMETRY_INGESTION_KEY",
-    keyComposeValue: "${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}",
+    keyVariable: "ONEUPTIME_INGESTION_KEY",
+    keyComposeValue:
+      "${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
     user: "0:0",
     extraServiceLines: [
       "    # The host's own tools run in its namespaces (nsenter).",
@@ -881,8 +888,12 @@ const INSTALL_SPECS: Readonly<
       {
         name: "ONEUPTIME_API_KEY",
         composeValue: "${ONEUPTIME_API_KEY:-}",
-        description:
-          "Optional: the same key under its other name; the first of ONEUPTIME_API_KEY and ONEUPTIME_TELEMETRY_INGESTION_KEY that is set is used.",
+        description: "Optional: legacy alias for ONEUPTIME_INGESTION_KEY.",
+      },
+      {
+        name: "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+        composeValue: "${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}",
+        description: "Optional: legacy alias for ONEUPTIME_INGESTION_KEY.",
       },
       {
         name: "PORT",
@@ -900,7 +911,7 @@ const INSTALL_SPECS: Readonly<
     // The snippet's own: the installer writes the .env itself.
     prerequisites: [
       translationKey(
-        "Put ONEUPTIME_URL and ONEUPTIME_TELEMETRY_INGESTION_KEY (your project's telemetry ingestion key) in a .env next to the file.",
+        "Put ONEUPTIME_URL and ONEUPTIME_INGESTION_KEY (your project's telemetry ingestion key) in a .env next to the file.",
       ),
     ],
     // Either way the agent runs so; the snippet shows it in its own lines.

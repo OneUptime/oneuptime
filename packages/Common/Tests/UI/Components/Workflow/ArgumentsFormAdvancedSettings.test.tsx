@@ -32,6 +32,7 @@ import Components from "../../../../Types/Workflow/Components";
 import ComponentID from "../../../../Types/Workflow/ComponentID";
 import ComponentMetadata, {
   Argument,
+  isArgumentShown,
   NodeDataProp,
   NodeType,
 } from "../../../../Types/Workflow/Component";
@@ -57,8 +58,10 @@ import { refuseRequestsTo } from "../../../Helpers/RealNetworkRequests";
 refuseRequestsTo([
   "/alert-severity/get-list",
   "/incident-severity/get-list",
+  "/microsoft-teams/teams",
   "/model-schema/Alert",
   "/model-schema/Incident",
+  "/slack/channels",
   "/workflow-variable/get-list",
 ]);
 
@@ -91,10 +94,15 @@ function renderStep(node: NodeDataProp): void {
   );
 }
 
-// The arguments the disclosure folds away: advanced and not required.
-function foldedArgumentsOf(metadata: ComponentMetadata): Array<Argument> {
+// The arguments the disclosure folds away on a fresh step: advanced, optional, and shown for its default values.
+function foldedArgumentsOf(
+  metadata: ComponentMetadata,
+  values: JSONObject = {},
+): Array<Argument> {
   return metadata.arguments.filter((arg: Argument): boolean => {
-    return Boolean(arg.isAdvanced) && !arg.required;
+    return (
+      Boolean(arg.isAdvanced) && !arg.required && isArgumentShown(arg, values)
+    );
   });
 }
 

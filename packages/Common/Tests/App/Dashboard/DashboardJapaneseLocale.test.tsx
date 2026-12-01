@@ -79,7 +79,7 @@ const PRODUCTS_MENU_JAPANESE: Array<[string, string]> = [
   ["navbar.items.securityEventsTitle", "セキュリティイベント"],
   [
     "navbar.items.securityEventsDescription",
-    "オブザーバビリティデータと相関付けた SIEM シグナル。",
+    "セキュリティイベントから脅威を検出し、ケースとして対応して、レスポンスを自動化します。",
   ],
   ["navbar.items.networkTitle", "ネットワーク"],
   [
@@ -312,7 +312,7 @@ describe("the products menu in Japanese", () => {
     expect(within(menu).queryByText("Security Events")).toBeNull();
     expect(
       within(menu).queryByText(
-        "SIEM signals correlated with your observability data.",
+        "Detect threats in your security events, work them as cases, and automate your response.",
       ),
     ).toBeNull();
     expect(

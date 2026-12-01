@@ -55,8 +55,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variável | Obrigatória | Descrição |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Sim | A URL da sua instância do OneUptime (por ex., `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sim | A chave de ingestão de telemetria, a escolhida na etapa 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Sim | A chave de ingestão de telemetria, a escolhida na etapa 1 |",
   "| `VMWARE_VCENTER_NAME` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the `vmware.vcenter.name` resource attribute. Keep it stable — changing it registers a new vCenter (default: `vmware-vcenter`) |":
     "| `VMWARE_VCENTER_NAME` | Sim | O nome com que este vCenter se registra no OneUptime. Carimbado em cada métrica como o atributo de recurso `vmware.vcenter.name`. Mantenha-o estável: alterá-lo registra um vCenter novo (padrão: `vmware-vcenter`) |",
   "| `VCENTER_ENDPOINT` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** `/sdk`, e.g. `https://vcsa.example.com` |":
@@ -183,8 +183,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `VCENTER_INSECURE_SKIP_VERIFY=true` aceita o certificado autoassinado (VMCA) padrão do vCenter.",
   "It holds a password, so make it private, then start the agent:":
     "Ele contém uma senha, então deixe-o privado e depois inicie o agente:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Escolha uma chave de ingestão na etapa 1 para preencher `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Escolha uma chave de ingestão na etapa 1 para preencher `<YOUR_INGESTION_KEY>`.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "O agente as lê do arquivo `.env` ao lado do `docker-compose.yml`. Depois de alterar uma, aplique-a com `docker compose up -d` na pasta que contém o `docker-compose.yml`.",
   "| `VCENTER_PASSWORD` | Yes | That user's password. If it contains `$`, `#`, spaces or quotes, single-quote it in `.env` — see **vCenter rejects the login** under Troubleshooting |":
@@ -274,6 +274,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "A identidade do vCenter vem de `VMWARE_VCENTER_NAME`, carimbado em cada métrica como `vmware.vcenter.name`. Corrija-o em `/opt/oneuptime-vmware-agent/.env` e aplique-o com `sudo systemctl restart oneuptime-vmware-agent` — lembre-se de que um nome novo registra um vCenter novo.",
   "The vCenter identity comes from `VMWARE_VCENTER_NAME`, stamped on every metric as `vmware.vcenter.name`. This vCenter is **`vcenter-1`**. Fix it in `/opt/oneuptime-vmware-agent/.env` and apply it with `sudo systemctl restart oneuptime-vmware-agent` — note that a new name registers a new vCenter.":
     "A identidade do vCenter vem de `VMWARE_VCENTER_NAME`, carimbado em cada métrica como `vmware.vcenter.name`. Este vCenter é **`vcenter-1`**. Corrija-o em `/opt/oneuptime-vmware-agent/.env` e aplique-o com `sudo systemctl restart oneuptime-vmware-agent` — lembre-se de que um nome novo registra um vCenter novo.",
+  "| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-vmware-agent`). A second vCenter's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `VMWARE_AGENT_CONTAINER_NAME` | Não | O nome do contêiner do coletor (padrão: `oneuptime-vmware-agent`). O agente de um segundo vCenter na mesma máquina precisa de nomes próprios: o script de instalação dá aos contêineres de um novo agente o nome da pasta dele, a menos que você os defina, e os mantém quando você executa o script de novo |",
+  "| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-vmware-ai-agent`). The install script names a second vCenter's AI agent after its collector (`oneuptime-vmware-ai-agent-vcenter2` beside `oneuptime-vmware-agent-vcenter2`) unless you set it, and keeps it when you run the script again |":
+    "| `VMWARE_AI_AGENT_CONTAINER_NAME` | Não | O nome do contêiner do agente de IA (padrão: `oneuptime-vmware-ai-agent`). O script de instalação dá ao agente de IA de um segundo vCenter um nome baseado no do coletor dele (`oneuptime-vmware-ai-agent-vcenter2` ao lado de `oneuptime-vmware-agent-vcenter2`), a menos que você o defina, e o mantém quando você executa o script de novo |",
+  "One agent reads one vCenter. For a second vCenter, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "Um agente lê um vCenter. Para um segundo vCenter, instale um segundo agente em uma pasta própria, com nomes de contêiner próprios, porque dois contêineres não podem compartilhar um nome:",
+  "The script names the containers after the folder, such as `oneuptime-vmware-agent-vcenter2`, unless you set their variables, such as `VMWARE_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "O script dá aos contêineres nomes baseados na pasta, como `oneuptime-vmware-agent-vcenter2`, a menos que você defina as variáveis deles, como `VMWARE_AGENT_CONTAINER_NAME`. Ele guarda os nomes no `.env` desse agente, então executar o script de novo com o mesmo `INSTALL_DIR` para atualizar o agente os mantém, e um agente cujo `container_name` você já editou no `docker-compose.yml` mantém esse nome.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "Dê a cada pasta um nome próprio: o Docker Compose dá a um projeto o nome apenas da pasta dele, então o script recusa uma pasta com o mesmo nome de outra que já executa um agente em outro lugar. Passe a pasta ao script de diagnóstico com `-d`.",
+  "| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-vmware-agent`). A second vCenter's agent on the same machine needs one of its own |":
+    "| `VMWARE_AGENT_CONTAINER_NAME` | Não | O nome do contêiner do coletor (padrão: `oneuptime-vmware-agent`). O agente de um segundo vCenter na mesma máquina precisa de um próprio |",
+  "| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-vmware-ai-agent`). A second vCenter's agent on the same machine needs one of its own |":
+    "| `VMWARE_AI_AGENT_CONTAINER_NAME` | Não | O nome do contêiner do agente de IA (padrão: `oneuptime-vmware-ai-agent`). O agente de um segundo vCenter na mesma máquina precisa de um próprio |",
+  "One agent reads one vCenter. For a second vCenter, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "Um agente lê um vCenter. Para um segundo vCenter, configure um segundo agente em uma pasta própria, com nomes de contêiner próprios, porque dois contêineres não podem compartilhar um nome. Defina-os no `.env` desse agente:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "Dê a cada pasta um nome próprio: o Docker Compose dá a um projeto o nome apenas da pasta dele, então uma segunda pasta com o mesmo nome substituiria os contêineres do primeiro agente. Deixe os nomes fora do `docker-compose.yml`, que uma atualização substitui.",
 };
 
 export default TRANSLATION;

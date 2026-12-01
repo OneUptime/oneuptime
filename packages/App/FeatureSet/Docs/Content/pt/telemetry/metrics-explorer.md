@@ -90,6 +90,8 @@ Uma variável pode ser escrita com ou sem o `$`, em maiúsculas ou minúsculas. 
 
 Uma consulta que conta o que aconteceu, a soma ou a contagem de um contador ou de um histograma, não tem nenhum ponto de dados em um passo em que nada aconteceu, então uma fórmula a lê como 0 ali: `$b / $a * 100` desenha 0 em um passo sem falha. Um medidor, uma média ou um percentil sem ponto de dados é desconhecido, e a fórmula deixa esse passo de fora. Ela também deixa de fora um passo em que nenhuma das suas consultas tem um ponto de dados, e um que terminou há menos de um minuto, cujos últimos pontos de dados ainda podem estar chegando.
 
+Uma série que um collector marcou como obsoleta, porque a coleta falhou ou a série desapareceu, não tem nenhum ponto de dados a partir desse momento até o próximo valor dela. Um gráfico mostra uma lacuna ali, nunca um 0, e uma média, um mínimo ou uma contagem do passo lê só os valores reais.
+
 ## Explorar em torno de um gráfico
 
 Os botões acima dos gráficos trabalham no intervalo de tempo que você está vendo:
@@ -107,7 +109,7 @@ Arraste sobre um gráfico para dar zoom em um momento, e clique duas vezes para 
 ## Usar o que você colocou no gráfico
 
 - **Ações → Criar monitor a partir desta visualização** abre um novo monitor de métricas com estas consultas e fórmulas já preenchidas. Veja [Monitor de métricas](/docs/monitor/metrics-monitor).
-- **Ações → Add to dashboard** adiciona o gráfico a um painel que você escolher. Você precisa de permissão para editar esse painel.
+- **Ações → Adicionar ao painel** adiciona o gráfico a um painel que você escolher. Você precisa de permissão para editar esse painel.
 - **Copiar link** copia um link exatamente para esta visualização: consultas, fórmulas e intervalo de tempo.
 - **Visualizações salvas** guarda a visualização com um nome, para todos no projeto. O **Visualizador** tem as próprias visualizações salvas, para a pesquisa e os filtros dele. As visualizações salvas funcionam como no [Explorador de registros](/docs/telemetry/logs-explorer#salvar-uma-visualização).
 
@@ -151,7 +153,7 @@ Em **Mais campos** uma regra escolhe os repositórios de código, os servidores 
 ### Ver o que ele fez
 
 - **Métricas → IA → Insights** lista o que o OneUptime encontrou, cada constatação com suas evidências e **Abrir em Métricas**, que abre a métrica dela para o seu serviço, da hora em que foi encontrada. Um serviço sem métricas, ou sem métricas das suas requisições, oferece **Abrir em Traços** no lugar: os spans que suas métricas mediriam.
-- **Métricas → IA → Registros** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou. Um pull request diz como a tarefa dele está agora no Code: uma correção pedida de novo com Tentar novamente depois de falhar não aparece mais como falha e mostra o pull request que ela abriu.
+- **Métricas → IA → Atividade** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou. Um pull request diz como a tarefa dele está agora no Code: uma correção pedida de novo com Tentar novamente depois de falhar não aparece mais como falha e mostra o pull request que ela abriu.
 - Em Código, a tarefa diz que o OneUptime a iniciou, com um link para a constatação, e o pull request diz por que foi aberto.
 
 ### Registrar métricas de requisições sem alterar o código
@@ -194,7 +196,7 @@ Reinicie o collector. Cada serviço cujos traces passam por ele passa então a e
 | Ocultar Atributo | Substitui o valor de um atributo por um marcador. |
 | Amostra | Mantém uma porcentagem dos pontos de dados que correspondem. |
 
-Uma regra age sobre cada ponto de dados, ou só sobre aqueles que correspondem aos seus filtros. Um filtro compara o nome da métrica ou um atributo com um valor ou uma expressão regular, ou pergunta com **Corresponde ao tipo de padrão** se ele contém um endereço de e-mail, um número do cartão de crédito, um número do Seguro Social, um número de telefone ou um endereço IP, encontrado como uma regra de limpeza de logs ou de traces desse **Tipo de padrão** o encontra, sob a chave do atributo: um número de telefone nacional sozinho sob `user.phone` é um deles. A regra **Ocultar Atributo** que a [Segurança de dados](/docs/data-security/telemetry) cria para um endereço IP, um endereço de e-mail, um número de cartão, um número de telefone ou um número do Seguro Social num atributo o usa. Uma regra Descartar, Remover Atributo ou Ocultar Atributo, que oculta dados, também aplica a sua expressão regular a um valor lido como a Segurança de dados o lê: com os escapes percentuais lidos, como um formulário escreve a query string de uma URL, com um sinal de mais para cada espaço, com os dígitos de todas as escritas lidos como dígitos ASCII, com os sinais e separadores de largura total de um número e os outros tipos de traço entre os seus dígitos lidos como caracteres ASCII, e com as letras de largura total lidas como caracteres ASCII. As outras regras a aplicam ao valor como está escrito.
+Uma regra age sobre cada ponto de dados, ou só sobre aqueles que correspondem aos seus filtros. Um filtro compara o nome da métrica ou um atributo com um valor ou uma expressão regular, ou pergunta com **Corresponde ao tipo de padrão** se ele contém um endereço de e-mail, um número do cartão de crédito, um número do Seguro Social, um número de telefone, um endereço IP, um código postal ou uma coordenada, encontrado como uma regra de limpeza de logs ou de traces desse **Tipo de padrão** o encontra, sob a chave do atributo: um número de telefone nacional sozinho sob `user.phone` é um deles, assim como um código ZIP dos EUA sozinho sob `address.zip`. Um atributo que contém uma lista ou um mapa é lido como o texto JSON em que está armazenado, por **Corresponde ao tipo de padrão** e por uma expressão regular, então um número de telefone enviado como número em `[{"system": "phone", "value": 2012345678}]` é um deles. A regra **Ocultar Atributo** que a [Segurança de dados](/docs/data-security/telemetry) cria para um endereço IP, um endereço de e-mail, um número de cartão, um número de telefone, um número do Seguro Social, um código postal ou uma localização precisa num atributo o usa. Uma regra Descartar, Remover Atributo ou Ocultar Atributo, que oculta dados, também aplica a sua expressão regular a um valor lido como a Segurança de dados o lê: com os escapes percentuais lidos, como um formulário escreve a query string de uma URL, com um sinal de mais para cada espaço, com os dígitos de todas as escritas lidos como dígitos ASCII, com os sinais e separadores de largura total de um número e os outros tipos de traço entre os seus dígitos lidos como caracteres ASCII, e com as letras de largura total lidas como caracteres ASCII. As outras regras a aplicam ao valor como está escrito.
 
 **Métricas → Configurações → Regras de gravação** calcula a cada minuto novas métricas a partir de outras métricas. Veja [Regras de gravação de registros](/docs/telemetry/log-recording-rules) para saber como as regras de gravação funcionam.
 

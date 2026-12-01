@@ -56,6 +56,17 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getCommonHeaders: (): JSONObject => {
         return {};
       },
+      create: async (data: {
+        model: BaseModel;
+        modelType: typeof BaseModel;
+        miscDataProps?: JSONObject | undefined;
+      }): Promise<{ data: JSONObject }> => {
+        capturedModel = JSON.parse(
+          JSON.stringify(BaseModel.toJSON(data.model, data.modelType)),
+        ) as JSONObject;
+        capturedMiscDataProps = data.miscDataProps || {};
+        return { data: {} };
+      },
       createOrUpdate: async (data: {
         model: BaseModel;
         modelType: typeof BaseModel;
@@ -431,11 +442,14 @@ describe("Resolve on an alert", () => {
     await openHeader();
     fireEvent.click(document.getElementById("alert-acknowledge-btn")!);
 
-    const dialog: HTMLElement = await dialogNamed("Acknowledge Alert");
-    await within(dialog).findByRole("button", { name: "Add a private note" });
+    // One-click acknowledge sends the state change immediately without a dialog or root cause.
+    const request: { model: JSONObject; misc: JSONObject } = await sent();
 
-    expect(foldNames(dialog)).toEqual(["Add a private note"]);
-    expect(within(dialog).queryByText("Root Cause")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(idOf(request.model["alertStateId"])).toBe(ACKNOWLEDGED_ID);
+    expect(idOf(request.model["alertId"])).toBe(EVENT_ID);
+    expect(request.misc["writtenRootCause"] || "").toBe("");
+    expect(request.model["rootCause"]).toBeUndefined();
   });
 
   test("someone who may not edit the alert resolves it without being offered the root cause", async () => {

@@ -8,7 +8,11 @@ import {
   WhoIsToldBreak,
   WhoIsToldCriteria,
   WhoIsToldDeclaration,
+  WhoIsToldDependency,
+  WhoIsToldEscalationLevel,
   WhoIsToldEvent,
+  WhoIsToldGroupingRule,
+  WhoIsToldMaintenanceWindow,
   WhoIsToldMonitorGroup,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerNotReached,
@@ -21,6 +25,8 @@ import {
   WhoIsToldResult,
   WhoIsToldRule,
   WhoIsToldStatusPage,
+  WhoIsToldWorkflow,
+  WhoIsToldWorkspaceRule,
 } from "../../../../Types/Monitor/WhoIsTold";
 import ObjectID from "../../../../Types/ObjectID";
 import { getOnCallPageChannelName } from "../../../../Types/OnCallDutyPolicy/OnCallPageChannel";
@@ -289,13 +295,86 @@ function describePolicy(
       ? policy.people.map(describePerson).join("; ")
       : "nobody right now";
 
+  const laterParts: Array<string> = (policy.laterLevels || []).map(
+    (level: WhoIsToldEscalationLevel): string => {
+      const levelPeople: string =
+        level.people.length > 0
+          ? level.people.map(describePerson).join("; ")
+          : "nobody right now";
+      const wait: string =
+        level.escalateAfterInMinutes !== undefined
+          ? ` (after ${level.escalateAfterInMinutes}\u00a0min)`
+          : "";
+      return `level ${level.order}${wait}: ${levelPeople}`;
+    },
+  );
+
+  const repeatText: string = policy.repeatPolicy?.isEnabled
+    ? policy.repeatPolicy.isBroken
+      ? ". Repeat is turned on with 0 repeats (stops after one pass)"
+      : `. Repeats ${policy.repeatPolicy.repeatTimes} time${
+          policy.repeatPolicy.repeatTimes === 1 ? "" : "s"
+        } if unacknowledged`
+    : "";
+
   return `on-call policy "${policy.name}" (${policy.levelCount} escalation level${
     policy.levelCount === 1 ? "" : "s"
   })${runBy}, whose first level pages: ${people}${
+    laterParts.length > 0 ? `. Later levels: ${laterParts.join("; ")}` : ""
+  }${repeatText}${
     policy.notPaged.length > 0
       ? `. Not paged: ${policy.notPaged.join("; ")}`
       : ""
   }`;
+}
+
+function describeWorkspaceRule(rule: WhoIsToldWorkspaceRule): string {
+  const workspace: string = rule.workspaceType || "workspace";
+
+  if (!rule.name && rule.channelNames.length === 0) {
+    return `a ${workspace} notification rule the person may not read`;
+  }
+
+  const destinations: Array<string> = [];
+
+  if (rule.channelNames.length > 0) {
+    destinations.push(
+      rule.channelNames
+        .map((channel: string): string => {
+          return channel.startsWith("#") ? channel : `#${channel}`;
+        })
+        .join(", "),
+    );
+  }
+
+  if (rule.createsNewChannel) {
+    destinations.push("a new channel");
+  }
+
+  const dest: string =
+    destinations.length > 0 ? ` (${destinations.join(" and ")})` : "";
+
+  return `${workspace} rule "${rule.name}"${dest}`;
+}
+
+function describeGroupingRule(rule: WhoIsToldGroupingRule): string {
+  const name: string = rule.name
+    ? `"${rule.name}"`
+    : "a grouping rule the person may not read";
+
+  if (rule.episodePolicies.length === 0) {
+    return `${name} (groups into an episode)`;
+  }
+
+  const policies: string = rule.episodePolicies
+    .map((policy: WhoIsToldRule): string => {
+      return policy.name
+        ? `"${policy.name}"`
+        : "an on-call policy the person may not read";
+    })
+    .join(", ");
+
+  return `${name} (groups into an episode and routes to on-call policies: ${policies})`;
 }
 
 /*
@@ -485,6 +564,20 @@ function describeEvent(
     );
   }
 
+  if (event.workspaceRules && event.workspaceRules.length > 0) {
+    lines.push(
+      `${indent}    - posts to chat channels: ${event.workspaceRules
+        .map(describeWorkspaceRule)
+        .join(", ")}`,
+    );
+  }
+
+  if (event.groupingRule) {
+    lines.push(
+      `${indent}    - matched by grouping rule: ${describeGroupingRule(event.groupingRule)}`,
+    );
+  }
+
   // The incident an alert incident rule declares from it (#7216), said as any incident.
   if (event.declares) {
     const declaration: WhoIsToldDeclaration = event.declares;
@@ -535,6 +628,63 @@ export function describeWhoIsToldForModel(result: WhoIsToldResult): string {
     for (const event of criteria.events) {
       lines.push(...describeEvent(event));
     }
+
+    if (
+      criteria.statusWorkspaceRules &&
+      criteria.statusWorkspaceRules.length > 0
+    ) {
+      lines.push(
+        `  - status change posts to chat channels: ${criteria.statusWorkspaceRules
+          .map(describeWorkspaceRule)
+          .join(", ")}`,
+      );
+    }
+  }
+
+  if (result.workflows && result.workflows.length > 0) {
+    lines.push(
+      `Workflows triggered: ${result.workflows
+        .map((workflow: WhoIsToldWorkflow): string => {
+          return workflow.name
+            ? `"${workflow.name}" (${workflow.trigger})`
+            : `a workflow the person may not read (${workflow.trigger})`;
+        })
+        .join(", ")}`,
+    );
+  }
+
+  if (result.dependencies && result.dependencies.length > 0) {
+    lines.push(
+      `Upstream monitor dependencies: ${result.dependencies
+        .map((dep: WhoIsToldDependency): string => {
+          const name: string = dep.monitorName
+            ? `"${dep.monitorName}"`
+            : "a monitor the person may not read";
+          return dep.isCurrentlySuppressing
+            ? `${name} (currently suppressing alerts${
+                dep.currentStatusName
+                  ? `, status: ${dep.currentStatusName}`
+                  : ""
+              })`
+            : `${name} (suppresses alerts when down)`;
+        })
+        .join(", ")}`,
+    );
+  }
+
+  if (result.maintenanceWindows && result.maintenanceWindows.length > 0) {
+    lines.push(
+      `Scheduled maintenance windows: ${result.maintenanceWindows
+        .map((window: WhoIsToldMaintenanceWindow): string => {
+          const title: string = window.title
+            ? `"${window.title}"`
+            : "a maintenance window the person may not read";
+          return window.isOngoing
+            ? `${title} (ongoing, currently suppressing alerts)`
+            : `${title} (upcoming)`;
+        })
+        .join(", ")}`,
+    );
   }
 
   if (result.breaks.length > 0) {

@@ -649,10 +649,17 @@ const LOWERCASE_ROLE_NAME: RegExp = new RegExp(
   "g",
 );
 
+/*
+ * "Owners and admins", either word capitalised: "Project Owners and
+ * Admins" names one role and a word that is none (#11568), as "Project
+ * Owner or Admin" and "Project Admin or Owner" do. The second word was
+ * read in lowercase only, so the Erasure Requests help said "Project
+ * Owners and Admins" in every language, and three English docs pages too.
+ */
 const GENERAL_ROLE_WORDS: ReadonlyArray<RegExp> = [
   LOWERCASE_ROLE_NAME,
   /\b(?:[Tt]he|[Aa]|[Yy]our) project's (?:owners?|admins?|administrators?)\b/g,
-  /\b(?:[Oo]wners?|[Aa]dmins?) (?:and|or) (?:owners?|admins?)\b/g,
+  /\b(?:[Oo]wners?|[Aa]dmins?) (?:and|or) (?:[Oo]wners?|[Aa]dmins?)\b/g,
 ];
 
 // General words that are not the built-in roles.
@@ -668,6 +675,10 @@ export const GENERAL_WORDS_NOT_THE_ROLES: ReadonlyArray<KeptEnglish> = [
   {
     text: "for example through the project's owner rules",
     why: "the project's incident and alert owner rules, not its owners",
+  },
+  {
+    text: "Owners and Admin, which cannot be renamed",
+    why: "the two teams every project comes with, named Owners and Admin (BuiltInTeam), not the roles",
   },
 ];
 

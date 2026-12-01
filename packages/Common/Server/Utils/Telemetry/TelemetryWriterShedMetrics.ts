@@ -1,5 +1,6 @@
 import Redis from "../../Infrastructure/Redis";
 import logger from "../Logger";
+import AppMetrics from "./AppMetrics";
 
 /*
  * Fleet-wide load-shed counter for the telemetry-writer tier, used as the
@@ -45,6 +46,12 @@ export async function recordShed(data?: {
   now?: Date;
   client?: ShedCounterClient | null;
 }): Promise<void> {
+  try {
+    AppMetrics.getTelemetryWriterShedCounter().add(1);
+  } catch {
+    // OTel metric emission must never interfere with Redis shed counter.
+  }
+
   try {
     const client: ShedCounterClient | null =
       data?.client !== undefined ? data.client : getDefaultClient();

@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/admin-dashboard",
-  "version": "18.0.0",
+  "version": "18.1.0",
   "license": "Apache-2.0",
   "private": false,
   "repository": {
@@ -10,11 +10,11 @@
   "dependencies": {
     "Common": "file:../../../Common",
     "ejs": "^3.1.10",
-    "i18next": "^23.16.8",
+    "i18next": "^27.2.10",
     "i18next-browser-languagedetector": "^8.2.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-i18next": "^15.7.4",
+    "react-i18next": "^18.0.3",
     "react-router-dom": "^7.18.3"
   },
   "scripts": {
@@ -24,7 +24,7 @@
     "analyze": "analyze=true NODE_ENV=production node esbuild.config.js",
     "test": "react-app-rewired test",
     "eject": "echo 'esbuild does not require eject'",
-    "compile": "export NODE_OPTIONS=\"--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}\" && tsc",
+    "compile": "tsc",
     "clear-modules": "rm -rf node_modules && rm package-lock.json && npm install",
     "start": "node --require ts-node/register Serve.ts",
     "audit": "npm audit --audit-level=low",

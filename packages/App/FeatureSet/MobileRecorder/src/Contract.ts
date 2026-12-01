@@ -79,6 +79,7 @@ export const SESSION_REPLAY_MAX_SESSION_MS: number = 4 * 60 * 60_000;
 export const SESSION_REPLAY_MAX_DECOMPRESSED_FRAME_BYTES: number =
   8 * 1024 * 1024;
 export const MAX_SESSION_REPLAY_CHUNK_BYTES: number = 2 * 1024 * 1024;
+export const MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST: number = 8;
 export const MAX_SESSION_REPLAY_CHUNKS_PER_SESSION: number = 480;
 /*
  * Offline mode: how long a chunk may wait on the device for a connection.

@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Använd efter sparandet leverantörens **Testa** för att kontrollera anslutningen, modellnamnet och bas-URL:en.
 
+**Resonerande modeller.** En resonerande modell, som DeepSeek-R1, QwQ eller en tänkande Qwen3-modell, tänker innan den svarar. OneUptime lämnar tänkandet utanför varje svar, sammanfattning, postmortem och titel, oavsett om din server skickar det separat (vLLM eller SGLang startad med en `--reasoning-parser`, DeepSeeks API, Ollama) eller lämnar det i texten: inom `<think>`-taggar, eller före en `</think>` som stänger blocket som modellens chattmall öppnade. Tänkandet visas eller sparas aldrig som svaret. AI-loggar behåller bara svaret, och tänkandets tokens räknas fortfarande in i anropets tokens och kostnad. En modell som din leverantör bara levererar strömmad, som QwQ på Alibaba Cloud Model Studio, behöver `{"stream": true}` i **Ytterligare parametrar**: OneUptime läser det strömmade svaret i sin helhet.
+
 ### Självhostad vLLM på Kubernetes (Helm)
 
 Om du självhostar OneUptime med Helm-chartet kan du köra [vLLM](https://docs.vllm.ai), en OpenAI-kompatibel inferensserver, i ditt kluster och tillhandahålla lokala modeller på dina egna GPU:er. Ingen data lämnar din infrastruktur.
@@ -280,7 +282,7 @@ Se [Helm-chartets vLLM-guide](https://github.com/OneUptime/oneuptime/blob/main/H
 - **Namnge leverantörer tydligt**, till exempel "Production OpenAI" eller "Development Ollama", så att en kollega vet vilken som är vilken.
 - **Håll nycklar i fältet API-nyckel.** API-nycklar krypteras i vila, och bara Projektägare och Projektadministratörer läser dem.
 - **Testa efter varje ändring**, med leverantörens **Testa**.
-- **Håll koll på vad AI kostar.** Varje anrop listas med sina tokens och sin kostnad under **Projektinställningar → AI → AI-loggar**.
+- **Håll koll på vad AI kostar.** Varje anrop listas med sina tokens och sin kostnad under **Projektinställningar → AI → AI-aktivitet**. På OneUptime Cloud sparas AI-loggar i 30 dagar och raderas sedan; självhostade installationer behåller dem på obestämd tid.
 
 ## Felsökning
 
@@ -300,6 +302,10 @@ Kontrollera stavningen av modellnamnet. För Ollama hämtar du först modellen m
 :::details Kontextfönstret är för litet
 - **"…the request is larger than the model's context window"**: begäran fick inte plats i modellens kontextfönster, oftast för att en AI-utredning har samlat mycket bevis. Höj `num_ctx` i leverantörens **Ytterligare parametrar**, eller `OLLAMA_CONTEXT_LENGTH` på Ollama-servern; se [Ollama (självhostat)](#ollama-självhostat)
 - **"no user query found in messages"**: samma problem, så som Qwen rapporterar det. OneUptime skickar alltid frågan; Ollama kastade den för att resten av begäran skulle få plats
+:::
+
+:::details Modellen slutade utan ett svar
+**"The model stopped without an answer: its reply was only its reasoning."** En resonerande modell slutade efter sitt tänkande, innan den skrev ett svar eller anropade ett verktyg, så det fanns inget svar att visa. Försök igen, eller välj en annan modell för leverantören.
 :::
 
 Sitter du fortfarande fast? Sök efter ditt fel bland [OneUptimes GitHub-issues](https://github.com/OneUptime/oneuptime/issues), eller kontakta supporten om din plan omfattar det.

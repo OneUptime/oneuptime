@@ -58,7 +58,14 @@ import {
   useListGateOptions,
   withPrivateRecordGateOptions,
 } from "../../Utils/PrivateRecordScope";
-import { HeldPermissions } from "../../../Types/HeldPermissions";
+import HeldPermissionsUtil, {
+  HeldPermissions,
+} from "../../../Types/HeldPermissions";
+import Permission from "../../../Types/Permission";
+import useClipboardCopy, {
+  ClipboardCopy,
+  ClipboardCopyStatus,
+} from "../../Utils/UseClipboardCopy";
 import { isRecordNameAsWritten } from "../../../Utils/DefaultRecordNames";
 import ProjectUtil from "../../Utils/Project";
 import User from "../../Utils/User";
@@ -137,16 +144,20 @@ import {
   isRowOpeningClick,
 } from "../Table/RowClick";
 import TableEmptyState from "../Table/TableEmptyState";
-import { hasFilterValues } from "../Table/TableEmptyStateBuilders";
+import {
+  countFilterValues,
+  hasFilterValues,
+} from "../Table/TableEmptyStateBuilders";
 import {
   TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME,
   TABLE_HEADER_FOLDED_BUTTONS_CLASS_NAME,
+  TABLE_HEADER_OPEN_SEARCH_BESIDE_BUTTONS_CLASS_NAME,
   TABLE_HEADER_SEARCH_CLEAR_BUTTON_CLASS_NAME,
-  TABLE_HEADER_OPEN_SEARCH_CLASS_NAME,
   TABLE_HEADER_SEARCH_CLASS_NAME,
   TABLE_HEADER_SEARCH_KEY_HINT_CLASS_NAME,
   TABLE_HEADER_TOOLBAR_CLASS_NAME,
   TableHeaderButtonSplit,
+  TableHeaderFilterButton,
   TableHeaderSearchSlot,
   TableHeaderToolbar,
   renderTableHeaderMainAndMore,
@@ -155,7 +166,10 @@ import {
   splitTableHeaderButtons,
   useTableHeaderSearchShortcut,
 } from "../Table/TableHeaderControls";
+import TableColumnType from "../../../Types/Database/TableColumnType";
+import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import { getCreateButtonPhoneVerb } from "./CreateButtonPhoneVerb";
+import { buildDuplicateInitialValues } from "./DuplicateRowValues";
 import EmptyStateOptions from "./EmptyStateOptions";
 import {
   ModelTableEmptyState,
@@ -218,6 +232,11 @@ import {
 import useLiveRows from "./UseLiveRows";
 import useTwinMarks, { TwinMarks, markTwinsInColumn } from "./TwinMarks";
 import {
+  TWIN_RENAME_ACTION,
+  TWIN_RENAME_BUTTON,
+  TWIN_RENAME_DESCRIPTION,
+} from "./TwinMarkWords";
+import {
   EMPTY_LIST_COUNT,
   ListCountState,
   getListCountUpTo,
@@ -268,12 +287,18 @@ import React, {
 } from "react";
 import TableViewElement from "./TableView";
 import TableView from "../../../Models/DatabaseModels/TableView";
+import {
+  TableViewSearchState,
+  getTableViewFacetSelections,
+  getTableViewSearchState,
+} from "../../../Types/TableView/TableViewState";
 import UserPreferences, {
   UserPreferenceType,
 } from "../../../Utils/UserPreferences";
 import RequestOptions from "../../Utils/API/RequestOptions";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
+import ArchiveSwitchSelect from "../../Utils/ArchiveSwitchSelect";
 import { ARCHIVED_COLUMN } from "../../../Utils/ArchivableValues";
 import {
   SharedNameFacts,
@@ -356,9 +381,9 @@ export const MODEL_TABLE_HEADER_TOOLBAR_CLASS_NAME: string =
 export const MODEL_TABLE_PHONE_SEARCH_CLASS_NAME: string =
   TABLE_HEADER_SEARCH_CLASS_NAME;
 
-// The search opened.
+// The search opened beside the toolbar buttons (which stay usable while searching).
 export const MODEL_TABLE_EXPANDED_SEARCH_CLASS_NAME: string =
-  TABLE_HEADER_OPEN_SEARCH_CLASS_NAME;
+  TABLE_HEADER_OPEN_SEARCH_BESIDE_BUTTONS_CLASS_NAME;
 
 // The buttons beside an opened search, folded away to no width.
 export const MODEL_TABLE_FOLDED_BUTTONS_CLASS_NAME: string =
@@ -439,7 +464,33 @@ export interface BaseTableCallbacks<
     existingItems?: Array<TBaseModel> | undefined;
     // The Edit dialog's own title for the row it edits (editFormTitle).
     editFormTitle?: string | undefined;
+    // Prefilled values when duplicating a row into the Create modal.
+    initialValuesOverride?: FormValues<TBaseModel> | undefined;
+    // Custom dialog title when duplicating a row into the Create modal.
+    createFormTitleOverride?: string | undefined;
   }) => ReactElement;
+  /*
+   * Reads a row's form fields and prepares prefilled initial values for
+   * duplicating that row into the Create modal.
+   */
+  getDuplicateInitialValues?:
+    | ((item: TBaseModel) => Promise<FormValues<TBaseModel>>)
+    | undefined;
+  /*
+   * The dialog that renames one row: the kind's name alone, a taken name
+   * said under the field (a marked row's Rename, TwinMarks, #11398). The
+   * title and description are in the reader's words already. ModelTable
+   * passes it; a table without it offers no Rename.
+   */
+  showRenameModal?:
+    | ((data: {
+        modelIdToEdit: ObjectID;
+        title: string;
+        description: string;
+        onSuccess: (item: TBaseModel) => void;
+        onClose: () => void;
+      }) => ReactElement)
+    | undefined;
 }
 
 export enum ModalTableBulkDefaultActions {
@@ -610,6 +661,15 @@ export interface BaseTableProps<
   deleteConfirmationWarning?: string | undefined;
   isEditable?: boolean | undefined;
   isCreateable: boolean;
+  /**
+   * Adds a "Duplicate" action to each row that opens a prefilled Create modal
+   * (cloning the row's fields with a " (Copy)" suffix on the name/title) or
+   * invokes `onDuplicate` when supplied.
+   */
+  showDuplicateButton?: boolean | undefined;
+  onDuplicate?: ((item: TBaseModel) => Promise<void> | void) | undefined;
+  duplicateButtonText?: string | undefined;
+  duplicateFieldsToSelect?: Select<TBaseModel> | undefined;
   /*
    * Why Create is locked for the reader although their permissions allow
    * it: a record this list makes reaches more than their permission does -
@@ -1226,14 +1286,15 @@ const toRecordFilterOption: (
  * .hasRecordArchiveSwitch) the reader may read. A resource filter listed an
  * archived monitor unmarked beside a live one of the same name unless it
  * opted in (#10921). A reader who may not read the switch is never asked
- * for it: the server refuses a whole read that selects a column it may not
- * read.
+ * for it, whatever the filter says (ArchiveSwitchSelect): the server
+ * refuses a whole read that selects a column it may not read (#11561), as
+ * it refuses one that selects a column the table does not have.
  */
 export const isMarkingArchivedRecords: (filter: Filter<any>) => boolean = (
   filter: Filter<any>,
 ): boolean => {
-  if (filter.marksArchivedRecords !== undefined) {
-    return filter.marksArchivedRecords;
+  if (filter.marksArchivedRecords === false) {
+    return false;
   }
 
   if (!(filter.filterEntityType?.prototype instanceof BaseModel)) {
@@ -1243,11 +1304,14 @@ export const isMarkingArchivedRecords: (filter: Filter<any>) => boolean = (
   const modelType: DatabaseBaseModelType =
     filter.filterEntityType as DatabaseBaseModelType;
 
-  if (!ArchivedValuePicker.hasRecordArchiveSwitch(modelType)) {
+  if (
+    filter.marksArchivedRecords !== true &&
+    !ArchivedValuePicker.hasRecordArchiveSwitch(modelType)
+  ) {
     return false;
   }
 
-  return PermissionGate.canReadColumn(new modelType(), ARCHIVED_COLUMN);
+  return ArchiveSwitchSelect.isReadable(modelType);
 };
 
 /*
@@ -1457,6 +1521,15 @@ const toEntityFilterOption: (
   return option;
 };
 
+const DEFAULT_SEARCHABLE_FIELD_NAMES: ReadonlyArray<string> = ["name", "title"];
+
+const DEFAULT_SEARCHABLE_COLUMN_TYPES: ReadonlySet<TableColumnType> =
+  new Set<TableColumnType>([
+    TableColumnType.ShortText,
+    TableColumnType.Name,
+    TableColumnType.LongText,
+  ]);
+
 const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   props: ComponentProps<TBaseModel>,
 ) => ReactElement = <TBaseModel extends BaseModel | AnalyticsBaseModel>(
@@ -1464,6 +1537,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 ): ReactElement => {
   const { translateValue, translateString } = useTranslateValue();
   const translator: Translator = useTranslator();
+  const accessRequestCopy: ClipboardCopy = useClipboardCopy();
   const tx: (value: string) => string = (value: string): string => {
     return translateString(value) ?? value;
   };
@@ -1907,6 +1981,80 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       },
     ),
   });
+
+  /*
+   * A MARKED ROW'S RENAME (#11398). The mark asks for a rename, so the row
+   * offers it, as the lists of teams, labels, on-call policies and
+   * schedules do (#9746): Rename, the row's button on a marked row, opens
+   * the kind's name alone (callbacks.showRenameModal), where a taken name
+   * is said under the field, and the list reads its rows - and who shares a
+   * name - again once it is saved.
+   *
+   *   - Only for a reader who may change the kind's name (its column's
+   *     update permission), and only on a row they may change
+   *     (getEditDisabledReason): a locked Rename would be the row's one
+   *     button, and the thing they may do, View, would be in the menu.
+   *   - Every list of a held kind offers it, isEditable or not: most open
+   *     the record to edit it, where it could be renamed too, a click and a
+   *     form away from the mark.
+   *   - A list's own action marked Primary stays the row's button: its
+   *     actions come first, and Rename goes in the ⋯ menu beside them.
+   *   - A list with no twin draws as it always did: no Actions column for
+   *     it, no action on any row.
+   */
+  const [twinBeingRenamed, setTwinBeingRenamed] = useState<TBaseModel | null>(
+    null,
+  );
+
+  const twinRenameKind: string = props.singularName || model.singularName || "";
+
+  const isTwinRenameOffered: boolean =
+    twinMarks.isOn &&
+    Boolean(twinMarks.column) &&
+    model instanceof BaseModel &&
+    Boolean(props.callbacks.showRenameModal) &&
+    PermissionGate.checkColumnUpdate(
+      model as unknown as Parameters<
+        typeof PermissionGate.checkColumnUpdate
+      >[0],
+      twinMarks.column || "",
+      withPrivateRecordGateOptions(
+        { singularName: twinRenameKind || undefined },
+        privateRecordOptions,
+      ),
+    ).isAllowed;
+
+  // A twin is on the list: its Rename needs the Actions column to sit in.
+  const isTwinRenameShown: boolean = isTwinRenameOffered && twinMarks.count > 0;
+
+  const getTwinRenameAction: () => ActionButtonSchema<TBaseModel> | null =
+    (): ActionButtonSchema<TBaseModel> | null => {
+      if (!isTwinRenameShown) {
+        return null;
+      }
+
+      return {
+        title: translateNamedAction(translator, {
+          template: TWIN_RENAME_ACTION,
+          itemName: twinRenameKind,
+        }),
+        rowButtonTitle: tx(TWIN_RENAME_BUTTON),
+        icon: IconProp.Edit,
+        buttonStyleType: ButtonStyleType.NORMAL,
+        // A marked row's button: renaming is what the mark asks for.
+        placement: ActionButtonPlacement.Primary,
+        isVisible: (item: TBaseModel): boolean => {
+          return (
+            twinMarks.isTwin(getRecordIdText(item["_id"])) &&
+            !props.getEditDisabledReason?.(item)
+          );
+        },
+        onClick: (item: TBaseModel, onCompleteAction: VoidFunction): void => {
+          setTwinBeingRenamed(item);
+          onCompleteAction();
+        },
+      };
+    };
 
   /*
    * Ids are derived over the *whole* declared set, so a column dropping out
@@ -2424,11 +2572,71 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   }, [searchText]);
 
   /*
+   * Smart default inline search: when a card-backed Postgres table does not
+   * declare `searchableFields`, automatically enable search over readable
+   * `name` / `title` text columns present in the table. Callers can explicitly
+   * opt out by passing `searchableFields={[]}`.
+   */
+  const effectiveSearchableFields: Array<keyof TBaseModel> = useMemo(() => {
+    if (props.searchableFields !== undefined) {
+      return props.searchableFields;
+    }
+
+    if (!(model instanceof BaseModel) || !props.cardProps) {
+      return [];
+    }
+
+    const declaredColumnKeys: Set<string> = new Set<string>();
+    for (const column of props.columns || []) {
+      const key: string | undefined = column.field
+        ? Object.keys(column.field)[0]
+        : undefined;
+      if (key) {
+        declaredColumnKeys.add(key);
+      }
+    }
+
+    const defaults: Array<keyof TBaseModel> = [];
+
+    for (const candidate of DEFAULT_SEARCHABLE_FIELD_NAMES) {
+      if (!declaredColumnKeys.has(candidate) || !model.hasColumn(candidate)) {
+        continue;
+      }
+
+      const metadata: TableColumnMetadata | undefined =
+        model.getTableColumnMetadata(candidate);
+
+      if (
+        !metadata?.type ||
+        !DEFAULT_SEARCHABLE_COLUMN_TYPES.has(metadata.type)
+      ) {
+        continue;
+      }
+
+      if (
+        !User.isMasterAdmin() &&
+        !PermissionGate.canReadColumn(model, candidate)
+      ) {
+        continue;
+      }
+
+      defaults.push(candidate as keyof TBaseModel);
+    }
+
+    return defaults;
+  }, [
+    props.searchableFields,
+    props.modelType,
+    props.columns,
+    Boolean(props.cardProps),
+  ]);
+
+  /*
    * "/" focuses the search input — same affordance as GitHub / Linear.
    * Skip while the user is typing in another input/textarea or has a modal open.
    */
   useTableHeaderSearchShortcut(
-    Boolean(props.searchableFields && props.searchableFields.length > 0),
+    effectiveSearchableFields.length > 0,
     (): void => {
       setIsSearchExpanded(true);
       // Wait one frame so the input mounts/becomes visible before focusing.
@@ -2602,6 +2810,59 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     };
   }, [labelMentionSearch, labelFilterConfig]);
 
+  const hydrateSearchLabelIds: (
+    ids: Array<string>,
+    isCancelled?: () => boolean,
+  ) => Promise<void> = async (
+    ids: Array<string>,
+    isCancelled?: () => boolean,
+  ): Promise<void> => {
+    if (!labelFilterConfig || ids.length === 0) {
+      return;
+    }
+
+    try {
+      const records: Array<BaseModel> = await RecordsById.read<BaseModel>({
+        modelType: labelFilterConfig.entityType,
+        ids: ids,
+        select: getSearchLabelSelect(),
+        modelAPI: tableModelAPI,
+      });
+
+      if (isCancelled?.()) {
+        return;
+      }
+
+      const byId: Map<string, BaseModel> = RecordsById.byValue({
+        records: records,
+      });
+      const restored: Set<string> = new Set<string>(
+        RecordsById.getValuesToRead({ ids: ids }),
+      );
+
+      setSelectedLabels((current: Array<SearchLabelOption>) => {
+        return current.map((selected: SearchLabelOption) => {
+          const key: string = selected.id.toLowerCase();
+
+          // A chip picked since, from a suggestion, is named already.
+          if (!restored.has(key) || selected.name !== selected.id) {
+            return selected;
+          }
+
+          const record: BaseModel | undefined = byId.get(key);
+
+          if (!record) {
+            return { ...selected, isNotFound: true };
+          }
+
+          return { ...toSearchLabelOption(record), id: selected.id };
+        });
+      });
+    } catch {
+      // Unread, the chips keep their ids: the filter still applies.
+    }
+  };
+
   /*
    * Chips restored from the URL only carry an id. They are read by their
    * ids (#10646) - never looked for among the first labels by name, where
@@ -2617,48 +2878,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     let cancelled: boolean = false;
 
-    (async () => {
-      try {
-        const records: Array<BaseModel> = await RecordsById.read<BaseModel>({
-          modelType: labelFilterConfig.entityType,
-          ids: restoredLabelIds,
-          select: getSearchLabelSelect(),
-          modelAPI: tableModelAPI,
-        });
-
-        if (cancelled) {
-          return;
-        }
-
-        const byId: Map<string, BaseModel> = RecordsById.byValue({
-          records: records,
-        });
-        const restored: Set<string> = new Set<string>(
-          RecordsById.getValuesToRead({ ids: restoredLabelIds }),
-        );
-
-        setSelectedLabels((current: Array<SearchLabelOption>) => {
-          return current.map((selected: SearchLabelOption) => {
-            const key: string = selected.id.toLowerCase();
-
-            // A chip picked since, from a suggestion, is named already.
-            if (!restored.has(key) || selected.name !== selected.id) {
-              return selected;
-            }
-
-            const record: BaseModel | undefined = byId.get(key);
-
-            if (!record) {
-              return { ...selected, isNotFound: true };
-            }
-
-            return { ...toSearchLabelOption(record), id: selected.id };
-          });
-        });
-      } catch {
-        // Unread, the chips keep their ids: the filter still applies.
-      }
-    })();
+    void hydrateSearchLabelIds(restoredLabelIds, () => {
+      return cancelled;
+    });
 
     return () => {
       cancelled = true;
@@ -2747,6 +2969,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     useState<boolean>(false);
   const [currentEditableItem, setCurrentEditableItem] =
     useState<TBaseModel | null>(null);
+  const [duplicateInitialValues, setDuplicateInitialValues] =
+    useState<FormValues<TBaseModel> | null>(null);
   const [currentDeleteableItem, setCurrentDeleteableItem] =
     useState<TBaseModel | null>(null);
   // The caller's wording for the open Delete dialog; null means the default.
@@ -3222,9 +3446,13 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     const showActionsColumn: boolean = Boolean(
       (props.isDeleteable && getActionGate(ModelAction.Delete).show) ||
         (props.isEditable && getActionGate(ModelAction.Update).show) ||
+        ((props.showDuplicateButton || props.onDuplicate) &&
+          getCreateGate().show) ||
         isViewActionShown ||
         (props.actionButtons && props.actionButtons.length > 0) ||
-        props.showViewIdButton,
+        props.showViewIdButton ||
+        // A marked row's Rename, while a record shares its name (TwinMarks).
+        isTwinRenameShown,
     );
 
     if (showActionsColumn) {
@@ -3411,13 +3639,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
       const effectiveSearch: string =
         stripTrailingMention(debouncedSearchText).trim();
-      if (
-        effectiveSearch.length > 0 &&
-        props.searchableFields &&
-        props.searchableFields.length > 0
-      ) {
+      if (effectiveSearch.length > 0 && effectiveSearchableFields.length > 0) {
         (fragment as any)._multiFieldSearch = new MultiSearch({
-          fields: props.searchableFields.map((f: keyof TBaseModel) => {
+          fields: effectiveSearchableFields.map((f: keyof TBaseModel) => {
             return f as string;
           }),
           value: effectiveSearch,
@@ -4097,8 +4321,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           tableView={tableView}
           currentQuery={query}
           currentSortBy={sortBy}
+          defaultSortBy={props.sortBy || null}
+          defaultSortOrder={props.sortOrder || null}
           currentItemsOnPage={itemsOnPage}
           currentSortOrder={sortOrder}
+          currentSearchText={debouncedSearchText}
+          currentSearchLabelIds={selectedLabelIds}
           currentFacetState={props.currentFacetState}
           currentColumns={
             columnPreferenceToJSON(effectiveColumnPreference) || undefined
@@ -4118,7 +4346,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                   SortOrder.Descending;
               }
 
-              // then set query, sort and items on the page
+              // then set query, sort, search, labels and items on the page
               setQuery(tableView.query || {});
               setFilterData(tableView.query || {});
               // a saved view pins its own page size, so it belongs on the URL
@@ -4128,13 +4356,34 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               setSortOrder(sortOrder);
               setCurrentPageNumber(1);
 
+              const savedSearch: TableViewSearchState =
+                getTableViewSearchState(tableView);
+              setSearchText(savedSearch.text);
+              setDebouncedSearchText(savedSearch.text);
+
+              const viewLabelIds: Array<string> = labelFilterConfig
+                ? savedSearch.labelIds
+                : [];
+              setSelectedLabels(
+                viewLabelIds.map((id: string) => {
+                  return { id: id, name: id, color: "#94a3b8" };
+                }),
+              );
+              setIsSearchExpanded(
+                savedSearch.text.length > 0 || viewLabelIds.length > 0,
+              );
+
+              if (viewLabelIds.length > 0) {
+                void hydrateSearchLabelIds(viewLabelIds);
+              }
+
               if (classicTableFilters.length === 0) {
                 await getFilterDropdownItems();
               }
 
               if (props.onFacetStateRestored) {
                 props.onFacetStateRestored(
-                  (tableView.facets as JSONObject | undefined) || null,
+                  getTableViewFacetSelections(tableView),
                 );
               }
 
@@ -4154,11 +4403,16 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             } else {
               setQuery({});
               /*
-               * Also clear the filter chips. Leaving `filterData` behind kept
-               * the chips on screen and the `-filter` param in the URL, so the
-               * next visit re-applied the very filters the user just cleared.
+               * Also clear the filter chips, inline search, and @label chips.
+               * Leaving `filterData` behind kept the chips on screen and the
+               * `-filter` param in the URL, so the next visit re-applied the
+               * very filters the user just cleared.
                */
               setFilterData({});
+              setSearchText("");
+              setDebouncedSearchText("");
+              setSelectedLabels([]);
+              setIsSearchExpanded(false);
               props.onFilterApplied?.(false);
               setSortBy(null);
               setSortOrder(SortOrder.Descending);
@@ -4238,8 +4492,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     const createGate: ActionGate = getCreateGate();
 
-    const showFilterButton: boolean = props.filters.length > 0;
-
     /*
      * Without create permission the button is shown locked rather than
      * removed, so the user can see the action exists and read why it is not
@@ -4263,6 +4515,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             props.onCreateClick();
             return;
           }
+          setDuplicateInitialValues(null);
           setModalType(ModalType.Create);
           setShowModal(true);
         },
@@ -4278,29 +4531,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         onClick: refreshFromRefreshButton,
         disabled: isFilterFetchLoading,
       });
-    }
-
-    if (showFilterButton) {
-      headerbuttons.push(
-        ofListRead({
-          title: "",
-          buttonStyle: ButtonStyleType.ICON,
-          buttonSize: ButtonSize.Small,
-          className: "",
-          onClick: () => {
-            /*
-             * Just open the popup. This used to `setQuery({})` first, which
-             * dropped the active filters (and refetched everything) the moment
-             * the user opened the filter UI — while the chips and the URL still
-             * advertised them. Filters now change only when the form applies
-             * them.
-             */
-            setShowFilterModal(true);
-          },
-          disabled: isFilterFetchLoading,
-          icon: IconProp.Filter,
-        }),
-      );
     }
 
     /*
@@ -4779,6 +5009,17 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const setActionSchema: VoidFunction = () => {
     const actionsSchema: Array<ActionButtonSchema<TBaseModel>> = [];
 
+    /*
+     * A marked row's Rename, ahead of View: the row's button where the mark
+     * is (getTwinRenameAction). The list's own actions still come first.
+     */
+    const twinRename: ActionButtonSchema<TBaseModel> | null =
+      getTwinRenameAction();
+
+    if (twinRename) {
+      actionsSchema.push(twinRename);
+    }
+
     if (props.showViewIdButton) {
       actionsSchema.push({
         title: tx("Show ID"),
@@ -4888,6 +5129,51 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             setModalType(ModalType.Edit);
             setShowModal(true);
             setCurrentEditableItem(item);
+
+            onCompleteAction();
+          } catch (err) {
+            onError(err as Error);
+          }
+        },
+      });
+    }
+
+    const duplicateCreateGate: ActionGate = getCreateGate();
+
+    if (
+      (props.showDuplicateButton || props.onDuplicate) &&
+      duplicateCreateGate.show
+    ) {
+      actionsSchema.push({
+        title: tx(props.duplicateButtonText || "Duplicate"),
+        icon: IconProp.Copy,
+        buttonStyleType: ButtonStyleType.OUTLINE,
+        disabled: duplicateCreateGate.disabled,
+        tooltip: duplicateCreateGate.tooltip,
+        onClick: async (
+          item: TBaseModel,
+          onCompleteAction: VoidFunction,
+          onError: ErrorFunction,
+        ) => {
+          try {
+            if (props.onDuplicate) {
+              await props.onDuplicate(item);
+              onCompleteAction();
+              return;
+            }
+
+            const clonedValues: FormValues<TBaseModel> = props.callbacks
+              .getDuplicateInitialValues
+              ? await props.callbacks.getDuplicateInitialValues(item)
+              : buildDuplicateInitialValues({
+                  model: model,
+                  item: item,
+                  formFields: props.formFields,
+                });
+
+            setDuplicateInitialValues(clonedValues);
+            setModalType(ModalType.Create);
+            setShowModal(true);
 
             onCompleteAction();
           } catch (err) {
@@ -5793,7 +6079,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       <Table
         onFilterChanged={(filterData: FilterData<TBaseModel>) => {
           onFilterChanged(filterData);
-          setTableView(null);
 
           // check if there's anything in the filter data and update the isFilterApplied prop.
           if (props.onFilterApplied) {
@@ -6079,7 +6364,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         ) => {
           setSortBy(sortBy);
           setSortOrder(sortOrder);
-          setTableView(null);
         }}
         singularLabel={props.singularName || model.singularName || "Item"}
         pluralLabel={props.pluralName || model.pluralName || "Items"}
@@ -6107,7 +6391,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           setCurrentPageNumber(pageNumber);
 
           if (newItemsOnPage !== itemsOnPage) {
-            setTableView(null);
             isItemsOnPageExplicitRef.current = true;
           }
 
@@ -6330,7 +6613,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   const getSearchControl: GetReactElementFunction = (): ReactElement => {
-    if (!props.searchableFields || props.searchableFields.length === 0) {
+    if (effectiveSearchableFields.length === 0) {
       return <></>;
     }
 
@@ -6842,22 +7125,34 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    */
   /*
    * Builds the right-hand side of the card header. All slots — search
-   * trigger/bar, saved views, main button, more menu — stay mounted at all
-   * times. State transitions are purely CSS so the inputs keep their focus,
-   * the dropdown keeps its open state, and there's no mount/unmount flicker.
+   * trigger/bar, Filter, Saved Views, main button, more menu — stay mounted
+   * and usable at all times, including while a search or @label chip is
+   * active, so users can combine search with filters, save a search view,
+   * toggle columns, or click Create without clearing their search.
    *
-   * Layout when collapsed:  [🔍 trigger] [Saved Views] [main] [⋯]
-   * Layout when expanded:   [🔍 ━━━ wide search bar ━━━]
-   * Saved views + main button + more menu fade and collapse-to-zero-width
-   * when the search expands, freeing horizontal space for the bar.
+   * Layout: [🔍 Search] [Filter] [Saved Views] [main] [⋯]
    */
   const getHeaderButtonsWithSearch: GetHeaderButtonsFunction = (): Array<
     CardButtonSchema | ReactElement
   > => {
-    // Nothing to search, and no view to save, in a list nobody may read.
+    // Nothing to search, filter, or save as a view in a list nobody may read.
     const hasSearch: boolean =
-      Boolean(props.searchableFields && props.searchableFields.length > 0) &&
-      !isNoAccessShown;
+      effectiveSearchableFields.length > 0 && !isNoAccessShown;
+
+    const filterButtonElement: ReactElement | null =
+      props.filters.length > 0 && !isNoAccessShown ? (
+        <TableHeaderFilterButton
+          key="model-table-filter-button"
+          activeCount={countFilterValues(
+            filterData as unknown as { [key: string]: unknown },
+          )}
+          isOpen={showFilterModal}
+          isLoading={isFilterFetchLoading}
+          onClick={() => {
+            setShowFilterModal(true);
+          }}
+        />
+      ) : null;
 
     /*
      * Saved views get their own first-class slot in the header — never
@@ -6884,14 +7179,24 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         : cardButtons;
 
     if (headerButtons.length === 0 && !hasSearch) {
-      return savedViewsElement ? [savedViewsElement] : headerButtons;
+      const bareControls: Array<ReactElement> = [];
+      if (filterButtonElement) {
+        bareControls.push(filterButtonElement);
+      }
+      if (savedViewsElement) {
+        bareControls.push(savedViewsElement);
+      }
+      return bareControls.length > 0 ? bareControls : headerButtons;
     }
 
     if (!hasSearch) {
-      // Without search, just split into [Saved Views] [main] [⋯]; no special wrapping.
+      // Without search, split into [Filter] [Saved Views] [main] [⋯]; no special wrapping.
       const { main, rest }: TableHeaderButtonSplit =
         splitTableHeaderButtons(headerButtons);
       const composed: Array<ReactElement> = [];
+      if (filterButtonElement) {
+        composed.push(filterButtonElement);
+      }
       if (savedViewsElement) {
         composed.push(savedViewsElement);
       }
@@ -6918,17 +7223,18 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
      * side menu) the buttons wrap under the search, at the right edge,
      * instead of the row running off the card's left edge.
      *
-     * On a phone the row takes the card's width, and the search the whole
-     * of its line (MODEL_TABLE_PHONE_SEARCH_CLASS_NAME). It was a 176px
-     * pill hung at the right edge, on a line of its own over the buttons.
+     * keepButtonsWhileSearching keeps Filter, Saved Views, Create, and ⋯
+     * usable even while search text or @label chips are active.
      */
     const wrapped: ReactElement = (
       <TableHeaderToolbar
         key="model-table-header-actions"
         isSearchOpen={isExpanded}
+        keepButtonsWhileSearching={true}
         search={
           <TableHeaderSearchSlot
             isOpen={isExpanded}
+            openClassName={TABLE_HEADER_OPEN_SEARCH_BESIDE_BUTTONS_CLASS_NAME}
             onOpen={() => {
               setIsSearchExpanded(true);
               requestAnimationFrame(() => {
@@ -6940,6 +7246,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           </TableHeaderSearchSlot>
         }
       >
+        {filterButtonElement}
         {savedViewsElement}
         {renderTableHeaderMainAndMore(main, moreMenu)}
       </TableHeaderToolbar>
@@ -7253,15 +7560,81 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     // isNoAccessShown (above topContent) says when this is drawn.
     const getNoAccessState: GetReactElementFunction = (): ReactElement => {
+      const readPermissions: Array<Permission> =
+        model.getReadPermissions() || [];
+      const readPermissionsOfItsKind: Array<Permission> =
+        PermissionGate.getReadPermissionsOfItsKind(model);
+      const held: HeldPermissions = PermissionGate.getHeldPermissions();
+      const isBlockedByTeam: boolean = HeldPermissionsUtil.isBlockedFromAny(
+        held,
+        readPermissions,
+      );
+
+      const neededPermissions: string = isBlockedByTeam
+        ? PermissionGate.getAllowingSentence({
+            permissions: readPermissions,
+            options: { held: held },
+            translator: translator,
+          })
+        : PermissionGate.getNeededPermissionsSentence(
+            // What reads a list of its kind: Read Probe, not 22 pickers'.
+            readPermissionsOfItsKind,
+            translator,
+          );
+
+      const suggestedRoleSentence: string | undefined =
+        !hasPermissionSnapshot || isBlockedByTeam
+          ? undefined
+          : PermissionGate.getSuggestedRoleSentence(
+              readPermissions,
+              translator,
+              readPermissionsOfItsKind,
+            ) || undefined;
+
+      const pageTitle: string =
+        (typeof props.cardProps?.title === "string"
+          ? props.cardProps.title
+          : undefined) ||
+        props.pluralName ||
+        model.pluralName ||
+        model.singularName ||
+        props.name ||
+        "";
+
+      const pageUrl: string =
+        typeof window !== "undefined" && window.location
+          ? window.location.pathname
+          : "/";
+
+      const accessRequestCopyStatus: "idle" | "copied" | "failed" =
+        accessRequestCopy.status === ClipboardCopyStatus.Copied
+          ? "copied"
+          : accessRequestCopy.status === ClipboardCopyStatus.Failed
+            ? "failed"
+            : "idle";
+
       return (
         <div data-testid={`${props.id}-no-access`}>
           <TableEmptyState
             {...buildNoAccessState({
-              // What reads a list of its kind: Read Probe, not 22 pickers'.
-              neededPermissions: PermissionGate.getNeededPermissionsSentence(
-                PermissionGate.getReadPermissionsOfItsKind(model),
-                translator,
-              ),
+              neededPermissions: neededPermissions,
+              suggestedRoleSentence: suggestedRoleSentence,
+              accessRequestCopyStatus: accessRequestCopyStatus,
+              onCopyAccessRequest: hasPermissionSnapshot
+                ? (): void => {
+                    const requestText: string =
+                      PermissionGate.buildAccessRequestText({
+                        pageTitle: pageTitle,
+                        pageUrl: pageUrl,
+                        permissions: readPermissions,
+                        preferredPermissions: readPermissionsOfItsKind,
+                        held: held,
+                        translator: translator,
+                      });
+
+                    void accessRequestCopy.copy(requestText);
+                  }
+                : undefined,
               translate: tx,
             })}
           />
@@ -7348,8 +7721,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           {!props.cardProps &&
           !isNoAccessShown &&
           (showAs === ShowAs.Table || showAs === ShowAs.List) &&
-          props.searchableFields &&
-          props.searchableFields.length > 0 ? (
+          effectiveSearchableFields.length > 0 ? (
             <div className="mb-3 flex justify-end">{getSearchControl()}</div>
           ) : (
             <></>
@@ -7381,12 +7753,27 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         props.callbacks.showCreateEditModal({
           onClose: () => {
             setShowModal(false);
+            setDuplicateInitialValues(null);
 
             if (modalType === ModalType.Create) {
               takeCreateFormOffAddress();
             }
           },
           modalType: modalType,
+          initialValuesOverride:
+            modalType === ModalType.Create && duplicateInitialValues
+              ? {
+                  ...(props.createInitialValues || {}),
+                  ...duplicateInitialValues,
+                }
+              : undefined,
+          createFormTitleOverride:
+            modalType === ModalType.Create && duplicateInitialValues
+              ? translateNamedAction(translator, {
+                  template: "Duplicate {{itemName}}",
+                  itemName: props.singularName || model.singularName || "",
+                })
+              : undefined,
           editFormTitle:
             modalType === ModalType.Edit &&
             currentEditableItem &&
@@ -7411,6 +7798,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           onBeforeUpdate: props.onBeforeUpdate,
           onSuccess: async (item: TBaseModel): Promise<void> => {
             setShowModal(false);
+            setDuplicateInitialValues(null);
 
             /*
              * Before anything opens the new record's page: Back from it
@@ -7459,6 +7847,40 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               ? new ObjectID(getRecordIdText(currentEditableItem["_id"]))
               : undefined,
           existingItems: modalType === ModalType.Create ? data : undefined,
+        })
+      ) : (
+        <></>
+      )}
+
+      {/*
+       * A marked row's Rename (#11398): the name alone. Saved, the list
+       * reads its rows again, and with them who still shares a name.
+       */}
+      {twinBeingRenamed && props.callbacks.showRenameModal ? (
+        props.callbacks.showRenameModal({
+          modelIdToEdit: new ObjectID(getRecordIdText(twinBeingRenamed["_id"])),
+          title: translateNamedAction(translator, {
+            template: TWIN_RENAME_ACTION,
+            itemName: twinRenameKind,
+          }),
+          description: translator.translateTemplate(TWIN_RENAME_DESCRIPTION, {
+            kind: translatableTerm(twinRenameKind, { inSentence: true }),
+          }),
+          onClose: (): void => {
+            setTwinBeingRenamed(null);
+          },
+          onSuccess: async (): Promise<void> => {
+            setTwinBeingRenamed(null);
+
+            if (!props.hideChangeToasts) {
+              Toast.success(
+                translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+              );
+            }
+
+            refreshSideMenuCounts();
+            await fetchItems();
+          },
         })
       ) : (
         <></>

@@ -17,6 +17,11 @@ import { getQuerySettings } from "../AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import { NetworkAddressBlock } from "../../../Utils/NetworkTraffic/NetworkAddressBlock";
+import {
+  buildFirstRangeHoldingSql,
+  canonicalObservableSql,
+} from "../SecurityEvent/ThreatIntel/IndicatorRangeSql";
 
 /*
  * THE EVENTS A DETECTION MATCHED, READ AS IT FIRES (#9619).
@@ -71,6 +76,16 @@ export interface MatchedEventsRead {
    * groupExpression.
    */
   groupByObservable?: boolean | undefined;
+  /*
+   * With groupByObservable: the address ranges among the groups (a threat
+   * intel feed's, #11518), each one's group value its text, and the
+   * addresses inside them the source saw, lower-cased. An event naming one
+   * of those addresses is kept under the first range that holds it: the
+   * ranges are only worked out for the events of addresses known to be in
+   * them, never for every event of the window.
+   */
+  groupRanges?: Array<NetworkAddressBlock> | undefined;
+  groupRangeAddresses?: Array<string> | undefined;
   // Event classes the source never reads, such as its own Detection Findings.
   excludeClassUids?: Array<number> | undefined;
 }
@@ -78,7 +93,40 @@ export interface MatchedEventsRead {
 // The group expression of a read: what each event is kept under.
 function getGroupExpression(read: MatchedEventsRead): Statement {
   if (read.groupByObservable) {
-    return SQL`lowerUTF8(keptObservable)`;
+    const canonicalObservable: string =
+      canonicalObservableSql("keptObservable");
+
+    if (
+      read.groupRanges &&
+      read.groupRanges.length > 0 &&
+      read.groupRangeAddresses &&
+      read.groupRangeAddresses.length > 0
+    ) {
+      const statement: Statement = SQL`if(has(${{
+        type: TableColumnType.ArrayText,
+        value: read.groupValues,
+      }}, `;
+      statement.append(canonicalObservable);
+      statement.append("), ");
+      statement.append(canonicalObservable);
+      statement.append(
+        SQL`, if(has(${{
+          type: TableColumnType.ArrayText,
+          value: read.groupRangeAddresses,
+          // The events' own addresses: no record ClickHouse keeps may hold them (#11623).
+          keepOutOfPlan: true,
+        }}, `,
+      );
+      statement.append(canonicalObservable);
+      statement.append("), ");
+      statement.append(
+        buildFirstRangeHoldingSql("keptObservable", read.groupRanges),
+      );
+      statement.append(", ''))");
+      return statement;
+    }
+
+    return new Statement([canonicalObservable]);
   }
 
   return read.groupExpression || SQL`''`;

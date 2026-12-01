@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A record trigger's two field lists in the real workflow builder.
@@ -408,8 +409,10 @@ test.describe("Workflow builder: a record trigger's field lists", () => {
 
     await expect(name).toBeVisible();
     // Under the record and set in from it: its own field, not the incident's.
-    const stateBox: Box = await boxOf(state.locator(NAME));
-    const nameBox: Box = await boxOf(name.locator(NAME));
+    const [stateBox, nameBox] = (await boxesInOneFrame([
+      state.locator(NAME),
+      name.locator(NAME),
+    ])) as [FrameBox, FrameBox];
 
     expect(nameBox.y).toBeGreaterThan(stateBox.y);
     expect(nameBox.x).toBeGreaterThan(stateBox.x + 16);
@@ -684,8 +687,10 @@ test.describe("Workflow builder: a record trigger's field lists", () => {
       .toBeLessThan(before.y - 100);
 
     // The list that opened is whole, in view, and ready to pick from.
-    const area: Box = await boxOf(dialog.getByTestId("modal-content"));
-    const panel: Box = await boxOf(dialog.getByTestId(`${PASS_ON}-panel`));
+    const [area, panel] = (await boxesInOneFrame([
+      dialog.getByTestId("modal-content"),
+      dialog.getByTestId(`${PASS_ON}-panel`),
+    ])) as [FrameBox, FrameBox];
 
     expect(panel.y).toBeGreaterThanOrEqual(area.y - 1);
     expect(panel.y + panel.height).toBeLessThanOrEqual(
@@ -798,10 +803,12 @@ test.describe("Workflow builder: a record trigger's field lists", () => {
     // Fields to pass on is the second list: its Add field is low in the dialog.
     await openList(dialog, PASS_ON);
 
-    const area: Box = await boxOf(scrollArea);
-    const panel: Box = await boxOf(dialog.getByTestId(`${PASS_ON}-panel`));
-    const add: Box = await boxOf(dialog.getByTestId(`${PASS_ON}-add`));
-    const done: Box = await boxOf(dialog.getByTestId(`${PASS_ON}-done`));
+    const [area, panel, add, done] = (await boxesInOneFrame([
+      scrollArea,
+      dialog.getByTestId(`${PASS_ON}-panel`),
+      dialog.getByTestId(`${PASS_ON}-add`),
+      dialog.getByTestId(`${PASS_ON}-done`),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     /*
      * Down to Done - it opened with all but its first row under the dialog's
@@ -838,9 +845,11 @@ test.describe("Workflow builder: a record trigger's field lists", () => {
 
     await expect(dialog.getByTestId(`${PASS_ON}-chip`)).toHaveCount(7);
 
-    const areaAfter: Box = await boxOf(scrollArea);
-    const doneAfter: Box = await boxOf(dialog.getByTestId(`${PASS_ON}-done`));
-    const panelAfter: Box = await boxOf(dialog.getByTestId(`${PASS_ON}-panel`));
+    const [areaAfter, doneAfter, panelAfter] = (await boxesInOneFrame([
+      scrollArea,
+      dialog.getByTestId(`${PASS_ON}-done`),
+      dialog.getByTestId(`${PASS_ON}-panel`),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(doneAfter.y + doneAfter.height).toBeLessThanOrEqual(
       areaAfter.y + areaAfter.height + 1,
@@ -1000,9 +1009,11 @@ test.describe("Workflow builder: a record trigger's field lists", () => {
      * border, with Edit as JSON at the far end of the same line - it used
      * to come a line below Edit as JSON.
      */
-    const list: Box = await boxOf(listBox);
-    const message: Box = await boxOf(required);
-    const editJsonAfter: Box = await boxOf(editJson);
+    const [list, message, editJsonAfter] = (await boxesInOneFrame([
+      listBox,
+      required,
+      editJson,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(message.y).toBeGreaterThanOrEqual(list.y + list.height - 0.5);
     expect(message.y - (list.y + list.height)).toBeLessThanOrEqual(12);
@@ -1378,10 +1389,10 @@ test.describe("Workflow builder: a record trigger's field lists", () => {
     expect(panel.x + panel.width).toBeLessThanOrEqual(area.x + area.width);
 
     // A long description is cut short on its line, not wrapped under it.
-    const row: Box = await boxOf(
+    const [row, plain] = (await boxesInOneFrame([
       option(dialog, PASS_ON, "isVisibleOnStatusPage"),
-    );
-    const plain: Box = await boxOf(option(dialog, PASS_ON, "title"));
+      option(dialog, PASS_ON, "title"),
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(row.height - plain.height)).toBeLessThan(1.5);
 

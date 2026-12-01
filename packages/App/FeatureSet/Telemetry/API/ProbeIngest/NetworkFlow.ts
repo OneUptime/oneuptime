@@ -1,6 +1,11 @@
+import {
+  ProbeConnectionRefusals,
+  getUnreadableProbeReport,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
+import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
@@ -28,6 +33,7 @@ const MAX_RECORDS_PER_REQUEST: number = 10000;
 router.post(
   "/probe/network-flow",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("probe", "probe-network-flow"),
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,
@@ -41,7 +47,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("flowRecords not found in request body"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "network flow records",
+              problem: "flowRecords is missing or empty",
+            }),
+          ),
         );
       }
 
@@ -50,7 +61,10 @@ router.post(
           req,
           res,
           new BadDataException(
-            `A request carries at most ${MAX_RECORDS_PER_REQUEST} flow records`,
+            getUnreadableProbeReport({
+              report: "network flow records",
+              problem: `more than ${MAX_RECORDS_PER_REQUEST} flow records in one request`,
+            }),
           ),
         );
       }
@@ -62,7 +76,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe ID not found on network flow request"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 

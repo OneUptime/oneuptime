@@ -103,7 +103,7 @@ function render(data: {
     vars["detail5Title"] = "Entries lost since: ";
     vars["detail5Text"] = "about Oct 20, 2026, 11:55 AM UTC";
     vars["remediation"] =
-      "Fix the destination now, and the export sends the entries the audit log still keeps, oldest first. Since about Oct 20, 2026, 11:55 AM UTC, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. A longer retention (Project Settings > Audit Logs > Settings) only keeps the entries recorded after the change.";
+      "Fix the destination now, and the export sends the entries the audit log still keeps, oldest first. Since about Oct 20, 2026, 11:55 AM UTC, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. A longer retention (Project Settings > Security > Audit Logs > Settings) only keeps the entries recorded after the change.";
   }
 
   if (!data.isInstanceExport) {

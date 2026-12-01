@@ -118,6 +118,14 @@ export enum OwnerNotificationKind {
    * the window's first month and the threshold (CloudBudgetNotices).
    */
   CloudBudgetThresholdPassed = "CloudBudgetThresholdPassed",
+  /*
+   * An XCP-ng connection's Xen Orchestra API token about to expire (#11316):
+   * the owners of the pools it reads told once at each step - two weeks
+   * before, and its last day - the occurrence the minute it expires and the
+   * step, so a token renewed or replaced is a notice of its own
+   * (XcpNgApiTokenExpiry).
+   */
+  XcpNgApiTokenExpiring = "XcpNgApiTokenExpiring",
 }
 
 export enum OwnerNotificationDeliveryStatus {

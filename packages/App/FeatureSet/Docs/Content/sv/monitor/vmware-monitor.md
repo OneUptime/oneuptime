@@ -4,7 +4,7 @@ En VMware-monitor bevakar ett vCenter - datacenter, kluster, ESXi-värdar, virtu
 
 :::cards
 - [Skapa monitorn](#skapa-en-vmware-monitor): Sex steg i instrumentpanelen.
-- [Mallar](#färdiga-larmmallar): Tjugofem färdiga larm, en incident per värd, VM eller datastore.
+- [Mallar](#färdiga-larmmallar): Tjugosex färdiga larm, en incident per värd, VM eller datastore.
 - [Identitetsattribut](#identitetsattribut): Så träffar du en värd, VM eller datastore.
 - [Mätvärden](#insamlade-mätvärden): Varje `vcenter.*`-serie som monitorn kan varna på.
 :::
@@ -32,7 +32,7 @@ flowchart TB
 
 ## Innan du börjar
 
-- **Samla in vCentrets mätvärden**, med [VMware Agent](/docs/telemetry/vmware) eller [utan en agent](/docs/telemetry/vmware-agentless). Båda använder en vSphere-användare med rollen **Read-Only** på det översta vCenter-objektet, med **Propagate to children** ikryssat. Agenten läser `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` och `VCENTER_PASSWORD`.
+- **Samla in vCentrets mätvärden**, med [VMware Agent](/docs/telemetry/vmware) eller [utan en agent](/docs/telemetry/vmware-agentless). Båda använder en vSphere-användare med rollen **Read-Only** på det översta vCenter-objektet, med **Propagate to children** ikryssat. Agenten läser `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` och `VCENTER_PASSWORD`.
 - **Kontrollera att vCentret är registrerat.** Det visas under **Produkter → Infrastruktur → VMware → Alla vCenter**: via agenten, med namnet från dess `VMWARE_VCENTER_NAME`, efter den första fullständiga insamlingen; utan agent från det ögonblick du ansluter det.
 
 ## Skapa en VMware-monitor
@@ -106,7 +106,7 @@ I monitorfilter och grupperingsnycklar börjar resursattribut med `resource.` (`
 
 ## Färdiga larmmallar
 
-OneUptime levererar 25 mallar för vanliga VMware-problem, och listan under **Vad som ska larmas om** erbjuder alla. Var och en bygger en komplett monitor: mätvärdesfrågan, attributfiltren, en gruppering på objektets eget identitetsattribut, ett kriterium som utlöser och ett som återhämtar. Tröskelvärdena är utgångspunkter som du kan redigera.
+OneUptime levererar 26 mallar för vanliga VMware-problem, och listan under **Vad som ska larmas om** erbjuder alla. Var och en bygger en komplett monitor: mätvärdesfrågan, attributfiltren, en gruppering på objektets eget identitetsattribut, ett kriterium som utlöser och ett som återhämtar. Tröskelvärdena är utgångspunkter som du kan redigera.
 
 Mallarna läser de senaste 5 minuterna, om inte tabellen säger något annat. Ett kriterium utlöser bara när villkoret gäller för varje minut i fönstret, och ett tröskelkriterium återhämtar sig 10 % förbi tröskeln, så ett värde som pendlar kring linjen inte växlar fram och tillbaka.
 
@@ -123,7 +123,8 @@ Mallarna läser de senaste 5 minuterna, om inte tabellen säger något annat. Et
 | VM CPU Ready Contention | Virtuell maskin | Varning | `vcenter.vm.cpu.readiness`, Avg per VM | Över 10 %: VM:en var redo att köra men värden hade ingen fysisk kärna åt den. Osynligt inifrån gästen | Vid 9 % eller mindre |
 | VM Memory Saturation | Virtuell maskin | Varning | `vcenter.vm.memory.utilization`, Avg per VM | Över 90 % av minnet: gästen är på väg att börja paga ut minne | Vid 81 % eller mindre |
 | VM Memory Ballooning | Virtuell maskin | Varning | `vcenter.vm.memory.ballooned`, Max per VM | Över 0: värden har ont om minne och tar tillbaka det från den här gästen | Vid 0 |
-| VM Memory Swapping | Virtuell maskin | Kritisk | `vcenter.vm.memory.swapped`, Max per VM | Över 0: en del av VM:ens minne ligger i värdens swapfil, utswappat nu eller kvar sedan tidigare minnestryck, eftersom ESXi behåller det tills VM:en använder det. vCenters Översikt skiljer de två åt: se [Swappat minne betyder inte att något swappas](/docs/telemetry/vmware#swappat-minne-betyder-inte-att-något-swappas) | Vid 0 |
+| VM Memory Swapping | Virtuell maskin | Kritisk | `oneuptime.vmware.vm.memory.swap_out.rate`, Max per VM | Över 0: värden swappar ut VM:ens minne till disk just nu. Minne som finns kvar i swapfilen sedan tidigare minnestryck utlöser den inte: se [Swappat minne betyder inte att något swappas](/docs/telemetry/vmware#swappat-minne-betyder-inte-att-något-swappas) | Vid 0, eller när VM:en slutar rapportera |
+| VM Swapped Memory High | Virtuell maskin | Varning | `vcenter.vm.memory.swapped`, Max per VM | Över 1024 MiB: mer än 1 GiB av VM:ens minne ligger i värdens swapfil. Ingen swappning just nu, men en gäst som läser tillbaka så mycket stannar upp medan den gör det | Vid 921,6 MiB eller mindre |
 | VM Disk Latency High | Virtuell maskin | Varning | `vcenter.vm.disk.latency.max`, Max per VM | Över 50 ms: program i gästen får timeout på I/O | Vid 45 ms eller mindre |
 | VM Disk Usage High | Virtuell maskin | Varning | `vcenter.vm.disk.utilization`, Avg per VM | Över 90 % av den tilldelade lagringen används: en tunt provisionerad VM är på väg att ta hela sin storlek i anspråk | Vid 81 % eller mindre |
 | Datastore Capacity Warning | Datalager | Varning | `vcenter.datastore.disk.utilization`, Avg per `resource.vcenter.datastore.name` | Över 80 %: en tidig varning, eftersom tunna diskar och snapshots snabbt förbrukar resten | Vid 72 % eller mindre |
@@ -136,7 +137,7 @@ Mallarna läser de senaste 5 minuterna, om inte tabellen säger något annat. Et
 | Datacenter Clusters Unhealthy | Datacenter | Kritisk | `vcenter.datacenter.cluster.count` filtrerat till `status = red`, Max per datacenter | Över 0: ett kluster har ett kritiskt larm, som för få resurser för HA-failover, ett misslyckat HA-val eller en kritisk vSAN-hälsokontroll | Vid 0 |
 | vSAN Latency High | vSAN | Varning | `vcenter.cluster.vsan.latency.avg`, Avg per kluster, **senaste 15 minuterna** | Över 20 000 µs (20 ms): lagringen blir långsammare för varje VM på vSAN-datastoren. Tyst på kluster utan vSAN | Vid 18 000 µs eller mindre |
 | vSAN Congestion | vSAN | Varning | `vcenter.cluster.vsan.congestions`, Max per kluster, **senaste 15 minuterna** | Över 0: en diskgrupp hänger inte med, och vSAN stryper I/O:n till sina klienter | Vid 0 |
-| Resource Pool Memory Swapped | Kluster | Varning | `vcenter.resource_pool.memory.swapped`, Max per `resource.vcenter.resource_pool.inventory_path` | Över 0: poolens virtuella maskiner tar minne från värdens swap, oftast för att poolens minnesgräns eller -andelar är för låga | Vid 0 |
+| Resource Pool Memory Swapping | Kluster | Varning | `oneuptime.vmware.resource_pool.memory.swap_out.rate`, Max per `resource.vcenter.resource_pool.inventory_path` | Över 0: värdarna swappar ut minne för poolens virtuella maskiner till disk just nu, oftast för att poolens minnesgräns eller -andelar är för låga | Vid 0, eller när poolen slutar rapportera |
 
 **Allvarlighetsgrad** är etiketten som väljaren visar. Incidenten och larmet som en mall skapar börjar på projektets allvarligaste incident- och larmnivå; ändra dem i kriteriet.
 
@@ -146,11 +147,16 @@ Mallarna läser de senaste 5 minuterna, om inte tabellen säger något annat. Et
 - **Host Not Responding använder Max och utlöses vid 0:** en ESXi-värd som körs använder alltid minne, så en insamling som rapporterar minne i användning är en värd som svarar, och bara ett fönster där ingen gjorde det utlöser den.
 - **Varje mall grupperar på objektets eget identitetsattribut**, så det utlöses en incident per berört objekt, och incidenten nämner det. Undantaget är **vCenter Stopped Reporting**, som bevakar hela vCenter: när data upphör har de andra mallarna inget att jämföra och behåller sin senaste status, så det är den här mallen som säger till.
 - **Räknemallar för datacenter återställs när deras serie är borta:** mottagaren registrerar ett antal bara för tillstånd som finns, så när den sista röda värden blir grön finns ingen serie kvar, och deras återställningskriterier räknar en saknad serie som 0. När inget datacenter har någon serie kvar återställs de bara om `vcenter.datacenter.cpu.limit` kom i samma fönster, så en vCenter som har slutat rapportera stänger ingenting.
-- **Tröskelvärden är låsta till sin enhet** (`%`, `ms`, `us`), så de behåller sin betydelse oavsett vilken enhet ett diagram visar.
+- **Tröskelvärden är låsta till sin enhet** (`%`, `ms`, `us`, `MiBy`), så de behåller sin betydelse oavsett vilken enhet ett diagram visar.
+- **Swappningsmallarna läser utswappningshastigheten**, `oneuptime.vmware.vm.memory.swap_out.rate` och `oneuptime.vmware.resource_pool.memory.swap_out.rate`: OneUptime skriver dem från varje rapport, vSpheres egen hastighet där en sond samlar in vCenter och annars den hastighet som räknats ut från det swappade minnet. Deras attribut `source` anger vilken (`vsphere` eller `derived`).
+
+### Monitorer som skapades före utswappningshastigheten
+
+VM Memory Swapping och Resource Pool Memory Swapped utlöstes tidigare av allt swappat minne (`vcenter.vm.memory.swapped` eller `vcenter.resource_pool.memory.swapped` över 0), så de larmade i veckor efter att minnestrycket hade gått över. En monitor som skapats från någon av dem ändras inte åt dig. Dess sidor **Översikt** och **Kriterier** visar vad den utlöses av och erbjuder **Uppdatera till ”Swappning nu”**, som får den att läsa utswappningshastigheten i stället och behåller dess tröskelvärden, incidenter, larm och vem som får besked. **Rekommendationer** räknar den som mallen, så att mallen inte erbjuds två gånger.
 
 ## Insamlade mätvärden
 
-Mätvärdena nedan är katalogen som monitorformuläret erbjuder. Enheterna är receiverns egna: `MHz`, `%`, `MiBy` (mebibyte), `By` (byte), `KiBy`, `ms`, `us` (mikrosekunder), `{KiBy/s}`, `By/s` och antal. Ett mätvärde markerat _av som standard_ samlas inte in förrän du slår på det i agentens `otel-collector-config.yaml`; den medföljande konfigurationen slår redan på `vcenter.host.memory.capacity`.
+Mätvärdena nedan är katalogen som monitorformuläret erbjuder: receiverns `vcenter.*`-serier och de swaphastigheter som OneUptime skriver som `oneuptime.vmware.*`. Enheterna är receiverns egna: `MHz`, `%`, `MiBy` (mebibyte), `By` (byte), `KiBy`, `ms`, `us` (mikrosekunder), `{KiBy/s}`, `By/s` och antal. Ett mätvärde markerat _av som standard_ samlas inte in förrän du slår på det i agentens `otel-collector-config.yaml`; den medföljande konfigurationen slår redan på `vcenter.host.memory.capacity`.
 
 ### Datacenter
 
@@ -198,6 +204,8 @@ Mätvärdena nedan är katalogen som monitorformuläret erbjuder. Enheterna är 
 | `vcenter.host.network.packet.rate` | `{packets/s}` | Paket per sekund som skickas eller tas emot på varje fysiskt nätverkskort, efter `direction` och `object` |
 | `vcenter.host.network.throughput` | `{KiBy/s}` | Kilobyte per sekund som skickas eller tas emot av värden, efter `direction` och `object` |
 | `vcenter.host.network.usage` | `{KiBy/s}` | Sammanlagd sänd- och mottagningshastighet över värdens nätverkskort, per `object` |
+| `vcenter.host.memory.swap_in.rate` | `By/s` | Hur snabbt värden läser tillbaka swappat minne från sina swapfiler, från vSpheres `mem.swapinRate`, i genomsnitt sedan föregående insamling. Skickas bara av en sond: agentens receiver läser den inte |
+| `vcenter.host.memory.swap_out.rate` | `By/s` | Hur snabbt värden swappar ut minne till sina swapfiler, från vSpheres `mem.swapoutRate`, i genomsnitt sedan föregående insamling. Skickas bara av en sond |
 
 ### Virtuell maskin
 
@@ -214,7 +222,7 @@ Mätvärdena nedan är katalogen som monitorformuläret erbjuder. Enheterna är 
 | `vcenter.vm.disk.utilization` | `%` | Procentandel (0–100) av VM:ens tilldelade lagring som används på datastoren — en tunt provisionerad VM nära 100 % är på väg att ta hela sin storlek i anspråk |
 | `vcenter.vm.memory.ballooned` | `MiBy` | Gästminne som balloon-drivrutinen (VMware Tools) har tagit tillbaka från VM:en. Över 0 betyder att ESXi-värden har ont om minne |
 | `vcenter.vm.memory.granted` | `MiBy` | Maskinminne som värden har tilldelat VM:en. _Av som standard_ — slå på `vcenter.vm.memory.granted` |
-| `vcenter.vm.memory.swapped` | `MiBy` | Minne som VM:en får från värdens swapfil — sista utvägen efter ballooning och komprimering. ESXi behåller en swappad sida tills VM:en använder den, så ett värde över 0 kan vara kvar sedan tidigare minnestryck |
+| `vcenter.vm.memory.swapped` | `MiBy` | Minne som VM:en får från värdens swapfil — sista utvägen efter ballooning och komprimering. ESXi behåller en swappad sida tills VM:en använder den, så ett värde över 0 kan vara kvar sedan tidigare minnestryck; `oneuptime.vmware.vm.memory.swap_out.rate` visar om värden swappar ut just nu |
 | `vcenter.vm.memory.swapped_ssd` | `KiBy` | VM:ens minne som swappats till värdens flash-swapcache — mindre smärtsamt än swapfilen, men fortfarande minnestryck |
 | `vcenter.vm.memory.usage` | `MiBy` | Minne som VM:ens gäst aktivt använder. Skickas för både påslagna och avstängda virtuella maskiner (0 när den är av) |
 | `vcenter.vm.memory.utilization` | `%` | VM:ens minnesutnyttjande i procent (0–100) av det konfigurerade minnet |
@@ -224,6 +232,8 @@ Mätvärdena nedan är katalogen som monitorformuläret erbjuder. Enheterna är 
 | `vcenter.vm.network.packet.rate` | `{packets/s}` | Paket per sekund som skickas eller tas emot av varje vNIC, efter `direction` och `object` |
 | `vcenter.vm.network.throughput` | `By/s` | Byte per sekund som skickas eller tas emot över VM:ens nätverk, efter `direction` och `object` |
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM:ens sammanlagda sänd- och mottagningshastighet, per `object` |
+| `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | Hur snabbt värden swappar ut VM:ens minne till disk just nu: vSpheres `mem.swapoutRate` där en sond samlar in vCenter, annars uträknad utifrån ökningen av `vcenter.vm.memory.swapped` mellan två rapporter. Skrivs av OneUptime, med ett attribut `source` (`vsphere` eller `derived`) |
+| `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | Hur snabbt VM:en läser tillbaka sitt swappade minne: vSpheres `mem.swapinRate`, annars uträknad utifrån minskningen av dess swappade minne. Skrivs av OneUptime, med ett attribut `source` |
 
 ### Datastore
 
@@ -243,6 +253,8 @@ Mätvärdena nedan är katalogen som monitorformuläret erbjuder. Enheterna är 
 | `vcenter.resource_pool.memory.shares` | `{shares}` | Minnesandelar som är konfigurerade på poolen |
 | `vcenter.resource_pool.memory.swapped` | `MiBy` | Minne som poolens virtuella maskiner får från ESXi-värdarnas swaputrymme — ett värde över 0 betyder att minst en VM i poolen har minne i värdens swap, nu eller sedan tidigare |
 | `vcenter.resource_pool.memory.usage` | `MiBy` | Minne som används av poolen, uppdelat efter `type` (`guest` / `host` / `overhead`) i nyare collector-byggen; äldre byggen skickar en serie utan typ. Filtrera `type = guest` |
+| `oneuptime.vmware.resource_pool.memory.swap_out.rate` | `By/s` | Hur snabbt värdarna swappar ut minne för poolens virtuella maskiner till disk just nu, uträknad utifrån ökningen av `vcenter.resource_pool.memory.swapped` mellan två rapporter: vSphere har ingen swaphastighet för en resurspool. Skrivs av OneUptime |
+| `oneuptime.vmware.resource_pool.memory.swap_in.rate` | `By/s` | Hur snabbt poolens virtuella maskiner läser tillbaka swappat minne, uträknad utifrån minskningen av poolens swappade minne. Skrivs av OneUptime |
 
 ### vSAN
 
@@ -288,7 +300,7 @@ Några kriterier att börja med:
 - **En datastore håller på att bli full:** `vcenter.datastore.disk.utilization`, Genomsnitt, grupperat efter `resource.vcenter.datastore.name`, **Större än** `80`.
 - **Ett kluster har förlorat en värd:** `vcenter.cluster.host.count` filtrerat till `effective = false`, Maximum, grupperat efter `resource.vcenter.cluster.name`, **Större än** `0`.
 - **Färre virtuella maskiner körs än förväntat:** `vcenter.cluster.vm.count` filtrerat till `power_state = on` och `resource.vcenter.cluster.name = Production`, Summa, **Mindre än** antalet du förväntar dig.
-- **En VM har mycket minne i värdens swap:** `vcenter.vm.memory.swapped`, Maximum, grupperat efter `resource.vcenter.vm.name`, **Större än** `1024`. Några MiB kan ligga kvar där länge efter att minnestrycket har gått över, så en tröskel över 0 hindrar att minne som finns kvar sedan tidigare utlöser kriteriet.
+- **En VM har mycket minne i värdens swap:** `vcenter.vm.memory.swapped`, Maximum, grupperat efter `resource.vcenter.vm.name`, **Större än** `1024`, som mallen **VM Swapped Memory High** gör. Några MiB kan ligga kvar där länge efter att minnestrycket har gått över, så en tröskel över 0 hindrar att minne som finns kvar sedan tidigare utlöser kriteriet.
 
 ### Standardkriterier
 

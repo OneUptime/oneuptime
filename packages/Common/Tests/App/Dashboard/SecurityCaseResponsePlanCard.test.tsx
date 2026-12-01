@@ -66,6 +66,8 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 // What the project's blocklist holds, for the case's values (#10346): nothing connected, unless a test says.
 const readCaseBlocklistMock: MockFunction = getJestMockFunction();
+// Lifting CrowdSec's ban of the project's own address through its connection (#11519).
+const liftCrowdSecBanMock: MockFunction = getJestMockFunction();
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/Blocklist/BlocklistApi",
@@ -79,6 +81,9 @@ jest.mock(
       ...actual,
       readCaseBlocklist: (...args: Array<unknown>) => {
         return readCaseBlocklistMock(...args);
+      },
+      liftCrowdSecOwnAddressBan: (...args: Array<unknown>) => {
+        return liftCrowdSecBanMock(...args);
       },
     };
   },
@@ -138,11 +143,19 @@ import Permission from "../../../Types/Permission";
 import SecurityCaseAiVerdict from "../../../Types/SecurityCase/SecurityCaseAiVerdict";
 import {
   SecurityCaseMatchBasis,
+  SecurityCaseMatchedEventJson,
   SecurityCaseMatchesJson,
 } from "../../../Types/SecurityCase/SecurityCaseMatches";
 import SecurityCaseStage from "../../../Types/SecurityCase/SecurityCaseStage";
 import { SecurityEntityType } from "../../../Types/SecurityCase/SecurityEntity";
 import { REFRESH_SIDEBAR_COUNT_EVENT } from "../../../UI/Components/SideMenu/CountModelSideMenuItem";
+import Navigation from "../../../UI/Utils/Navigation";
+import {
+  SCRUBBED_USER_ATTRIBUTES,
+  ScrubbedUserRole,
+  USER_HIDDEN_BY_SCRUB_RULE,
+} from "../../../Utils/SecurityEvent/ScrubbedUser";
+import { getHiddenAddressRulesRoute } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/HiddenClientAddressRoute";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -243,7 +256,10 @@ const MATCHES: SecurityCaseMatchesJson = {
   failedSources: [],
 };
 
-function draw(securityCase: SecurityCase = buildCase()): void {
+function draw(
+  securityCase: SecurityCase = buildCase(),
+  matches: SecurityCaseMatchesJson = MATCHES,
+): void {
   render(
     <MemoryRouter>
       <SecurityCaseResponsePlanCard
@@ -253,7 +269,7 @@ function draw(securityCase: SecurityCase = buildCase()): void {
           priorities: buildDefaultTestPriorities(),
           statuses: buildDefaultTestStatuses(),
         }}
-        matches={MATCHES}
+        matches={matches}
         refreshToggle="first"
         isWorking={false}
         onAssignToMe={handlers.onAssignToMe as unknown as () => void}
@@ -350,6 +366,8 @@ beforeEach(() => {
   updateByIdMock.mockResolvedValue({} as never);
   readCaseBlocklistMock.mockReset();
   readCaseBlocklistMock.mockResolvedValue({ holders: [], blocks: [] } as never);
+  liftCrowdSecBanMock.mockReset();
+  liftCrowdSecBanMock.mockResolvedValue(2 as never);
 });
 
 afterEach(() => {
@@ -1460,5 +1478,314 @@ describe("the blocklist as the plan reads it", () => {
         },
       ],
     });
+  });
+
+  test("keeps the connection a holder is enforced through, so a case can lift CrowdSec's ban through it (#11519)", () => {
+    expect(
+      readResponseBlocklist({
+        holders: [
+          {
+            name: "CrowdSec",
+            provider: "CrowdSec",
+            enforcesOnEveryMachine: false,
+            blocks: ["IpAddress", "IpRange", "Asn"],
+            quarantinesFiles: false,
+            connectionId: "cccccccc-cccc-4ccc-8ccc-000000000001",
+          },
+        ],
+        blocks: [],
+      } as unknown as JSONObject).holders[0]?.connectionId,
+    ).toBe("cccccccc-cccc-4ccc-8ccc-000000000001");
+  });
+});
+
+/*
+ * A case about CrowdSec banning one of the project's own addresses
+ * (#11519): its plan lifts the ban in one click through the connection
+ * that sent the alert, where that connection may change CrowdSec, and the
+ * step is ticked off once it is lifted.
+ */
+describe("lifting CrowdSec's ban of your own address", () => {
+  const PROXY: string = "203.0.113.10";
+  const CONNECTION: string = "cccccccc-cccc-4ccc-8ccc-000000000001";
+  const LIFT_KEY: string = `contain:lift-crowdsec-ban:${PROXY}`;
+
+  const OWN_ADDRESS_MATCHES: SecurityCaseMatchesJson = {
+    detections: [
+      {
+        ...MATCHES.detections[0]!,
+        source: "Connected Product",
+        title: `CrowdSec banned your own address ${PROXY}`,
+        severity: "High",
+        groupValue: PROXY,
+        ruleName: "CrowdSec banned your own address",
+        rule: null,
+        securityEventConnectionId: CONNECTION,
+        basis: SecurityCaseMatchBasis.RecordedEvent,
+      },
+    ],
+    detectionCount: 1,
+    unreadableSources: [],
+    failedSources: [],
+  };
+
+  function ownAddressCase(): SecurityCase {
+    return buildCase({
+      entities: [{ type: SecurityEntityType.IpAddress, value: PROXY }] as never,
+      mitreTactics: [],
+      mitreTechniques: [],
+    });
+  }
+
+  function crowdSecHolder(): SecurityBlockHolder {
+    return {
+      name: "CrowdSec",
+      provider: SecurityBlockDestinationProvider.CrowdSec,
+      enforcesOnEveryMachine: false,
+      blocks: [
+        SecurityBlockIndicatorType.IpAddress,
+        SecurityBlockIndicatorType.IpRange,
+        SecurityBlockIndicatorType.Asn,
+      ],
+      quarantinesFiles: false,
+      connectionId: CONNECTION,
+    };
+  }
+
+  test("Lift CrowdSec's Ban lifts it through the connection, says so, and ticks the step off", async () => {
+    permissions = [Permission.SecurityAdmin];
+    readCaseBlocklistMock.mockResolvedValue({
+      holders: [crowdSecHolder()],
+      blocks: [],
+    } as never);
+    const toasts: Array<string> = [];
+    jest.spyOn(Toast, "success").mockImplementation(((text: string): void => {
+      toasts.push(text);
+    }) as never);
+
+    draw(ownAddressCase(), OWN_ADDRESS_MATCHES);
+    await screen.findAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step);
+
+    const lift: HTMLElement = await waitFor(() => {
+      return actionOf(LIFT_KEY);
+    });
+    expect(lift).toHaveTextContent("Lift CrowdSec's Ban");
+    // It is the project's own: nothing offers to block it.
+    expect(
+      screen
+        .queryAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step)
+        .some((step: HTMLElement): boolean => {
+          return (
+            step.getAttribute("data-step-key") === `contain:block-ip:${PROXY}`
+          );
+        }),
+    ).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(lift);
+    });
+
+    await waitFor(() => {
+      expect(liftCrowdSecBanMock).toHaveBeenCalledTimes(1);
+    });
+    expect(liftCrowdSecBanMock.mock.calls[0]![0]).toEqual({
+      connectionId: CONNECTION,
+      value: PROXY,
+      securityCaseId: new ObjectID(CASE_ID),
+    });
+    expect(toasts).toEqual([`CrowdSec's ban of ${PROXY} is lifted.`]);
+
+    await waitFor(() => {
+      expect(createMock).toHaveBeenCalledTimes(1);
+    });
+    const ticked: SecurityCaseTask = (
+      createMock.mock.calls[0]![0] as { model: SecurityCaseTask }
+    ).model;
+    expect(ticked.responseStepKey).toBe(LIFT_KEY);
+    expect(ticked.isDone).toBe(true);
+  });
+
+  test("a lift the server refuses says why, and ticks nothing", async () => {
+    permissions = [Permission.SecurityAdmin];
+    readCaseBlocklistMock.mockResolvedValue({
+      holders: [crowdSecHolder()],
+      blocks: [],
+    } as never);
+    liftCrowdSecBanMock.mockRejectedValue(
+      new Error(
+        "OneUptime changes CrowdSec through a connection only while its Block addresses with CrowdSec is on.",
+      ) as never,
+    );
+
+    draw(ownAddressCase(), OWN_ADDRESS_MATCHES);
+    await screen.findAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step);
+    const lift: HTMLElement = await waitFor(() => {
+      return actionOf(LIFT_KEY);
+    });
+
+    await act(async () => {
+      fireEvent.click(lift);
+    });
+
+    expect(
+      await screen.findByText(
+        /OneUptime changes CrowdSec through a connection only while its Block addresses with CrowdSec is on/,
+      ),
+    ).toBeInTheDocument();
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  test("is locked for whoever may not change the connection", async () => {
+    permissions = [Permission.SecurityMember];
+    readCaseBlocklistMock.mockResolvedValue({
+      holders: [crowdSecHolder()],
+      blocks: [],
+    } as never);
+
+    draw(ownAddressCase(), OWN_ADDRESS_MATCHES);
+    await screen.findAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step);
+    const lift: HTMLElement = await waitFor(() => {
+      return actionOf(LIFT_KEY);
+    });
+
+    expect(lift).toBeDisabled();
+  });
+
+  test("where no connection may change CrowdSec, the step is the command to run on its host", async () => {
+    permissions = [Permission.SecurityAdmin];
+
+    draw(ownAddressCase(), OWN_ADDRESS_MATCHES);
+    await screen.findAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step);
+
+    const step: HTMLElement = await waitFor(() => {
+      return stepOf(LIFT_KEY);
+    });
+    expect(
+      within(step).queryByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.action),
+    ).not.toBeInTheDocument();
+    expect(step).toHaveTextContent(
+      `Lift CrowdSec's ban of ${PROXY}, your own address, on the CrowdSec host.`,
+    );
+  });
+});
+
+/*
+ * A case whose every event had its user hidden by a scrub rule: no account
+ * to suspend, so the plan says to find it where its sign-ins are still
+ * written, says why the case names none, and opens the rules that hid it.
+ */
+describe("a case whose every event had its user hidden by a scrub rule", () => {
+  const STEP_KEY: string = "contain:hidden-user";
+  const MARKER: { hidden: string; scrubbed: string; in: string } =
+    SCRUBBED_USER_ATTRIBUTES[ScrubbedUserRole.Principal];
+
+  function signIn(eventUid: string): SecurityCaseMatchedEventJson {
+    return {
+      time: "2026-11-17T19:27:00.000Z",
+      eventUid,
+      sourceId: "",
+      severityName: "Medium",
+      className: "Authentication",
+      categoryName: "Identity & Access Management",
+      activityName: "Logon",
+      statusName: "Failure",
+      message: "Sign-in failed",
+      vendorName: "",
+      productName: "",
+      ruleName: "",
+      principalUser: "",
+      principalHost: "",
+      principalIp: "",
+      targetUser: "",
+      targetHost: "",
+      targetIp: "",
+      targetPort: null,
+      processName: "",
+      processCommandLine: "",
+      observables: [],
+      mitreTactics: [],
+      mitreTechniques: [],
+      attributes: {
+        [MARKER.hidden]: USER_HIDDEN_BY_SCRUB_RULE,
+        [MARKER.scrubbed]: "[REDACTED]",
+        [MARKER.in]: "log",
+      },
+      traceId: "",
+      spanId: "",
+      sessionId: "",
+      requestOutcome: "",
+      hunt: null,
+    };
+  }
+
+  const HIDDEN_USER_MATCHES: SecurityCaseMatchesJson = {
+    detections: [
+      {
+        ...MATCHES.detections[0]!,
+        title: "Sign-ins from an unusual country",
+        groupValue: "",
+        ruleName: "Sign-ins from an unusual country",
+        rule: null,
+        events: [signIn("log:abc:0"), signIn("log:abc:1")],
+        isKept: true,
+        matchedEventCount: 2,
+        outcomes: {},
+      },
+    ],
+    detectionCount: 1,
+    unreadableSources: [],
+    failedSources: [],
+  };
+
+  test("says to find the account outside OneUptime, why the case names none, and opens the logs' Scrub Rules", async () => {
+    const navigate: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation((() => {}) as never);
+
+    draw(
+      buildCase({
+        entities: [] as never,
+        mitreTactics: ["TA0006"],
+        mitreTechniques: ["T1078"],
+      }),
+      HIDDEN_USER_MATCHES,
+    );
+    await screen.findAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step);
+
+    const step: HTMLElement = stepOf(STEP_KEY);
+
+    expect(step).toHaveTextContent(
+      "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.",
+    );
+    expect(step).toHaveTextContent(
+      "A scrub rule hid the user from every event of this case.",
+    );
+    expect(
+      within(step).getByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.byHand),
+    ).toHaveTextContent("Outside OneUptime");
+
+    // No step offers to suspend an account the case cannot name.
+    expect(
+      screen
+        .queryAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step)
+        .filter((candidate: HTMLElement): boolean => {
+          return (candidate.getAttribute("data-step-key") || "").startsWith(
+            "contain:user:",
+          );
+        }),
+    ).toEqual([]);
+
+    const action: HTMLElement = actionOf(STEP_KEY);
+
+    expect(action).toHaveTextContent("Open Scrub Rules");
+    // Opening a page changes nothing: a Security Viewer may follow it too.
+    expect(action).not.toBeDisabled();
+
+    fireEvent.click(action);
+
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(String(navigate.mock.calls[0]?.[0])).toBe(
+      getHiddenAddressRulesRoute("log")?.toString(),
+    );
   });
 });

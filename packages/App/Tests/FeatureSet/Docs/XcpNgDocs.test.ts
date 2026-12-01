@@ -384,13 +384,20 @@ const AI_AGENT_VARIABLES: ReadonlyArray<string> = [
   "LOG_LEVEL",
 ];
 
-/* The variables docker-compose.yml reads from the .env next to it. */
+/*
+ * The variables docker-compose.yml reads from the .env next to it, excluding
+ * silent backwards-compatible legacy fallbacks (such as
+ * ${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}).
+ */
 function composeVariables(): Array<string> {
+  const compose: string = readAgentFile("docker-compose.yml").replace(
+    /\$\{ONEUPTIME_INGESTION_KEY:-\$\{ONEUPTIME_TELEMETRY_INGESTION_KEY:-\}\}/g,
+    "${ONEUPTIME_INGESTION_KEY}",
+  );
+
   return Array.from(
     new Set(
-      Array.from(
-        readAgentFile("docker-compose.yml").matchAll(COMPOSE_REFERENCE),
-      )
+      Array.from(compose.matchAll(COMPOSE_REFERENCE))
         .map((match: RegExpMatchArray): string => {
           return match[1] as string;
         })
@@ -581,6 +588,7 @@ const QUOTED_LABELS: ReadonlyArray<string> = [
   "Products",
   "Infrastructure",
   "All Pools",
+  "Connections",
   "Overview",
   "Hosts",
   "VMs",
@@ -719,7 +727,7 @@ describe("XCP-ng docs", (): void => {
         });
 
         for (const match of markdown.matchAll(
-          /\]\(\/docs\/(telemetry\/xcp-ng|monitor\/xcp-ng-monitor)#([^)]+)\)/g,
+          /\]\(\/docs\/(telemetry\/xcp-ng(?:-agentless)?|monitor\/xcp-ng-monitor)#([^)]+)\)/g,
         )) {
           const other: string = match[1] as string;
           const anchor: string = decodeURIComponent(match[2] as string);
@@ -907,6 +915,48 @@ describe("XCP-ng docs", (): void => {
       expect(readPage(MONITOR_PAGE)).toContain(
         `A new monitor starts on **${template?.name}**`,
       );
+    });
+
+    it("names the probe's read and XCP-ng -> Connections under Pool Disconnected in every language (#11649)", (): void => {
+      const english: string = readPage(MONITOR_PAGE);
+      const templates: string = section(
+        english,
+        "## Pre-built Alert Templates",
+      );
+      const troubleshooting: string = section(english, "## Troubleshooting");
+
+      for (const excerpt of [
+        "**XCP-ng → Connections**",
+        "probe",
+        "secret",
+        "certificate",
+        "unreachable",
+        "offline or too old",
+      ]) {
+        expect(templates).toContain(excerpt);
+        expect(troubleshooting).toContain(excerpt);
+      }
+
+      const agentlessTroubleshootingLink: RegExp =
+        /\]\(\/docs\/telemetry\/xcp-ng-agentless#/;
+
+      for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
+        const markdown: string = readPage(MONITOR_PAGE, language);
+        const drawnConnections: string = drawnDashboardLabel(
+          language,
+          "Connections",
+        );
+
+        expect({
+          language,
+          connections: markdown.includes(drawnConnections),
+          agentlessTroubleshooting: agentlessTroubleshootingLink.test(markdown),
+        }).toEqual({
+          language,
+          connections: true,
+          agentlessTroubleshooting: true,
+        });
+      }
     });
 
     it("names the form's fields and scope options as the form draws them", (): void => {

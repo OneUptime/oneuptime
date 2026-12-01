@@ -267,7 +267,7 @@ describe("Status page unsubscribe page", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("on a public page, offers the manage page instead; on a private one it does not", async () => {
+  test("offers the token-free manage page instead on both public and private status pages", async () => {
     isPrivate = false;
     await renderPage();
 
@@ -289,8 +289,13 @@ describe("Status page unsubscribe page", () => {
     isPrivate = true;
     await renderPage();
 
-    await screen.findByText(COPY["confirmPrompt"]!);
-    expect(screen.queryByText(COPY["manageInstead"]!)).not.toBeInTheDocument();
+    const privateManage: HTMLElement = await screen.findByText(
+      COPY["manageInstead"]!,
+    );
+    expect(privateManage.closest("a")).toHaveAttribute(
+      "href",
+      "/update-subscription",
+    );
   });
 
   test("on a status page's own address, the manage page is the preview route, token-free too", async () => {

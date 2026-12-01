@@ -1,6 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import ComplianceNotificationChannel from "../../../Types/Team/ComplianceNotificationChannel";
-import {
+import ComplianceRule, {
   COMPLIANCE_CHANNEL_DEFINITIONS,
   COMPLIANCE_RULE_DEFINITIONS,
   ComplianceChannelDefinition,
@@ -65,11 +65,7 @@ const METHOD_CHANNELS: Array<ComplianceChannelDefinition> =
 const labelOf: (channel: ComplianceNotificationChannel) => string = (
   channel: ComplianceNotificationChannel,
 ): string => {
-  return COMPLIANCE_CHANNEL_DEFINITIONS.find(
-    (definition: ComplianceChannelDefinition): boolean => {
-      return definition.channel === channel;
-    },
-  )!.label;
+  return ComplianceRule.getChannelLabel(channel);
 };
 
 const CRITICAL: TeamComplianceSeverityJSON = { id: "s1", name: "Critical" };

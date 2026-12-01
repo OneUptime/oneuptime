@@ -89,7 +89,12 @@ describe("what a change of a monitor's template keeps", () => {
     ).toEqual({});
   });
 
-  it("lets the alert policy go when a person moves the monitor", () => {
+  /*
+   * The policy it lets go of is kept on it (#11541): the engine knows the
+   * monitor as the policy's by it, whatever template the monitor was
+   * created from - a policy pointed at another template names that one.
+   */
+  it("lets the alert policy go when a person moves the monitor, and keeps which policy it was", () => {
     const patch: TemplateChangeProvenancePatch =
       MonitorTemplateChangeProvenance.getPatch({
         stored: {
@@ -101,27 +106,64 @@ describe("what a change of a monitor's template keeps", () => {
         isOneUptimesOwnWrite: false,
       });
 
-    expect(patch).toEqual({ networkAlertPolicyId: null });
+    expect(patch).toEqual({
+      networkAlertPolicyId: null,
+      releasedFromNetworkAlertPolicyId: POLICY,
+    });
   });
 
-  it("lets the alert policy go when a person unlinks the monitor", () => {
+  it("lets the alert policy go when a person unlinks the monitor, and keeps which policy it was", () => {
     const patch: TemplateChangeProvenancePatch =
       MonitorTemplateChangeProvenance.getPatch({
         stored: {
           monitorTemplateId: WAREHOUSE_TEMPLATE,
-          networkAlertPolicyId: POLICY,
+          networkAlertPolicyId: POLICY.toString(),
         },
         writtenMonitorTemplateId: undefined,
         isOneUptimesOwnWrite: false,
       });
 
     expect(patch.networkAlertPolicyId).toBeNull();
+    expect(patch.releasedFromNetworkAlertPolicyId).toBeInstanceOf(ObjectID);
+    expect(patch.releasedFromNetworkAlertPolicyId?.toString()).toBe(
+      POLICY.toString(),
+    );
     expect(patch.createdFromMonitorTemplateId?.toString()).toBe(
       WAREHOUSE_TEMPLATE.toString(),
     );
   });
 
-  it("keeps the policy on OneUptime's own write: it moves nothing a person chose", () => {
+  it("keeps no policy for a monitor no policy owned, and none on a move that leaves it on its template", () => {
+    expect(
+      MonitorTemplateChangeProvenance.getPatch({
+        stored: {
+          monitorTemplateId: WAREHOUSE_TEMPLATE,
+          createdFromMonitorTemplateId: WAREHOUSE_TEMPLATE,
+        },
+        writtenMonitorTemplateId: BETTER_TEMPLATE,
+        isOneUptimesOwnWrite: false,
+      }),
+    ).toEqual({});
+    expect(
+      MonitorTemplateChangeProvenance.getPatch({
+        stored: {
+          monitorTemplateId: WAREHOUSE_TEMPLATE,
+          createdFromMonitorTemplateId: WAREHOUSE_TEMPLATE,
+          networkAlertPolicyId: POLICY,
+        },
+        writtenMonitorTemplateId: WAREHOUSE_TEMPLATE,
+        isOneUptimesOwnWrite: false,
+      }),
+    ).toEqual({});
+  });
+
+  /*
+   * OneUptime's own write of a policy's monitor to another template is the
+   * policy moving it to the template it was pointed at (#11452): it stays
+   * the policy's, and is the policy's monitor from that template now - so a
+   * person who later moves it off that one has moved the policy's monitor.
+   */
+  it("keeps the policy on OneUptime's own write, and records the template the policy moved it to", () => {
     const patch: TemplateChangeProvenancePatch =
       MonitorTemplateChangeProvenance.getPatch({
         stored: {
@@ -129,6 +171,53 @@ describe("what a change of a monitor's template keeps", () => {
           networkAlertPolicyId: POLICY,
         },
         writtenMonitorTemplateId: BETTER_TEMPLATE,
+        isOneUptimesOwnWrite: true,
+      });
+
+    expect(patch.networkAlertPolicyId).toBeUndefined();
+    expect(patch.createdFromMonitorTemplateId?.toString()).toBe(
+      BETTER_TEMPLATE.toString(),
+    );
+  });
+
+  it("moves the recorded template on with the policy's every move, and writes nothing when it is that one already", () => {
+    const moved: TemplateChangeProvenancePatch =
+      MonitorTemplateChangeProvenance.getPatch({
+        stored: {
+          monitorTemplateId: BETTER_TEMPLATE,
+          createdFromMonitorTemplateId: WAREHOUSE_TEMPLATE,
+          networkAlertPolicyId: POLICY,
+        },
+        writtenMonitorTemplateId: WAREHOUSE_TEMPLATE,
+        isOneUptimesOwnWrite: true,
+      });
+
+    expect(moved).toEqual({});
+
+    const movedOn: TemplateChangeProvenancePatch =
+      MonitorTemplateChangeProvenance.getPatch({
+        stored: {
+          monitorTemplateId: WAREHOUSE_TEMPLATE,
+          createdFromMonitorTemplateId: WAREHOUSE_TEMPLATE,
+          networkAlertPolicyId: POLICY,
+        },
+        writtenMonitorTemplateId: BETTER_TEMPLATE,
+        isOneUptimesOwnWrite: true,
+      });
+
+    expect(movedOn.createdFromMonitorTemplateId?.toString()).toBe(
+      BETTER_TEMPLATE.toString(),
+    );
+  });
+
+  it("keeps the template it was created from on OneUptime's own unlink of a policy's monitor", () => {
+    const patch: TemplateChangeProvenancePatch =
+      MonitorTemplateChangeProvenance.getPatch({
+        stored: {
+          monitorTemplateId: WAREHOUSE_TEMPLATE,
+          networkAlertPolicyId: POLICY,
+        },
+        writtenMonitorTemplateId: null,
         isOneUptimesOwnWrite: true,
       });
 
@@ -189,5 +278,33 @@ describe("telling templates and patches apart", () => {
       ),
     ).toBe(false);
     expect(MonitorTemplateChangeProvenance.areEqual({}, {})).toBe(true);
+
+    // Monitors let go of different policies keep different things (#11541).
+    expect(
+      MonitorTemplateChangeProvenance.areEqual(
+        {
+          networkAlertPolicyId: null,
+          releasedFromNetworkAlertPolicyId: POLICY,
+        },
+        {
+          networkAlertPolicyId: null,
+          releasedFromNetworkAlertPolicyId: new ObjectID(
+            POLICY.toString().toUpperCase(),
+          ),
+        },
+      ),
+    ).toBe(true);
+    expect(
+      MonitorTemplateChangeProvenance.areEqual(
+        {
+          networkAlertPolicyId: null,
+          releasedFromNetworkAlertPolicyId: POLICY,
+        },
+        {
+          networkAlertPolicyId: null,
+          releasedFromNetworkAlertPolicyId: FIRST_TEMPLATE,
+        },
+      ),
+    ).toBe(false);
   });
 });

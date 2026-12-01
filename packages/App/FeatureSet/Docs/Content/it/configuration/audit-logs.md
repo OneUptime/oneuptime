@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Aprire le impostazioni del log di audit
 
-Vai a **Impostazioni del progetto → Log di audit → Impostazioni**. **Log di audit** è chiuso all'inizio nel menu laterale: fai clic per aprirlo.
+Vai su **Impostazioni del progetto → Sicurezza → Log di audit** e apri la scheda **Impostazioni**. **Sicurezza** è chiusa per impostazione predefinita nel menu laterale: fai clic per aprirla.
 
 ### Modificare le impostazioni
 
@@ -60,7 +60,7 @@ Una modifica di queste impostazioni vale entro un minuto.
 
 ## Leggere il log di audit
 
-**Impostazioni del progetto → Log di audit → Log di audit** elenca ogni voce del progetto, le più recenti per prime:
+**Impostazioni del progetto → Sicurezza → Log di audit** elenca ogni voce del progetto, dalla più recente:
 
 | Colonna | Che cosa mostra |
 | --- | --- |

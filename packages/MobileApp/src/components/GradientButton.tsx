@@ -27,6 +27,7 @@ interface GradientButtonProps {
   variant?: ButtonVariant;
   size?: "md" | "sm";
   style?: StyleProp<ViewStyle>;
+  accessibilityLabel?: string;
 
   /*
    * Needed because the label is not always a stable handle. A button whose
@@ -54,6 +55,7 @@ export default function GradientButton({
   variant = "primary",
   size = "md",
   style,
+  accessibilityLabel,
   testID,
 }: GradientButtonProps): React.JSX.Element {
   const { theme } = useTheme();
@@ -108,7 +110,7 @@ export default function GradientButton({
        * responder is waiting on becomes an unlabelled button at the exact
        * moment they ask what it is doing.
        */
-      accessibilityLabel={label}
+      accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       aria-disabled={isDisabled}
       aria-busy={loading}

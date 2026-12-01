@@ -1,10 +1,16 @@
-import React, { FunctionComponent, ReactElement, useMemo } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useMemo,
+  useState,
+} from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import Host from "Common/Models/DatabaseModels/Host";
 import ObjectID from "Common/Types/ObjectID";
 import Route from "Common/Types/API/Route";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import Toggle from "Common/UI/Components/Toggle/Toggle";
 import SetupGuideCard, {
   SetupGuideRenderContext,
 } from "../SetupGuide/SetupGuideCard";
@@ -41,6 +47,14 @@ import HostConnectionWatch from "./HostConnectionWatch";
  */
 export const ADD_HOST_WAIT_STEP_DESCRIPTION: string = translationKey(
   "It shows up under Hosts as soon as it connects, with the config OneUptime sent it.",
+);
+
+export const ADD_HOST_AI_AGENT_TOGGLE_TITLE: string = translationKey(
+  "Include Host AI agent (read-only)",
+);
+
+export const ADD_HOST_AI_AGENT_TOGGLE_DESCRIPTION: string = translationKey(
+  "Also show a step to install the Host AI agent so OneUptime AI can investigate incidents on this Linux host.",
 );
 
 export interface ComponentProps {
@@ -101,6 +115,14 @@ const AddHostGuide: FunctionComponent<ComponentProps> = (
   const since: Date = useMemo(() => {
     return new Date();
   }, []);
+  const initialOption: HostAddOption = props.osType
+    ? getHostAddOptionForOsType(props.osType)
+    : resolveHostAddOption(props.initialOption);
+  const [selectedOption, setSelectedOption] =
+    useState<HostAddOption>(initialOption);
+  const [includeAiAgent, setIncludeAiAgent] = useState<boolean>(false);
+  const showAiAgentToggle: boolean =
+    !props.hostId && !props.replaceExisting && selectedOption === "linux";
 
   return (
     <SetupGuideCard
@@ -120,6 +142,21 @@ const AddHostGuide: FunctionComponent<ComponentProps> = (
           ? getHostAddOptionForOsType(props.osType)
           : props.initialOption
       }
+      onOptionChange={(option: string): void => {
+        setSelectedOption(resolveHostAddOption(option));
+      }}
+      inputs={
+        showAiAgentToggle ? (
+          <div data-testid="add-host-ai-agent-toggle">
+            <Toggle
+              title={ADD_HOST_AI_AGENT_TOGGLE_TITLE}
+              description={ADD_HOST_AI_AGENT_TOGGLE_DESCRIPTION}
+              value={includeAiAgent}
+              onChange={setIncludeAiAgent}
+            />
+          </div>
+        ) : undefined
+      }
       getContent={(context: SetupGuideRenderContext): SetupGuideContent => {
         return getHostAddGuide({
           oneuptimeUrl: context.oneuptimeUrl,
@@ -127,6 +164,7 @@ const AddHostGuide: FunctionComponent<ComponentProps> = (
           option: resolveHostAddOption(context.option),
           replaceExisting: props.replaceExisting,
           hideManualInstallTopic: props.hideManualInstallTopic,
+          includeAiAgent: showAiAgentToggle && includeAiAgent,
         });
       }}
       lastStep={{

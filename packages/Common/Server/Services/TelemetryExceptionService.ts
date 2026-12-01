@@ -81,7 +81,10 @@ import TelemetryExceptionActivityService, {
   TelemetryExceptionActivityEntry,
 } from "./TelemetryExceptionActivityService";
 import CacheGenerations from "../Infrastructure/CacheGenerations";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
+import crypto from "crypto";
 import ColumnLength from "../../Types/Database/ColumnLength";
 import {
   MAX_MERGED_FINGERPRINTS_PER_EXCEPTION,
@@ -234,6 +237,12 @@ const GROUP_FINGERPRINTS_GENERATION_TTL_SECONDS: number = 24 * 60 * 60;
  */
 const MAX_EXCEPTIONS_OF_ONE_FINGERPRINT: number = 20;
 
+const RESOLVED_OR_ARCHIVED_CACHE_MAX_ENTRIES: number = 10000;
+const RESOLVED_OR_ARCHIVED_CACHE_TTL_MS: number = 60 * 1000;
+const RESOLVED_OR_ARCHIVED_CACHE_TTL_SECONDS: number = 60;
+const RESOLVED_OR_ARCHIVED_REDIS_NAMESPACE: string =
+  "exception-excluded-fingerprints";
+
 export class Service extends ProjectReferencesService<Model> {
   /*
    * The fingerprints merged into each exception, by project, generation
@@ -242,6 +251,16 @@ export class Service extends ProjectReferencesService<Model> {
    */
   private groupFingerprints: InMemoryTTLCache<Array<string>> =
     new InMemoryTTLCache<Array<string>>(MAX_KEPT_GROUP_FINGERPRINTS);
+
+  /*
+   * Excluded (resolved / archived) exception fingerprints per
+   * (projectId, generation, serviceScopeHash, resolved, archived) for
+   * exception monitor evaluations (#11746). Generation is shared with
+   * groupFingerprints and bumped whenever isResolved, isArchived, or
+   * mergedIntoTelemetryExceptionId changes.
+   */
+  private resolvedOrArchivedFingerprintsCache: InMemoryTTLCache<Array<string>> =
+    new InMemoryTTLCache<Array<string>>(RESOLVED_OR_ARCHIVED_CACHE_MAX_ENTRIES);
 
   /*
    * Each project's generation of the group fingerprints kept: the shared
@@ -887,6 +906,24 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Read the project's current exception cache generation (CacheGenerations).
+   * Bumped on merge, unmerge, rekey, or status changes so ingest-side caches
+   * (e.g., merged-exception alias lookups and known-active occurrence buffers)
+   * invalidate cleanly across pods without extra Postgres reads.
+   */
+  @CaptureSpan()
+  public async getGroupFingerprintsGeneration(
+    projectId: ObjectID | string,
+  ): Promise<string> {
+    const key: string = Service.normalizeExceptionId(projectId);
+    if (!key) {
+      return "";
+    }
+
+    return await this.generations.get(key);
+  }
+
+  /*
    * After a merge or an unmerge in these projects (TelemetryExceptionMerge):
    * no group fingerprints kept of their exceptions before it are served
    * again - here at once, and in every other process through Redis. Never
@@ -914,6 +951,7 @@ export class Service extends ProjectReferencesService<Model> {
   // Drops every group fingerprint this process keeps. For tests.
   public clearGroupFingerprints(): void {
     this.groupFingerprints.clear();
+    this.resolvedOrArchivedFingerprintsCache.clear();
     this.generations.clear();
   }
 
@@ -1133,6 +1171,31 @@ export class Service extends ProjectReferencesService<Model> {
       });
     }
 
+    /*
+     * When resolution, archive, or merge state changes, bump the project's
+     * cache generation so ingest pods immediately bypass buffered
+     * occurrence-count coalescing and detect regressions without waiting for
+     * TTL expiry (#11741).
+     */
+    if (
+      "isResolved" in write ||
+      "isArchived" in write ||
+      "mergedIntoTelemetryExceptionId" in write
+    ) {
+      const affectedProjectIds: Array<ObjectID> = [];
+      for (const updatedId of updatedItemIds) {
+        const row: ExceptionRowBeforeUpdate | undefined = before.get(
+          updatedId.toString().toLowerCase(),
+        );
+        if (row?.projectId) {
+          affectedProjectIds.push(row.projectId);
+        }
+      }
+      if (affectedProjectIds.length > 0) {
+        await this.forgetGroupFingerprints(affectedProjectIds);
+      }
+    }
+
     return onUpdate;
   }
 
@@ -1147,6 +1210,30 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     return { deleteBy, carryForward: null };
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    _itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    const projectIds: Array<ObjectID | string | null | undefined> = [];
+    if (onDelete.deleteBy.props?.tenantId) {
+      projectIds.push(onDelete.deleteBy.props.tenantId);
+    }
+    const queryProjectId: unknown = (
+      onDelete.deleteBy.query as Record<string, unknown> | undefined
+    )?.["projectId"];
+    if (
+      queryProjectId instanceof ObjectID ||
+      typeof queryProjectId === "string"
+    ) {
+      projectIds.push(queryProjectId);
+    }
+    if (projectIds.length > 0) {
+      await this.forgetGroupFingerprints(projectIds);
+    }
+    return onDelete;
   }
 
   /*
@@ -2259,6 +2346,59 @@ export class Service extends ProjectReferencesService<Model> {
       return [];
     }
 
+    const useCache: boolean = Redis.isConnected();
+    let cacheKey: string | null = null;
+
+    if (useCache) {
+      const projectIdStr: string = Service.normalizeExceptionId(data.projectId);
+      const generation: string = await this.generations.get(projectIdStr);
+      const serviceScope: string =
+        data.telemetryServiceIds && data.telemetryServiceIds.length > 0
+          ? crypto
+              .createHash("sha256")
+              .update(
+                data.telemetryServiceIds
+                  .map((id: ObjectID): string => {
+                    return id.toString().toLowerCase();
+                  })
+                  .sort()
+                  .join(","),
+              )
+              .digest("hex")
+              .slice(0, 16)
+          : "all";
+      cacheKey = `${projectIdStr}:${generation}:${serviceScope}:${data.resolved ? 1 : 0}:${data.archived ? 1 : 0}`;
+
+      const l1Hit: Array<string> | undefined =
+        this.resolvedOrArchivedFingerprintsCache.get(cacheKey);
+      if (l1Hit !== undefined) {
+        return [...l1Hit];
+      }
+
+      try {
+        const redisHit: string | null = await GlobalCache.getString(
+          RESOLVED_OR_ARCHIVED_REDIS_NAMESPACE,
+          cacheKey,
+        );
+        if (redisHit !== null) {
+          const parsed: Array<string> = JSON.parse(redisHit) as Array<string>;
+          if (Array.isArray(parsed)) {
+            this.resolvedOrArchivedFingerprintsCache.set(
+              cacheKey,
+              parsed,
+              RESOLVED_OR_ARCHIVED_CACHE_TTL_MS,
+            );
+            return [...parsed];
+          }
+        }
+      } catch (err) {
+        logger.debug(
+          "TelemetryException excluded fingerprints Redis read failed; falling back to DB",
+        );
+        logger.debug(err);
+      }
+    }
+
     // resolved-OR-archived needs two indexed lookups — findBy has no OR.
     const resultsPerStatus: Array<Array<Model>> = await Promise.all(
       statusFilters.map(
@@ -2354,7 +2494,32 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    return Array.from(fingerprints);
+    const result: Array<string> = Array.from(fingerprints);
+
+    if (useCache && cacheKey) {
+      this.resolvedOrArchivedFingerprintsCache.set(
+        cacheKey,
+        result,
+        RESOLVED_OR_ARCHIVED_CACHE_TTL_MS,
+      );
+      try {
+        await GlobalCache.setString(
+          RESOLVED_OR_ARCHIVED_REDIS_NAMESPACE,
+          cacheKey,
+          JSON.stringify(result),
+          {
+            expiresInSeconds: RESOLVED_OR_ARCHIVED_CACHE_TTL_SECONDS,
+          },
+        );
+      } catch (err) {
+        logger.debug(
+          "TelemetryException excluded fingerprints Redis write failed",
+        );
+        logger.debug(err);
+      }
+    }
+
+    return [...result];
   }
 
   /*

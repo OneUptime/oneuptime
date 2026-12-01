@@ -352,6 +352,10 @@ export interface TracePresenceRequest {
   projectId: ObjectID;
   traceId: string;
   spanIds?: Array<string>;
+  /** Optional trace start time to prune ClickHouse time partitions. */
+  startTime?: Date | undefined;
+  /** Optional trace end time to prune ClickHouse time partitions. */
+  endTime?: Date | undefined;
   // The services the caller may read (TelemetryReadScope).
   serviceIds?: Array<ObjectID> | undefined;
   // Resources whose rows are left out whatever else matches.
@@ -458,6 +462,8 @@ export class ProfileAggregationService {
    * window is read up to this much later.
    */
   private static readonly SAMPLE_TIME_SLACK_IN_MINUTES: number = 10;
+  public static readonly TRACE_TIME_SLACK_IN_MINUTES: number = 5;
+  public static readonly DEFAULT_TRACE_LOOKBACK_DAYS: number = 7;
   /**
    * Cap on unique groups fetched by a breakdown query. Groups are ordered
    * by summed sampleCount, so hitting the cap drops the quietest groups
@@ -1452,7 +1458,7 @@ export class ProfileAggregationService {
         profileType,
         any(unit) AS unit,
         toFloat64(sum(sampleCount)) AS totalSampleCount,
-        uniqExact(profileId) AS profileCount
+        uniq(profileId) AS profileCount
       FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
       WHERE projectId = ${{
         type: TableColumnType.ObjectID,
@@ -1481,7 +1487,13 @@ export class ProfileAggregationService {
            LIMIT 100`,
     );
 
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     const dbResult: Results =
       await ProfileDatabaseService.executeQuery(statement);
@@ -1712,7 +1724,13 @@ export class ProfileAggregationService {
      * pool connection, and say so when it is reached
      * (INTERACTIVE_READ_TIME_LIMIT).
      */
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     return statement;
   }
@@ -1790,7 +1808,13 @@ export class ProfileAggregationService {
      * pool connection, and say so when it is reached
      * (INTERACTIVE_READ_TIME_LIMIT).
      */
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     return statement;
   }
@@ -1814,7 +1838,13 @@ export class ProfileAggregationService {
 
     ProfileAggregationService.appendSampleFilters(statement, request);
 
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     return statement;
   }
@@ -1869,14 +1899,47 @@ export class ProfileAggregationService {
 
     statement.append(SQL`)`);
 
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     return statement;
+  }
+
+  private static resolveTraceTimeWindow(request: {
+    startTime?: Date | undefined;
+    endTime?: Date | undefined;
+  }): { startTime: Date; endTime: Date } {
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const slack: number = ProfileAggregationService.TRACE_TIME_SLACK_IN_MINUTES;
+
+    const upperBound: Date = request.endTime
+      ? OneUptimeDate.addRemoveMinutes(request.endTime, slack)
+      : OneUptimeDate.addRemoveMinutes(now, slack);
+
+    const lowerBound: Date = request.startTime
+      ? OneUptimeDate.addRemoveMinutes(request.startTime, -slack)
+      : OneUptimeDate.addRemoveDurationInDays(
+          request.endTime || now,
+          -ProfileAggregationService.DEFAULT_TRACE_LOOKBACK_DAYS,
+        );
+
+    return {
+      startTime: lowerBound,
+      endTime: upperBound,
+    };
   }
 
   private static buildTracePresenceQuery(
     request: TracePresenceRequest,
   ): Statement {
+    const traceWindow: { startTime: Date; endTime: Date } =
+      ProfileAggregationService.resolveTraceTimeWindow(request);
+
     const statement: Statement = SQL`
       SELECT
         count() AS sampleCount
@@ -1885,6 +1948,14 @@ export class ProfileAggregationService {
         type: TableColumnType.ObjectID,
         value: request.projectId,
       }}
+        AND time >= ${{
+          type: TableColumnType.Date,
+          value: traceWindow.startTime,
+        }}
+        AND time <= ${{
+          type: TableColumnType.Date,
+          value: traceWindow.endTime,
+        }}
         AND traceId = ${{
           type: TableColumnType.Text,
           value: request.traceId,
@@ -1899,7 +1970,12 @@ export class ProfileAggregationService {
         }})`,
       );
     } else {
-      ProfileAggregationService.appendTraceSpansFilter(statement, request);
+      ProfileAggregationService.appendTraceSpansFilter(statement, {
+        projectId: request.projectId,
+        traceId: request.traceId,
+        startTime: traceWindow.startTime,
+        endTime: traceWindow.endTime,
+      });
     }
 
     /*
@@ -1910,7 +1986,13 @@ export class ProfileAggregationService {
 
     TelemetryReadScopeUtil.appendServiceFilter(statement, request);
 
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     return statement;
   }
@@ -1929,7 +2011,7 @@ export class ProfileAggregationService {
         toString(primaryEntityId) AS primaryEntityId,
         toString(primaryEntityType) AS primaryEntityType,
         toFloat64(sum(sampleCount)) AS totalSampleCount,
-        uniqExact(profileId) AS profileCount
+        uniq(profileId) AS profileCount
       FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
       WHERE projectId = ${{
         type: TableColumnType.ObjectID,
@@ -1960,7 +2042,13 @@ export class ProfileAggregationService {
      * pool connection, and say so when it is reached
      * (INTERACTIVE_READ_TIME_LIMIT).
      */
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     return statement;
   }
@@ -1983,7 +2071,7 @@ export class ProfileAggregationService {
         SELECT
           toString(primaryEntityId) AS breakdownValue,
           toFloat64(sum(sampleCount)) AS totalSampleCount,
-          uniqExact(profileId) AS profileCount
+          uniq(profileId) AS profileCount
         FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
         WHERE projectId = ${{
           type: TableColumnType.ObjectID,
@@ -1998,7 +2086,7 @@ export class ProfileAggregationService {
             value: request.breakdownBy,
           }}] AS breakdownValue,
           toFloat64(sum(sampleCount)) AS totalSampleCount,
-          uniqExact(profileId) AS profileCount
+          uniq(profileId) AS profileCount
         FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
         WHERE projectId = ${{
           type: TableColumnType.ObjectID,
@@ -2043,7 +2131,13 @@ export class ProfileAggregationService {
      * pool connection, and say so when it is reached
      * (INTERACTIVE_READ_TIME_LIMIT).
      */
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     return statement;
   }
@@ -2084,6 +2178,29 @@ export class ProfileAggregationService {
       );
     }
 
+    const traceWindow: { startTime: Date; endTime: Date } | undefined =
+      request.traceId
+        ? ProfileAggregationService.resolveTraceTimeWindow(request)
+        : undefined;
+
+    if (
+      request.traceId &&
+      traceWindow &&
+      !request.startTime &&
+      !request.endTime &&
+      !request.profileId
+    ) {
+      statement.append(
+        SQL` AND time >= ${{
+          type: TableColumnType.Date,
+          value: traceWindow.startTime,
+        }} AND time <= ${{
+          type: TableColumnType.Date,
+          value: traceWindow.endTime,
+        }}`,
+      );
+    }
+
     if (request.traceId) {
       statement.append(
         SQL` AND traceId = ${{
@@ -2100,10 +2217,12 @@ export class ProfileAggregationService {
           value: new Includes(request.spanIds),
         }})`,
       );
-    } else if (request.traceId) {
+    } else if (request.traceId && traceWindow) {
       ProfileAggregationService.appendTraceSpansFilter(statement, {
         projectId: request.projectId,
         traceId: request.traceId,
+        startTime: traceWindow.startTime,
+        endTime: traceWindow.endTime,
       });
     }
 
@@ -2133,7 +2252,10 @@ export class ProfileAggregationService {
    */
   private static appendTraceSpansFilter(
     statement: Statement,
-    request: Pick<TracePresenceRequest, "projectId" | "traceId">,
+    request: Pick<TracePresenceRequest, "projectId" | "traceId"> & {
+      startTime: Date;
+      endTime: Date;
+    },
   ): void {
     statement.append(
       SQL` AND spanId GLOBAL IN (SELECT spanId FROM ${ProfileAggregationService.SPAN_TABLE_NAME} WHERE projectId = ${{
@@ -2142,7 +2264,13 @@ export class ProfileAggregationService {
       }} AND traceId = ${{
         type: TableColumnType.Text,
         value: request.traceId,
-      }})`,
+      }} AND startTime >= ${{
+        type: TableColumnType.Date,
+        value: request.startTime,
+      }} AND startTime <= ${{
+        type: TableColumnType.Date,
+        value: request.endTime,
+      }} AND retentionDate >= now())`,
     );
   }
 

@@ -31,7 +31,7 @@ Kortet **Hvad hver indsendelse opretter** indeholder det valg, du traf, da du op
 - **Advarsel** — hver indsendelse opretter en advarsel, så dens ejere får besked, uden at der erklæres en hændelse. Brug det til advarselstegn og ting, der skal tjekkes.
 - **Planlagt vedligeholdelse** — hver indsendelse planlægger en vedligeholdelseshændelse. Brug det til anmodninger om ændringer og vedligeholdelse.
 
-**Advarsel** tilbydes kun til en, der må oprette advarsler: se [Tilladelser](/docs/forms/index#tilladelser). At vælge en anden beder dig bekræfte, fordi formularen ændrer sig med den:
+Hvert valg tilbydes kun til en, der må oprette den type post: se [Tilladelser](/docs/forms/index#tilladelser). At vælge en anden beder dig bekræfte, fordi formularen ændrer sig med den:
 
 - Titlen, beskrivelsen og etiketterne forbliver knyttet: alle slags poster har dem. Mellem en hændelse og en vedligeholdelseshændelse forbliver monitorerne også knyttet. En advarsel har sine egne alvorligheder og én monitor, så et spørgsmål om alvorlighed eller monitorer beholder ikke sin tilknytning til eller fra en advarsel.
 - Hvert andet tilknyttet spørgsmål — en alvorlighed, et valg af monitor eller statusside, et brugerdefineret felt af den gamle slags — bliver et af formularens egne spørgsmål, med samme ordlyd, hvis svar vises i den private note.
@@ -201,5 +201,6 @@ Et filspørgsmål holder de filer, en indsender vælger, i deres browser og send
 - [Byg en formular](/docs/forms/building): De spørgsmål, der fylder disse felter, skjulte spørgsmål og skabeloner.
 - [Hændelsesindstillinger og automatisering](/docs/incidents/settings): Hændelsesskabeloner og brugerdefinerede felter.
 - [Hændelsesnoter, ejere og feed](/docs/incidents/notes-owners-and-feed): Private noter, offentlige noter og ejere.
+- [Opfølgning på en indsendelse](/docs/forms/follow-ups): Den, der sender, følger sin anmodning, skriver til dit team og tilføjer andre.
 - [Deling & sikkerhed](/docs/forms/sharing-and-security): Hvem der kan indsende, og hvor ofte.
 :::

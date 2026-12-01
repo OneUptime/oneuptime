@@ -25,7 +25,7 @@ flowchart TB
     ack["You acknowledge"] -.->|"stops the rest"| third
 ```
 
-Most messages can acknowledge the page: emails, texts and WhatsApp, Telegram, Slack, Microsoft Teams and Mattermost messages carry an acknowledge link, and a call asks you to press 1. When you cannot take a page, the same messages let you escalate it, and a call asks you to press 2: the policy pages its next level straight away, and you are not paged again for it. See [Escalating a page](/docs/on-call/escalation-rules#escalating-a-page). Each page you get is listed under **User Settings → On-Call Logs**, where **View Timeline** shows every message it sent and whether it was delivered.
+Most messages can acknowledge the page: emails, texts and WhatsApp, Telegram, Slack, Microsoft Teams and Mattermost messages carry an acknowledge link, and a call asks you to press 1. When you cannot take a page, the same messages let you escalate it, and a call asks you to press 2: the policy pages its next level straight away, and you are not paged again for it. See [Escalating a page](/docs/on-call/escalation-rules#escalating-a-page). Each page you get is listed under **User Settings → On-Call Logs**, where **View Timeline** shows every message it sent and what became of it, as its notification log says it: **Delivered** for an SMS its carrier delivered, **Read** for a WhatsApp message you opened, and **Calling** while a call still rings.
 
 ### What a phone call says
 
@@ -49,6 +49,8 @@ If you press a key the call did not offer, such as 3, # or *, the call says "Tha
 The call names your project. A call that is not for a project, such as a verification code, names OneUptime, or the name your self-hosted installation goes by. A title longer than about 100 characters is cut after a whole word, and OneUptime keeps the full title. The letters of a number such as `INC-42` are said one at a time, so the voice never reads them as a word.
 
 A call is in the language you read OneUptime in when the Twilio account it goes out on speaks with one of OneUptime's voices: everything it says, the answers to your keys included, in a voice of your language, a woman's if the account's voice is a woman's and a man's if it is a man's. The keys stay the same: 1 to acknowledge, 2 to escalate. A call through an account that keeps its default voice is in English, and so is a call to someone who reads OneUptime in Persian, which no voice speaks: see [The voice calls speak with](/docs/self-hosted/twilio-integration#the-voice-calls-speak-with).
+
+The call that verifies your phone number is in your language too: it says its code one digit at a time, with a pause between digits, three times. So is the SMS with your verification code, the code at its end, as plain digits, in one SMS whatever your language. A call through your installation's own [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway) is handed its words in your language, and the gateway chooses the voice.
 
 ## One ladder for everything
 

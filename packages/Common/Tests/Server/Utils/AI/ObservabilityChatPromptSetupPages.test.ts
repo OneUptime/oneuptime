@@ -227,7 +227,7 @@ describe("a record whose pages sent no context before (#10104)", () => {
     [
       AIChatPageContextType.Form,
       "/dashboard/:projectId/forms/:id/share",
-      "Share page (Form > Form > Share)",
+      "Share page (Form > Public Link > Share)",
       "forms",
       "No tool reads it",
     ],
@@ -318,7 +318,7 @@ describe("which of a record's pages is on screen", () => {
     [
       AIChatPageContextType.ScheduledMaintenanceEvent,
       "/dashboard/:projectId/scheduled-maintenance-events/:id/notification-logs",
-      "Notification Logs page (Maintenance Event > Notifications > Notification Logs)",
+      "Notification Logs page (Maintenance Event > Advanced > Notification Logs)",
       "scheduled-maintenance",
     ],
     [

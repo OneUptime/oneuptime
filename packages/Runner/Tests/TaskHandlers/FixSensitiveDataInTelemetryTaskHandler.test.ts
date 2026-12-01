@@ -465,6 +465,108 @@ describe("the pull request", () => {
     }
   });
 
+  /*
+   * #11339: a line written in another language keeps the code's words of
+   * it - German's, Japanese's - so the agent is handed them to find the
+   * line by, and still never a person's name or a username in it, read
+   * from one record or from several, nor does the pull request carry one,
+   * even from an agent that quotes every template it was handed.
+   */
+  test.each([
+    [
+      "German, from one record",
+      ["Zahlung für Jürgen Weißenbrücker abgelehnt"],
+      "Zahlung für <value> abgelehnt",
+      /jürgen|weißenbrücker/i,
+    ],
+    [
+      "German, from several records that share a username",
+      ["dringend", "normal", "niedrig"].map((priority: string): string => {
+        return `Ticket an jweissenbruecker zugewiesen (${priority})`;
+      }),
+      "zugewiesen",
+      /jweissenbruecker/i,
+    ],
+    [
+      "Japanese, from one record",
+      ["鷺沼璃緒さんの注文の支払いが拒否されました"],
+      "<value>の注文の支払いが拒否されました",
+      /鷺沼|璃緒/,
+    ],
+  ])(
+    "a line in another language: %s - its words in the agent's request, never the person's",
+    (_label: string, bodies: Array<string>, kept: string, person: RegExp) => {
+      const namer: DataTypeNamer = DataTypeNamer.withoutCustomTypes();
+      const places: Array<TelemetryLeakPlace> = readLeakPlaces({
+        source: TelemetrySampleSource.Logs,
+        rows: bodies.map((body: string) => {
+          return {
+            readFile1: "/usr/src/app/src/checkout.js",
+            readLine1: "71",
+            readBody: body,
+          };
+        }),
+        location: "body",
+        templateOf: (text: string): string => {
+          return buildTelemetryLeakTemplate(text, {
+            nameOf: (dataTypeId: string): string => {
+              return namer.nameOf(dataTypeId);
+            },
+          });
+        },
+      });
+      const decision: TelemetryLeakFixDecision = decideTelemetryLeakFix([
+        {
+          ...leakOf({
+            signal: TelemetryLeakSignal.Logs,
+            location: "body",
+            key: undefined,
+            places,
+          }),
+        },
+      ]);
+      const context: TelemetryLeakFixTaskContext = fix({
+        leaks: decision.leaks,
+        placeCount: decision.placeCount,
+        strategy: decision.strategy,
+        startFiles: ["src/checkout.js"],
+      });
+      const request: string = buildTelemetryLeakFixRequest({
+        serviceName: context.serviceName,
+        strategy: decision.strategy,
+        placeCount: decision.placeCount,
+        leaks: decision.leaks,
+        redactionKeys: decision.redactionKeys,
+        redactionDataTypes: decision.redactionDataTypes,
+        startFiles: context.startFiles,
+      }).text;
+      const prompt: string = handler.buildPrompt(
+        details({ ...context, request }),
+        null,
+      );
+      // An agent that quotes every template it was handed, against its instructions.
+      const quoted: string = decision.leaks
+        .flatMap((leak: TelemetryLeakFixLeak): Array<string> => {
+          return leak.places.map((place: TelemetryLeakPlace): string => {
+            return place.template || "";
+          });
+        })
+        .join("\n");
+      const body: string = handler.buildPullRequestBody(
+        details({ ...context, request }),
+        `Masked the value at ${quoted}`,
+      );
+
+      expect(places).toHaveLength(1);
+      expect(quoted).toContain(kept);
+      expect(prompt).toContain(kept);
+
+      for (const sent of [request, prompt, body]) {
+        expect(sent).not.toMatch(person);
+      }
+    },
+  );
+
   test("a secret is to be rotated, said on the pull request", () => {
     const body: string = handler.buildPullRequestBody(
       details(
@@ -630,6 +732,30 @@ describe("a RUM application's fix, in its front-end code", () => {
     );
   });
 
+  test("at a session's tags, the tag left out of setTags() and addTag(), or an opaque value instead (#11458)", () => {
+    const prompt: string = handler.buildPrompt(details(applicationFix()), null);
+
+    expect(prompt).toContain(
+      'where a session\'s tags hold it ("recorderCall": "setTags"), leave it out of the tags the page gives the session recorder with setTags() and addTag(), or tag the session with an opaque value instead',
+    );
+
+    const redaction: string = handler.buildPrompt(
+      details(
+        applicationFix({
+          strategy: TelemetryLeakFixStrategy.RedactionStep,
+          placeCount: 9,
+          redactionKeys: ["customer"],
+          redactionDataTypes: [],
+        }),
+      ),
+      "web",
+    );
+
+    expect(redaction).toContain(
+      "where a session's tags hold it, leave it out of setTags() and addTag(), or tag the session with an opaque value instead",
+    );
+  });
+
   test("a redaction step where the browser sets up its telemetry, and the session recorder's mask class", () => {
     const prompt: string = handler.buildPrompt(
       details(
@@ -720,6 +846,7 @@ describe("a RUM application's fix, in its front-end code", () => {
     for (const text of texts) {
       expect(text).not.toContain("browser");
       expect(text).not.toContain("identify()");
+      expect(text).not.toContain("setTags()");
       expect(text).not.toContain("front-end");
     }
   });

@@ -90,6 +90,8 @@ En variabel kan skrives med eller uten `$`, med store eller små bokstaver. En f
 
 En spørring som teller det som skjedde, summen eller antallet av en teller eller et histogram, har ikke noe datapunkt i et trinn der ingenting skjedde, så en formel leser den som 0 der: `$b / $a * 100` tegner 0 i et trinn uten feil. En måler, et gjennomsnitt eller en persentil uten datapunkt er ukjent, og formelen utelater det trinnet. Den utelater også et trinn der ingen av spørringene har et datapunkt, og et som sluttet for mindre enn et minutt siden, der de siste datapunktene fortsatt kan være på vei.
 
+En serie som en collector har markert som foreldet, fordi scrapen feilet eller serien er borte, har ikke noe datapunkt fra det øyeblikket til neste verdi. Et diagram viser et hull der, aldri en 0, og et gjennomsnitt, et minimum eller et antall for trinnet leser bare de faktiske verdiene.
+
 ## Utforsk rundt et diagram
 
 Knappene over diagrammene jobber med tidsintervallet du ser på:
@@ -107,7 +109,7 @@ Dra over et diagram for å zoome inn på et øyeblikk, og dobbeltklikk for å zo
 ## Bruk det du har vist i diagrammet
 
 - **Handlinger → Opprett monitor fra denne visningen** åpner en ny målingsmonitor der disse spørringene og formlene allerede er fylt inn. Se [Målingsmonitor](/docs/monitor/metrics-monitor).
-- **Handlinger → Add to dashboard** legger diagrammet til et dashbord du velger. Du trenger tillatelse til å redigere det dashbordet.
+- **Handlinger → Legg til i dashbord** legger diagrammet til et dashbord du velger. Du trenger tillatelse til å redigere det dashbordet.
 - **Kopier lenke** kopierer en lenke til nøyaktig denne visningen: spørringer, formler og tidsintervall.
 - **Lagrede visninger** tar vare på visningen under et navn for alle i prosjektet. **Leser** har egne lagrede visninger for søket og filtrene sine. Lagrede visninger fungerer som i [Loggutforsker](/docs/telemetry/logs-explorer#lagre-en-visning).
 
@@ -151,7 +153,7 @@ Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandø
 ### Se hva den gjorde
 
 - **Målinger → KI → Innsikt** viser hva OneUptime fant, hvert funn med bevisene og **Åpne i Målinger**, som åpner målingen for tjenesten fra timen det ble funnet i. En tjeneste uten målinger, eller uten målinger for forespørslene sine, tilbyr i stedet **Åpne i Spor**: spansene målingene ville målt.
-- **Målinger → KI → Logger** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver og hva hver undersøkelse fant. En pull-forespørsel sier hvordan oppgaven i Code står nå: en retting som ble bedt om på nytt med Prøv igjen etter at den mislyktes, står ikke lenger som mislykket og viser hvilken pull-forespørsel den åpnet.
+- **Målinger → KI → Aktivitet** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver og hva hver undersøkelse fant. En pull-forespørsel sier hvordan oppgaven i Code står nå: en retting som ble bedt om på nytt med Prøv igjen etter at den mislyktes, står ikke lenger som mislykket og viser hvilken pull-forespørsel den åpnet.
 - I Kode sier oppgaven at OneUptime startet den, med en lenke til funnet, og pull-forespørselen sier hvorfor den ble åpnet.
 
 ### Registrer forespørselsmålinger uten å endre kode
@@ -194,7 +196,7 @@ Start collectoren på nytt. Hver tjeneste med spor som går gjennom den, sender 
 | Sladd attributt | Erstatter verdien til et attributt med en plassholder. |
 | Eksempel | Beholder en prosentandel av datapunktene som passer. |
 
-En regel virker på hvert datapunkt, eller bare på dem som filtrene dens treffer. Et filter sammenligner navnet til målingen eller ett attributt med en verdi eller et regulært uttrykk, eller spør med **Samsvarer med mønstertype** om det inneholder en e-postadresse, et kredittkortnummer, et personnummer, et telefonnummer eller en IP-adresse, funnet slik en rensingsregel for logger eller traces med den **Mønstertype** finner den, under attributtets nøkkel: et nasjonalt telefonnummer alene under `user.phone` er et slikt. Regelen **Sladd attributt** som [Datasikkerhet](/docs/data-security/telemetry) lager for en IP-adresse, en e-postadresse, et kortnummer, et telefonnummer eller et personnummer i et attributt, bruker den. En regel av typen Forkast, Fjern attributt eller Sladd attributt, som skjuler data, ser også etter treff på det regulære uttrykket sitt i verdien slik Datasikkerhet leser den: med prosentkodingene dekodet, slik et skjema skriver spørrestrengen i en URL, med et plusstegn for hvert mellomrom, med sifrene i alle skrifter lest som ASCII-sifre, med tegnene og skilletegnene i full bredde i et nummer og de andre strekene mellom sifrene lest som ASCII-tegn og med bokstaver i full bredde lest som ASCII-tegn. De andre reglene ser etter treff i verdien slik den er skrevet.
+En regel virker på hvert datapunkt, eller bare på dem som filtrene dens treffer. Et filter sammenligner navnet til målingen eller ett attributt med en verdi eller et regulært uttrykk, eller spør med **Samsvarer med mønstertype** om det inneholder en e-postadresse, et kredittkortnummer, et personnummer, et telefonnummer, en IP-adresse, et postnummer eller en koordinat, funnet slik en rensingsregel for logger eller traces med den **Mønstertype** finner den, under attributtets nøkkel: et nasjonalt telefonnummer alene under `user.phone` er et slikt, og det samme gjelder en amerikansk ZIP-kode alene under `address.zip`. Et attributt som inneholder en liste eller et map, leses som JSON-teksten det er lagret som, av **Samsvarer med mønstertype** og av et regulært uttrykk, så et telefonnummer sendt som tall i `[{"system": "phone", "value": 2012345678}]` er et slikt. Regelen **Sladd attributt** som [Datasikkerhet](/docs/data-security/telemetry) lager for en IP-adresse, en e-postadresse, et kortnummer, et telefonnummer, et personnummer, et postnummer eller en nøyaktig posisjon i et attributt, bruker den. En regel av typen Forkast, Fjern attributt eller Sladd attributt, som skjuler data, ser også etter treff på det regulære uttrykket sitt i verdien slik Datasikkerhet leser den: med prosentkodingene dekodet, slik et skjema skriver spørrestrengen i en URL, med et plusstegn for hvert mellomrom, med sifrene i alle skrifter lest som ASCII-sifre, med tegnene og skilletegnene i full bredde i et nummer og de andre strekene mellom sifrene lest som ASCII-tegn og med bokstaver i full bredde lest som ASCII-tegn. De andre reglene ser etter treff i verdien slik den er skrevet.
 
 **Målinger → Innstillinger → Opptaksregler** regner hvert minutt ut nye målinger fra andre målinger. Se [Opptaksregler for logger](/docs/telemetry/log-recording-rules) for hvordan opptaksregler fungerer.
 

@@ -186,8 +186,17 @@ describe("what the docs lean on in the Dashboard", () => {
     );
   });
 
-  it("the side menu and the page's card both call it Subscriber Notifications", () => {
-    expect(sideMenuTitle()).toBe(MENU_TITLE);
+  it("the consolidated Templates & Notes menu entry and card hold Subscriber Notifications", () => {
+    expect(sideMenuTitle()).toBe("Templates & Notes");
+    expect(
+      fs.readFileSync(
+        path.join(
+          REPO_ROOT,
+          "App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+        ),
+        "utf8",
+      ),
+    ).toContain(`name: "${MENU_TITLE}"`);
     expect(NEW_INCIDENT_NOTIFY_DEFAULT_SETTING_COPY.cardTitle).toBe(MENU_TITLE);
   });
 

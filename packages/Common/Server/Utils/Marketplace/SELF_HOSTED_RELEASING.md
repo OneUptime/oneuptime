@@ -359,7 +359,7 @@ Google approved this product on 6 November 2026 (its solution validation,
 case 77153319) and sent its onboarding email the same day. Producer Portal
 has been on since 17 November 2026, a few hours after we answered the Partner
 Support Desk case that asked for the project info form and the roles (step
-1). **Where it stands** (28 November 2026): all three reviews were approved:
+1). **Where it stands** (30 November 2026): all three reviews were approved:
 the listing (step 7) on 18 November, the pricing (step 6) and release `15.0`
 on the Container images page (step 8) on 20 November, the last after three
 validations (step 8 says what the first two found). The usage
@@ -383,21 +383,27 @@ Kubernetes then published kubectl builds with the fixed Go, and the
 release's runner and deployer got them on 27 November. On 28 November the
 release, saved at the new deployer, passed its validation and went for
 review again, and the case was told that the exception is no longer
-needed. **Left**: the review, then **Publish** again (step 10), which also
-answers the security notice; Google's answer on the evidence and the
-listing made public; then the test cluster deleted and the test order
-cancelled (step 9). Cancel the order only once production runs
-[#11472](https://github.com/OneUptime/oneuptime/pull/11472): the same test
-billing account holds OneUptime Cloud's test purchase, and before that fix
-OneUptime Cloud takes the cancellation as its own
+needed. On 30 November Google answered that it was still waiting on its
+engineering team about the exception, so the case was told again, with the
+maintainer's go-ahead, that none is needed, and asked for the release's
+review, for the listing to be made public once it is published again,
+whether the usage verification is done, and how buyers upgrade a console
+deployment. **Left**: the review, then **Publish** again (step 10), which
+also answers the security notice; Google's answer on the evidence and the
+listing made public; then the test cluster (still running on 30 November,
+about USD 10 a day) deleted and the test order cancelled (step 9). The
+same test billing account holds OneUptime Cloud's
+test purchase; since 18.0.0 (29 November), with
+[#11472](https://github.com/OneUptime/oneuptime/pull/11472), OneUptime
+Cloud ignores this order, so cancelling it leaves that purchase alone
 ([RELEASING.md](RELEASING.md#google-cloud-marketplace), step 9).
 Google's Marketplace Operations team supports the
 onboarding for 60 days from its reminder of 9 November (until about 8 January
 2027); help after that is not guaranteed. Everything lives in the
 `oneuptime-marketplace` project, never in `oneuptime-k8s`. OneUptime Cloud
 has its own product there, `oneuptime-cloud`, whose product details and
-pricing Google has approved; its technical integration goes in next
-([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
+pricing Google has approved; its technical integration has been in review
+since 28 November ([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
 
 1. **Partner account** (maintainer):
 
@@ -1568,7 +1574,7 @@ cost a review round.
   command-line deployment by installing the new version over it with the
   same secrets file; a console deployment, it and the buyer guide say, waits
   for support. Settle it with the Partner Engineer before the Google listing
-  goes live.
+  goes live: asked on case 77498377 on 30 November 2026.
 - **ClickHouse is missing from the Google Cloud app's components in release
   15.0** ([#10989](https://github.com/OneUptime/oneuptime/issues/10989)).
   The console's **Applications** page lists the resources labelled
@@ -1732,6 +1738,8 @@ rejection, go-live and price change.
 | 2026-11-27 | Google      | 15.0.0's runner and deployer given kubectl built with Go 1.26.11 by hand (CVE-2026-97040)           | Agent      |
 | 2026-11-28 | Google      | Release 15.0 saved at the new deployer: validation passed; submitted, with the go-ahead             | Agent      |
 | 2026-11-28 | Google      | Told on case 77498377: no exception needed; release 15.0 answers the security notice                | Agent      |
+| 2026-11-30 | Google      | Google (case 77498377): still waiting on its engineering team about the CVE exception               | Google     |
+| 2026-11-30 | Google      | Told case 77498377 again: no exception needed; asked about the review, visibility, usage, upgrades  | Agent      |
 
 ## Notes for agents driving the browser
 

@@ -20,8 +20,11 @@ import {
   DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+  INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
   INCOMING_CALL_POLICY_OFF_MESSAGE,
+  getIncomingCallMessageWords,
 } from "Common/Types/IncomingCall/IncomingCallMessages";
+import { getCallTranslator } from "Common/Server/Utils/ServerTranslation";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import IncomingCallPolicyService from "Common/Server/Services/IncomingCallPolicyService";
@@ -34,7 +37,9 @@ import OnCallDutyPolicyScheduleService, {
   CurrentOnCallInSchedule,
 } from "Common/Server/Services/OnCallDutyPolicyScheduleService";
 import UserService from "Common/Server/Services/UserService";
+import UserCallService from "Common/Server/Services/UserCallService";
 import UserIncomingCallNumberService from "Common/Server/Services/UserIncomingCallNumberService";
+import UserCall from "Common/Models/DatabaseModels/UserCall";
 import UserIncomingCallNumber from "Common/Models/DatabaseModels/UserIncomingCallNumber";
 import ProjectMembership from "Common/Server/Utils/TeamMember/ProjectMembership";
 import Express, {
@@ -102,6 +107,7 @@ router.post(
         greetingMessage: true;
         noAnswerMessage: true;
         noOneAvailableMessage: true;
+        greetingLanguage: true;
         repeatPolicyIfNoOneAnswers: true;
         repeatPolicyIfNoOneAnswersTimes: true;
         routingPhoneNumber: true;
@@ -113,6 +119,7 @@ router.post(
         greetingMessage: true,
         noAnswerMessage: true,
         noOneAvailableMessage: true,
+        greetingLanguage: true,
         repeatPolicyIfNoOneAnswers: true,
         repeatPolicyIfNoOneAnswersTimes: true,
         routingPhoneNumber: true,
@@ -294,7 +301,13 @@ router.post(
         });
 
         const twiml: string = provider.generateHangupResponse(
-          INCOMING_CALL_POLICY_OFF_MESSAGE,
+          getSpokenMessage({
+            provider: provider,
+            policy: policy,
+            message: undefined,
+            defaultMessage: INCOMING_CALL_POLICY_OFF_MESSAGE,
+          }),
+          policy.greetingLanguage,
         );
         res.type("text/xml");
         return res.send(twiml);
@@ -322,8 +335,13 @@ router.post(
         });
 
         const twiml: string = provider.generateHangupResponse(
-          policy.noOneAvailableMessage ||
-            DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+          getSpokenMessage({
+            provider: provider,
+            policy: policy,
+            message: policy.noOneAvailableMessage,
+            defaultMessage: DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+          }),
+          policy.greetingLanguage,
         );
         res.type("text/xml");
         return res.send(twiml);
@@ -370,9 +388,13 @@ router.post(
           },
         });
 
-      // Generate TwiML response
-      const greetingMessage: string =
-        policy.greetingMessage || DEFAULT_INCOMING_CALL_GREETING_MESSAGE;
+      // Generate TwiML response, in the language the policy's greetings are spoken in.
+      const greetingMessage: string = getSpokenMessage({
+        provider: provider,
+        policy: policy,
+        message: policy.greetingMessage,
+        defaultMessage: DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
+      });
 
       // Construct status callback URL
       const statusCallbackUrl: string = `${HttpProtocol}${Host}/notification/incoming-call/dial-status/${createdCallLog.id?.toString()}/${createdCallLogItem.id?.toString()}`;
@@ -385,6 +407,7 @@ router.post(
         callLog.routingPhoneNumber?.toString() || callData.calledPhoneNumber,
         getIncomingCallRingSeconds(firstRule.escalateAfterSeconds),
         statusCallbackUrl,
+        policy.greetingLanguage,
       );
 
       res.type("text/xml");
@@ -444,6 +467,7 @@ router.post(
             projectCallSMSConfigId: true,
             noAnswerMessage: true,
             noOneAvailableMessage: true,
+            greetingLanguage: true,
             repeatPolicyIfNoOneAnswers: true,
             repeatPolicyIfNoOneAnswersTimes: true,
             routingPhoneNumber: true,
@@ -747,7 +771,13 @@ router.post(
       });
 
       const twiml: string = provider.generateHangupResponse(
-        policy.noAnswerMessage || DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
+        getSpokenMessage({
+          provider: provider,
+          policy: policy,
+          message: policy.noAnswerMessage,
+          defaultMessage: DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
+        }),
+        policy.greetingLanguage,
       );
       res.type("text/xml");
       return res.send(twiml);
@@ -874,8 +904,42 @@ async function getUserToCall(
       },
     });
 
-  if (!verifiedIncomingCallNumber || !verifiedIncomingCallNumber.phone) {
-    // No verified incoming call number for this user in this project
+  let routingNumber: Phone | undefined = verifiedIncomingCallNumber?.phone;
+
+  if (!routingNumber) {
+    /*
+     * Fall back to an already-verified Call notification phone number for this
+     * user in this project so responders do not have to verify the exact same
+     * phone number a second time via SMS (issue #11675). The same project
+     * membership check applies.
+     */
+    const verifiedCallNumber: UserCall | null = await UserCallService.findOneBy(
+      {
+        query: {
+          userId: ProjectMembership.userIdWhileMember({
+            userId: userId,
+            projectId: projectId,
+          }),
+          projectId: projectId,
+          isVerified: true,
+        },
+        select: {
+          phone: true,
+        },
+        sort: {
+          createdAt: SortOrder.Ascending,
+        },
+        props: {
+          isRoot: true,
+        },
+      },
+    );
+
+    routingNumber = verifiedCallNumber?.phone;
+  }
+
+  if (!routingNumber) {
+    // No verified incoming call or call notification number for this user in this project
     return null;
   }
 
@@ -894,7 +958,7 @@ async function getUserToCall(
 
   return {
     userId: userId,
-    phoneNumber: verifiedIncomingCallNumber.phone,
+    phoneNumber: routingNumber,
     name: user?.name?.toString(),
     email: user?.email?.toString(),
   };
@@ -959,6 +1023,28 @@ async function getNextRuleWithAvailableUser(
   return null;
 }
 
+/*
+ * What a caller hears for one of a policy's messages (#11549): the team's
+ * own words as written, OneUptime's - an emptied message's, or one kept as a
+ * new policy is stored with - in the language the provider speaks the
+ * policy's greetings in: theirs, with a voice of it, else English, word for
+ * word as every call said it (IncomingCallMessages).
+ */
+function getSpokenMessage(data: {
+  provider: ICallProvider;
+  policy: IncomingCallPolicy;
+  message: string | null | undefined;
+  defaultMessage: string;
+}): string {
+  return getIncomingCallMessageWords({
+    message: data.message,
+    defaultMessage: data.defaultMessage,
+    translator: getCallTranslator(
+      data.provider.getGreetingLanguage(data.policy.greetingLanguage),
+    ),
+  });
+}
+
 // Helper function to generate greeting and dial TwiML
 function generateGreetingAndDialTwiml(
   provider: ICallProvider,
@@ -967,14 +1053,19 @@ function generateGreetingAndDialTwiml(
   fromPhoneNumber: string,
   timeoutSeconds: number,
   statusCallbackUrl: string,
+  greetingLanguage: string | null | undefined,
 ): string {
   // Use the escalation response which says a message then dials
-  return provider.generateEscalationResponse(greetingMessage, {
-    toPhoneNumber,
-    fromPhoneNumber,
-    timeoutSeconds,
-    statusCallbackUrl,
-  });
+  return provider.generateEscalationResponse(
+    greetingMessage,
+    {
+      toPhoneNumber,
+      fromPhoneNumber,
+      timeoutSeconds,
+      statusCallbackUrl,
+    },
+    greetingLanguage,
+  );
 }
 
 // Helper function to dial the next user
@@ -1012,18 +1103,27 @@ async function dialNextUser(
   // Construct status callback URL
   const statusCallbackUrl: string = `${HttpProtocol}${Host}/notification/incoming-call/dial-status/${callLog.id?.toString()}/${createdCallLogItem.id?.toString()}`;
 
-  // Generate dial TwiML with escalation message
-  const escalationMessage: string = `Connecting you to the next available engineer.`;
-
-  const twiml: string = provider.generateEscalationResponse(escalationMessage, {
-    toPhoneNumber: userToCall.phoneNumber.toString(),
-    fromPhoneNumber:
-      callLog.routingPhoneNumber?.toString() ||
-      policy.routingPhoneNumber?.toString() ||
-      "",
-    timeoutSeconds: getIncomingCallRingSeconds(rule.escalateAfterSeconds),
-    statusCallbackUrl,
+  // Generate dial TwiML with escalation message, in the greetings' language.
+  const escalationMessage: string = getSpokenMessage({
+    provider: provider,
+    policy: policy,
+    message: undefined,
+    defaultMessage: INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
   });
+
+  const twiml: string = provider.generateEscalationResponse(
+    escalationMessage,
+    {
+      toPhoneNumber: userToCall.phoneNumber.toString(),
+      fromPhoneNumber:
+        callLog.routingPhoneNumber?.toString() ||
+        policy.routingPhoneNumber?.toString() ||
+        "",
+      timeoutSeconds: getIncomingCallRingSeconds(rule.escalateAfterSeconds),
+      statusCallbackUrl,
+    },
+    policy.greetingLanguage,
+  );
 
   res.type("text/xml");
   return res.send(twiml);

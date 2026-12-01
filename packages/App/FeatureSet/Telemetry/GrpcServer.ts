@@ -2,6 +2,22 @@ import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import path from "path";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, {
+  Span,
+  SpanKind,
+  SpanStatusCode,
+} from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
+import {
+  COMPONENT_ATTRIBUTE_KEY,
+  TelemetryComponent,
+  UNIT_OF_WORK_ATTRIBUTE_KEY,
+  UnitOfWork,
+} from "Common/Types/Telemetry/UnitOfWork";
+import IngestRequestMetrics, {
+  IngestMetricsSignal,
+} from "./Middleware/IngestRequestMetrics";
 import ObjectID from "Common/Types/ObjectID";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import ProjectBlockedException from "Common/Types/Exception/ProjectBlockedException";
@@ -35,16 +51,25 @@ import {
   isTelemetryIngestionBudgetSignal,
 } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import TelemetryIngestShedding from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
-import { getTelemetryIngestRefusalReasonForBudget } from "Common/Types/Telemetry/TelemetryIngestRefusal";
+import {
+  QUEUE_REFUSAL_SURFACE_FOR_SIGNAL,
+  TelemetryIngestRefusalReason,
+  getTelemetryIngestRefusalReasonForBudget,
+} from "Common/Types/Telemetry/TelemetryIngestRefusal";
 import TelemetryIngestRefusalRecorder, {
   recordTelemetryIngestBillingRefusal,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalRecorder";
 import TelemetryIngestionKeyLastUsed from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyLastUsed";
+import TelemetryIngestionKeyRateLimiter, {
+  TelemetryIngestionKeyLimitDecision,
+  TelemetryIngestionKeyLimitOutcome,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyRateLimiter";
 import TelemetryIngestUnknownKeyRefusals, {
   UnknownIngestionKeyRefusal,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestUnknownKeyRefusals";
 
 const GRPC_PORT: number = 4317;
+const RATE_COUNTER_UNAVAILABLE_LOG_INTERVAL_MS: number = 60 * 1000;
 
 const PROTO_DIR: string = path.resolve(__dirname, "ProtoFiles", "OTel", "v1");
 
@@ -53,8 +78,10 @@ type GrpcCallback = (
   response?: Record<string, unknown>,
 ) => void;
 
+export type GrpcExportBody = Buffer | Uint8Array | Record<string, unknown>;
+
 interface GrpcCall {
-  request: Record<string, unknown>;
+  request: GrpcExportBody;
   metadata: grpc.Metadata;
 }
 
@@ -121,9 +148,50 @@ const exportMessageSizes: WeakMap<
 
 // Exported for tests.
 export function getExportMessageSize(request: unknown): number | undefined {
+  if (Buffer.isBuffer(request) || request instanceof Uint8Array) {
+    return request.byteLength;
+  }
+
   return request && typeof request === "object"
     ? exportMessageSizes.get(request as Record<string, unknown>)
     : undefined;
+}
+
+/*
+ * Wrap a service definition so every method hands the raw protobuf Buffer
+ * straight through grpc-js to the handler without running protobufjs
+ * decoding prior to authentication, rate limiting, shedding, or budget
+ * admission.
+ *
+ * The OTLP Export*ServiceRequest wire layout matches the corresponding OTLP
+ * *Data message (field 1 is resourceSpans / resourceLogs / resourceMetrics /
+ * resourceProfiles, plus field 2 dictionary for profiles), so
+ * TelemetryQueueService stores the raw bytes in TelemetryBodyStore
+ * (bodyFormat: Protobuf, bodyEncoding: "none") and workers decode them off
+ * the gRPC event loop via OtlpWireDecoder.
+ *
+ * Returns a shallow copy so callers holding the original proto-loader
+ * definition keep its protobufjs deserializer untouched. Exported for tests.
+ */
+export function useRawProtobufRequestDeserialize(
+  definition: grpc.ServiceDefinition,
+): grpc.ServiceDefinition {
+  const wrapped: Record<string, grpc.MethodDefinition<unknown, unknown>> = {};
+
+  for (const methodName of Object.keys(definition)) {
+    const method: grpc.MethodDefinition<unknown, unknown> = definition[
+      methodName
+    ] as grpc.MethodDefinition<unknown, unknown>;
+
+    wrapped[methodName] = {
+      ...method,
+      requestDeserialize: (bytes: Buffer): Buffer => {
+        return bytes;
+      },
+    };
+  }
+
+  return wrapped as grpc.ServiceDefinition;
 }
 
 /*
@@ -169,6 +237,25 @@ export const MISSING_INGESTION_TOKEN_MESSAGE: string =
 
 export const INVALID_INGESTION_TOKEN_MESSAGE: string =
   "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.";
+
+export const RATE_LIMITED_INGESTION_KEY_MESSAGE: string =
+  "Too many telemetry requests for this ingestion key. Please retry later.";
+
+let rateCounterUnavailableLastLoggedAt: number = 0;
+
+function shouldLogRateCounterUnavailable(): boolean {
+  const now: number = Date.now();
+
+  if (
+    now - rateCounterUnavailableLastLoggedAt <
+    RATE_COUNTER_UNAVAILABLE_LOG_INTERVAL_MS
+  ) {
+    return false;
+  }
+
+  rateCounterUnavailableLastLoggedAt = now;
+  return true;
+}
 
 /*
  * The status for each guard refusal, following the HTTP status TelemetryIngest
@@ -405,6 +492,35 @@ export function buildIngestionBudgetServiceError(
 }
 
 /*
+ * Status returned when an ingestion key exceeds its configured per-minute
+ * request limit on gRPC. Uses RESOURCE_EXHAUSTED with Google RPC RetryInfo
+ * metadata so OTLP/gRPC exporters back off and retry after the jittered
+ * delay rather than dropping the batch. Exported for tests.
+ */
+export function buildRateLimitServiceError(
+  retryAfterSeconds?: number,
+): grpc.ServiceError {
+  const metadata: grpc.Metadata = new grpc.Metadata();
+
+  if (retryAfterSeconds && retryAfterSeconds > 0) {
+    metadata.set(
+      "grpc-status-details-bin",
+      encodeGoogleRpcStatus({
+        code: grpc.status.RESOURCE_EXHAUSTED,
+        message: RATE_LIMITED_INGESTION_KEY_MESSAGE,
+        retryDelaySeconds: retryAfterSeconds,
+      }),
+    );
+  }
+
+  return Object.assign(new Error(RATE_LIMITED_INGESTION_KEY_MESSAGE), {
+    code: grpc.status.RESOURCE_EXHAUSTED,
+    details: RATE_LIMITED_INGESTION_KEY_MESSAGE,
+    metadata: metadata,
+  });
+}
+
+/*
  * The yes/no view of authenticateGrpcRequest: the key's project, or null for
  * every refusal. handleExport needs the refusal itself and does not call this;
  * it stays for callers that only ask "which project, if any" (the gRPC auth
@@ -422,7 +538,7 @@ export async function authenticateRequest(
 
 // Exported for tests.
 export function buildTelemetryRequest(
-  body: Record<string, unknown>,
+  body: GrpcExportBody,
   metadata: grpc.Metadata,
   projectId: ObjectID,
   productType: ProductType,
@@ -459,224 +575,443 @@ export function buildTelemetryRequest(
   return req as TelemetryRequest;
 }
 
+function grpcSignalForProductType(
+  productType: ProductType,
+): IngestMetricsSignal {
+  switch (productType) {
+    case ProductType.Traces:
+      return "traces";
+    case ProductType.Metrics:
+      return "metrics";
+    case ProductType.Profiles:
+      return "profiles";
+    case ProductType.Logs:
+    default:
+      return "logs";
+  }
+}
+
+function extractGrpcTraceCarrier(
+  metadata?: grpc.Metadata,
+): Record<string, string> {
+  const carrier: Record<string, string> = {};
+  try {
+    if (metadata && typeof metadata.getMap === "function") {
+      const map: Record<string, grpc.MetadataValue> = metadata.getMap();
+      for (const [key, value] of Object.entries(map)) {
+        if (typeof value === "string") {
+          carrier[key.toLowerCase()] = value;
+        }
+      }
+    }
+  } catch {
+    // Metadata extraction is best-effort.
+  }
+
+  return carrier;
+}
+
 export async function handleExport(
   call: GrpcCall,
   callback: GrpcCallback,
   productType: ProductType,
   queueFn: (req: TelemetryRequest) => Promise<void>,
 ): Promise<void> {
-  try {
-    if (TelemetryIngestionDisabled.isDisabled()) {
-      /*
-       * DISABLE_TELEMETRY_INGESTION is set. Drop the request silently and
-       * return success so the OTel SDK does not retry.
-       */
-      callback(null, {});
-      return;
-    }
+  const startNs: bigint = process.hrtime.bigint();
+  const signal: IngestMetricsSignal = grpcSignalForProductType(productType);
+  const wireBytes: number | undefined = getExportMessageSize(call.request);
+  let outcome: "accepted" | "rejected" | "error" = "error";
+  let spanErrorMessage: string | undefined = undefined;
 
-    const authentication: GrpcPolicyAuthenticationResult =
-      await authenticateGrpcRequestWithPolicy(call.metadata);
-
-    if ("refusal" in authentication) {
-      /*
-       * Answered, not swallowed (GH#3978): HTTP's sentence for the same
-       * refusal under a non-retryable status - see GrpcCredentialRefusal.
-       * For a key that resolved, its id - which the caller is not told - is
-       * in the server log with the guard's reason code, from
-       * authenticateGrpcRequest.
-       */
-      callback(
-        buildServiceError(
-          authentication.refusal.code,
-          authentication.refusal.message,
-        ),
-      );
-      return;
-    }
-
-    const projectId: ObjectID = authentication.projectId;
-
-    const body: Record<string, unknown> = call.request;
-
-    const req: TelemetryRequest = buildTelemetryRequest(
-      body,
-      call.metadata,
-      projectId,
-      productType,
-    );
-
-    /*
-     * The export's protobuf size, which a budget counts it at, for the
-     * worker to share out over its resources (#6355, #6386): it holds the
-     * export as JSON, so it cannot measure it. A lookup, never a measure.
-     */
-    req.telemetryIngestBytes = getExportMessageSize(call.request);
-
-    /*
-     * Ingestion budgets: the project's and the key's, for this signal,
-     * counted at the export's protobuf size. Nothing is read from Redis unless
-     * a budget or a rate is in force.
-     */
-    if (isTelemetryIngestionBudgetSignal(productType)) {
-      /*
-       * A project far ahead of the workers, or a queue nearly full for
-       * everyone (TelemetryIngestShedding): refused with a RetryInfo before
-       * its budget is asked, decided in memory.
-       */
-      const shed: TelemetryIngestionBudgetRefusal | null =
-        TelemetryIngestShedding.getRefusal({
-          projectId: projectId,
-          signal: productType,
-        });
-
-      if (shed) {
-        callback(buildIngestionBudgetServiceError(shed));
-        return;
-      }
-
-      const admission: TelemetryIngestionBudgetAdmission =
-        await TelemetryIngestionBudget.admit({
-          projectId: projectId,
-          signal: productType,
-          ingestionKeyPolicy: authentication.policy,
-          mode: TelemetryIngestionBudgetAdmissionMode.Refuse,
-          measure: () => {
-            const size: number | undefined = getExportMessageSize(call.request);
-
-            return {
-              bytes:
-                size !== undefined
-                  ? size
-                  : Buffer.byteLength(
-                      JSON.stringify(body, binaryToBase64Replacer) || "",
-                    ),
-              isExact: true,
-            };
-          },
-        });
-
-      if (admission.refusal) {
-        TelemetryIngestRefusalRecorder.record({
-          projectId: projectId,
-          ingestionKeyId: authentication.policy.ingestionKeyId,
-          reason: getTelemetryIngestRefusalReasonForBudget(admission.refusal),
-          surface: TelemetryIngestSurface.Grpc,
-        });
-
-        callback(buildIngestionBudgetServiceError(admission.refusal));
-        return;
-      }
-
-      /*
-       * The charge, not the policy, rides on the request: the queue reads
-       * the charge so the export is counted once, and attaching the policy
-       * would also start pinning service.name on this port, which it has
-       * never done.
-       */
-      req.telemetryIngestionBudgetCharge = admission.charge;
-    }
-
-    /*
-     * Acknowledge only after queue admission. A success returned for a batch
-     * the queue never accepted is silent data loss: the exporter releases its
-     * buffer on success and the payload cannot be re-derived. Same ordering
-     * as SecurityEventsIngestService and the session replay ingest path - see
-     * TelemetryQueueService.addSessionReplayIngestJob.
-     *
-     * Scoped to the enqueue ALONE, deliberately. The terminal catch below
-     * also covers authenticateGrpcRequest, and mapping a Postgres or billing
-     * outage onto a retryable UNAVAILABLE would have every exporter retry an
-     * already-degraded auth backend - uncached, because
-     * getPolicyFromSecretKey caches the not-found and success paths but never
-     * a throw - on a port that carries no per-key rate limit (the limiter is
-     * HTTP-only; see TelemetryIngestionKeyGuard).
-     */
+  const runInScope: () => Promise<void> = async (): Promise<void> => {
     try {
-      await queueFn(req);
-    } catch (queueErr) {
+      if (TelemetryIngestionDisabled.isDisabled()) {
+        /*
+         * DISABLE_TELEMETRY_INGESTION is set. Drop the request silently and
+         * return success so the OTel SDK does not retry.
+         */
+        outcome = "accepted";
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": signal,
+          "telemetry.surface": TelemetryIngestSurface.Grpc,
+          reason: "disabled",
+        });
+        callback(null, {});
+        return;
+      }
+
+      const authentication: GrpcPolicyAuthenticationResult =
+        await authenticateGrpcRequestWithPolicy(call.metadata);
+
+      if ("refusal" in authentication) {
+        outcome = "rejected";
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": signal,
+          "telemetry.surface": TelemetryIngestSurface.Grpc,
+          reason: "invalid_key",
+        });
+        /*
+         * Answered, not swallowed (GH#3978): HTTP's sentence for the same
+         * refusal under a non-retryable status - see GrpcCredentialRefusal.
+         * For a key that resolved, its id - which the caller is not told - is
+         * in the server log with the guard's reason code, from
+         * authenticateGrpcRequest.
+         */
+        callback(
+          buildServiceError(
+            authentication.refusal.code,
+            authentication.refusal.message,
+          ),
+        );
+        return;
+      }
+
+      const projectId: ObjectID = authentication.projectId;
+      TelemetryContext.setAttributes({ projectId: projectId.toString() });
+
       /*
-       * Logged in full here because the exporter is told nothing: the
-       * ServiceError below carries a fixed string and empty metadata, so the
-       * backend error, the request payload and the ingestion token never
-       * leave the process. The server log is not part of that exposure
-       * surface, and it is the only diagnostic an operator has.
+       * Enforce an explicit per-key requests-per-minute ceiling on gRPC before
+       * shedding, budget checks, or queueing (and before any worker protobuf
+       * decode). Keys with a null limit (the default for Server keys) skip
+       * Redis completely so legacy keys pay zero extra latency.
        */
-      logger.error(`gRPC ${productType} queue admission failed:`, {
+      const explicitLimitPerMinute: number | null =
+        typeof authentication.policy.requestsPerMinuteLimit === "number" &&
+        Number.isFinite(authentication.policy.requestsPerMinuteLimit) &&
+        authentication.policy.requestsPerMinuteLimit > 0
+          ? authentication.policy.requestsPerMinuteLimit
+          : null;
+
+      if (explicitLimitPerMinute !== null) {
+        const decision: TelemetryIngestionKeyLimitDecision =
+          await TelemetryIngestionKeyRateLimiter.consume({
+            ingestionKeyId: authentication.policy.ingestionKeyId,
+            limitPerMinute: explicitLimitPerMinute,
+          });
+
+        if (
+          decision.outcome === TelemetryIngestionKeyLimitOutcome.RateLimited
+        ) {
+          outcome = "rejected";
+          AppMetrics.getIngestRejectedCounter().add(1, {
+            "telemetry.signal": signal,
+            "telemetry.surface": TelemetryIngestSurface.Grpc,
+            reason: "rate_limited",
+          });
+          if (decision.isFirstRejectionInWindow) {
+            logger.warn(
+              `gRPC: ingestion key ${authentication.policy.ingestionKeyId.toString()} exceeded its limit of ${explicitLimitPerMinute} requests per minute`,
+              { service: "telemetry" },
+            );
+          }
+
+          TelemetryIngestRefusalRecorder.record({
+            projectId: projectId,
+            ingestionKeyId: authentication.policy.ingestionKeyId,
+            reason: TelemetryIngestRefusalReason.KeyRequestsPerMinute,
+            surface: TelemetryIngestSurface.Grpc,
+          });
+
+          callback(buildRateLimitServiceError(decision.retryAfterSeconds));
+          return;
+        }
+
+        if (
+          decision.outcome ===
+            TelemetryIngestionKeyLimitOutcome.CounterUnavailable &&
+          shouldLogRateCounterUnavailable()
+        ) {
+          AppMetrics.getIngestRejectedCounter().add(1, {
+            "telemetry.signal": signal,
+            "telemetry.surface": TelemetryIngestSurface.Grpc,
+            reason: "counter_unavailable",
+          });
+          logger.warn(
+            "gRPC: ingestion key rate limit counter unavailable, admitting telemetry unthrottled",
+            { service: "telemetry" },
+          );
+        }
+      }
+
+      const body: GrpcExportBody = call.request;
+
+      const req: TelemetryRequest = buildTelemetryRequest(
+        body,
+        call.metadata,
+        projectId,
+        productType,
+      );
+
+      /*
+       * The export's protobuf wire size, which budgets count it at (#6355, #6386):
+       * for raw pass-through Buffers this is O(1) `byteLength`, and for legacy
+       * decoded-object test calls it falls back to `recordMessageSizes`.
+       */
+      req.telemetryIngestBytes = wireBytes;
+
+      /*
+       * Ingestion budgets: the project's and the key's, for this signal,
+       * counted at the export's protobuf size. Nothing is read from Redis unless
+       * a budget or a rate is in force.
+       */
+      if (isTelemetryIngestionBudgetSignal(productType)) {
+        /*
+         * A project far ahead of the workers, or a queue nearly full for
+         * everyone (TelemetryIngestShedding): refused with a RetryInfo before
+         * its budget is asked, decided in memory. Counted against the key
+         * under the signal's own surface (#11440): this one port carries
+         * every signal, and the project's pages tell the refusals by signal.
+         */
+        const shed: TelemetryIngestionBudgetRefusal | null =
+          TelemetryIngestShedding.getRefusal({
+            projectId: projectId,
+            signal: productType,
+          });
+
+        if (shed) {
+          outcome = "rejected";
+          AppMetrics.getIngestRejectedCounter().add(1, {
+            "telemetry.signal": signal,
+            "telemetry.surface": TelemetryIngestSurface.Grpc,
+            reason: "queue_shed",
+          });
+          TelemetryIngestRefusalRecorder.record({
+            projectId: projectId,
+            ingestionKeyId: authentication.policy.ingestionKeyId,
+            reason: getTelemetryIngestRefusalReasonForBudget(shed),
+            surface: QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[productType],
+          });
+
+          callback(buildIngestionBudgetServiceError(shed));
+          return;
+        }
+
+        const admission: TelemetryIngestionBudgetAdmission =
+          await TelemetryIngestionBudget.admit({
+            projectId: projectId,
+            signal: productType,
+            ingestionKeyPolicy: authentication.policy,
+            mode: TelemetryIngestionBudgetAdmissionMode.Refuse,
+            measure: () => {
+              const size: number | undefined = getExportMessageSize(
+                call.request,
+              );
+
+              return {
+                bytes:
+                  size !== undefined
+                    ? size
+                    : Buffer.byteLength(
+                        JSON.stringify(body, binaryToBase64Replacer) || "",
+                      ),
+                isExact: true,
+              };
+            },
+          });
+
+        if (admission.refusal) {
+          outcome = "rejected";
+          AppMetrics.getIngestRejectedCounter().add(1, {
+            "telemetry.signal": signal,
+            "telemetry.surface": TelemetryIngestSurface.Grpc,
+            reason: "budget_exceeded",
+          });
+          TelemetryIngestRefusalRecorder.record({
+            projectId: projectId,
+            ingestionKeyId: authentication.policy.ingestionKeyId,
+            reason: getTelemetryIngestRefusalReasonForBudget(admission.refusal),
+            surface: TelemetryIngestSurface.Grpc,
+          });
+
+          callback(buildIngestionBudgetServiceError(admission.refusal));
+          return;
+        }
+
+        /*
+         * The charge, not the policy, rides on the request: the queue reads
+         * the charge so the export is counted once, and attaching the policy
+         * would also start pinning service.name on this port, which it has
+         * never done.
+         */
+        req.telemetryIngestionBudgetCharge = admission.charge;
+      }
+
+      /*
+       * Acknowledge only after queue admission. A success returned for a batch
+       * the queue never accepted is silent data loss: the exporter releases its
+       * buffer on success and the payload cannot be re-derived. Same ordering
+       * as SecurityEventsIngestService and the session replay ingest path - see
+       * TelemetryQueueService.addSessionReplayIngestJob.
+       *
+       * Scoped to the enqueue ALONE, deliberately. The terminal catch below
+       * also covers authenticateGrpcRequest, and mapping a Postgres or billing
+       * outage onto a retryable UNAVAILABLE would have every exporter retry an
+       * already-degraded auth backend - uncached, because
+       * getPolicyFromSecretKey caches the not-found and success paths but never
+       * a throw - on a port that carries no per-key rate limit (the limiter is
+       * HTTP-only; see TelemetryIngestionKeyGuard).
+       */
+      try {
+        await queueFn(req);
+      } catch (queueErr) {
+        outcome = "error";
+        spanErrorMessage =
+          queueErr instanceof Error ? queueErr.message : String(queueErr);
+        /*
+         * Logged in full here because the exporter is told nothing: the
+         * ServiceError below carries a fixed string and empty metadata, so the
+         * backend error, the request payload and the ingestion token never
+         * leave the process. The server log is not part of that exposure
+         * surface, and it is the only diagnostic an operator has.
+         */
+        logger.error(`gRPC ${productType} queue admission failed:`, {
+          service: "telemetry",
+        });
+        logger.error(queueErr, { service: "telemetry" });
+
+        // UNAVAILABLE is the retryable status in the OTLP gRPC status mapping.
+        callback(
+          buildServiceError(
+            grpc.status.UNAVAILABLE,
+            "Telemetry queue unavailable. Please retry.",
+          ),
+        );
+        return;
+      }
+
+      /*
+       * The key is now in use, so "Last Used At" and the guides' first-data
+       * wait see a key that sends only over gRPC (issue #7887). Stamped through
+       * the helper the HTTP ingest middleware uses, and only here, once the
+       * queue has taken the export: a refused credential, a budget or billing
+       * refusal and a failed enqueue all return before this line or throw past
+       * it. Fire and forget, so the acknowledgement never waits on it.
+       */
+      TelemetryIngestionKeyLastUsed.stamp(authentication.policy);
+
+      outcome = "accepted";
+      callback(null, {});
+    } catch (err) {
+      /*
+       * A billing refusal is thrown while the key resolves; the key service
+       * noted which key, so it is counted against it (issue #6378).
+       */
+      recordTelemetryIngestBillingRefusal({
+        err,
+        surface: TelemetryIngestSurface.Grpc,
+      });
+
+      if (err instanceof PaymentRequiredException) {
+        outcome = "rejected";
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": signal,
+          "telemetry.surface": TelemetryIngestSurface.Grpc,
+          reason: "payment_required",
+        });
+        /*
+         * Billing admission, thrown by getPolicyFromSecretKey only for a key
+         * that resolved and is enabled and unexpired. PERMISSION_DENIED is
+         * non-retryable, so an unpaid project's exporter logs the reason once
+         * per batch instead of retrying it.
+         */
+        callback({
+          name: "PaymentRequiredException",
+          message: err.message,
+          code: grpc.status.PERMISSION_DENIED,
+          details: err.message,
+          metadata: new grpc.Metadata(),
+        });
+        return;
+      }
+
+      if (err instanceof ProjectBlockedException) {
+        outcome = "rejected";
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": signal,
+          "telemetry.surface": TelemetryIngestSurface.Grpc,
+          reason: "project_blocked",
+        });
+        /*
+         * A master admin blocked the key's project, also thrown by
+         * getPolicyFromSecretKey. Non-retryable for the same reason: the
+         * exporter is told once per batch, rather than its data being taken
+         * and dropped as an answered success.
+         */
+        callback({
+          name: "ProjectBlockedException",
+          message: err.message,
+          code: grpc.status.PERMISSION_DENIED,
+          details: err.message,
+          metadata: new grpc.Metadata(),
+        });
+        return;
+      }
+
+      outcome = "error";
+      spanErrorMessage = err instanceof Error ? err.message : String(err);
+      logger.error(`gRPC ${productType} export error:`, {
         service: "telemetry",
       });
-      logger.error(queueErr, { service: "telemetry" });
-
-      // UNAVAILABLE is the retryable status in the OTLP gRPC status mapping.
-      callback(
-        buildServiceError(
-          grpc.status.UNAVAILABLE,
-          "Telemetry queue unavailable. Please retry.",
-        ),
-      );
-      return;
-    }
-
-    /*
-     * The key is now in use, so "Last Used At" and the guides' first-data
-     * wait see a key that sends only over gRPC (issue #7887). Stamped through
-     * the helper the HTTP ingest middleware uses, and only here, once the
-     * queue has taken the export: a refused credential, a budget or billing
-     * refusal and a failed enqueue all return before this line or throw past
-     * it. Fire and forget, so the acknowledgement never waits on it.
-     */
-    TelemetryIngestionKeyLastUsed.stamp(authentication.policy);
-
-    callback(null, {});
-  } catch (err) {
-    /*
-     * A billing refusal is thrown while the key resolves; the key service
-     * noted which key, so it is counted against it (issue #6378).
-     */
-    recordTelemetryIngestBillingRefusal({
-      err,
-      surface: TelemetryIngestSurface.Grpc,
-    });
-
-    if (err instanceof PaymentRequiredException) {
-      /*
-       * Billing admission, thrown by getPolicyFromSecretKey only for a key
-       * that resolved and is enabled and unexpired. PERMISSION_DENIED is
-       * non-retryable, so an unpaid project's exporter logs the reason once
-       * per batch instead of retrying it.
-       */
-      callback({
-        name: "PaymentRequiredException",
-        message: err.message,
-        code: grpc.status.PERMISSION_DENIED,
-        details: err.message,
-        metadata: new grpc.Metadata(),
+      logger.error(err, { service: "telemetry" });
+      // Return success to avoid OTel SDK retries
+      callback(null, {});
+    } finally {
+      const durationMs: number =
+        Number(process.hrtime.bigint() - startNs) / 1e6;
+      IngestRequestMetrics.recordProtocolIngest({
+        signal: signal,
+        surface: TelemetryIngestSurface.Grpc,
+        outcome: outcome,
+        durationMs: durationMs,
+        payloadBytes: wireBytes,
       });
-      return;
     }
+  };
 
-    if (err instanceof ProjectBlockedException) {
-      /*
-       * A master admin blocked the key's project, also thrown by
-       * getPolicyFromSecretKey. Non-retryable for the same reason: the
-       * exporter is told once per batch, rather than its data being taken
-       * and dropped as an answered success.
-       */
-      callback({
-        name: "ProjectBlockedException",
-        message: err.message,
-        code: grpc.status.PERMISSION_DENIED,
-        details: err.message,
-        metadata: new grpc.Metadata(),
+  await TelemetryContext.runWithContext(
+    {
+      [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.HttpRequest,
+      [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Api,
+      telemetryIngestSurface: TelemetryIngestSurface.Grpc,
+    },
+    async (): Promise<void> => {
+      if (!Telemetry.isSpanExportEnabled()) {
+        await runInScope();
+        return;
+      }
+
+      await Telemetry.startActiveSpanWithCarrier({
+        name: `grpc.otlp.Export/${signal}`,
+        carrier: extractGrpcTraceCarrier(call.metadata),
+        options: {
+          kind: SpanKind.SERVER,
+          attributes: {
+            "rpc.system": "grpc",
+            "rpc.method": "Export",
+            "telemetry.signal": signal,
+            "telemetry.surface": TelemetryIngestSurface.Grpc,
+            ...(wireBytes !== undefined
+              ? { "telemetry.payload.bytes": wireBytes }
+              : {}),
+          },
+        },
+        fn: async (span: Span): Promise<void> => {
+          try {
+            await runInScope();
+            span.setAttribute("telemetry.ingest.outcome", outcome);
+            if (outcome === "error") {
+              span.setStatus({
+                code: SpanStatusCode.ERROR,
+                ...(spanErrorMessage ? { message: spanErrorMessage } : {}),
+              });
+            }
+          } finally {
+            span.end();
+          }
+        },
       });
-      return;
-    }
-
-    logger.error(`gRPC ${productType} export error:`, { service: "telemetry" });
-    logger.error(err, { service: "telemetry" });
-    // Return success to avoid OTel SDK retries
-    callback(null, {});
-  }
+    },
+  );
 }
 
 /*
@@ -802,7 +1137,7 @@ export function startGrpcServer(): void {
     "grpc.max_receive_message_length": 50 * 1024 * 1024, // 50MB
   });
 
-  server.addService(recordMessageSizes(traceServiceDefinition), {
+  server.addService(useRawProtobufRequestDeserialize(traceServiceDefinition), {
     Export: (call: GrpcCall, callback: GrpcCallback): void => {
       handleExport(
         call,
@@ -813,7 +1148,7 @@ export function startGrpcServer(): void {
     },
   });
 
-  server.addService(recordMessageSizes(logsServiceDefinition), {
+  server.addService(useRawProtobufRequestDeserialize(logsServiceDefinition), {
     Export: (call: GrpcCall, callback: GrpcCallback): void => {
       handleExport(
         call,
@@ -824,27 +1159,33 @@ export function startGrpcServer(): void {
     },
   });
 
-  server.addService(recordMessageSizes(metricsServiceDefinition), {
-    Export: (call: GrpcCall, callback: GrpcCallback): void => {
-      handleExport(
-        call,
-        callback,
-        ProductType.Metrics,
-        MetricsQueueService.addMetricIngestJob.bind(MetricsQueueService),
-      );
+  server.addService(
+    useRawProtobufRequestDeserialize(metricsServiceDefinition),
+    {
+      Export: (call: GrpcCall, callback: GrpcCallback): void => {
+        handleExport(
+          call,
+          callback,
+          ProductType.Metrics,
+          MetricsQueueService.addMetricIngestJob.bind(MetricsQueueService),
+        );
+      },
     },
-  });
+  );
 
-  server.addService(recordMessageSizes(profilesServiceDefinition), {
-    Export: (call: GrpcCall, callback: GrpcCallback): void => {
-      handleExport(
-        call,
-        callback,
-        ProductType.Profiles,
-        ProfilesQueueService.addProfileIngestJob.bind(ProfilesQueueService),
-      );
+  server.addService(
+    useRawProtobufRequestDeserialize(profilesServiceDefinition),
+    {
+      Export: (call: GrpcCall, callback: GrpcCallback): void => {
+        handleExport(
+          call,
+          callback,
+          ProductType.Profiles,
+          ProfilesQueueService.addProfileIngestJob.bind(ProfilesQueueService),
+        );
+      },
     },
-  });
+  );
 
   server.bindAsync(
     `0.0.0.0:${GRPC_PORT}`,

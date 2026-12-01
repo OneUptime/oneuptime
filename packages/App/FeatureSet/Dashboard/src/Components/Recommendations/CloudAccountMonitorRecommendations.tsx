@@ -2,6 +2,7 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -13,10 +14,16 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { getCloudMonitoringServiceName } from "Common/Types/Monitor/CloudAlertTemplates";
 import { ActiveMonitorLimitStatus } from "Common/Types/Monitor/ActiveMonitorLimit";
 import MonitorRecommendationUtil from "Common/Types/Monitor/Recommendation/MonitorRecommendationUtil";
+import MonitorRecommendationCatalog from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+import FleetAlertPolicyBuilder, {
+  MonitorRecommendationScope,
+} from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import { MonitorRecommendationCreatePlanItem } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCreateUtil";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import {
   MonitorRecommendation,
   MonitorRecommendationNotificationSettings,
+  MonitorRecommendationResourceType,
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import Button, {
@@ -71,6 +78,7 @@ import {
   loadCloudAccountRecommendationCoverage,
   loadCloudAccountRecommendationResources,
 } from "./CloudAccountRecommendationData";
+import MonitorRecommendationCoverageApi from "./MonitorRecommendationCoverageApi";
 import MonitorRecommendationCreateSideOver from "./MonitorRecommendationCreateSideOver";
 import { describeCloudReadIntervalCost } from "./RecommendationResourceRegistry";
 import {
@@ -99,6 +107,17 @@ export interface ComponentProps {
 // The monitors one Add creates, while its panel is open.
 interface PendingCreate {
   targets: Array<CloudAccountRecommendationTarget>;
+}
+
+// One fleet-wide monitor per alert row covering every matching resource of the type in this account (#11672).
+interface PendingFleetTarget {
+  rowKey: string;
+  groupLabel: string;
+  recommendation: MonitorRecommendation;
+}
+
+interface PendingFleetCreate {
+  targets: Array<PendingFleetTarget>;
 }
 
 /*
@@ -207,6 +226,14 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(
     null,
   );
+  const [scope, setScope] = useState<MonitorRecommendationScope>(
+    MonitorRecommendationScope.SingleResource,
+  );
+  const [fleetCoveredMonitorIds, setFleetCoveredMonitorIds] = useState<
+    Map<string, ObjectID>
+  >(new Map<string, ObjectID>());
+  const [pendingFleetCreate, setPendingFleetCreate] =
+    useState<PendingFleetCreate | null>(null);
   const [isStarting, setIsStarting] = useState<boolean>(false);
   const [panelError, setPanelError] = useState<string>("");
   const [limitReached, setLimitReached] =
@@ -218,6 +245,17 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
       pluralLabel: "Monitors",
       itemToString: CloudAccountRecommendationPlan.getPlanItemName,
     });
+
+  const fleetProgress: BulkActionProgress<MonitorRecommendationCreatePlanItem> =
+    useBulkActionProgress<MonitorRecommendationCreatePlanItem>({
+      singularLabel: "Monitor",
+      pluralLabel: "Monitors",
+      itemToString: (item: MonitorRecommendationCreatePlanItem): string => {
+        return item.monitor.name || item.recommendation.name;
+      },
+    });
+
+  const isFleetScope: boolean = scope === MonitorRecommendationScope.Fleet;
 
   type LoadCoverageFunction = (
     accountResources: Array<CloudAccountRecommendationResource>,
@@ -236,6 +274,65 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
     setCoveredMonitorIds(coverage.coveredMonitorIds);
     setDismissals(coverage.dismissals);
   };
+
+  const loadFleetCoverage: (
+    accountResources: Array<CloudAccountRecommendationResource>,
+    projectSetup: MonitorRecommendationProjectSetup,
+  ) => Promise<void> = async (
+    accountResources: Array<CloudAccountRecommendationResource>,
+    projectSetup: MonitorRecommendationProjectSetup,
+  ): Promise<void> => {
+    const uniqueFleetRecommendations: Map<string, MonitorRecommendation> =
+      new Map<string, MonitorRecommendation>();
+
+    for (const resource of accountResources) {
+      const recs: Array<MonitorRecommendation> =
+        MonitorRecommendationCatalog.getRecommendations(
+          MonitorRecommendationResourceType.CloudResource,
+          resource.context,
+        );
+      for (const rec of recs) {
+        if (!uniqueFleetRecommendations.has(rec.recommendationId)) {
+          uniqueFleetRecommendations.set(rec.recommendationId, rec);
+        }
+      }
+    }
+
+    if (uniqueFleetRecommendations.size === 0) {
+      setFleetCoveredMonitorIds(new Map<string, ObjectID>());
+      return;
+    }
+
+    try {
+      const fleetCoverage: Map<string, ObjectID> =
+        await MonitorRecommendationCoverageApi.getFleetCoveredRecommendationMonitorIds(
+          {
+            recommendations: Array.from(uniqueFleetRecommendations.values()),
+            args: {
+              onlineMonitorStatusId:
+                projectSetup.defaults.onlineMonitorStatusId,
+              offlineMonitorStatusId:
+                projectSetup.defaults.offlineMonitorStatusId,
+              defaultIncidentSeverityId:
+                projectSetup.defaults.defaultIncidentSeverityId,
+              defaultAlertSeverityId:
+                projectSetup.defaults.defaultAlertSeverityId,
+            },
+          },
+        );
+      setFleetCoveredMonitorIds(fleetCoverage);
+    } catch {
+      // Keep existing fleet coverage if the check fails.
+    }
+  };
+
+  useEffect(() => {
+    if (!isFleetScope || !setup || resources.length === 0) {
+      return;
+    }
+
+    void loadFleetCoverage(resources, setup);
+  }, [isFleetScope, setup, resources]);
 
   type LoadFunction = () => Promise<void>;
 
@@ -301,7 +398,8 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
       : undefined;
   }, [groups]);
 
-  const isRunning: boolean = progress.isRunning || isStarting;
+  const isRunning: boolean =
+    progress.isRunning || fleetProgress.isRunning || isStarting;
 
   /*
    * Whether the person may create monitors at all. A member whose role may
@@ -350,6 +448,131 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
       .catch(() => {
         // A limit that cannot be read is no limit here: the server holds it.
       });
+  };
+
+  const openFleetCreate: (targets: Array<PendingFleetTarget>) => void = (
+    targets: Array<PendingFleetTarget>,
+  ): void => {
+    if (targets.length === 0 || createLockReason) {
+      return;
+    }
+
+    setActionError("");
+    setPanelError("");
+    setLimitReached(null);
+    setPendingFleetCreate({ targets });
+
+    readActiveMonitorLimitIfReached()
+      .then((status: ActiveMonitorLimitStatus | null): void => {
+        setLimitReached(status);
+      })
+      .catch(() => {
+        // A limit that cannot be read is no limit here: the server holds it.
+      });
+  };
+
+  const createFleetMonitors: (data: {
+    targets: Array<PendingFleetTarget>;
+    notificationSettings: MonitorRecommendationNotificationSettings;
+    hasAcknowledgedBilling: boolean;
+  }) => Promise<void> = async (data: {
+    targets: Array<PendingFleetTarget>;
+    notificationSettings: MonitorRecommendationNotificationSettings;
+    hasAcknowledgedBilling: boolean;
+  }): Promise<void> => {
+    if (!setup) {
+      return;
+    }
+
+    const plan: Array<MonitorRecommendationCreatePlanItem> = [];
+    for (const target of data.targets) {
+      if (fleetCoveredMonitorIds.has(target.recommendation.recommendationId)) {
+        continue;
+      }
+
+      const items: Array<MonitorRecommendationCreatePlanItem> =
+        FleetAlertPolicyBuilder.buildFleetCreatePlan({
+          recommendations: [target.recommendation],
+          selectedRecommendationIds: [target.recommendation.recommendationId],
+          args: {
+            onlineMonitorStatusId: setup.defaults.onlineMonitorStatusId,
+            offlineMonitorStatusId: setup.defaults.offlineMonitorStatusId,
+            defaultIncidentSeverityId: setup.defaults.defaultIncidentSeverityId,
+            defaultAlertSeverityId: setup.defaults.defaultAlertSeverityId,
+          },
+          defaultMonitorStatusId: setup.defaults.defaultMonitorStatusId,
+          notificationSettings: data.notificationSettings,
+          fleetLabel: target.groupLabel,
+        });
+
+      plan.push(...items);
+    }
+
+    if (plan.length === 0) {
+      setPendingFleetCreate(null);
+      return;
+    }
+
+    if (
+      !data.hasAcknowledgedBilling &&
+      isMonitorBatchConsentRequired(
+        plan.map((item: MonitorRecommendationCreatePlanItem): MonitorType => {
+          return item.monitor.monitorType as MonitorType;
+        }),
+      )
+    ) {
+      setPanelError(MONITOR_CONSENT_ERROR);
+      return;
+    }
+
+    setIsStarting(true);
+
+    const limitStatus: ActiveMonitorLimitStatus | null =
+      await readActiveMonitorLimitIfReached();
+
+    if (limitStatus) {
+      setLimitReached(limitStatus);
+      setIsStarting(false);
+      return;
+    }
+
+    setPendingFleetCreate(null);
+    setIsStarting(false);
+
+    try {
+      await runBulkAction<MonitorRecommendationCreatePlanItem>({
+        actionProps: fleetProgress.getActionProps(plan, {
+          resultLabels: CLOUD_ACCOUNT_CREATE_RESULT_LABELS,
+        }),
+        concurrency: 1,
+        step: async (
+          item: MonitorRecommendationCreatePlanItem,
+        ): Promise<void> => {
+          try {
+            await ModelAPI.createOrUpdate({
+              model: item.monitor,
+              modelType: Monitor,
+              formType: FormType.Create,
+              miscDataProps: item.miscDataProps,
+            });
+          } catch (err) {
+            const message: string = API.getFriendlyMessage(err);
+            throw new Error(translator.translateText(message) || message);
+          }
+        },
+      });
+    } finally {
+      try {
+        await Promise.all([
+          loadCoverage(resources),
+          loadFleetCoverage(resources, setup),
+        ]);
+      } catch (err) {
+        setActionError(API.getFriendlyMessage(err));
+      }
+
+      notifyRecommendationsChanged();
+    }
   };
 
   type CreateFunction = (data: {
@@ -745,7 +968,64 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
               </button>
             </div>
           </div>
-          {available.length > 0 ? (
+          {isFleetScope ? (
+            (() => {
+              const fleetMonitorId: ObjectID | undefined =
+                fleetCoveredMonitorIds.get(row.recommendationId);
+
+              if (fleetMonitorId) {
+                return (
+                  <div className="flex flex-none items-center gap-2">
+                    <StatusBadge
+                      text="Fleet rule active"
+                      type={StatusBadgeType.Success}
+                    />
+                    <UILink
+                      to={getMonitorRoute(fleetMonitorId)}
+                      className="text-xs font-medium text-indigo-600 hover:text-indigo-500"
+                    >
+                      {translator.translateText("View monitor")}
+                    </UILink>
+                  </div>
+                );
+              }
+
+              const sampleTarget: CloudAccountRecommendationTarget | undefined =
+                row.targets[0];
+
+              if (!sampleTarget) {
+                return <></>;
+              }
+
+              return (
+                <div className="flex-none">
+                  <Button
+                    title="Add 1 Fleet Monitor"
+                    ariaLabel={translator.translateTemplate(
+                      "Add 1 fleet-wide {{name}} monitor covering all {{type}}",
+                      { name: row.name, type: group.label },
+                    )}
+                    isAriaLabelTranslated={true}
+                    icon={IconProp.Add}
+                    buttonStyle={ButtonStyleType.OUTLINE}
+                    buttonSize={ButtonSize.Small}
+                    dataTestId={`cloud-account-recommendation-add-fleet-${row.recommendationId}`}
+                    disabled={Boolean(createLockReason) || isRunning}
+                    tooltip={createLockReason}
+                    onClick={() => {
+                      openFleetCreate([
+                        {
+                          rowKey,
+                          groupLabel: group.label,
+                          recommendation: sampleTarget.recommendation,
+                        },
+                      ]);
+                    }}
+                  />
+                </div>
+              );
+            })()
+          ) : available.length > 0 ? (
             renderAddButton({
               targets: available,
               title: translator.translatePlural(
@@ -853,7 +1133,51 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
               )}
             </p>
           </div>
-          {rowsToSetUp > 1 ? (
+          {isFleetScope ? (
+            (() => {
+              const uncoveredFleetTargets: Array<PendingFleetTarget> = [];
+              for (const row of whole.rows) {
+                if (
+                  !fleetCoveredMonitorIds.has(row.recommendationId) &&
+                  row.targets[0]
+                ) {
+                  uncoveredFleetTargets.push({
+                    rowKey: `${whole.key}|${row.recommendationId}`,
+                    groupLabel: whole.label,
+                    recommendation: row.targets[0].recommendation,
+                  });
+                }
+              }
+
+              if (uncoveredFleetTargets.length <= 1) {
+                return <></>;
+              }
+
+              return (
+                <div className="flex-none">
+                  <Button
+                    title={translator.translatePlural(
+                      {
+                        one: "Add {{count}} Fleet Monitor",
+                        other: "Add All {{count}} Fleet Monitors",
+                      },
+                      uncoveredFleetTargets.length,
+                    )}
+                    isTitleTranslated={true}
+                    icon={IconProp.Add}
+                    buttonStyle={ButtonStyleType.OUTLINE}
+                    buttonSize={ButtonSize.Small}
+                    dataTestId={`cloud-account-recommendation-add-all-fleet-${group.key}`}
+                    disabled={Boolean(createLockReason) || isRunning}
+                    tooltip={createLockReason}
+                    onClick={() => {
+                      openFleetCreate(uncoveredFleetTargets);
+                    }}
+                  />
+                </div>
+              );
+            })()
+          ) : rowsToSetUp > 1 ? (
             renderAddButton({
               targets: available,
               title: translator.translatePlural(
@@ -1101,6 +1425,65 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
           )}
 
           {counts.total > 0 ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5"
+              data-testid="cloud-account-recommendations-scope-switcher"
+            >
+              <div
+                role="radiogroup"
+                aria-label={translator.translateText("Alert scope")}
+                className="inline-flex rounded-md bg-gray-200 p-0.5"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!isFleetScope}
+                  disabled={isRunning}
+                  data-testid="cloud-account-scope-single"
+                  onClick={() => {
+                    setScope(MonitorRecommendationScope.SingleResource);
+                  }}
+                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    !isFleetScope
+                      ? "bg-white text-gray-900 shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  {translator.translateText("Per-resource monitors")}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isFleetScope}
+                  disabled={isRunning}
+                  data-testid="cloud-account-scope-fleet"
+                  onClick={() => {
+                    setScope(MonitorRecommendationScope.Fleet);
+                  }}
+                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isFleetScope
+                      ? "bg-white text-gray-900 shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  {translator.translateText("Fleet-wide (1 monitor per alert)")}
+                </button>
+              </div>
+              <span className="text-xs text-gray-600">
+                {isFleetScope
+                  ? translator.translateText(
+                      "Creates one fleet-wide monitor per alert covering every resource of that type in this account, including new ones automatically.",
+                    )
+                  : translator.translateText(
+                      "Switch to Fleet-wide to cover every resource of a type with 1 monitor instead of 1 per resource.",
+                    )}
+              </span>
+            </div>
+          ) : (
+            <></>
+          )}
+
+          {counts.total > 0 ? (
             <RecommendationToolbar
               counts={counts}
               filterState={filterState}
@@ -1174,7 +1557,61 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
         <></>
       )}
 
+      {pendingFleetCreate && setup ? (
+        <MonitorRecommendationCreateSideOver
+          selectedRecommendations={pendingFleetCreate.targets.map(
+            (target: PendingFleetTarget): MonitorRecommendation => {
+              return target.recommendation;
+            },
+          )}
+          monitorNames={pendingFleetCreate.targets.map(
+            (target: PendingFleetTarget): string => {
+              return FleetAlertPolicyBuilder.getFleetMonitorName({
+                recommendation: target.recommendation,
+                fleetLabel: target.groupLabel,
+              });
+            },
+          )}
+          resourceLabel="All Cloud Resources"
+          description={translator.translatePlural(
+            {
+              one: "Creates {{count}} fleet-wide monitor covering every matching resource of this type in this account, including new ones automatically.",
+              other:
+                "Creates {{count}} fleet-wide monitors covering every matching resource of these types in this account, including new ones automatically.",
+            },
+            pendingFleetCreate.targets.length,
+          )}
+          hasOnCallPolicies={setup.hasOnCallPolicies}
+          incidentSeverityOptions={setup.incidentSeverityOptions}
+          alertSeverityOptions={setup.alertSeverityOptions}
+          isCreating={isStarting}
+          error={panelError || undefined}
+          limitReached={limitReached || undefined}
+          onClose={() => {
+            if (!isStarting) {
+              setPendingFleetCreate(null);
+            }
+          }}
+          onSubmit={(
+            notificationSettings: MonitorRecommendationNotificationSettings,
+            hasAcknowledgedBilling: boolean,
+          ) => {
+            createFleetMonitors({
+              targets: pendingFleetCreate.targets,
+              notificationSettings: notificationSettings,
+              hasAcknowledgedBilling: hasAcknowledgedBilling,
+            }).catch((err: Error) => {
+              setIsStarting(false);
+              setActionError(API.getFriendlyMessage(err));
+            });
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
       {progress.dialog}
+      {fleetProgress.dialog}
     </Fragment>
   );
 };

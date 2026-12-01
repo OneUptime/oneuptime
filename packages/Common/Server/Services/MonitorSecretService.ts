@@ -1,4 +1,5 @@
-import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import CreateBy from "../Types/Database/CreateBy";
 import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
@@ -40,6 +41,26 @@ import MonitorSecret from "../../Models/DatabaseModels/MonitorSecret";
 const MONITOR_SECRET_VALUE_COLUMN: string = "secretValue";
 
 /*
+ * Short-TTL (30s) in-process cache for decrypted MonitorSecret rows and
+ * access-mode lookups, invalidated immediately on create/update/delete hooks
+ * (#11745). Avoids re-querying and re-decrypting secrets on every /monitor/list
+ * poll while keeping rotated/revoked secrets bounded across replicas.
+ */
+const MONITOR_SECRET_CACHE_TTL_MS: number = 30 * 1000;
+const MAX_DECRYPTED_SECRET_CACHE_ENTRIES: number = 10000;
+const MAX_ACCESS_INDEX_CACHE_ENTRIES: number = 20000;
+
+interface CachedDecryptedSecret {
+  secret: MonitorSecret;
+  expiresAtMs: number;
+}
+
+interface CachedSecretKeys {
+  secretKeys: Array<string>;
+  expiresAtMs: number;
+}
+
+/*
  * Said when a write changes a secret's type without a new value, or with an
  * empty one, for the new type (issue #9760).
  */
@@ -55,8 +76,247 @@ export const SETUP_KEY_AS_TEXT_MESSAGE: string =
   "This is the setup key the secret holds now. A Text secret is sent as written, so the key itself would be sent where the one-time code went. Enter the new text value, or keep the type One-time code (TOTP).";
 
 export class Service extends ProjectReferencesService<MonitorSecret> {
+  // Decrypted MonitorSecret cache keyed by "<projectId>:<secretId>".
+  private decryptedSecretCache: OldestKeyMap<string, CachedDecryptedSecret> =
+    new OldestKeyMap();
+  // Project-wide AllMonitors secret keys keyed by "<projectId>".
+  private allMonitorsCache: OldestKeyMap<string, CachedSecretKeys> =
+    new OldestKeyMap();
+  // SpecificMonitors secret keys keyed by "<projectId>:<monitorId>".
+  private specificMonitorCache: OldestKeyMap<string, CachedSecretKeys> =
+    new OldestKeyMap();
+  // MonitorsWithLabels secret keys keyed by "<projectId>:<labelId>".
+  private labelCache: OldestKeyMap<string, CachedSecretKeys> =
+    new OldestKeyMap();
+
   public constructor() {
     super(MonitorSecret);
+  }
+
+  public clearSecretCache(): void {
+    this.decryptedSecretCache.clear();
+    this.allMonitorsCache.clear();
+    this.specificMonitorCache.clear();
+    this.labelCache.clear();
+  }
+
+  private invalidateSecretCacheForProject(
+    projectId?: string | undefined,
+  ): void {
+    if (!projectId) {
+      this.clearSecretCache();
+      return;
+    }
+
+    const prefix: string = `${projectId}:`;
+    this.allMonitorsCache.delete(projectId);
+
+    for (const key of this.decryptedSecretCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.decryptedSecretCache.delete(key);
+      }
+    }
+
+    for (const key of this.specificMonitorCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.specificMonitorCache.delete(key);
+      }
+    }
+
+    for (const key of this.labelCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.labelCache.delete(key);
+      }
+    }
+  }
+
+  private invalidateSecretCacheBySecretIds(secretIds: Array<ObjectID>): void {
+    if (secretIds.length === 0) {
+      return;
+    }
+
+    const idSet: Set<string> = new Set(
+      secretIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
+    const affectedProjects: Set<string> = new Set();
+    let foundAll: boolean = true;
+
+    for (const id of idSet) {
+      let matchedAny: boolean = false;
+      const suffix: string = `:${id}`;
+
+      for (const key of this.decryptedSecretCache.keys()) {
+        if (key.endsWith(suffix)) {
+          matchedAny = true;
+          const projectId: string = key.slice(0, key.length - suffix.length);
+          affectedProjects.add(projectId);
+        }
+      }
+
+      if (!matchedAny) {
+        foundAll = false;
+        break;
+      }
+    }
+
+    if (!foundAll) {
+      this.clearSecretCache();
+      return;
+    }
+
+    for (const projectId of affectedProjects) {
+      this.invalidateSecretCacheForProject(projectId);
+    }
+  }
+
+  private setBoundedCache<T extends { expiresAtMs: number }>(
+    map: OldestKeyMap<string, T>,
+    key: string,
+    value: T,
+    maxSize: number,
+    nowMs: number,
+  ): void {
+    if (!map.has(key) && map.size >= maxSize) {
+      for (const [entryKey, entry] of map) {
+        if (nowMs >= entry.expiresAtMs) {
+          map.delete(entryKey);
+        }
+      }
+
+      if (map.size >= maxSize) {
+        const oldestKey: string | undefined = map.oldestKey();
+        if (oldestKey !== undefined) {
+          map.delete(oldestKey);
+        }
+      }
+    }
+
+    map.set(key, value);
+  }
+
+  private cacheDecryptedSecret(
+    secret: MonitorSecret,
+    nowMs: number,
+    expiresAtMs: number,
+  ): string | null {
+    const projectId: string | undefined = secret.projectId?.toString();
+    const secretId: string | undefined = secret.id?.toString();
+
+    if (!projectId || !secretId) {
+      return null;
+    }
+
+    const secretKey: string = `${projectId}:${secretId}`;
+    this.setBoundedCache(
+      this.decryptedSecretCache,
+      secretKey,
+      { secret, expiresAtMs },
+      MAX_DECRYPTED_SECRET_CACHE_ENTRIES,
+      nowMs,
+    );
+
+    return secretKey;
+  }
+
+  private getCachedDecryptedSecret(
+    secretKey: string,
+    nowMs: number,
+  ): MonitorSecret | null {
+    const entry: CachedDecryptedSecret | undefined =
+      this.decryptedSecretCache.get(secretKey);
+
+    if (!entry) {
+      return null;
+    }
+
+    if (nowMs >= entry.expiresAtMs) {
+      this.decryptedSecretCache.delete(secretKey);
+      return null;
+    }
+
+    return entry.secret;
+  }
+
+  private getCachedSecretKeys(
+    cache: Map<string, CachedSecretKeys>,
+    key: string,
+    nowMs: number,
+  ): Array<string> | null {
+    const entry: CachedSecretKeys | undefined = cache.get(key);
+
+    if (!entry) {
+      return null;
+    }
+
+    if (nowMs >= entry.expiresAtMs) {
+      cache.delete(key);
+      return null;
+    }
+
+    for (const secretKey of entry.secretKeys) {
+      if (!this.getCachedDecryptedSecret(secretKey, nowMs)) {
+        cache.delete(key);
+        return null;
+      }
+    }
+
+    return entry.secretKeys;
+  }
+
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<MonitorSecret>,
+    createdItem: MonitorSecret,
+  ): Promise<MonitorSecret> {
+    const projectId: string | undefined =
+      createdItem.projectId?.toString() ||
+      onCreate.createBy.props.tenantId?.toString() ||
+      onCreate.createBy.data.projectId?.toString();
+
+    this.invalidateSecretCacheForProject(projectId);
+
+    return createdItem;
+  }
+
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<MonitorSecret>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<MonitorSecret>> {
+    const tenantId: string | undefined =
+      onUpdate.updateBy.props.tenantId?.toString();
+
+    if (tenantId) {
+      this.invalidateSecretCacheForProject(tenantId);
+    } else if (updatedItemIds.length > 0) {
+      this.invalidateSecretCacheBySecretIds(updatedItemIds);
+    } else {
+      this.clearSecretCache();
+    }
+
+    return onUpdate;
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<MonitorSecret>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<MonitorSecret>> {
+    const tenantId: string | undefined =
+      onDelete.deleteBy.props.tenantId?.toString();
+
+    if (tenantId) {
+      this.invalidateSecretCacheForProject(tenantId);
+    } else if (itemIdsBeforeDelete.length > 0) {
+      this.invalidateSecretCacheBySecretIds(itemIdsBeforeDelete);
+    } else {
+      this.clearSecretCache();
+    }
+
+    return onDelete;
   }
 
   /*
@@ -299,7 +559,6 @@ export class Service extends ProjectReferencesService<MonitorSecret> {
     });
 
     const grantees: Array<MonitorSecretGrantee> = [];
-    const monitorIds: Array<ObjectID> = [];
     const projectIds: Map<string, ObjectID> = new Map();
     const labelIds: Map<string, ObjectID> = new Map();
 
@@ -307,8 +566,6 @@ export class Service extends ProjectReferencesService<MonitorSecret> {
       if (!monitor.id || !monitor.projectId) {
         continue;
       }
-
-      monitorIds.push(monitor.id);
 
       const monitorLabelIds: Array<string> = [];
 
@@ -332,57 +589,279 @@ export class Service extends ProjectReferencesService<MonitorSecret> {
       return secretsByMonitorId;
     }
 
-    const projectIdList: Array<ObjectID> = Array.from(projectIds.values());
+    const nowMs: number = Date.now();
+    const expiresAtMs: number = nowMs + MONITOR_SECRET_CACHE_TTL_MS;
 
-    /*
-     * One query per mode, and each secret has exactly one mode, so a secret
-     * comes back at most once. Each query asks only for the list its mode
-     * reads, and filters on it, so a secret attached to thousands of monitors
-     * brings back only the ones in this batch.
-     */
-    const queries: Array<Promise<Array<MonitorSecret>>> = [
-      this.findSecretsForAccess({
-        projectIds: projectIdList,
-        access: MonitorSecretAccess.AllMonitors,
-      }),
-      this.findSecretsForAccess({
-        projectIds: projectIdList,
-        access: MonitorSecretAccess.SpecificMonitors,
-        list: "monitors",
-        listIds: monitorIds,
-      }),
-    ];
+    // Identify cache misses for each access mode so warm batches skip DB queries.
+    const missingAllProjectIds: Map<string, ObjectID> = new Map();
+    const missingSpecificProjectIds: Map<string, ObjectID> = new Map();
+    const missingSpecificMonitorIds: Map<string, ObjectID> = new Map();
+    const missingSpecificKeys: Array<string> = [];
+    const missingLabelProjectIds: Map<string, ObjectID> = new Map();
+    const missingLabelIds: Map<string, ObjectID> = new Map();
+    const missingLabelKeys: Array<string> = [];
+    const seenMissingLabelKeys: Set<string> = new Set();
 
-    if (labelIds.size > 0) {
-      queries.push(
-        this.findSecretsForAccess({
-          projectIds: projectIdList,
-          access: MonitorSecretAccess.MonitorsWithLabels,
-          list: "labels",
-          listIds: Array.from(labelIds.values()),
-        }),
-      );
+    for (const [projectIdStr, projectIdObj] of projectIds.entries()) {
+      if (
+        !this.getCachedSecretKeys(this.allMonitorsCache, projectIdStr, nowMs)
+      ) {
+        missingAllProjectIds.set(projectIdStr, projectIdObj);
+      }
     }
 
-    const secrets: Array<MonitorSecret> = (await Promise.all(queries)).flat();
-
     for (const grantee of grantees) {
-      const usable: Array<MonitorSecret> = secrets.filter(
-        (secret: MonitorSecret): boolean => {
-          return MonitorSecretAccessUtil.canMonitorUseSecret({
-            secret: {
-              projectId: secret.projectId?.toString(),
-              monitorAccess: secret.monitorAccess,
-              monitorIds: this.getIds(secret.monitors),
-              labelIds: this.getIds(secret.labels),
-            },
-            monitor: grantee,
-          });
-        },
+      const projectIdStr: string = grantee.projectId!;
+      const monitorIdStr: string = grantee.monitorId!;
+      const specificKey: string = `${projectIdStr}:${monitorIdStr}`;
+
+      if (
+        !this.getCachedSecretKeys(this.specificMonitorCache, specificKey, nowMs)
+      ) {
+        missingSpecificKeys.push(specificKey);
+        missingSpecificProjectIds.set(
+          projectIdStr,
+          projectIds.get(projectIdStr)!,
+        );
+        missingSpecificMonitorIds.set(monitorIdStr, new ObjectID(monitorIdStr));
+      }
+
+      for (const labelIdStr of grantee.labelIds) {
+        const labelKey: string = `${projectIdStr}:${labelIdStr}`;
+        if (
+          !seenMissingLabelKeys.has(labelKey) &&
+          !this.getCachedSecretKeys(this.labelCache, labelKey, nowMs)
+        ) {
+          seenMissingLabelKeys.add(labelKey);
+          missingLabelKeys.push(labelKey);
+          missingLabelProjectIds.set(
+            projectIdStr,
+            projectIds.get(projectIdStr)!,
+          );
+          missingLabelIds.set(labelIdStr, labelIds.get(labelIdStr)!);
+        }
+      }
+    }
+
+    /*
+     * One query per access mode (only for uncached keys), paginated so a
+     * multi-tenant global-probe batch never silently truncates at
+     * LIMIT_PER_PROJECT (#11745).
+     */
+    const allQueryPromise: Promise<Array<MonitorSecret>> =
+      missingAllProjectIds.size > 0
+        ? this.findSecretsForAccess({
+            projectIds: Array.from(missingAllProjectIds.values()),
+            access: MonitorSecretAccess.AllMonitors,
+          })
+        : Promise.resolve([]);
+
+    const specificQueryPromise: Promise<Array<MonitorSecret>> =
+      missingSpecificMonitorIds.size > 0
+        ? this.findSecretsForAccess({
+            projectIds: Array.from(missingSpecificProjectIds.values()),
+            access: MonitorSecretAccess.SpecificMonitors,
+            list: "monitors",
+            listIds: Array.from(missingSpecificMonitorIds.values()),
+          })
+        : Promise.resolve([]);
+
+    const labelQueryPromise: Promise<Array<MonitorSecret>> =
+      missingLabelIds.size > 0
+        ? this.findSecretsForAccess({
+            projectIds: Array.from(missingLabelProjectIds.values()),
+            access: MonitorSecretAccess.MonitorsWithLabels,
+            list: "labels",
+            listIds: Array.from(missingLabelIds.values()),
+          })
+        : Promise.resolve([]);
+
+    const [fetchedAllSecrets, fetchedSpecificSecrets, fetchedLabelSecrets]: [
+      Array<MonitorSecret>,
+      Array<MonitorSecret>,
+      Array<MonitorSecret>,
+    ] = await Promise.all([
+      allQueryPromise,
+      specificQueryPromise,
+      labelQueryPromise,
+    ]);
+
+    // Index fetched rows in O(S) and populate caches.
+    if (missingAllProjectIds.size > 0) {
+      const allByProject: Map<string, Array<string>> = new Map();
+
+      for (const projectIdStr of missingAllProjectIds.keys()) {
+        allByProject.set(projectIdStr, []);
+      }
+
+      for (const secret of fetchedAllSecrets) {
+        if (secret.monitorAccess !== MonitorSecretAccess.AllMonitors) {
+          continue;
+        }
+        const projectIdStr: string | undefined = secret.projectId?.toString();
+        if (!projectIdStr || !allByProject.has(projectIdStr)) {
+          continue;
+        }
+        const secretKey: string | null = this.cacheDecryptedSecret(
+          secret,
+          nowMs,
+          expiresAtMs,
+        );
+        if (secretKey) {
+          allByProject.get(projectIdStr)!.push(secretKey);
+        }
+      }
+
+      for (const [projectIdStr, secretKeys] of allByProject.entries()) {
+        this.setBoundedCache(
+          this.allMonitorsCache,
+          projectIdStr,
+          { secretKeys, expiresAtMs },
+          MAX_ACCESS_INDEX_CACHE_ENTRIES,
+          nowMs,
+        );
+      }
+    }
+
+    if (missingSpecificKeys.length > 0) {
+      const specificByKey: Map<string, Array<string>> = new Map();
+
+      for (const specificKey of missingSpecificKeys) {
+        specificByKey.set(specificKey, []);
+      }
+
+      for (const secret of fetchedSpecificSecrets) {
+        if (secret.monitorAccess !== MonitorSecretAccess.SpecificMonitors) {
+          continue;
+        }
+        const projectIdStr: string | undefined = secret.projectId?.toString();
+        if (!projectIdStr) {
+          continue;
+        }
+        const secretKey: string | null = this.cacheDecryptedSecret(
+          secret,
+          nowMs,
+          expiresAtMs,
+        );
+        if (!secretKey) {
+          continue;
+        }
+        for (const monitorIdStr of this.getIds(secret.monitors)) {
+          const bucket: Array<string> | undefined = specificByKey.get(
+            `${projectIdStr}:${monitorIdStr}`,
+          );
+          if (bucket) {
+            bucket.push(secretKey);
+          }
+        }
+      }
+
+      for (const [specificKey, secretKeys] of specificByKey.entries()) {
+        this.setBoundedCache(
+          this.specificMonitorCache,
+          specificKey,
+          { secretKeys, expiresAtMs },
+          MAX_ACCESS_INDEX_CACHE_ENTRIES,
+          nowMs,
+        );
+      }
+    }
+
+    if (missingLabelKeys.length > 0) {
+      const labelByKey: Map<string, Array<string>> = new Map();
+
+      for (const labelKey of missingLabelKeys) {
+        labelByKey.set(labelKey, []);
+      }
+
+      for (const secret of fetchedLabelSecrets) {
+        if (secret.monitorAccess !== MonitorSecretAccess.MonitorsWithLabels) {
+          continue;
+        }
+        const projectIdStr: string | undefined = secret.projectId?.toString();
+        if (!projectIdStr) {
+          continue;
+        }
+        const secretKey: string | null = this.cacheDecryptedSecret(
+          secret,
+          nowMs,
+          expiresAtMs,
+        );
+        if (!secretKey) {
+          continue;
+        }
+        for (const labelIdStr of this.getIds(secret.labels)) {
+          const bucket: Array<string> | undefined = labelByKey.get(
+            `${projectIdStr}:${labelIdStr}`,
+          );
+          if (bucket) {
+            bucket.push(secretKey);
+          }
+        }
+      }
+
+      for (const [labelKey, secretKeys] of labelByKey.entries()) {
+        this.setBoundedCache(
+          this.labelCache,
+          labelKey,
+          { secretKeys, expiresAtMs },
+          MAX_ACCESS_INDEX_CACHE_ENTRIES,
+          nowMs,
+        );
+      }
+    }
+
+    // Resolve each grantee in O(1) map lookups instead of O(grantees * secrets).
+    for (const grantee of grantees) {
+      const projectIdStr: string = grantee.projectId!;
+      const monitorIdStr: string = grantee.monitorId!;
+      const seenSecretKeys: Set<string> = new Set();
+      const usable: Array<MonitorSecret> = [];
+
+      const collectFromKeys: (keys: Array<string> | null) => void = (
+        keys: Array<string> | null,
+      ): void => {
+        if (!keys) {
+          return;
+        }
+        for (const secretKey of keys) {
+          if (seenSecretKeys.has(secretKey)) {
+            continue;
+          }
+          const secret: MonitorSecret | null = this.getCachedDecryptedSecret(
+            secretKey,
+            nowMs,
+          );
+          if (secret && secret.projectId?.toString() === projectIdStr) {
+            seenSecretKeys.add(secretKey);
+            usable.push(secret);
+          }
+        }
+      };
+
+      collectFromKeys(
+        this.getCachedSecretKeys(this.allMonitorsCache, projectIdStr, nowMs),
+      );
+      collectFromKeys(
+        this.getCachedSecretKeys(
+          this.specificMonitorCache,
+          `${projectIdStr}:${monitorIdStr}`,
+          nowMs,
+        ),
       );
 
+      for (const labelIdStr of grantee.labelIds) {
+        collectFromKeys(
+          this.getCachedSecretKeys(
+            this.labelCache,
+            `${projectIdStr}:${labelIdStr}`,
+            nowMs,
+          ),
+        );
+      }
+
       if (usable.length > 0) {
-        secretsByMonitorId.set(grantee.monitorId!, this.sortByName(usable));
+        secretsByMonitorId.set(monitorIdStr, this.sortByName(usable));
       }
     }
 
@@ -399,28 +878,77 @@ export class Service extends ProjectReferencesService<MonitorSecret> {
   public async getSecretsForUnsavedMonitor(data: {
     projectId: ObjectID;
   }): Promise<Array<MonitorSecret>> {
+    const projectIdStr: string = data.projectId.toString();
+    const nowMs: number = Date.now();
+    const cachedKeys: Array<string> | null = this.getCachedSecretKeys(
+      this.allMonitorsCache,
+      projectIdStr,
+      nowMs,
+    );
+
+    if (cachedKeys !== null) {
+      const cachedSecrets: Array<MonitorSecret> = [];
+      for (const secretKey of cachedKeys) {
+        const secret: MonitorSecret | null = this.getCachedDecryptedSecret(
+          secretKey,
+          nowMs,
+        );
+        if (secret && secret.projectId?.toString() === projectIdStr) {
+          cachedSecrets.push(secret);
+        }
+      }
+
+      return this.sortByName(cachedSecrets);
+    }
+
     const secrets: Array<MonitorSecret> = await this.findSecretsForAccess({
       projectIds: [data.projectId],
       access: MonitorSecretAccess.AllMonitors,
     });
 
-    return this.sortByName(
-      secrets.filter((secret: MonitorSecret): boolean => {
-        return MonitorSecretAccessUtil.canMonitorUseSecret({
-          secret: {
-            projectId: secret.projectId?.toString(),
-            monitorAccess: secret.monitorAccess,
-            monitorIds: [],
-            labelIds: [],
-          },
-          monitor: {
-            monitorId: undefined,
-            projectId: data.projectId.toString(),
-            labelIds: [],
-          },
-        });
-      }),
+    const expiresAtMs: number = nowMs + MONITOR_SECRET_CACHE_TTL_MS;
+    const matchedSecrets: Array<MonitorSecret> = [];
+    const secretKeys: Array<string> = [];
+
+    for (const secret of secrets) {
+      const allowed: boolean = MonitorSecretAccessUtil.canMonitorUseSecret({
+        secret: {
+          projectId: secret.projectId?.toString(),
+          monitorAccess: secret.monitorAccess,
+          monitorIds: [],
+          labelIds: [],
+        },
+        monitor: {
+          monitorId: undefined,
+          projectId: projectIdStr,
+          labelIds: [],
+        },
+      });
+
+      if (!allowed) {
+        continue;
+      }
+
+      matchedSecrets.push(secret);
+      const secretKey: string | null = this.cacheDecryptedSecret(
+        secret,
+        nowMs,
+        expiresAtMs,
+      );
+      if (secretKey) {
+        secretKeys.push(secretKey);
+      }
+    }
+
+    this.setBoundedCache(
+      this.allMonitorsCache,
+      projectIdStr,
+      { secretKeys, expiresAtMs },
+      MAX_ACCESS_INDEX_CACHE_ENTRIES,
+      nowMs,
     );
+
+    return this.sortByName(matchedSecrets);
   }
 
   private async findSecretsForAccess(data: {
@@ -452,15 +980,49 @@ export class Service extends ProjectReferencesService<MonitorSecret> {
       };
     }
 
-    return await this.findBy({
-      query: query,
-      select: select,
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
+    const results: Array<MonitorSecret> = [];
+    const seenIds: Set<string> = new Set();
+    let skip: number = 0;
+
+    /*
+     * Paginate when a multi-tenant batch returns a full LIMIT_PER_PROJECT page
+     * so global-probe batches spanning many projects never silently truncate.
+     */
+    while (true) {
+      const page: Array<MonitorSecret> = await this.findBy({
+        query: query,
+        select: select,
+        limit: LIMIT_PER_PROJECT,
+        skip: skip,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      let addedThisPage: number = 0;
+
+      for (const secret of page) {
+        const idStr: string | undefined = secret.id?.toString();
+
+        if (idStr) {
+          if (seenIds.has(idStr)) {
+            continue;
+          }
+          seenIds.add(idStr);
+        }
+
+        results.push(secret);
+        addedThisPage++;
+      }
+
+      if (page.length < LIMIT_PER_PROJECT || addedThisPage === 0) {
+        break;
+      }
+
+      skip += page.length;
+    }
+
+    return results;
   }
 
   /*

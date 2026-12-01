@@ -1,15 +1,23 @@
 import NavBarCategoryToggle from "./NavBarCategoryToggle";
 import NavBarItem from "./NavBarItem";
 import type { MoreMenuItem, NavItem } from "./NavBar";
+import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
+import Icon from "../Icon/Icon";
+import IconProp from "../../../Types/Icon/IconProp";
+import { MAX_PINNED_PRODUCTS } from "../../../Types/Product/ProductPins";
 import {
   CategoryFolds,
+  categoryHasHubs,
   DEFAULT_HIDDEN_PRODUCTS_TITLE,
   getCategoryHeading,
+  getHubTitle,
   getItemTitle,
   getMenuItemsWithHidden,
   groupItemsByCategory,
+  groupItemsByHub,
   isMoreMenuItemActive,
   MenuCategory,
+  MenuHub,
   MenuWordLookup,
   useCategoryFolds,
 } from "./NavBarMenuCatalog";
@@ -40,6 +48,9 @@ export const RECENT_PRODUCTS_SHOWN_ON_PHONE: number = 4;
 export const MOBILE_MENU_RECENT_TEST_ID: string = "navbar-mobile-recent";
 
 export const MOBILE_MENU_PINNED_TEST_ID: string = "navbar-mobile-pinned";
+
+// The data-testid of a mobile product row's pin toggle.
+export const MOBILE_PRODUCT_PIN_BUTTON_TEST_ID: string = "navbar-mobile-pin";
 
 export interface ComponentProps {
   // Home and any other top-level entries, listed first.
@@ -73,6 +84,10 @@ export interface ComponentProps {
    */
   pinnedItems?: Array<MoreMenuItem> | undefined;
   pinnedLabel?: string | undefined;
+  // Pin or unpin a product directly from the mobile menu (#11666).
+  onTogglePin?: ((item: MoreMenuItem) => void) | undefined;
+  // Whether another product can be pinned; an unpinned row's pin is locked when false.
+  canPinMore?: boolean | undefined;
   // Following a link closes the menu.
   onNavigate: () => void;
 }
@@ -105,10 +120,12 @@ const slug: (title: string) => string = (title: string): string => {
 const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const hiddenTitle: string =
+    props.hiddenTitle || DEFAULT_HIDDEN_PRODUCTS_TITLE;
   const menuItems: Array<MoreMenuItem> = getMenuItemsWithHidden({
     items: props.moreMenuItems,
     hiddenItems: props.hiddenItems,
-    hiddenTitle: props.hiddenTitle || DEFAULT_HIDDEN_PRODUCTS_TITLE,
+    hiddenTitle: hiddenTitle,
   });
   const folds: CategoryFolds = useCategoryFolds(
     menuItems,
@@ -121,6 +138,13 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
   };
   const translator: Translator = useTranslator();
   const pinnedItems: Array<MoreMenuItem> = props.pinnedItems || [];
+  const pinnedKeys: Array<string> = pinnedItems
+    .map((item: MoreMenuItem): string => {
+      return item.key || "";
+    })
+    .filter((key: string): boolean => {
+      return key.length > 0;
+    });
   const pinnedRoutes: Array<string> = pinnedItems.map(
     (item: MoreMenuItem): string => {
       return item.route.toString();
@@ -156,31 +180,93 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
   const pinnedHeadingId: string = `${idPrefix}-pinned`;
   const pinnedLabel: string = props.pinnedLabel || "Pinned";
 
+  const renderPinButton: (item: MoreMenuItem) => ReactElement | null = (
+    item: MoreMenuItem,
+  ): ReactElement | null => {
+    if (!props.onTogglePin || !item.key) {
+      return null;
+    }
+
+    const title: string = getItemTitle(item, lookUp);
+    const isPinned: boolean = pinnedKeys.includes(item.key);
+    const isPinLocked: boolean = !isPinned && props.canPinMore === false;
+    const actionLabel: string = translator.translateTemplate(
+      isPinned ? "Unpin {{product}}" : "Pin {{product}}",
+      { product: title },
+    );
+    const tooltipText: string = isPinLocked
+      ? translator.translatePlural(
+          {
+            one: "You can pin up to {{count}} product. Unpin one first.",
+            other: "You can pin up to {{count}} products. Unpin one first.",
+          },
+          MAX_PINNED_PRODUCTS,
+        )
+      : actionLabel;
+
+    return (
+      <button
+        type="button"
+        data-testid={MOBILE_PRODUCT_PIN_BUTTON_TEST_ID}
+        aria-pressed={isPinned}
+        aria-label={actionLabel}
+        title={tooltipText}
+        disabled={isPinLocked}
+        onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+          event.stopPropagation();
+          props.onTogglePin?.(item);
+        }}
+        className={`flex flex-shrink-0 items-center justify-center rounded-md p-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+          isPinned ? "text-indigo-600" : "text-gray-400"
+        } ${getHandDrawnButtonStateClassName({
+          isLocked: isPinLocked,
+          hoverClassName: isPinned
+            ? "hover:bg-gray-100"
+            : "hover:bg-gray-100 hover:text-gray-700",
+        })}`}
+      >
+        <Icon icon={IconProp.Pin} className="h-4 w-4" />
+      </button>
+    );
+  };
+
   const row: (
     item: NavItem | MoreMenuItem,
     id: string,
     exact: boolean,
     trailing?: ReactNode,
+    pinButton?: ReactNode,
   ) => ReactElement = (
     item: NavItem | MoreMenuItem,
     id: string,
     exact: boolean,
     trailing?: ReactNode,
+    pinButton?: ReactNode,
   ): ReactElement => {
     return (
-      <div key={id} className="block w-full">
-        <NavBarItem
-          id={id}
-          title={item.title}
-          isTitleTranslated={item.isTitleTranslated}
-          icon={item.icon}
-          exact={exact}
-          route={item.route}
-          activeRoute={item.activeRoute}
-          onClick={props.onNavigate}
-          isRenderedOnMobile={true}
-          trailing={trailing}
-        />
+      <div
+        key={id}
+        className={
+          pinButton
+            ? "flex w-full items-center justify-between gap-1"
+            : "block w-full"
+        }
+      >
+        <div className={pinButton ? "min-w-0 flex-1" : "block w-full"}>
+          <NavBarItem
+            id={id}
+            title={item.title}
+            isTitleTranslated={item.isTitleTranslated}
+            icon={item.icon}
+            exact={exact}
+            route={item.route}
+            activeRoute={item.activeRoute}
+            onClick={props.onNavigate}
+            isRenderedOnMobile={true}
+            trailing={trailing}
+          />
+        </div>
+        {pinButton}
       </div>
     );
   };
@@ -222,7 +308,13 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
   const productRow: (item: MoreMenuItem) => ReactElement = (
     item: MoreMenuItem,
   ): ReactElement => {
-    return row(item, `more-${slug(item.title)}`, false, productMarks(item));
+    return row(
+      item,
+      `more-${slug(item.title)}`,
+      false,
+      productMarks(item),
+      renderPinButton(item),
+    );
   };
 
   const categories: Array<MenuCategory> = groupItemsByCategory(menuItems);
@@ -254,6 +346,7 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
               `pinned-${item.key || slug(item.title)}`,
               false,
               productMarks(item),
+              renderPinButton(item),
             );
           })}
         </div>
@@ -275,7 +368,13 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
               : translateString(recentLabel) || recentLabel}
           </p>
           {recentProducts.map((item: MoreMenuItem): ReactElement => {
-            return row(item, `recent-${slug(item.title)}`, false);
+            return row(
+              item,
+              `recent-${slug(item.title)}`,
+              false,
+              undefined,
+              renderPinButton(item),
+            );
           })}
         </div>
       )}
@@ -317,13 +416,43 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
                 {isOpen && (
                   /*
                    * A category's products are indented under its row, on a
-                   * guide line, so they do not read as more categories.
+                   * guide line, so they do not read as more categories. When
+                   * a non-hidden category carries hub metadata, group its
+                   * products under their hub headings.
                    */
                   <div
                     id={bodyId}
                     className="ml-5 mt-1 space-y-1 border-l border-gray-100 pl-1"
                   >
-                    {category.items.map(productRow)}
+                    {category.title !== hiddenTitle &&
+                    categoryHasHubs(category.items) ? (
+                      <>
+                        {groupItemsByHub(category.items).map(
+                          (hubGroup: MenuHub): ReactElement => {
+                            return (
+                              <div
+                                key={hubGroup.hub.id}
+                                data-testid="navbar-mobile-hub-group"
+                                data-hub-id={hubGroup.hub.id}
+                                className="pt-1.5 first:pt-0"
+                              >
+                                <p className="px-3 pb-0.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                                  {getHubTitle(hubGroup.hub, lookUp)}
+                                </p>
+                                {hubGroup.items.map(productRow)}
+                              </div>
+                            );
+                          },
+                        )}
+                        {category.items
+                          .filter((item: MoreMenuItem): boolean => {
+                            return !item.hub;
+                          })
+                          .map(productRow)}
+                      </>
+                    ) : (
+                      category.items.map(productRow)
+                    )}
                   </div>
                 )}
               </div>

@@ -395,6 +395,11 @@ async function handleApi(method, options) {
     return new HTTPResponse(200, { hosts: [], isTruncated: false }, {});
   }
 
+  // Fleet baseline alerts coverage check (#11672): no fleet monitors exist yet.
+  if (method === "POST" && url.endsWith("/monitor/recommendation-coverage")) {
+    return new HTTPResponse(200, { covered: {} }, {});
+  }
+
   fixture.unhandled.push({ kind: "api", method, url });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }

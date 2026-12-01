@@ -14,6 +14,7 @@ import {
   MAINTENANCE_STATES,
   PRODUCT_NAMES,
   PROSE,
+  PROSE_LABELS,
   RULES_AND_SETTINGS,
   SCHEDULED_MAINTENANCE_NAV_GROUP,
   SCHEDULED_MAINTENANCE_PAGES,
@@ -187,6 +188,7 @@ function accountedFor(page: string, span: string): boolean {
     isCodeSpan(span) ||
     listed(KEPT_AS_WRITTEN, page).includes(span) ||
     listed(PROSE, page).includes(span) ||
+    listed(PROSE_LABELS, page).includes(span) ||
     WORKFLOW_COMPONENTS.includes(span)
   );
 }
@@ -521,6 +523,7 @@ describe("the lists this test keeps", () => {
       const stale: Array<string> = [
         ...listed(KEPT_AS_WRITTEN, page),
         ...listed(PROSE, page),
+        ...listed(PROSE_LABELS, page),
       ].filter((span: string): boolean => {
         return !english.includes(span);
       });
@@ -542,6 +545,7 @@ describe("the lists this test keeps", () => {
       const all: Array<string> = [
         ...listed(KEPT_AS_WRITTEN, page),
         ...listed(PROSE, page),
+        ...listed(PROSE_LABELS, page),
       ];
 
       expect({ page, twice: all.length - new Set(all).size }).toEqual({
@@ -555,6 +559,15 @@ describe("the lists this test keeps", () => {
           return isActionLabel(span);
         }),
       }).toEqual({ page, labels: [] });
+
+      expect({
+        page,
+        nonLabels: listed(PROSE_LABELS, page).filter(
+          (span: string): boolean => {
+            return !isActionLabel(span);
+          },
+        ),
+      }).toEqual({ page, nonLabels: [] });
     }
   });
 });

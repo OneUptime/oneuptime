@@ -140,6 +140,8 @@ Quand aucun critère qui change le statut ne correspond, un moniteur qu'un crit�
 
 **Évaluer ce critère uniquement certains jours et à certaines heures** définit les jours, **Heure de début** et **Heure de fin**, ainsi que **Fuseau horaire**, qui part du vôtre. En dehors de ces heures, le critère est ignoré comme un critère désactivé : il ne correspond à rien, donc ce qu'il a ouvert se résout, et le journal d'évaluation indique qu'il était hors de ses heures. Les heures se lisent sur l'horloge de ce fuseau horaire, donc 08:00 reste 08:00 après le changement d'heure, et des heures qui finissent plus tôt qu'elles ne commencent courent jusqu'au lendemain matin.
 
+Les heures actives écrites avec l'API, Terraform ou le serveur MCP tombent les jours qu'elles nomment : les `startTime` et `endTime` de chaque plage hebdomadaire doivent tomber sur ses `startDay` et `endDay` dans le `activeHoursTimezone` du critère, sinon l'écriture est refusée avec un `400` qui nomme le critère et la plage et donne une heure du jour nommé à envoyer. Un jour omis est déduit de son heure. La mise à niveau de OneUptime a déplacé chaque plage enregistrée dont les heures tombaient sur un autre jour que celui qu'elle nommait, et ne tombaient sur ce jour dans aucun fuseau horaire, vers le jour qu'elle nomme, à la même heure de la journée, et l'a indiqué dans le fil d'activité du moniteur. Une plage qu'un fuseau horaire pouvait expliquer a été laissée telle quelle, et le critère est évalué comme avant : le critère affiche **Heures actives à vérifier** à côté de ses heures, et ses paramètres indiquent comment la plage a été enregistrée. Choisissez les jours voulus, puis enregistrez le moniteur.
+
 ## Quand les incidents et les alertes s'ouvrent et se ferment
 
 Un critère qui déclare des incidents en ouvre un quand il correspond. Une fois le moniteur rétabli, l'incident se ferme de lui-même si le critère le prévoit.
@@ -182,7 +184,12 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | **Règles d'astreinte** | Les règles d'astreinte qui lui correspondent. Pour une règle qui porte sur le propriétaire d'une alerte, la ligne dit quel propriétaire la fait correspondre. |
 | **Politique d'astreinte** | Chaque politique que ces règles déclenchent : qui sa première règle d'escalade atteint en ce moment et par quel moyen, et qui elle n'atteint pas, et pourquoi. |
 | **Pages de statut** | Les pages de statut qui l'affichent, chacune avec le groupe de moniteurs par lequel elle affiche le moniteur. |
+| **Canaux de messagerie** | Les règles de notification Slack, Microsoft Teams et Mattermost correspondantes qui publient lors des changements de statut, incidents ou alertes. |
+| **Règle de regroupement** | La règle de regroupement d'alertes ou d'incidents qui correspond et les politiques d'astreinte d'épisode vers lesquelles elle achemine. |
 | **Règle d'incident** | Pour une alerte : la règle d'incident des alertes qui en déclare un incident, aussitôt ou une fois que l'alerte est restée ouverte, et cet incident, décrit comme tout incident. |
+| **Flux de travail** | Les flux de travail activés déclenchés lorsque ce moniteur met à jour son statut ou ouvre un incident ou une alerte publique. |
+| **Dépendances** | Les moniteurs en amont dont dépend ce moniteur, en indiquant quand l'un supprime actuellement les alertes. |
+| **Maintenance** | Les fenêtres de maintenance planifiée en cours ou à venir qui couvrent ce moniteur. |
 
 ### Ce qui empêche de prévenir
 
@@ -193,6 +200,8 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | Le moniteur ouvre des alertes, et seuls les incidents ont des règles d'astreinte. | **Configurer les alertes d'astreinte** |
 | Une politique d'astreinte n'a aucune règle d'escalade. | **Ouvrir la politique d'astreinte** |
 | Une politique d'astreinte n'atteint personne en ce moment. | **Ouvrir la politique d'astreinte** |
+| Une politique d'astreinte n'atteint personne en ce moment à un niveau d'escalade ultérieur. | **Ouvrir la politique d'astreinte** |
+| Une politique d'astreinte a la répétition activée avec 0 répétition, elle s'arrête donc après un passage. | **Ouvrir la politique d'astreinte** |
 | Une personne qu'une politique alerte est injoignable : elle s'est désinscrite, n'a aucune méthode vérifiée, ou n'a aucune règle pour la gravité dans un projet sans solution de repli. | **Ouvrir la disponibilité** |
 | Les SMS, les appels, WhatsApp ou Telegram sont désactivés dans le projet. | **Ouvrir les canaux de notification** |
 | Le projet n'a plus de solde pour les SMS et les appels (OneUptime Cloud). | **Ouvrir la facturation** |
@@ -265,7 +274,7 @@ L'éditeur affiche chaque critère déplié. Cliquez sur l'en-tête d'un critèr
 
 ### Enregistrer les critères
 
-Cliquez sur **Enregistrer les modifications**. La vérification suivante est jugée selon les nouveaux critères.
+Cliquez sur **Enregistrer les modifications**. La vérification suivante est jugée selon les nouveaux critères. Un incident ou une alerte ouverts dont vous avez supprimé les critères sont résolus à l'enregistrement s'ils étaient configurés pour se résoudre automatiquement, car plus rien ne pourrait les résoudre ensuite : leur chronologie indique pourquoi.
 
 ### Tester le moniteur
 
@@ -352,7 +361,7 @@ Le critère de l'alerte ne change aucun statut : il ne retient donc pas le monit
 :::
 
 :::details L'incident reste ouvert après le rétablissement du moniteur
-Ouvrez le critère de l'incident et dépliez **Plus de champs** dans son incident : **Résoudre automatiquement l'incident** doit être activé. Un incident issu d'un critère que vous avez supprimé depuis n'est pas résolu par le moniteur : résolvez-le à la main.
+Ouvrez le critère de l'incident et dépliez **Plus de champs** dans son incident : **Résoudre automatiquement l'incident** doit être activé. Supprimer le critère d'un incident, ou synchroniser un modèle qui ne l'a plus, résout l'incident s'il était configuré pour se résoudre automatiquement, tout comme retirer l'incident d'un critère que vous gardez, par l'API, Terraform ou la synchronisation d'un modèle. Celui resté ouvert par un tel changement dans une version antérieure de OneUptime, ou qui doit être résolu à la main, vous le résolvez vous-même.
 :::
 
 :::details Le bouton de suppression de Hors ligne est verrouillé

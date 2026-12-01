@@ -67,6 +67,14 @@ export interface TargetTlsOptions {
   rejectUnauthorized?: boolean | undefined;
   // The certificates (PEM) the target's chain must end at, and no others.
   ca?: string | Array<string> | undefined;
+  /*
+   * A client certificate (PEM) and its private key, both or neither, that
+   * the request signs in to its target with (mutual TLS): a CrowdSec machine
+   * that signs in with a certificate (#11517). Shown to the target alone,
+   * inside a proxy's tunnel too - never to the proxy.
+   */
+  cert?: string | undefined;
+  key?: string | undefined;
 }
 
 /*
@@ -451,6 +459,12 @@ export default class OutboundProxyAgents {
       (Array.isArray(tls.ca) ? tls.ca.length > 0 : tls.ca.trim() !== "")
     ) {
       options.ca = tls.ca;
+    }
+
+    // A client certificate goes with its key, or not at all.
+    if (tls?.cert && tls.cert.trim() && tls.key && tls.key.trim()) {
+      options.cert = tls.cert;
+      options.key = tls.key;
     }
 
     return options;

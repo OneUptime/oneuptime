@@ -73,8 +73,10 @@ import {
 } from "Common/Types/Form/FormFileAnswer";
 import {
   FORM_ALERT_PERMISSION_MESSAGE,
+  FORM_INCIDENT_PERMISSION_MESSAGE,
   FORM_NETWORK_NOT_ALLOWED_MESSAGE,
   FORM_NOT_AVAILABLE_MESSAGE,
+  FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE,
 } from "Common/Server/Services/FormService";
 import slugify from "Common/Server/Types/MarkdownSlugify";
 import {
@@ -201,12 +203,14 @@ const ACCOUNTS_ENGLISH_LOCALE_FILE: string = path.join(
 const OVERVIEW_PAGE: string = "forms/index";
 const BUILDING_PAGE: string = "forms/building";
 const ON_SUBMIT_PAGE: string = "forms/on-submit";
+const FOLLOW_UPS_PAGE: string = "forms/follow-ups";
 const SHARING_PAGE: string = "forms/sharing-and-security";
 
 const FORMS_PAGES: ReadonlyArray<string> = [
   OVERVIEW_PAGE,
   BUILDING_PAGE,
   ON_SUBMIT_PAGE,
+  FOLLOW_UPS_PAGE,
   SHARING_PAGE,
 ];
 
@@ -215,6 +219,10 @@ const NAV_LINKS: ReadonlyArray<NavLink> = [
   { title: "Forms Overview", url: `/docs/${OVERVIEW_PAGE}` },
   { title: "Building a Form", url: `/docs/${BUILDING_PAGE}` },
   { title: "What a Submission Creates", url: `/docs/${ON_SUBMIT_PAGE}` },
+  {
+    title: "Following Up on a Submission",
+    url: `/docs/${FOLLOW_UPS_PAGE}`,
+  },
   { title: "Sharing & Security", url: `/docs/${SHARING_PAGE}` },
 ];
 
@@ -581,7 +589,7 @@ describe("Forms docs", () => {
     });
 
     it.each(SUPPORTED_DOCS_LANGUAGE_CODES)(
-      "has the section and its four pages in %s",
+      "has the section and its five pages in %s",
       (language: string) => {
         const group: LocalizedNavGroup | undefined = getLocalizedNav(
           language,
@@ -1323,8 +1331,10 @@ describe("Forms docs", () => {
         UPLOAD_OUTSIDE_PROJECT_MESSAGE,
         // An alert form with no severity (#10760), which the page has too.
         FORM_NO_ALERT_SEVERITY_MESSAGE,
-        // Setting up an alert form without permission to create alerts.
+        // Setting up a form without permission to create its target (#10760, #10943).
+        FORM_INCIDENT_PERMISSION_MESSAGE,
         FORM_ALERT_PERMISSION_MESSAGE,
+        FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE,
       ];
 
       for (const sentence of quoted) {
@@ -1889,13 +1899,13 @@ describe("Forms docs: templates, hidden questions and Duplicate Form", () => {
       "**Build**",
       "**Templates**",
       "**On Submit**",
+      "**Submissions**",
       "**Share**",
       // The form's own domains, right after its link.
       "**Custom Domains**",
       // Who may sign in, when only people who sign in can open it (#10249).
       "**Private Users**",
       "**Single Sign-On**",
-      "**Submissions**",
       "**Duplicate Form**",
       // Who changed the form, its domains and its submissions.
       "**Audit Logs**",

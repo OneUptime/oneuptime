@@ -2,18 +2,27 @@ import { HomeOverviewData } from "./HomeOverviewData";
 import { getHomeListRoute } from "./HomeListRoute";
 import { formatRelativeTime, toDate } from "./HomeRelativeTime";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "./HomeRowCard";
+import { STATUS_LABELS } from "../AIInsights/InsightPresentation";
 import AppLink from "../AppLink/AppLink";
+import { ISSUE_KIND_LABELS } from "../DataObservability/IssuesCopy";
+import { getAttentionRoute } from "../DataObservability/OverviewAttention";
 import { getMonitorTypeTitleInLanguage } from "../Monitor/MonitorTypeTitle";
 import { SETUP_HEALTH_HOME_WORDS } from "../SetupHealth/SetupHealthHomeWords";
 import { getSlosAtRiskQueryParams } from "../Slo/SloListFacetRoute";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
-import { Amber500, Gray500, Red500 } from "Common/Types/BrandColors";
+import { Amber500, Gray500, Indigo500, Red500 } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
+import AIInsightSeverity from "Common/Types/AI/AIInsightSeverity";
+import {
+  DataAttentionItem,
+  DataAttentionKind,
+} from "Common/Types/DataObservability/DataObservabilityAttention";
+import SecuritySeverity from "Common/Types/SecuritySeverity";
 import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
 import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -26,7 +35,11 @@ import {
   getPillColors,
   getPillDotStyle,
 } from "Common/UI/Components/Pill/PillColors";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import {
   isRecordNameAsWritten,
   translateRecordName,
@@ -38,12 +51,17 @@ import {
   LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
 } from "Common/UI/Utils/LineDirection";
 import { ReadingDirection } from "Common/Types/ReadingDirection";
+import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
+import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
-import React, { FunctionComponent, ReactElement } from "react";
+import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
@@ -68,6 +86,12 @@ export enum AttentionGroupKey {
   Alerts = "alerts",
   Monitors = "monitors",
   Slos = "slos",
+  SecurityCases = "security-cases",
+  SecurityApprovals = "security-approvals",
+  DataSecurityIssues = "data-security-issues",
+  DataObservabilityIssues = "data-observability-issues",
+  Exceptions = "exceptions",
+  AiInsights = "ai-insights",
   Maintenance = "maintenance",
 }
 
@@ -120,6 +144,10 @@ export const ALL_CLEAR_DESCRIPTION: string = translationKey(
   "There are no open incidents or alerts, every monitor is operational and every SLO is within its error budget.",
 );
 
+export const ALL_CLEAR_ACTIVE_PRODUCTS_DESCRIPTION: string = translationKey(
+  "There are no open incidents, alerts, or issues across your active products.",
+);
+
 export const NOTHING_MONITORED_TITLE: string = translationKey(
   "Problems will show up here",
 );
@@ -131,6 +159,11 @@ export const NOTHING_MONITORED_DESCRIPTION: string = translationKey(
 export const UNAVAILABLE_DESCRIPTION: string = translationKey(
   "Use Try again above to load it.",
 );
+
+const OCCURRENCE_COUNT_TEMPLATE: PluralTemplate = {
+  one: "{{count}} occurrence",
+  other: "{{count}} occurrences",
+};
 
 /*
  * A state with nothing to list - all clear, nothing monitored yet, or a
@@ -379,9 +412,248 @@ const maintenanceRow: (event: ScheduledMaintenance) => AttentionRow = (
   };
 };
 
+const securityCaseRow: (
+  securityCase: SecurityCase,
+  translator: Translator,
+) => AttentionRow = (
+  securityCase: SecurityCase,
+  translator: Translator,
+): AttentionRow => {
+  const id: string = securityCase._id?.toString() || "";
+  const number: string | undefined =
+    securityCase.caseNumberWithPrefix ||
+    (securityCase.caseNumber ? `#${securityCase.caseNumber}` : undefined);
+  const date: Date | undefined =
+    toDate(securityCase.lastDetectedAt) || toDate(securityCase.createdAt);
+
+  return {
+    id,
+    title: securityCase.title || "",
+    subtitle: joinParts([
+      number,
+      translateRecordName(
+        translator,
+        StateListType.SecurityCasePriority,
+        securityCase.securityCasePriority?.name,
+      ),
+    ]),
+    accentColor: colorOf(
+      securityCase.securityCasePriority?.color ||
+        securityCase.securityCaseStatus?.color,
+      Red500,
+    ),
+    pill: securityCase.securityCaseStatus?.name
+      ? {
+          text: securityCase.securityCaseStatus.name,
+          color: colorOf(securityCase.securityCaseStatus.color, Red500),
+          isUserContent: isRecordNameAsWritten(
+            StateListType.SecurityCaseStatus,
+            securityCase.securityCaseStatus.name,
+          ),
+        }
+      : undefined,
+    time: date ? { date } : undefined,
+    to: viewRoute(PageMap.SECURITY_CASE_VIEW, id),
+  };
+};
+
+const securityApprovalRow: (
+  run: SecurityPlaybookRun,
+  translator: Translator,
+) => AttentionRow = (
+  run: SecurityPlaybookRun,
+  translator: Translator,
+): AttentionRow => {
+  const id: string = run._id?.toString() || "";
+  const caseId: string =
+    run.securityCaseId?.toString() || run.securityCase?._id?.toString() || "";
+  const caseNumber: string | undefined =
+    run.securityCase?.caseNumberWithPrefix ||
+    (run.securityCase?.caseNumber
+      ? `#${run.securityCase.caseNumber}`
+      : undefined);
+  const date: Date | undefined = toDate(run.createdAt);
+
+  return {
+    id,
+    title:
+      run.playbookName ||
+      translator.translateText("Security playbook") ||
+      "Security playbook",
+    subtitle: joinParts([caseNumber, run.securityCase?.title]),
+    accentColor: Amber500,
+    pill: {
+      text: "Waiting for Approval",
+      color: Amber500,
+      isUserContent: false,
+    },
+    time: date ? { date } : undefined,
+    to: caseId
+      ? viewRoute(PageMap.SECURITY_CASE_VIEW_PLAYBOOK_RUNS, caseId)
+      : getHomeListRoute(PageMap.SECURITY_PLAYBOOK_RUNS_WAITING_FOR_APPROVAL),
+  };
+};
+
+const dataSecurityIssueRow: (
+  issue: DataSecurityIssue,
+  translator: Translator,
+) => AttentionRow = (
+  issue: DataSecurityIssue,
+  translator: Translator,
+): AttentionRow => {
+  const id: string = issue._id?.toString() || "";
+  const date: Date | undefined =
+    toDate(issue.lastDetectedAt) || toDate(issue.createdAt);
+  const accentColor: Color =
+    issue.severity === SecuritySeverity.Critical ||
+    issue.severity === SecuritySeverity.High
+      ? Red500
+      : issue.severity === SecuritySeverity.Medium
+        ? Amber500
+        : Gray500;
+  const riskSubtitle: string | undefined =
+    typeof issue.riskScore === "number" && Number.isFinite(issue.riskScore)
+      ? translator.translateTemplate("Risk score {{score}}", {
+          score: translator.formatNumber(issue.riskScore),
+        })
+      : undefined;
+
+  return {
+    id,
+    title: issue.title || "",
+    subtitle: riskSubtitle,
+    accentColor,
+    pill: issue.severity
+      ? {
+          text: issue.severity,
+          color: accentColor,
+          isUserContent: false,
+        }
+      : undefined,
+    time: date ? { date } : undefined,
+    to: viewRoute(PageMap.DATA_SECURITY_ISSUE_VIEW, id),
+  };
+};
+
+const dataObservabilityIssueRow: (
+  item: DataAttentionItem,
+  index: number,
+) => AttentionRow = (item: DataAttentionItem, index: number): AttentionRow => {
+  const kindLabel: string = ISSUE_KIND_LABELS[item.kind] || item.kind;
+  const isFailure: boolean =
+    item.kind === DataAttentionKind.CollectionFailed ||
+    item.kind === DataAttentionKind.PipelineFailed ||
+    item.kind === DataAttentionKind.PipelineStopped ||
+    item.kind === DataAttentionKind.CheckFailing;
+  const color: Color = isFailure ? Red500 : Amber500;
+  const date: Date | undefined = toDate(item.since);
+  const id: string =
+    item.dataCheckId ||
+    item.dataAssetId ||
+    item.dataPipelineId ||
+    item.dataProductId ||
+    item.dataReconciliationId ||
+    item.dataStoreId ||
+    `data-issue-${index}`;
+
+  return {
+    id: `${item.kind}-${id}`,
+    title: item.name || "",
+    subtitle: joinParts([item.where, item.message]),
+    accentColor: color,
+    pill: {
+      text: kindLabel,
+      color,
+      isUserContent: false,
+    },
+    time: date ? { date } : undefined,
+    to: getAttentionRoute(item),
+  };
+};
+
+const exceptionRow: (
+  exception: TelemetryException,
+  translator: Translator,
+) => AttentionRow = (
+  exception: TelemetryException,
+  translator: Translator,
+): AttentionRow => {
+  const id: string = exception._id?.toString() || "";
+  const title: string = exception.exceptionType || exception.message || "";
+  const messageSubtitle: string | undefined =
+    exception.exceptionType && exception.message
+      ? exception.message
+      : undefined;
+  const countSubtitle: string | undefined =
+    typeof exception.occuranceCount === "number" && exception.occuranceCount > 0
+      ? translator.translatePlural(
+          OCCURRENCE_COUNT_TEMPLATE,
+          exception.occuranceCount,
+        )
+      : undefined;
+  const date: Date | undefined = toDate(exception.lastSeenAt);
+  const color: Color = exception.unhandled ? Red500 : Amber500;
+
+  return {
+    id,
+    title,
+    subtitle: joinParts([messageSubtitle, countSubtitle]),
+    accentColor: color,
+    pill: exception.unhandled
+      ? {
+          text: "Unhandled",
+          color: Red500,
+          isUserContent: false,
+        }
+      : undefined,
+    time: date ? { date } : undefined,
+    to: viewRoute(PageMap.EXCEPTIONS_VIEW, id),
+  };
+};
+
+const aiInsightRow: (
+  insight: AIInsight,
+  translator: Translator,
+) => AttentionRow = (
+  insight: AIInsight,
+  translator: Translator,
+): AttentionRow => {
+  const id: string = insight._id?.toString() || "";
+  const date: Date | undefined = toDate(insight.createdAt);
+  const color: Color =
+    insight.severity === AIInsightSeverity.High
+      ? Red500
+      : insight.severity === AIInsightSeverity.Medium
+        ? Amber500
+        : Indigo500;
+  const statusLabel: string | undefined = insight.status
+    ? STATUS_LABELS[insight.status] || insight.status
+    : undefined;
+
+  return {
+    id,
+    title: insight.title || "",
+    subtitle: insight.severity
+      ? translator.translateText(insight.severity) || insight.severity
+      : undefined,
+    accentColor: color,
+    pill: statusLabel
+      ? {
+          text: statusLabel,
+          color: Indigo500,
+          isUserContent: false,
+        }
+      : undefined,
+    time: date ? { date } : undefined,
+    to: viewRoute(PageMap.AI_INSIGHT_VIEW, id),
+  };
+};
+
 /*
  * The groups with something open, most urgent kind first: incidents affect
  * users, alerts and failing monitors are next, a burning budget after them,
+ * then open work from active products (security cases, playbook approvals,
+ * data security, data observability, unresolved exceptions, AI insights),
  * and maintenance - planned - last. Each group's View all opens the whole
  * list in its own product, as the strip's cells do - for SLOs, the SLOs list
  * showing only the ones at risk.
@@ -393,6 +665,7 @@ export const getAttentionGroups: (
   data: HomeOverviewData,
   translator: Translator,
 ): Array<AttentionGroup> => {
+  // The five core groups mirrored by the OverviewStats strip.
   const groups: Array<AttentionGroup> = [
     {
       key: AttentionGroupKey.Incidents,
@@ -456,7 +729,95 @@ export const getAttentionGroups: (
     },
   ];
 
-  return groups.filter((group: AttentionGroup): boolean => {
+  // Product-gated attention groups for active non-monitor products (#11668).
+  const productSignalGroups: Array<AttentionGroup> = [
+    {
+      key: AttentionGroupKey.SecurityCases,
+      title: translationKey("Open security cases"),
+      icon: IconProp.ShieldExclamation,
+      iconClassName: "text-red-600",
+      count: data.openSecurityCases?.count || 0,
+      rows: (data.openSecurityCases?.items || []).map(
+        (securityCase: SecurityCase): AttentionRow => {
+          return securityCaseRow(securityCase, translator);
+        },
+      ),
+      viewAll: PageMap.SECURITY_CASES,
+    },
+    {
+      key: AttentionGroupKey.SecurityApprovals,
+      title: translationKey("Pending playbook approvals"),
+      icon: IconProp.PauseCircle,
+      iconClassName: "text-amber-600",
+      count: data.pendingSecurityApprovals?.count || 0,
+      rows: (data.pendingSecurityApprovals?.items || []).map(
+        (run: SecurityPlaybookRun): AttentionRow => {
+          return securityApprovalRow(run, translator);
+        },
+      ),
+      viewAll: PageMap.SECURITY_PLAYBOOK_RUNS_WAITING_FOR_APPROVAL,
+    },
+    {
+      key: AttentionGroupKey.DataSecurityIssues,
+      title: translationKey("Open data security issues"),
+      icon: IconProp.ShieldCheck,
+      iconClassName: "text-red-600",
+      count: data.openDataSecurityIssues?.count || 0,
+      rows: (data.openDataSecurityIssues?.items || []).map(
+        (issue: DataSecurityIssue): AttentionRow => {
+          return dataSecurityIssueRow(issue, translator);
+        },
+      ),
+      viewAll: PageMap.DATA_SECURITY_ISSUES,
+    },
+    {
+      key: AttentionGroupKey.DataObservabilityIssues,
+      title: translationKey("Data observability issues"),
+      icon: IconProp.TableCells,
+      iconClassName: "text-amber-600",
+      count: data.openDataObservabilityIssues?.count || 0,
+      rows: (data.openDataObservabilityIssues?.items || []).map(
+        (item: DataAttentionItem, index: number): AttentionRow => {
+          return dataObservabilityIssueRow(item, index);
+        },
+      ),
+      viewAll: PageMap.DATA_OBSERVABILITY_ISSUES,
+    },
+    {
+      key: AttentionGroupKey.Exceptions,
+      title: translationKey("Unresolved exceptions"),
+      icon: IconProp.Bug,
+      iconClassName: "text-amber-600",
+      count: data.unresolvedExceptions?.count || 0,
+      rows: (data.unresolvedExceptions?.items || []).map(
+        (exception: TelemetryException): AttentionRow => {
+          return exceptionRow(exception, translator);
+        },
+      ),
+      viewAll: PageMap.EXCEPTIONS_UNRESOLVED,
+    },
+    {
+      key: AttentionGroupKey.AiInsights,
+      title: translationKey("New AI insights"),
+      icon: IconProp.LightBulb,
+      iconClassName: "text-indigo-600",
+      count: data.newAiInsights?.count || 0,
+      rows: (data.newAiInsights?.items || []).map(
+        (insight: AIInsight): AttentionRow => {
+          return aiInsightRow(insight, translator);
+        },
+      ),
+      viewAll: PageMap.AI_INSIGHTS,
+    },
+  ];
+
+  const orderedGroups: Array<AttentionGroup> = [
+    ...groups.slice(0, 4),
+    ...productSignalGroups,
+    groups[4]!,
+  ];
+
+  return orderedGroups.filter((group: AttentionGroup): boolean => {
     return group.count > 0;
   });
 };
@@ -471,6 +832,12 @@ export interface ComponentProps {
    * while it is above zero. Null or left out says nothing of the setup.
    */
   setupHealthCount?: number | null | undefined;
+  /*
+   * Active/in-use products in the project (excluding hidden and server-off):
+   * prevents showing "Nothing is monitored" when a project actively uses
+   * non-monitor products like Kubernetes, Logs, Hosts, or Security Events (#11668).
+   */
+  activeProductsCount?: number | undefined;
 }
 
 // Where the Setup section opens: Setup health, saying it came from Home.
@@ -482,10 +849,35 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const [selectedGroupKey, setSelectedGroupKey] = useState<
+    AttentionGroupKey | "all"
+  >("all");
 
   const groups: Array<AttentionGroup> = props.data
     ? getAttentionGroups(props.data, translator)
     : [];
+
+  const activeFilterKey: AttentionGroupKey | "all" =
+    selectedGroupKey !== "all" &&
+    groups.some((group: AttentionGroup): boolean => {
+      return group.key === selectedGroupKey;
+    })
+      ? selectedGroupKey
+      : "all";
+
+  const visibleGroups: Array<AttentionGroup> =
+    activeFilterKey === "all"
+      ? groups
+      : groups.filter((group: AttentionGroup): boolean => {
+          return group.key === activeFilterKey;
+        });
+
+  const totalListedCount: number = groups.reduce(
+    (total: number, group: AttentionGroup): number => {
+      return total + group.count;
+    },
+    0,
+  );
 
   const totalOpen: number = groups.reduce(
     (total: number, group: AttentionGroup): number => {
@@ -734,7 +1126,16 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
     }
 
     if (groups.length === 0) {
-      const isNothingMonitored: boolean = props.data.totalMonitors === 0;
+      const activeProductsCount: number = Math.max(
+        0,
+        props.activeProductsCount || 0,
+      );
+      const isNothingMonitored: boolean =
+        props.data.totalMonitors === 0 && activeProductsCount === 0;
+      const allClearDescription: string =
+        props.data.totalMonitors === 0
+          ? ALL_CLEAR_ACTIVE_PRODUCTS_DESCRIPTION
+          : ALL_CLEAR_DESCRIPTION;
 
       return (
         <div
@@ -755,7 +1156,7 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
             description={
               isNothingMonitored
                 ? NOTHING_MONITORED_DESCRIPTION
-                : ALL_CLEAR_DESCRIPTION
+                : allClearDescription
             }
             isCompact={true}
             dataTestId="home-attention-empty-state"
@@ -769,7 +1170,73 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
         data-testid="home-attention-groups"
         className="divide-y divide-gray-100 border-t border-gray-100"
       >
-        {groups.map((group: AttentionGroup): ReactElement => {
+        {groups.length >= 2 && (
+          <div
+            role="group"
+            aria-label={translator.translateText("Filter")}
+            data-testid="home-attention-filters"
+            className="flex flex-wrap items-center gap-1.5 bg-white px-5 py-2.5 md:px-6"
+          >
+            <button
+              type="button"
+              aria-pressed={activeFilterKey === "all"}
+              data-testid="home-attention-filter-all"
+              onClick={() => {
+                setSelectedGroupKey("all");
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                activeFilterKey === "all"
+                  ? "bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200"
+                  : "text-gray-600 hover:bg-gray-100"
+              }`}
+            >
+              <span>{translator.translateText("All")}</span>
+              <span
+                className={`tabular-nums ${
+                  activeFilterKey === "all"
+                    ? "text-indigo-500"
+                    : "text-gray-500"
+                }`}
+              >
+                {translator.formatNumber(totalListedCount)}
+              </span>
+            </button>
+            {groups.map((group: AttentionGroup): ReactElement => {
+              const isSelected: boolean = activeFilterKey === group.key;
+
+              return (
+                <button
+                  key={group.key}
+                  type="button"
+                  aria-pressed={isSelected}
+                  data-testid={`home-attention-filter-${group.key}`}
+                  onClick={() => {
+                    setSelectedGroupKey(group.key);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isSelected
+                      ? "bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200"
+                      : "text-gray-600 hover:bg-gray-100"
+                  }`}
+                >
+                  <Icon
+                    icon={group.icon}
+                    className={`h-3.5 w-3.5 flex-none ${group.iconClassName}`}
+                  />
+                  <span>{translator.translateText(group.title)}</span>
+                  <span
+                    className={`tabular-nums ${
+                      isSelected ? "text-indigo-500" : "text-gray-500"
+                    }`}
+                  >
+                    {translator.formatNumber(group.count)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {visibleGroups.map((group: AttentionGroup): ReactElement => {
           const hidden: number = Math.max(0, group.count - group.rows.length);
 
           return (

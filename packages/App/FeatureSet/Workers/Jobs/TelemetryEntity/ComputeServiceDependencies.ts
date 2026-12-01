@@ -36,6 +36,7 @@ import {
   keyForService,
 } from "Common/Utils/Telemetry/EntityKey";
 import { ExtractedEntity } from "Common/Server/Utils/Telemetry/TelemetryEntity";
+import ActiveTelemetryProjects from "Common/Server/Utils/Telemetry/ActiveTelemetryProjects";
 import {
   ClientSpanDependencyRow,
   DependencyEdgeCollector,
@@ -160,10 +161,25 @@ async function readRows<T>(execute: Promise<unknown>): Promise<Array<T>> {
   return Array.isArray(parsed?.data) ? parsed.data : [];
 }
 
-async function findProjectsWithRecentTelemetry(window: {
+export async function findProjectsWithRecentTelemetry(window: {
+  startTime?: Date | undefined;
+  endTime?: Date | undefined;
   startSql: string;
   endSql: string;
 }): Promise<Array<string>> {
+  if (window.startTime && window.endTime) {
+    const trackedProjects: Array<string> | null =
+      await ActiveTelemetryProjects.getActiveProjectIds({
+        startTime: window.startTime,
+        endTime: window.endTime,
+        maxProjects: MAX_PROJECTS_PER_RUN,
+      });
+
+    if (trackedProjects && trackedProjects.length > 0) {
+      return trackedProjects;
+    }
+  }
+
   const spanSql: string = `
     SELECT DISTINCT projectId
     FROM oneuptime.SpanItemV3
@@ -1192,6 +1208,8 @@ RunCron(
       const endSql: string = `toDateTime64('${OneUptimeDate.toClickhouseDateTime64(endTime)}', 9)`;
 
       const projectIds: Array<string> = await findProjectsWithRecentTelemetry({
+        startTime,
+        endTime,
         startSql,
         endSql,
       });

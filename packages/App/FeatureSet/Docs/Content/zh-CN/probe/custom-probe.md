@@ -50,6 +50,8 @@ sequenceDiagram
 
 在选好的机器上，用探测器的 ID 和密钥运行它。如果你自托管 OneUptime，请把 `ONEUPTIME_URL` 设为你的安装地址，而不是 `https://oneuptime.com`。
 
+每个 OneUptime 都提供其自身发布版本的安装脚本：下面的命令从 `https://oneuptime.com` 下载它，因此在自托管的 OneUptime 上请把这个地址替换为你的 URL。安装脚本会先保存为 `install.sh`，方便你在运行前先阅读它。
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 然后用 `kubectl apply -f oneuptime-probe.yaml` 应用它。
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 主机网络（`--network host`、`network_mode: host`）让探测器使用主机自身的网络，包括 IPv6。在不使用主机网络运行之前，请先阅读 [监控 IPv6 目标](#监控-ipv6-目标)。
@@ -128,7 +138,7 @@ spec:
 :::
 
 > [!TIP]
-> 需要检查私有地址（如 `http://10.0.0.5/health`）的探测器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允许之前，探测器会拒绝私有地址：参见 [私有网络访问](/docs/self-hosted/private-network-access)。
+> 需要检查私有地址（如 `http://10.0.0.5/health`）的探测器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允许之前，探测器会拒绝私有地址：参见 [私有网络访问](/docs/self-hosted/private-network-access)。 如果不需要在宿主机端口被动接收 Syslog 或流数据，请设置 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 和 `PROBE_NETFLOW_RECEIVER_ENABLED=false`（或使用服务器提供的 `/install/probe` 脚本，它默认关闭这两个监听器）。
 
 ## 更新探测器
 
@@ -333,8 +343,8 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 
 | 变量 | 默认值 | 作用 |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | 探测器同时检查的监视器批次数。 |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | 一个批次中的监视器数量。 |
+| `PROBE_MONITORING_WORKERS` | `10` | 探测器同时检查的监视器批次数。 |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | 一个批次中的监视器数量。 |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 监视器检查首次失败后的重试次数，在步骤没有设置自己的重试次数时使用，因此最多尝试 4 次。`0` 关闭重试。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 检查一个监视器的期限，超过后放弃本次检查并在下一个周期重试。提高合成脚本超时时，默认值也会随之增大，因此脚本永远不会被中途截断。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成监视器脚本的超时时间，单位为毫秒。 |
@@ -354,6 +364,9 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | 探测器发往 OneUptime 的每个请求的期限。 |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | 发往 OneUptime 的请求慢于此值时记录警告。 |
 | `PROBE_HOST_IP_ADDRESSES` | 无 | 不使用主机网络的探测器的主机 IP 地址，以逗号分隔：每次上报时与探测器自身的地址一起列出。参见 [运行探测器](#运行探测器)。 |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | 探测器在单次批量请求中发送给 OneUptime 的最大检查结果数，范围 1 到 200。 |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探测器发送未满批次检查结果前的最长等待时间（毫秒），范围 0 到 10000。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 繁忙时探测器在内存中缓存的最大未发送检查结果数，范围 1 到 50000。 |
 
 ### 网络发现
 
@@ -440,9 +453,11 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 ### 探测器滞后
 
-当探测器的监视器在检查时间过后等待超过 1 分钟、因而检查频率低于设置时，探测器为 **滞后**。此时 **自定义探测器** 表格中探测器的 **状态** 显示 **滞后**，探测器页面的 **监视器检查** 会显示从何时开始。对于自托管 OneUptime 自己运行的探测器，管理员仪表板中的 OneUptime 健康状况会提示这一点。 它轮询的网络设备也是如此：当设备在轮询时间过后等待超过 1 分钟时，探测器的 **状态** 也会显示 **滞后**，探测器页面会显示 **网络设备轮询** 以及从何时开始。全局探测器滞后时会通知主管理员，[探测器状态监控](/docs/monitor/probe-status-monitor) 可以在你自己的探测器滞后时发出警报。
+当探测器的监视器在检查时间过后等待超过 1 分钟、因而检查频率低于设置时，探测器为 **滞后**。此时 **自定义探测器** 表格中探测器的 **状态** 会显示滞后多久，例如 15 分钟：即等待最久的监视器在检查时间过后已等待的时长。探测器页面的 **监视器检查** 也会显示这一点，以及从何时开始。对于自托管 OneUptime 自己运行的探测器，管理员仪表板中的 OneUptime 健康状况也会提示这一点，以及滞后多久、从何时开始。 它轮询的网络设备也是如此：当设备在轮询时间过后等待超过 1 分钟时，探测器的 **状态** 也会显示 **滞后**，探测器页面会显示 **网络设备轮询**，以及滞后多久、从何时开始。全局探测器滞后时会通知主管理员，[探测器状态监控](/docs/monitor/probe-status-monitor) 可以在你自己的探测器滞后时发出警报。
 
-探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 10 个），一有空位就会请求更多。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
+探测器也可能因为 OneUptime 没有把工作分派给它而滞后：OneUptime 的 App 副本对大多数探测器的工作请求都回复繁忙，所有探测器会同时滞后。此时探测器页面会说明这一点以及从何时开始，而不是告诉你要在探测器上更改什么。探测器上无需做任何更改，一旦 OneUptime 重新分派工作，它就会赶上进度。在自托管 OneUptime 上，管理员仪表板中的 OneUptime 健康状况会列出这些 App 副本的名称，并说明该怎么做，首先是重启它们。主管理员会通过 [故障通知](/docs/emails/email-providers#在邮件或探测器停止时收到通知) 收到通知，这些副本也会各自在日志中写入一行 `Probe alarm:`。
+
+探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 10 个），一有空位就会请求更多。它在每分钟的同一时刻请求监视器；当处理到期的监视器拖到下一分钟时，它此后会在每分钟中更早的时刻请求，因此它的监视器仍会每分钟检查一次。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
 
 - 更新探测器。较旧的探测器每分钟只请求一次监视器，因此每分钟最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器。
 - 让它一次检查更多监视器：调高 `PROBE_MONITORING_WORKERS`，然后重启探测器。对于自托管 OneUptime 运行的探测器，在 Docker Compose 中是 `config.env` 里的 `GLOBAL_PROBE_1_MONITORING_WORKERS`，在 Helm chart 中是值里该探测器的 `monitoringWorkers`。

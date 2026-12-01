@@ -99,7 +99,7 @@ Wenn Sie Felder im Body ansprechen wollen — `{{requestBody.status}}` in einem 
 | `application/cloudevents+json` oder ein anderer `+json`-Typ | Das geparste JSON: So stellt Azure Event Grid CloudEvents zu. |
 | Alles andere oder keiner | Ein leerer Body (`{}`), sodass kein Verweis auf `requestBody` aufgelöst wird, und eine Vorlage gibt ihn wörtlich aus. |
 
-Bodys bis 50 MB werden angenommen; ein größerer wird mit `413` abgelehnt. Komprimieren Sie den Body nicht mit `Content-Encoding: gzip`: Er wird dann nicht als JSON gespeichert, und Pfade darin werden nicht aufgelöst.
+Bodys bis 50 MB werden angenommen; ein größerer wird mit `413` abgelehnt. Mit `Content-Encoding: gzip` komprimierte Bodys werden dekomprimiert (bis 50 MB) und anhand ihres Inhaltstyps gelesen, genau wie unkomprimierte Bodys.
 
 ### Einen Heartbeat senden
 
@@ -200,7 +200,7 @@ Projektinhaber und Projektadministratoren verwalten die Geheimnisse und den Scha
 :::steps
 ### Ein Geheimnis erstellen
 
-Gehen Sie zu **Monitore → Einstellungen → Geheimnisse für eingehende Anfragen** und erstellen Sie ein Geheimnis. Geben Sie ihm einen Namen, OneUptime generiert den Wert; kopieren Sie ihn aus der Liste.
+Gehen Sie zu **Monitore → Einstellungen → Eingehende Webhook-Geheimnisse** und erstellen Sie ein Geheimnis. Geben Sie ihm einen Namen, OneUptime generiert den Wert; kopieren Sie ihn aus der Liste.
 
 ### Es von jedem Absender senden
 

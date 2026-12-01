@@ -2,6 +2,7 @@ import { BrowserContext, expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * ADMIN > ONEUPTIME HEALTH, IN A BROWSER (#7048).
@@ -252,9 +253,9 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
     // The title over what is wrong, never run into it.
     for (const index of [0, 1, 2, 3, 4]) {
       const row: Locator = rows.nth(index);
-      const [title, words] = await Promise.all([
-        row.getByTestId("installation-health-finding-title").boundingBox(),
-        row.getByTestId("installation-health-finding-words").boundingBox(),
+      const [title, words] = await boxesInOneFrame([
+        row.getByTestId("installation-health-finding-title"),
+        row.getByTestId("installation-health-finding-words"),
       ]);
 
       expect(title).not.toBeNull();
@@ -389,19 +390,17 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
 
     await expect(reference.locator("code")).toHaveText(REFERENCE);
 
-    const [referenceBox, cardBox] = await Promise.all([
-      reference.locator("code").boundingBox(),
-      card.boundingBox(),
-    ]);
+    const [referenceBox, cardBox, copyBox] = (await boxesInOneFrame([
+      reference.locator("code"),
+      card,
+      reference.getByRole("button"),
+    ])) as [FrameBox, FrameBox, FrameBox];
+
     const referenceRowCentre: number =
-      referenceBox!.x +
-      ((await reference.getByRole("button").boundingBox())!.x +
-        (await reference.getByRole("button").boundingBox())!.width -
-        referenceBox!.x) /
-        2;
+      referenceBox.x + (copyBox.x + copyBox.width - referenceBox.x) / 2;
 
     expect(
-      Math.abs(referenceRowCentre - (cardBox!.x + cardBox!.width / 2)),
+      Math.abs(referenceRowCentre - (cardBox.x + cardBox.width / 2)),
     ).toBeLessThan(12);
 
     // Where to look: the doctor's command, one box on one line, with a copy button.
@@ -540,9 +539,9 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
         // Right to left in Persian: the icon at the row's start, on its right.
         if (language === "fa") {
           const row: Locator = card.getByRole("listitem").first();
-          const [icon, words] = await Promise.all([
-            row.locator("svg").first().boundingBox(),
-            row.getByTestId("installation-health-finding-words").boundingBox(),
+          const [icon, words] = await boxesInOneFrame([
+            row.locator("svg").first(),
+            row.getByTestId("installation-health-finding-words"),
           ]);
 
           expect(icon!.x).toBeGreaterThan(words!.x);
@@ -584,9 +583,9 @@ test.describe("Admin > OneUptime Health on the Community Edition", () => {
     }
 
     // What needs attention comes first.
-    const [cardBox, toolsBox] = await Promise.all([
-      card.boundingBox(),
-      page.getByText("Available on every edition").boundingBox(),
+    const [cardBox, toolsBox] = await boxesInOneFrame([
+      card,
+      page.getByText("Available on every edition"),
     ]);
 
     expect(cardBox!.y).toBeLessThan(toolsBox!.y);

@@ -7,7 +7,11 @@ services:
     # together; Tests/Ops/validate-collector-configs.sh validates the config
     # against this version.
     image: otel/opentelemetry-collector-contrib:0.165.0
-    container_name: oneuptime-ceph-agent
+    # The container's name, from .env: a second cluster's agent on this
+    # machine, in a directory of its own, has names of its own, which
+    # install.sh writes there and an upgrade keeps (README.md, "Monitoring
+    # several clusters").
+    container_name: ${CEPH_AGENT_CONTAINER_NAME:-oneuptime-ceph-agent}
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
       # Uncomment (together with the filelog receiver and logs pipeline in
@@ -17,7 +21,7 @@ services:
       # - /var/log/ceph:/var/log/ceph:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - CEPH_CLUSTER_NAME=${CEPH_CLUSTER_NAME:-ceph}
       # Comma-separated host:port list of ALL mgr daemons, wrapped in
       # square brackets so the collector parses it as a list, e.g.
@@ -45,7 +49,8 @@ services:
   # not use OneUptime AI.
   oneuptime-ceph-ai-agent:
     image: oneuptime/resource-ai-agent:release
-    container_name: oneuptime-ceph-ai-agent
+    # Named beside the collector, from .env (see above).
+    container_name: ${CEPH_AI_AGENT_CONTAINER_NAME:-oneuptime-ceph-ai-agent}
     # It only talks to the Ceph daemons and to OneUptime: no root, no
     # capabilities, a read-only root filesystem, and its private
     # per-command directories on a tmpfs.
@@ -72,7 +77,7 @@ services:
     # network_mode: host
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=ceph
       # Must match the collector's, so the agent serves the same cluster.
       - CEPH_CLUSTER_NAME=${CEPH_CLUSTER_NAME:-ceph}

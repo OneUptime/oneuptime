@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}} is niet aangemaakt.",
   "The {{itemName}} was not saved.": "{{itemName}} is niet opgeslagen.",
   "The {{itemName}} could not be loaded.": "{{itemName}} kon niet worden geladen.",
-  "Page Did Not Load": "Pagina niet geladen"
+  "Page Did Not Load": "Pagina niet geladen",
+  "Could Not Load Dashboard": "Dashboard kan niet worden geladen",
+  "We could not load this dashboard right now due to a server or network error.": "We konden dit dashboard nu niet laden door een server- of netwerkfout.",
+  "Try again in a moment, or check your internet connection.": "Probeer het over een ogenblik opnieuw of controleer je internetverbinding.",
+  "Refreshing": "Vernieuwen",
+  "Reset Zoom": "Zoom resetten",
+  "Reset to the time range before the zoom": "Terugzetten naar het tijdsbereik voor het inzoomen",
+  "Auto-refresh settings": "Instellingen voor automatisch vernieuwen",
+  "Full Screen": "Volledig scherm",
+  "Exit Full Screen": "Volledig scherm verlaten",
+  "Untitled Dashboard": "Naamloos dashboard",
+  "Switch language": "Taal wijzigen"
 }

@@ -110,17 +110,21 @@ export default class SessionReplayRateLimiter {
 
       if (total > SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE) {
         /*
-         * Retry-After is the remaining seconds in this fixed window, so
-         * every rejected recorder is told to come back exactly when the
-         * window rolls rather than all backing off by the same constant.
+         * Retry-After is the remaining seconds in this fixed window PLUS a
+         * small randomized spread (0-14s). Returning the exact remaining
+         * seconds alone synchronizes every rate-limited browser and mobile
+         * client onto the :00 minute boundary, creating a recurring thundering
+         * herd at the start of every minute.
          */
         const secondsIntoWindow: number = Math.floor(
           (Date.now() % 60000) / 1000,
         );
+        const jitterSeconds: number = Math.floor(Math.random() * 15);
 
         return {
           outcome: SessionReplayLimitOutcome.RateLimited,
-          retryAfterSeconds: Math.max(1, 60 - secondsIntoWindow),
+          retryAfterSeconds:
+            Math.max(1, 60 - secondsIntoWindow) + jitterSeconds,
         };
       }
 

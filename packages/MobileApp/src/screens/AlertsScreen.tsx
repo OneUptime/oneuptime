@@ -60,6 +60,10 @@ import { useAllProjectAlerts } from "../hooks/useAllProjectAlerts";
 import { useAllProjectAlertEpisodes } from "../hooks/useAllProjectAlertEpisodes";
 import { useAllProjectAlertStates } from "../hooks/useAllProjectAlertStates";
 import { changeAlertState } from "../api/alerts";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
 import { useHaptics } from "../hooks/useHaptics";
 import AlertCard from "../components/AlertCard";
 import EpisodeCard from "../components/EpisodeCard";
@@ -429,14 +433,29 @@ export default function AlertsScreen({
           return;
         }
         try {
-          await changeAlertState(
-            wrapped.projectId,
-            wrapped.item._id,
-            acknowledgeState._id,
+          const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+            {
+              type: "alert-state-change",
+              projectId: wrapped.projectId,
+              alertId: wrapped.item._id,
+              alertStateId: acknowledgeState._id,
+              stateName: acknowledgeState.name,
+            },
+            () => {
+              return changeAlertState(
+                wrapped.projectId,
+                wrapped.item._id,
+                acknowledgeState._id,
+              );
+            },
           );
           await successFeedback();
-          await refetch();
-          await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+          if (outcome.status === "completed") {
+            await refetch();
+            await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+          } else {
+            Alert.alert("Queued", "Queued — will sync when online.");
+          }
         } catch {
           await errorFeedback();
           /*
@@ -794,6 +813,13 @@ export default function AlertsScreen({
                     projectId: wrapped.projectId,
                   })}
                   showChevron={!listPane.besideDetail}
+                  onQuickAcknowledge={
+                    canAcknowledge
+                      ? () => {
+                          void handleAcknowledge(wrapped);
+                        }
+                      : undefined
+                  }
                   onPress={() => {
                     return handlePress(wrapped);
                   }}

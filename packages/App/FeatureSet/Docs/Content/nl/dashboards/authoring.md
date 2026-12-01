@@ -37,11 +37,13 @@ De sjablonen, per categorie waaronder de kiezer ze toont:
 
 | Categorie | Sjablonen |
 | --- | --- |
-| Bewaking en APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Bewaking en APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incidentrespons | Incident Dashboard, Alert Dashboard |
 | Infrastructuur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Aanbevolen** bevat Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard en Metrics Dashboard. Een sjabloon is een beginpunt, geen koppeling: zodra het dashboard is gemaakt, pas je het aan zoals je wilt. Het sjabloon werkt het later niet meer bij.
+
+Elk infrastructuursjabloon toont alleen zijn eigen soort resource, via het [Resourcetype](/docs/dashboards/variables#telemetry-attribute) van zijn variabele: een Docker Swarm Dashboard in een project zonder swarm blijft leeg, en zegt dat, in plaats van de containers en logs van al het andere te tonen.
 
 ## Bewerken en opslaan
 
@@ -78,7 +80,7 @@ Klik erop. De widget komt op de eerste vrije plek in het raster waar hij past, e
 
 ### Stel in wat hij toont
 
-Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Klaar**.
+Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Toepassen** om je wijzigingen te behouden of op **Annuleren** om bewerkingen aan die widget te negeren.
 
 ### Zet hem op zijn plek
 

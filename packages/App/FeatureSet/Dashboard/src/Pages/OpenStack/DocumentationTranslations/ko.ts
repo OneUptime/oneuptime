@@ -261,8 +261,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 변수 | 필수 | 설명 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 예 | OneUptime 인스턴스의 URL(예: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | 텔레메트리 수집 키: 1단계에서 선택한 키 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 예 | 텔레메트리 수집 키: 1단계에서 선택한 키 |",
   "| `OPENSTACK_CLOUD_NAME` | Yes | The cloud's name in OneUptime, stamped on every metric as the `openstack.cloud.name` resource attribute. Keep it stable: changing it registers a new cloud |":
     "| `OPENSTACK_CLOUD_NAME` | 예 | OneUptime에서의 클라우드 이름으로, 모든 메트릭에 리소스 속성 `openstack.cloud.name`으로 붙습니다. 바꾸지 마세요. 바꾸면 새 클라우드로 등록됩니다 |",
   "| `OPENSTACK_EXPORTER_CLOUDS` | Yes | The `clouds.yaml` entries to read, one per region and named for the region, in square brackets: `[RegionOne,RegionTwo]` |":
@@ -430,8 +430,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent`는 `clouds.yaml`로 클라우드를 읽는 번들 익스포터와, OneUptime AI가 조사하는 동안 같은 파일로 클라우드를 읽는 OneUptime AI 에이전트를 시작합니다.",
   "Both files hold secrets, so keep them to their owner. The exporter runs as uid 65532, and must be the one account that can read `clouds.yaml`. Then start the agent:":
     "두 파일 모두 비밀 정보를 담고 있으므로 소유자만 읽게 하세요. 익스포터는 uid 65532로 실행되며, `clouds.yaml`을 읽을 수 있는 계정은 그것 하나여야 합니다. 그런 다음 에이전트를 시작하세요:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "A cloud is one Keystone, however many regions it has, and one agent reads them all. Add one `clouds.yaml` entry per region, and list them all in `OPENSTACK_EXPORTER_CLOUDS`. Each entry must be named for its region: the collector stamps that name on the exporter's series as `openstack.region.name`, because the series do not say which region they are from. Every list in OneUptime then filters by region.":
     "클라우드는 리전이 몇 개든 하나의 Keystone이며, 에이전트 하나가 모든 리전을 읽습니다. 리전마다 `clouds.yaml` 항목을 하나씩 추가하고, 모두 `OPENSTACK_EXPORTER_CLOUDS`에 나열하세요. 각 항목에는 리전 이름을 붙여야 합니다: 시계열에는 어느 리전에서 왔는지가 없으므로, 컬렉터가 그 이름을 `openstack.region.name`으로 익스포터의 시계열에 붙입니다. 그러면 OneUptime의 모든 목록을 리전으로 필터링할 수 있습니다.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
@@ -550,6 +550,40 @@ const TRANSLATION: SetupGuideTranslation = {
     "감사 필터는 각 API의 paste 파일에 넣되, 각 파이프라인에서 `authtoken`과 그 뒤를 잇는 컨텍스트 필터 바로 다음에, pyCADF가 그 서비스용으로 제공하는 맵 파일과 함께 넣습니다. 맵 파일은 서비스가 실행되는 Python 환경의 `etc/pycadf`에 있습니다. 파이프라인 끝에는 두지 마세요: Neutron의 `extensions` 필터가 라우터와 보안 그룹에 응답하므로, 감사 필터가 그것을 볼 수 없게 됩니다.",
   "[Who did what](/docs/telemetry/openstack#who-did-what) says what reaches Security Events, and [each tool's guide](/docs/telemetry/openstack-deployment-tools) says where these go on it.":
     "보안 이벤트에 도달하는 것은 [누가 무엇을 했는지](/docs/telemetry/openstack#who-did-what)에, 각 도구에서 이것들을 넣을 곳은 [각 도구의 가이드](/docs/telemetry/openstack-deployment-tools)에 있습니다.",
+  "| `OPENSTACK_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-openstack-agent`). A second cloud's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `OPENSTACK_AGENT_CONTAINER_NAME` | 아니요 | 컬렉터의 컨테이너 이름(기본값: `oneuptime-openstack-agent`). 같은 머신에 있는 두 번째 클라우드의 에이전트에는 고유한 이름이 필요합니다. 설치 스크립트는 이 값을 설정하지 않으면 새 에이전트의 컨테이너 이름을 폴더 이름을 따서 짓고, 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `OPENSTACK_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-openstack-exporter`). The install script names a second cloud's bundled exporter after its collector (`oneuptime-openstack-exporter-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_EXPORTER_CONTAINER_NAME` | 아니요 | 번들 익스포터의 컨테이너 이름(기본값: `oneuptime-openstack-exporter`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 클라우드의 번들 익스포터 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-openstack-exporter-cloud2`, 컬렉터 `oneuptime-openstack-agent-cloud2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | No | The quota exporter's container name (default: `oneuptime-openstack-quota-exporter`). The install script names a second cloud's quota exporter after its collector (`oneuptime-openstack-quota-exporter-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | 아니요 | 할당량 익스포터의 컨테이너 이름(기본값: `oneuptime-openstack-quota-exporter`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 클라우드의 할당량 익스포터 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-openstack-quota-exporter-cloud2`, 컬렉터 `oneuptime-openstack-agent-cloud2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | No | The database exporter's container name (default: `oneuptime-openstack-database-exporter`). The install script names a second cloud's database exporter after its collector (`oneuptime-openstack-database-exporter-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | 아니요 | 데이터베이스 익스포터의 컨테이너 이름(기본값: `oneuptime-openstack-database-exporter`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 클라우드의 데이터베이스 익스포터 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-openstack-database-exporter-cloud2`, 컬렉터 `oneuptime-openstack-agent-cloud2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | No | The worker state exporter's container name (default: `oneuptime-openstack-worker-state-exporter`). The install script names a second cloud's worker state exporter after its collector (`oneuptime-openstack-worker-state-exporter-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | 아니요 | 워커 상태 익스포터의 컨테이너 이름(기본값: `oneuptime-openstack-worker-state-exporter`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 클라우드의 워커 상태 익스포터 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-openstack-worker-state-exporter-cloud2`, 컬렉터 `oneuptime-openstack-agent-cloud2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-openstack-ai-agent`). The install script names a second cloud's AI agent after its collector (`oneuptime-openstack-ai-agent-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | 아니요 | AI 에이전트의 컨테이너 이름(기본값: `oneuptime-openstack-ai-agent`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 클라우드의 AI 에이전트 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-openstack-ai-agent-cloud2`, 컬렉터 `oneuptime-openstack-agent-cloud2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "One agent reads one cloud. For a second cloud, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "에이전트 하나는 클라우드 하나를 읽습니다. 두 번째 클라우드에는 별도 폴더에 고유한 컨테이너 이름으로 두 번째 에이전트를 설치하세요. 두 컨테이너는 이름을 공유할 수 없습니다:",
+  "The script names the containers after the folder, such as `oneuptime-openstack-agent-cloud2`, unless you set their variables, such as `OPENSTACK_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "변수(예: `OPENSTACK_AGENT_CONTAINER_NAME`)를 설정하지 않으면 스크립트가 폴더 이름을 따서 컨테이너 이름을 짓습니다(예: `oneuptime-openstack-agent-cloud2`). 스크립트는 그 이름을 해당 에이전트의 `.env`에 보관하므로, 같은 `INSTALL_DIR`로 스크립트를 다시 실행해 에이전트를 업그레이드해도 이름이 유지되며, `docker-compose.yml`에서 `container_name`을 직접 수정한 적이 있는 에이전트도 그 이름을 유지합니다.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "폴더마다 고유한 이름을 붙이세요. Docker Compose는 폴더 이름만으로 프로젝트 이름을 짓기 때문에, 스크립트는 다른 곳에서 이미 에이전트를 실행 중인 폴더와 같은 이름의 폴더를 거부합니다. 진단 스크립트에는 `-d`로 폴더를 넘기세요.",
+  "| `OPENSTACK_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-openstack-agent`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_AGENT_CONTAINER_NAME` | 아니요 | 컬렉터의 컨테이너 이름(기본값: `oneuptime-openstack-agent`). 같은 머신에 있는 두 번째 클라우드의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `OPENSTACK_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-openstack-exporter`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_EXPORTER_CONTAINER_NAME` | 아니요 | 번들 익스포터의 컨테이너 이름(기본값: `oneuptime-openstack-exporter`). 같은 머신에 있는 두 번째 클라우드의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | No | The quota exporter's container name (default: `oneuptime-openstack-quota-exporter`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | 아니요 | 할당량 익스포터의 컨테이너 이름(기본값: `oneuptime-openstack-quota-exporter`). 같은 머신에 있는 두 번째 클라우드의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | No | The database exporter's container name (default: `oneuptime-openstack-database-exporter`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | 아니요 | 데이터베이스 익스포터의 컨테이너 이름(기본값: `oneuptime-openstack-database-exporter`). 같은 머신에 있는 두 번째 클라우드의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | No | The worker state exporter's container name (default: `oneuptime-openstack-worker-state-exporter`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | 아니요 | 워커 상태 익스포터의 컨테이너 이름(기본값: `oneuptime-openstack-worker-state-exporter`). 같은 머신에 있는 두 번째 클라우드의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-openstack-ai-agent`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | 아니요 | AI 에이전트의 컨테이너 이름(기본값: `oneuptime-openstack-ai-agent`). 같은 머신에 있는 두 번째 클라우드의 에이전트에는 고유한 이름이 필요합니다 |",
+  "One agent reads one cloud. For a second cloud, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "에이전트 하나는 클라우드 하나를 읽습니다. 두 번째 클라우드에는 별도 폴더에 고유한 컨테이너 이름으로 두 번째 에이전트를 구성하세요. 두 컨테이너는 이름을 공유할 수 없습니다. 이름은 그 에이전트의 `.env`에 설정하세요:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "폴더마다 고유한 이름을 붙이세요. Docker Compose는 폴더 이름만으로 프로젝트 이름을 짓기 때문에, 같은 이름의 두 번째 폴더는 첫 번째 에이전트의 컨테이너를 대체합니다. 이름은 `docker-compose.yml`에 넣지 마세요. 업그레이드가 이 파일을 대체합니다.",
 };
 
 export default TRANSLATION;

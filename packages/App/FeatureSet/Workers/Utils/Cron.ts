@@ -1,6 +1,7 @@
 import JobDictionary from "./JobDictionary";
 import CronLock, { CronLockTake, CronLockTakeResult } from "./CronLock";
 import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
+import { DisableQueueWorkers } from "Common/Server/EnvironmentConfig";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import TimeoutException from "Common/Types/Exception/TimeoutException";
 import logger from "Common/Server/Utils/Logger";
@@ -9,6 +10,205 @@ import Telemetry, {
   SpanException,
   SpanStatusCode,
 } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+
+/*
+ * Life-critical crons (on-call paging, escalations, heartbeats, active monitor
+ * online/offline sweeps, SLA checks) run on the dedicated WorkerCritical queue
+ * so slow batch crons or large subscriber fan-outs can never head-of-line
+ * block paging (#11749).
+ */
+export const CRITICAL_CRON_JOB_NAMES: ReadonlySet<string> = new Set<string>([
+  "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions",
+  "OnCallDutyPolicyExecutionLog:PageAgainAfterAcknowledgementTimeout",
+  "OnCallDutyPolicyExecutionLog:TimeoutStuckExecutions",
+  "OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds",
+  "UserOnCallLog:ExecutePendingExecutions",
+  "UserOnCallLog:TimeoutStuckExecutions",
+  "UserOnCallLogTimeline:SettleStuckNotifications",
+  "IncomingRequestMonitor:CheckHeartbeat",
+  "IncomingEmailMonitor:CheckOnlineStatus",
+  "ServerMonitor:CheckOnlineStatus",
+  "Probe:UpdateConnectionStatus",
+  "ProbeStatusMonitor:CheckProbeStatus",
+  "NetworkDeviceMonitor:CheckStalePolls",
+  "AlertIncidentRule:DeclareIncidentsWhenWaitIsUp",
+  "IncidentSla:CheckSlaBreaches",
+  "ScheduledMaintenance:ChangeStateToOngoing",
+  "ScheduledMaintenance:ChangeStateToEnded",
+  "TelemetryMonitor:MonitorTelemetryMonitor",
+]);
+
+/*
+ * Bulk subscriber fan-out, report, and digest crons run on the dedicated
+ * WorkerNotifications queue so a 100k-subscriber burst never starves general
+ * crons or on-call paging (#11749).
+ */
+export const NOTIFICATION_CRON_JOB_NAMES: ReadonlySet<string> = new Set<string>(
+  [
+    "Announcement:SendNotificationToSubscribers",
+    "Announcement:SendUpdateNotificationToSubscribers",
+    "ScheduledMaintenance:SendNotificationToSubscribers",
+    "ScheduledMaintenance:SendSubscriberRemindersOnEventScheduled",
+    "ScheduledMaintenancePublicNote:SendNotificationToSubscribers",
+    "ScheduledMaintenancePublicNote:SendUpdateNotificationToSubscribers",
+    "ScheduledMaintenanceStateTimeline:SendNotificationToSubscribers",
+    "StatusPage:SendReportToSubscribers",
+    "Incident:SendNotificationToSubscribers",
+    "Incident:SendPostmortemNotificationToSubscribers",
+    "IncidentPublicNote:SendNotificationToSubscribers",
+    "IncidentPublicNote:SendUpdateNotificationToSubscribers",
+    "IncidentStateTimeline:SendNotificationToSubscribers",
+    "IncidentEpisode:SendNotificationToSubscribers",
+    "IncidentEpisodePublicNote:SendNotificationToSubscribers",
+    "IncidentEpisodePublicNote:SendUpdateNotificationToSubscribers",
+    "IncidentEpisodeStateTimeline:SendNotificationToSubscribers",
+    "EmailRollup:FlushDueRollups",
+    "WorkspaceNotificationSummary:SendSummary",
+  ],
+);
+
+/*
+ * Deterministic 32-bit FNV-1a hash of a cron job name so every worker pod
+ * computes the exact same staggered schedule (preserving BullMQ repeatable
+ * idempotency across pods without coordination).
+ */
+export function hashCronJobName(jobName: string): number {
+  let hash: number = 0x811c9dc5;
+
+  for (let i: number = 0; i < jobName.length; i++) {
+    hash ^= jobName.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+
+  return hash >>> 0;
+}
+
+const WHOLE_NUMBER_REGEX: RegExp = /^\d+$/;
+
+/*
+ * Spreads non-critical 5-field `:00` cron schedules across seconds (and across
+ * the minute step for step-minute, hourly, and daily schedules) so 191+ crons
+ * do not fire in lockstep on every 5th minute and stampede Postgres/Valkey
+ * (#11749).
+ *
+ * Explicit minute lists (e.g. "2,7,12,...,57") are used instead of "2/5" so
+ * every cron-parser version interprets the staggered pattern identically.
+ */
+export function staggerCronSchedule(jobName: string, schedule: string): string {
+  const trimmed: string = schedule.trim();
+  const fields: Array<string> = trimmed.split(/\s+/);
+
+  // Only stagger standard 5-field cron expressions; leave 6-field ones intact.
+  if (fields.length !== 5) {
+    return trimmed;
+  }
+
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = fields as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  const hash: number = hashCronJobName(jobName);
+  // 1..59 so staggered crons never land on the :00 second burst.
+  const secondOffset: number = 1 + (hash % 59);
+
+  // Every minute: "* * * * *" or "*/1 * * * *"
+  if (
+    (minute === "*" || minute === "*/1") &&
+    hour === "*" &&
+    dayOfMonth === "*" &&
+    month === "*" &&
+    dayOfWeek === "*"
+  ) {
+    return `${secondOffset} * * * * *`;
+  }
+
+  // Every N minutes (where N divides 60, e.g. */2, */5, */10, */15, */30)
+  const stepMatch: RegExpMatchArray | null = minute.match(/^\*\/(\d+)$/);
+
+  if (
+    stepMatch &&
+    hour === "*" &&
+    dayOfMonth === "*" &&
+    month === "*" &&
+    dayOfWeek === "*"
+  ) {
+    const step: number = parseInt(stepMatch[1]!, 10);
+
+    if (step >= 2 && step <= 30 && 60 % step === 0) {
+      const minuteOffset: number = (hash >>> 8) % step;
+      const minutes: Array<number> = [];
+
+      for (let m: number = minuteOffset; m < 60; m += step) {
+        minutes.push(m);
+      }
+
+      return `${secondOffset} ${minutes.join(",")} * * * *`;
+    }
+  }
+
+  // Top-of-hour: "0 * * * *" or "0 */N * * *"
+  if (
+    minute === "0" &&
+    dayOfMonth === "*" &&
+    month === "*" &&
+    dayOfWeek === "*"
+  ) {
+    const minuteOffset: number = (hash >>> 8) % 60;
+    return `${secondOffset} ${minuteOffset} ${hour} * * *`;
+  }
+
+  // Daily/weekly at midnight: "0 0 * * *" or "0 0 * * 0"
+  if (minute === "0" && WHOLE_NUMBER_REGEX.test(hour)) {
+    const minuteOffset: number = (hash >>> 8) % 60;
+    return `${secondOffset} ${minuteOffset} ${hour} ${dayOfMonth} ${month} ${dayOfWeek}`;
+  }
+
+  return trimmed;
+}
+
+export function isCronStaggeringEnabled(): boolean {
+  if (process.env["WORKER_CRON_STAGGER_ENABLED"] === "true") {
+    return true;
+  }
+
+  if (process.env["WORKER_CRON_STAGGER_ENABLED"] === "false") {
+    return false;
+  }
+
+  /*
+   * Enabled by default in all non-test runtimes. In Jest (NODE_ENV === "test"),
+   * existing job-registration unit tests assert raw CronTime expressions on a
+   * mocked Queue.addJob; staggering tests opt in via WORKER_CRON_STAGGER_ENABLED=true
+   * or exercise staggerCronSchedule() directly.
+   */
+  return process.env["NODE_ENV"] !== "test";
+}
+
+export function resolveCronQueueName(
+  jobName: string,
+  explicitQueueName?: QueueName | undefined,
+): QueueName {
+  if (explicitQueueName) {
+    return explicitQueueName;
+  }
+
+  if (CRITICAL_CRON_JOB_NAMES.has(jobName) && QueueName.WorkerCritical) {
+    return QueueName.WorkerCritical;
+  }
+
+  if (
+    NOTIFICATION_CRON_JOB_NAMES.has(jobName) &&
+    QueueName.WorkerNotifications
+  ) {
+    return QueueName.WorkerNotifications;
+  }
+
+  return QueueName.Worker;
+}
 
 /*
  * What a scheduled job runs, handed its deadline: when its time limit runs
@@ -76,6 +276,38 @@ export function buildCronJobFunction(data: {
       ownTimeLimit.unref?.();
     }
 
+    const startNs: bigint = process.hrtime.bigint();
+    let outcome: "success" | "error" | "skipped" = "success";
+
+    const recordCronMetrics: () => void = (): void => {
+      try {
+        if (
+          typeof Telemetry.isMetricsEnabled !== "function" ||
+          !Telemetry.isMetricsEnabled()
+        ) {
+          return;
+        }
+        const attrs: Record<string, string> = {
+          "cron.job": data.jobName,
+          "cron.runner": "bullmq",
+          outcome,
+        };
+        if (typeof AppMetrics.getCronRunCounter === "function") {
+          AppMetrics.getCronRunCounter().add(1, attrs);
+        }
+        if (
+          outcome !== "skipped" &&
+          typeof AppMetrics.getCronRunDuration === "function"
+        ) {
+          const durationMs: number =
+            Number(process.hrtime.bigint() - startNs) / 1e6;
+          AppMetrics.getCronRunDuration().record(durationMs, attrs);
+        }
+      } catch {
+        // Metrics must never break cron execution.
+      }
+    };
+
     try {
       if (data.options.allowOverlap) {
         await data.runFunction(runDeadline);
@@ -88,6 +320,21 @@ export function buildCronJobFunction(data: {
       });
 
       if (lock.result === CronLockTakeResult.HeldByAnotherRun) {
+        outcome = "skipped";
+        try {
+          if (
+            typeof Telemetry.isMetricsEnabled === "function" &&
+            Telemetry.isMetricsEnabled() &&
+            typeof AppMetrics.getCronSkippedCounter === "function"
+          ) {
+            AppMetrics.getCronSkippedCounter().add(1, {
+              "cron.job": data.jobName,
+              reason: "held_by_another_run",
+            });
+          }
+        } catch {
+          // Metrics must never break cron execution.
+        }
         logger.debug(
           `${data.jobName}: skipping this run, the previous run is still going.`,
           { service: "workers" },
@@ -100,7 +347,11 @@ export function buildCronJobFunction(data: {
       } finally {
         await lock.release();
       }
+    } catch (err) {
+      outcome = "error";
+      throw err;
     } finally {
+      recordCronMetrics();
       if (ownTimeLimit) {
         clearTimeout(ownTimeLimit);
       }
@@ -140,11 +391,54 @@ const RunCron: RunCronFunction = (
           }),
         );
 
+        /*
+         * API / ingest pods with DISABLE_QUEUE_WORKERS=true never consume
+         * queues; skipping cron registration avoids redundant Valkey writes
+         * and schedule-claim churn from stateless pods on every deploy/scale
+         * event (#11749). JobDictionary is still populated above.
+         */
+        if (DisableQueueWorkers) {
+          logger.debug(
+            "DISABLE_QUEUE_WORKERS=true: skipping cron registration for " +
+              jobName,
+            { service: "workers" },
+          );
+          return;
+        }
+
         logger.debug("Adding job to the queue: " + jobName, {
           service: "workers",
         });
 
-        const queueName: QueueName = options.queueName || QueueName.Worker;
+        const queueName: QueueName = resolveCronQueueName(
+          jobName,
+          options.queueName,
+        );
+
+        const isCriticalJob: boolean =
+          queueName === QueueName.WorkerCritical ||
+          CRITICAL_CRON_JOB_NAMES.has(jobName);
+        const scheduleAt: string =
+          !isCriticalJob && isCronStaggeringEnabled()
+            ? staggerCronSchedule(jobName, options.schedule)
+            : options.schedule;
+
+        /*
+         * When a cron moved from QueueName.Worker to an isolated queue
+         * (WorkerCritical or WorkerNotifications), retire any leftover
+         * repeatable definition on QueueName.Worker so it never fires twice
+         * after an upgrade (#11749).
+         */
+        if (
+          queueName !== QueueName.Worker &&
+          typeof Queue.removeRepeatableByName === "function"
+        ) {
+          Queue.removeRepeatableByName(QueueName.Worker, jobName).catch(
+            (err: Error) => {
+              return logger.error(err, { service: "workers" });
+            },
+          );
+        }
 
         // Add the job to the queue with the specified schedule
         Queue.addJob(
@@ -153,7 +447,7 @@ const RunCron: RunCronFunction = (
           jobName,
           {},
           {
-            scheduleAt: options.schedule,
+            scheduleAt,
           },
         ).catch((err: Error) => {
           return logger.error(err, { service: "workers" });

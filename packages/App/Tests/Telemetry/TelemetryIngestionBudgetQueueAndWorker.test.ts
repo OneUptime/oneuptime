@@ -194,7 +194,9 @@ import OtelPayloadDecoder, {
   MAX_DECOMPRESSED_OTLP_BODY_BYTES,
   OtelDecodedPayload,
   OtelPayloadFormat,
+  TelemetryBodyMissingError,
 } from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
+import TelemetryIngestLoss from "Common/Server/Utils/Telemetry/TelemetryIngestLoss";
 import Queue from "Common/Server/Infrastructure/Queue";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import {
@@ -388,6 +390,34 @@ describe("the enqueue counts a batch once", () => {
     expect(Queue.addJob).not.toHaveBeenCalled();
   });
 
+  /*
+   * A batch the queue refuses is answered 5xx and sent again by its
+   * exporter, so no job will ever read the body stored for it: reclaimed at
+   * once, not left in Valkey for the body's six-hour TTL.
+   */
+  test("a batch whose job cannot be queued has its stored body deleted", async () => {
+    (Queue.addJob as unknown as jest.Mock).mockRejectedValueOnce(
+      new Error("OOM command not allowed when used memory > 'maxmemory'"),
+    );
+
+    await expect(
+      TelemetryQueueService.addLogIngestJob(
+        request({ body: Buffer.from("raw"), charge: charge() }),
+      ),
+    ).rejects.toThrow(/OOM command not allowed/);
+
+    expect(storeBody).toHaveBeenCalledTimes(1);
+    expect(deleteBody).toHaveBeenCalledWith("telemetry:body:k");
+  });
+
+  test("a queued batch keeps its body for its job", async () => {
+    await TelemetryQueueService.addLogIngestJob(
+      request({ body: Buffer.from("raw"), charge: charge() }),
+    );
+
+    expect(deleteBody).not.toHaveBeenCalled();
+  });
+
   test("a batch a gate already counted is not counted again", async () => {
     await TelemetryQueueService.addLogIngestJob(
       request({ body: Buffer.from("raw"), charge: charge() }),
@@ -576,10 +606,12 @@ describe("the worker settles a compressed body's real size", () => {
     attemptsMade: number;
     withCharge: boolean;
     bodyGone?: boolean;
+    wasHandedBack?: boolean;
   }) => Promise<void> = async (data: {
     attemptsMade: number;
     withCharge: boolean;
     bodyGone?: boolean;
+    wasHandedBack?: boolean;
   }): Promise<void> => {
     readBody.mockResolvedValue(data.bodyGone ? null : zlib.deflateSync(plain));
 
@@ -593,6 +625,7 @@ describe("the worker settles a compressed body's real size", () => {
       requestHeaders: {},
       ingestionTimestamp: new Date(),
       ...(data.withCharge ? { ingestionBudgetCharge: jobCharge } : {}),
+      ...(data.wasHandedBack ? { wasHandedBack: true } : {}),
     };
 
     await capturedHandler!({
@@ -620,11 +653,36 @@ describe("the worker settles a compressed body's real size", () => {
     expect(reconcile).not.toHaveBeenCalled();
   });
 
-  test("settles nothing for a job counted exactly, or whose body is gone", async () => {
-    await runJob({ attemptsMade: 0, withCharge: false });
-    await runJob({ attemptsMade: 0, withCharge: true, bodyGone: true });
+  /*
+   * A worker that shut down while ClickHouse refused the job's rows handed
+   * the job back without using an attempt (ProcessTelemetry): its first run
+   * settled the charge, so this one must not settle it again.
+   */
+  test("settles nothing for a job handed back after its first run settled it", async () => {
+    await runJob({ attemptsMade: 0, withCharge: true, wasHandedBack: true });
 
+    expect(processLogsFromQueue).toHaveBeenCalledTimes(1);
     expect(reconcile).not.toHaveBeenCalled();
+  });
+
+  test("settles nothing for a job counted exactly, or whose body is gone", async () => {
+    const recordLoss: jest.SpyInstance = jest
+      .spyOn(TelemetryIngestLoss, "record")
+      .mockImplementation(() => {});
+
+    try {
+      await runJob({ attemptsMade: 0, withCharge: false });
+
+      // A body that ran out before its job ran: the batch is lost, said so.
+      await expect(
+        runJob({ attemptsMade: 0, withCharge: true, bodyGone: true }),
+      ).rejects.toThrow(/was gone when its worker came to it/);
+
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(recordLoss).toHaveBeenCalledTimes(1);
+    } finally {
+      recordLoss.mockRestore();
+    }
   });
 });
 
@@ -733,17 +791,17 @@ describe("OtelPayloadDecoder.decodeFromQueueMeasured", () => {
     }
   });
 
-  test("answers no size when the body is gone", async () => {
+  test("says the body is gone, rather than answering an empty one", async () => {
     readBody.mockResolvedValue(null);
 
-    expect(
-      await OtelPayloadDecoder.decodeFromQueueMeasured({
+    await expect(
+      OtelPayloadDecoder.decodeFromQueueMeasured({
         productType: ProductType.Traces,
         format: OtelPayloadFormat.Json,
         encoding: "none",
         bodyKey: "telemetry:body:k",
       }),
-    ).toEqual({ body: {}, decodedBytes: null });
+    ).rejects.toBeInstanceOf(TelemetryBodyMissingError);
   });
 
   test("never counts a body past what the worker would inflate", () => {

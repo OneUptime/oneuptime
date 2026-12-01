@@ -276,6 +276,43 @@ describe.each(SHELLS)("the rule, under %s", (shell) => {
       });
     }
   });
+
+  test("NODE_MAX_HEAP_MB raises the ceiling on large containers while respecting smaller cgroup limits", () => {
+    expect(
+      runUnder(shell, START, {
+        cgroups: { procSelfCgroup: "0::/", files: { "memory.max": 32 * GIB } },
+        extraEnv: { NODE_MAX_HEAP_MB: "24576" },
+      }).nodeOptions,
+    ).toBe("--max-old-space-size=24576");
+
+    expect(
+      runUnder(shell, START, {
+        cgroups: { procSelfCgroup: "0::/", files: { "memory.max": 64 * GIB } },
+        extraEnv: { NODE_MAX_HEAP_MB: "24576" },
+      }).nodeOptions,
+    ).toBe("--max-old-space-size=24576");
+
+    expect(
+      runUnder(shell, START, {
+        cgroups: { procSelfCgroup: "0::/", files: { "memory.max": 4 * GIB } },
+        extraEnv: { NODE_MAX_HEAP_MB: "24576" },
+      }).nodeOptions,
+    ).toBe("--max-old-space-size=3072");
+
+    expect(
+      runUnder(shell, START, {
+        cgroups: { procSelfCgroup: "0::/", files: { "memory.max": "max" } },
+        extraEnv: { NODE_MAX_HEAP_MB: "16384" },
+      }).nodeOptions,
+    ).toBe("--max-old-space-size=16384");
+
+    expect(
+      runUnder(shell, START, {
+        cgroups: { procSelfCgroup: "0::/", files: { "memory.max": 32 * GIB } },
+        extraEnv: { NODE_MAX_HEAP_MB: "not-a-number" },
+      }).nodeOptions,
+    ).toBe("--max-old-space-size=8096");
+  });
 });
 
 describe("three quarters of the limit, between the floor and the ceiling", () => {
@@ -495,7 +532,7 @@ const IMAGES = (process.env.NODE_HEAP_IMAGES || "")
       const command = imageCommand();
 
       expect(heapRuleOf(start)).toBe(heapRuleOf(START));
-      if (command[2] === "./run.sh") {
+      if (command[0] === "./run.sh") {
         const runScript = docker([
           "run",
           "--rm",
@@ -504,8 +541,10 @@ const IMAGES = (process.env.NODE_HEAP_IMAGES || "")
           image,
           "/usr/src/app/run.sh",
         ]);
-        expect(command).toEqual(["/bin/sh", "-c", "./run.sh"]);
-        expect(runScript.stdout).toMatch(/^npm start &$/m);
+        expect(command).toEqual(["./run.sh"]);
+        expect(runScript.stdout).toMatch(
+          /require\("\.\/package\.json"\)\.scripts\.start/,
+        );
       } else {
         expect(command).toEqual(["sh", "-c", start]);
       }

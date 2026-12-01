@@ -319,6 +319,9 @@ function otelJob(data: {
   return {
     id: `${data.type}-${PROJECT_ID.toString()}-${jobCounter}-x`,
     name: "ProcessTelemetry",
+    // As BullMQ hands a telemetry job over: three attempts (Queue.addJob).
+    attemptsMade: 0,
+    opts: { attempts: 3 },
     data: {
       type: data.type,
       projectId: PROJECT_ID.toString(),
@@ -755,13 +758,14 @@ describe("ProcessTelemetry handler — metrics jobs batch through the writer too
       };
     expect(options?.dedupToken).toMatch(/^fanin:/);
     /*
-     * Merging must not drop the metrics-only settings that make the ack mean
-     * "flushed through the Distributed table", laid over the async-insert
-     * buffer limits the writer puts under every insert.
+     * Merging must preserve the async-insert buffer limits the writer puts
+     * under every insert, without forcing distributed_foreground_insert=1
+     * (so distributed_background_insert_batch=1 coalesces shard writes).
      */
     expect(options?.clickhouseSettings).toEqual({
+      // Async, said outright: an async insert is sent without its token (#11536).
+      async_insert: 1,
       ...readAsyncInsertBufferSettingsFromEnv(),
-      distributed_foreground_insert: 1,
     });
 
     expect(deleteBody).toHaveBeenCalledTimes(3);

@@ -90,6 +90,8 @@ Een variabele mag met of zonder `$` worden geschreven, in hoofdletters of kleine
 
 Een query die telt wat er gebeurde, de som of het aantal van een teller of een histogram, heeft geen datapunt in een stap waarin niets gebeurde, dus leest een formule hem daar als 0: `$b / $a * 100` tekent 0 in een stap zonder mislukking. Een meter, een gemiddelde of een percentiel zonder datapunt is onbekend, en de formule laat die stap weg. Ze laat ook een stap weg waarin geen van haar query's een datapunt heeft, en een stap die minder dan een minuut geleden eindigde, waarvan de laatste datapunten nog onderweg kunnen zijn.
 
+Een reeks die een collector als verouderd heeft gemarkeerd, omdat de scrape mislukte of de reeks verdwenen is, heeft vanaf dat moment tot haar volgende waarde geen datapunt. Een grafiek toont daar een gat, nooit een 0, en een gemiddelde, een minimum of een aantal van de stap leest alleen de echte waarden.
+
 ## Rond een grafiek verkennen
 
 De knoppen boven de grafieken werken met het tijdsbereik dat u bekijkt:
@@ -107,7 +109,7 @@ Sleep over een grafiek om op een moment in te zoomen, en dubbelklik om weer uit 
 ## Gebruiken wat u in een grafiek zette
 
 - **Acties → Monitor maken vanuit deze weergave** opent een nieuwe metriekmonitor waarin deze query's en formules al zijn ingevuld. Zie [Metrics-monitor](/docs/monitor/metrics-monitor).
-- **Acties → Add to dashboard** voegt de grafiek toe aan een dashboard naar keuze. U hebt toestemming nodig om dat dashboard te bewerken.
+- **Acties → Toevoegen aan dashboard** voegt de grafiek toe aan een dashboard naar keuze. U hebt toestemming nodig om dat dashboard te bewerken.
 - **Link kopiëren** kopieert een link naar precies deze weergave: query's, formules en tijdsbereik.
 - **Opgeslagen weergaven** bewaart de weergave onder een naam voor iedereen in het project. De **Kijker** heeft eigen opgeslagen weergaven, voor zijn zoekopdracht en filters. Opgeslagen weergaven werken zoals in de [Logboekverkenner](/docs/telemetry/logs-explorer#een-weergave-opslaan).
 
@@ -151,7 +153,7 @@ Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de 
 ### Zien wat het deed
 
 - **Metrieken → AI → Inzichten** toont wat OneUptime vond, elke bevinding met haar bewijs en **Openen in Metrieken**, dat haar metriek voor haar service opent, uit het uur waarin ze werd gevonden. Een service zonder metrieken, of zonder metrieken voor haar verzoeken, biedt in plaats daarvan **Openen in Traces** aan: de spans die haar metrieken zouden meten.
-- **Metrieken → AI → Logboeken** toont elk onderzoek en elke pull request, nieuwste eerst, met hoe elk ervoor staat en wat elk onderzoek vond. Een pull request zegt hoe de taak ervan nu in Code staat: een fix die na een mislukking met Opnieuw proberen nog eens is gevraagd, staat niet langer als mislukt en noemt de pull request die hij opende.
+- **Metrieken → AI → Activiteit** toont elk onderzoek en elke pull request, nieuwste eerst, met hoe elk ervoor staat en wat elk onderzoek vond. Een pull request zegt hoe de taak ervan nu in Code staat: een fix die na een mislukking met Opnieuw proberen nog eens is gevraagd, staat niet langer als mislukt en noemt de pull request die hij opende.
 - In Code zegt de taak dat OneUptime haar startte, met een link naar haar bevinding, en de pull request zegt waarom hij werd geopend.
 
 ### Verzoekmetrieken vastleggen zonder code te wijzigen
@@ -194,7 +196,7 @@ Start de collector opnieuw. Elke service waarvan de traces erdoorheen gaan, vers
 | Kenmerk weglakken | Vervangt de waarde van een attribuut door een plaatshouder. |
 | Voorbeeld | Houdt een percentage van de overeenkomende datapunten. |
 
-Een regel werkt op elk datapunt, of alleen op de datapunten waarop zijn filters passen. Een filter vergelijkt de naam van de metriek of één attribuut met een waarde of een reguliere expressie, of vraagt met **Komt overeen met patroontype** of het een e-mailadres, een creditcardnummer, een socialezekerheidsnummer, een telefoonnummer of een IP-adres bevat, gevonden zoals een opschoonregel voor logs of traces met dat **Patroontype** het vindt, onder de sleutel van het attribuut: een nationaal telefoonnummer alleen onder `user.phone` is er een. De regel **Kenmerk weglakken** die [Gegevensbeveiliging](/docs/data-security/telemetry) maakt voor een IP-adres, een e-mailadres, een kaartnummer, een telefoonnummer of een socialezekerheidsnummer in een attribuut, gebruikt het. Een regel Verwijderen, Kenmerk verwijderen of Kenmerk weglakken, die gegevens verbergt, past zijn reguliere expressie ook toe op een waarde die gelezen wordt zoals Gegevensbeveiliging haar leest: met de procent-escapes gelezen, zoals een formulier de querystring van een URL schrijft, met een plusteken voor elke spatie, met de cijfers van elk schrift gelezen als ASCII-cijfers, met de tekens en scheidingstekens op volle breedte van een nummer en de andere streepjes tussen zijn cijfers gelezen als ASCII-tekens, en met letters op volle breedte gelezen als ASCII-tekens. De andere regels passen hem toe op de waarde zoals ze geschreven is.
+Een regel werkt op elk datapunt, of alleen op de datapunten waarop zijn filters passen. Een filter vergelijkt de naam van de metriek of één attribuut met een waarde of een reguliere expressie, of vraagt met **Komt overeen met patroontype** of het een e-mailadres, een creditcardnummer, een socialezekerheidsnummer, een telefoonnummer, een IP-adres, een postcode of een coördinaat bevat, gevonden zoals een opschoonregel voor logs of traces met dat **Patroontype** het vindt, onder de sleutel van het attribuut: een nationaal telefoonnummer alleen onder `user.phone` is er een, en net zo een Amerikaanse ZIP-code alleen onder `address.zip`. Een attribuut dat een lijst of een map bevat, wordt gelezen als de JSON-tekst waarin het is opgeslagen, door **Komt overeen met patroontype** en door een reguliere expressie, zodat een telefoonnummer dat als getal is verzonden in `[{"system": "phone", "value": 2012345678}]` er een is. De regel **Kenmerk weglakken** die [Gegevensbeveiliging](/docs/data-security/telemetry) maakt voor een IP-adres, een e-mailadres, een kaartnummer, een telefoonnummer, een socialezekerheidsnummer, een postcode of een precieze locatie in een attribuut, gebruikt het. Een regel Verwijderen, Kenmerk verwijderen of Kenmerk weglakken, die gegevens verbergt, past zijn reguliere expressie ook toe op een waarde die gelezen wordt zoals Gegevensbeveiliging haar leest: met de procent-escapes gelezen, zoals een formulier de querystring van een URL schrijft, met een plusteken voor elke spatie, met de cijfers van elk schrift gelezen als ASCII-cijfers, met de tekens en scheidingstekens op volle breedte van een nummer en de andere streepjes tussen zijn cijfers gelezen als ASCII-tekens, en met letters op volle breedte gelezen als ASCII-tekens. De andere regels passen hem toe op de waarde zoals ze geschreven is.
 
 **Metrieken → Instellingen → Opnameregels** berekent elke minuut nieuwe metrieken uit andere metrieken. Zie [Opnameregels voor logboeken](/docs/telemetry/log-recording-rules) voor hoe opnameregels werken.
 

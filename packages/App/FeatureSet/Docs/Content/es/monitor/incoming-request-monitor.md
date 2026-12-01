@@ -99,7 +99,7 @@ Si quiere acceder a campos dentro del cuerpo (`{{requestBody.status}}` en un tí
 | `application/cloudevents+json`, u otro tipo `+json` | El JSON analizado: así entrega Azure Event Grid los CloudEvents. |
 | Cualquier otro, o ninguno | Un cuerpo vacío (`{}`), así que ninguna referencia a `requestBody` se resuelve, y una plantilla la deja tal cual. |
 
-Se aceptan cuerpos de hasta 50 MB; uno más grande se rechaza con un `413`. No comprima el cuerpo con `Content-Encoding: gzip`: no se guarda como JSON, y las rutas dentro de él no se resolverán.
+Se aceptan cuerpos de hasta 50 MB; uno más grande se rechaza con un `413`. Los cuerpos comprimidos con `Content-Encoding: gzip` se descomprimen (hasta 50 MB) y se leen según su tipo de contenido, igual que los cuerpos sin comprimir.
 
 ### Enviar un latido
 
@@ -200,7 +200,7 @@ Los Propietarios del proyecto y los Administradores del proyecto gestionan los s
 :::steps
 ### Cree un secreto
 
-Vaya a **Monitores → Ajustes → Secretos de solicitud entrante** y cree un secreto. Dele un nombre y OneUptime genera el valor; cópielo de la lista.
+Vaya a **Monitores → Ajustes → Secretos de webhook entrantes** y cree un secreto. Dele un nombre y OneUptime genera el valor; cópielo de la lista.
 
 ### Envíelo desde cada remitente
 

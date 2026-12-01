@@ -592,37 +592,6 @@ async function smokeTest(installation, version) {
     return `${resources.length} resources`;
   });
 
-  await check("login saves a context that whoami reads", async () => {
-    const login = await runCli(installation, [
-      "login",
-      API_KEY,
-      "https://oneuptime.example.com",
-    ]);
-    expectExit(login, 0, "oneuptime login");
-
-    const whoami = await runCli(installation, ["whoami"]);
-    expectExit(whoami, 0, "oneuptime whoami");
-
-    const expected = [
-      "URL:     https://oneuptime.example.com",
-      `API Key: ${API_KEY.slice(0, 4)}****${API_KEY.slice(-4)}`,
-      "Context: default",
-      "",
-    ].join("\n");
-
-    if (whoami.stdout !== expected) {
-      throw new Error(`whoami printed:\n${whoami.stdout}\nnot:\n${expected}`);
-    }
-
-    const config = path.join(installation.home, ".oneuptime", "config.json");
-
-    if (!fs.existsSync(config)) {
-      throw new Error(`login wrote no ${config}`);
-    }
-
-    return config;
-  });
-
   const rows = [
     { _id: "6b5a3b8e-3d4b-4a8a-9f4b-1c2d3e4f5a6b", title: "Checkout is slow" },
   ];
@@ -635,10 +604,61 @@ async function smokeTest(installation, version) {
       return { body: { count: 42 } };
     }
 
+    if (request.path === "/api/project/get-list") {
+      return {
+        body: {
+          data: [
+            {
+              _id: "3a8c4e12-5b6d-4f7a-8c9e-0d1f2a3b4c5d",
+              name: "Smoke Project",
+            },
+          ],
+          count: 1,
+        },
+      };
+    }
+
     return { body: { data: rows, count: rows.length } };
   });
 
   try {
+    await check("login saves a context that whoami reads", async () => {
+      api.requests.length = 0;
+      const login = await runCli(installation, ["login", API_KEY, api.url]);
+      expectExit(login, 0, "oneuptime login");
+
+      if (
+        api.requests.length !== 1 ||
+        api.requests[0].method !== "POST" ||
+        api.requests[0].path !== "/api/project/get-list" ||
+        api.requests[0].headers["apikey"] !== API_KEY
+      ) {
+        throw new Error(`login verified with ${JSON.stringify(api.requests)}`);
+      }
+
+      const whoami = await runCli(installation, ["whoami"]);
+      expectExit(whoami, 0, "oneuptime whoami");
+
+      const expected = [
+        `URL:     ${api.url}`,
+        `API Key: ${API_KEY.slice(0, 4)}****${API_KEY.slice(-4)}`,
+        "Context: default",
+        "",
+      ].join("\n");
+
+      if (whoami.stdout !== expected) {
+        throw new Error(`whoami printed:\n${whoami.stdout}\nnot:\n${expected}`);
+      }
+
+      const config = path.join(installation.home, ".oneuptime", "config.json");
+
+      if (!fs.existsSync(config)) {
+        throw new Error(`login wrote no ${config}`);
+      }
+
+      return config;
+    });
+
     await check(
       "incident list asks the API and prints its answer",
       async () => {

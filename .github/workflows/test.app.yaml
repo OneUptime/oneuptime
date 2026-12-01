@@ -161,6 +161,79 @@ jobs:
         working-directory: packages/Common
         run: npm run test-clickhouse -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
+  # The security scans' reads against the older ClickHouse versions a
+  # self-hosted install may run (#10571). The test job's server is
+  # 26.7.38.18, the one OneUptime ships, where the scans' own reads happened
+  # not to print their words; 24.8 printed them at Trace as it moved the
+  # condition to PREWHERE, and 25.8 and 26.3 at Debug in the query condition
+  # cache's line. SecurityScanQueriesClickhouse holds every scan read to
+  # writing none of them down, so it runs against each of those too, the
+  # stock image logging at Trace. So does PersonalValuesClickhouse (#11622,
+  # #11623): the reads of a person's values - an address beside its token,
+  # a case's values, observables, a metric named after a user, a project's
+  # own pattern, a watchlist - and 24.8 is where its older analyzer spells
+  # what other versions keep hex. Nightly and by hand, not on every pull
+  # request: the organization runs twenty jobs at once, and pull requests
+  # queue for them.
+  clickhouse-versions:
+    name: ClickHouse versions
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Core is the Community Edition by construction: it must build and pass
+      # without ee/ in the checkout. ee/ has its own jobs (compile-ee, test.ee.yaml).
+      - name: Remove the Enterprise Edition (core runs without ee/)
+        run: rm -rf ee
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      # Before the servers are pulled: through mirror.gcr.io, not anonymously
+      # from Docker Hub (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
+      - name: Start ClickHouse 24.8, 25.3, 25.8 and 26.3
+        run: |
+          port=18131
+          for version in 24.8.14.39 25.3.14.14 25.8.33.6 26.3.74.3; do
+            docker run -d --name "clickhouse-$port" -p "127.0.0.1:$port:8123" \
+              -e CLICKHOUSE_PASSWORD=test "clickhouse/clickhouse-server:$version"
+            port=$((port + 1))
+          done
+      - name: Install Common dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/Common
+      - name: Install App dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/App
+      # One server at a time, each version's failures reported apart.
+      - name: The security scans' reads, and the reads of a person's values, against each version
+        working-directory: packages/App
+        run: |
+          cp ../../config.example.env ../../config.env
+          export $(grep -v '^#' ../../config.env | xargs)
+          failed=""
+          for port in 18131 18132 18133 18134; do
+            for attempt in $(seq 1 60); do
+              wget -qO- "http://localhost:$port/ping" >/dev/null 2>&1 && break
+              sleep 2
+            done
+            echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
+            TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
+              NODE_OPTIONS=--max-old-space-size=4096 \
+              node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts Tests/Telemetry/PersonalValuesClickhouse.test.ts --runInBand --forceExit \
+              || failed="$failed $port"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "The suite failed against the servers on ports:$failed"
+            exit 1
+          fi
+
   session-replay-ui:
     name: Session Replay UI
     runs-on: ubuntu-latest
@@ -431,7 +504,6 @@ jobs:
               test-openstack-pages-ui
               test-ask-ai-ui
               test-meraki-traffic-ui
-              test-navigation-search-ui
               test-slo-burn-rate-ui
               test-proxmox-pages-ui
               test-bulk-actions-ui
@@ -500,7 +572,6 @@ jobs:
               test-cloud-spend-ui
               test-public-dashboard-theme-ui
               test-code-editor-ui
-              test-shared-ui-ui
               test-maintenance-calendar-ui
               test-status-timeline-ui
               test-color-picker-ui
@@ -560,6 +631,8 @@ jobs:
               test-side-by-side-pages-ui
               test-xcp-ng-pages-ui
               test-storage-array-pages-ui
+              test-navigation-search-ui
+              test-shared-ui-ui
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

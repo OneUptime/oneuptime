@@ -1,10 +1,17 @@
 # syntax=docker/dockerfile:1.19
 #
-# OneUptime-App Dockerfile
+# OneUptime-Home Dockerfile
 #
 
+# Empty default seed stage for the blog clone. Locally this stays empty so
+# CloneBlog.sh performs a fresh full clone; in CI build_docker_images.sh can
+# override it via `--build-context blog-seed=docker-image://ghcr.io/oneuptime/home:release`
+# so CloneBlog.sh seeds from the previous release's full git history and
+# fetches only new commits.
+FROM scratch AS blog-seed
+
 # Pull base image nodejs image.
-FROM public.ecr.aws/docker/library/node:26-alpine3.24
+FROM public.ecr.aws/docker/library/node:26-alpine3.24 AS base
 RUN mkdir /tmp/npm &&  chmod 2777 /tmp/npm && chown 1000:1000 /tmp/npm && npm config set cache /tmp/npm --global
 
 RUN npm config set fetch-retries 5
@@ -37,21 +44,21 @@ LABEL org.opencontainers.image.vendor="OneUptime"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 
 
-# Upgrade OS packages, then install runtime tools + build toolchain.
-# `apk upgrade` pulls in Alpine security fixes published since the base image
-# was built. Build toolchain (.gyp virtual) is installed temporarily for
-# native npm modules and is removed after all npm installs complete (see
-# `apk del .gyp` below). --no-cache avoids retaining apk index data in the
-# image layer. `git` stays — Home clones the blog repo below.
+# Upgrade OS packages, then install runtime tools (`git` stays — Home clones
+# and updates the blog repo). --no-cache avoids retaining apk index data in the
+# image layer.
 RUN apk upgrade --no-cache \
-    && apk add --no-cache bash curl git \
-    && apk add --no-cache --virtual .gyp python3 make g++
+    && apk add --no-cache bash curl git
 
 #Use bash shell by default
 SHELL ["/bin/bash", "-c"]
 
-
 RUN mkdir /usr/src
+
+{{ if eq .Env.ENVIRONMENT "development" }}
+# Build toolchain (.gyp virtual) is installed temporarily for native npm modules
+# and removed after all npm installs complete.
+RUN apk add --no-cache --virtual .gyp python3 make g++
 
 WORKDIR /usr/src/Common
 COPY ./packages/Common/package*.json /usr/src/Common/
@@ -82,45 +89,97 @@ RUN apk del .gyp
 #   - 1444: OneUptime-home
 EXPOSE 1444
 
-# The blog repo is cloned per-branch below. In production it is cloned as the
-# non-root `node` user so the runtime UpdateBlog `git pull` can write into it
-# without a costly recursive chown of its ~250k files. Both clones run
-# Scripts/CloneBlog.sh: the blog is ~4 GB with its history, and the script
-# gives up a transfer that stalls and clones again.
-
-{{ if eq .Env.ENVIRONMENT "development" }}
 # Clone blog repo (dev container runs as root). The dev image has no Home
 # sources of its own (they are mounted), so the script is copied in for it.
 COPY ./packages/Home/Scripts/CloneBlog.sh /usr/src/CloneBlog.sh
 RUN bash /usr/src/CloneBlog.sh /usr/src/blog && rm /usr/src/CloneBlog.sh
+COPY ./compose.quickstart.yml /usr/src/compose.quickstart.yml
 #Run the app
 CMD [ "npm", "run", "dev" ]
 {{ else }}
+# ---------------------------------------------------------------------------
+# blog: clones (or seeds and incrementally fetches) the ~4 GB OneUptime blog
+# with its full history as the non-root `node` user in an isolated stage.
+# Running this separately from Common/Home source copies lets BuildKit cache
+# the 4 GB blog layer across commits whenever BLOG_HEAD_SHA is unchanged and
+# build it in parallel with npm ci on cold builds.
+# ---------------------------------------------------------------------------
+FROM base AS blog
+RUN chown 1000:1000 /usr/src
+COPY --chown=1000:1000 ./packages/Home/Scripts/CloneBlog.sh /tmp/CloneBlog.sh
+ARG BLOG_HEAD_SHA=latest
+USER node
+RUN --mount=from=blog-seed,source=/,target=/tmp/blog-seed BLOG_SEED_DIR=/tmp/blog-seed/usr/src/blog bash /tmp/CloneBlog.sh /usr/src/blog
+
+# ---------------------------------------------------------------------------
+# Final production image. Dependencies and the cached blog layer come before
+# Common/Home sources so ordinary code changes never re-clone, re-compress, or
+# re-upload the ~4 GB blog layer.
+# ---------------------------------------------------------------------------
+FROM base
+
+# Build toolchain (.gyp virtual) is installed temporarily for native npm modules
+# and is removed after all npm installs complete (see `apk del .gyp` below).
+RUN apk add --no-cache --virtual .gyp python3 make g++
+
+WORKDIR /usr/src/Common
+COPY ./packages/Common/package*.json /usr/src/Common/
+RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
+
+ENV PRODUCTION=true
+
+WORKDIR /usr/src/app
+
+# Install app dependencies
+COPY ./packages/Home/package*.json /usr/src/app/
+RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
+
+# Remove the build toolchain (python3/make/g++) now that all native npm modules
+# have been compiled. This keeps build-time CVEs out of the runtime image.
+RUN apk del .gyp
+
+# Expose ports.
+#   - 1444: OneUptime-home
+EXPOSE 1444
+
+# Bring in the blog cloned as node (UID 1000) before Common/Home sources so its
+# ~4 GB layer stays cached across code commits.
+COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog
+
+WORKDIR /usr/src/Common
+# Common without its tests, which no image runs (see packages/Probe/Dockerfile.tpl).
+COPY --exclude=Tests ./packages/Common /usr/src/Common
+# mermaid for the blog, built from mermaid's ES module source with the
+# packages npm just installed (Common/Scripts/build-mermaid-browser.js) and
+# served at /oneuptime-assets/mermaid. A build that fails stops the image here
+# rather than leaving a post without its diagrams. It runs after the COPY
+# above so that it replaces any Common/build/mermaid-browser the build
+# context brought along (a build made on a developer's machine).
+RUN node /usr/src/Common/Scripts/build-mermaid-browser.js
+
+WORKDIR /usr/src/app
 # Copy app source. --chown sets node (UID 1000) ownership at copy time so we
 # avoid a slow recursive `chown -R` over node_modules; deps stay root-owned and
 # world-readable. Without its tests, like Common above: they import Common's, so
 # the compile below type-checks neither, and the Compile workflow does.
 COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app
+COPY --chown=1000:1000 ./compose.quickstart.yml /usr/src/compose.quickstart.yml
 # Type-check app source
 RUN npm run compile
 # Compile Home's TypeScript and Common's to JavaScript, each file beside its
 # TypeScript, as ts-node compiled them when the image ran it: Home runs
 # JavaScript, and loads neither TypeScript nor ts-node. See App/Dockerfile.tpl.
 RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
-# Give node ownership of /usr/src itself (non-recursive — instant) so it can
-# create and own the blog clone below. Common/node_modules stay root-owned.
-# Likewise /usr/src/app/build, which the compile above created as root, so the
-# Tailwind build below can write build/tailwind into it.
+# Give node ownership of /usr/src itself (non-recursive — instant) so the
+# runtime UpdateBlog git operations can write inside /usr/src if needed, and
+# /usr/src/app/build so the Tailwind build below can write build/tailwind into it.
 RUN mkdir -p /usr/src/app/build && chown 1000:1000 /usr/src /usr/src/app/build
 USER node
-# Clone the blog as node so the runtime UpdateBlog `git pull` (runs as node) can
-# write into it — avoids a recursive chown of the blog's ~250k files.
-RUN bash /usr/src/app/Scripts/CloneBlog.sh /usr/src/blog
 # The marketing site's Tailwind CSS (Scripts/BuildTailwindCss.ts): one
 # content-hashed stylesheet that every page links, instead of the Play CDN
 # runtime building the CSS in each visitor's browser. It reads the class
 # attributes in the blog's posts as well as the views, so it runs after the
-# clone, and --require-blog fails the build if the blog is not there.
+# blog is in place, and --require-blog fails the build if the blog is not there.
 RUN npm run build:css -- --require-blog
 # Per-build metadata last so the heavy layers above stay cacheable across commits
 # and across the community + enterprise build passes.
@@ -136,5 +195,5 @@ LABEL org.opencontainers.image.version="${APP_VERSION}"
 # is the container's only Node.js process, with a heap the script sizes to the
 # container's memory limit, running the JavaScript compiled above. See
 # App/Dockerfile.tpl for all three.
-CMD [ "sh", "-c", "heap=8096; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; [ $heap -le 8096 ] || heap=8096; break ;; esac; done; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
+CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
 {{ end }}

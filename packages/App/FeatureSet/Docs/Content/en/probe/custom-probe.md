@@ -50,6 +50,8 @@ Project Owners and Project Admins can also click the probe: the **Set up your Cu
 
 Run it on the machine you picked, with the probe's ID and key. If you host OneUptime yourself, set `ONEUPTIME_URL` to your installation's URL instead of `https://oneuptime.com`.
 
+Every OneUptime serves the install script for its own release: the command below downloads it from `https://oneuptime.com`, so on a self-hosted OneUptime replace it with your URL. The install script is saved as `install.sh` first, so you can read it before you run it.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Then apply it with `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Host networking (`--network host`, `network_mode: host`) lets the probe use the host's own network, IPv6 included. See [Monitoring IPv6 destinations](#monitoring-ipv6-destinations) before you run it without host networking.
@@ -128,7 +138,7 @@ Monitors that probes do not check (Manual, Incoming Request, Incoming Email, Ser
 :::
 
 > [!TIP]
-> A probe that should check private addresses, such as `http://10.0.0.5/health`, needs `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Probes refuse private addresses until you allow them: see [Private Network Access](/docs/self-hosted/private-network-access).
+> A probe that should check private addresses, such as `http://10.0.0.5/health`, needs `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Probes refuse private addresses until you allow them: see [Private Network Access](/docs/self-hosted/private-network-access). If you do not need passive Syslog or flow collection on host ports, set `PROBE_SYSLOG_RECEIVER_ENABLED=false` and `PROBE_NETFLOW_RECEIVER_ENABLED=false` (or use your server's `/install/probe` script, which disables them by default).
 
 ## Update a probe
 
@@ -333,8 +343,8 @@ The probe reads its settings from its environment when it starts: change one, th
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | How many batches of monitors the probe checks at once. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | How many monitors are in a batch. |
+| `PROBE_MONITORING_WORKERS` | `10` | How many batches of monitors the probe checks at once. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | How many monitors are in a batch. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Retries after the first attempt of a failed monitor check, used when a step does not set its own retry count, so up to 4 attempts. `0` turns retries off. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Deadline for checking one monitor, after which the check is abandoned and retried next cycle. The default grows when the synthetic script timeout is raised, so a script is never cut short. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Timeout for synthetic monitor scripts, in milliseconds. |
@@ -354,6 +364,9 @@ The limits a synthetic monitor runs within (how many run at once, their memory a
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Deadline for each request the probe sends to OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Log a warning for requests to OneUptime slower than this. |
 | `PROBE_HOST_IP_ADDRESSES` | none | The host's IP addresses, separated by commas, for a probe without host networking: listed beside the probe's own each time it checks in. See [Run the probe](#run-the-probe). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maximum monitor check results the probe groups into one batch request to OneUptime, from 1 to 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximum wait, in milliseconds, before the probe sends a partial batch of check results, from 0 to 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximum unsent check results buffered in memory on the probe while OneUptime is busy, from 1 to 50000. |
 
 ### Network discovery
 
@@ -440,9 +453,11 @@ On the OneUptime server side, a probe request that is answered slowly — or tha
 
 ### A probe is behind
 
-A probe is **Behind** when its monitors wait more than a minute past their check time, so they are checked less often than set. Its **Status** in the **Custom Probes** table then reads **Behind**, and its page says since when under **Monitor Checks**. For the probes a self-hosted OneUptime runs itself, OneUptime Health in the Admin Dashboard says so. The same goes for the network devices it polls: when they wait more than a minute past their poll time, its **Status** reads **Behind** too, and its page shows **Network Device Polls** with since when. Master admins are told when a global probe falls behind, and a [Probe Status monitor](/docs/monitor/probe-status-monitor) can raise an alert when one of yours does.
+A probe is **Behind** when its monitors wait more than a minute past their check time, so they are checked less often than set. Its **Status** in the **Custom Probes** table then says how far behind it is, such as 15 minutes: how long its longest-waiting monitor has waited past its check time. Its page says the same, and since when, under **Monitor Checks**. For the probes a self-hosted OneUptime runs itself, OneUptime Health in the Admin Dashboard says so too, with how far behind and since when. The same goes for the network devices it polls: when they wait more than a minute past their poll time, its **Status** reads **Behind** too, and its page shows **Network Device Polls** with how far and since when. Master admins are told when a global probe falls behind, and a [Probe Status monitor](/docs/monitor/probe-status-monitor) can raise an alert when one of yours does.
 
-A probe checks up to `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors at once, 10 with its defaults, and asks for more as soon as it has room. It falls behind when more monitors are due than it can check, for example when many of their checks run until they time out. To let it catch up:
+A probe can also fall behind because OneUptime is not handing it its work: OneUptime's App replicas answer most probes' requests for work busy, and every probe falls behind at once. Its page then says so, and since when, in place of what to change on the probe. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again. On a self-hosted OneUptime, OneUptime Health in the Admin Dashboard names those App replicas and says what to do, starting with restarting them. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop), and each of those replicas writes a `Probe alarm:` line to its log.
+
+A probe checks up to `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors at once, 500 with its defaults, and asks for more as soon as it has room. It asks for its monitors at the same moment of every minute, and when getting through what is due runs into the next minute, it asks earlier in the minute from then on, so its monitors are still checked every minute. It falls behind when more monitors are due than it can check, for example when many of their checks run until they time out. To let it catch up:
 
 - Update the probe. An older probe asks for its monitors only once a minute, so it checks at most `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors a minute.
 - Let it check more monitors at once: raise `PROBE_MONITORING_WORKERS`, then restart the probe. For the probes a self-hosted OneUptime runs, that is `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` with Docker Compose, or the probe's `monitoringWorkers` in the Helm chart's values.

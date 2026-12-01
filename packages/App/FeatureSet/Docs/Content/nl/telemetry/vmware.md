@@ -94,13 +94,15 @@ Maak er een `.env`-bestand naast. Het bevat een wachtwoord, dus houd het privé 
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 Een wachtwoord met `$`, `#`, spaties of aanhalingstekens hoort tussen enkele aanhalingstekens (zie [vCenter weigert de aanmelding](#problemen-oplossen)). Start de agent:
@@ -141,7 +143,7 @@ Zet dit erin:
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -195,13 +197,15 @@ Docker Compose leest deze uit de `.env` naast `docker-compose.yml`; de systemd-i
 | Variabele | Vereist | Beschrijving |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Je OneUptime-URL, zoals `https://oneuptime.com` of je zelf-gehoste instantie. Gebruik `http://` en de poort als de instantie alleen HTTP spreekt. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
 | `VMWARE_VCENTER_NAME` | Nee | De naam van het vCenter in OneUptime, op elke metric gestempeld als het resource-attribuut `vmware.vcenter.name`. Houd hem stabiel: een latere wijziging registreert een tweede vCenter. Standaard `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Ja | Het schema en de host van de vCenter Server of van een zelfstandige ESXi-host, **zonder** `/sdk`, zoals `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Ja | De vSphere-gebruiker met de rol Read-Only, zoals `oneuptime@vsphere.local` (of `DOMAIN\user` voor een Active Directory-identiteitsbron). |
 | `VCENTER_PASSWORD` | Ja | Het wachtwoord van die gebruiker. Bevat het `$`, `#`, spaties of aanhalingstekens, zet het dan in de `.env` van de Docker-installatie tussen enkele aanhalingstekens (`install.sh` doet dit voor je), en in die van de systemd-installatie tussen dubbele (zie [Problemen oplossen](#problemen-oplossen)). |
 | `VCENTER_INSECURE_SKIP_VERIFY` | Nee | `true` accepteert het standaard zelfondertekende (VMCA-)certificaat van vCenter; `false` laat de TLS-verificatie aan. Standaard `false`. |
 | `VCENTER_COLLECTION_INTERVAL` | Nee | Hoe vaak de hele inventaris wordt gelezen. Verhoog het naar `5m` of `10m` voor zeer grote vCenters. Standaard `2m`. |
+| `VMWARE_AGENT_CONTAINER_NAME` | Nee | De containernaam van de collector. Standaard `oneuptime-vmware-agent`. De agent van een tweede vCenter op dezelfde machine heeft eigen namen nodig: zie [Meerdere vCenters bewaken](#meerdere-vcenters-bewaken). Het installatiescript noemt de containers van een nieuwe agent naar zijn map, tenzij je ze instelt, en behoudt ze wanneer je het script opnieuw uitvoert. |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | Nee | De containernaam van de AI-agent. Standaard `oneuptime-vmware-ai-agent`, en voor een tweede agent een naam naast die van zijn collector, zoals `oneuptime-vmware-ai-agent-vcenter2`. |
 
 De eigen instellingen van de AI-agent staan onder [AI-agent](#ai-agent).
 
@@ -233,6 +237,8 @@ Tel- en capaciteitsmetrics waaieren uit over **datapuntattributen**, en precies 
 | `type` | Geheugen: `guest` / `host` / `overhead`, `private` / `shared`; vSAN: `read` / `write` / `unmap` | Geheugenseries van resourcepools, vSAN-latentie en -operaties |
 
 De eenheden zijn de eigen OTLP-eenheden van de receiver, die OneUptime voor weergave schaalt: `MHz` voor CPU-gebruik en -capaciteit, `%` voor benutting en CPU-ready, `MiBy` voor het geheugen van hosts, VM's en resourcepools, `By` voor het geheugen van clusters en datacenters en alle schijfruimte, `ms` voor de schijflatentie van hosts en VM's, en `us` (microseconden) voor de vSAN-latentie. In monitorcriteria krijgen de identiteitsattributen een prefix `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), terwijl datapuntattributen kaal blijven (`disk_state`, `power_state`, `status`).
+
+OneUptime schrijft ook de swapsnelheden waarop het elke VM en elke resourcepool beoordeelt, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, op basis van wat de receiver stuurt: zie [Geswapt geheugen betekent niet dat er geswapt wordt](#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt).
 
 `vcenter.host.memory.capacity` staat upstream standaard uit; de meegeleverde configuratie zet hem aan, omdat OneUptime erdoor deelt voor de geheugenbenutting van hosts. Een opmerking in `otel-collector-config.yaml` noemt de andere optionele metrics (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): zet er een van aan op dezelfde manier.
 
@@ -268,20 +274,22 @@ vCenter meldt het CPU- en geheugengebruik van een host alleen zolang de host ver
 
 `vcenter.vm.memory.swapped` is hoeveel van het geheugen van een VM in het swapbestand van zijn host staat. ESXi laat een geswapte pagina daar staan tot de VM die weer aanspreekt, dus een VM kan een paar MiB nog weken geswapt houden nadat de geheugendruk die ze daar zette, voorbij is. Geheugen dat van eerder over is, is op zich geen probleem: een host die nu geheugen uitswapt, wel.
 
-Noch de receiver `vcenter` van de agent noch een sonde stuurt een swapsnelheid, dus berekent OneUptime die uit hoe het geswapte geheugen van een VM tussen twee meldingen verandert. De pagina van een VM zegt onder **Swapping nu** welke kant het op gaat. Met de standaardregels:
+Waar een sonde het vCenter verzamelt, leest die de eigen swapsnelheden van vSphere, `mem.swapoutRate` en `mem.swapinRate`, gemiddeld sinds de vorige verzameling: die vangen ook geheugen op dat tussen twee meldingen is uitgeswapt en teruggelezen. De receiver `vcenter` van de agent stuurt geen swapsnelheid, dus voor een vCenter dat de agent verzamelt, berekent OneUptime de snelheid uit hoe het geswapte geheugen van een VM tussen twee meldingen verandert. De pagina van een VM zegt onder **Swapping nu** welke kant het geheugen op gaat, en waar de snelheid vandaan komt: **Gemeten door vSphere** of **Berekend uit de laatste twee rapporten**. Met de standaardregels:
 
 | Geswapt geheugen van een VM | Wat Vraagt aandacht zegt |
 | --- | --- |
-| Groeit: de host swapt het nu uit | Kritiek |
-| Krimpt sneller dan 1 MiB/s: de VM leest geswapt geheugen terug | Heeft een blik nodig |
+| De host swapt het nu uit | Kritiek |
+| De VM leest geswapt geheugen sneller dan 1 MiB/s terug | Heeft een blik nodig |
 | Blijft gelijk, meer dan 1 GiB | Heeft een blik nodig, als eerder geswapt |
 | Blijft gelijk, 1 GiB of minder | Niets |
 
-Een snelheid heeft twee meldingen nodig die minder dan 15 minuten uit elkaar liggen, dus de eerste melding van een VM, of een na een onderbreking, zegt alleen hoeveel er geswapt is. Een resourcepool heeft alleen een blik nodig zolang zijn geheugen wordt uitgeswapt.
+Een berekende snelheid heeft twee meldingen nodig die minder dan 15 minuten uit elkaar liggen, dus de eerste melding van een VM, of een na een onderbreking, zegt alleen hoeveel er geswapt is. Een resourcepool heeft alleen een blik nodig zolang zijn geheugen wordt uitgeswapt; vSphere heeft geen eigen swapsnelheid voor een pool, dus zijn snelheid wordt altijd berekend.
+
+OneUptime schrijft de snelheid waarop het beoordeelt als eigen metrieken, `oneuptime.vmware.vm.memory.swap_out.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate` (en hun `swap_in`-tegenhangers), of nu een sonde of de agent het vCenter verzamelt. De [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) **VM Memory Swapping** en **Resource Pool Memory Swapping** lezen ze.
 
 ### Gezondheidsregels
 
-Elke drempel hierboven is een regel die je project kan wijzigen: open **Producten → Infrastructuur → VMware**, en daarna **Instellingen → Gezondheidsregels**. De regels gelden voor elk vCenter van het project: **Vraagt aandacht**, de pagina van elk object, de kolom Status en de balken van de lijsten, en de Topologie. De tegels van het Overzicht die over hosts of VM's middelen, houden hun eigen drempels. Laat een drempel leeg om zijn regel uit te zetten. Wat geen drempel heeft, wordt altijd getoond: een host die vCenter niet bereikt, een cluster zonder het geheugen om een host te verliezen, en de alarmen die vCenter telt.
+Elke drempel hierboven is een regel die je project kan wijzigen: open **Producten → Infrastructuur → VMware**, en daarna **Instellingen → Gezondheidsregels**. De regels gelden voor elk vCenter van het project, tenzij het [eigen regels](#regels-voor-één-vcenter-cluster-host-of-vm) heeft: **Vraagt aandacht**, de pagina van elk object, de kolom Status en de balken van de lijsten, en de Topologie. De tegels van het Overzicht die over hosts of VM's middelen, houden hun eigen drempels. Laat een drempel leeg om zijn regel uit te zetten. Wat geen drempel heeft, wordt altijd getoond: een host die vCenter niet bereikt, een cluster zonder het geheugen om een host te verliezen, en de alarmen die vCenter telt.
 
 | Kaart | Regel | Standaard |
 | --- | --- | --- |
@@ -293,7 +301,15 @@ Elke drempel hierboven is een regel die je project kan wijzigen: open **Producte
 | **Ballooning en CPU Ready van VM's** | Door ballooning teruggenomen geheugen, CPU ready | Een waarschuwing boven 0 MiB (elke ballooning), boven 10 % |
 | **Swapping van resourcepools** | Nu uitswappen | Een waarschuwing boven 0 KiB/s: elk uitswappen |
 
-De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan, behalve bij swapping: de template VM Memory Swapping gaat af bij elk geswapt geheugen. Een regel wijzigen verandert wat de pagina's markeren, niet je monitors, die hun eigen criteria houden.
+De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan: VM Memory Swapping gaat af zolang de host het geheugen van een VM uitswapt, en VM Swapped Memory High bij meer dan 1 GiB dat in het swapbestand is achtergebleven. Een regel wijzigen verandert wat de pagina's markeren, niet je monitors, die hun eigen criteria houden.
+
+**Minimale duur.** Elke kaart kan wachten voordat ze een object markeert: open **Meer velden** op de kaart en stel **Minimale duur (minuten)** in. Een object wordt dan pas gemarkeerd als elke melding over die tijd boven de drempel lag, zodat een host die één melding lang druk is, niet wordt aangemerkt als een host die de hele tijd druk is. Bij 0, de standaardwaarde, telt alleen de laatste melding; de langste wachttijd is 30 minuten. **Vraagt aandacht** zegt bij een regel met een minimale duur sinds wanneer de voorwaarde geldt.
+
+#### Regels voor één vCenter, cluster, host of VM
+
+Onder **Overschrijvingen**, onderaan dezelfde pagina, geeft **Overschrijving toevoegen** één vCenter, cluster, ESXi-host of VM eigen regels: een lab-vCenter dat nooit iemand mag oproepen, of een cluster van batchhosts dat bedoeld is om zwaar belast te draaien. Kies waar ze gelden en daarna de regels die ze wijzigen; elke regel zegt wat hij vervangt. Regels die een overschrijving niet bevat, blijven zoals ze zijn.
+
+Regel voor regel wint de meest specifieke overschrijving: die van een VM boven die van zijn host, die van een host boven die van zijn cluster, die van een cluster boven die van zijn vCenter, en die van een vCenter boven de regels van het project. De regels van een cluster beoordelen ook zijn hosts, hun VM's en zijn resourcepools, en de regels van een host beoordelen zijn VM's; een datastore volgt die van zijn vCenter. Elke rij van **Overschrijvingen** zegt waarvoor ze geldt, in welk vCenter, en wat ze wijzigt. Verwijder er een om het object terug te geven aan de algemenere regels.
 
 ### ESXi-hosts
 
@@ -316,7 +332,7 @@ De zes hostwaarschuwingen (een host die niet reageert, CPU- en geheugenverzadigi
 
 Uitgeschakelde virtuele machines en sjablonen staan er ook bij. vCenter meldt CPU-counters alleen voor ingeschakelde VM's, dus hun CPU-kolommen tonen N/A in plaats van een misleidende nul.
 
-De pagina van een VM zegt wat die doet (**Actief**, **Uitgeschakeld**, **Sjabloon**, of **Verbinding verbroken** zolang vCenter zijn host niet bereikt) en waar die draait, met zijn host en cluster op één stap. Het **Overzicht** heeft **Vraagt aandacht** voor de VM, zijn CPU, CPU ready, geheugen en schijf, de open incidenten en waarschuwingen van de VM, welke van de zeven VM-waarschuwingen aan staan, en zijn details, met hoeveel van zijn geheugen geswapt is en of de host het nu verplaatst (**Swapping nu**). **Metrieken** heeft zijn grafieken.
+De pagina van een VM zegt wat die doet (**Actief**, **Uitgeschakeld**, **Sjabloon**, of **Verbinding verbroken** zolang vCenter zijn host niet bereikt) en waar die draait, met zijn host en cluster op één stap. Het **Overzicht** heeft **Vraagt aandacht** voor de VM, zijn CPU, CPU ready, geheugen en schijf, de open incidenten en waarschuwingen van de VM, welke van de acht VM-waarschuwingen aan staan, en zijn details, met hoeveel van zijn geheugen geswapt is en of de host het nu verplaatst (**Swapping nu**). **Metrieken** heeft zijn grafieken.
 
 ### Datastores
 
@@ -377,6 +393,20 @@ processors:
 
 De collector leest zijn configuratie alleen bij het starten: voer `docker compose restart oneuptime-vmware-agent` uit, of `sudo systemctl restart oneuptime-vmware-agent` met systemd. Het vCenter toont dan de labels `team:platform` en `env:production`. Labels worden zonder onderscheid tussen hoofd- en kleine letters vergeleken, dus een bestaand label `Production` wordt hergebruikt in plaats van gedupliceerd, en de agent verwijdert nooit een label dat iemand in OneUptime heeft toegevoegd.
 
+## Meerdere vCenters bewaken
+
+Eén agent leest één vCenter. Om er meerdere vanaf dezelfde machine te bewaken, installeer je elk in een eigen map, met een eigen `.env` en eigen containernamen, want twee containers kunnen geen naam delen:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+Het script noemt de containers van de agent naar de map: `oneuptime-vmware-agent-vcenter2` en `oneuptime-vmware-ai-agent-vcenter2`. Om ze zelf te kiezen, stel je `VMWARE_AGENT_CONTAINER_NAME` en `VMWARE_AI_AGENT_CONTAINER_NAME` in wanneer je het uitvoert. Het bewaart de namen in de `.env` van die agent, dus als je het script opnieuw uitvoert om de agent te upgraden, blijven de namen behouden, en een agent waarvan je de `container_name` ooit in `docker-compose.yml` hebt bewerkt, behoudt die naam. Geef elke map een eigen naam: Docker Compose noemt een project alleen naar zijn map, dus het script weigert een map die net zo heet als een map waarin elders al een agent draait. Stel met Docker Compose in plaats daarvan de namen in de `.env` van elke agent in.
+
+De systemd-unit gaat uit van `/opt/oneuptime-vmware-agent`: sla hem voor een andere map onder een andere naam op, zoals `oneuptime-vmware-agent-vcenter2.service`, en wijzig zijn `WorkingDirectory`. Geef de map met `-d` door aan het diagnosescript.
+
+Als de eerste agent de poort voor [syslog](#optioneel-esxi-syslog-versturen) publiceert, publiceer die van de tweede dan op een andere, zoals `5515:5514`, en richt de hosts van dat vCenter erop. De installatie zonder Docker draait geen container: een tweede agent is daar een tweede unit, onder een andere naam opgeslagen, waarvan `EnvironmentFile` en `ExecStart` zijn eigen map noemen en waarvan de collector zijn eigen metrics op een andere poort dan `8890` meldt.
+
 ## Draaien als systemd-service
 
 Ook de Docker-installatie kan onder systemd draaien, zodat ze met de machine start en herstart als ze faalt. Haar unit omhult Docker Compose en gaat ervan uit dat de agent in `/opt/oneuptime-vmware-agent` staat, waar het installatiescript hem neerzet:
@@ -397,7 +427,7 @@ De collector ligt vast in `docker-compose.yml` (of, zonder Docker, via de releas
 
 :::tabs
 @tab install.sh
-Voer `install.sh` opnieuw uit: het hergebruikt elke waarde in je bestaande `.env` (er wordt niets opnieuw gevraagd), vernieuwt `docker-compose.yml` en `otel-collector-config.yaml` en maakt de agent opnieuw aan zodat de collector zijn nieuwe configuratie leest.
+Voer `install.sh` opnieuw uit: het hergebruikt elke waarde in je bestaande `.env` (er wordt niets opnieuw gevraagd), vernieuwt `docker-compose.yml` en `otel-collector-config.yaml` en maakt de agent opnieuw aan zodat de collector zijn nieuwe configuratie leest. Een agent die buiten `/opt/oneuptime-vmware-agent` is geïnstalleerd, heeft zijn map nodig, `INSTALL_DIR=<folder> bash install.sh`, en behoudt zijn containernamen.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh

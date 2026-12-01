@@ -281,6 +281,12 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "a Unicode property escape, \\p{gc=...} or \\p{sc=...}, of a category or script name the file lists (Go's tables), never a pattern's text; run on one character at a time, to read which characters the table holds",
   },
   {
+    file: "packages/Common/Utils/SecurityEvent/SecurityUserErasureUnnaming.ts",
+    count: 1,
+    builtFrom:
+      "the indicator types ThreatIntelIndicatorType lists, and the word indicator, each escaped with escapeRegExp to match itself, to read a threat intel match's (type, confidence N) (#11447)",
+  },
+  {
     file: "packages/Common/Utils/Telemetry/LogErrorPattern.ts",
     count: 1,
     builtFrom: "the rules LOG_ERROR_PATTERN_RULES lists",
@@ -402,18 +408,6 @@ const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
     count: 1,
     builtFrom:
       "the built-in detectors' patterns, each a pattern literal of Utils/DataSecurity/Detectors that DetectorCatalog holds to bounded quantifiers",
-  },
-  /*
-   * The one place the scrub rules built on the detectors match them
-   * (findDetectorRanges, PR #10964): the IP Address rule's detectors, which
-   * ScrubIpAddress matched itself before, and the Email Address and Credit
-   * Card rules' and the toolbox serializer's.
-   */
-  {
-    file: "packages/Common/Utils/DataSecurity/TextReadings.ts",
-    count: 1,
-    builtFrom:
-      "the built-in detectors' patterns its callers hand it (IP_ADDRESS_DETECTORS, EMAIL_ADDRESS_DETECTORS, CARD_NUMBER_DETECTORS), pattern literals of Utils/DataSecurity/Detectors that DetectorCatalog holds to bounded quantifiers; a custom data type's detector runs its own pattern as LinearRegExp (CustomDataTypeDetector)",
   },
   {
     file: "packages/Common/Utils/Markdown/MarkdownDataUrls.ts",

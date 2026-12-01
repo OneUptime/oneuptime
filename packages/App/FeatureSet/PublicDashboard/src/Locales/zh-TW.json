@@ -85,5 +85,16 @@
   "The {{itemName}} was not created.": "{{itemName}}未建立。",
   "The {{itemName}} was not saved.": "{{itemName}}未儲存。",
   "The {{itemName}} could not be loaded.": "無法載入{{itemName}}。",
-  "Page Did Not Load": "頁面未能載入"
+  "Page Did Not Load": "頁面未能載入",
+  "Could Not Load Dashboard": "無法載入儀表板",
+  "We could not load this dashboard right now due to a server or network error.": "由於伺服器或網路錯誤，目前無法載入此儀表板。",
+  "Try again in a moment, or check your internet connection.": "請稍後再試，或檢查您的網路連線。",
+  "Refreshing": "重新整理中",
+  "Reset Zoom": "重設縮放",
+  "Reset to the time range before the zoom": "重設為縮放前的時間範圍",
+  "Auto-refresh settings": "自動重新整理設定",
+  "Full Screen": "全螢幕",
+  "Exit Full Screen": "結束全螢幕",
+  "Untitled Dashboard": "未命名儀表板",
+  "Switch language": "切換語言"
 }

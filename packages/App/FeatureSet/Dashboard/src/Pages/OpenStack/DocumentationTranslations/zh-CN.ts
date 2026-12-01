@@ -261,8 +261,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 变量 | 必填 | 说明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 是 | 你的 OneUptime 实例的 URL（例如 `<YOUR_ONEUPTIME_URL>`） |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 遥测摄取密钥：在第 1 步中选择的那个 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key: the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 遥测摄取密钥：在第 1 步中选择的那个 |",
   "| `OPENSTACK_CLOUD_NAME` | Yes | The cloud's name in OneUptime, stamped on every metric as the `openstack.cloud.name` resource attribute. Keep it stable: changing it registers a new cloud |":
     "| `OPENSTACK_CLOUD_NAME` | 是 | 云在 OneUptime 中的名称，作为资源属性 `openstack.cloud.name` 加到每个指标上。请保持不变：更改它会注册一个新的云 |",
   "| `OPENSTACK_EXPORTER_CLOUDS` | Yes | The `clouds.yaml` entries to read, one per region and named for the region, in square brackets: `[RegionOne,RegionTwo]` |":
@@ -429,8 +429,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- `COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent` 会启动用 `clouds.yaml` 读取云的内置导出器，以及在 OneUptime AI 调查时用同一个文件读取云的 OneUptime AI 代理。",
   "Both files hold secrets, so keep them to their owner. The exporter runs as uid 65532, and must be the one account that can read `clouds.yaml`. Then start the agent:":
     "这两个文件都含有机密，所以只让其所有者访问。导出器以 uid 65532 运行，并且必须是唯一能读取 `clouds.yaml` 的账户。然后启动代理：",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中选择一个摄取密钥来填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中选择一个摄取密钥来填入 `<YOUR_INGESTION_KEY>`。",
   "A cloud is one Keystone, however many regions it has, and one agent reads them all. Add one `clouds.yaml` entry per region, and list them all in `OPENSTACK_EXPORTER_CLOUDS`. Each entry must be named for its region: the collector stamps that name on the exporter's series as `openstack.region.name`, because the series do not say which region they are from. Every list in OneUptime then filters by region.":
     "一个云就是一个 Keystone，不管它有多少个区域，一个代理就能读取所有区域。每个区域添加一个 `clouds.yaml` 条目，并把它们都列在 `OPENSTACK_EXPORTER_CLOUDS` 中。每个条目都必须以其区域命名：由于序列本身不说明来自哪个区域，收集器会把这个名称作为 `openstack.region.name` 加到导出器的序列上。之后 OneUptime 中的每个列表都能按区域筛选。",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
@@ -549,6 +549,40 @@ const TRANSLATION: SetupGuideTranslation = {
     "审计过滤器放在每个 API 的 paste 文件中，位于每个管道里 `authtoken` 及其后的上下文过滤器之后，并配合 pyCADF 为该服务提供的映射文件，该文件位于服务运行所在 Python 环境下的 `etc/pycadf` 中。不要放在管道末尾：Neutron 的 `extensions` 过滤器会直接应答它的路由器和安全组，审计过滤器将永远看不到它们。",
   "[Who did what](/docs/telemetry/openstack#who-did-what) says what reaches Security Events, and [each tool's guide](/docs/telemetry/openstack-deployment-tools) says where these go on it.":
     "[谁做了什么](/docs/telemetry/openstack#who-did-what) 说明了什么会进入安全事件，[每个工具的指南](/docs/telemetry/openstack-deployment-tools) 说明了这些设置在各工具上放在哪里。",
+  "| `OPENSTACK_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-openstack-agent`). A second cloud's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `OPENSTACK_AGENT_CONTAINER_NAME` | 否 | 收集器的容器名称（默认：`oneuptime-openstack-agent`）。同一台机器上第二个云的代理需要自己的容器名称：除非你自行设置，否则安装脚本会按新代理的文件夹为其容器命名，并在你再次运行脚本时保留这些名称 |",
+  "| `OPENSTACK_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-openstack-exporter`). The install script names a second cloud's bundled exporter after its collector (`oneuptime-openstack-exporter-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_EXPORTER_CONTAINER_NAME` | 否 | 内置导出器的容器名称（默认：`oneuptime-openstack-exporter`）。除非你自行设置，否则安装脚本会按第二个云的收集器为其内置导出器命名（`oneuptime-openstack-exporter-cloud2` 与 `oneuptime-openstack-agent-cloud2` 并列），并在你再次运行脚本时保留该名称 |",
+  "| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | No | The quota exporter's container name (default: `oneuptime-openstack-quota-exporter`). The install script names a second cloud's quota exporter after its collector (`oneuptime-openstack-quota-exporter-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | 否 | 配额导出器的容器名称（默认：`oneuptime-openstack-quota-exporter`）。除非你自行设置，否则安装脚本会按第二个云的收集器为其配额导出器命名（`oneuptime-openstack-quota-exporter-cloud2` 与 `oneuptime-openstack-agent-cloud2` 并列），并在你再次运行脚本时保留该名称 |",
+  "| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | No | The database exporter's container name (default: `oneuptime-openstack-database-exporter`). The install script names a second cloud's database exporter after its collector (`oneuptime-openstack-database-exporter-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | 否 | 数据库导出器的容器名称（默认：`oneuptime-openstack-database-exporter`）。除非你自行设置，否则安装脚本会按第二个云的收集器为其数据库导出器命名（`oneuptime-openstack-database-exporter-cloud2` 与 `oneuptime-openstack-agent-cloud2` 并列），并在你再次运行脚本时保留该名称 |",
+  "| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | No | The worker state exporter's container name (default: `oneuptime-openstack-worker-state-exporter`). The install script names a second cloud's worker state exporter after its collector (`oneuptime-openstack-worker-state-exporter-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | 否 | worker 状态导出器的容器名称（默认：`oneuptime-openstack-worker-state-exporter`）。除非你自行设置，否则安装脚本会按第二个云的收集器为其 worker 状态导出器命名（`oneuptime-openstack-worker-state-exporter-cloud2` 与 `oneuptime-openstack-agent-cloud2` 并列），并在你再次运行脚本时保留该名称 |",
+  "| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-openstack-ai-agent`). The install script names a second cloud's AI agent after its collector (`oneuptime-openstack-ai-agent-cloud2` beside `oneuptime-openstack-agent-cloud2`) unless you set it, and keeps it when you run the script again |":
+    "| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理的容器名称（默认：`oneuptime-openstack-ai-agent`）。除非你自行设置，否则安装脚本会按第二个云的收集器为其 AI 代理命名（`oneuptime-openstack-ai-agent-cloud2` 与 `oneuptime-openstack-agent-cloud2` 并列），并在你再次运行脚本时保留该名称 |",
+  "One agent reads one cloud. For a second cloud, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "一个代理读取一个云。对于第二个云，请在单独的文件夹中安装第二个代理，并使用它自己的容器名称——两个容器不能共用一个名称：",
+  "The script names the containers after the folder, such as `oneuptime-openstack-agent-cloud2`, unless you set their variables, such as `OPENSTACK_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "除非你设置它们的变量（例如 `OPENSTACK_AGENT_CONTAINER_NAME`），否则脚本会按文件夹为容器命名，例如 `oneuptime-openstack-agent-cloud2`。它会把名称保存在该代理的 `.env` 中，所以用同一个 `INSTALL_DIR` 再次运行脚本来升级代理时会保留这些名称；而你曾在 `docker-compose.yml` 中编辑过 `container_name` 的代理，也会保留那个名称。",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "请为每个文件夹取一个独有的名称：Docker Compose 只按文件夹为项目命名，因此如果某个文件夹与别处已在运行代理的文件夹同名，脚本会拒绝它。用 `-d` 把文件夹传给诊断脚本。",
+  "| `OPENSTACK_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-openstack-agent`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_AGENT_CONTAINER_NAME` | 否 | 收集器的容器名称（默认：`oneuptime-openstack-agent`）。同一台机器上第二个云的代理需要自己的容器名称 |",
+  "| `OPENSTACK_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-openstack-exporter`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_EXPORTER_CONTAINER_NAME` | 否 | 内置导出器的容器名称（默认：`oneuptime-openstack-exporter`）。同一台机器上第二个云的代理需要自己的容器名称 |",
+  "| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | No | The quota exporter's container name (default: `oneuptime-openstack-quota-exporter`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | 否 | 配额导出器的容器名称（默认：`oneuptime-openstack-quota-exporter`）。同一台机器上第二个云的代理需要自己的容器名称 |",
+  "| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | No | The database exporter's container name (default: `oneuptime-openstack-database-exporter`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | 否 | 数据库导出器的容器名称（默认：`oneuptime-openstack-database-exporter`）。同一台机器上第二个云的代理需要自己的容器名称 |",
+  "| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | No | The worker state exporter's container name (default: `oneuptime-openstack-worker-state-exporter`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | 否 | worker 状态导出器的容器名称（默认：`oneuptime-openstack-worker-state-exporter`）。同一台机器上第二个云的代理需要自己的容器名称 |",
+  "| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-openstack-ai-agent`). A second cloud's agent on the same machine needs one of its own |":
+    "| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理的容器名称（默认：`oneuptime-openstack-ai-agent`）。同一台机器上第二个云的代理需要自己的容器名称 |",
+  "One agent reads one cloud. For a second cloud, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "一个代理读取一个云。对于第二个云，请在单独的文件夹中设置第二个代理，并使用它自己的容器名称——两个容器不能共用一个名称。请在该代理的 `.env` 中设置这些名称：",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "请为每个文件夹取一个独有的名称：Docker Compose 只按文件夹为项目命名，因此同名的第二个文件夹会替换第一个代理的容器。不要把这些名称写进 `docker-compose.yml`，升级会替换该文件。",
 };
 
 export default TRANSLATION;

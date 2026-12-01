@@ -43,6 +43,8 @@ import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 export interface ComponentProps {
   monitorStepDatabaseMonitor: MonitorStepDatabaseMonitor;
   onChange: (value: MonitorStepDatabaseMonitor) => void;
+  // Optional inline Test Connection action rendered beside the required grants.
+  testConnectionElement?: ReactElement | undefined;
 }
 
 const groupDescriptions: Record<DatabaseMetricGroup, string> = {
@@ -493,6 +495,19 @@ const DatabaseMonitorStepForm: FunctionComponent<ComponentProps> = (
             )}
           </Link>
         </p>
+        {props.testConnectionElement && (
+          <div
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-blue-200 pt-3"
+            data-testid="database-monitor-test-connection"
+          >
+            <p className="text-xs text-blue-800">
+              {translator.translateText(
+                "Verify connectivity and check which metric groups your monitoring login can read before saving.",
+              )}
+            </p>
+            {props.testConnectionElement}
+          </div>
+        )}
       </div>
 
       {/*

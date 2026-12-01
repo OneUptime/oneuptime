@@ -1,6 +1,7 @@
 import { PROBE_INGEST_URL, PROBE_MONITOR_RETRY_LIMIT } from "../../Config";
 import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
+import ProbeResponseBatcher from "./ProbeResponseBatcher";
 import ApiMonitor, { APIResponse } from "./MonitorTypes/ApiMonitor";
 import CustomCodeMonitor from "./MonitorTypes/CustomCodeMonitor";
 import NetworkPathMonitor from "./MonitorTypes/NetworkPathMonitor";
@@ -59,6 +60,7 @@ import ScreenSizeType from "Common/Types/ScreenSizeType";
 import API from "Common/Utils/API";
 import MonitorRequestBody from "Common/Utils/Monitor/MonitorRequestBody";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
+import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger from "Common/Server/Utils/Logger";
 import LogSecretValues from "Common/Server/Utils/LogSecretValues";
 import MonitorSecretValueRedaction, {
@@ -66,6 +68,7 @@ import MonitorSecretValueRedaction, {
 } from "Common/Server/Utils/Monitor/MonitorSecretValueRedaction";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
 import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import {
   COMPONENT_ATTRIBUTE_KEY,
@@ -177,7 +180,32 @@ export default class MonitorUtil {
         return LogSecretValues.run(
           MonitorUtil.getSecretValuesToHide(monitorTest.monitorSteps),
           () => {
-            return this.probeMonitorTestInternal(monitorTest);
+            const monitorTypeAttr: string =
+              monitorTest.monitorType?.toString() || "unknown";
+            return Telemetry.startActiveSpan({
+              name: `probe.check.test ${monitorTypeAttr}`,
+              options: {
+                root: true,
+                attributes: {
+                  "monitor.type": monitorTypeAttr,
+                },
+              },
+              fn: async (
+                span: Span,
+              ): Promise<Array<ProbeMonitorResponse | null>> => {
+                try {
+                  const results: Array<ProbeMonitorResponse | null> =
+                    await this.probeMonitorTestInternal(monitorTest);
+                  span.setStatus({ code: SpanStatusCode.OK });
+                  return results;
+                } catch (err) {
+                  Telemetry.recordExceptionOnSpan({ span, exception: err });
+                  throw err;
+                } finally {
+                  Telemetry.endSpan(span);
+                }
+              },
+            });
           },
         );
       },
@@ -243,10 +271,17 @@ export default class MonitorUtil {
 
       /*
        * Its result as the debug log writes it, as a monitor's is: the
-       * values of the secrets filled into the step hidden.
+       * values of the secrets filled into the step hidden. Skip formatting
+       * (and cloning/redacting large response bodies or screenshots) when
+       * DEBUG logging is disabled.
        */
-      logger.debug("Probed monitor test step:");
-      logger.debug(this.writeResultForLog(result, monitorStep));
+      if (
+        typeof logger.isLevelEnabled !== "function" ||
+        logger.isLevelEnabled(ConfigLogLevel.DEBUG)
+      ) {
+        logger.debug("Probed monitor test step:");
+        logger.debug(this.writeResultForLog(result, monitorStep));
+      }
 
       results.push(result);
     }
@@ -337,7 +372,28 @@ export default class MonitorUtil {
         return LogSecretValues.run(
           MonitorUtil.getSecretValuesToHide(monitor.monitorSteps),
           () => {
-            return this.probeMonitorInternal(monitor);
+            const monitorTypeAttr: string =
+              monitor.monitorType?.toString() || "unknown";
+            return Telemetry.startActiveSpan({
+              name: `probe.check ${monitorTypeAttr}`,
+              options: {
+                root: true,
+                attributes: {
+                  "monitor.type": monitorTypeAttr,
+                },
+              },
+              fn: async (span: Span): Promise<void> => {
+                try {
+                  await this.probeMonitorInternal(monitor);
+                  span.setStatus({ code: SpanStatusCode.OK });
+                } catch (err) {
+                  Telemetry.recordExceptionOnSpan({ span, exception: err });
+                  throw err;
+                } finally {
+                  Telemetry.endSpan(span);
+                }
+              },
+            });
           },
         );
       },
@@ -350,6 +406,20 @@ export default class MonitorUtil {
       monitor.monitorSteps.data?.monitorStepsInstanceArray.length === 0
     ) {
       logger.debug("No monitor steps found");
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getProbeCheckCounter === "function"
+      ) {
+        try {
+          AppMetrics.getProbeCheckCounter().add(1, {
+            "monitor.type": monitor.monitorType?.toString() || "unknown",
+            outcome: "no_step",
+          });
+        } catch {
+          // Ignore metrics errors.
+        }
+      }
       return;
     }
 
@@ -391,11 +461,8 @@ export default class MonitorUtil {
       }
 
       if (result) {
-        // report this back to Probe API.
-        await MonitorUtil.reportResult({
-          url: URL.fromString(PROBE_INGEST_URL.toString()).addRoute(
-            "/probe/response/ingest",
-          ),
+        // Batch periodic monitor results into POST /probe/response/ingest-batch (#11744).
+        await ProbeResponseBatcher.enqueue({
           result: result,
           what: `monitor ${monitor.id?.toString()}`,
         });
@@ -405,9 +472,15 @@ export default class MonitorUtil {
        * The response has already been ingested. Log it now and release it
        * before the next step, rather than keeping every body/screenshot in
        * an array until the slowest monitor in the worker's batch finishes.
+       * Skip deep redaction/cloning when DEBUG logging is disabled.
        */
-      logger.debug("Probed monitor step:");
-      logger.debug(this.writeResultForLog(result, monitorStep));
+      if (
+        typeof logger.isLevelEnabled !== "function" ||
+        logger.isLevelEnabled(ConfigLogLevel.DEBUG)
+      ) {
+        logger.debug("Probed monitor step:");
+        logger.debug(this.writeResultForLog(result, monitorStep));
+      }
     }
   }
 
@@ -545,6 +618,15 @@ export default class MonitorUtil {
   }
 
   public static isHeadRequest(monitorStep: MonitorStep): boolean {
+    /*
+     * Prefer the precomputed flag set by /monitor/list when monitorCriteria
+     * was stripped on the wire (#11745); fall back to inspecting
+     * monitorCriteria for older servers or direct unit-test steps.
+     */
+    if (typeof monitorStep.data?.useHeadRequest === "boolean") {
+      return monitorStep.data.useHeadRequest;
+    }
+
     // If its not GET requestm it cannot be a head request
     if (
       monitorStep.data?.requestType &&
@@ -582,6 +664,26 @@ export default class MonitorUtil {
     return true;
   }
 
+  public static needsDnssecCheck(monitorStep: MonitorStep): boolean {
+    if (typeof monitorStep.data?.checkDnssec === "boolean") {
+      return monitorStep.data.checkDnssec;
+    }
+
+    const criteriaArray: Array<MonitorCriteriaInstance> =
+      monitorStep.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray ||
+      [];
+
+    for (const criteria of criteriaArray) {
+      for (const filter of criteria.data?.filters || []) {
+        if (filter.checkOn === CheckOn.DnssecIsValid) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
   public static async probeMonitorStep(data: {
     monitorStep: MonitorStep;
     monitorType: MonitorType;
@@ -602,7 +704,9 @@ export default class MonitorUtil {
       const result: ProbeMonitorResponse | null =
         await this.probeMonitorStepInternal(data);
 
-      if (!result) {
+      if (!data.monitorStep.data) {
+        outcome = "no_step";
+      } else if (!result) {
         outcome = "skipped";
       } else if (result.isTimeout) {
         outcome = "timeout";
@@ -1149,6 +1253,7 @@ export default class MonitorUtil {
             monitorConfigTimeoutInMs: dnsConfig.timeout,
             defaultTimeoutInMs: 5000,
           }),
+          checkDnssec: MonitorUtil.needsDnssecCheck(monitorStep),
         },
       );
 

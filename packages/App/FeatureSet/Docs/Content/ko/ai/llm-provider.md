@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > 저장한 뒤 공급자의 **테스트** 로 연결, 모델 이름, 기본 URL을 확인하세요.
 
+**추론 모델.** DeepSeek-R1, QwQ, Qwen3 사고 모델 같은 추론 모델은 답하기 전에 생각합니다. 서버가 생각을 따로 보내든(`--reasoning-parser`로 시작한 vLLM이나 SGLang, DeepSeek의 API, Ollama) 텍스트에 남기든(`<think>` 태그 안, 또는 모델의 채팅 템플릿이 연 블록을 닫는 `</think>` 앞), OneUptime은 모든 답변, 요약, 포스트모템, 제목에서 생각을 뺍니다. 생각은 답변으로 표시되거나 보관되지 않습니다. AI 로그에는 답변만 남고, 생각의 토큰은 여전히 호출의 토큰과 비용에 포함됩니다. Alibaba Cloud Model Studio의 QwQ처럼 공급자가 스트리밍으로만 제공하는 모델에는 **추가 매개변수** 에 `{"stream": true}`가 필요합니다. OneUptime은 스트리밍된 답변을 한꺼번에 읽습니다.
+
 ### Kubernetes의 자체 호스팅 vLLM(Helm)
 
 Helm 차트로 OneUptime을 자체 호스팅한다면, OpenAI 호환 추론 서버인 [vLLM](https://docs.vllm.ai)을 클러스터 안에서 실행해 자체 GPU로 로컬 모델을 제공할 수 있습니다. 어떤 데이터도 인프라 밖으로 나가지 않습니다.
@@ -280,7 +282,7 @@ GPU 스케줄링, 접근이 제한된 모델, 튜닝 옵션은 [Helm 차트의 v
 - **공급자 이름을 명확하게 지으세요**. "Production OpenAI"나 "Development Ollama"처럼 지으면 팀원이 어느 것이 어느 것인지 압니다.
 - **키는 API 키 필드에 두세요.** API 키는 저장 시 암호화되며, 프로젝트 소유자와 프로젝트 관리자만 읽습니다.
 - **변경할 때마다 테스트하세요**. 공급자의 **테스트** 를 사용합니다.
-- **AI 비용을 지켜보세요.** 모든 호출이 토큰과 비용과 함께 **프로젝트 설정 → AI → AI 로그** 에 나열됩니다.
+- **AI 비용을 지켜보세요.** 모든 호출이 토큰과 비용과 함께 **프로젝트 설정 → AI → AI 활동** 에 나열됩니다. OneUptime Cloud에서는 AI 로그가 30일 동안 보관된 후 삭제되며, 자체 호스팅 설치에서는 무기한 보관됩니다.
 
 ## 문제 해결
 
@@ -300,6 +302,10 @@ GPU 스케줄링, 접근이 제한된 모델, 튜닝 옵션은 [Helm 차트의 v
 :::details 컨텍스트 창이 너무 작음
 - **"…the request is larger than the model's context window"**: 요청이 모델의 컨텍스트 창에 들어가지 않았습니다. 보통 AI 조사가 많은 증거를 모았기 때문입니다. 공급자의 **추가 매개변수** 에서 `num_ctx` 를 늘리거나, Ollama 서버에서 `OLLAMA_CONTEXT_LENGTH` 를 늘리세요. [Ollama(자체 호스팅)](#ollama자체-호스팅)를 참조하세요
 - **"no user query found in messages"**: 같은 문제를 Qwen이 보고한 것입니다. OneUptime은 항상 질문을 보내지만, Ollama가 나머지 요청을 맞추려고 질문을 버렸습니다
+:::
+
+:::details 모델이 답변 없이 멈춤
+**"The model stopped without an answer: its reply was only its reasoning."** 추론 모델이 생각을 마친 뒤 답변을 쓰거나 도구를 호출하기 전에 멈춰서, 보여 줄 답변이 없었습니다. 다시 시도하거나 공급자에 다른 모델을 선택하세요.
 :::
 
 그래도 해결되지 않나요? [OneUptime의 GitHub 이슈](https://github.com/OneUptime/oneuptime/issues)에서 오류를 찾아보거나, 요금제에 지원이 포함되어 있다면 지원팀에 문의하세요.

@@ -4,7 +4,7 @@ Een VMware-monitor houdt één vCenter in de gaten - de datacenters, clusters, E
 
 :::cards
 - [De monitor maken](#een-vmware-monitor-maken): Zes stappen in het dashboard.
-- [Templates](#kant-en-klare-waarschuwingstemplates): Vijfentwintig kant-en-klare waarschuwingen, één incident per host, VM of datastore.
+- [Templates](#kant-en-klare-waarschuwingstemplates): Zesentwintig kant-en-klare waarschuwingen, één incident per host, VM of datastore.
 - [Identiteitsattributen](#identiteitsattributen): Hoe je één host, VM of datastore aanwijst.
 - [Metrieken](#verzamelde-metrieken): Elke reeks `vcenter.*` waarop de monitor kan waarschuwen.
 :::
@@ -32,7 +32,7 @@ flowchart TB
 
 ## Voordat je begint
 
-- **Verzamel de metrieken van het vCenter**, met de [VMware Agent](/docs/telemetry/vmware) of [zonder agent](/docs/telemetry/vmware-agentless). Beide gebruiken een vSphere-gebruiker met de rol **Read-Only** op het hoogste vCenter-object, met **Propagate to children** aangevinkt. De agent leest `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` en `VCENTER_PASSWORD`.
+- **Verzamel de metrieken van het vCenter**, met de [VMware Agent](/docs/telemetry/vmware) of [zonder agent](/docs/telemetry/vmware-agentless). Beide gebruiken een vSphere-gebruiker met de rol **Read-Only** op het hoogste vCenter-object, met **Propagate to children** aangevinkt. De agent leest `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` en `VCENTER_PASSWORD`.
 - **Controleer of het vCenter geregistreerd is.** Het verschijnt onder **Producten → Infrastructuur → VMware → Alle vCenters**: via de agent, genoemd naar zijn `VMWARE_VCENTER_NAME`, na zijn eerste volledige verzameling; zonder agent vanaf het moment dat je het koppelt.
 
 ## Een VMware-monitor maken
@@ -106,7 +106,7 @@ In monitorfilters en groeperingssleutels beginnen resource-attributen met `resou
 
 ## Kant-en-klare waarschuwingstemplates
 
-OneUptime levert 25 templates voor veelvoorkomende VMware-problemen, en de lijst onder **Waarover te waarschuwen** biedt ze allemaal aan. Elk template bouwt een volledige monitor: de metriekquery, de attribuutfilters, een groepering op het eigen identiteitsattribuut van het object, een criterium dat afgaat en een dat herstelt. Drempels zijn startpunten die je kunt aanpassen.
+OneUptime levert 26 templates voor veelvoorkomende VMware-problemen, en de lijst onder **Waarover te waarschuwen** biedt ze allemaal aan. Elk template bouwt een volledige monitor: de metriekquery, de attribuutfilters, een groepering op het eigen identiteitsattribuut van het object, een criterium dat afgaat en een dat herstelt. Drempels zijn startpunten die je kunt aanpassen.
 
 Templates lezen de laatste 5 minuten, tenzij de tabel iets anders zegt. Een criterium gaat alleen af als de voorwaarde geldt voor elke minuut van zijn venster, en een drempelcriterium herstelt 10 % voorbij zijn drempel, zodat een waarde die rond de lijn schommelt niet heen en weer springt.
 
@@ -123,7 +123,8 @@ Templates lezen de laatste 5 minuten, tenzij de tabel iets anders zegt. Een crit
 | VM CPU Ready Contention | Virtuele machine | Waarschuwing | `vcenter.vm.cpu.readiness`, Avg per VM | Boven 10 %: de VM was klaar om te draaien, maar de host had geen fysieke core voor haar. Onzichtbaar vanuit de guest | Op 9 % of lager |
 | VM Memory Saturation | Virtuele machine | Waarschuwing | `vcenter.vm.memory.utilization`, Avg per VM | Boven 90 % van haar geheugen: de guest staat op het punt te pagen | Op 81 % of lager |
 | VM Memory Ballooning | Virtuele machine | Waarschuwing | `vcenter.vm.memory.ballooned`, Max per VM | Boven 0: de host komt geheugen tekort en neemt het terug van deze guest | Op 0 |
-| VM Memory Swapping | Virtuele machine | Kritiek | `vcenter.vm.memory.swapped`, Max per VM | Boven 0: een deel van het geheugen van de VM staat in het swapbestand van de host, nu uitgeswapt of over van eerdere geheugendruk, want ESXi houdt het vast tot de VM het aanspreekt. Het Overzicht van het vCenter houdt de twee uit elkaar: zie [Geswapt geheugen betekent niet dat er geswapt wordt](/docs/telemetry/vmware#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt) | Op 0 |
+| VM Memory Swapping | Virtuele machine | Kritiek | `oneuptime.vmware.vm.memory.swap_out.rate`, Max per VM | Boven 0: de host swapt het geheugen van de VM nu uit naar schijf. Geheugen dat van eerdere geheugendruk in het swapbestand is achtergebleven, laat het niet afgaan: zie [Geswapt geheugen betekent niet dat er geswapt wordt](/docs/telemetry/vmware#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt) | Op 0, of zodra de VM niet meer meldt |
+| VM Swapped Memory High | Virtuele machine | Waarschuwing | `vcenter.vm.memory.swapped`, Max per VM | Boven 1024 MiB: meer dan 1 GiB van het geheugen van de VM staat in het swapbestand van de host. Er wordt nu niet geswapt, maar een guest die zoveel terugleest, hapert terwijl dat gebeurt | Op 921,6 MiB of lager |
 | VM Disk Latency High | Virtuele machine | Waarschuwing | `vcenter.vm.disk.latency.max`, Max per VM | Boven 50 ms: applicaties in de guest krijgen time-outs op I/O | Op 45 ms of lager |
 | VM Disk Usage High | Virtuele machine | Waarschuwing | `vcenter.vm.disk.utilization`, Avg per VM | Boven 90 % van haar toegewezen opslag vastgelegd: een thin-provisioned VM staat op het punt haar volledige grootte op te eisen | Op 81 % of lager |
 | Datastore Capacity Warning | Datastore | Waarschuwing | `vcenter.datastore.disk.utilization`, Avg per `resource.vcenter.datastore.name` | Boven 80 %: een vroege waarschuwing, omdat thin disks en snapshots de rest snel opmaken | Op 72 % of lager |
@@ -136,7 +137,7 @@ Templates lezen de laatste 5 minuten, tenzij de tabel iets anders zegt. Een crit
 | Datacenter Clusters Unhealthy | Datacenter | Kritiek | `vcenter.datacenter.cluster.count` gefilterd op `status = red`, Max per datacenter | Boven 0: een cluster heeft een kritiek alarm, zoals te weinig HA-failoverbronnen, een mislukte HA-verkiezing of een kritieke vSAN-statuscontrole | Op 0 |
 | vSAN Latency High | vSAN | Waarschuwing | `vcenter.cluster.vsan.latency.avg`, Avg per cluster, **laatste 15 minuten** | Boven 20 000 µs (20 ms): opslag wordt trager voor elke VM op de vSAN-datastore. Stil op clusters zonder vSAN | Op 18 000 µs of lager |
 | vSAN Congestion | vSAN | Waarschuwing | `vcenter.cluster.vsan.congestions`, Max per cluster, **laatste 15 minuten** | Boven 0: een schijfgroep kan het niet bijhouden, en vSAN remt de I/O van zijn clients af | Op 0 |
-| Resource Pool Memory Swapped | Cluster | Waarschuwing | `vcenter.resource_pool.memory.swapped`, Max per `resource.vcenter.resource_pool.inventory_path` | Boven 0: de VM's van de pool halen geheugen uit de swap van de host, meestal omdat de geheugenlimiet of de shares van de pool te laag zijn | Op 0 |
+| Resource Pool Memory Swapping | Cluster | Waarschuwing | `oneuptime.vmware.resource_pool.memory.swap_out.rate`, Max per `resource.vcenter.resource_pool.inventory_path` | Boven 0: de hosts swappen geheugen van de VM's van de pool nu uit naar schijf, meestal omdat de geheugenlimiet of de shares van de pool te laag zijn | Op 0, of zodra de pool niet meer meldt |
 
 **Ernst** is het label dat de keuzelijst toont. Het incident en de waarschuwing die een template maakt, beginnen op de zwaarste incident- en waarschuwingsernst van je project; wijzig ze in het criterium.
 
@@ -146,11 +147,16 @@ Templates lezen de laatste 5 minuten, tenzij de tabel iets anders zegt. Een crit
 - **Host Not Responding gebruikt Max en gaat af bij 0:** een draaiende ESXi-host gebruikt altijd geheugen, dus één verzameling die geheugen in gebruik meldt, is een host die antwoordt, en alleen een venster waarin geen enkele dat deed, laat hem afgaan.
 - **Elk template groepeert op het eigen identiteitsattribuut van het object**, dus er gaat één incident af per getroffen object, en het incident noemt het. De uitzondering is **vCenter Stopped Reporting**, dat het hele vCenter in de gaten houdt: als er geen gegevens meer komen, hebben de andere templates niets om te vergelijken en houden ze hun laatste status, dus dit is het template dat het je laat weten.
 - **Datacenter-teltemplates herstellen wanneer hun reeks verdwenen is:** de receiver legt alleen een aantal vast voor toestanden die bestaan, dus wanneer de laatste rode host groen wordt, blijft er geen reeks over, en hun herstelcriteria tellen een ontbrekende reeks als 0. Als geen enkel datacenter nog een reeks heeft, herstellen ze alleen als `vcenter.datacenter.cpu.limit` in hetzelfde venster is binnengekomen, zodat een vCenter dat niet meer rapporteert niets sluit.
-- **Drempels staan vast in hun eenheid** (`%`, `ms`, `us`), zodat ze hun betekenis houden welke eenheid een grafiek ook toont.
+- **Drempels staan vast in hun eenheid** (`%`, `ms`, `us`, `MiBy`), zodat ze hun betekenis houden welke eenheid een grafiek ook toont.
+- **De swappingtemplates lezen de uitswapsnelheid**, `oneuptime.vmware.vm.memory.swap_out.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate`: OneUptime schrijft ze uit elke melding, met de eigen snelheid van vSphere waar een sonde het vCenter verzamelt en anders de snelheid die uit het geswapte geheugen is berekend. Hun attribuut `source` zegt welke (`vsphere` of `derived`).
+
+### Monitors die vóór de uitswapsnelheid zijn gemaakt
+
+VM Memory Swapping en Resource Pool Memory Swapped gingen vroeger af bij elk geswapt geheugen (`vcenter.vm.memory.swapped` of `vcenter.resource_pool.memory.swapped` boven 0), dus ze sloegen nog weken alarm nadat de geheugendruk voorbij was. Een monitor die van een van beide is gemaakt, wordt niet automatisch aangepast. Zijn pagina's **Overzicht** en **Criteria** zeggen waarop hij afgaat en bieden **Bijwerken naar ‘Swapping nu’** aan, waarmee hij in plaats daarvan de uitswapsnelheid leest en zijn drempels, incidenten, waarschuwingen en wie er wordt gewaarschuwd behoudt. **Aanbevelingen** telt hem als de template, zodat de template niet twee keer wordt aangeboden.
 
 ## Verzamelde metrieken
 
-De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt. De eenheden zijn die van de receiver zelf: `MHz`, `%`, `MiBy` (mebibytes), `By` (bytes), `KiBy`, `ms`, `us` (microseconden), `{KiBy/s}`, `By/s` en aantallen. Een metriek die gemarkeerd is als _standaard uit_ wordt pas verzameld als je haar aanzet in de `otel-collector-config.yaml` van de agent; de meegeleverde configuratie zet `vcenter.host.memory.capacity` al aan.
+De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt: de reeksen `vcenter.*` van de receiver en de swapsnelheden die OneUptime als `oneuptime.vmware.*` schrijft. De eenheden zijn die van de receiver zelf: `MHz`, `%`, `MiBy` (mebibytes), `By` (bytes), `KiBy`, `ms`, `us` (microseconden), `{KiBy/s}`, `By/s` en aantallen. Een metriek die gemarkeerd is als _standaard uit_ wordt pas verzameld als je haar aanzet in de `otel-collector-config.yaml` van de agent; de meegeleverde configuratie zet `vcenter.host.memory.capacity` al aan.
 
 ### Datacenter
 
@@ -198,6 +204,8 @@ De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt. De
 | `vcenter.host.network.packet.rate`       | `{packets/s}` | Pakketten per seconde verzonden of ontvangen op elke fysieke NIC, per `direction` en `object`                                                                    |
 | `vcenter.host.network.throughput`        | `{KiBy/s}`    | Kilobytes per seconde verzonden of ontvangen door de host, per `direction` en `object`                                                                           |
 | `vcenter.host.network.usage`             | `{KiBy/s}`    | Gecombineerde verzend- en ontvangstsnelheid over de NIC's van de host, per `object`                                                                               |
+| `vcenter.host.memory.swap_in.rate`       | `By/s`        | Hoe snel de host geswapt geheugen terugleest uit zijn swapbestanden, uit `mem.swapinRate` van vSphere, gemiddeld sinds de vorige verzameling. Alleen door een sonde verzonden: de receiver van de agent leest hem niet |
+| `vcenter.host.memory.swap_out.rate`      | `By/s`        | Hoe snel de host geheugen uitswapt naar zijn swapbestanden, uit `mem.swapoutRate` van vSphere, gemiddeld sinds de vorige verzameling. Alleen door een sonde verzonden |
 
 ### Virtuele machine
 
@@ -214,7 +222,7 @@ De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt. De
 | `vcenter.vm.disk.utilization`              | `%`           | Percentage (0–100) van de toegewezen opslag van de VM dat op de datastore is vastgelegd — een thin-provisioned VM die 100 % nadert, staat op het punt haar volledige grootte op te eisen |
 | `vcenter.vm.memory.ballooned`              | `MiBy`        | Guestgeheugen dat de balloon-driver (VMware Tools) van de VM heeft teruggehaald. Boven 0 betekent dat de ESXi-host geheugen tekortkomt                                        |
 | `vcenter.vm.memory.granted`                | `MiBy`        | Machinegeheugen dat de host aan de VM heeft toegekend. _Standaard uit_ — zet `vcenter.vm.memory.granted` aan                                                                  |
-| `vcenter.vm.memory.swapped`                | `MiBy`        | Geheugen dat de VM uit het swapbestand van de host krijgt — het laatste redmiddel na ballooning en compressie. ESXi houdt een geswapte pagina vast tot de VM die aanspreekt, dus een waarde boven 0 kan over zijn van eerdere geheugendruk |
+| `vcenter.vm.memory.swapped`                | `MiBy`        | Geheugen dat de VM uit het swapbestand van de host krijgt — het laatste redmiddel na ballooning en compressie. ESXi houdt een geswapte pagina vast tot de VM die aanspreekt, dus een waarde boven 0 kan over zijn van eerdere geheugendruk; `oneuptime.vmware.vm.memory.swap_out.rate` zegt of de host nu uitswapt |
 | `vcenter.vm.memory.swapped_ssd`            | `KiBy`        | Geheugen van de VM dat naar de flash-swapcache van de host is geswapt — minder pijnlijk dan het swapbestand, maar nog steeds geheugendruk                                      |
 | `vcenter.vm.memory.usage`                  | `MiBy`        | Geheugen dat de guest van de VM actief gebruikt. Verstuurd voor ingeschakelde en uitgeschakelde VM's (0 als ze uit staat)                                                     |
 | `vcenter.vm.memory.utilization`            | `%`           | Geheugenbezetting van de VM als percentage (0–100) van haar geconfigureerde geheugen                                                                                           |
@@ -224,6 +232,8 @@ De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt. De
 | `vcenter.vm.network.packet.rate`           | `{packets/s}` | Pakketten per seconde verzonden of ontvangen door elke vNIC, per `direction` en `object`                                                                                     |
 | `vcenter.vm.network.throughput`            | `By/s`        | Bytes per seconde verzonden of ontvangen over het netwerk van de VM, per `direction` en `object`                                                                             |
 | `vcenter.vm.network.usage`                 | `{KiBy/s}`    | Gecombineerde verzend- en ontvangstsnelheid van de VM, per `object`                                                                                                            |
+| `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s`        | Hoe snel de host het geheugen van de VM nu uitswapt naar schijf: `mem.swapoutRate` van vSphere waar een sonde het vCenter verzamelt, anders berekend uit de groei van `vcenter.vm.memory.swapped` tussen twee meldingen. Geschreven door OneUptime, met een attribuut `source` (`vsphere` of `derived`) |
+| `oneuptime.vmware.vm.memory.swap_in.rate`  | `By/s`        | Hoe snel de VM haar geswapte geheugen terugleest: `mem.swapinRate` van vSphere, anders berekend uit de afname van haar geswapte geheugen. Geschreven door OneUptime, met een attribuut `source` |
 
 ### Datastore
 
@@ -243,6 +253,8 @@ De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt. De
 | `vcenter.resource_pool.memory.shares`    | `{shares}` | Geheugenshares die op de pool zijn ingesteld                                                                                                                             |
 | `vcenter.resource_pool.memory.swapped`   | `MiBy`     | Geheugen dat de VM's van de pool uit de swapruimte van de ESXi-hosts krijgen — een waarde boven 0 betekent dat ten minste één VM in de pool geheugen in de host-swap heeft, nu of van eerder |
 | `vcenter.resource_pool.memory.usage`     | `MiBy`     | Geheugen dat de pool gebruikt, uitgesplitst naar `type` (`guest` / `host` / `overhead`) op recente collector-builds; oudere builds sturen één reeks zonder type. Filter `type = guest` |
+| `oneuptime.vmware.resource_pool.memory.swap_out.rate` | `By/s` | Hoe snel de hosts geheugen van de VM's van de pool nu uitswappen naar schijf, berekend uit de groei van `vcenter.resource_pool.memory.swapped` tussen twee meldingen: vSphere heeft geen swapsnelheid voor een resourcepool. Geschreven door OneUptime |
+| `oneuptime.vmware.resource_pool.memory.swap_in.rate`  | `By/s` | Hoe snel de VM's van de pool geswapt geheugen teruglezen, berekend uit de afname van het geswapte geheugen van de pool. Geschreven door OneUptime |
 
 ### vSAN
 
@@ -288,7 +300,7 @@ Enkele criteria om mee te beginnen:
 - **Een datastore loopt vol:** `vcenter.datastore.disk.utilization`, Gemiddelde, gegroepeerd op `resource.vcenter.datastore.name`, **Groter dan** `80`.
 - **Een cluster verloor een host:** `vcenter.cluster.host.count` gefilterd op `effective = false`, Maximum, gegroepeerd op `resource.vcenter.cluster.name`, **Groter dan** `0`.
 - **Er draaien minder VM's dan verwacht:** `vcenter.cluster.vm.count` gefilterd op `power_state = on` en `resource.vcenter.cluster.name = Production`, Som, **Kleiner dan** het aantal dat je verwacht.
-- **Een VM heeft veel geheugen in de host-swap:** `vcenter.vm.memory.swapped`, Maximum, gegroepeerd op `resource.vcenter.vm.name`, **Groter dan** `1024`. Een paar MiB kunnen daar lang blijven staan nadat de geheugendruk voorbij is, dus een drempel boven 0 voorkomt dat geheugen dat van eerder over is het criterium laat afgaan.
+- **Een VM heeft veel geheugen in de host-swap:** `vcenter.vm.memory.swapped`, Maximum, gegroepeerd op `resource.vcenter.vm.name`, **Groter dan** `1024`, zoals de template **VM Swapped Memory High** doet. Een paar MiB kunnen daar lang blijven staan nadat de geheugendruk voorbij is, dus een drempel boven 0 voorkomt dat geheugen dat van eerder over is het criterium laat afgaan.
 
 ### Standaardcriteria
 

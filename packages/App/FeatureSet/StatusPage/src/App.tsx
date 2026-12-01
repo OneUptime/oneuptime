@@ -2,7 +2,7 @@ import MasterPage from "./Components/MasterPage/MasterPage";
 import PageMap from "./Utils/PageMap";
 import RouteMap, { RouteUtil } from "./Utils/RouteMap";
 import StatusPageUtil from "./Utils/StatusPage";
-import { ManageLinkChannels } from "./Pages/Subscribe/ManageLinkRequestPage";
+import type { ManageLinkChannels } from "./Pages/Subscribe/ManageLinkRequestPage";
 import {
   executeStatusPageCustomJavaScript,
   getPermittedStatusPageCustomization,
@@ -29,198 +29,134 @@ import { sayServerMessage } from "./Utils/ServerMessageWords";
 // The server's sign-in messages, in the reader's language (#9212).
 API.setServerMessageWords(sayServerMessage);
 
-// Lazy load all page components from a single barrel (minimizes chunk count)
-type AllPagesModule = typeof import("./Pages/AllPages");
+/*
+ * Lazy load each route in its own split chunk so visitors landing on the
+ * public Overview do not download Subscribe forms or Account/SSO auth pages.
+ */
 const ForgotPassword: React.LazyExoticComponent<
-  AllPagesModule["ForgotPassword"]
+  typeof import("./Pages/Accounts/ForgotPassword").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.ForgotPassword,
-    };
-  });
+  return import("./Pages/Accounts/ForgotPassword");
 });
-const Login: React.LazyExoticComponent<AllPagesModule["Login"]> = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.Login };
-  });
+const Login: React.LazyExoticComponent<
+  typeof import("./Pages/Accounts/Login").default
+> = lazy(() => {
+  return import("./Pages/Accounts/Login");
 });
-const Logout: React.LazyExoticComponent<AllPagesModule["Logout"]> = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.Logout };
-  });
+const Logout: React.LazyExoticComponent<
+  typeof import("./Pages/Accounts/Logout").default
+> = lazy(() => {
+  return import("./Pages/Accounts/Logout");
 });
 const ResetPassword: React.LazyExoticComponent<
-  AllPagesModule["ResetPassword"]
+  typeof import("./Pages/Accounts/ResetPassword").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.ResetPassword };
-  });
+  return import("./Pages/Accounts/ResetPassword");
 });
 const MasterPassword: React.LazyExoticComponent<
-  AllPagesModule["MasterPassword"]
+  typeof import("./Pages/Accounts/MasterPassword").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.MasterPassword,
-    };
-  });
+  return import("./Pages/Accounts/MasterPassword");
 });
-const Sso: React.LazyExoticComponent<AllPagesModule["Sso"]> = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.Sso };
-  });
+const Sso: React.LazyExoticComponent<
+  typeof import("./Pages/Accounts/SSO").default
+> = lazy(() => {
+  return import("./Pages/Accounts/SSO");
 });
-const MagicLink: React.LazyExoticComponent<AllPagesModule["MagicLink"]> = lazy(
-  () => {
-    return import("./Pages/AllPages").then((m: AllPagesModule) => {
-      return { default: m.MagicLink };
-    });
-  },
-);
+const MagicLink: React.LazyExoticComponent<
+  typeof import("./Pages/Accounts/MagicLink").default
+> = lazy(() => {
+  return import("./Pages/Accounts/MagicLink");
+});
 const MagicLinkLogin: React.LazyExoticComponent<
-  AllPagesModule["MagicLinkLogin"]
+  typeof import("./Pages/Accounts/MagicLinkLogin").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.MagicLinkLogin };
-  });
+  return import("./Pages/Accounts/MagicLinkLogin");
 });
 const AnnouncementDetail: React.LazyExoticComponent<
-  AllPagesModule["AnnouncementDetail"]
+  typeof import("./Pages/Announcement/Detail").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.AnnouncementDetail,
-    };
-  });
+  return import("./Pages/Announcement/Detail");
 });
 const AnnouncementList: React.LazyExoticComponent<
-  AllPagesModule["AnnouncementList"]
+  typeof import("./Pages/Announcement/List").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.AnnouncementList,
-    };
-  });
+  return import("./Pages/Announcement/List");
 });
 const IncidentDetail: React.LazyExoticComponent<
-  AllPagesModule["IncidentDetail"]
+  typeof import("./Pages/Incidents/Detail").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.IncidentDetail,
-    };
-  });
+  return import("./Pages/Incidents/Detail");
 });
-const IncidentList: React.LazyExoticComponent<AllPagesModule["IncidentList"]> =
-  lazy(() => {
-    return import("./Pages/AllPages").then((m: AllPagesModule) => {
-      return { default: m.IncidentList };
-    });
-  });
-const PageNotFound: React.LazyExoticComponent<AllPagesModule["PageNotFound"]> =
-  lazy(() => {
-    return import("./Pages/AllPages").then((m: AllPagesModule) => {
-      return { default: m.PageNotFound };
-    });
-  });
-const Overview: React.LazyExoticComponent<AllPagesModule["Overview"]> = lazy(
-  () => {
-    return import("./Pages/AllPages").then((m: AllPagesModule) => {
-      return { default: m.Overview };
-    });
-  },
-);
-const ScheduledEventDetail: React.LazyExoticComponent<
-  AllPagesModule["ScheduledEventDetail"]
+const IncidentList: React.LazyExoticComponent<
+  typeof import("./Pages/Incidents/List").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.ScheduledEventDetail,
-    };
-  });
+  return import("./Pages/Incidents/List");
+});
+const PageNotFound: React.LazyExoticComponent<
+  typeof import("./Pages/NotFound/PageNotFound").default
+> = lazy(() => {
+  return import("./Pages/NotFound/PageNotFound");
+});
+const Overview: React.LazyExoticComponent<
+  typeof import("./Pages/Overview/Overview").default
+> = lazy(() => {
+  return import("./Pages/Overview/Overview");
+});
+const ScheduledEventDetail: React.LazyExoticComponent<
+  typeof import("./Pages/ScheduledEvent/Detail").default
+> = lazy(() => {
+  return import("./Pages/ScheduledEvent/Detail");
 });
 const ScheduledEventList: React.LazyExoticComponent<
-  AllPagesModule["ScheduledEventList"]
+  typeof import("./Pages/ScheduledEvent/List").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.ScheduledEventList,
-    };
-  });
+  return import("./Pages/ScheduledEvent/List");
 });
 const EmailSubscribe: React.LazyExoticComponent<
-  AllPagesModule["EmailSubscribe"]
+  typeof import("./Pages/Subscribe/EmailSubscribe").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.EmailSubscribe,
-    };
-  });
+  return import("./Pages/Subscribe/EmailSubscribe");
 });
-const SMSSubscribe: React.LazyExoticComponent<AllPagesModule["SMSSubscribe"]> =
-  lazy(() => {
-    return import("./Pages/AllPages").then((m: AllPagesModule) => {
-      return { default: m.SMSSubscribe };
-    });
-  });
-const UpdateSubscription: React.LazyExoticComponent<
-  AllPagesModule["UpdateSubscription"]
+const SMSSubscribe: React.LazyExoticComponent<
+  typeof import("./Pages/Subscribe/SmsSubscribe").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.UpdateSubscription,
-    };
-  });
+  return import("./Pages/Subscribe/SmsSubscribe");
+});
+const UpdateSubscription: React.LazyExoticComponent<
+  typeof import("./Pages/Subscribe/UpdateSubscription").default
+> = lazy(() => {
+  return import("./Pages/Subscribe/UpdateSubscription");
 });
 const ConfirmSubscription: React.LazyExoticComponent<
-  AllPagesModule["ConfirmSubscription"]
+  typeof import("./Pages/Subscribe/ConfirmSubscription").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.ConfirmSubscription,
-    };
-  });
+  return import("./Pages/Subscribe/ConfirmSubscription");
 });
-const Unsubscribe: React.LazyExoticComponent<AllPagesModule["Unsubscribe"]> =
-  lazy(() => {
-    return import("./Pages/AllPages").then((m: AllPagesModule) => {
-      return { default: m.Unsubscribe };
-    });
-  });
-const SlackSubscribe: React.LazyExoticComponent<
-  AllPagesModule["SlackSubscribe"]
+const Unsubscribe: React.LazyExoticComponent<
+  typeof import("./Pages/Subscribe/Unsubscribe").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.SlackSubscribe,
-    };
-  });
+  return import("./Pages/Subscribe/Unsubscribe");
+});
+const SlackSubscribe: React.LazyExoticComponent<
+  typeof import("./Pages/Subscribe/SlackSubscribe").default
+> = lazy(() => {
+  return import("./Pages/Subscribe/SlackSubscribe");
 });
 const MicrosoftTeamsSubscribe: React.LazyExoticComponent<
-  AllPagesModule["MicrosoftTeamsSubscribe"]
+  typeof import("./Pages/Subscribe/MicrosoftTeamsSubscribe").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.MicrosoftTeamsSubscribe,
-    };
-  });
+  return import("./Pages/Subscribe/MicrosoftTeamsSubscribe");
 });
 const WebhookSubscribe: React.LazyExoticComponent<
-  AllPagesModule["WebhookSubscribe"]
+  typeof import("./Pages/Subscribe/WebhookSubscribe").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return {
-      default: m.WebhookSubscribe,
-    };
-  });
+  return import("./Pages/Subscribe/WebhookSubscribe");
 });
 const PageForbidden: React.LazyExoticComponent<
-  AllPagesModule["PageForbidden"]
+  typeof import("./Pages/Forbidden/Forbidden").default
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.PageForbidden };
-  });
+  return import("./Pages/Forbidden/Forbidden");
 });
 
 // The token-free form of a token-bearing route (see RouteUtil.tokenFreeRoute).
@@ -283,6 +219,7 @@ const App: () => JSX.Element = () => {
     enableSMSSubscribers: enableSMSSubscribers,
     enableSlackSubscribers: enableSlackSubscribers,
     enableMicrosoftTeamsSubscribers: enableMicrosoftTeamsSubscribers,
+    enableWebhookSubscribers: enableWebhookSubscribers,
   };
 
   const [hasEnabledSSO, setHasEnabledSSO] = useState<boolean>(false);

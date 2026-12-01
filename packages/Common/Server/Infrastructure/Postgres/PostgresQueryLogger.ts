@@ -4,7 +4,13 @@ import {
   LoggerOptions,
   QueryRunner,
 } from "typeorm";
+import { SeverityNumber } from "@opentelemetry/api-logs";
 import EventLoopStalls from "../../Utils/EventLoopStalls";
+import { redactLogString } from "../../Utils/LogRedaction";
+import Telemetry from "../../Utils/Telemetry";
+import AppMetrics from "../../Utils/Telemetry/AppMetrics";
+import { DatabaseSystemName } from "../../Utils/Telemetry/DatabaseClientSpan";
+import TelemetryContext from "../../Utils/Telemetry/TelemetryContext";
 
 /*
  * TYPEORM'S SLOW-QUERY LOG, SAYING WHAT WAS SLOW (issue #10108).
@@ -30,6 +36,10 @@ import EventLoopStalls from "../../Utils/EventLoopStalls";
  *
  * Everything else is TypeORM's AdvancedConsoleLogger, as before.
  */
+const MAX_LOGGED_QUERY_LENGTH: number = 4_000;
+const MAX_LOGGED_PARAMETERS: number = 50;
+const MAX_LOGGED_PARAM_STRING_LENGTH: number = 200;
+
 export default class PostgresQueryLogger extends AdvancedConsoleLogger {
   private readonly slowQueryThresholdMs: number;
 
@@ -61,15 +71,32 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
     parameters?: Array<unknown>,
     queryRunner?: QueryRunner,
   ): void {
+    const safeQuery: string = PostgresQueryLogger.truncateQuery(query);
+    const safeParameters: Array<unknown> | undefined =
+      PostgresQueryLogger.truncateParameters(parameters);
+
     const blockedMs: number = Math.min(
       time,
       Math.max(0, Math.round(EventLoopStalls.getBlockedStretchBefore())),
     );
     const databaseAtLeastMs: number = time - blockedMs;
+    const isDatabaseSlow: boolean =
+      databaseAtLeastMs > this.slowQueryThresholdMs;
+    const cause: "database" | "event_loop" = isDatabaseSlow
+      ? "database"
+      : "event_loop";
 
-    if (databaseAtLeastMs > this.slowQueryThresholdMs) {
+    PostgresQueryLogger.recordSlowQueryObservability({
+      cause,
+      time,
+      blockedMs,
+      databaseAtLeastMs,
+      query: safeQuery,
+    });
+
+    if (isDatabaseSlow) {
       if (blockedMs === 0) {
-        super.logQuerySlow(time, query, parameters, queryRunner);
+        super.logQuerySlow(time, safeQuery, safeParameters, queryRunner);
         return;
       }
 
@@ -78,8 +105,8 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
         [
           PostgresQueryLogger.statementLine({
             prefix: "query is slow",
-            query,
-            parameters,
+            query: safeQuery,
+            parameters: safeParameters,
             time,
           }),
           {
@@ -98,8 +125,8 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
       [
         PostgresQueryLogger.statementLine({
           prefix: "query waited for the event loop",
-          query,
-          parameters,
+          query: safeQuery,
+          parameters: safeParameters,
           time,
         }),
         {
@@ -110,6 +137,127 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
       ],
       queryRunner,
     );
+  }
+
+  /*
+   * Emit the slow-query metric and export a redacted, trace-correlated OTLP
+   * log record without duplicating TypeORM's stdout console output.
+   */
+  private static recordSlowQueryObservability(data: {
+    cause: "database" | "event_loop";
+    time: number;
+    blockedMs: number;
+    databaseAtLeastMs: number;
+    query: string;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getDbSlowQueryCounter === "function"
+      ) {
+        AppMetrics.getDbSlowQueryCounter().add(1, {
+          "db.system.name": DatabaseSystemName.Postgres,
+          cause: data.cause,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt query logging.
+    }
+
+    try {
+      if (
+        typeof Telemetry.isLogExportEnabled === "function" &&
+        Telemetry.isLogExportEnabled()
+      ) {
+        const otelLogger: ReturnType<typeof Telemetry.getLogger> =
+          Telemetry.getLogger();
+        if (otelLogger) {
+          const redactedQuery: string = redactLogString(data.query);
+          const body: string =
+            data.cause === "database"
+              ? `Postgres query is slow (${data.time} ms, event loop blocked up to ${data.blockedMs} ms, Postgres >= ${data.databaseAtLeastMs} ms): ${redactedQuery}`
+              : `Postgres query waited for the event loop (${data.time} ms, event loop blocked up to ${data.blockedMs} ms, Postgres >= ${data.databaseAtLeastMs} ms): ${redactedQuery}`;
+
+          otelLogger.emit({
+            severityNumber: SeverityNumber.WARN,
+            severityText: "WARN",
+            body,
+            attributes: {
+              ...TelemetryContext.getAttributes(),
+              "db.system.name": DatabaseSystemName.Postgres,
+              "db.slow_query.cause": data.cause,
+              "db.slow_query.duration_ms": data.time,
+              "db.slow_query.event_loop_blocked_ms": data.blockedMs,
+            },
+          });
+        }
+      }
+    } catch {
+      // OTLP log export must never disrupt query logging.
+    }
+  }
+
+  private static truncateQuery(query: string): string {
+    if (query.length <= MAX_LOGGED_QUERY_LENGTH) {
+      return query;
+    }
+
+    return `${query.slice(0, MAX_LOGGED_QUERY_LENGTH)}... [truncated ${
+      query.length - MAX_LOGGED_QUERY_LENGTH
+    } chars]`;
+  }
+
+  private static truncateParameters(
+    parameters: Array<unknown> | undefined,
+  ): Array<unknown> | undefined {
+    if (!parameters || parameters.length === 0) {
+      return parameters;
+    }
+
+    const total: number = parameters.length;
+    const limit: number = Math.min(total, MAX_LOGGED_PARAMETERS);
+    let modified: boolean = total > MAX_LOGGED_PARAMETERS;
+
+    if (!modified) {
+      for (let i: number = 0; i < limit; i++) {
+        const p: unknown = parameters[i];
+        if (
+          (typeof p === "string" &&
+            p.length > MAX_LOGGED_PARAM_STRING_LENGTH) ||
+          Buffer.isBuffer(p)
+        ) {
+          modified = true;
+          break;
+        }
+      }
+    }
+
+    if (!modified) {
+      return parameters;
+    }
+
+    const result: Array<unknown> = [];
+
+    for (let i: number = 0; i < limit; i++) {
+      const p: unknown = parameters[i];
+
+      if (typeof p === "string" && p.length > MAX_LOGGED_PARAM_STRING_LENGTH) {
+        result.push(
+          `${p.slice(0, MAX_LOGGED_PARAM_STRING_LENGTH)}... [${p.length} chars]`,
+        );
+      } else if (Buffer.isBuffer(p)) {
+        result.push(`<Buffer ${p.length} bytes>`);
+      } else {
+        result.push(p);
+      }
+    }
+
+    if (total > MAX_LOGGED_PARAMETERS) {
+      result.push(`... [+${total - MAX_LOGGED_PARAMETERS} more parameters]`);
+    }
+
+    return result;
   }
 
   // The statement's line, as TypeORM writes a slow statement's.

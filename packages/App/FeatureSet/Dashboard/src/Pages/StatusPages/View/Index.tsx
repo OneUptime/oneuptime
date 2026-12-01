@@ -1,6 +1,7 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import PageComponentProps from "../../PageComponentProps";
 import StatusPagePreviewLink from "./StatusPagePreviewLink";
+import StatusPageOverviewHero from "./StatusPageOverviewHero";
 import StatusPageFirstStep from "../../../Components/StatusPage/StatusPageFirstStep";
 import { getStatusPageDetailsFormFields } from "../../../Components/StatusPage/StatusPageCreateForm";
 import ObjectID from "Common/Types/ObjectID";
@@ -34,6 +35,8 @@ const StatusPageView: FunctionComponent<
 
   return (
     <Fragment>
+      <StatusPageOverviewHero statusPageId={modelId} />
+
       {/*
        * While the page shows no monitors, the one next step comes first:
        * visitors see no status until monitors are added on Resources.

@@ -189,7 +189,7 @@ globalRunner:
 | `deployment.replicaCount`                       | Number of replicas.                                                                            | `1`     |
 | `keda.enabled`                                  | Render the chart's KEDA `ScaledObject`s, so the opted-in tiers scale on queue backlog instead of a plain HorizontalPodAutoscaler. Opt a tier in with `<service>.keda.enabled`. | `false` |
 | `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). | unset |
-| `autoscaling.enabled`                           | Enable autoscaling.                                                                            | `false` |
+| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, so set `<service>.resources.requests` for every service it scales (a `scale` profile does this for you). After install and upgrade, the chart warns about any that are missing. | `false` |
 | `autoscaling.minReplicas`                       | Minimum number of replicas.                                                                    | `1`     |
 | `autoscaling.maxReplicas`                       | Maximum number of replicas.                                                                    | `100`   |
 | `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization percentage.                                                            | `80`    |
@@ -302,7 +302,7 @@ every boot.
 | `globalRunner.keda.enabled`            | Scale the global Runner with KEDA on the AI code-fix tasks waiting for a Runner (`oneuptime_ai_agent_queue_size`, read from its own `/metrics/queue-size`). Needs `keda.enabled` too. | `false` |
 | `globalRunner.keda.minReplicas`, `globalRunner.keda.maxReplicas` | The fewest and the most global Runners KEDA runs.  | `1`, `100` |
 | `globalRunner.keda.queueSizeThreshold` | Waiting tasks per global Runner before KEDA adds one.                       | `5`     |
-| `globalRunner.keda.pollingInterval`, `globalRunner.keda.cooldownPeriod` | How often KEDA reads the queue, and how long it waits after scaling, in seconds. | `30`, `300` |
+| `globalRunner.keda.pollingInterval`, `globalRunner.keda.cooldownPeriod` | Used only when `globalRunner.keda.minReplicas` is `0`: how often KEDA checks the queue to wake the global Runner from zero, and how long the queue must stay empty before KEDA scales it back to zero, in seconds. Above zero, `keda.behavior` sets how fast it scales. | `30`, `300` |
 | `globalRunner.keda.fallback`           | Replicas KEDA keeps when it cannot read the queue (`replicas: 0` turns it off). | `{failureThreshold: 3, replicas: 1}` |
 
 ## Incidents & alerts
@@ -683,10 +683,14 @@ Also:
   connections. The same keys exist under `app:` for installs that ingest on the
   `app` pods.
 - **Durability:** ClickHouse acknowledges a telemetry insert once it has
-  buffered it, and writes the buffer to disk on its own, so a ClickHouse crash
-  in between loses that buffer. Set `telemetryWaitForAsyncInsert: true` to make
-  every insert wait for that write. Each insert in flight then holds a
-  ClickHouse query slot until its buffer is written.
+  written the insert's buffer to disk, so an acknowledged batch is stored, and
+  a write ClickHouse refuses is retried rather than lost. Each insert in flight
+  holds a ClickHouse query slot until its buffer is written, about a second.
+  Every other analytics row OneUptime creates (audit log entries, incident and
+  alert metrics, API creates) is acknowledged the same way, waiting up to
+  about 200 ms for its buffer. `telemetryWaitForAsyncInsert: false` acknowledges
+  inserts as soon as they are buffered instead: a write that fails then, or a
+  ClickHouse crash before it, loses that buffer.
 
 ## Private network access
 
@@ -905,7 +909,11 @@ without `twilio.accountSid`. `twilio.callVoice` is a setting of its own, read
 with the account's values or without them: it sets the voice the server's calls
 speak with, whoever sets the account, and the chart's schema takes only one of
 OneUptime's voices. A call to someone who reads OneUptime in another language
-speaks it, in a voice of that language of the same kind. See
+speaks it, in a voice of that language of the same kind. So is
+`twilio.letProjectsChooseCallVoice`: `true` or `false`, it is the Admin
+Dashboard's Let projects choose their call voice switch, which the Admin
+Dashboard then shows locked, and the schema takes nothing else. Left empty, the
+switch is flipped in the Admin Dashboard. See
 [Twilio Integration](https://oneuptime.com/docs/self-hosted/twilio-integration).
 
 | Parameter                      | Description                                                                                       | Default |
@@ -918,6 +926,7 @@ speaks it, in a voice of that language of the same kind. See
 | `twilio.secondaryPhoneNumbers` | More numbers, comma-separated, used for recipients in their countries.                            | `nil`   |
 | `twilio.smsPhoneNumbers`       | The numbers every SMS goes out from, comma-separated. Required for `sms-only`.                    | `nil`   |
 | `twilio.callVoice`             | The voice calls speak with: `Polly.Joanna-Neural`, `Polly.Matthew-Neural`, `Polly.Amy-Neural`, `Polly.Brian-Neural`, `Google.en-US-Neural2-F` or `Google.en-US-Neural2-J`. Twilio charges the account extra for them. Empty leaves the voice to the Admin Dashboard. | `nil`   |
+| `twilio.letProjectsChooseCallVoice` | Whether each project chooses the voice of its own calls through this account: `true` or `false`. Twilio charges the account for each project's voice. Empty leaves the switch to the Admin Dashboard. Ignored on OneUptime Cloud. | `nil`   |
 
 ```yaml
 twilio:
@@ -926,6 +935,7 @@ twilio:
   existingSecret:
     name: oneuptime-twilio
   callVoice: Polly.Joanna-Neural
+  letProjectsChooseCallVoice: false
 ```
 
 ## Web push notifications

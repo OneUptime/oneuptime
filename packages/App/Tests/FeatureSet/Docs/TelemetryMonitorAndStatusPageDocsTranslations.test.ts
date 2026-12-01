@@ -393,6 +393,10 @@ const RECIPE_FILTER: Array<string> = ["Status", "Unset"];
  * English page uses them, which a translation words as its language needs.
  */
 const PROSE: Record<string, Array<string>> = {
+  [RESOURCES_AND_GROUPS]: [
+    // A resource's name as a customer would say it (also used as an example in the Dashboard).
+    "Checkout API",
+  ],
   [BRANDING_AND_DOMAINS]: [
     /*
      * One of the screens the Branding page replaced. The Email Footer
@@ -434,6 +438,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Then the rule's measure.",
     "Criteria from top to bottom.",
     "No data is not zero.",
+    "A series that ends is no data.",
     "Every value needs the whole time range.",
     "OneUptime's own downtime is not silence.",
     "one alert (or incident) per breaching host",
@@ -451,6 +456,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "The anomaly conditions are not offered",
     // Its Overview's and its incidents' charts (#10227).
     "Its charts draw the expression.",
+    // Its links to the series' logs and traces (#10559).
+    "Its status changes link to the series' logs and traces.",
   ],
   [TRACES_MONITOR]: [
     "Every minute.",
@@ -480,8 +487,6 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Criteria from top to bottom.",
   ],
   [RESOURCES_AND_GROUPS]: [
-    // A resource's name as a customer would say it.
-    "Checkout API",
     "Archived monitors are not shown.",
     "A monitor whose monitoring is off shows Not monitored.",
     "A monitor nothing has checked yet shows Not monitored yet.",
@@ -490,6 +495,13 @@ const PROSE_LEADS: Record<string, Array<string>> = {
      * its status page draws it (TelemetryMonitorAndStatusPageDocsFacts).
      */
     "Not monitored yet",
+    /*
+     * A status page's words for a day a pause left out of uptime (#11433):
+     * each language names it as its status page labels the day's bar
+     * (TelemetryMonitorAndStatusPageDocsFacts).
+     */
+    "Paused by an incident",
+    "Paused for scheduled maintenance",
     "Resources decide which incidents the page shows.",
     "A monitor group row stands for every monitor in it, for subscribers too.",
     // The parts of the Resources screen, named for what they are.

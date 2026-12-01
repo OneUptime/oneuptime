@@ -749,18 +749,9 @@ export const LookupThreatIntelTool: ObservabilityTool = {
         now: OneUptimeDate.getCurrentDate(),
       });
 
-    // The most confident indicator for each value.
-    const best: Map<string, ActiveIndicator> = new Map();
-
-    for (const indicator of indicators) {
-      const known: ActiveIndicator | undefined = best.get(
-        indicator.indicatorValue,
-      );
-
-      if (!known || indicator.confidence > known.confidence) {
-        best.set(indicator.indicatorValue, indicator);
-      }
-    }
+    // The most confident indicator for each value: an address's own, or a range's that holds it.
+    const best: Map<string, ActiveIndicator> =
+      ThreatIntelIndicatorService.getBestIndicatorByMatchedValue(indicators);
 
     const rows: Array<JSONObject> = values.map((value: string): JSONObject => {
       const match: ActiveIndicator | undefined = best.get(value);
@@ -772,6 +763,10 @@ export const LookupThreatIntelTool: ObservabilityTool = {
             feed: match.feedName,
             indicator: match.indicatorName || match.indicatorType || "",
             confidence: match.confidence,
+            // The range an address is listed by, when it is not listed itself (#11518).
+            ...(match.indicatorValue !== value
+              ? { range: match.indicatorValue }
+              : {}),
           }
         : { value, match: "no match" };
     });

@@ -61,8 +61,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 變數 | 必填 | 說明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 是 | 你的 OneUptime 執行個體 URL（例如 `<YOUR_ONEUPTIME_URL>`） |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 遙測擷取金鑰，即第 1 步中選擇的那個 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 是 | 遙測擷取金鑰，即第 1 步中選擇的那個 |",
   "| `PROXMOX_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `proxmox.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `proxmox-cluster`) |":
     "| `PROXMOX_CLUSTER_NAME` | 是 | 在 OneUptime 中顯示的叢集識別碼。以資源屬性 `proxmox.cluster.name` 標記在每個指標上。請保持不變：變更它會註冊一個新叢集（預設：`proxmox-cluster`） |",
   "| `PVE_HOST` | Yes | The node whose Proxmox VE API the exporter reads the cluster from and the AI agent queries, e.g. `192.168.1.10`. While its API does not answer, both use the next node in `PVE_NODES` that does |":
@@ -209,8 +209,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- Fill in the token from the previous step. `COMPOSE_PROFILES=pve-exporter` also starts the bundled prometheus-pve-exporter, which reads the API with it.":
     "- 填入上一步的權杖。`COMPOSE_PROFILES=pve-exporter` 也會啟動隨附的 prometheus-pve-exporter，它會用該權杖讀取 API。",
   "Start the agent:": "啟動代理程式：",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_API_KEY>`。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "在第 1 步中選擇一個擷取金鑰，以填入 `<YOUR_INGESTION_KEY>`。",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "代理程式從 `docker-compose.yml` 旁邊的 `.env` 檔案讀取這些值。變更其中任何一項後，在 `docker-compose.yml` 所在的資料夾中用 `docker compose up -d` 套用。",
   "Leave `COMPOSE_PROFILES` out of `.env` and point the agent at your exporter instead (`host:port`, no scheme):":
@@ -288,6 +288,32 @@ const TRANSLATION: SetupGuideTranslation = {
     "此叢集在 OneUptime 中是 **`pve-1`**。如果這不是該 Proxmox 叢集自己的名稱，請在指標伺服器的 *Resource Attributes* 下把 `proxmox.cluster.name` 設定為 `pve-1`，否則推送會註冊一個新叢集。",
   "Needs Proxmox VE 8.3 or later. The first command adds a webhook target named `oneuptime`, which sends each notification to OneUptime as a log of this cluster and keeps the key and the cluster's name in its secrets. The second sends every notification to it. Replace `my-proxmox-cluster` with the name the cluster appears under in OneUptime: its Proxmox cluster name, or a standalone node's own name.":
     "需要 Proxmox VE 8.3 或更新版本。第一個指令會新增一個名為 `oneuptime` 的 Webhook 目標，它把每則通知作為此叢集的一筆日誌傳送到 OneUptime，並把金鑰和叢集名稱保存在它的祕密（secrets）中。第二個指令把所有通知都傳送給它。請把 `my-proxmox-cluster` 換成叢集在 OneUptime 中顯示的名稱：它的 Proxmox 叢集名稱，或獨立節點自己的名稱。",
+  "| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `PROXMOX_AGENT_CONTAINER_NAME` | 否 | 收集器的容器名稱（預設：`oneuptime-proxmox-agent`）。同一台機器上第二個叢集的代理程式需要自己的容器名稱：除非你自行設定，否則安裝指令碼會依新代理程式的資料夾為其容器命名，並在你再次執行指令碼時保留這些名稱 |",
+  "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`). The install script names a second cluster's API failover sidecar after its collector (`oneuptime-pve-api-failover-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | 否 | API 容錯移轉 sidecar 的容器名稱（預設：`oneuptime-pve-api-failover`）。除非你自行設定，否則安裝指令碼會依第二個叢集的收集器為其 API 容錯移轉 sidecar 命名（`oneuptime-pve-api-failover-cluster2` 與 `oneuptime-proxmox-agent-cluster2` 並列），並在你再次執行指令碼時保留該名稱 |",
+  "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`). The install script names a second cluster's bundled exporter after its collector (`oneuptime-pve-exporter-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | 否 | 隨附的匯出器的容器名稱（預設：`oneuptime-pve-exporter`）。除非你自行設定，否則安裝指令碼會依第二個叢集的收集器為其隨附的匯出器命名（`oneuptime-pve-exporter-cluster2` 與 `oneuptime-proxmox-agent-cluster2` 並列），並在你再次執行指令碼時保留該名稱 |",
+  "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-proxmox-ai-agent-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理程式的容器名稱（預設：`oneuptime-proxmox-ai-agent`）。除非你自行設定，否則安裝指令碼會依第二個叢集的收集器為其 AI 代理程式命名（`oneuptime-proxmox-ai-agent-cluster2` 與 `oneuptime-proxmox-agent-cluster2` 並列），並在你再次執行指令碼時保留該名稱 |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "一個代理程式讀取一個叢集。若要讀取第二個叢集，請在獨立的資料夾中安裝第二個代理程式，並使用它自己的容器名稱——兩個容器不能共用一個名稱：",
+  "The script names the containers after the folder, such as `oneuptime-proxmox-agent-cluster2`, unless you set their variables, such as `PROXMOX_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "除非你設定它們的變數（例如 `PROXMOX_AGENT_CONTAINER_NAME`），否則指令碼會依資料夾為容器命名，例如 `oneuptime-proxmox-agent-cluster2`。它會把名稱保存在該代理程式的 `.env` 中，所以用同一個 `INSTALL_DIR` 再次執行指令碼來升級代理程式時會保留這些名稱；而你曾在 `docker-compose.yml` 中編輯過 `container_name` 的代理程式，也會保留那個名稱。",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "請為每個資料夾取一個獨有的名稱：Docker Compose 只依資料夾為專案命名，因此如果某個資料夾與別處已在執行代理程式的資料夾同名，指令碼會拒絕它。用 `-d` 把資料夾傳給診斷指令碼。",
+  "| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_AGENT_CONTAINER_NAME` | 否 | 收集器的容器名稱（預設：`oneuptime-proxmox-agent`）。同一台機器上第二個叢集的代理程式需要自己的容器名稱 |",
+  "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | 否 | API 容錯移轉 sidecar 的容器名稱（預設：`oneuptime-pve-api-failover`）。同一台機器上第二個叢集的代理程式需要自己的容器名稱 |",
+  "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | 否 | 隨附的匯出器的容器名稱（預設：`oneuptime-pve-exporter`）。同一台機器上第二個叢集的代理程式需要自己的容器名稱 |",
+  "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理程式的容器名稱（預設：`oneuptime-proxmox-ai-agent`）。同一台機器上第二個叢集的代理程式需要自己的容器名稱 |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "一個代理程式讀取一個叢集。若要讀取第二個叢集，請在獨立的資料夾中設定第二個代理程式，並使用它自己的容器名稱——兩個容器不能共用一個名稱。請在該代理程式的 `.env` 中設定這些名稱：",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "請為每個資料夾取一個獨有的名稱：Docker Compose 只依資料夾為專案命名，因此同名的第二個資料夾會取代第一個代理程式的容器。不要把這些名稱寫進 `docker-compose.yml`，升級會取代該檔案。",
 };
 
 export default TRANSLATION;

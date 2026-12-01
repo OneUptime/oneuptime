@@ -33,7 +33,7 @@ The probe that runs the check receives the value, so a monitor that uses a secre
 ### Adding a secret
 
 :::steps
-1. Go to **Monitors → Settings → Secrets** and click **Create Monitor Secret**.
+1. Go to **Monitors → Settings → Outbound Monitor Secrets** and click **Create Monitor Secret**.
 2. Enter a **Name** and the **Secret Value**. The name is what you reference, for example `ApiKey`. It can only contain letters, numbers, hyphens (`-`) and underscores (`_`), and no two secrets in a project share one. For a site's two-factor setup key, choose **One-time code (TOTP)** first (see [Signing in with a one-time code](#signing-in-with-a-one-time-code)).
 3. On the **Access** step, choose which monitors can use it (see the next section), then click **Create Monitor Secret**.
 :::
@@ -101,7 +101,7 @@ When you test a monitor before saving it, only secrets available to **All monito
 Some sites ask for a code from an authenticator app when you sign in. A **One-time code (TOTP)** secret holds that site's setup key, so a monitor can sign in the way you do: wherever the monitor uses the secret, the probe makes the current code from its own clock, at the moment the check needs it. The setup key is stored encrypted and never shown again, like any secret value, and it is never written into the monitor.
 
 1. Turn on two-factor sign-in for the account the monitor signs in with. Where the site shows a QR code, ask to enter the key by hand instead, and copy the setup key or the `otpauth://` link.
-2. Go to **Monitors → Settings → Secrets**, click **Create Monitor Secret**, choose **One-time code (TOTP)**, and paste the key or the link into **Setup Key**.
+2. Go to **Monitors → Settings → Outbound Monitor Secrets**, click **Create Monitor Secret**, choose **One-time code (TOTP)**, and paste the key or the link into **Setup Key**.
 3. Check that the **Current code** under it matches the code your authenticator app shows now, then choose which monitors can use the secret on the **Access** step, as for any secret.
 
 | What you paste | The codes the monitor makes |

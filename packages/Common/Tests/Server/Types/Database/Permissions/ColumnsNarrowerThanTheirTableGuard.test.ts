@@ -18,8 +18,9 @@ import { describe, expect, test } from "@jest/globals";
  * out of the others (AccessControlPermission.getColumnsKeptToLabels,
  * withholdColumnsKeptToLabels) - in one project, across projects a project
  * at a time (getColumnsKeptToLabelsByProject), and, for a column held to
- * its own read through a relation, on the related records too
- * (getRelatedColumnsKeptToLabels). A list does not offer a sort by one, nor
+ * its own read through a relation, on the related records too, by their
+ * labels, owners and blocks (RelatedRecordReach.getRelatedColumnsKept,
+ * #10472). A list does not offer a sort by one, nor
  * an edit form a blank save of one withheld (ColumnSortLock, ModelForm,
  * #11437).
  *
@@ -146,6 +147,12 @@ const HELD_TO_THEIR_OWN_READ_THROUGH_RELATIONS: ReadonlyArray<string> = [
   // An on-call policy's incident role, read through what names the policy.
   "OnCallDutyPolicy.incidentRoleId",
   "Probe.snmpTrapReceiver",
+  "Service.defaultOnCallDutyPolicyId",
+  "Service.lifecycle",
+  "Service.repositoryUrl",
+  "Service.runbookUrl",
+  "Service.serviceTier",
+  "Service.telemetryServiceName",
 ];
 
 // The labelled models' columns some readers of their table may not read.

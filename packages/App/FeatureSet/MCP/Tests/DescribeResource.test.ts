@@ -17,6 +17,7 @@ import { describe, expect, jest, test } from "@jest/globals";
 
 jest.mock("../Utils/MCPLogger");
 
+import { isDocsTool } from "../Tools/DocsTools";
 import { getFilterProblem } from "../Tools/FilterCheck";
 import { handleHelperTool, isHelperTool } from "../Tools/HelperTools";
 import { isPublicStatusPageTool } from "../Tools/PublicStatusPageTools";
@@ -120,6 +121,7 @@ const resourceTools: Array<McpToolInfo> = allTools.filter(
   (tool: McpToolInfo): boolean => {
     return (
       !isHelperTool(tool.name) &&
+      !isDocsTool(tool.name) &&
       !isPublicStatusPageTool(tool.name) &&
       !isWorkflowTool(tool.name)
     );

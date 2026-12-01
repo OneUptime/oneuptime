@@ -24,6 +24,7 @@ Clique na sua foto, no canto superior direito do painel.
 | Item | O que faz |
 | --- | --- |
 | **Perfil do usuário** | Abre **Perfil do usuário**: seu nome, seu e-mail, seu fuso horário, seu idioma, sua foto e a segurança do seu login. |
+| **Minhas notificações e plantão** | Abre **Configurações do usuário** para o projeto atual: como o OneUptime entra em contato com você e quando aciona seu plantão. |
 | **Painel do administrador** | Abre o Admin Dashboard. Só os administradores principais de uma instalação auto-hospedada o veem. |
 | **Tema** | Define o tema do painel: **Claro**, **Escuro** ou **Sistema**, que é claro ou escuro conforme a configuração do seu dispositivo. |
 | **Sair** | Encerra sua sessão, na hora, em todos os servidores do OneUptime. Onde o seu administrador configurou, encerra também a sua sessão no provedor de identidade. |
@@ -44,6 +45,7 @@ Clique em **Editar: Usuário** e mude o que precisar:
 - **E-mail**: o endereço com que você entra. Se você o mudar, o OneUptime envia um link para o novo endereço, e o seu endereço muda assim que você o abrir. Até lá, você entra com o atual, e **Cancelar alteração** interrompe a alteração. O endereço de um administrador principal muda na hora. Se o link expirar, **Enviar o link novamente** envia um novo. Sempre que o seu endereço muda, o OneUptime envia um e-mail para o endereço que você tinha.
 - **Nome completo**: o nome que sua equipe vê em todo o OneUptime.
 - **Fuso horário**: o fuso horário em que o painel mostra e lê os horários, e o dos horários nas notificações enviadas a você.
+- **Formato da hora**: **12 horas** (5:14 PM) ou **24 horas** (17:14), para todos os horários que o painel mostra, gráficos incluídos, e para os horários nas notificações enviadas a você. **Automático (do seu navegador)**, o padrão, segue o seu navegador no painel, e as notificações usam então 12 horas, exceto as duas que sempre escreveram seus horários no formato de 24 horas: o lembrete de um turno de prevenção e a notificação de uma etapa de caso de segurança que deixou de se sustentar.
 - **Idioma**: o idioma do painel em cada navegador em que você entra, e o dos seus acionamentos de plantão. Sem definir, seus acionamentos ficam em inglês e o painel segue o seu navegador.
 
 Clique em **Salvar alterações**.

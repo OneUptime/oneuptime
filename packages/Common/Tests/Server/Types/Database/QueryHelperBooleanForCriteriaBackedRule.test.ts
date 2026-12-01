@@ -583,7 +583,7 @@ describe("QueryHelper.booleanForCriteriaBackedRule: the rendered Raw fragment", 
 
       const parameterName: string = soleParameterName(operator);
 
-      expect(parameterName).toMatch(/^[A-Za-z]{10}$/);
+      expect(parameterName).toMatch(/^[A-Za-z]+$/);
       expect(operator.objectLiteralParameters[parameterName]).toBe(value);
       expect(operator.getSql("IncidentReminderRule.isEnabled")).toMatch(
         new RegExp(`\\) = :${parameterName}\\)$`),

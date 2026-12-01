@@ -405,40 +405,64 @@ describe("the socket dials the address the check approved, and no other", () => 
     ).toBe(true);
   });
 
-  test("the agents are thrown away once the request is over, however it went", async () => {
+  test("custom-TLS agents are destroyed per request, while standard-TLS pinned agents are pooled and destroyed on cleanup", async () => {
+    SafeWebhookRequest.destroyPooledAgents();
     const server: TestServer = await serve();
+
+    await SafeWebhookRequest.post(
+      server.url(),
+      {},
+      { validation: MEMBER_POLICY },
+    );
+    await SafeWebhookRequest.post(
+      server.url(),
+      {},
+      { validation: MEMBER_POLICY },
+    );
+
+    // Two requests to the same target reuse one pooled keep-alive pinned agent entry.
+    expect(SafeWebhookRequest.getPooledAgentCount()).toBe(1);
+    SafeWebhookRequest.destroyPooledAgents();
+    expect(SafeWebhookRequest.getPooledAgentCount()).toBe(0);
+
     const destroyed: Array<string> = [];
     const realCreate: typeof SafeWebhookRequest.createPinnedAgents =
       SafeWebhookRequest.createPinnedAgents.bind(SafeWebhookRequest);
 
     jest
       .spyOn(SafeWebhookRequest, "createPinnedAgents")
-      .mockImplementation((target: WebhookTarget) => {
-        const agents: ReturnType<typeof SafeWebhookRequest.createPinnedAgents> =
-          realCreate(target);
-        const httpDestroy: () => void = agents.httpAgent.destroy.bind(
-          agents.httpAgent,
-        );
-        const httpsDestroy: () => void = agents.httpsAgent.destroy.bind(
-          agents.httpsAgent,
-        );
+      .mockImplementation(
+        (
+          target: WebhookTarget,
+          tls?: Parameters<typeof SafeWebhookRequest.createPinnedAgents>[1],
+        ) => {
+          const agents: ReturnType<
+            typeof SafeWebhookRequest.createPinnedAgents
+          > = realCreate(target, tls);
+          const httpDestroy: () => void = agents.httpAgent.destroy.bind(
+            agents.httpAgent,
+          );
+          const httpsDestroy: () => void = agents.httpsAgent.destroy.bind(
+            agents.httpsAgent,
+          );
 
-        agents.httpAgent.destroy = (): void => {
-          destroyed.push("http");
-          httpDestroy();
-        };
-        agents.httpsAgent.destroy = (): void => {
-          destroyed.push("https");
-          httpsDestroy();
-        };
+          agents.httpAgent.destroy = (): void => {
+            destroyed.push("http");
+            httpDestroy();
+          };
+          agents.httpsAgent.destroy = (): void => {
+            destroyed.push("https");
+            httpsDestroy();
+          };
 
-        return agents;
-      });
+          return agents;
+        },
+      );
 
     await SafeWebhookRequest.post(
       server.url(),
       {},
-      { validation: MEMBER_POLICY },
+      { validation: MEMBER_POLICY, tls: { rejectUnauthorized: false } },
     );
 
     expect(destroyed.sort()).toEqual(["http", "https"]);
@@ -450,7 +474,11 @@ describe("the socket dials the address the check approved, and no other", () => 
     servers.splice(servers.indexOf(closed), 1);
 
     await expect(
-      SafeWebhookRequest.post(closedUrl, {}, { validation: MEMBER_POLICY }),
+      SafeWebhookRequest.post(
+        closedUrl,
+        {},
+        { validation: MEMBER_POLICY, tls: { rejectUnauthorized: false } },
+      ),
     ).rejects.toThrow(/ECONNREFUSED/);
 
     expect(destroyed.sort()).toEqual(["http", "https"]);

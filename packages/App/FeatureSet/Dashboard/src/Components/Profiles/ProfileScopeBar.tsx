@@ -1,6 +1,4 @@
-import React, { FunctionComponent, ReactElement } from "react";
-import Pill from "Common/UI/Components/Pill/Pill";
-import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 import Dropdown, {
   DropdownOption,
   DropdownOptionGroup,
@@ -9,8 +7,10 @@ import Dropdown, {
 import Icon from "Common/UI/Components/Icon/Icon";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import IconProp from "Common/Types/Icon/IconProp";
 import OneUptimeDate from "Common/Types/Date";
+import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import {
   getGlobalTranslator,
   translatableTerm,
@@ -25,10 +25,7 @@ import {
   ProfileKindChoice,
   ProfileKindChoices,
 } from "../../Utils/ProfilesView";
-import {
-  PROFILES_RANGE_MINUTES,
-  ProfilesCompareMode,
-} from "../../Utils/ProfilesUrlState";
+import { ProfilesCompareMode } from "../../Utils/ProfilesUrlState";
 import {
   COMPARE_CHANGES_HEADING,
   COMPARE_LABELS,
@@ -36,26 +33,23 @@ import {
   MORE_PROFILE_TYPES,
   RAW_TYPE_LABEL,
 } from "./ProfileCopy";
+import {
+  TIME_RANGE_TO_MINUTES,
+  toProfileTimeRangeValue,
+} from "./ProfileTimeRange";
+
+export { TIME_RANGE_TO_MINUTES, toProfileTimeRangeValue };
 
 /*
- * WHAT THE PROFILER IS LOOKING AT, IN ONE BAR.
+ * WHAT THE PROFILER IS LOOKING AT, IN ONE BAR (#11684).
  *
  *   [ Service ▾ ]  [ CPU time | Memory | … | More profile types ▾ ]
- *   ──────────────────────────────────────────────────────────────
- *   [15m 1h 6h 1d 7d] [↻]   Compare with [ Don't compare ▾ ]
+ *   ────────────────────────────────────────────────────────────────────────
+ *   [ Search functions or files… ]  [ Time range picker ▾ ] [↻]  Compare [▾]
+ *   [ View Traces | View Logs ]     [ Create monitor | Add to dashboard | Declare incident ]
  *
- * The service picker lists what sent profiles in the window, busiest first.
- * The kinds are only those the scope has data for: no button leads to an
- * empty page. The raw types a kind leaves out (the eBPF profiler's sample
- * counts beside CPU time in nanoseconds) sit in the kinds' own row, behind
- * More profile types, so the bar keeps two rows. The kinds wrap rather than
- * scroll on a phone, so none hides off the edge. The compare picker offers
- * the period before, the same time a day or a week ago, and - for one
- * service - its recent deploys and other changes, which is how "what got
- * slower after this deploy?" is asked.
- *
- * A page about one resource with no kind to pick (nothing profiled yet)
- * draws no first row, and no rule above the second.
+ * Uses the shared TelemetryTimeRangePicker (custom ranges + all presets) and
+ * a function/file filter input matching Logs, Metrics, Traces, and Exceptions.
  */
 
 export interface ProfileScopeService {
@@ -87,6 +81,10 @@ export interface ComponentProps {
   rangeMinutes: number;
   customWindow: { startTime: Date; endTime: Date } | null;
   onSelectRange: (minutes: number) => void;
+  onTimeRangeChange?: ((value: RangeStartAndEndDateTime) => void) | undefined;
+
+  searchQuery?: string | undefined;
+  onSearchQueryChange?: ((value: string) => void) | undefined;
 
   compareMode: ProfilesCompareMode | null;
   changeTime: Date | null;
@@ -94,6 +92,7 @@ export interface ComponentProps {
   onCompare: (mode: ProfilesCompareMode | null, changeTime?: Date) => void;
 
   onRefresh: () => void;
+  actions?: ReactNode | undefined;
 }
 
 const ALL_SERVICES_VALUE: string = "__all__";
@@ -253,6 +252,26 @@ const ProfileScopeBar: FunctionComponent<ComponentProps> = (
     props.choices.kinds.length > 0 || rawTypeOptions.length > 0;
   const hasFirstRow: boolean = Boolean(props.services) || hasKindRow;
 
+  const timeRangeValue: RangeStartAndEndDateTime = toProfileTimeRangeValue({
+    rangeMinutes: props.rangeMinutes,
+    customWindow: props.customWindow,
+  });
+
+  const handleTimeRangeChange: (value: RangeStartAndEndDateTime) => void = (
+    value: RangeStartAndEndDateTime,
+  ): void => {
+    if (props.onTimeRangeChange) {
+      props.onTimeRangeChange(value);
+      return;
+    }
+
+    const mappedMinutes: number | undefined =
+      TIME_RANGE_TO_MINUTES[value.range];
+    if (mappedMinutes !== undefined) {
+      props.onSelectRange(mappedMinutes);
+    }
+  };
+
   return (
     <div
       className="mb-4 rounded-xl border border-gray-200 bg-white p-3 shadow-sm sm:p-4"
@@ -375,74 +394,74 @@ const ProfileScopeBar: FunctionComponent<ComponentProps> = (
       )}
 
       <div
-        className={`flex flex-wrap items-center gap-x-4 gap-y-3 ${
+        className={`flex flex-wrap items-center gap-x-3 gap-y-2 ${
           hasFirstRow ? "mt-3 border-t border-gray-100 pt-3" : ""
         }`}
         data-testid="profiles-scope-when"
       >
-        <div className="flex max-w-full flex-wrap items-center gap-2">
-          <div
-            className="flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 p-1"
-            role="group"
-            aria-label={translator.translateText("Time window")}
-            data-testid="profiles-range-picker"
-          >
-            {PROFILES_RANGE_MINUTES.map((minutes: number) => {
-              const isActive: boolean =
-                !props.customWindow && props.rangeMinutes === minutes;
-
-              return (
-                <button
-                  key={minutes}
-                  type="button"
-                  aria-pressed={isActive}
-                  className={`${segmentClass(isActive)} !px-2.5 !text-xs`}
-                  data-testid={`profiles-range-${minutes}`}
-                  onClick={() => {
-                    props.onSelectRange(minutes);
-                  }}
-                >
-                  {getRangeLabel(minutes, translator)}
-                </button>
-              );
-            })}
-          </div>
-          {props.customWindow ? (
-            <Pill
-              text={translator.translateTemplate("{{start}} to {{end}}", {
-                start: OneUptimeDate.getDateAsLocalFormattedString(
-                  props.customWindow.startTime,
-                ),
-                end: OneUptimeDate.getDateAsLocalFormattedString(
-                  props.customWindow.endTime,
-                ),
-              })}
-              isUserContent={true}
-              tone={PillTone.Info}
-              icon={IconProp.Clock}
-              dataTestId="profiles-custom-window"
+        {props.onSearchQueryChange ? (
+          <div className="relative min-w-0 flex-[1_1_14rem]">
+            <Icon
+              icon={IconProp.Search}
+              className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
             />
-          ) : (
-            <></>
-          )}
+            <input
+              type="text"
+              value={props.searchQuery || ""}
+              onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                props.onSearchQueryChange!(event.target.value);
+              }}
+              placeholder={translator.translateText(
+                "Filter functions or files...",
+              )}
+              aria-label={translator.translateText("Filter functions or files")}
+              data-testid="profiles-search-input"
+              data-unsaved-changes-ignore=""
+              className="w-full rounded-md border border-gray-300 bg-white py-1.5 pe-7 ps-8 text-xs text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+            {props.searchQuery && props.searchQuery.length > 0 ? (
+              <button
+                type="button"
+                aria-label={translator.translateText("Clear function filter")}
+                data-testid="profiles-search-clear"
+                onClick={() => {
+                  props.onSearchQueryChange!("");
+                }}
+                className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-gray-400 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div
+          className="flex max-w-full flex-wrap items-center gap-2"
+          data-testid="profiles-range-picker"
+        >
+          <TelemetryTimeRangePicker
+            value={timeRangeValue}
+            onChange={handleTimeRangeChange}
+          />
           <button
             type="button"
             onClick={props.onRefresh}
-            className="inline-flex h-9 w-9 flex-none items-center justify-center rounded-md border border-gray-300 bg-white text-gray-600 hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-700 shadow-sm hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             title={translator.translateText("Refresh")}
             aria-label={translator.translateText("Refresh")}
             data-testid="profiles-refresh"
           >
-            <Icon icon={IconProp.Refresh} className="h-4 w-4" />
+            <Icon icon={IconProp.Refresh} className="h-3.5 w-3.5" />
+            <span>{translator.translateText("Refresh")}</span>
           </button>
         </div>
 
         <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
-          <span className="flex-none text-sm text-gray-600">
+          <span className="flex-none text-xs font-medium text-gray-600">
             {translator.translateText("Compare with")}
           </span>
           <div
-            className="min-w-0 flex-1 sm:w-72 sm:flex-none"
+            className="min-w-0 flex-1 sm:w-64 sm:flex-none"
             data-testid="profiles-compare-picker"
           >
             <Dropdown
@@ -450,6 +469,7 @@ const ProfileScopeBar: FunctionComponent<ComponentProps> = (
               value={selectedCompareOption}
               ariaLabel="Compare with"
               isClearable={false}
+              isCompact={true}
               onChange={(
                 value: DropdownValue | Array<DropdownValue> | null,
               ) => {
@@ -473,6 +493,12 @@ const ProfileScopeBar: FunctionComponent<ComponentProps> = (
             />
           </div>
         </div>
+
+        {props.actions ? (
+          <div className="flex flex-wrap items-center gap-2 md:ms-auto">
+            {props.actions}
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -133,7 +133,12 @@ import {
   GOAL_MARK_CHOSEN_CLASS_NAME,
   GOAL_MARK_CLASS_NAME,
   GOAL_QUESTION_BODY_CLASS_NAME,
+  WELCOME_QUESTION_FOCUS_MENU_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/WelcomeChecklist/GoalQuestion";
+import * as ProjectProductsApi from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsApi";
+import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
+import { getHiddenProductsForGoals } from "../../../Types/Product/ProjectProducts";
+import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 import {
   GOAL_PLAN_PANEL_CLASS_NAME,
   GOAL_PLAN_PANEL_COPY,
@@ -258,9 +263,14 @@ function goalBox(goal: ProjectGoal): HTMLInputElement {
   ) as HTMLInputElement;
 }
 
+let postHiddenProductsSpy: SpyInstance<
+  typeof ProjectProductsApi.postHiddenProducts
+>;
+
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  ProjectProducts.reset();
   views = [];
   takingHome = [];
   firstMonitorOffers = [];
@@ -270,6 +280,9 @@ beforeEach(() => {
   jest.spyOn(UserUtil, "getName").mockReturnValue(new Name("Ada Lovelace"));
   legacyMock.mockResolvedValue(null);
   fetchMock.mockResolvedValue(NEW_PROJECT);
+  postHiddenProductsSpy = jest
+    .spyOn(ProjectProductsApi, "postHiddenProducts")
+    .mockResolvedValue(getEmptyProjectProductsAnswer());
   jest
     .spyOn(PermissionGate, "check")
     .mockImplementation((): PermissionGateResult => {
@@ -569,6 +582,64 @@ describe("What do you want to do first?", () => {
       goal_count: 2,
       is_change: false,
     });
+    // Opt-in focus switch defaults on for a brand-new project (#11666).
+    expect(postHiddenProductsSpy).toHaveBeenCalledTimes(1);
+    expect(postHiddenProductsSpy).toHaveBeenCalledWith(
+      getHiddenProductsForGoals([ProjectGoal.StatusPage, ProjectGoal.Uptime]),
+    );
+  });
+
+  test("unchecking the focus switch submits goals without hiding any products (#11666)", async () => {
+    postMock.mockResolvedValue(
+      answer({
+        goals: [ProjectGoal.Uptime],
+        steps: [step(WelcomeStep.Monitor, { isNext: true })],
+      }),
+    );
+    await renderGettingStarted();
+
+    const focusSwitch: HTMLElement = screen.getByTestId(
+      WELCOME_QUESTION_FOCUS_MENU_TEST_ID,
+    );
+    expect(focusSwitch).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(focusSwitch);
+    expect(focusSwitch).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(goalBox(ProjectGoal.Uptime));
+    await press("welcome-question-continue");
+
+    expect(postMock).toHaveBeenCalledWith(WELCOME_CHECKLIST_GOALS_ROUTE, {
+      goals: [ProjectGoal.Uptime],
+    });
+    expect(postHiddenProductsSpy).not.toHaveBeenCalled();
+  });
+
+  test("changing existing goals does not show the focus switch or hide products (#11666)", async () => {
+    fetchMock.mockResolvedValue(
+      answer({
+        goals: [ProjectGoal.Uptime],
+        shouldAskForGoals: false,
+      }),
+    );
+    postMock.mockResolvedValue(
+      answer({
+        goals: [ProjectGoal.Uptime, ProjectGoal.Telemetry],
+        shouldAskForGoals: false,
+      }),
+    );
+    await renderGettingStarted();
+
+    await press("welcome-checklist-change-goals");
+
+    expect(
+      screen.queryByTestId(WELCOME_QUESTION_FOCUS_MENU_TEST_ID),
+    ).toBeNull();
+
+    fireEvent.click(goalBox(ProjectGoal.Telemetry));
+    await press("welcome-question-continue");
+
+    expect(postHiddenProductsSpy).not.toHaveBeenCalled();
   });
 
   /*
@@ -1552,5 +1623,27 @@ describe("beside the question and the steps", () => {
         screen.getByTestId(GETTING_STARTED_TEST_IDS.body),
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  test("goal cards use keyboard-only focus rings, show estimated setup minutes, and populate total time in the plan panel", async () => {
+    fetchMock.mockResolvedValue(answer({ shouldAskForGoals: true }));
+    await renderGettingStarted();
+
+    // Uses :focus-visible instead of focus-within so mouse clicks do not draw a double border.
+    expect(GOAL_CARD_CLASS_NAME).toContain("has-[:focus-visible]:ring-2");
+    expect(GOAL_CARD_CLASS_NAME).not.toContain("focus-within:ring-2");
+
+    // Each goal card displays an upfront time estimate.
+    expect(
+      screen.getByTestId(`welcome-goal-${ProjectGoal.Uptime}-minutes`),
+    ).toHaveTextContent(/^About \d+ minutes?$/);
+
+    // Selecting a goal populates the plan panel with a total time pill.
+    expect(screen.queryByTestId("welcome-question-steps-minutes")).toBeNull();
+    await press(`welcome-goal-${ProjectGoal.Uptime}-checkbox`);
+
+    expect(
+      screen.getByTestId("welcome-question-steps-minutes"),
+    ).toHaveTextContent(/^About \d+ minutes?$/);
   });
 });

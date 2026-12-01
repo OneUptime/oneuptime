@@ -72,6 +72,12 @@ const HOLDING_CALLS: ReadonlySet<string> = new Set<string>([
    * own project (FileOwnership.keepProjectFile) - held below.
    */
   "StatusPageImageCache.getOrRead",
+  /*
+   * A public dashboard's images, kept in memory: each read through
+   * DashboardAPI.readDashboardImage, which keeps only a file of the
+   * dashboard's own project (FileOwnership.keepProjectFile).
+   */
+  "DashboardReadCache.getOrReadImage",
 ]);
 
 /*

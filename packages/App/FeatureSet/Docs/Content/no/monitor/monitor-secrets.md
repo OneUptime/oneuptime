@@ -33,7 +33,7 @@ Sonden som kjører sjekken, mottar verdien, så en monitor som bruker en hemmeli
 ### Legg til en hemmelighet
 
 :::steps
-1. Gå til **Monitorer → Innstillinger → Hemmeligheter**, og klikk på **Opprett Monitorhemmelighet**.
+1. Gå til **Monitorer → Innstillinger → Utgående monitorhemmeligheter**, og klikk på **Opprett Monitorhemmelighet**.
 2. Angi et **Navn** og **Verdi for hemmelighet**. Navnet er det du viser til, for eksempel `ApiKey`. Det kan bare inneholde bokstaver, tall, bindestreker (`-`) og understreker (`_`), og to hemmeligheter i et prosjekt kan ikke ha det samme. For et nettsteds oppsettsnøkkel for tofaktorautentisering velger du først **Engangskode (TOTP)** (se [Logg inn med en engangskode](#logg-inn-med-en-engangskode)).
 3. Velg i trinnet **Tilgang** hvilke monitorer som kan bruke den (se neste avsnitt), og klikk så på **Opprett Monitorhemmelighet**.
 :::
@@ -101,7 +101,7 @@ Når du tester en monitor før du lagrer den, fylles bare hemmeligheter som er t
 Noen nettsteder ber om en kode fra en autentiseringsapp når du logger inn. En hemmelighet av typen **Engangskode (TOTP)** inneholder nettstedets oppsettsnøkkel, slik at en monitor kan logge inn slik du gjør: der monitoren bruker hemmeligheten, genererer sonden den gjeldende koden ut fra sin egen klokke, i det øyeblikket sjekken trenger den. Oppsettsnøkkelen lagres kryptert og vises aldri igjen, som enhver annen hemmelig verdi, og den skrives aldri inn i monitoren.
 
 1. Slå på tofaktorautentisering for kontoen monitoren logger inn med. Der nettstedet viser en QR-kode, ber du heller om å skrive inn nøkkelen manuelt, og kopierer oppsettsnøkkelen eller lenken `otpauth://`.
-2. Gå til **Monitorer → Innstillinger → Hemmeligheter**, klikk på **Opprett Monitorhemmelighet**, velg **Engangskode (TOTP)**, og lim inn nøkkelen eller lenken i **Oppsettsnøkkel**.
+2. Gå til **Monitorer → Innstillinger → Utgående monitorhemmeligheter**, klikk på **Opprett Monitorhemmelighet**, velg **Engangskode (TOTP)**, og lim inn nøkkelen eller lenken i **Oppsettsnøkkel**.
 3. Sjekk at **Gjeldende kode** under feltet stemmer med koden autentiseringsappen din viser nå, og velg deretter i trinnet **Tilgang** hvilke monitorer som kan bruke hemmeligheten, som for enhver annen hemmelighet.
 
 | Det du limer inn | Kodene monitoren genererer |

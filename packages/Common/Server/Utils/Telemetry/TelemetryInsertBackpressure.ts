@@ -98,16 +98,37 @@ export default class TelemetryInsertBackpressure {
   }
 
   /*
-   * The Telemetry queue's backlog as the autoscaler is to read it: without
-   * its bulk telemetry while ClickHouse is pushing back, as the top of the
-   * file says.
+   * The telemetry-tier queues' combined backlog as the autoscaler is to read
+   * it: always counts active monitoring (MonitorIngest and
+   * TelemetryMonitorEvaluation), and leaves out bulk ClickHouse ingest queues
+   * (Telemetry and SessionReplay) while ClickHouse is pushing back so KEDA
+   * does not overscale pods into an overloaded ClickHouse.
    */
   public static async getTelemetryBacklogForScaling(): Promise<number> {
     const isPushingBack: boolean = await this.isActive();
 
-    return Queue.getQueueBacklogSize(QueueName.Telemetry, {
-      withoutPrioritized: isPushingBack,
-    });
+    const [
+      monitorIngestSize,
+      telemetryMonitorEvaluationSize,
+      telemetrySize,
+      sessionReplaySize,
+    ]: [number, number, number, number] = await Promise.all([
+      Queue.getQueueBacklogSize(QueueName.MonitorIngest),
+      Queue.getQueueBacklogSize(QueueName.TelemetryMonitorEvaluation),
+      isPushingBack
+        ? Promise.resolve(0)
+        : Queue.getQueueBacklogSize(QueueName.Telemetry),
+      isPushingBack
+        ? Promise.resolve(0)
+        : Queue.getQueueBacklogSize(QueueName.SessionReplay),
+    ]);
+
+    return (
+      monitorIngestSize +
+      telemetryMonitorEvaluationSize +
+      telemetrySize +
+      sessionReplaySize
+    );
   }
 
   // For tests.

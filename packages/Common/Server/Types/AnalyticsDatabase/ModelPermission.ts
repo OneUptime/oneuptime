@@ -291,6 +291,7 @@ export default class ModelPermission {
           operation: DatabaseRequestType.Read,
         }),
         recordName: model.singularName,
+        recordsName: HeldPermissionsUtil.getRecordsInSentence(model),
         operation: type,
       },
     );
@@ -1652,12 +1653,17 @@ export default class ModelPermission {
     );
 
     if (tableWideBlock) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: tableWideBlock,
+        teamNames: held.blockedTeamNames?.[tableWideBlock],
+      });
+
       throw new NotAuthorizedException(
         `You are not authorized to ${(
           data.operation || DatabaseRequestType.Read
         ).toLowerCase()} ${
           data.recordName || "this telemetry"
-        } because ${tableWideBlock} is in your team's permission block list.`,
+        } because ${clause}.`,
       );
     }
 
@@ -2162,10 +2168,13 @@ export default class ModelPermission {
         );
       }
 
+      // What the caller may not do, and who can give them what allows it (#11058).
       throw new NotAuthorizedException(
-        `You do not have permissions to ${type} ${
-          new modelType().singularName
-        }. You need one of these permissions: ${permissions.join(", ")}`,
+        HeldPermissionsUtil.getMissingPermissionRefusal({
+          operation: type,
+          records: HeldPermissionsUtil.getRecordsInSentence(new modelType()),
+          permissions: modelPermissions,
+        }),
       );
     }
 
@@ -2177,8 +2186,8 @@ export default class ModelPermission {
      * (TablePermission.checkTableLevelBlockPermissions). A block with labels
      * restricts only records carrying them.
      */
-    const blocked: Array<Permission> =
-      ModelPermission.getHeldPermissions(props).blocked;
+    const held: HeldPermissions = ModelPermission.getHeldPermissions(props);
+    const blocked: Array<Permission> = held.blocked;
 
     const tableWideBlock: Permission | undefined = modelPermissions.find(
       (permission: Permission): boolean => {
@@ -2187,10 +2196,15 @@ export default class ModelPermission {
     );
 
     if (tableWideBlock) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: tableWideBlock,
+        teamNames: held.blockedTeamNames?.[tableWideBlock],
+      });
+
       throw new NotAuthorizedException(
         `You are not authorized to ${type} ${
           new modelType().singularName
-        } because ${tableWideBlock} is in your team's permission block list.`,
+        } because ${clause}.`,
       );
     }
 

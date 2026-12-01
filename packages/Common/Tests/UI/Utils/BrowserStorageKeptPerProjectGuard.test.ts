@@ -133,6 +133,8 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
     "the person's timezone, from their account: every date in every project is shown in it",
   user_timezone_dismissed:
     "the timezone whose prompt the person put away - theirs, not a project's",
+  user_clock:
+    "the person's 12- or 24-hour clock, from their account: every time in every project is written on it",
   // Sign-up's hand-offs, read once when the account or its first project is made.
   cardRegistered: "whether the person added a payment card at sign-up",
   initialUrl: "the address the person first opened, for sign-up",
@@ -174,6 +176,8 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
     "the products the person visited: their addresses name the project, so each project's row lists its own (NavBarRecentProducts)",
   "oneuptime-command-palette-recents":
     "the Search commands the person ran: the commands are the same in every project, and each opens in the tab's own",
+  "oneuptime-admin-command-palette-recents":
+    "the Admin Dashboard Search commands this admin ran: the Admin Dashboard is instance-wide with no project scope",
   "oneuptime.status-timeline-view":
     "whether the person reads state timelines as a timeline or a table",
   "metric-explorer-show-events":

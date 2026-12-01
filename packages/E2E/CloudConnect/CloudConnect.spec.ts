@@ -337,8 +337,12 @@ test.describe("connecting Azure", () => {
     );
     await expect(answer).toContainText("The key or secret was not accepted.");
     await expect(answer).toContainText("Copy everything the command printed");
+    // The cloud's own answer, folded under Details (#7268).
+    await dialog(page)
+      .getByTestId("cloud-connection-test-details-toggle")
+      .click();
     await expect(
-      dialog(page).getByTestId("cloud-connection-test-details"),
+      dialog(page).getByTestId("cloud-connection-test-details-words"),
     ).toContainText("AADSTS7000215");
     await expectNoSidewaysScroll(page, { tolerance: 1 });
     await shoot(page, "azure-test-fail");
@@ -1036,9 +1040,10 @@ test.describe("the connected accounts", () => {
     ).toContainText(
       "Signed in, but this access cannot read what OneUptime needs.",
     );
-    await expect(page.getByTestId("cloud-connection-error")).toContainText(
-      "Microsoft.Insights/metrics/read",
-    );
+    await page.getByTestId("cloud-connection-error-details-toggle").click();
+    await expect(
+      page.getByTestId("cloud-connection-error-details-words"),
+    ).toContainText("Microsoft.Insights/metrics/read");
     await shoot(page, "connect-last-error");
   });
 
@@ -1646,8 +1651,8 @@ function isDesktop(): boolean {
  * two tiles of one row were 1.5px apart on CI. Every finite animation and
  * transition ends before a box is read.
  */
-async function boxOf(locator: Locator): Promise<Box> {
-  await locator.page().waitForFunction((): boolean => {
+async function settled(page: Page): Promise<void> {
+  await page.waitForFunction((): boolean => {
     return document.getAnimations().every((animation: Animation): boolean => {
       const timing: ComputedEffectTiming | undefined =
         animation.effect?.getComputedTiming();
@@ -1657,9 +1662,23 @@ async function boxOf(locator: Locator): Promise<Box> {
       );
     });
   });
+}
+
+async function boxOf(locator: Locator): Promise<Box> {
+  await settled(locator.page());
   const box: Box | null = await locator.boundingBox();
   expect(box, "the element is laid out").not.toBeNull();
   return box!;
+}
+
+/*
+ * The boxes of elements compared with one another, settled as boxOf's are,
+ * and read in one frame (SuiteHelpers/Frames.ts): two read one after the
+ * other are two round trips, each of its own moment.
+ */
+async function boxesOf(locators: Array<Locator>): Promise<Array<Box>> {
+  await settled(locators[0]!.page());
+  return boxesInOneFrame(locators);
 }
 
 // The card that holds a heading's words.
@@ -1722,12 +1741,10 @@ test.describe("an account's pages", () => {
      */
     await page.setViewportSize({ width: 1024, height: 900 });
     await openAccounts(page, `${ACCOUNTS_PATH}?state=connected`);
-    const pill: Box = await boxOf(
+    const [pill, view] = (await boxesOf([
       page.getByTestId("cloud-account-status").first().getByTestId("pill"),
-    );
-    const view: Box = await boxOf(
       page.getByRole("button", { name: "View" }).first(),
-    );
+    ])) as [Box, Box];
     expect(
       pill.x + pill.width <= view.x || pill.y + pill.height <= view.y,
     ).toBe(true);
@@ -1786,10 +1803,10 @@ test.describe("an account's pages", () => {
       tiles.push(await boxOf(tile(page, title)));
     }
 
-    const typesBox: Box = await boxOf(cardTitled(page, "Resources by Type"));
-    const regionsBox: Box = await boxOf(
+    const [typesBox, regionsBox] = (await boxesOf([
+      cardTitled(page, "Resources by Type"),
       cardTitled(page, "Resources by Region"),
-    );
+    ])) as [Box, Box];
 
     if (isDesktop()) {
       // One row of four at 1280.
@@ -2454,10 +2471,10 @@ test.describe("OneUptime AI on a cloud account", () => {
     });
 
     // The button starts where the sentence's line does: no footer margin.
-    const sentenceRow: Box = await boxOf(
+    const [sentenceRow, button] = (await boxesOf([
       aiCard(page).locator(":scope > div").first(),
-    );
-    const button: Box = await boxOf(setUpButton(page));
+      setUpButton(page),
+    ])) as [Box, Box];
     expect(Math.abs(button.x - sentenceRow.x)).toBeLessThanOrEqual(1);
 
     // Its pages: AI agent and Logs, in the account's own side menu.
@@ -2467,7 +2484,7 @@ test.describe("OneUptime AI on a cloud account", () => {
         sideMenu(page).getByRole("link", { name: "AI agent", exact: true }),
       ).toHaveAttribute("href", AI_AGENT_PATH);
       await expect(
-        sideMenu(page).getByRole("link", { name: "Logs", exact: true }),
+        sideMenu(page).getByRole("link", { name: "Activity", exact: true }),
       ).toHaveAttribute("href", AI_LOGS_PATH);
     }
 
@@ -2827,7 +2844,7 @@ test.describe("OneUptime AI on a cloud account", () => {
       );
 
       const heading: Locator = page.getByTestId("ai-logs-page-heading");
-      await expect(heading).toContainText(wordIn(locale, "AI Logs"));
+      await expect(heading).toContainText(wordIn(locale, "AI Activity"));
       // The subtitle is the language's sentence, the account named in it.
       for (const part of wordIn(
         locale,
@@ -2902,13 +2919,11 @@ test.describe("OneUptime AI on a cloud account", () => {
       inDialog.getByRole("link", { name: "Turn on for alerts" }),
     ).toHaveAttribute("href", `/dashboard/${PROJECT_ID}/alerts/ai/settings`);
     // Under the question it is about, before the steps.
-    const question: Box = await boxOf(
+    const [question, note, firstStep] = (await boxesOf([
       setupDialog(page).getByRole("radiogroup", { name: "How far may AI go?" }),
-    );
-    const note: Box = await boxOf(inDialog);
-    const firstStep: Box = await boxOf(
+      inDialog,
       setupDialog(page).getByTestId("setup-guide-step-1"),
-    );
+    ])) as [Box, Box, Box];
     expect(note.y).toBeGreaterThan(question.y + question.height - 1);
     expect(firstStep.y).toBeGreaterThan(note.y + note.height - 1);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
@@ -3003,20 +3018,18 @@ test.describe("OneUptime AI on a cloud account", () => {
     const askFirst: Locator = setupDialog(page).getByTestId(
       "setup-guide-option-ask-first",
     );
-    const dot: Box = await boxOf(
+    const [dot, words] = (await boxesOf([
       askFirst.locator('[aria-hidden="true"]').first(),
-    );
-    const words: Box = await boxOf(
       askFirst.getByText(wordIn(PERSIAN, "Ask me first"), { exact: true }),
-    );
+    ])) as [Box, Box];
     expect(dot.x).toBeGreaterThan(words.x + words.width - 1);
     // The steps run down the right: a step's number is right of its title.
     const firstStep: Locator =
       setupDialog(page).getByTestId("setup-guide-step-1");
-    const number: Box = await boxOf(
+    const [number, title] = (await boxesOf([
       firstStep.locator('[aria-hidden="true"]').first(),
-    );
-    const title: Box = await boxOf(firstStep.getByRole("heading"));
+      firstStep.getByRole("heading"),
+    ])) as [Box, Box];
     expect(number.x).toBeGreaterThan(title.x + title.width - 1);
     // The command's key, said in Persian.
     await expect(firstStep).toContainText(wordIn(PERSIAN, AGENT_KEY_NOTE));
@@ -3221,10 +3234,10 @@ test.describe("OneUptime AI on a cloud account", () => {
     ).toBeVisible();
 
     // The rest under More fields, after the steps.
-    const more: Box = await boxOf(
+    const [more, lastStep] = (await boxesOf([
       setupDialog(page).getByRole("button", { name: "More fields" }),
-    );
-    const lastStep: Box = await boxOf(steps.nth(1));
+      steps.nth(1),
+    ])) as [Box, Box];
     expect(more.y).toBeGreaterThan(lastStep.y + lastStep.height - 1);
 
     await expectNoSidewaysScroll(page, { tolerance: 1 });
@@ -4055,10 +4068,9 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       `/dashboard/${PROJECT_ID}/incidents/${FIXED_INCIDENT}`,
     );
     await expect(approvalOf(page, 1)).toHaveText("Approved by Maya Chen");
-    await expect(fix.getByRole("link", { name: "AI Logs" })).toHaveAttribute(
-      "href",
-      `${AI_LOGS_PATH}#fix-${AI_FIX}`,
-    );
+    await expect(
+      fix.getByRole("link", { name: "AI Activity" }),
+    ).toHaveAttribute("href", `${AI_LOGS_PATH}#fix-${AI_FIX}`);
     await expect(
       rollback.getByRole("link", {
         name: "Rollback of the fix for incident #18",
@@ -4068,7 +4080,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       `/dashboard/${PROJECT_ID}/incidents/${FIXED_INCIDENT}`,
     );
     await expect(
-      rollback.getByRole("link", { name: "AI Logs" }),
+      rollback.getByRole("link", { name: "AI Activity" }),
     ).toHaveAttribute("href", `${AI_LOGS_PATH}#fix-${AI_FIX}`);
     // The rollback arm ran it on its own: nobody approved the rollback.
     await expect(approvalOf(page, 0)).toHaveCount(0);
@@ -4107,10 +4119,10 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       await expect(actors.nth(1)).not.toContainText("oneuptime-ai-scal");
       // So the line does not say it again, and its two links share one row.
       await expect(fix.getByTestId("cloud-change-ai-mark")).toHaveCount(0);
-      await expect(fix).toHaveText("Fix for incident #18AI Logs");
+      await expect(fix).toHaveText("Fix for incident #18AI Activity");
       const [subject, logs] = await boxesInOneFrame([
         fix.getByRole("link", { name: "Fix for incident #18" }),
-        fix.getByRole("link", { name: "AI Logs" }),
+        fix.getByRole("link", { name: "AI Activity" }),
       ]);
       expect(Math.abs(subject!.y - logs!.y)).toBeLessThan(4);
       expect(logs!.x).toBeGreaterThan(subject!.x + subject!.width);
@@ -4151,7 +4163,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
     await openAccounts(page, AI_CHANGES_PATH);
 
     const [, fix] = await waitForAiLines(page);
-    await fix.getByRole("link", { name: "AI Logs" }).click();
+    await fix.getByRole("link", { name: "AI Activity" }).click();
 
     await expect(page).toHaveURL(new RegExp(`/ai/logs#fix-${AI_FIX}$`));
     const linked: Locator = page.locator(
@@ -4196,7 +4208,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       const subject: string = wordIn(locale, "Fix for incident {{number}}", {
         number: numberIn(locale, "#18"),
       });
-      const logs: string = wordIn(locale, "AI Logs");
+      const logs: string = wordIn(locale, "AI Activity");
 
       expect(subject).not.toContain("Fix for incident");
       await expect(fix.getByRole("link", { name: subject })).toBeVisible();
@@ -6132,7 +6144,9 @@ test.describe("a cloud resource's streamed Logs", () => {
 
       const first: Locator = logRows(page).first();
       await expect(first).toBeVisible();
-      await expect(first).toContainText("Nov");
+      await expect(first).toContainText(
+        /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}, \d{2}:\d{2}\b/,
+      );
       await expect(sideMenu(page)).toBeVisible();
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       await shoot(page, `resource-logs-${width}`);

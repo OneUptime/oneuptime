@@ -4,8 +4,11 @@ import logger from "Common/Server/Utils/Logger";
 import CephClusterService from "Common/Server/Services/CephClusterService";
 import CephResourceService from "Common/Server/Services/CephResourceService";
 import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -43,12 +46,8 @@ import ObjectID from "Common/Types/ObjectID";
 RunCron(
   "Ceph:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
-      /*
-       * Step 1: flip stale clusters to disconnected so step 2 skips
-       * them.
-       */
       try {
         await CephClusterService.markDisconnectedClusters();
       } catch (err) {
@@ -57,54 +56,75 @@ RunCron(
         );
       }
 
-      /*
-       * Step 2: prune stale inventory rows for clusters that are
-       * still believed to be connected.
-       */
-      const connectedClusters: Array<CephCluster> =
-        await CephClusterService.findBy({
-          query: {
-            otelCollectorStatus: "connected",
-          },
-          select: {
-            _id: true,
-            lastSeenAt: true,
-          },
-          skip: 0,
-          limit: LIMIT_MAX,
-          props: { isRoot: true },
-        });
-
-      if (connectedClusters.length === 0) {
-        return;
-      }
-
       let totalDeleted: number = 0;
-      for (const cluster of connectedClusters) {
-        if (!cluster._id) {
-          continue;
-        }
+      let totalClusters: number = 0;
+      let afterId: string | null = null;
 
-        // Anchor the cutoff to this cluster's lastSeenAt (see header).
-        const cutoff: Date = CephResourceService.getStaleThresholdDate(
-          cluster.lastSeenAt || undefined,
-        );
-
-        try {
-          totalDeleted += await CephResourceService.deleteStaleForCluster({
-            cephClusterId: new ObjectID(cluster._id.toString()),
-            olderThan: cutoff,
+      while (!deadline.hasPassed()) {
+        const connectedClusters: Array<CephCluster> =
+          await CephClusterService.findBy({
+            query: {
+              otelCollectorStatus: "connected",
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
+            },
+            select: {
+              _id: true,
+              lastSeenAt: true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            skip: 0,
+            limit: LIMIT_MAX,
+            props: { isRoot: true },
           });
-        } catch (err) {
-          logger.error(
-            `Ceph:CleanupStaleResources: stale inventory delete failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+
+        if (connectedClusters.length === 0) {
+          break;
         }
+
+        totalClusters += connectedClusters.length;
+
+        for (const cluster of connectedClusters) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!cluster._id) {
+            continue;
+          }
+
+          const cutoff: Date = CephResourceService.getStaleThresholdDate(
+            cluster.lastSeenAt || undefined,
+          );
+
+          try {
+            totalDeleted += await CephResourceService.deleteStaleForCluster({
+              cephClusterId: new ObjectID(cluster._id.toString()),
+              olderThan: cutoff,
+            });
+          } catch (err) {
+            logger.error(
+              `Ceph:CleanupStaleResources: stale inventory delete failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+
+        const lastId: string | undefined =
+          connectedClusters[connectedClusters.length - 1]?._id?.toString();
+
+        if (connectedClusters.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
       if (totalDeleted > 0) {
         logger.debug(
-          `Ceph:CleanupStaleResources: pruned ${totalDeleted} stale CephResource row(s) across ${connectedClusters.length} cluster(s)`,
+          `Ceph:CleanupStaleResources: pruned ${totalDeleted} stale CephResource row(s) across ${totalClusters} cluster(s)`,
         );
       }
     } catch (err) {

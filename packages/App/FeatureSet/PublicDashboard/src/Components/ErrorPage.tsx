@@ -4,6 +4,7 @@ import {
   ERROR_PAGE_TITLE_TEST_ID,
   ERROR_PAGE_TRY_AGAIN_TEST_ID,
 } from "./PublicDashboardCopy";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -24,19 +25,25 @@ const BUTTON_CLASS_NAME: string =
 
 export interface ComponentProps {
   code: string;
-  // English keys of the public dashboard's locales, looked up here.
+  // English keys of the public dashboard's locales, looked up here, or an already-rendered element.
   title: string;
-  description: string;
+  description: string | ReactElement;
+  // Set when description is already localized (e.g. from API.getFriendlyErrorMessage).
+  isDescriptionTranslated?: boolean | undefined;
   nextStep: string;
   /*
-   * A way to try once more, where trying again can work (a visitor who
-   * moves to an allowed network): a full load of the dashboard's address,
-   * so the page asks the server again.
+   * A way to try once more, where trying again can work: either a full load
+   * of an address (a visitor who moves to an allowed network) or an in-page
+   * retry handler.
    */
   tryAgain?:
     | {
         text: string;
         address: string;
+      }
+    | {
+        text: string;
+        onClick: () => void;
       }
     | undefined;
 }
@@ -70,7 +77,11 @@ const ErrorPage: FunctionComponent<ComponentProps> = (
           className="mt-2 text-balance text-sm text-gray-500"
           data-testid={ERROR_PAGE_DESCRIPTION_TEST_ID}
         >
-          {translator.translateText(props.description)}
+          {typeof props.description === "string"
+            ? props.isDescriptionTranslated
+              ? props.description
+              : translator.translateText(props.description)
+            : props.description}
         </p>
         <p
           className="mt-2 text-balance text-sm text-gray-500"
@@ -79,14 +90,23 @@ const ErrorPage: FunctionComponent<ComponentProps> = (
           {translator.translateText(props.nextStep)}
         </p>
         {props.tryAgain ? (
-          <div className="mt-6">
-            <a
-              href={props.tryAgain.address}
-              className={BUTTON_CLASS_NAME}
-              data-testid={ERROR_PAGE_TRY_AGAIN_TEST_ID}
-            >
-              {translator.translateText(props.tryAgain.text)}
-            </a>
+          <div className="mt-6 flex justify-center">
+            {"address" in props.tryAgain ? (
+              <a
+                href={props.tryAgain.address}
+                className={BUTTON_CLASS_NAME}
+                data-testid={ERROR_PAGE_TRY_AGAIN_TEST_ID}
+              >
+                {translator.translateText(props.tryAgain.text)}
+              </a>
+            ) : (
+              <Button
+                title={props.tryAgain.text}
+                buttonStyle={ButtonStyleType.PRIMARY}
+                dataTestId={ERROR_PAGE_TRY_AGAIN_TEST_ID}
+                onClick={props.tryAgain.onClick}
+              />
+            )}
           </div>
         ) : (
           <></>

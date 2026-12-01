@@ -90,6 +90,8 @@ En variabel kan skrivas med eller utan sitt `$`, med stora eller små bokstäver
 
 En fråga som räknar det som hände, summan eller antalet av en räknare eller ett histogram, har ingen datapunkt i ett steg där inget hände, så en formel läser den som 0 där: `$b / $a * 100` ritar 0 i ett steg utan misslyckanden. En mätare, ett medelvärde eller en percentil utan datapunkt är okänd, och formeln utelämnar det steget. Den utelämnar också ett steg där ingen av dess frågor har en datapunkt, och ett som slutade för mindre än en minut sedan, vars sista datapunkter fortfarande kan vara på väg.
 
+En serie som en collector har markerat som inaktuell, eftersom skrapningen misslyckades eller serien har försvunnit, har ingen datapunkt från det ögonblicket fram till nästa värde. Ett diagram visar en lucka där, aldrig en 0, och ett medelvärde, ett minimum eller ett antal för steget läser bara de verkliga värdena.
+
 ## Utforska runt ett diagram
 
 Knapparna ovanför diagrammen arbetar med tidsintervallet du tittar på:
@@ -107,7 +109,7 @@ Dra över ett diagram för att zooma in på ett ögonblick, och dubbelklicka fö
 ## Använd det du har visat i diagrammet
 
 - **Åtgärder → Skapa monitor från den här vyn** öppnar en ny monitor för mätvärden med de här frågorna och formlerna ifyllda. Se [Metrikövervakning](/docs/monitor/metrics-monitor).
-- **Åtgärder → Add to dashboard** lägger till diagrammet på en instrumentpanel som du väljer. Du behöver behörighet att redigera den instrumentpanelen.
+- **Åtgärder → Lägg till i instrumentpanel** lägger till diagrammet på en instrumentpanel som du väljer. Du behöver behörighet att redigera den instrumentpanelen.
 - **Kopiera länk** kopierar en länk till exakt den här vyn: frågor, formler och tidsintervall.
 - **Sparade vyer** behåller vyn under ett namn för alla i projektet. **Tittare** har egna sparade vyer för sin sökning och sina filter. Sparade vyer fungerar som i [Loggutforskare](/docs/telemetry/logs-explorer#spara-en-vy).
 
@@ -151,7 +153,7 @@ Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LL
 ### Se vad den gjorde
 
 - **Mätvärden → AI → Insikter** visar vad OneUptime hittade, varje fynd med sina bevis och **Öppna i Mätvärden**, som öppnar dess mätvärde för dess tjänst, från timmen då det hittades. En tjänst utan mätvärden, eller utan mätvärden för sina förfrågningar, erbjuder i stället **Öppna i Spår**: de spans som dess mätvärden skulle mäta.
-- **Mätvärden → AI → Loggar** visar varje utredning och varje pull request, nyast först, med hur var och en står och vad varje utredning hittade. En pull request visar hur dess uppgift i Code står nu: en åtgärd som begärdes igen med Försök igen efter att den misslyckades visas inte längre som misslyckad och anger den pull request den öppnade.
+- **Mätvärden → AI → Aktivitet** visar varje utredning och varje pull request, nyast först, med hur var och en står och vad varje utredning hittade. En pull request visar hur dess uppgift i Code står nu: en åtgärd som begärdes igen med Försök igen efter att den misslyckades visas inte längre som misslyckad och anger den pull request den öppnade.
 - I Kod säger uppgiften att OneUptime startade den, med en länk till dess fynd, och pull requesten säger varför den öppnades.
 
 ### Registrera förfrågningsmätvärden utan att ändra kod
@@ -194,7 +196,7 @@ Starta om collectorn. Varje tjänst vars spår passerar genom den skickar då `t
 | Maskera attribut | Ersätter ett attributs värde med en platshållare. |
 | Stickprov | Behåller en procentandel av de matchande datapunkterna. |
 
-En regel verkar på varje datapunkt, eller bara på dem som dess filter matchar. Ett filter jämför mätvärdets namn eller ett attribut med ett värde eller ett reguljärt uttryck, eller frågar med **Matchar mönstertyp** om det innehåller en e-postadress, ett kreditkortsnummer, ett socialförsäkringsnummer, ett telefonnummer eller en IP-adress, hittad så som en rensningsregel för loggar eller spår med den **Mönstertyp** hittar den, under attributets nyckel: ett nationellt telefonnummer ensamt under `user.phone` är ett sådant. Regeln **Maskera attribut** som [Datasäkerhet](/docs/data-security/telemetry) skapar för en IP-adress, en e-postadress, ett kortnummer, ett telefonnummer eller ett socialförsäkringsnummer i ett attribut använder det. En regel av typen Kassera, Ta bort attribut eller Maskera attribut, som döljer data, matchar också sitt reguljära uttryck i ett värde som läses som Datasäkerhet läser det: med dess procentkodade tecken lästa, som ett formulär skriver en URL:s frågesträng, med ett plustecken för varje mellanslag, med alla skriftsystems siffror lästa som ASCII-siffror, med ett nummers tecken och avgränsare med full bredd och de andra strecken mellan dess siffror lästa som ASCII-tecken och med bokstäver med full bredd lästa som ASCII-tecken. De andra reglerna matchar värdet som det är skrivet.
+En regel verkar på varje datapunkt, eller bara på dem som dess filter matchar. Ett filter jämför mätvärdets namn eller ett attribut med ett värde eller ett reguljärt uttryck, eller frågar med **Matchar mönstertyp** om det innehåller en e-postadress, ett kreditkortsnummer, ett socialförsäkringsnummer, ett telefonnummer, en IP-adress, ett postnummer eller en koordinat, hittad så som en rensningsregel för loggar eller spår med den **Mönstertyp** hittar den, under attributets nyckel: ett nationellt telefonnummer ensamt under `user.phone` är ett sådant, och det är även en amerikansk ZIP-kod ensam under `address.zip`. Ett attribut som innehåller en lista eller en map läses som den JSON-text det lagras som, av **Matchar mönstertyp** och av ett reguljärt uttryck, så att ett telefonnummer som skickas som tal i `[{"system": "phone", "value": 2012345678}]` är ett sådant. Regeln **Maskera attribut** som [Datasäkerhet](/docs/data-security/telemetry) skapar för en IP-adress, en e-postadress, ett kortnummer, ett telefonnummer, ett socialförsäkringsnummer, ett postnummer eller en exakt position i ett attribut använder det. En regel av typen Kassera, Ta bort attribut eller Maskera attribut, som döljer data, matchar också sitt reguljära uttryck i ett värde som läses som Datasäkerhet läser det: med dess procentkodade tecken lästa, som ett formulär skriver en URL:s frågesträng, med ett plustecken för varje mellanslag, med alla skriftsystems siffror lästa som ASCII-siffror, med ett nummers tecken och avgränsare med full bredd och de andra strecken mellan dess siffror lästa som ASCII-tecken och med bokstäver med full bredd lästa som ASCII-tecken. De andra reglerna matchar värdet som det är skrivet.
 
 **Mätvärden → Inställningar → Inspelningsregler** räknar ut nya mätvärden från andra mätvärden, varje minut. Se [Inspelningsregler för loggar](/docs/telemetry/log-recording-rules) för hur inspelningsregler fungerar.
 

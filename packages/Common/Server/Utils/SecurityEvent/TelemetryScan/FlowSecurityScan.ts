@@ -22,6 +22,7 @@ import { Results } from "../../../Services/AnalyticsDatabaseService";
 import NetworkFlowService from "../../../Services/NetworkFlowService";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
+  getIndicatorMatchedValue,
 } from "../../../Services/ThreatIntelIndicatorService";
 import { Statement } from "../../AnalyticsDatabase/Statement";
 import logger from "../../Logger";
@@ -350,8 +351,11 @@ export default class FlowSecurityScan {
 
       const known: Set<string> = new Set();
 
+      // The addresses listed, by themselves or by a range that holds them (#11518).
       for (const indicator of indicators) {
-        const value: string = (indicator.indicatorValue || "").trim();
+        const value: string = (
+          getIndicatorMatchedValue(indicator) || ""
+        ).trim();
 
         if (candidates.includes(value)) {
           known.add(value);

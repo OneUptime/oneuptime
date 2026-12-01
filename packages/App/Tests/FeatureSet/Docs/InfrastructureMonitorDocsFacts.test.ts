@@ -2931,7 +2931,7 @@ describe("the agents the pages describe", () => {
      * ingest stores its word, and log operators of your own (#11228,
      * #11226, #11225).
      */
-    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.165.1}");
+    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.165.2}");
     // The swarm's own state, every minute, from the poller on a manager.
     const poller: string = source(
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
@@ -3180,15 +3180,17 @@ describe(`${SERVER}`, () => {
   const logger: string = source("agents/InfrastructureAgent/utils/logger.go");
   const page: string = englishPage(SERVER);
 
-  it("is not offered by Create Monitor, and keeps its name for existing monitors", () => {
-    for (const category of MonitorTypeHelper.getMonitorTypeCategories()) {
-      expect(category.monitorTypes).not.toContain(MonitorType.Server);
-    }
-
-    expect(monitorTypeProps(MonitorType.Server).title).toBe("Server / VM");
-    expect(page).toContain(
-      "**Create Monitor** no longer offers **Server / VM**.",
+  it("is categorized under Infrastructure and keeps its name for existing monitors", () => {
+    const infrastructureCategory:
+      | { label: string; monitorTypes: Array<MonitorType> }
+      | undefined = MonitorTypeHelper.getMonitorTypeCategories().find(
+      (category: { label: string; monitorTypes: Array<MonitorType> }) => {
+        return category.monitorTypes.includes(MonitorType.Server);
+      },
     );
+
+    expect(infrastructureCategory?.label).toBe("Infrastructure");
+    expect(monitorTypeProps(MonitorType.Server).title).toBe("Server / VM");
   });
 
   it("the agent reports every 30 seconds, and straight away when it starts", () => {

@@ -266,6 +266,8 @@ I tillegg til meldingen inneholder hvert slikt avslag en `refusalCode` som sier 
 - `"refusalCode": "name_taken"`: en post i drift har det. Ingenting ble skrevet, så den samme forespørselen kan sendes på nytt så snart den posten gir fra seg navnet: Terraform-provideren spør på nytt i opptil 30 sekunder.
 - `"refusalCode": "name_taken_by_archived"`: bare en arkivert post har det. Fjern den posten fra arkivet, eller velg et annet navn: å sende forespørselen på nytt hjelper ikke, og Terraform-provideren gjør det ikke.
 
+Hvert slikt avslag har også `takenById`, ID-en til posten som har navnet, når nøkkelen din kan lese den, slik at et program kan åpne den posten, eller importere den til Terraform, i stedet for å lete etter den. Om en post nøkkelen din ikke kan lese, sier avslaget bare at navnet er tatt.
+
 En oppdatering som sender en posts eget navn på nytt, med store eller små bokstaver, er ikke et navnebytte, så poster som delte et navn før, kan fortsatt endres og få hvert sitt navn, men aldri navnet til en annen post. For team, etiketter, vaktpolicyer og vaktplaner svarer `GET /api/shared-names/team` (eller `label`, `on-call-policy`, `on-call-schedule`) på hvilke som deler et navn: `{"groups": [["<id>", "<id>"]]}`, der hver gruppe er ID-ene nøkkelen din kan lese, for postene med navn som leses likt. Arkiverte etiketter og vaktpolicyer er utelatt.
 
 Et prosjekt som krever unike navn, slik et nytt prosjekt gjør, holder de fleste andre slag du gir navn til samme regel, blant dem monitorer, monitorgrupper, sonder, maler, API-nøkler og pipelines, med de samme kodene. Prosjektets `requireUniqueNames` sier om det gjør det, og en Prosjekteier eller Prosjektadministrator endrer det under prosjektinnstillingene i dashbordet:
@@ -274,7 +276,7 @@ Et prosjekt som krever unike navn, slik et nytt prosjekt gjør, holder de fleste
 Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
 ```
 
-En slik avvisning har også `takenById`, ID-en til posten som har navnet, når nøkkelen din kan lese den. Poster som delte et navn før prosjektet krevde unike navn, beholder det til de får nytt navn, og én oppdatering kan ikke gi flere poster av samme slag samme navn. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` svarer på om et navn er tatt før du sender det, og `GET /api/unique-names/duplicates` viser navnene prosjektet har mer enn én gang, slag for slag. `GET /api/shared-names/Monitor`, eller tabellnavnet til et hvilket som helst annet slag innstillingen gjelder for, svarer på hvilke av postene som deler et navn, slik dashbordets lister merker dem: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, der hver gruppe er to eller flere poster nøkkelen din kan lese, med når hver ble laget. Arkiverte poster grupperes for seg, atskilt fra postene i drift.
+Poster som delte et navn før prosjektet krevde unike navn, beholder det til de får nytt navn, og én oppdatering kan ikke gi flere poster av samme slag samme navn. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` svarer på om et navn er tatt før du sender det, og `GET /api/unique-names/duplicates` viser navnene prosjektet har mer enn én gang, slag for slag. `GET /api/shared-names/Monitor`, eller tabellnavnet til et hvilket som helst annet slag innstillingen gjelder for, svarer på hvilke av postene som deler et navn, slik dashbordets lister merker dem: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, der hver gruppe er to eller flere poster nøkkelen din kan lese, med når hver ble laget. Arkiverte poster grupperes for seg, atskilt fra postene i drift.
 
 #### Verdier som en annen post allerede har
 
@@ -315,6 +317,12 @@ En verdi blir også tatt på ordet. Det ukentlige tidsrommet til et lag har vakt
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+`workingHours` til en vaktregel og `activeHours` til et monitorkriterium inneholder ukentlige tidsrom av samme form og bindes til dagene sine på samme måte: i regelens `workingHoursTimezone` eller kriteriets `activeHoursTimezone`. Et kriteriums avvisning nevner kriteriet først. En regels lyder:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
 ### Hvor et prosjekt ble kjøpt
@@ -431,7 +439,7 @@ Tidligere svarte den `200` med en tom body. En liste (`get-list`) og en telling 
 
 ### Bilder i en posts Markdown
 
-Et bilde som er limt inn i Markdown, som et skjermbilde i beskrivelsen av en hendelse, et egendefinert Markdown-felt eller et notat, er en privat fil. Adressen (`/file/image/access-token/...`) åpner det bare for en person som er logget inn i prosjektet, så en API-nøkkel leser det i stedet gjennom posten som viser det:
+Et bilde som er limt inn i Markdown, som et skjermbilde i beskrivelsen av en hendelse, et egendefinert Markdown-felt eller et notat, er en privat fil. Adressen (`/file/image/access-token/...`) åpner det bare for en person som er logget inn i prosjektet og har lov til å lese en post som viser det, eller som la det til, så en API-nøkkel leser det i stedet gjennom posten som viser det:
 
 ```bash
 curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
@@ -465,7 +473,7 @@ Posten leses som nøkkelen, slik `get-item` leser den: Nøkkelen trenger tillate
 }
 ```
 
-Bare bilder som er lastet opp til postens eget prosjekt, gis ut, opptil 20 og 10 MB totalt, og aldri en SVG. Hver slags post med Markdown har den samme forespørselen, som `/api/incident-public-note/<id>/markdown-files` eller `/api/alert/<id>/markdown-files`. En post som ikke finnes, eller som nøkkelen ikke har lov til å lese, svarer `404` slik `get-item` gjør, og `422` når nøkkelen ikke har lov til å lese den slags post i det hele tatt. En arbeidsflyt leser de samme bildene med [Hent filer fra Markdown](/docs/workflows/components#get-files-from-markdown).
+Bare bilder som er lastet opp til postens eget prosjekt, gis ut, opptil 20 og 10 MB totalt, og aldri en SVG. Hver slags post med Markdown har den samme forespørselen, som `/api/incident-public-note/<id>/markdown-files` eller `/api/alert/<id>/markdown-files`. En post som ikke finnes, eller som nøkkelen ikke har lov til å lese, svarer `404` slik `get-item` gjør, og `422` når nøkkelen ikke har lov til å lese den slags post i det hele tatt. En arbeidsflyt leser de samme bildene med [Hent filer fra Markdown](/docs/workflows/components#get-files-from-markdown), og filene en post inneholder, som vedleggene til et notat og dens egendefinerte filfelt, med [Hent vedlegg fra post](/docs/workflows/components#get-attachments-from-record).
 
 ## Den fullstendige endepunktreferansen
 
@@ -481,8 +489,8 @@ Headeren `ApiKey` er tom, er ikke en nøkkel, eller nevner en nøkkel som har ut
 I OneUptime Cloud fungerer API-nøkler bare mens prosjektet er på abonnementet **Growth** eller høyere. Nøklene beholdes og fungerer igjen slik de er så snart prosjektet er tilbake på abonnementet: se [API-nøkler og SCIM under abonnementet sitt](#api-nøkler-og-scim-under-abonnementet-sitt).
 :::
 
-:::details Hver forespørsel svarer 422 You do not have permissions
-API-nøkkelen har ingen tillatelse for den typen post. En nøkkel opprettet med **Velg tillatelser senere** kan ingenting før den får en: åpne den under **Prosjektinnstillinger → Avansert → API-nøkler**, og klikk deretter på **Legg til rolle** eller **Legg til tillatelse**. Meldingen nevner tillatelsene som ville sluppet forespørselen gjennom.
+:::details Hver forespørsel svarer 422 You do not have permission
+API-nøkkelen har ingen tillatelse for den typen post. En nøkkel opprettet med **Velg tillatelser senere** kan ingenting før den får en: åpne den under **Prosjektinnstillinger → Avansert → API-nøkler**, og klikk deretter på **Legg til rolle** eller **Legg til tillatelse**. Meldingen nevner tillatelsene som ville sluppet forespørselen gjennom, og hvem som kan gi en.
 :::
 
 :::details En post jeg ser i dashbordet, svarer 404

@@ -1299,7 +1299,6 @@ describe("pruneUnreachablePackages", () => {
         gamma: "1.0.0",
         lazy: "1.0.0",
       },
-      devDependencies: { jest: "^30.0.0" },
     });
     expect(npm.calls).toEqual([
       {
@@ -2174,6 +2173,117 @@ describe("with real npm", () => {
       logger: `file:${tarballs.logger}`,
       "supports-color": "7.2.0",
     });
+  }, 120000);
+
+  /*
+   * i18next@27 declares typescript as an optional peerDependency while Common
+   * lists typescript in devDependencies, so npm marks it `devOptional: true`
+   * and `npm prune --omit=dev` (and even `--omit=peer`) keeps it while
+   * devDependencies remains in package.json. Dropping devDependencies before
+   * pruning removes unreached optional peers while keeping optionalDependencies,
+   * required peerDependencies, and any devDependency the program actually reaches.
+   */
+  test("removes a devDependency that a kept package also lists as an optional peerDependency, while keeping optionalDependencies, required peers, and reached devDependencies", async () => {
+    const root = temporaryDirectory("prune-npm-optional-peer-");
+    fs.mkdirSync(path.join(root, "tarballs"));
+    const tarballs = {
+      fakeTs: pack(root, "fake-ts", {
+        "package.json": packageJson("fake-ts", {
+          version: "5.9.3",
+          main: "index.js",
+        }),
+        "index.js": "module.exports = 'fake-ts';\n",
+      }),
+      reqPeer: pack(root, "req-peer", {
+        "package.json": packageJson("req-peer", {
+          version: "1.0.0",
+          main: "index.js",
+        }),
+        "index.js": "module.exports = 'req-peer';\n",
+      }),
+      optDep: pack(root, "opt-dep", {
+        "package.json": packageJson("opt-dep", {
+          version: "1.0.0",
+          main: "index.js",
+        }),
+        "index.js": "module.exports = 'opt-dep';\n",
+      }),
+      reachedDev: pack(root, "reached-dev", {
+        "package.json": packageJson("reached-dev", {
+          version: "1.0.0",
+          main: "index.js",
+        }),
+        "index.js": "module.exports = 'reached-dev';\n",
+      }),
+    };
+    tarballs.host = pack(root, "host", {
+      "package.json": packageJson("host", {
+        main: "index.js",
+        optionalDependencies: { "opt-dep": `file:${tarballs.optDep}` },
+        peerDependencies: { "fake-ts": "^5", "req-peer": "^1" },
+        peerDependenciesMeta: { "fake-ts": { optional: true } },
+      }),
+      "index.js": "module.exports = 'host';\n",
+    });
+
+    const program = path.join(root, "program");
+    writeTree(program, {
+      "package.json": {
+        ...packageJson("program"),
+        dependencies: {
+          host: `file:${tarballs.host}`,
+        },
+        devDependencies: {
+          "fake-ts": `file:${tarballs.fakeTs}`,
+          "req-peer": `file:${tarballs.reqPeer}`,
+          "reached-dev": `file:${tarballs.reachedDev}`,
+        },
+      },
+      "Index.ts":
+        'import host from "host";\nimport reachedDev from "reached-dev";\nexport default [host, reachedDev];\n',
+    });
+    npm(
+      [
+        "install",
+        "--package-lock-only",
+        "--offline",
+        "--no-audit",
+        "--no-fund",
+      ],
+      program,
+    );
+    npm(["ci", "--offline", "--no-audit", "--no-fund"], program);
+    for (const name of [
+      "host",
+      "opt-dep",
+      "req-peer",
+      "fake-ts",
+      "reached-dev",
+    ]) {
+      expect(fs.existsSync(path.join(program, "node_modules", name))).toBe(
+        true,
+      );
+    }
+
+    await pruneUnreachablePackages({
+      entry: path.join(program, "Index.ts"),
+      packageDirectory: program,
+      esbuild,
+      typescript,
+      log: () => {},
+    });
+
+    const left = fs
+      .readdirSync(path.join(program, "node_modules"))
+      .filter((name) => {
+        return !name.startsWith(".");
+      })
+      .sort();
+    expect(left).toEqual(["host", "opt-dep", "reached-dev", "req-peer"]);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(program, "package.json"), "utf8"))
+        .devDependencies,
+    ).toBeUndefined();
   }, 120000);
 });
 

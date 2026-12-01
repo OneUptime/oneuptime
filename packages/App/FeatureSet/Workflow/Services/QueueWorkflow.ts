@@ -23,6 +23,7 @@ import {
   getWorkflowTestRunStarter,
 } from "Common/Types/Workflow/WorkflowEnabled";
 import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
+import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import ProjectService from "Common/Server/Services/ProjectService";
 import UserService from "Common/Server/Services/UserService";
 import WorkflowLogService from "Common/Server/Services/WorkflowLogService";
@@ -47,6 +48,31 @@ import { buildWorkflowRunJobData } from "../Utils/WorkflowRunJob";
 
 const WORKFLOW_ID_PATTERN: RegExp =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/*
+ * Short-lived Redis counter caching each project's rolling 30-day workflow
+ * run count so hot workflow triggers do not execute a 30-day Postgres COUNT(*)
+ * on every trigger. Lazily seeded from Postgres on miss and atomically
+ * incremented when runs are queued; bounded TTL limits drift as old runs age
+ * out of the 30-day window.
+ */
+const WORKFLOW_QUOTA_KEY_PREFIX: string = "oneuptime:workflow:quota:30d:";
+const DEFAULT_WORKFLOW_QUOTA_TTL_SECONDS: number = 300;
+const INCREMENT_IF_EXISTS_LUA: string =
+  "if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('INCR', KEYS[1]) end return -1";
+
+function getWorkflowQuotaCacheTtlSeconds(): number {
+  const raw: string | undefined =
+    process.env["WORKFLOW_QUOTA_CACHE_TTL_SECONDS"];
+  if (!raw) {
+    return DEFAULT_WORKFLOW_QUOTA_TTL_SECONDS;
+  }
+  const parsed: number = parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return DEFAULT_WORKFLOW_QUOTA_TTL_SECONDS;
+  }
+  return parsed;
+}
 
 export default class QueueWorkflow {
   /*
@@ -432,18 +458,7 @@ export default class QueueWorkflow {
       const workflowCount: PositiveNumber = doesPlanRunWorkflows(
         projectPlan.plan,
       )
-        ? await WorkflowLogService.countBy({
-            query: {
-              projectId: workflow.projectId,
-              createdAt: QueryHelper.inBetween(
-                OneUptimeDate.getSomeDaysAgo(30),
-                OneUptimeDate.getCurrentDate(),
-              ),
-            },
-            props: {
-              isRoot: true,
-            },
-          })
+        ? await QueueWorkflow.getMonthlyWorkflowRunCount(workflow.projectId)
         : new PositiveNumber(0);
 
       if (
@@ -486,6 +501,12 @@ export default class QueueWorkflow {
           isRoot: true,
         },
       });
+
+      if (projectPlan.plan && doesPlanRunWorkflows(projectPlan.plan)) {
+        await QueueWorkflow.incrementMonthlyWorkflowRunCount(
+          workflow.projectId,
+        );
+      }
     }
 
     const job: any = await Queue.addJob(
@@ -504,10 +525,15 @@ export default class QueueWorkflow {
         runOnlyComponentId: executeWorkflow.runOnlyComponentId,
         isTestRun: isTestRun,
         testRunStartedBy: testRunStartedBy,
+        isDryRun: executeWorkflow.isDryRun,
+        pinnedStepOutputs: executeWorkflow.pinnedStepOutputs,
+        failOnUnresolvedReferences: executeWorkflow.failOnUnresolvedReferences,
       }),
       {
         scheduleAt: resolvedScheduleAt,
         repeatableKey: workflow.repeatableJobKey || undefined,
+        // One-off runs use a freshly minted WorkflowLog UUID as jobId, so a pre-add getJob existence lookup is redundant.
+        ...(resolvedScheduleAt ? {} : { skipExistenceCheck: true }),
       },
     );
 
@@ -764,6 +790,95 @@ export default class QueueWorkflow {
    * the currently-executing job (whose id is the bare workflowLogId) nor with
    * resume jobs from earlier Sleep steps in the same run.
    */
+  public static getQuotaCacheKey(projectId: ObjectID): string {
+    return `${WORKFLOW_QUOTA_KEY_PREFIX}${projectId.toString()}`;
+  }
+
+  public static async getMonthlyWorkflowRunCount(
+    projectId: ObjectID,
+  ): Promise<PositiveNumber> {
+    const ttlSeconds: number = getWorkflowQuotaCacheTtlSeconds();
+    const key: string = QueueWorkflow.getQuotaCacheKey(projectId);
+    const client: ClientType | null = Redis.isConnected()
+      ? Redis.getClient()
+      : null;
+
+    if (client && ttlSeconds > 0) {
+      try {
+        const cached: string | null = await client.get(key);
+        if (cached !== null) {
+          const parsed: number = parseInt(cached, 10);
+          if (Number.isFinite(parsed) && parsed >= 0) {
+            return new PositiveNumber(parsed);
+          }
+        }
+      } catch (err) {
+        logger.debug(
+          `Workflow quota Redis read failed for project ${projectId.toString()}; falling back to Postgres count.`,
+        );
+        logger.debug(err);
+      }
+    }
+
+    const count: PositiveNumber = await WorkflowLogService.countBy({
+      query: {
+        projectId: projectId,
+        createdAt: QueryHelper.inBetween(
+          OneUptimeDate.getSomeDaysAgo(30),
+          OneUptimeDate.getCurrentDate(),
+        ),
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (client && ttlSeconds > 0) {
+      try {
+        // NX ensures a concurrent seed does not clobber an already-incremented counter.
+        await client.set(
+          key,
+          count.toNumber().toString(),
+          "EX",
+          ttlSeconds,
+          "NX",
+        );
+      } catch (err) {
+        logger.debug(
+          `Workflow quota Redis seed failed for project ${projectId.toString()}.`,
+        );
+        logger.debug(err);
+      }
+    }
+
+    return count;
+  }
+
+  public static async incrementMonthlyWorkflowRunCount(
+    projectId: ObjectID,
+  ): Promise<void> {
+    const ttlSeconds: number = getWorkflowQuotaCacheTtlSeconds();
+    if (ttlSeconds <= 0 || !Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const key: string = QueueWorkflow.getQuotaCacheKey(projectId);
+
+    try {
+      await client.eval(INCREMENT_IF_EXISTS_LUA, 1, key);
+    } catch (err) {
+      logger.debug(
+        `Workflow quota Redis increment failed for project ${projectId.toString()}.`,
+      );
+      logger.debug(err);
+    }
+  }
+
   public static async addResumeJobToQueue(props: {
     workflowId: ObjectID;
     workflowLogId: ObjectID;
@@ -784,6 +899,7 @@ export default class QueueWorkflow {
       },
       {
         delayInMs: props.delayInMs,
+        skipExistenceCheck: true,
       },
     );
   }

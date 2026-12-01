@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`DATABASE_ENDPOINT` جایی است که عامل به آن وصل می‌شود (وقتی روی ماشین پایگاه داده اجرا می‌شود `host.docker.internal:<port>`). `DATABASE_SERVER_ADDRESS` هویت پایگاه داده است: نام میزبانی که **برنامه‌های** شما برای رسیدن به آن به کار می‌برند، هرگز `localhost`. آن را ثابت نگه دارید — تغییرش یک پایگاه داده دوم ثبت می‌کند.",
   "In a hand-written `.env`, single-quote the password and write every `$` in it as `$$`: the collector expands `$$` and `${...}` inside it once more. The first line says so, in the words of the `.env` the install script writes — and the script, re-run on this folder, reads the file the same way.":
     "در یک `.env` دست‌نویس، رمز عبور را میان نقل‌قول تکی بگذارید و هر `$` درون آن را `$$` بنویسید: کالکتور `$$` و `${...}` درون آن را یک بار دیگر بسط می‌دهد. خط اول همین را می‌گوید، با واژه‌های `.env` که اسکریپت نصب می‌نویسد — و اسکریپت، وقتی دوباره روی این پوشه اجرا شود، فایل را به همین شکل می‌خواند.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "برای پر شدن `<YOUR_API_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "برای پر شدن `<YOUR_INGESTION_KEY>`، در مرحله 1 یک کلید دریافت داده انتخاب کنید.",
   "After the first collection (about one `DATABASE_COLLECTION_INTERVAL`, 30 seconds by default) the database appears under **Databases** — or, when OneUptime already shows it from traces or containers at the same address, its **Engine metrics** status turns to Connected and its Overview charts the engine.":
     "پس از نخستین گردآوری (حدود یک `DATABASE_COLLECTION_INTERVAL`، به‌طور پیش‌فرض 30 ثانیه) پایگاه داده زیر **پایگاه‌های داده** نمایان می‌شود — یا اگر OneUptime آن را از ردگیری‌ها یا کانتینرهایی با همان نشانی از پیش نشان می‌دهد، وضعیت **متریک‌های موتور** آن به «متصل» تغییر می‌کند و نمای کلی‌اش موتور را نمودار می‌کند.",
   "If nothing arrives, run the diagnostic script where the agent runs. It checks the container, the identity in `.env`, the connection to the database, the collector's log and the ingestion key, and names the most likely problem:":
@@ -49,8 +49,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| متغیر | الزامی | توضیح |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime URL |":
     "| `ONEUPTIME_URL` | بله | نشانی OneUptime شما |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده تله‌متری که بالاتر انتخاب شد |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key selected above |":
+    "| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده تله‌متری که بالاتر انتخاب شد |",
   "| `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached` |":
     "| `DATABASE_SYSTEM` | بله | موتور، که با نام `db.system.name` ثبت می‌شود: `postgresql`، `mysql`، `mariadb`، `redis`، `valkey`، `keydb`، `dragonfly`، `mongodb`، `microsoft.sql_server`، `oracle.db`، `elasticsearch`، `opensearch` یا `memcached` |",
   "| `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to (a `http://` or `https://` URL for Elasticsearch / OpenSearch) |":

@@ -13,6 +13,7 @@ import startCodeFixPolling from "./Jobs/PollCodeFixWork";
 import Register from "./Services/RegisterRunner";
 import KubectlExecutor from "./Services/KubectlExecutor";
 import RunnerIdentity from "./Utils/RunnerIdentity";
+import RunnerReadiness from "./Utils/RunnerReadiness";
 import WorkspaceManager from "./Utils/WorkspaceManager";
 import GitCredentials from "./Utils/GitCredentials";
 import RunnerCapabilities, {
@@ -49,6 +50,8 @@ import Express, { ExpressApplication } from "Common/Server/Utils/Express";
 import "ejs";
 
 const APP_NAME: string = "runner";
+const WORKSPACE_CLEANUP_INTERVAL_MS: number = 60 * 60 * 1000; // 1 hour
+const WORKSPACE_MAX_AGE_HOURS: number = 24;
 
 /*
  * OneUptime Runner — one agent, two kinds of work.
@@ -92,7 +95,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       usesEncryptionSecret: false,
       statusOptions: {
         liveCheck: async () => {},
-        readyCheck: async () => {},
+        readyCheck: async (): Promise<void> => {
+          RunnerReadiness.checkReady();
+        },
       },
     });
 
@@ -130,6 +135,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * temporarily unreachable server must never kill the container.
      */
     await Register.registerRunner();
+    RunnerReadiness.markRegistered(RunnerIdentity.getRunnerId().toString());
 
     /*
      * Registration is what tells a project-scoped Runner which capabilities
@@ -203,6 +209,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       "Runner.disconnect",
       ShutdownPriority.Workers,
       async (): Promise<void> => {
+        RunnerReadiness.markDisconnecting();
         await signOff(heartbeat);
       },
     );
@@ -257,7 +264,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        * made above, before the runbook loop started.)
        */
       const reapedWorkspaces: number =
-        await WorkspaceManager.cleanupOldWorkspaces();
+        await WorkspaceManager.cleanupOldWorkspaces(WORKSPACE_MAX_AGE_HOURS);
       const reapedHelpers: number = await GitCredentials.cleanupOrphans();
 
       if (reapedWorkspaces > 0 || reapedHelpers > 0) {
@@ -266,6 +273,41 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
           { serviceName: APP_NAME } as LogAttributes,
         );
       }
+
+      // Periodically reap old workspaces/helpers on long-lived Runners.
+      const workspaceCleanupTimer: ReturnType<typeof setInterval> = setInterval(
+        () => {
+          void WorkspaceManager.cleanupOldWorkspaces(WORKSPACE_MAX_AGE_HOURS)
+            .then(async (cleaned: number): Promise<void> => {
+              const helpersCleaned: number =
+                await GitCredentials.cleanupOrphans();
+              if (cleaned > 0 || helpersCleaned > 0) {
+                logger.info(
+                  `Periodic cleanup reclaimed ${cleaned} old workspace(s) and ${helpersCleaned} orphaned git helper(s).`,
+                  { serviceName: APP_NAME } as LogAttributes,
+                );
+              }
+            })
+            .catch((cleanupErr: unknown) => {
+              logger.error("Periodic workspace cleanup failed:", {
+                serviceName: APP_NAME,
+              } as LogAttributes);
+              logger.error(cleanupErr, {
+                serviceName: APP_NAME,
+              } as LogAttributes);
+            });
+        },
+        WORKSPACE_CLEANUP_INTERVAL_MS,
+      );
+      workspaceCleanupTimer.unref();
+
+      GracefulShutdown.registerHandler(
+        "Runner.workspaceCleanup",
+        ShutdownPriority.Workers,
+        async (): Promise<void> => {
+          clearInterval(workspaceCleanupTimer);
+        },
+      );
 
       const registry: ReturnType<typeof getTaskHandlerRegistry> =
         getTaskHandlerRegistry();

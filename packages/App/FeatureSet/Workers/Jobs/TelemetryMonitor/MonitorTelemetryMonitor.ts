@@ -9,11 +9,20 @@ import OpenStackMachinesSeen from "Common/Server/Utils/OpenStack/OpenStackMachin
 import HostService from "Common/Server/Services/HostService";
 import {
   HOST_ABSENCE_EXPECTED_WINDOW_MINUTES,
+  buildAbsentEntitySeries,
   buildAbsentHostSeries,
+  getEntityAbsenceGroupByKey,
   getHostAbsenceGroupByKey,
   monitorStepOptsIntoNoDataDetection,
   queriesScopeHostSubset,
 } from "Common/Server/Utils/Monitor/HostAbsenceSeries";
+import {
+  INFRA_FLEET_STEP_META,
+  InfraFleetStepMeta,
+} from "Common/Types/Monitor/FleetMonitorScope";
+import { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE } from "Common/Types/Monitor/DatabaseAlertTemplates";
+import DatabaseServerService from "Common/Server/Services/DatabaseServerService";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import {
   buildAbsentIoTDeviceSeries,
   getIoTDeviceAbsenceGroupByKey,
@@ -22,6 +31,7 @@ import IoTDeviceCredentialService from "Common/Server/Services/IoTDeviceCredenti
 import IoTFleetService from "Common/Server/Services/IoTFleetService";
 import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
+import LazyPlatformResourceBreakdownLoader from "Common/Server/Utils/Monitor/LazyPlatformResourceBreakdownLoader";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import MonitorEvaluationClock from "Common/Server/Utils/Monitor/MonitorEvaluationClock";
 import GroupedSeriesGone from "Common/Server/Utils/Monitor/GroupedSeriesGone";
@@ -412,8 +422,14 @@ export const getTelemetryEvaluationDueAt: (data: {
 };
 
 /*
- * Waits until `atMs`, or until the deadline passes, whichever is first.
- * Returns at once for a time already past.
+ * Waits until `atMs` on the wall clock (Date.now), or until the deadline
+ * passes, whichever is first. Returns at once for a time already past.
+ * Loops until Date.now() reaches `atMs` because Node's setTimeout schedules
+ * on libuv's monotonic millisecond clock, which can wake up 1 ms before
+ * Date.now() reaches `atMs` when the two clocks' sub-millisecond phases
+ * differ (or NTP slews): dispatching 1 ms early would let
+ * getTelemetryEvaluationWindowEnd clamp dueAt back by 1 ms and break
+ * window tiling (#11248).
  */
 const waitUntil: (data: {
   atMs: number;
@@ -422,27 +438,29 @@ const waitUntil: (data: {
   atMs: number;
   deadline: JobDeadline;
 }): Promise<void> => {
-  const waitMs: number = data.atMs - OneUptimeDate.getCurrentDate().getTime();
+  while (!data.deadline.hasPassed()) {
+    const waitMs: number = data.atMs - OneUptimeDate.getCurrentDate().getTime();
 
-  if (waitMs <= 0 || data.deadline.hasPassed()) {
-    return;
-  }
+    if (waitMs <= 0) {
+      return;
+    }
 
-  await new Promise<void>((resolve: () => void) => {
-    let stopListening: () => void = (): void => {
-      // Replaced once the deadline is listened to, below.
-    };
+    await new Promise<void>((resolve: () => void) => {
+      let stopListening: () => void = (): void => {
+        // Replaced once the deadline is listened to, below.
+      };
 
-    const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-      stopListening();
-      resolve();
-    }, waitMs);
+      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+        stopListening();
+        resolve();
+      }, waitMs);
 
-    stopListening = data.deadline.onPassed((): void => {
-      clearTimeout(timer);
-      resolve();
+      stopListening = data.deadline.onPassed((): void => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
-  });
+  }
 };
 
 /*
@@ -506,37 +524,73 @@ const dispatchTelemetryStep: (
 
   const notQueued: Array<TelemetryMonitorStamp> = [];
 
-  // The evaluation job skips a monitor without steps (see the select below).
-  await forEachWithConcurrency<TelemetryDispatch>({
-    items: toQueue,
-    concurrency: TELEMETRY_SCHEDULE_ENQUEUE_CONCURRENCY,
-    work: (entry: TelemetryDispatch): Promise<void> => {
-      return TelemetryQueueService.addTelemetryMonitorEvaluationJob({
-        monitorId: entry.monitor.id!,
-        projectId: entry.monitor.projectId!,
-        // The end of the window it judges, however late it runs.
-        dueAt: stamps.get(entry.monitor.id!.toString().toLowerCase())!.dueAt,
-      });
-    },
-    onError: (entry: TelemetryDispatch, error: unknown): void => {
-      const attrs: LogAttributes = {
-        projectId: entry.monitor.projectId?.toString(),
-      };
+  /*
+   * Prefer BullMQ `addBulk` (1 Redis pipeline per page/step instead of 500
+   * individual EVALSHA round-trips, #11746). Fall back to bounded per-monitor
+   * enqueueing if `addBulk` is unavailable (e.g. partial unit test mocks) or
+   * throws so individual monitors that succeed stay queued and only failed
+   * ones are returned to due.
+   */
+  let bulkEnqueued: boolean = false;
+  if (
+    toQueue.length > 0 &&
+    typeof TelemetryQueueService.addTelemetryMonitorEvaluationJobsBulk ===
+      "function"
+  ) {
+    try {
+      await TelemetryQueueService.addTelemetryMonitorEvaluationJobsBulk(
+        toQueue.map((entry: TelemetryDispatch) => {
+          return {
+            monitorId: entry.monitor.id!,
+            projectId: entry.monitor.projectId!,
+            dueAt: stamps.get(entry.monitor.id!.toString().toLowerCase())!
+              .dueAt,
+          };
+        }),
+      );
+      bulkEnqueued = true;
+    } catch (error) {
       logger.error(
-        `Error while enqueueing telemetry monitor evaluation: ${entry.monitor.id?.toString()}`,
-        attrs,
+        `Bulk enqueue failed for ${toQueue.length} telemetry monitor evaluations; falling back to per-monitor enqueue.`,
+        { service: "workers" },
       );
-      logger.error(error, attrs);
+      logger.error(error, { service: "workers" });
+    }
+  }
 
-      const stamp: TelemetryMonitorStamp | undefined = stamps.get(
-        entry.monitor.id!.toString().toLowerCase(),
-      );
+  if (!bulkEnqueued) {
+    // The evaluation job skips a monitor without steps (see the select below).
+    await forEachWithConcurrency<TelemetryDispatch>({
+      items: toQueue,
+      concurrency: TELEMETRY_SCHEDULE_ENQUEUE_CONCURRENCY,
+      work: (entry: TelemetryDispatch): Promise<void> => {
+        return TelemetryQueueService.addTelemetryMonitorEvaluationJob({
+          monitorId: entry.monitor.id!,
+          projectId: entry.monitor.projectId!,
+          // The end of the window it judges, however late it runs.
+          dueAt: stamps.get(entry.monitor.id!.toString().toLowerCase())!.dueAt,
+        });
+      },
+      onError: (entry: TelemetryDispatch, error: unknown): void => {
+        const attrs: LogAttributes = {
+          projectId: entry.monitor.projectId?.toString(),
+        };
+        logger.error(
+          `Error while enqueueing telemetry monitor evaluation: ${entry.monitor.id?.toString()}`,
+          attrs,
+        );
+        logger.error(error, attrs);
 
-      if (stamp) {
-        notQueued.push(stamp);
-      }
-    },
-  });
+        const stamp: TelemetryMonitorStamp | undefined = stamps.get(
+          entry.monitor.id!.toString().toLowerCase(),
+        );
+
+        if (stamp) {
+          notQueued.push(stamp);
+        }
+      },
+    });
+  }
 
   if (notQueued.length > 0) {
     try {
@@ -589,7 +643,18 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
 
   const runStartedAt: Date = OneUptimeDate.getCurrentDate();
   const dispatchUntil: Date = getTelemetryDispatchWindowEnd(runStartedAt);
-  const due: Array<TelemetryDispatch> = [];
+  /*
+   * Future-due monitors within this 10-second tick window (queueAtMs > now)
+   * are buffered so they still fire in chronological spread order (#11060).
+   * Monitors already due / overdue / never scheduled (queueAtMs <= now) are
+   * stream-stamped and bulk-dispatched per 500-row page as each page is read
+   * — eliminating the livelock cliff where a large backlog hit the job
+   * deadline during scanning and queued zero monitors (#11746).
+   */
+  const upcomingDue: Array<TelemetryDispatch> = [];
+  let totalDueRead: number = 0;
+  let queued: number = 0;
+  let steps: number = 0;
 
   const result: KeysetPagesResult = await forEachKeysetPage<Monitor>({
     jobName: "TelemetryMonitor:MonitorTelemetryMonitor",
@@ -649,12 +714,23 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
       });
     },
     onPage: async (telemetryMonitors: Array<Monitor>): Promise<void> => {
+      /*
+       * If the deadline passed while this page was being read from Postgres,
+       * another run may already hold the scheduler lock — stop before stamping.
+       */
+      if (deadline.hasPassed()) {
+        return;
+      }
+
+      const pageNowMs: number = OneUptimeDate.getCurrentDate().getTime();
+      const readyNow: Array<TelemetryDispatch> = [];
+
       for (const monitor of telemetryMonitors) {
         const nextMonitorAtMs: number = monitor.telemetryMonitorNextMonitorAt
           ? new Date(monitor.telemetryMonitorNextMonitorAt).getTime()
           : Number.NaN;
 
-        due.push({
+        const entry: TelemetryDispatch = {
           monitor: monitor,
           queueAtMs: Number.isFinite(nextMonitorAtMs)
             ? Math.max(nextMonitorAtMs, runStartedAt.getTime())
@@ -662,7 +738,23 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
           nextMonitorAtMs: Number.isFinite(nextMonitorAtMs)
             ? nextMonitorAtMs
             : null,
+        };
+
+        totalDueRead++;
+
+        if (entry.queueAtMs <= pageNowMs) {
+          readyNow.push(entry);
+        } else {
+          upcomingDue.push(entry);
+        }
+      }
+
+      if (readyNow.length > 0) {
+        readyNow.sort((a: TelemetryDispatch, b: TelemetryDispatch): number => {
+          return a.queueAtMs - b.queueAtMs;
         });
+        queued += await dispatchTelemetryStep(readyNow);
+        steps++;
       }
     },
   });
@@ -670,22 +762,20 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
   // A run whose deadline passed may have lost its lock to another: it stops.
   if (result.stoppedAtDeadline || deadline.hasPassed()) {
     logger.debug(
-      `Read ${result.rows} due telemetry monitors in ${result.pages} pages, and stopped at the job's deadline before queueing them.`,
+      `Stream-queued ${queued} of ${totalDueRead} due telemetry monitors across ${steps} steps (${result.pages} pages read) before stopping at the job's deadline.`,
       { service: "workers" },
     );
     return;
   }
 
-  due.sort((a: TelemetryDispatch, b: TelemetryDispatch): number => {
+  upcomingDue.sort((a: TelemetryDispatch, b: TelemetryDispatch): number => {
     return a.queueAtMs - b.queueAtMs;
   });
 
-  let queued: number = 0;
-  let steps: number = 0;
   let index: number = 0;
 
-  while (index < due.length) {
-    const stepStartsAtMs: number = due[index]!.queueAtMs;
+  while (index < upcomingDue.length) {
+    const stepStartsAtMs: number = upcomingDue[index]!.queueAtMs;
     const step: Array<TelemetryDispatch> = [];
 
     /*
@@ -694,12 +784,12 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
      * was stopped, the first run after an upgrade).
      */
     while (
-      index < due.length &&
+      index < upcomingDue.length &&
       step.length < TELEMETRY_SCHEDULE_PAGE_SIZE &&
-      due[index]!.queueAtMs <
+      upcomingDue[index]!.queueAtMs <
         stepStartsAtMs + TELEMETRY_SCHEDULE_DISPATCH_STEP_MS
     ) {
-      step.push(due[index]!);
+      step.push(upcomingDue[index]!);
       index++;
     }
 
@@ -718,7 +808,7 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
   }
 
   logger.debug(
-    `Queued ${queued} of ${due.length} due telemetry monitor evaluations in ${steps} steps (read in ${result.pages} pages)${
+    `Queued ${queued} of ${totalDueRead} due telemetry monitor evaluations in ${steps} steps (read in ${result.pages} pages)${
       deadline.hasPassed() ? ", stopped at the job's deadline" : ""
     }`,
     { service: "workers" },
@@ -862,6 +952,11 @@ export const processTelemetryMonitorEvaluationFromQueue: (
     monitorId: monitor.id,
     projectId: monitor.projectId!,
     evaluateUntil: plan.evaluateUntil,
+    /*
+     * Defer raw ClickHouse `scanAffectedResources` reads until a criterion
+     * actually breaches and needs incident/alert decoration (#11746).
+     */
+    lazyAffectedResources: true,
   });
 
   /*
@@ -913,6 +1008,7 @@ type MonitorTelemetryMonitorFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<TelemetryMonitorResponse>;
 
 /**
@@ -972,23 +1068,29 @@ const loadQueryMetricCatalog: (input: {
     };
   }
 
-  const metricTypes: Array<MetricType> = await MetricTypeService.findBy({
-    query: {
-      projectId: input.projectId,
-      name: DatabaseQueryHelper.any(Array.from(names)),
-    },
-    select: {
-      name: true,
-      unit: true,
-      isMonotonic: true,
-      aggregationTemporality: true,
-    },
-    limit: LIMIT_PER_PROJECT,
-    skip: 0,
-    props: {
-      isRoot: true,
-    },
-  });
+  const metricTypes: Array<MetricType> =
+    typeof MetricTypeService.getCatalogByNames === "function"
+      ? await MetricTypeService.getCatalogByNames({
+          projectId: input.projectId,
+          names: Array.from(names),
+        })
+      : await MetricTypeService.findBy({
+          query: {
+            projectId: input.projectId,
+            name: DatabaseQueryHelper.any(Array.from(names)),
+          },
+          select: {
+            name: true,
+            unit: true,
+            isMonotonic: true,
+            aggregationTemporality: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
 
   const unitsByName: Map<string, string> = new Map<string, string>();
   for (const metricType of metricTypes) {
@@ -1137,6 +1239,64 @@ const getReadAttributes: (
 type ScannedAffectedResource<TIdentity> = TIdentity & {
   metricValue: number;
   lowestMetricValue: number;
+};
+
+/*
+ * Registers deferred `scanAffectedResources` scans on a platform monitor
+ * response so healthy evaluations skip raw ClickHouse metric scans completely
+ * and only run them when a criterion actually breaches and needs incident /
+ * alert decoration (#11746).
+ */
+const attachLazyPlatformBreakdowns: <
+  TBreakdown extends {
+    metricName: string;
+    metricUnit?: string | undefined;
+  },
+>(input: {
+  response: MetricMonitorResponse;
+  scans: Array<() => Promise<TBreakdown | undefined>>;
+  unitsByMetricName: Dictionary<string>;
+  assign: (
+    response: MetricMonitorResponse,
+    breakdowns: Array<TBreakdown>,
+  ) => void;
+}) => void = <
+  TBreakdown extends {
+    metricName: string;
+    metricUnit?: string | undefined;
+  },
+>(input: {
+  response: MetricMonitorResponse;
+  scans: Array<() => Promise<TBreakdown | undefined>>;
+  unitsByMetricName: Dictionary<string>;
+  assign: (
+    response: MetricMonitorResponse,
+    breakdowns: Array<TBreakdown>,
+  ) => void;
+}): void => {
+  if (input.scans.length === 0) {
+    return;
+  }
+
+  LazyPlatformResourceBreakdownLoader.register(
+    input.response,
+    async (): Promise<void> => {
+      const breakdowns: Array<TBreakdown> = [];
+      for (const scan of input.scans) {
+        const entry: TBreakdown | undefined = await scan();
+        if (entry) {
+          breakdowns.push(entry);
+        }
+      }
+      tagBreakdownsWithMetricUnit({
+        breakdowns: breakdowns,
+        unitsByMetricName: input.unitsByMetricName,
+      });
+      if (breakdowns.length > 0) {
+        input.assign(input.response, breakdowns);
+      }
+    },
+  );
 };
 
 /**
@@ -1761,6 +1921,203 @@ const injectExpectedAbsentHostSeries: (input: {
 };
 
 /*
+ * Fleet-wide analogue of injectExpectedAbsentHostSeries for every other
+ * infrastructure monitor type (Kubernetes, Docker, Podman, Docker Swarm,
+ * Proxmox, VMware, XCP-ng, OpenStack, Ceph, Storage Array): seeds synthetic
+ * "no data" series for active resources missing from the current window so
+ * a single fleet-scoped "Stopped Reporting" monitor catches any individual
+ * cluster / host / vCenter / pool going silent (#11672).
+ */
+const injectExpectedAbsentFleetEntitySeries: (input: {
+  monitorStep: MonitorStep;
+  monitorType: MonitorType;
+  seriesBreakdown: Array<MetricSeriesResult> | undefined;
+  groupByAttributeKeys: Array<string>;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  projectId: ObjectID;
+}) => Promise<Array<MetricSeriesResult> | undefined> = async (input: {
+  monitorStep: MonitorStep;
+  monitorType: MonitorType;
+  seriesBreakdown: Array<MetricSeriesResult> | undefined;
+  groupByAttributeKeys: Array<string>;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  projectId: ObjectID;
+}): Promise<Array<MetricSeriesResult> | undefined> => {
+  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+    input.seriesBreakdown;
+
+  if (!seriesBreakdown || seriesBreakdown.length === 0) {
+    return seriesBreakdown;
+  }
+
+  const meta: InfraFleetStepMeta | undefined =
+    INFRA_FLEET_STEP_META[input.monitorType];
+  if (!meta) {
+    return seriesBreakdown;
+  }
+
+  const entityKey: string | null = getEntityAbsenceGroupByKey(
+    input.groupByAttributeKeys,
+    meta.acceptedFleetGroupByKeys,
+  );
+  if (!entityKey) {
+    return seriesBreakdown;
+  }
+
+  if (!monitorStepOptsIntoNoDataDetection(input.monitorStep)) {
+    return seriesBreakdown;
+  }
+
+  if (queriesScopeHostSubset(input.queryConfigs)) {
+    return seriesBreakdown;
+  }
+
+  const expectedEntityIdentifiers: Array<string> =
+    await InfrastructureResourceBinding.getExpectedFleetEntityIdentifiers({
+      projectId: input.projectId,
+      monitorType: input.monitorType,
+      seenWithinMinutes: HOST_ABSENCE_EXPECTED_WINDOW_MINUTES,
+    });
+
+  if (expectedEntityIdentifiers.length === 0) {
+    return seriesBreakdown;
+  }
+
+  const isCanonicalHostName: boolean = Boolean(
+    InfrastructureResourceBinding.getResourceKey(input.monitorType)
+      ?.isCanonicalHostName,
+  );
+
+  const absentSeries: Array<MetricSeriesResult> = buildAbsentEntitySeries({
+    presentSeries: seriesBreakdown,
+    expectedEntityIdentifiers,
+    entityKey,
+    slotCount: input.queryConfigs.length + input.formulaConfigs.length,
+    canonicalize: isCanonicalHostName,
+  });
+
+  if (absentSeries.length === 0) {
+    return seriesBreakdown;
+  }
+
+  logger.debug(
+    `Seeded ${absentSeries.length} absent-${input.monitorType} no-data series (expected ${expectedEntityIdentifiers.length}, present ${seriesBreakdown.length})`,
+    {
+      service: "workers",
+      projectId: input.projectId.toString(),
+    },
+  );
+
+  return [...seriesBreakdown, ...absentSeries];
+};
+
+/*
+ * Database fleet analogue: seeds synthetic "no data" series for DatabaseServer
+ * rows whose collector metrics stopped arriving when a Metrics monitor groups
+ * solely by `oneuptime.database.server.id` and opts into no-data detection.
+ */
+const injectExpectedAbsentDatabaseSeries: (input: {
+  monitorStep: MonitorStep;
+  seriesBreakdown: Array<MetricSeriesResult> | undefined;
+  groupByAttributeKeys: Array<string>;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  projectId: ObjectID;
+}) => Promise<Array<MetricSeriesResult> | undefined> = async (input: {
+  monitorStep: MonitorStep;
+  seriesBreakdown: Array<MetricSeriesResult> | undefined;
+  groupByAttributeKeys: Array<string>;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  projectId: ObjectID;
+}): Promise<Array<MetricSeriesResult> | undefined> => {
+  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+    input.seriesBreakdown;
+
+  if (!seriesBreakdown || seriesBreakdown.length === 0) {
+    return seriesBreakdown;
+  }
+
+  const entityKey: string | null = getEntityAbsenceGroupByKey(
+    input.groupByAttributeKeys,
+    [
+      DATABASE_SERVER_ID_SCOPE_ATTRIBUTE,
+      `resource.${DATABASE_SERVER_ID_SCOPE_ATTRIBUTE}`,
+    ],
+  );
+  if (!entityKey) {
+    return seriesBreakdown;
+  }
+
+  if (!monitorStepOptsIntoNoDataDetection(input.monitorStep)) {
+    return seriesBreakdown;
+  }
+
+  if (queriesScopeHostSubset(input.queryConfigs)) {
+    return seriesBreakdown;
+  }
+
+  let expectedDatabaseIds: Array<string> = [];
+  try {
+    const cutoff: Date = OneUptimeDate.addRemoveMinutes(
+      OneUptimeDate.getCurrentDate(),
+      -HOST_ABSENCE_EXPECTED_WINDOW_MINUTES,
+    );
+    const databases: Array<DatabaseServer> = await DatabaseServerService.findBy(
+      {
+        query: {
+          projectId: input.projectId,
+          collectorLastSeenAt: DatabaseQueryHelper.greaterThanEqualTo(cutoff),
+        },
+        select: {
+          _id: true,
+          isArchived: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      },
+    );
+    expectedDatabaseIds = databases
+      .filter((db: DatabaseServer): boolean => {
+        return !db.isArchived && Boolean(db._id);
+      })
+      .map((db: DatabaseServer): string => {
+        return db._id!.toString();
+      });
+  } catch (err) {
+    logger.warn(
+      `Failed to read expected databases for absence detection: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return seriesBreakdown;
+  }
+
+  if (expectedDatabaseIds.length === 0) {
+    return seriesBreakdown;
+  }
+
+  const absentSeries: Array<MetricSeriesResult> = buildAbsentEntitySeries({
+    presentSeries: seriesBreakdown,
+    expectedEntityIdentifiers: expectedDatabaseIds,
+    entityKey,
+    slotCount: input.queryConfigs.length + input.formulaConfigs.length,
+    canonicalize: false,
+  });
+
+  if (absentSeries.length === 0) {
+    return seriesBreakdown;
+  }
+
+  return [...seriesBreakdown, ...absentSeries];
+};
+
+/*
  * IoT analogue of injectExpectedAbsentHostSeries: seed synthetic
  * "no data" series for REGISTERED devices (IoTDeviceCredential rows,
  * the explicit expected-list) that are silent in the current window,
@@ -1964,6 +2321,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<TelemetryMonitorResponse> => {
   const { monitorStep, monitorType, monitorId, projectId, evaluateUntil } =
     data;
@@ -2037,6 +2395,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
       monitorId,
       projectId,
       evaluateUntil,
+      lazyAffectedResources: data.lazyAffectedResources,
     });
   }
 
@@ -2073,6 +2432,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
       monitorId,
       projectId,
       evaluateUntil,
+      lazyAffectedResources: data.lazyAffectedResources,
     });
   }
 
@@ -2082,6 +2442,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
       monitorId,
       projectId,
       evaluateUntil,
+      lazyAffectedResources: data.lazyAffectedResources,
     });
   }
 
@@ -2091,6 +2452,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
       monitorId,
       projectId,
       evaluateUntil,
+      lazyAffectedResources: data.lazyAffectedResources,
     });
   }
 
@@ -2100,6 +2462,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
       monitorId,
       projectId,
       evaluateUntil,
+      lazyAffectedResources: data.lazyAffectedResources,
     });
   }
 
@@ -2109,6 +2472,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
       monitorId,
       projectId,
       evaluateUntil,
+      lazyAffectedResources: data.lazyAffectedResources,
     });
   }
 
@@ -2118,6 +2482,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
       monitorId,
       projectId,
       evaluateUntil,
+      lazyAffectedResources: data.lazyAffectedResources,
     });
   }
 
@@ -2127,6 +2492,7 @@ const monitorTelemetryMonitor: MonitorTelemetryMonitorFunction = async (data: {
       monitorId,
       projectId,
       evaluateUntil,
+      lazyAffectedResources: data.lazyAffectedResources,
     });
   }
 
@@ -2738,6 +3104,15 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
     projectId: data.projectId,
   });
 
+  seriesBreakdown = await injectExpectedAbsentDatabaseSeries({
+    monitorStep: data.monitorStep,
+    seriesBreakdown,
+    groupByAttributeKeys,
+    queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
+    formulaConfigs: metricMonitorConfig.metricViewConfig.formulaConfigs || [],
+    projectId: data.projectId,
+  });
+
   /*
    * The criteria evaluator uses this as a fallback when the user didn't
    * pick an explicit `legendUnit` — without it, a metric whose native
@@ -2967,6 +3342,7 @@ type MonitorKubernetesFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<MetricMonitorResponse>;
 
 export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
@@ -2974,6 +3350,7 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<MetricMonitorResponse> => {
   const kubernetesMonitorConfig: MonitorStepKubernetesMonitor | undefined =
     data.monitorStep.data?.kubernetesMonitor;
@@ -3006,6 +3383,9 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
    * the email — every node's allocatable bytes under a "> 85%" criteria.
    */
   const kubernetesResourceBreakdowns: Array<KubernetesResourceBreakdown> = [];
+  const pendingKubernetesBreakdownScans: Array<
+    () => Promise<KubernetesResourceBreakdown | undefined>
+  > = [];
 
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
     kubernetesMonitorConfig.metricViewConfig.queryConfigs,
@@ -3087,6 +3467,7 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
           clusterIdentifier: kubernetesMonitorConfig.clusterIdentifier,
           namespace: kubernetesMonitorConfig.resourceFilters?.namespace,
           startAndEndDate: startAndEndDate,
+          isFleetWide: !kubernetesMonitorConfig.clusterIdentifier,
         });
       }
 
@@ -3139,18 +3520,24 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
      */
     readAttributes.push(attributes);
 
-    // Fetch raw metrics to extract per-resource Kubernetes context
-    const affectedResources: Array<KubernetesAffectedResource> | undefined =
-      await scanAffectedResources({
-        query: query,
-        projectId: data.projectId,
-        platformName: "Kubernetes",
-        getIdentity: PlatformResourceIdentity.kubernetes,
-        getIdentityKey: PlatformResourceIdentity.kubernetesKey,
-      });
+    // Fetch raw metrics to extract per-resource Kubernetes context (lazily on breach when enabled)
+    const runKubernetesBreakdownScan: () => Promise<
+      KubernetesResourceBreakdown | undefined
+    > = async (): Promise<KubernetesResourceBreakdown | undefined> => {
+      const affectedResources: Array<KubernetesAffectedResource> | undefined =
+        await scanAffectedResources({
+          query: query,
+          projectId: data.projectId,
+          platformName: "Kubernetes",
+          getIdentity: PlatformResourceIdentity.kubernetes,
+          getIdentityKey: PlatformResourceIdentity.kubernetesKey,
+        });
 
-    if (affectedResources) {
-      kubernetesResourceBreakdowns.push({
+      if (!affectedResources) {
+        return undefined;
+      }
+
+      return {
         clusterName: kubernetesMonitorConfig.clusterIdentifier,
         metricName: metricName,
         metricFriendlyName:
@@ -3159,7 +3546,17 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
         affectedResources: affectedResources,
         attributes: attributes,
         metricAlias: queryConfig.metricAliasData?.metricVariable,
-      });
+      };
+    };
+
+    if (data.lazyAffectedResources) {
+      pendingKubernetesBreakdownScans.push(runKubernetesBreakdownScan);
+    } else {
+      const breakdown: KubernetesResourceBreakdown | undefined =
+        await runKubernetesBreakdownScan();
+      if (breakdown) {
+        kubernetesResourceBreakdowns.push(breakdown);
+      }
     }
   }
 
@@ -3205,7 +3602,7 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
@@ -3219,7 +3616,20 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
         })
       : undefined;
 
-  return {
+  if (!kubernetesMonitorConfig.clusterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Kubernetes,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        kubernetesMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
+
+  const response: MetricMonitorResponse = {
     projectId: data.projectId,
     metricViewConfig: kubernetesMonitorConfig.metricViewConfig,
     startAndEndDate: startAndEndDate,
@@ -3240,6 +3650,22 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
     seriesBreakdown: seriesBreakdown,
     nativeUnitsByMetricName: unitsByMetricName,
   };
+
+  if (data.lazyAffectedResources) {
+    attachLazyPlatformBreakdowns({
+      response: response,
+      scans: pendingKubernetesBreakdownScans,
+      unitsByMetricName: unitsByMetricName,
+      assign: (
+        target: MetricMonitorResponse,
+        breakdowns: Array<KubernetesResourceBreakdown>,
+      ): void => {
+        target.kubernetesResourceBreakdowns = breakdowns;
+      },
+    });
+  }
+
+  return response;
 };
 
 type MonitorDockerFunction = (data: {
@@ -3392,7 +3818,7 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
@@ -3405,6 +3831,18 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!dockerMonitorConfig.hostIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Docker,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs: dockerMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -3773,7 +4211,7 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
@@ -3786,6 +4224,18 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
           zeroFill: zeroFill,
         })
       : undefined;
+
+  if (!podmanMonitorConfig.hostIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Podman,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs: podmanMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
 
   return {
     projectId: data.projectId,
@@ -3815,6 +4265,7 @@ type MonitorProxmoxFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<MetricMonitorResponse>;
 
 type MonitorOpenStackFunction = (data: {
@@ -3822,6 +4273,7 @@ type MonitorOpenStackFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<MetricMonitorResponse>;
 
 export const monitorProxmox: MonitorProxmoxFunction = async (data: {
@@ -3829,6 +4281,7 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<MetricMonitorResponse> => {
   const proxmoxMonitorConfig: MonitorStepProxmoxMonitor | undefined =
     data.monitorStep.data?.proxmoxMonitor;
@@ -3856,6 +4309,9 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
 
   // One breakdown per query, in query order — see monitorKubernetes.
   const proxmoxResourceBreakdowns: Array<ProxmoxResourceBreakdown> = [];
+  const pendingProxmoxBreakdownScans: Array<
+    () => Promise<ProxmoxResourceBreakdown | undefined>
+  > = [];
 
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
     proxmoxMonitorConfig.metricViewConfig.queryConfigs,
@@ -3959,18 +4415,24 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
     perQueryArrivals.push(dataPoints.arrivals);
     readAttributes.push(getReadAttributes(query));
 
-    // Fetch raw metrics to extract per-resource Proxmox context
-    const affectedResources: Array<ProxmoxAffectedResource> | undefined =
-      await scanAffectedResources({
-        query: query,
-        projectId: data.projectId,
-        platformName: "Proxmox",
-        getIdentity: PlatformResourceIdentity.proxmox,
-        getIdentityKey: PlatformResourceIdentity.proxmoxKey,
-      });
+    // Fetch raw metrics to extract per-resource Proxmox context (lazily on breach when enabled)
+    const runProxmoxBreakdownScan: () => Promise<
+      ProxmoxResourceBreakdown | undefined
+    > = async (): Promise<ProxmoxResourceBreakdown | undefined> => {
+      const affectedResources: Array<ProxmoxAffectedResource> | undefined =
+        await scanAffectedResources({
+          query: query,
+          projectId: data.projectId,
+          platformName: "Proxmox",
+          getIdentity: PlatformResourceIdentity.proxmox,
+          getIdentityKey: PlatformResourceIdentity.proxmoxKey,
+        });
 
-    if (affectedResources) {
-      proxmoxResourceBreakdowns.push({
+      if (!affectedResources) {
+        return undefined;
+      }
+
+      return {
         clusterName: proxmoxMonitorConfig.clusterIdentifier,
         metricName: metricName,
         metricFriendlyName:
@@ -3978,7 +4440,17 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
         affectedResources: affectedResources,
         attributes: attributes,
         metricAlias: queryConfig.metricAliasData?.metricVariable,
-      });
+      };
+    };
+
+    if (data.lazyAffectedResources) {
+      pendingProxmoxBreakdownScans.push(runProxmoxBreakdownScan);
+    } else {
+      const breakdown: ProxmoxResourceBreakdown | undefined =
+        await runProxmoxBreakdownScan();
+      if (breakdown) {
+        proxmoxResourceBreakdowns.push(breakdown);
+      }
     }
   }
 
@@ -4024,7 +4496,7 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
@@ -4038,7 +4510,20 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
         })
       : undefined;
 
-  return {
+  if (!proxmoxMonitorConfig.clusterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Proxmox,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        proxmoxMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
+
+  const response: MetricMonitorResponse = {
     projectId: data.projectId,
     metricViewConfig: proxmoxMonitorConfig.metricViewConfig,
     startAndEndDate: startAndEndDate,
@@ -4059,6 +4544,22 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: unitsByMetricName,
   };
+
+  if (data.lazyAffectedResources) {
+    attachLazyPlatformBreakdowns({
+      response: response,
+      scans: pendingProxmoxBreakdownScans,
+      unitsByMetricName: unitsByMetricName,
+      assign: (
+        target: MetricMonitorResponse,
+        breakdowns: Array<ProxmoxResourceBreakdown>,
+      ): void => {
+        target.proxmoxResourceBreakdowns = breakdowns;
+      },
+    });
+  }
+
+  return response;
 };
 
 export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
@@ -4066,6 +4567,7 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<MetricMonitorResponse> => {
   const openstackMonitorConfig: MonitorStepOpenStackMonitor | undefined =
     data.monitorStep.data?.openstackMonitor;
@@ -4093,6 +4595,9 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
 
   // One breakdown per query, in query order — see monitorKubernetes.
   const openStackResourceBreakdowns: Array<OpenStackResourceBreakdown> = [];
+  const pendingOpenStackBreakdownScans: Array<
+    () => Promise<OpenStackResourceBreakdown | undefined>
+  > = [];
 
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
     openstackMonitorConfig.metricViewConfig.queryConfigs,
@@ -4184,11 +4689,15 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
     readAttributes.push(getReadAttributes(query));
 
     // The anchor names no part of the cloud, so there is nothing of it to list.
-    const affectedResources: Array<OpenStackAffectedResource> | undefined =
-      queryConfig.metricAliasData?.metricVariable ===
+    if (
+      queryConfig.metricAliasData?.metricVariable !==
       OPENSTACK_ANCHOR_METRIC_ALIAS
-        ? undefined
-        : await scanAffectedResources({
+    ) {
+      const runOpenStackBreakdownScan: () => Promise<
+        OpenStackResourceBreakdown | undefined
+      > = async (): Promise<OpenStackResourceBreakdown | undefined> => {
+        const affectedResources: Array<OpenStackAffectedResource> | undefined =
+          await scanAffectedResources({
             query: query,
             projectId: data.projectId,
             platformName: "OpenStack",
@@ -4196,17 +4705,31 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
             getIdentityKey: PlatformResourceIdentity.openstackKey,
           });
 
-    if (affectedResources) {
-      openStackResourceBreakdowns.push({
-        cloudName: openstackMonitorConfig.cloudIdentifier,
-        metricName: metricName,
-        metricFriendlyName:
-          getOpenStackMetricByMetricName(metricName)?.friendlyName ||
-          metricName,
-        affectedResources: affectedResources,
-        attributes: attributes,
-        metricAlias: queryConfig.metricAliasData?.metricVariable,
-      });
+        if (!affectedResources) {
+          return undefined;
+        }
+
+        return {
+          cloudName: openstackMonitorConfig.cloudIdentifier,
+          metricName: metricName,
+          metricFriendlyName:
+            getOpenStackMetricByMetricName(metricName)?.friendlyName ||
+            metricName,
+          affectedResources: affectedResources,
+          attributes: attributes,
+          metricAlias: queryConfig.metricAliasData?.metricVariable,
+        };
+      };
+
+      if (data.lazyAffectedResources) {
+        pendingOpenStackBreakdownScans.push(runOpenStackBreakdownScan);
+      } else {
+        const breakdown: OpenStackResourceBreakdown | undefined =
+          await runOpenStackBreakdownScan();
+        if (breakdown) {
+          openStackResourceBreakdowns.push(breakdown);
+        }
+      }
     }
   }
 
@@ -4266,7 +4789,7 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
         })
       : undefined;
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     allSeries && openstackMonitorConfig.onlyWhereSeen
       ? await OpenStackMachinesSeen.keepMachinesSeenWith({
           projectId: data.projectId,
@@ -4276,7 +4799,20 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
         })
       : allSeries;
 
-  return {
+  if (!openstackMonitorConfig.cloudIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.OpenStack,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        openstackMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
+
+  const response: MetricMonitorResponse = {
     projectId: data.projectId,
     metricViewConfig: openstackMonitorConfig.metricViewConfig,
     startAndEndDate: startAndEndDate,
@@ -4297,6 +4833,22 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: unitsByMetricName,
   };
+
+  if (data.lazyAffectedResources) {
+    attachLazyPlatformBreakdowns({
+      response: response,
+      scans: pendingOpenStackBreakdownScans,
+      unitsByMetricName: unitsByMetricName,
+      assign: (
+        target: MetricMonitorResponse,
+        breakdowns: Array<OpenStackResourceBreakdown>,
+      ): void => {
+        target.openStackResourceBreakdowns = breakdowns;
+      },
+    });
+  }
+
+  return response;
 };
 
 type MonitorVMwareFunction = (data: {
@@ -4304,6 +4856,7 @@ type MonitorVMwareFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<MetricMonitorResponse>;
 
 export const monitorVMware: MonitorVMwareFunction = async (data: {
@@ -4311,6 +4864,7 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<MetricMonitorResponse> => {
   const vmwareMonitorConfig: MonitorStepVMwareMonitor | undefined =
     data.monitorStep.data?.vmwareMonitor;
@@ -4338,6 +4892,9 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
 
   // One breakdown per query, in query order — see monitorKubernetes.
   const vmwareResourceBreakdowns: Array<VMwareResourceBreakdown> = [];
+  const pendingVMwareBreakdownScans: Array<
+    () => Promise<VMwareResourceBreakdown | undefined>
+  > = [];
 
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
     vmwareMonitorConfig.metricViewConfig.queryConfigs,
@@ -4421,17 +4978,23 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
      * effort: a failure here is logged and the evaluation carries on
      * without the Affected Resources list — it must never fail the monitor.
      */
-    const affectedResources: Array<VMwareAffectedResource> | undefined =
-      await scanAffectedResources({
-        query: query,
-        projectId: data.projectId,
-        platformName: "VMware",
-        getIdentity: PlatformResourceIdentity.vmware,
-        getIdentityKey: PlatformResourceIdentity.vmwareKey,
-      });
+    const runVMwareBreakdownScan: () => Promise<
+      VMwareResourceBreakdown | undefined
+    > = async (): Promise<VMwareResourceBreakdown | undefined> => {
+      const affectedResources: Array<VMwareAffectedResource> | undefined =
+        await scanAffectedResources({
+          query: query,
+          projectId: data.projectId,
+          platformName: "VMware",
+          getIdentity: PlatformResourceIdentity.vmware,
+          getIdentityKey: PlatformResourceIdentity.vmwareKey,
+        });
 
-    if (affectedResources) {
-      vmwareResourceBreakdowns.push({
+      if (!affectedResources) {
+        return undefined;
+      }
+
+      return {
         vcenterName: vmwareMonitorConfig.vcenterIdentifier,
         metricName: metricName,
         metricFriendlyName:
@@ -4439,7 +5002,17 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
         affectedResources: affectedResources,
         attributes: attributes,
         metricAlias: queryConfig.metricAliasData?.metricVariable,
-      });
+      };
+    };
+
+    if (data.lazyAffectedResources) {
+      pendingVMwareBreakdownScans.push(runVMwareBreakdownScan);
+    } else {
+      const breakdown: VMwareResourceBreakdown | undefined =
+        await runVMwareBreakdownScan();
+      if (breakdown) {
+        vmwareResourceBreakdowns.push(breakdown);
+      }
     }
   }
 
@@ -4484,7 +5057,7 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
@@ -4498,7 +5071,19 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
         })
       : undefined;
 
-  return {
+  if (!vmwareMonitorConfig.vcenterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.VMware,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs: vmwareMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
+
+  const response: MetricMonitorResponse = {
     projectId: data.projectId,
     metricViewConfig: vmwareMonitorConfig.metricViewConfig,
     startAndEndDate: startAndEndDate,
@@ -4519,6 +5104,22 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: unitsByMetricName,
   };
+
+  if (data.lazyAffectedResources) {
+    attachLazyPlatformBreakdowns({
+      response: response,
+      scans: pendingVMwareBreakdownScans,
+      unitsByMetricName: unitsByMetricName,
+      assign: (
+        target: MetricMonitorResponse,
+        breakdowns: Array<VMwareResourceBreakdown>,
+      ): void => {
+        target.vmwareResourceBreakdowns = breakdowns;
+      },
+    });
+  }
+
+  return response;
 };
 
 type MonitorXcpNgFunction = (data: {
@@ -4526,6 +5127,7 @@ type MonitorXcpNgFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<MetricMonitorResponse>;
 
 /*
@@ -4543,6 +5145,7 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<MetricMonitorResponse> => {
   const xcpNgMonitorConfig: MonitorStepXcpNgMonitor | undefined =
     data.monitorStep.data?.xcpNgMonitor;
@@ -4572,6 +5175,9 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
 
   // One breakdown per query, in query order — see monitorKubernetes.
   const xcpNgResourceBreakdowns: Array<XcpNgResourceBreakdown> = [];
+  const pendingXcpNgBreakdownScans: Array<
+    () => Promise<XcpNgResourceBreakdown | undefined>
+  > = [];
 
   const poolIdentifier: string = getXcpNgStepPoolIdentifier(
     xcpNgMonitorConfig.poolIdentifier,
@@ -4658,17 +5264,23 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
      * labels). Best effort: a failed scan leaves the Affected Resources
      * list out and never fails the monitor.
      */
-    const affectedResources: Array<XcpNgAffectedResource> | undefined =
-      await scanAffectedResources({
-        query: query,
-        projectId: data.projectId,
-        platformName: "XCP-ng",
-        getIdentity: PlatformResourceIdentity.xcpNg,
-        getIdentityKey: PlatformResourceIdentity.xcpNgKey,
-      });
+    const runXcpNgBreakdownScan: () => Promise<
+      XcpNgResourceBreakdown | undefined
+    > = async (): Promise<XcpNgResourceBreakdown | undefined> => {
+      const affectedResources: Array<XcpNgAffectedResource> | undefined =
+        await scanAffectedResources({
+          query: query,
+          projectId: data.projectId,
+          platformName: "XCP-ng",
+          getIdentity: PlatformResourceIdentity.xcpNg,
+          getIdentityKey: PlatformResourceIdentity.xcpNgKey,
+        });
 
-    if (affectedResources) {
-      xcpNgResourceBreakdowns.push({
+      if (!affectedResources) {
+        return undefined;
+      }
+
+      return {
         poolIdentifier: poolIdentifier,
         metricName: metricName,
         metricFriendlyName:
@@ -4676,7 +5288,17 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
         affectedResources: affectedResources,
         attributes: attributes,
         metricAlias: queryConfig.metricAliasData?.metricVariable,
-      });
+      };
+    };
+
+    if (data.lazyAffectedResources) {
+      pendingXcpNgBreakdownScans.push(runXcpNgBreakdownScan);
+    } else {
+      const breakdown: XcpNgResourceBreakdown | undefined =
+        await runXcpNgBreakdownScan();
+      if (breakdown) {
+        xcpNgResourceBreakdowns.push(breakdown);
+      }
     }
   }
 
@@ -4721,7 +5343,7 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: queryConfigs,
@@ -4734,7 +5356,19 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
         })
       : undefined;
 
-  return {
+  if (!poolIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.XcpNg,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: queryConfigs,
+      formulaConfigs: formulaConfigs,
+      projectId: data.projectId,
+    });
+  }
+
+  const response: MetricMonitorResponse = {
     projectId: data.projectId,
     metricViewConfig: xcpNgMonitorConfig.metricViewConfig,
     startAndEndDate: startAndEndDate,
@@ -4753,6 +5387,22 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: unitsByMetricName,
   };
+
+  if (data.lazyAffectedResources) {
+    attachLazyPlatformBreakdowns({
+      response: response,
+      scans: pendingXcpNgBreakdownScans,
+      unitsByMetricName: unitsByMetricName,
+      assign: (
+        target: MetricMonitorResponse,
+        breakdowns: Array<XcpNgResourceBreakdown>,
+      ): void => {
+        target.xcpNgResourceBreakdowns = breakdowns;
+      },
+    });
+  }
+
+  return response;
 };
 
 type MonitorIoTFunction = (data: {
@@ -5020,6 +5670,7 @@ type MonitorDockerSwarmFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<MetricMonitorResponse>;
 
 export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
@@ -5027,6 +5678,7 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<MetricMonitorResponse> => {
   const dockerSwarmMonitorConfig: MonitorStepDockerSwarmMonitor | undefined =
     data.monitorStep.data?.dockerSwarmMonitor;
@@ -5054,6 +5706,9 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
 
   // One breakdown per query, in query order — see monitorKubernetes.
   const dockerSwarmResourceBreakdowns: Array<DockerSwarmResourceBreakdown> = [];
+  const pendingDockerSwarmBreakdownScans: Array<
+    () => Promise<DockerSwarmResourceBreakdown | undefined>
+  > = [];
 
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
     dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
@@ -5224,17 +5879,23 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
      * entry keyed "|||" and made MonitorCriteriaEvaluator suppress the
      * Affected Tasks list entirely (hasIdentity was false).
      */
-    const affectedResources: Array<DockerSwarmAffectedResource> | undefined =
-      await scanAffectedResources({
-        query: query,
-        projectId: data.projectId,
-        platformName: "Docker Swarm",
-        getIdentity: PlatformResourceIdentity.dockerSwarm,
-        getIdentityKey: PlatformResourceIdentity.dockerSwarmKey,
-      });
+    const runDockerSwarmBreakdownScan: () => Promise<
+      DockerSwarmResourceBreakdown | undefined
+    > = async (): Promise<DockerSwarmResourceBreakdown | undefined> => {
+      const affectedResources: Array<DockerSwarmAffectedResource> | undefined =
+        await scanAffectedResources({
+          query: query,
+          projectId: data.projectId,
+          platformName: "Docker Swarm",
+          getIdentity: PlatformResourceIdentity.dockerSwarm,
+          getIdentityKey: PlatformResourceIdentity.dockerSwarmKey,
+        });
 
-    if (affectedResources) {
-      dockerSwarmResourceBreakdowns.push({
+      if (!affectedResources) {
+        return undefined;
+      }
+
+      return {
         clusterName: dockerSwarmMonitorConfig.clusterIdentifier,
         metricName: metricName,
         metricFriendlyName:
@@ -5243,7 +5904,17 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
         affectedResources: affectedResources,
         attributes: attributes,
         metricAlias: queryConfig.metricAliasData?.metricVariable,
-      });
+      };
+    };
+
+    if (data.lazyAffectedResources) {
+      pendingDockerSwarmBreakdownScans.push(runDockerSwarmBreakdownScan);
+    } else {
+      const breakdown: DockerSwarmResourceBreakdown | undefined =
+        await runDockerSwarmBreakdownScan();
+      if (breakdown) {
+        dockerSwarmResourceBreakdowns.push(breakdown);
+      }
     }
   }
 
@@ -5289,7 +5960,7 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
@@ -5303,7 +5974,20 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
         })
       : undefined;
 
-  return {
+  if (!dockerSwarmMonitorConfig.clusterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.DockerSwarm,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        dockerSwarmMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
+
+  const response: MetricMonitorResponse = {
     projectId: data.projectId,
     metricViewConfig: dockerSwarmMonitorConfig.metricViewConfig,
     startAndEndDate: startAndEndDate,
@@ -5324,6 +6008,22 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: unitsByMetricName,
   };
+
+  if (data.lazyAffectedResources) {
+    attachLazyPlatformBreakdowns({
+      response: response,
+      scans: pendingDockerSwarmBreakdownScans,
+      unitsByMetricName: unitsByMetricName,
+      assign: (
+        target: MetricMonitorResponse,
+        breakdowns: Array<DockerSwarmResourceBreakdown>,
+      ): void => {
+        target.dockerSwarmResourceBreakdowns = breakdowns;
+      },
+    });
+  }
+
+  return response;
 };
 
 type MonitorCephFunction = (data: {
@@ -5331,6 +6031,7 @@ type MonitorCephFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<MetricMonitorResponse>;
 
 export const monitorCeph: MonitorCephFunction = async (data: {
@@ -5338,6 +6039,7 @@ export const monitorCeph: MonitorCephFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<MetricMonitorResponse> => {
   const cephMonitorConfig: MonitorStepCephMonitor | undefined =
     data.monitorStep.data?.cephMonitor;
@@ -5365,6 +6067,9 @@ export const monitorCeph: MonitorCephFunction = async (data: {
 
   // One breakdown per query, in query order — see monitorKubernetes.
   const cephResourceBreakdowns: Array<CephResourceBreakdown> = [];
+  const pendingCephBreakdownScans: Array<
+    () => Promise<CephResourceBreakdown | undefined>
+  > = [];
 
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
     cephMonitorConfig.metricViewConfig.queryConfigs,
@@ -5457,18 +6162,24 @@ export const monitorCeph: MonitorCephFunction = async (data: {
     perQueryArrivals.push(dataPoints.arrivals);
     readAttributes.push(getReadAttributes(query));
 
-    // Fetch raw metrics to extract per-resource Ceph context
-    const affectedResources: Array<CephAffectedResource> | undefined =
-      await scanAffectedResources({
-        query: query,
-        projectId: data.projectId,
-        platformName: "Ceph",
-        getIdentity: PlatformResourceIdentity.ceph,
-        getIdentityKey: PlatformResourceIdentity.cephKey,
-      });
+    // Fetch raw metrics to extract per-resource Ceph context (lazily on breach when enabled)
+    const runCephBreakdownScan: () => Promise<
+      CephResourceBreakdown | undefined
+    > = async (): Promise<CephResourceBreakdown | undefined> => {
+      const affectedResources: Array<CephAffectedResource> | undefined =
+        await scanAffectedResources({
+          query: query,
+          projectId: data.projectId,
+          platformName: "Ceph",
+          getIdentity: PlatformResourceIdentity.ceph,
+          getIdentityKey: PlatformResourceIdentity.cephKey,
+        });
 
-    if (affectedResources) {
-      cephResourceBreakdowns.push({
+      if (!affectedResources) {
+        return undefined;
+      }
+
+      return {
         clusterName: cephMonitorConfig.clusterIdentifier,
         metricName: metricName,
         metricFriendlyName:
@@ -5476,7 +6187,17 @@ export const monitorCeph: MonitorCephFunction = async (data: {
         affectedResources: affectedResources,
         attributes: attributes,
         metricAlias: queryConfig.metricAliasData?.metricVariable,
-      });
+      };
+    };
+
+    if (data.lazyAffectedResources) {
+      pendingCephBreakdownScans.push(runCephBreakdownScan);
+    } else {
+      const breakdown: CephResourceBreakdown | undefined =
+        await runCephBreakdownScan();
+      if (breakdown) {
+        cephResourceBreakdowns.push(breakdown);
+      }
     }
   }
 
@@ -5521,7 +6242,7 @@ export const monitorCeph: MonitorCephFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
@@ -5535,7 +6256,19 @@ export const monitorCeph: MonitorCephFunction = async (data: {
         })
       : undefined;
 
-  return {
+  if (!cephMonitorConfig.clusterIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.Ceph,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs: cephMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
+
+  const response: MetricMonitorResponse = {
     projectId: data.projectId,
     metricViewConfig: cephMonitorConfig.metricViewConfig,
     startAndEndDate: startAndEndDate,
@@ -5554,6 +6287,22 @@ export const monitorCeph: MonitorCephFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: unitsByMetricName,
   };
+
+  if (data.lazyAffectedResources) {
+    attachLazyPlatformBreakdowns({
+      response: response,
+      scans: pendingCephBreakdownScans,
+      unitsByMetricName: unitsByMetricName,
+      assign: (
+        target: MetricMonitorResponse,
+        breakdowns: Array<CephResourceBreakdown>,
+      ): void => {
+        target.cephResourceBreakdowns = breakdowns;
+      },
+    });
+  }
+
+  return response;
 };
 
 type MonitorStorageArrayFunction = (data: {
@@ -5561,6 +6310,7 @@ type MonitorStorageArrayFunction = (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }) => Promise<MetricMonitorResponse>;
 
 export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
@@ -5568,6 +6318,7 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
+  lazyAffectedResources?: boolean | undefined;
 }): Promise<MetricMonitorResponse> => {
   const storageArrayMonitorConfig: MonitorStepStorageArrayMonitor | undefined =
     data.monitorStep.data?.storageArrayMonitor;
@@ -5596,6 +6347,9 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
   // One breakdown per query, in query order — see monitorKubernetes.
   const storageArrayResourceBreakdowns: Array<StorageArrayResourceBreakdown> =
     [];
+  const pendingStorageArrayBreakdownScans: Array<
+    () => Promise<StorageArrayResourceBreakdown | undefined>
+  > = [];
 
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
     storageArrayMonitorConfig.metricViewConfig.queryConfigs,
@@ -5676,18 +6430,24 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
     perQueryArrivals.push(dataPoints.arrivals);
     readAttributes.push(getReadAttributes(query));
 
-    // Fetch raw metrics to extract per-object storage array context
-    const affectedResources: Array<StorageArrayAffectedResource> | undefined =
-      await scanAffectedResources({
-        query: query,
-        projectId: data.projectId,
-        platformName: "Storage Array",
-        getIdentity: PlatformResourceIdentity.storageArray,
-        getIdentityKey: PlatformResourceIdentity.storageArrayKey,
-      });
+    // Fetch raw metrics to extract per-object storage array context (lazily on breach when enabled)
+    const runStorageArrayBreakdownScan: () => Promise<
+      StorageArrayResourceBreakdown | undefined
+    > = async (): Promise<StorageArrayResourceBreakdown | undefined> => {
+      const affectedResources: Array<StorageArrayAffectedResource> | undefined =
+        await scanAffectedResources({
+          query: query,
+          projectId: data.projectId,
+          platformName: "Storage Array",
+          getIdentity: PlatformResourceIdentity.storageArray,
+          getIdentityKey: PlatformResourceIdentity.storageArrayKey,
+        });
 
-    if (affectedResources) {
-      storageArrayResourceBreakdowns.push({
+      if (!affectedResources) {
+        return undefined;
+      }
+
+      return {
         arrayName: storageArrayMonitorConfig.arrayIdentifier,
         metricName: metricName,
         /*
@@ -5701,7 +6461,17 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
         affectedResources: affectedResources,
         attributes: attributes,
         metricAlias: queryConfig.metricAliasData?.metricVariable,
-      });
+      };
+    };
+
+    if (data.lazyAffectedResources) {
+      pendingStorageArrayBreakdownScans.push(runStorageArrayBreakdownScan);
+    } else {
+      const breakdown: StorageArrayResourceBreakdown | undefined =
+        await runStorageArrayBreakdownScan();
+      if (breakdown) {
+        storageArrayResourceBreakdowns.push(breakdown);
+      }
     }
   }
 
@@ -5757,7 +6527,7 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
       zeroFill: zeroFill,
     });
 
-  const seriesBreakdown: Array<MetricSeriesResult> | undefined =
+  let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
           queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
@@ -5771,7 +6541,20 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
         })
       : undefined;
 
-  return {
+  if (!storageArrayMonitorConfig.arrayIdentifier) {
+    seriesBreakdown = await injectExpectedAbsentFleetEntitySeries({
+      monitorStep: data.monitorStep,
+      monitorType: MonitorType.StorageArray,
+      seriesBreakdown,
+      groupByAttributeKeys,
+      queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
+      formulaConfigs:
+        storageArrayMonitorConfig.metricViewConfig.formulaConfigs || [],
+      projectId: data.projectId,
+    });
+  }
+
+  const response: MetricMonitorResponse = {
     projectId: data.projectId,
     metricViewConfig: storageArrayMonitorConfig.metricViewConfig,
     startAndEndDate: startAndEndDate,
@@ -5792,6 +6575,22 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: unitsByMetricName,
   };
+
+  if (data.lazyAffectedResources) {
+    attachLazyPlatformBreakdowns({
+      response: response,
+      scans: pendingStorageArrayBreakdownScans,
+      unitsByMetricName: unitsByMetricName,
+      assign: (
+        target: MetricMonitorResponse,
+        breakdowns: Array<StorageArrayResourceBreakdown>,
+      ): void => {
+        target.storageArrayResourceBreakdowns = breakdowns;
+      },
+    });
+  }
+
+  return response;
 };
 
 type MonitorLogsFunction = (data: {

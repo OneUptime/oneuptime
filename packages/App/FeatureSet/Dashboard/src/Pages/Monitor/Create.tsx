@@ -8,6 +8,8 @@ import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
+import Service from "Common/Models/DatabaseModels/Service";
+import { SERVICE_MONITOR_QUERY_PARAM } from "../../Components/Service/ServiceMonitorLinks";
 import MonitorTemplateCustomFieldUtil from "Common/Utils/Monitor/MonitorTemplateCustomFieldUtil";
 import Label from "Common/Models/DatabaseModels/Label";
 import getLabelsFormField from "../../Utils/Form/LabelsFormField";
@@ -99,6 +101,7 @@ import MetricExplorerUrl, {
   SerializedMetricFormula,
   SerializedMetricQuery,
 } from "Common/Utils/Metrics/MetricExplorerUrl";
+import { MetricMonitorQueryLanguage } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import {
   buildFormulaConfigsFromSerializedFormulas,
   buildQueryConfigsFromSerializedQueries,
@@ -442,6 +445,10 @@ const MonitorCreate: FunctionComponent<
   );
   const [error, setError] = useState<string>("");
   const [initialValues, setInitialValues] = useState<JSONObject>({});
+  // "Create Monitor" from a Service's Monitors tab (?serviceId=..., #11677).
+  const linkToServiceId: MutableRefObject<ObjectID | null> =
+    useRef<ObjectID | null>(null);
+  const [linkedServiceName, setLinkedServiceName] = useState<string>("");
 
   // What a "Create monitor" link from an explorer shows, for the criteria.
   const [seedQuery, setSeedQuery] = useState<
@@ -803,6 +810,83 @@ const MonitorCreate: FunctionComponent<
           MONITOR_DESCRIPTION_QUERY_PARAM,
         ),
       }),
+      monitorType: MonitorType.Metrics,
+      monitorSteps: monitorSteps.toJSON(),
+      monitoringInterval: "*/5 * * * *",
+    });
+  };
+
+  /*
+   * "Create monitor" from the Metrics > PromQL explorer (#11684): seeds a
+   * Metrics monitor in PromQL mode carrying the expression from ?promQL=.
+   */
+  const preSeedFromPromQLLink: (rawPromQL: string) => Promise<void> = async (
+    rawPromQL: string,
+  ): Promise<void> => {
+    const trimmedQuery: string = rawPromQL.trim();
+    if (!trimmedQuery) {
+      return;
+    }
+
+    const monitorSteps: MonitorStepsType = new MonitorStepsType();
+    const monitorStep: MonitorStep | undefined =
+      monitorSteps.data?.monitorStepsInstanceArray[0];
+
+    if (!monitorStep || !monitorStep.data) {
+      return;
+    }
+
+    const rollingTime: RollingTime = getNearestRollingTimeForWindow();
+
+    monitorStep.data.metricMonitor = {
+      queryLanguage: MetricMonitorQueryLanguage.PromQL,
+      promQLQuery: trimmedQuery,
+      metricViewConfig: {
+        queryConfigs: [],
+        formulaConfigs: [],
+      },
+      rollingTime: rollingTime,
+    };
+
+    try {
+      const monitorStatusList: ListResult<MonitorStatus> =
+        await ModelAPI.getList({
+          modelType: MonitorStatus,
+          query: {},
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            isOperationalState: true,
+            priority: true,
+          },
+          sort: {
+            priority: SortOrder.Ascending,
+          },
+        });
+
+      const operationalStatus: MonitorStatus | undefined =
+        monitorStatusList.data.find((status: MonitorStatus) => {
+          return status.isOperationalState;
+        });
+
+      if (operationalStatus?.id) {
+        monitorSteps.setDefaultMonitorStatusId(operationalStatus.id);
+      }
+    } catch {
+      // Recoverable: the user can still pick the default status in the form.
+    }
+
+    const shortLabel: string =
+      trimmedQuery.length > 60
+        ? `${trimmedQuery.slice(0, 57)}...`
+        : trimmedQuery;
+
+    setInitialValues({
+      name: `${shortLabel} Monitor`,
+      description: translator.translateTemplate(
+        "Monitors PromQL query: {{query}}",
+        { query: trimmedQuery },
+      ),
       monitorType: MonitorType.Metrics,
       monitorSteps: monitorSteps.toJSON(),
       monitoringInterval: "*/5 * * * *",
@@ -1746,6 +1830,16 @@ const MonitorCreate: FunctionComponent<
       return;
     }
 
+    const rawPromQL: string | null = Navigation.getQueryStringByName("promQL");
+
+    if (rawPromQL && rawPromQL.trim()) {
+      setIsLoading(true);
+      preSeedFromPromQLLink(rawPromQL).finally(() => {
+        setIsLoading(false);
+      });
+      return;
+    }
+
     const detectionRuleId: string | null =
       Navigation.getQueryStringByName("detectionRuleId");
 
@@ -1766,6 +1860,28 @@ const MonitorCreate: FunctionComponent<
         setIsLoading(false);
       });
       return;
+    }
+
+    const linkServiceIdParam: string | null = Navigation.getQueryStringByName(
+      SERVICE_MONITOR_QUERY_PARAM,
+    );
+
+    if (linkServiceIdParam && ObjectID.isValidUUID(linkServiceIdParam.trim())) {
+      const targetServiceId: ObjectID = new ObjectID(linkServiceIdParam.trim());
+      linkToServiceId.current = targetServiceId;
+      ModelAPI.getItem<Service>({
+        modelType: Service,
+        id: targetServiceId,
+        select: { name: true },
+      })
+        .then((svc: Service | null) => {
+          if (svc?.name) {
+            setLinkedServiceName(svc.name);
+          }
+        })
+        .catch(() => {
+          // Best-effort banner label: linking by serviceId still runs on save.
+        });
     }
 
     const aiInsightId: string | null = Navigation.getQueryStringByName(
@@ -2137,6 +2253,17 @@ const MonitorCreate: FunctionComponent<
         className="mb-10"
       >
         <div>
+          {linkedServiceName && (
+            <div
+              className="mb-4 rounded-md border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800"
+              data-testid="monitor-create-linked-service-banner"
+            >
+              {translator.translateTemplate(
+                "This monitor will be automatically linked to {{serviceName}}.",
+                { serviceName: linkedServiceName },
+              )}
+            </div>
+          )}
           {(isLoading || isLoadingProbes || isBinding) && (
             <DetailListSkeleton fields={4} columns={1} />
           )}
@@ -2531,6 +2658,23 @@ const MonitorCreate: FunctionComponent<
                   item.customFields = MonitorTemplateCustomFieldUtil.clone(
                     templateCustomFields.current,
                   );
+                }
+                if (linkToServiceId.current) {
+                  const targetId: string = linkToServiceId.current.toString();
+                  const existingServices: Array<Service> = item.services || [];
+                  const alreadyLinked: boolean = existingServices.some(
+                    (svc: Service): boolean => {
+                      return (
+                        (svc.id?.toString() || svc._id?.toString() || "") ===
+                        targetId
+                      );
+                    },
+                  );
+                  if (!alreadyLinked) {
+                    const linkedService: Service = new Service();
+                    linkedService.id = linkToServiceId.current;
+                    item.services = [...existingServices, linkedService];
+                  }
                 }
                 return item;
               }}

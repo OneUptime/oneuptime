@@ -27,6 +27,7 @@ Du behöver sällan ha den öppen medan du bygger. Varje blocks inställningar s
 | Vänta före nästa block                                        | [Sleep](#sleep)                                                   |
 | Starta ett annat arbetsflöde                                  | [Execute Workflow](#execute-workflow)                             |
 | Bifoga bilderna som en posts Markdown visar i ett e-postmeddelande | [Hämta filer från Markdown](#get-files-from-markdown) |
+| Bifoga en antecknings bilagor, eller en posts anpassade filfält, i ett e-postmeddelande | [Hämta bilagor från post](#get-attachments-from-record) |
 | Läsa eller ändra incidenter, monitorer och andra poster       | [OneUptime-datakomponenter](#oneuptime-datakomponenter)           |
 | Öppna, bekräfta och lösa incidenter eller larm för ett annat verktygs problem | [Incidenter och larm från andra verktyg](#incidenter-och-larm-från-andra-verktyg) |
 | Bekräfta eller stänga ett Zabbix-problem                      | [Zabbix](#zabbix)                                                 |
@@ -62,6 +63,8 @@ Gör en HTTP-förfrågan till valfri URL. Det finns ett block per metod: **API-a
 | **Begärandehuvuden** | Headers som ska skickas med, som en API-nyckel. Under **Fler fält**. Deras värden döljs i körningens logg.                           |
 | **Tillåt självsignerade certifikat** | Under **Fler fält**, av som standard. När den är på tar blocket vilket certifikat servern än visar, så ett självsignerat fungerar, men det kontrollerar varken värdnamnet eller giltighetsdatumen, och vem som helst på nätverksvägen kan läsa förfrågan, headers inräknade, och ändra svaret. |
 | **CA-certifikat** | Under **Fler fält**, så länge **Tillåt självsignerade certifikat** är av. Certifikatet, i PEM, från den CA som signerade serverns certifikat, eller serverns eget när det är självsignerat. Blocket litar då bara på det certifikatet, och kontrollerar fortfarande värdnamnet och giltighetsdatumen. |
+| **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
+| **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
 | Utgång      | När                                                                                            |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -107,8 +110,11 @@ Posta ett meddelande i en Slack-kanal via en inkommande webhook.
 
 | Inställning                    | Vad den gör                                                                                                                                                                                                  |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Ansluten Slack-kanal** | Valfritt. En kanal från din anslutna Slack-arbetsyta, eller ett kanalnamn eller ID. Lämna tomt för att använda en Slack Incoming Webhook URL nedan. |
 | **URL för inkommande webhook i Slack** | Webhooken för kanalen som det ska postas i. Den måste börja med `https://hooks.slack.com/services/`. Slacks guide för att [skapa en](https://api.slack.com/messaging/webhooks) tar några minuter.            |
 | **Meddelandetext**               | Texten som ska skickas. Den skickas exakt som du skriver den, så använd Slacks egen formatering: `*bold*`, `_italic_`, `~strikethrough~` och `<https://example.com|a link>`. En text som är längre än ett Slack-avsnitt (3 000 tecken) skickas som flera; bortom tio avsnitt kapas den och slutar med "… (truncated — see OneUptime for the full text)". |
+| **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
+| **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
 **Framgång** aktiveras när Slack tog emot meddelandet och **Fel** när Slack avvisade det, med Slacks orsak i **Fel**. De här blocken postar via webhooken i sina inställningar, inte via ditt projekts Slack-koppling.
 
@@ -118,8 +124,12 @@ Posta ett meddelande i en Microsoft Teams-kanal. Blocket heter **Skicka meddelan
 
 | Inställning                    | Vad den gör                                                                                                                                                                                                                                   |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Anslutet Teams-team** | Valfritt. Ett team från din anslutna Microsoft Teams-arbetsyta, eller ett team-ID, som används tillsammans med en ansluten Teams-kanal. |
+| **Ansluten Teams-kanal** | Valfritt. En kanal från din anslutna Microsoft Teams-arbetsyta, eller ett kanalnamn eller ID. Lämna tomt för att använda en Teams Incoming Webhook URL nedan. |
 | **Teams-webhook-URL för inkommande meddelanden** | Webhooken för kanalen som det ska postas till, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts guide visar hur du [skapar en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Meddelandetext**               | Texten som ska skickas. Ett meddelande som är större än vad en inkommande webhook tar emot (ungefär 12 000 tecken, mätt som det skickas) kapas och slutar med "… (truncated — see OneUptime for the full text)".                               |
+| **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
+| **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
 ## Discord
 
@@ -129,6 +139,8 @@ Posta ett meddelande i en Discord-kanal via en inkommande webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord-webhook-URL för inkommande meddelanden** | Kanalens webhook, en `https`-URL på `discord.com` eller `discordapp.com`.                                                                          |
 | **Meddelandetext**                 | Texten som ska skickas. Ett meddelande på mer än 2 000 tecken, Discords gräns, kapas och slutar med "… (truncated — see OneUptime for the full text)". |
+| **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
+| **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
 ## Telegram
 
@@ -420,7 +432,7 @@ Den returnerar:
 - **Antal**: hur många bilder **Filer** innehåller.
 - **Utelämnade**: filerna som Markdown visar men som inte finns i **Filer**, var och en med sitt `name`, sina `urls`, sina `fields`, en `reason` och ett `message` som säger varför.
 
-**Filer** innehåller bildernas data, så körningens logg döljer det och visar **Antal** och **Utelämnade** i stället. Ett senare block som får bilderna skriver det det får i sin egen post i loggen.
+**Filer** innehåller bildernas data, så körningens logg döljer det och visar **Antal** och **Utelämnade** i stället. Ett senare block som får bilderna visar dem också dolda, i det som det tog emot och i det som det returnerade (se [Körningar](/docs/workflows/runs-and-logs#fliken-steg)).
 
 ### Vilka bilder den lämnar ut
 
@@ -525,6 +537,61 @@ Microsoft Graph svarar `202 Accepted`, och blocket tar **Framgång**.
 :::
 
 Microsoft Graph tar emot en bilaga på upp till 3 MB i ett meddelande som skickas till det på det här sättet. En större bild behöver en uppladdningssession, eller en länk i stället för bilden. En posts bilder kan också läsas med en API-nyckel, utanför ett arbetsflöde: se [Bilder i en posts Markdown](/docs/api-reference/api-reference#bilder-i-en-posts-markdown).
+
+## Get Attachments From Record
+
+Läser filerna som en post innehåller, med namn, typ och data för varje fil: en antecknings bilagor, en incidents efteranalysbilagor, ett meddelandes bilagor och filerna i postens anpassade fält av typen **Fil** och **Flera filer**. Använd den för att bifoga dem i ett e-postmeddelande. För att också bifoga bilderna som en posts Markdown visar lägger du till [Hämta filer från Markdown](#get-files-from-markdown) för samma post.
+
+| Inställning | Vad den gör |
+| --- | --- |
+| **Posttyp** | Den sortens post som innehåller filerna: en incident, en incidents interna eller offentliga anteckning, ett larm, en underhållshändelse med mera. |
+| **Post-ID** | Posten som läses, oftast den som startade arbetsflödet, som i `{{local.components.incident-internal-note-on-create-1.returnValues.model._id}}`. |
+
+| Utgång | När |
+| --- | --- |
+| **Framgång** | Posten lästes, oavsett om den innehåller några filer. |
+| **Fel** | Posten kunde inte läsas: den finns inte, eller arbetsflödet får inte läsa den. **Fel** säger varför. |
+
+Den returnerar:
+
+- **Filer**: varje fil, först postens egna bilagor, sedan dess anpassade filfält i den ordning de skapades, med:
+  - `name`: filens namn, som den laddades upp;
+  - `mimeType`: dess typ, som `application/pdf` eller `image/png`;
+  - `sizeInBytes`: dess storlek i byte;
+  - `base64`: filens data;
+  - `contentId`: ett ID för filen i ett e-postmeddelande, samma för samma fil vilken post som än innehåller den;
+  - `fields`: var posten har den: `attachments`, `postmortemAttachments` eller namnet på ett anpassat fält.
+- **Antal**: hur många filer **Filer** innehåller.
+- **Utelämnade**: filerna som posten innehåller men som inte finns i **Filer**, var och en med sitt `name`, sina `fields`, en `reason` och ett `message` som säger varför.
+
+**Filer** innehåller filernas data, så körningens logg döljer det och visar **Antal** och **Utelämnade** i stället, och ett senare block som får filerna visar dem också dolda.
+
+### Vilka filer den lämnar ut
+
+Blocket läser posten på samma sätt som ett Find One-block, som arbetsflödet: i arbetsflödets eget projekt, aldrig en privat incident, ett privat larm eller en privat episod, och bara det som arbetsflödets behörigheter låter det läsa. En post som det inte får läsa tar **Fel**, precis som en som inte finns. En roll under "Kör som" som får läsa incidenter men inte deras interna anteckningar kan inte läsa en antecknings bilagor.
+
+Den lämnar bara ut:
+
+- filer som posten innehåller nu: dess egna bilagor och filerna i dess anpassade fält av typen **Fil** och **Flera filer**. Ett anpassat textfält läses inte. För att bifoga filerna i en incidents anteckningar läser du varje anteckning: blocket läser inte posterna under en annan;
+- filer från postens eget projekt. En fil från ett annat projekt står under **Utelämnade** som inte hittad;
+- dokument, kalkylblad, presentationer, bilder, text- och datafiler, arkiv och paketinspelningar: de sorters filer som ett anpassat fält av typen **Fil** tar emot, var och en kontrollerad efter vad filen innehåller och efter sin typ. En SVG kan innehålla skript, så den lämnas utanför, och det gör även en fil som bara påstår sig vara det som dess typ säger;
+- upp till 20 filer och 10 MB totalt, som **Hämta filer från Markdown** gör. Det som går över en gräns står under **Utelämnade** med skälet.
+
+Den kan inte lista filer eller läsa en via dess ID: den läser bara det som posten innehåller.
+
+För att bifoga filerna i e-postmeddelandet via Microsoft Graph i [exemplet ovan](#exempel-inbäddade-bilder-i-ett-e-postmeddelande-via-microsoft-graph) lägger du till **Hämta bilagor från post** efter **Hämta filer från Markdown**, lägger till `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` i kodens **Argument** och lägger till var och en av dem med `isInline: false`:
+
+```javascript title="JavaScript Code"
+for (const file of args.attachments) {
+  attachments.push({
+    "@odata.type": "#microsoft.graph.fileAttachment",
+    name: file.name,
+    contentType: file.mimeType,
+    contentBytes: file.base64,
+    isInline: false,
+  });
+}
+```
 
 ## Incidenter och larm från andra verktyg
 

@@ -8,6 +8,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * Regression tests for POST /alive.
@@ -169,6 +170,11 @@ jest.mock("Common/Server/Services/MonitorService", () => {
  */
 import "../../FeatureSet/Telemetry/API/ProbeIngest/Probe";
 import ProbeAuthorization from "../../FeatureSet/Telemetry/Middleware/ProbeAuthorization";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import {
+  PROBE_PENDING_WORK_FIELD,
+  ProbePendingWorkFeature,
+} from "Common/Types/Probe/ProbePendingWork";
 
 const probeService: {
   findOneBy: jest.Mock;
@@ -371,5 +377,35 @@ describe("POST /alive keeps the probe's interface addresses", () => {
     } as unknown as ExpressRequest);
 
     expect(probeService.recordInterfaceAddresses).not.toHaveBeenCalled();
+  });
+
+  test("returns optional pendingWork hints when cached in Redis, with zero Postgres work (#11745)", async () => {
+    const hintsSpy: SpyInstance<typeof ProbePendingWorkHints.getHintsForProbe> =
+      jest.spyOn(ProbePendingWorkHints, "getHintsForProbe").mockResolvedValue({
+        [ProbePendingWorkFeature.VMware]: false,
+        [ProbePendingWorkFeature.MonitorTests]: true,
+      });
+
+    try {
+      const { next } = await callAliveEndpoint(makeRequest({}));
+
+      expect(hintsSpy).toHaveBeenCalledWith(probeId);
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledTimes(1);
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
+        expect.anything(),
+        mockResponse,
+        {
+          [PROBE_PENDING_WORK_FIELD]: {
+            [ProbePendingWorkFeature.VMware]: false,
+            [ProbePendingWorkFeature.MonitorTests]: true,
+          },
+        },
+      );
+      expect(probeService.updateLastAlive).not.toHaveBeenCalled();
+      expect(probeService.findOneBy).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      hintsSpy.mockRestore();
+    }
   });
 });

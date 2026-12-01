@@ -39,7 +39,10 @@ import {
   getVMwareSetupGuide,
   resolveVMwareInstallMethod,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/Utils/DocumentationMarkdown";
-import { VMWARE_AGENT_VERSION } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
+import {
+  VMWARE_AGENT_COLLECTOR_VERSION,
+  VMWARE_AGENT_VERSION,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   SETUP_GUIDE_API_KEY_PLACEHOLDER,
   SETUP_GUIDE_URL_PLACEHOLDER,
@@ -284,9 +287,44 @@ const composeVariables: (serviceName: string) => Map<string, string | null> = (
     composeFile()["services"][serviceName]["environment"];
   const variables: Map<string, string | null> = new Map();
   for (const entry of environment) {
+    // Nested legacy-alias fallback (`${VAR:-${LEGACY:-}}`) has no concrete default.
+    const nested: RegExpMatchArray | null = entry.match(
+      /^([A-Z0-9_]+)=\$\{[A-Z0-9_]+:-\$\{[A-Z0-9_]+:-\}\}$/,
+    );
+    if (nested) {
+      variables.set(nested[1]!, null);
+      continue;
+    }
     for (const match of entry.matchAll(/\$\{([A-Z0-9_]+)(?::-([^}]*))?\}/g)) {
       variables.set(match[1]!, match[2] ?? null);
     }
+  }
+  return variables;
+};
+
+/*
+ * The containers' names the compose file reads from .env, with their
+ * defaults: each service runs as `container_name: ${NAME:-default}`, so a
+ * second vCenter's agent on the same machine runs under names of its own
+ * (#11434).
+ */
+const containerNameVariables: () => Map<string, string> = (): Map<
+  string,
+  string
+> => {
+  const variables: Map<string, string> = new Map();
+  for (const service of Object.values(
+    composeFile()["services"] as Record<string, Record<string, string>>,
+  )) {
+    const match: RegExpMatchArray | null = (
+      service["container_name"] || ""
+    ).match(/^\$\{([A-Z0-9_]+):-([^}]+)\}$/);
+    if (!match) {
+      throw new Error(
+        `A container whose name is not read from .env: ${service["container_name"]}`,
+      );
+    }
+    variables.set(match[1]!, match[2]!);
   }
   return variables;
 };
@@ -478,7 +516,7 @@ describe.each(METHOD_KEYS)("the %s guide", (method: VMwareInstallMethod) => {
     }
   });
 
-  test("has Advanced topics for settings, files, data, power state, syslog, labels, AI and upgrades", () => {
+  test("has Advanced topics for settings, files, data, power state, syslog, labels, AI, several vCenters and upgrades", () => {
     expect(topicTitles(guide.advanced)).toEqual([
       "Environment variables",
       "The agent's configuration files",
@@ -487,6 +525,8 @@ describe.each(METHOD_KEYS)("the %s guide", (method: VMwareInstallMethod) => {
       "Ship ESXi syslog",
       "Tag the vCenter with project labels",
       "OneUptime AI agent",
+      // Without Docker no container runs, so none is named.
+      ...(isDockerMethod(method) ? ["Monitoring several vCenters"] : []),
       "Upgrade or uninstall the agent",
     ]);
   });
@@ -860,7 +900,7 @@ describe("the install script", () => {
       [
         `curl -fsSL ${SERVED} -o install.sh`,
         `ONEUPTIME_URL=${URL} \\`,
-        `  ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY} \\`,
+        `  ONEUPTIME_INGESTION_KEY=${KEY} \\`,
         "  bash install.sh",
       ].join("\n"),
     );
@@ -883,9 +923,7 @@ describe("the install script", () => {
         apiKey: "a$b",
         hasApiKey: true,
       }),
-    ).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY='a$b' \\\n  bash install.sh",
-    );
+    ).toContain("ONEUPTIME_INGESTION_KEY='a$b' \\\n  bash install.sh");
   });
 
   test("never puts the placeholder key into the script's environment", () => {
@@ -907,7 +945,7 @@ describe("the install script", () => {
       hasApiKey: true,
     });
     expect(command).not.toContain("ONEUPTIME_URL=");
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
   });
 
   test("the script comes from the reader's own OneUptime, which serves it for its release", () => {
@@ -1056,7 +1094,7 @@ describe("the Docker Compose install", () => {
   test("the .env file carries the reader's URL and key, and a single-quoted password", () => {
     const expected: string = [
       `ONEUPTIME_URL=${URL}`,
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`,
+      `ONEUPTIME_INGESTION_KEY=${KEY}`,
       `VMWARE_VCENTER_NAME=${VMWARE_EXAMPLE_VCENTER_NAME}`,
       "VCENTER_ENDPOINT=https://vcsa.example.com",
       "VCENTER_USERNAME=oneuptime@vsphere.local",
@@ -1078,7 +1116,7 @@ describe("the Docker Compose install", () => {
   test("shows the placeholder, and where to pick a key, until one is picked", () => {
     const noKey: SetupGuideContent = noKeyGuideFor("docker-compose");
     expect(envFileOf(noKey)).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(installStep(noKey)).toContain("Pick an ingestion key in step 1");
     expect(install).not.toContain("Pick an ingestion key in step 1");
@@ -1119,11 +1157,9 @@ describe("the Docker Compose install", () => {
     expect(withKey).toMatch(/ONEUPTIME_URL=http/);
     expect(withKey).toContain("VMWARE_VCENTER_NAME=my-vcenter");
     expect(withKey).toContain("docker compose up -d");
-    expect(withKey).not.toContain("<YOUR_API_KEY>");
+    expect(withKey).not.toContain("<YOUR_INGESTION_KEY>");
     expect(
-      withKey.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      withKey.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
 
     const byDefault: string = getSetupGuideMarkdown(
@@ -1133,9 +1169,7 @@ describe("the Docker Compose install", () => {
       }),
     );
     expect(
-      byDefault.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      byDefault.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
   });
 });
@@ -1219,15 +1253,17 @@ describe("the install without Docker", () => {
     const image: string =
       composeFile()["services"][VMWARE_AGENT_CONTAINER]["image"];
     expect(image).toBe(
-      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_VERSION}`,
+      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_COLLECTOR_VERSION}`,
     );
     expect(VMWARE_AGENT_COLLECTOR_CONFIG).toContain(
       `      - key: oneuptime.agent.version\n        value: "${VMWARE_AGENT_VERSION}"\n`,
     );
     expect(installCommand.split("\n")).toContain(
-      `VERSION=${VMWARE_AGENT_VERSION}   # the collector release the agent pins`,
+      `VERSION=${VMWARE_AGENT_COLLECTOR_VERSION}   # the collector release the agent pins`,
     );
-    expect(install).toContain(`\`otelcol-contrib\` ${VMWARE_AGENT_VERSION}`);
+    expect(install).toContain(
+      `\`otelcol-contrib\` ${VMWARE_AGENT_COLLECTOR_VERSION}`,
+    );
     // The contrib distribution: the core otelcol build has no vcenter receiver.
     expect(installCommand).toContain(
       `${VMWARE_COLLECTOR_RELEASES_URL}/download/v\${VERSION}/otelcol-contrib_\${VERSION}_linux_\${ARCH}.tar.gz`,
@@ -1341,7 +1377,7 @@ describe("the install without Docker", () => {
       );
       expect(Object.fromEntries(variables)).toEqual({
         ONEUPTIME_URL: URL,
-        ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+        ONEUPTIME_INGESTION_KEY: KEY,
         VMWARE_VCENTER_NAME: VMWARE_EXAMPLE_VCENTER_NAME,
         VCENTER_ENDPOINT: "https://vcsa.example.com",
         VCENTER_USERNAME: "oneuptime@vsphere.local",
@@ -1531,7 +1567,7 @@ describe("the install without Docker", () => {
   test("shows the placeholder, and where to pick a key, until one is picked", () => {
     const noKey: SetupGuideContent = noKeyGuideFor("linux-service");
     expect(envFileOf(noKey)).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(installStep(noKey)).toContain("Pick an ingestion key in step 1");
     expect(install).not.toContain("Pick an ingestion key in step 1");
@@ -1549,11 +1585,9 @@ describe("the install without Docker", () => {
     expect(withKey).toMatch(/ONEUPTIME_URL=http/);
     expect(withKey).toContain("VMWARE_VCENTER_NAME=my-vcenter");
     expect(withKey).toContain(`sudo systemctl enable ${VMWARE_AGENT_SERVICE}`);
-    expect(withKey).not.toContain("<YOUR_API_KEY>");
+    expect(withKey).not.toContain("<YOUR_INGESTION_KEY>");
     expect(
-      withKey.match(
-        /ONEUPTIME_TELEMETRY_INGESTION_KEY=([0-9a-fA-F-]{36})/,
-      )?.[1],
+      withKey.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)?.[1],
     ).toBe(UUID_KEY);
   });
 });
@@ -1697,21 +1731,31 @@ describe("drift guards against agents/VMwareAgent", () => {
     });
   });
 
-  test("the environment table documents exactly what the collector reads", () => {
+  test("the environment table documents exactly what the collector reads, and every container's name with Docker", () => {
     const collector: Map<string, string | null> = composeVariables(
       VMWARE_AGENT_CONTAINER,
     );
+    expect(Array.from(containerNameVariables().keys())).toEqual([
+      "VMWARE_AGENT_CONTAINER_NAME",
+      "VMWARE_AI_AGENT_CONTAINER_NAME",
+    ]);
     for (const method of METHOD_KEYS) {
+      // Without Docker no container runs, so none is named.
+      const names: Array<string> =
+        method === "linux-service"
+          ? []
+          : Array.from(containerNameVariables().keys());
       expect(Array.from(envTableRows(guideFor(method)).keys()).sort()).toEqual(
-        Array.from(collector.keys()).sort(),
+        [...Array.from(collector.keys()), ...names].sort(),
       );
     }
   });
 
   test("the defaults the table gives are the compose file's", () => {
-    const collector: Map<string, string | null> = composeVariables(
-      VMWARE_AGENT_CONTAINER,
-    );
+    const collector: Map<string, string | null> = new Map([
+      ...Array.from(composeVariables(VMWARE_AGENT_CONTAINER)),
+      ...Array.from(containerNameVariables()),
+    ]);
     const rows: Map<string, { required: string; description: string }> =
       envTableRows(guideFor("docker-compose"));
     let checked: number = 0;
@@ -1727,7 +1771,8 @@ describe("drift guards against agents/VMwareAgent", () => {
         checked++;
       }
     }
-    expect(checked).toBe(3);
+    // Three settings', and the two containers' names.
+    expect(checked).toBe(5);
   });
 
   test("the .env block sets exactly the variables the collector reads", () => {
@@ -1777,7 +1822,7 @@ describe("drift guards against agents/VMwareAgent", () => {
 
   test("the install script honours a preset URL and key, which prefilling relies on", () => {
     const script: string = readAgentFile("install.sh");
-    for (const name of ["ONEUPTIME_URL", "ONEUPTIME_TELEMETRY_INGESTION_KEY"]) {
+    for (const name of ["ONEUPTIME_URL", "ONEUPTIME_INGESTION_KEY"]) {
       expect(script).toMatch(
         new RegExp(`if \\[ -z "\\$${name}" \\]; then\\s*\\n\\s*read -rp`),
       );
@@ -1791,19 +1836,18 @@ describe("drift guards against agents/VMwareAgent", () => {
    */
   test("the install script recreates the containers it starts", () => {
     expect(readAgentFile("install.sh")).toMatch(
-      /^docker compose up -d --force-recreate$/m,
+      /^if ! docker compose up -d --force-recreate; then$/m,
     );
   });
 
-  test("the config reports the pin the compose file runs", () => {
+  test("the config reports the pinned agent version and the compose file runs the pinned collector", () => {
     const image: string =
       composeFile()["services"]["oneuptime-vmware-agent"]["image"];
-    expect(image).toMatch(
-      /^otel\/opentelemetry-collector-contrib:\d+\.\d+\.\d+$/,
+    expect(image).toBe(
+      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_COLLECTOR_VERSION}`,
     );
-    const pin: string = image.split(":")[1] as string;
     expect(VMWARE_AGENT_COLLECTOR_CONFIG).toContain(
-      `      - key: oneuptime.agent.version\n        value: "${pin}"\n        action: upsert\n`,
+      `      - key: oneuptime.agent.version\n        value: "${VMWARE_AGENT_VERSION}"\n        action: upsert\n`,
     );
   });
 
@@ -1849,11 +1893,10 @@ describe("drift guards against agents/VMwareAgent", () => {
   });
 
   test("the containers the guide names are the compose file's", () => {
-    const containers: Array<string> = Object.values(
-      composeFile()["services"] as Record<string, Record<string, string>>,
-    ).map((service: Record<string, string>): string => {
-      return service["container_name"]!;
-    });
+    // A first agent's: the default of each name .env may set.
+    const containers: Array<string> = Array.from(
+      containerNameVariables().values(),
+    );
     expect(containers.sort()).toEqual(
       [VMWARE_AGENT_CONTAINER, VMWARE_AI_AGENT_CONTAINER].sort(),
     );

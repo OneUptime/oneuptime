@@ -529,7 +529,7 @@ const CASES: Array<EdgeCase> = [
     name: "Logs",
     monitorType: MonitorType.Logs,
     reading: "count",
-    before: "both ends",
+    before: "whole minutes, both ends",
     step: (ids: CaseIds): MonitorStep => {
       return new MonitorStep().setLogMonitor({
         ...MonitorStepLogMonitorUtil.getDefault(),

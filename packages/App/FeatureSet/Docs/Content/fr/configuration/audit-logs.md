@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Ouvrir les paramètres du journal d'audit
 
-Allez dans **Paramètres du projet → Journaux d'audit → Paramètres**. **Journaux d'audit** est replié au départ dans le menu latéral : cliquez dessus pour l'ouvrir.
+Allez dans **Paramètres du projet → Sécurité → Journaux d'audit** et ouvrez l'onglet **Paramètres**. **Sécurité** est replié par défaut dans le menu latéral : cliquez dessus pour l'ouvrir.
 
 ### Modifier les paramètres
 
@@ -60,7 +60,7 @@ Une modification de ces paramètres s'applique en moins d'une minute.
 
 ## Lire le journal d'audit
 
-**Paramètres du projet → Journaux d'audit → Journaux d'audit** liste chaque entrée du projet, les plus récentes d'abord :
+**Paramètres du projet → Sécurité → Journaux d'audit** liste chaque entrée du projet, de la plus récente à la plus ancienne :
 
 | Colonne | Ce qu'elle montre |
 | --- | --- |

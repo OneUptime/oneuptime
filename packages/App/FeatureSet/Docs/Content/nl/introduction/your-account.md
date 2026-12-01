@@ -24,6 +24,7 @@ Klik op uw foto rechtsboven in het dashboard.
 | Item | Wat het doet |
 | --- | --- |
 | **Gebruikersprofiel** | Opent **Gebruikersprofiel**: uw naam, e-mailadres, tijdzone, taal, foto en de beveiliging van uw aanmelding. |
+| **Mijn meldingen & piketdienst** | Opent **Gebruikersinstellingen** voor het huidige project: hoe OneUptime u bereikt en wanneer u wordt opgeroepen. |
 | **Admin-dashboard** | Opent het Admin Dashboard. Alleen hoofdbeheerders van een zelf-gehoste installatie zien dit. |
 | **Thema** | Stelt het thema van het dashboard in: **Licht**, **Donker** of **Systeem**, dat licht of donker is zoals uw apparaat is ingesteld. |
 | **Afmelden** | Meldt u af, meteen op elke OneUptime-server. Waar uw beheerder het heeft ingesteld, meldt het u ook af bij uw identiteitsprovider. |
@@ -44,6 +45,7 @@ Klik op **Gebruiker bewerken** en wijzig wat u nodig hebt:
 - **E-mail**: het adres waarmee u inlogt. Als u het wijzigt, stuurt OneUptime een link naar het nieuwe adres, en uw adres verandert zodra u die opent. Tot die tijd logt u in met het huidige adres, en **Wijziging annuleren** stopt de wijziging. Het eigen adres van een hoofdbeheerder verandert meteen. Verloopt de link, dan stuurt **Link opnieuw versturen** een nieuwe. Telkens wanneer uw adres verandert, stuurt OneUptime een e-mail naar het adres dat u had.
 - **Volledige naam**: de naam die uw team overal in OneUptime ziet.
 - **Tijdzone**: de tijdzone waarin het dashboard tijden toont en leest, en die van de tijden in meldingen aan u.
+- **Tijdnotatie**: **12 uur** (5:14 PM) of **24 uur** (17:14), voor elke tijd die het dashboard toont, ook in de grafieken, en voor de tijden in meldingen aan u. **Automatisch (van uw browser)**, de standaard, volgt in het dashboard uw browser, en meldingen gebruiken dan 12 uur, behalve de twee die hun tijden altijd al in de 24-uursnotatie schreven: de herinnering voor een oproepdienst en de melding over een stap van een beveiligingszaak die geen stand meer houdt.
 - **Taal**: de taal van het dashboard in elke browser waarin u inlogt, en van uw oproepen voor dienst. Niet ingesteld: uw oproepen zijn in het Engels en het dashboard volgt uw browser.
 
 Klik op **Wijzigingen opslaan**.

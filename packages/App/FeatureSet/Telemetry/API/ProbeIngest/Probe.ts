@@ -4,6 +4,7 @@ import ProbeRequest from "../../Utils/ProbeRequest";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
@@ -37,8 +38,38 @@ import ProbeReportIdentity, {
 import ProbeInterfaceAddressesUtil, {
   PROBE_INTERFACE_ADDRESSES_FIELD,
 } from "Common/Types/Probe/ProbeInterfaceAddresses";
+import {
+  PROBE_PENDING_WORK_FIELD,
+  ProbePendingWorkFlags,
+} from "Common/Types/Probe/ProbePendingWork";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
 
 const router: ExpressRouter = Express.getRouter();
+
+export const MAX_PROBE_RESPONSE_BATCH_SIZE: number = 200;
+export const PROBE_INGEST_RETRY_AFTER_SECONDS: number = 5;
+export const PROBE_INGEST_QUEUE_UNAVAILABLE_MESSAGE: string =
+  "OneUptime's monitoring queue is temporarily unavailable. Retry this probe report shortly.";
+
+/*
+ * Backpressure answer when the queue cannot accept a probe report: 503 with
+ * Retry-After so the probe backs off with jitter and retries instead of
+ * silently losing check results behind a premature HTTP 200 (#11744).
+ */
+function sendQueueUnavailableResponse(
+  req: ExpressRequest,
+  res: ExpressResponse,
+): void {
+  if (typeof res.setHeader === "function") {
+    res.setHeader("Retry-After", String(PROBE_INGEST_RETRY_AFTER_SECONDS));
+  }
+
+  return Response.sendErrorResponse(
+    req,
+    res,
+    new ServiceUnavailableException(PROBE_INGEST_QUEUE_UNAVAILABLE_MESSAGE),
+  );
+}
 
 /*
  * The check result a probe sends, as it sent it - a JSON object, or null
@@ -144,6 +175,25 @@ router.post(
        * never awaited.
        */
       recordInterfaceAddresses(req as ProbeExpressRequest);
+
+      /*
+       * Optionally include lightweight Redis-cached pendingWork hints so idle
+       * probes can skip redundant 10s auxiliary feature polls (#11745). Zero
+       * Postgres queries: returns null when Redis has no hints or is
+       * unreachable, preserving an empty `{}` response for older probes.
+       */
+      const probeId: ObjectID | null = ProbeRequest.getProbeId(
+        req as ProbeExpressRequest,
+      );
+      const pendingWork: ProbePendingWorkFlags | null = probeId
+        ? await ProbePendingWorkHints.getHintsForProbe(probeId)
+        : null;
+
+      if (pendingWork) {
+        return Response.sendJsonObjectResponse(req, res, {
+          [PROBE_PENDING_WORK_FIELD]: pendingWork as unknown as JSONObject,
+        });
+      }
 
       return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {
@@ -429,20 +479,132 @@ router.post(
         return;
       }
 
-      // Return response immediately
-      Response.sendJsonObjectResponse(req, res, {
+      // Enqueue BEFORE answering HTTP 200 so queue saturation triggers 503 backpressure.
+      try {
+        await TelemetryQueueService.addProbeIngestJob({
+          probeId: probeId,
+          probeMonitorResponse: ownResult,
+          jobType: "probe-response",
+          receivedAt: receivedAt,
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          `Failed to enqueue probe response from probe ${probeId.toString()}; returning 503 for retry.`,
+          getLogAttributesFromRequest(req as any),
+        );
+        logger.error(enqueueErr, getLogAttributesFromRequest(req as any));
+        return sendQueueUnavailableResponse(req, res);
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
         result: "processing",
       });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
 
-      // Add to queue for asynchronous processing
-      await TelemetryQueueService.addProbeIngestJob({
-        probeId: probeId,
-        probeMonitorResponse: ownResult,
-        jobType: "probe-response",
-        receivedAt: receivedAt,
+/*
+ * Batched check results from one authenticated probe (#11744). Cuts HTTP,
+ * auth, and BullMQ enqueue overhead by 50x-200x while preserving per-probe
+ * identity binding and await-before-200 backpressure.
+ */
+router.post(
+  "/probe/response/ingest-batch",
+  ProbeAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ProbeExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const receivedAt: Date = OneUptimeDate.getCurrentDate();
+
+      const probeId: ObjectID | null = ProbeRequest.getProbeId(req);
+
+      if (!probeId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
+        );
+      }
+
+      const rawResponses: unknown = req.body?.["probeMonitorResponses"];
+
+      if (!Array.isArray(rawResponses)) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(ProbeConnectionRefusals.missingMonitorResponse),
+        );
+      }
+
+      if (rawResponses.length === 0) {
+        return Response.sendJsonObjectResponse(req, res, {
+          result: "processing",
+          accepted: 0,
+        });
+      }
+
+      if (rawResponses.length > MAX_PROBE_RESPONSE_BATCH_SIZE) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            `A probe response batch may contain at most ${MAX_PROBE_RESPONSE_BATCH_SIZE} items.`,
+          ),
+        );
+      }
+
+      const boundResults: Array<JSONObject> = [];
+
+      for (const item of rawResponses) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(
+              ProbeConnectionRefusals.missingMonitorResponse,
+            ),
+          );
+        }
+
+        const ownResult: JSONObject | null = bindResultToSender({
+          req,
+          res,
+          probeMonitorResponse: item as JSONObject,
+          probeId,
+        });
+
+        if (!ownResult) {
+          return;
+        }
+
+        boundResults.push(ownResult);
+      }
+
+      // Enqueue BEFORE answering HTTP 200 so queue saturation triggers 503 backpressure.
+      try {
+        await TelemetryQueueService.addProbeIngestBatchJob({
+          probeId: probeId,
+          probeMonitorResponses: boundResults,
+          receivedAt: receivedAt,
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          `Failed to enqueue probe response batch (${boundResults.length} items) from probe ${probeId.toString()}; returning 503 for retry.`,
+          getLogAttributesFromRequest(req as any),
+        );
+        logger.error(enqueueErr, getLogAttributesFromRequest(req as any));
+        return sendQueueUnavailableResponse(req, res);
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
+        result: "processing",
+        accepted: boundResults.length,
       });
-
-      return;
     } catch (err) {
       return next(err);
     }
@@ -482,19 +644,26 @@ router.post(
         );
       }
 
-      // Return response immediately — trap fan-out happens in the worker.
-      Response.sendJsonObjectResponse(req, res, {
+      // Enqueue BEFORE answering HTTP 200 so queue errors return 503 instead of dropping traps.
+      try {
+        // The trap, and the probe that received it - matched to its devices only.
+        await TelemetryQueueService.addSnmpTrapIngestJob({
+          probeId: probeId,
+          snmpTrap: req.body["snmpTrap"] as JSONObject,
+          receivedAt: receivedAt,
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          `Failed to enqueue SNMP trap from probe ${probeId.toString()}; returning 503 for retry.`,
+          getLogAttributesFromRequest(req as any),
+        );
+        logger.error(enqueueErr, getLogAttributesFromRequest(req as any));
+        return sendQueueUnavailableResponse(req, res);
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
         result: "processing",
       });
-
-      // The trap, and the probe that received it - matched to its devices only.
-      await TelemetryQueueService.addSnmpTrapIngestJob({
-        probeId: probeId,
-        snmpTrap: req.body["snmpTrap"] as JSONObject,
-        receivedAt: receivedAt,
-      });
-
-      return;
     } catch (err) {
       return next(err);
     }
@@ -559,18 +728,24 @@ router.post(
 
       const testId: ObjectID = new ObjectID(testIdInParams);
 
-      // Return response immediately
-      Response.sendEmptySuccessResponse(req, res);
+      // Enqueue BEFORE answering HTTP 200 so queue errors return 503 instead of dropping test results.
+      try {
+        await TelemetryQueueService.addProbeIngestJob({
+          probeId: probeId,
+          probeMonitorResponse: ownResult,
+          jobType: "monitor-test",
+          testId: testId.toString(),
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          `Failed to enqueue monitor test response for test ${testId.toString()} from probe ${probeId.toString()}; returning 503 for retry.`,
+          getLogAttributesFromRequest(req as any),
+        );
+        logger.error(enqueueErr, getLogAttributesFromRequest(req as any));
+        return sendQueueUnavailableResponse(req, res);
+      }
 
-      // Add to queue for asynchronous processing
-      await TelemetryQueueService.addProbeIngestJob({
-        probeId: probeId,
-        probeMonitorResponse: ownResult,
-        jobType: "monitor-test",
-        testId: testId.toString(),
-      });
-
-      return;
+      return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {
       return next(err);
     }

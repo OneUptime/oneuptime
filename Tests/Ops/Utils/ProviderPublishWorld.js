@@ -61,7 +61,13 @@ const SCRIPT_FILES = [
   "Scripts/TerraformProvider/publish-terraform-provider.sh",
   "Scripts/TerraformProvider/ProviderRelease.js",
   "Scripts/TerraformProvider/GenerateReleaseNotes.js",
+  "Scripts/TerraformProvider/GoreleaserTargets.js",
   "Scripts/Release/GenerateReleaseNotes.js",
+  // What every upload to a release follows (ProviderRelease.js reads it).
+  "Scripts/Release/ReleaseAssets.js",
+  // The pinned release toolchain the script holds its own to (#11464).
+  "Scripts/Release/ReleaseToolchain.js",
+  ".github/actions/setup-release-toolchain/versions.env",
 ];
 
 const GIT_IDENTITY = {
@@ -419,6 +425,11 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
+// --version answers as GoReleaser does, and builds nothing: FAKE_GORELEASER_VERSION, else 2.20.3.
+if (process.argv[2] === "--version") {
+  console.log("GitVersion:    " + (process.env.FAKE_GORELEASER_VERSION || "2.20.3"));
+  process.exit(0);
+}
 const tag = process.env.GORELEASER_CURRENT_TAG || "";
 const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool: "goreleaser", args: process.argv.slice(2), tag, head, fingerprint: process.env.GPG_FINGERPRINT }) + "\n");
@@ -480,7 +491,7 @@ fs.cpSync(process.env.FAKE_PROVIDER_SOURCE, path.join(terraform, "terraform-prov
 const FAKE_GO = `#!/bin/sh
 printf '{"tool":"go","args":"%s"}\\n' "$*" >> "$FAKE_LOG"
 if [ "$1" = "version" ]; then
-  echo "go version go1.25.4 linux/amd64"
+  echo "go version go\${FAKE_GO_VERSION:-1.25.4} linux/amd64"
 fi
 if [ "$1" = "test" ] && [ -n "$FAKE_GO_TEST_FAILS" ]; then
   echo "--- FAIL: TestSomething" >&2
@@ -502,6 +513,17 @@ const fs = require("fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool: "gpg", args: args.join(" ") }) + "\n");
 const FINGERPRINT = "83F2C1DDF58A052464C4A1729D87E494AC016697";
+const detachSig = args.indexOf("--detach-sig");
+if (detachSig !== -1) {
+  const outputIdx = args.indexOf("--output");
+  const localUserIdx = args.indexOf("--local-user");
+  const outFile = args[outputIdx + 1];
+  const keyId = localUserIdx !== -1 ? args[localUserIdx + 1] : FINGERPRINT.slice(-16);
+  const inputFile = args[detachSig + 1];
+  const digest = crypto.createHash("sha256").update(fs.readFileSync(inputFile)).digest("hex");
+  fs.writeFileSync(outFile, "signature of " + digest + " by " + keyId + "\n");
+  process.exit(0);
+}
 const verify = args.indexOf("--verify");
 if (verify === -1) {
   console.log("sec   rsa4096/" + FINGERPRINT.slice(-16) + " 2024-01-01 [SC]");
@@ -538,7 +560,23 @@ function providerTree(version, pages = {}, files = {}) {
     "main.go": "package main\n\nfunc main() {}\n",
     "go.mod":
       "module github.com/oneuptime/terraform-provider-oneuptime\n\ngo 1.24\n",
-    ".goreleaser.yml": "version: 2\n",
+    ".goreleaser.yml": [
+      "version: 2",
+      "builds:",
+      "  - binary: terraform-provider-oneuptime",
+      "    goos:",
+      "      - darwin",
+      "      - linux",
+      "    goarch:",
+      "      - amd64",
+      "      - arm64",
+      "    ignore:",
+      "      - goos: darwin",
+      '        goarch: "amd64"',
+      "      - goos: linux",
+      '        goarch: "arm64"',
+      "",
+    ].join("\n"),
     "terraform-registry-manifest.json": MANIFEST,
     VERSION: `${version}\n# This file is auto-generated from the root VERSION file.\n`,
     "README.md": "# OneUptime Terraform Provider\n",

@@ -23,6 +23,7 @@ import Sleep from "../../Types/Sleep";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
 import { createDatabase, dropDatabase } from "typeorm-extension";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import PostgresQuerySpans from "../Utils/Telemetry/PostgresQuerySpans";
 import EntityMetadataLookup from "./Postgres/EntityMetadataLookup";
 import QueryPropertyNames from "./Postgres/QueryPropertyNames";
@@ -56,6 +57,90 @@ export default class Database {
 
   public static isConnected(): boolean {
     return Boolean(this.dataSource);
+  }
+
+  /*
+   * Whether the live DataSource has a configured read-replica pool (TypeORM
+   * `replication.slaves`). Kept untraced like the other accessors above so
+   * opt-in replica reads pay no span overhead on every query.
+   */
+  public static hasReadReplica(): boolean {
+    const driver: { isReplicated?: boolean } | undefined = this.dataSource
+      ?.driver as { isReplicated?: boolean } | undefined;
+
+    return Boolean(driver?.isReplicated);
+  }
+
+  public static readPoolSnapshots(): Array<{
+    role: "primary" | "replica";
+    total: number;
+    idle: number;
+    waiting: number;
+  }> {
+    interface PgPoolLike {
+      totalCount?: number;
+      idleCount?: number;
+      waitingCount?: number;
+    }
+
+    const driver:
+      | {
+          master?: PgPoolLike | undefined;
+          slaves?: Array<PgPoolLike> | undefined;
+        }
+      | undefined = this.dataSource?.driver as
+      | {
+          master?: PgPoolLike | undefined;
+          slaves?: Array<PgPoolLike> | undefined;
+        }
+      | undefined;
+
+    if (!driver) {
+      return [];
+    }
+
+    const snapshots: Array<{
+      role: "primary" | "replica";
+      total: number;
+      idle: number;
+      waiting: number;
+    }> = [];
+
+    if (driver.master && typeof driver.master.totalCount === "number") {
+      snapshots.push({
+        role: "primary",
+        total: driver.master.totalCount || 0,
+        idle: driver.master.idleCount || 0,
+        waiting: driver.master.waitingCount || 0,
+      });
+    }
+
+    if (Array.isArray(driver.slaves) && driver.slaves.length > 0) {
+      let total: number = 0;
+      let idle: number = 0;
+      let waiting: number = 0;
+      let found: boolean = false;
+
+      for (const slave of driver.slaves) {
+        if (slave && typeof slave.totalCount === "number") {
+          found = true;
+          total += slave.totalCount || 0;
+          idle += slave.idleCount || 0;
+          waiting += slave.waitingCount || 0;
+        }
+      }
+
+      if (found) {
+        snapshots.push({
+          role: "replica",
+          total,
+          idle,
+          waiting,
+        });
+      }
+    }
+
+    return snapshots;
   }
 
   @CaptureSpan()
@@ -201,11 +286,27 @@ export default class Database {
         });
 
       if (queueJobConnectionLimits) {
-        QueueJobConnections.install(dataSource, queueJobConnectionLimits);
+        const limiter: ReturnType<typeof QueueJobConnections.install> =
+          QueueJobConnections.install(dataSource, queueJobConnectionLimits);
+
+        if (typeof AppMetrics.registerQueueJobConnectionGauges === "function") {
+          AppMetrics.registerQueueJobConnectionGauges(() => {
+            return {
+              running: limiter.runningCount(),
+              waiting: limiter.waitingCount(),
+            };
+          });
+        }
 
         logger.info(
           `Postgres pool: ${MaxPostgresConnections} connections. Queue jobs hold at most ${DatabaseMaxQueueJobConnections} (DATABASE_MAX_QUEUE_JOB_CONNECTIONS) and probe scheduling runs at most ${ProbeSchedulingMaxConcurrentRequests} requests at once (PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS) and ${ProbeSchedulingMaxConcurrentMonitorTestRequests} Test Monitor fetches (PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS), so requests always have ${DatabaseConnectionShares.connectionsKeptForRequests}.`,
         );
+      }
+
+      if (typeof AppMetrics.registerPostgresPoolGauges === "function") {
+        AppMetrics.registerPostgresPoolGauges(() => {
+          return this.readPoolSnapshots();
+        });
       }
 
       /*

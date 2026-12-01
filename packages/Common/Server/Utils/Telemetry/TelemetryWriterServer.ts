@@ -4,23 +4,28 @@ import {
   FanInInsertTarget,
   FanInSubmitResult,
   isRetryableInsertError,
+  readWriterWaitForAsyncInsertFromEnv,
 } from "./TelemetryFanInWriter";
 import { type ClickHouseSettings } from "@clickhouse/client";
+
+export { readWriterWaitForAsyncInsertFromEnv } from "./TelemetryFanInWriter";
 
 /*
  * Writer-tier request handling for the telemetry fan-in path, kept free of
  * Express so the admission, validation, and status mapping are unit-testable.
- * The App router (App/FeatureSet/Telemetry/API/TelemetryWriterAPI.ts) is a
- * thin shell: cluster-key auth → inflight gate → handleWriterInsert.
+ * The App router (App/FeatureSet/Telemetry/API/TelemetryWriter.ts) is a
+ * thin shell: cluster-key auth → pre-parse inflight + byte gate → JSON parse →
+ * handleWriterInsert.
  *
  * Status contract (mirrored by TelemetryWriterClient's classification):
- * - 200: ClickHouse accepted the rows — into its async-insert buffer by
- *   default (ClickHouse owns flushing), or durably flushed when
- *   TELEMETRY_WAIT_FOR_ASYNC_INSERT=true on the writer pods.
+ * - 200: ClickHouse accepted the rows — durably flushed by default, or
+ *   into its async-insert buffer (ClickHouse owns flushing) when
+ *   TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT=false, or
+ *   TELEMETRY_WAIT_FOR_ASYNC_INSERT=false on the writer pods.
  * - 400: malformed request — never retried.
- * - 429: this pod is at its inflight-request cap — retry (load shedding is
- *   the writer tier's flow control at arbitrary worker-fleet sizes; without
- *   it, parked request bodies would grow pod memory without bound).
+ * - 429: this pod is at its inflight request or byte cap — retry (load
+ *   shedding runs BEFORE body reading/JSON parsing so saturated writer pods
+ *   reject in O(1) without allocating up to 50 MB per rejected request).
  * - 500: insert failed definitively after the local writer's retries.
  * - 503: retry — a still-transient insert failure after the local writer
  *   exhausted its retries, a misconfigured (forwarding) pod, or an unknown
@@ -30,6 +35,11 @@ import { type ClickHouseSettings } from "@clickhouse/client";
  *   retries outlive the skew window and the rows land once the writer
  *   rolls, whereas a 400 would permanently drop them.
  */
+
+export const DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS: number = 100;
+export const DEFAULT_WRITER_MAX_INFLIGHT_BYTES: number = 256 * 1024 * 1024;
+export const DEFAULT_UNKNOWN_CONTENT_LENGTH_BYTES: number = 1 * 1024 * 1024;
+export const GZIP_INFLIGHT_EXPANSION_FACTOR: number = 6;
 
 export interface TelemetryWriterInsertRequest {
   tableName: string;
@@ -44,33 +54,67 @@ export interface WriterInsertOutcome {
 }
 
 /*
- * Counting gate for concurrently-served insert requests. Rows a parked
- * request holds are invisible to the fan-in writer's maxPendingRows until
- * buffered, so this cap — not maxPendingRows — is what bounds writer-pod
- * memory when the worker fleet dwarfs the writer tier.
+ * Counting + byte-budget gate for concurrently-served insert requests.
+ * Checked BEFORE body reading/JSON parsing so overloaded writer pods reject
+ * with 429 in O(1) without buffering or parsing tens of megabytes of JSON.
+ *
+ * When `maxBytes` is configured, one request may cross `maxBytes` on its own
+ * when `currentBytes === 0` (preventing livelock on a single large batch),
+ * while any concurrent request that would push `currentBytes` above `maxBytes`
+ * (or arrives while already at/above `maxBytes`) is shed with 429.
  */
 export class InflightGate {
   private max: number;
+  private maxBytes: number | undefined;
   private current: number = 0;
+  private currentBytes: number = 0;
 
-  public constructor(max: number) {
+  public constructor(max: number, maxBytes?: number | undefined) {
     this.max = max;
+    this.maxBytes =
+      typeof maxBytes === "number" && Number.isFinite(maxBytes) && maxBytes > 0
+        ? Math.floor(maxBytes)
+        : undefined;
   }
 
-  public tryAcquire(): boolean {
+  public tryAcquire(estimatedBytes: number = 0): boolean {
     if (this.current >= this.max) {
       return false;
     }
+
+    const bytes: number =
+      Number.isFinite(estimatedBytes) && estimatedBytes > 0
+        ? Math.floor(estimatedBytes)
+        : 0;
+
+    if (
+      this.maxBytes !== undefined &&
+      (this.currentBytes >= this.maxBytes ||
+        (this.currentBytes > 0 && this.currentBytes + bytes > this.maxBytes))
+    ) {
+      return false;
+    }
+
     this.current++;
+    this.currentBytes += bytes;
     return true;
   }
 
-  public release(): void {
-    this.current--;
+  public release(estimatedBytes: number = 0): void {
+    const bytes: number =
+      Number.isFinite(estimatedBytes) && estimatedBytes > 0
+        ? Math.floor(estimatedBytes)
+        : 0;
+    this.current = Math.max(0, this.current - 1);
+    this.currentBytes = Math.max(0, this.currentBytes - bytes);
   }
 
   public get inflight(): number {
     return this.current;
+  }
+
+  public get inflightBytes(): number {
+    return this.currentBytes;
   }
 }
 
@@ -78,7 +122,71 @@ export function readWriterMaxInflightRequestsFromEnv(): number {
   const raw: string | undefined =
     process.env["TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS"];
   const parsed: number = parseInt(raw || "", 10);
-  return !isNaN(parsed) && parsed > 0 ? parsed : 100;
+  return !isNaN(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS;
+}
+
+export function readWriterMaxInflightBytesFromEnv(): number {
+  const raw: string | undefined =
+    process.env["TELEMETRY_WRITER_MAX_INFLIGHT_BYTES"];
+  const parsed: number = parseInt(raw || "", 10);
+  return !isNaN(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_WRITER_MAX_INFLIGHT_BYTES;
+}
+
+/*
+ * Pre-parse byte estimate for an incoming writer POST derived purely from
+ * request headers (Content-Length + Content-Encoding) so admission never has
+ * to touch the body stream. Compressed payloads are scaled up by
+ * GZIP_INFLIGHT_EXPANSION_FACTOR and every estimate is bounded by
+ * `maxSingleRequestBytes` (the route's body limit).
+ */
+export function estimateWriterRequestBytes(
+  headers: Record<string, string | Array<string> | undefined>,
+  maxSingleRequestBytes: number,
+): number {
+  const cap: number =
+    Number.isFinite(maxSingleRequestBytes) && maxSingleRequestBytes > 0
+      ? Math.floor(maxSingleRequestBytes)
+      : DEFAULT_WRITER_MAX_INFLIGHT_BYTES;
+
+  const rawLength: string | Array<string> | undefined =
+    headers["content-length"];
+  const lengthStr: string | undefined = Array.isArray(rawLength)
+    ? rawLength[0]
+    : rawLength;
+
+  let wireBytes: number;
+  if (lengthStr !== undefined && lengthStr.trim() !== "") {
+    const parsed: number = Number(lengthStr.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      wireBytes = Math.floor(parsed);
+    } else {
+      wireBytes = Math.min(DEFAULT_UNKNOWN_CONTENT_LENGTH_BYTES, cap);
+    }
+  } else {
+    wireBytes = Math.min(DEFAULT_UNKNOWN_CONTENT_LENGTH_BYTES, cap);
+  }
+
+  const rawEncoding: string | Array<string> | undefined =
+    headers["content-encoding"];
+  const encoding: string = (
+    Array.isArray(rawEncoding) ? rawEncoding.join(",") : rawEncoding || ""
+  ).toLowerCase();
+
+  const isCompressed: boolean =
+    encoding.includes("gzip") ||
+    encoding.includes("deflate") ||
+    encoding.includes("br") ||
+    encoding.includes("zstd");
+
+  const estimated: number = isCompressed
+    ? wireBytes * GZIP_INFLIGHT_EXPANSION_FACTOR
+    : wireBytes;
+
+  return Math.min(estimated, cap);
 }
 
 export type TableTargetResolver = (
@@ -132,9 +240,11 @@ export function parseWriterInsertRequest(
   }
 
   /*
-   * The worker-side writer sends a token on EVERY payload (per-job captured
-   * or per-batch minted). Requiring it here keeps writer-side retries and
-   * ambiguous-network-failure retries duplicate-free by construction.
+   * The worker-side writer sends a token on EVERY payload: the one it
+   * minted for its group (or the halves it split an oversized group into).
+   * It labels the group, which this pod inserts on its own under it; no
+   * async insert hands it to ClickHouse (#11536), so a retry of a payload
+   * that landed may land again.
    */
   const dedupToken: unknown = json["dedupToken"];
   if (typeof dedupToken !== "string" || dedupToken.trim() === "") {
@@ -167,6 +277,7 @@ export interface WriterInsertDeps {
     options: {
       dedupToken: string;
       clickhouseSettings?: ClickHouseSettings | undefined;
+      coalesce?: boolean | undefined;
       due?: boolean | undefined;
     },
   ) => Promise<FanInSubmitResult>;
@@ -176,6 +287,12 @@ export interface WriterInsertDeps {
    * bounce payloads between pods indefinitely, so refuse loudly instead.
    */
   forwardingEnabled: boolean;
+  /*
+   * Optional override for TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT (injectable
+   * in tests). When undefined, reads TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT
+   * from the environment.
+   */
+  waitForAsyncInsert?: boolean | undefined;
 }
 
 export async function handleWriterInsert(
@@ -215,20 +332,44 @@ export async function handleWriterInsert(
     };
   }
 
+  /*
+   * Coalesce across workers (#11739, #11726): do NOT pass `due: true`, and
+   * mark async submissions `coalesce: true` so TableBuffer merges concurrent
+   * worker POSTs for the same table and compatible ClickHouse settings up to
+   * maxBatchRows / maxBatchBytes / maxWaitMs into a single large ClickHouse
+   * block. Explicit synchronous inserts (`async_insert: 0`) keep their own
+   * dedup token intact without merging.
+   */
+  const asksForSyncInsert: boolean =
+    parsed.clickhouseSettings !== undefined &&
+    String(parsed.clickhouseSettings.async_insert) === "0";
+
+  const writerWaitForAsyncInsert: boolean | undefined =
+    deps.waitForAsyncInsert !== undefined
+      ? deps.waitForAsyncInsert
+      : readWriterWaitForAsyncInsertFromEnv();
+
+  let effectiveSettings: ClickHouseSettings | undefined =
+    parsed.clickhouseSettings;
+  if (
+    !asksForSyncInsert &&
+    writerWaitForAsyncInsert !== undefined &&
+    parsed.clickhouseSettings?.wait_for_async_insert === undefined
+  ) {
+    effectiveSettings = {
+      ...(parsed.clickhouseSettings || {}),
+      wait_for_async_insert: writerWaitForAsyncInsert ? 1 : 0,
+    };
+  }
+
   try {
-    /*
-     * Due at once: a worker's fan-in writer gathered these rows and its jobs
-     * wait on this answer, holding their worker slots, and with its token
-     * the request is inserted on its own whatever joins it. Waiting out
-     * this pod's window too only made them wait twice (#6086).
-     */
     const submission: FanInSubmitResult = await deps.submit(
       target,
       parsed.rows,
       {
         dedupToken: parsed.dedupToken,
-        clickhouseSettings: parsed.clickhouseSettings,
-        due: true,
+        clickhouseSettings: effectiveSettings,
+        coalesce: !asksForSyncInsert,
       },
     );
     await submission.flushed;

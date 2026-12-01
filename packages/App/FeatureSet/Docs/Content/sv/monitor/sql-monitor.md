@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 För att databasens lösenord aldrig ska lagras som vanlig text på monitorn skapar du en [övervakningshemlighet](/docs/monitor/monitor-secrets) och hänvisar till den från fältet Lösenord:
 
 :::steps
-1. Gå till **Monitorer → Inställningar → Hemligheter** och skapa en övervakningshemlighet.
+1. Gå till **Monitorer → Inställningar → Utgående monitorhemligheter** och skapa en övervakningshemlighet.
 2. Ge den ett namn (till exempel `dbPassword`) och ge den här monitorn åtkomst till den.
 3. Skriv `{{monitorSecrets.dbPassword}}` i monitorns fält **Lösenord**.
 :::

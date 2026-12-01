@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: keine Daten, {{total}} Vorfälle",
     "dayLabelMonitoringOff": "{{date}}: nicht überwacht",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: nicht überwacht, {{total}} Vorfälle",
+    "dayLabelPausedByIncident": "{{date}}: durch einen Vorfall pausiert",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: durch einen Vorfall pausiert, {{total}} Vorfälle",
+    "dayLabelPausedForMaintenance": "{{date}}: wegen geplanter Wartung pausiert",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: wegen geplanter Wartung pausiert, {{total}} Vorfälle",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: durch einen Vorfall und geplante Wartung pausiert",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: durch einen Vorfall und geplante Wartung pausiert, {{total}} Vorfälle",
     "uptime": "Verfügbarkeit",
     "noMonitoringData": "Keine Überwachungsdaten für diesen Tag",
     "monitoringOffOnThisDay": "An diesem Tag nicht überwacht",
     "monitoringOffFor": "{{duration}} lang nicht überwacht",
+    "pausedByIncidentOnThisDay": "An diesem Tag durch einen Vorfall pausiert",
+    "pausedForMaintenanceOnThisDay": "An diesem Tag wegen geplanter Wartung pausiert",
+    "pausedByIncidentAndMaintenanceOnThisDay": "An diesem Tag durch einen Vorfall und geplante Wartung pausiert",
+    "pausedByIncidentFor": "{{duration}} lang durch einen Vorfall pausiert",
+    "pausedForMaintenanceFor": "{{duration}} lang wegen geplanter Wartung pausiert",
+    "pausedByIncidentAndMaintenanceFor": "{{duration}} lang durch einen Vorfall und geplante Wartung pausiert",
     "incidents": "Vorfälle",
     "noIncidents": "Keine Vorfälle",
     "noIncidentsDescription": "An diesem Tag wurden keine Vorfälle gemeldet.",
@@ -125,7 +137,16 @@
     "declaredAtTime": "Gemeldet am {{time}}",
     "report": "Vorfallsbericht",
     "notFound": "Prüfen Sie den Link oder öffnen Sie den Tab Vorfälle dieser Seite.",
-    "notFoundTitle": "Vorfall nicht gefunden"
+    "notFoundTitle": "Vorfall nicht gefunden",
+    "searchLabel": "Vorfälle durchsuchen",
+    "searchPlaceholder": "Vorfälle durchsuchen",
+    "filterByResourceLabel": "Nach Ressource filtern",
+    "allResources": "Alle Ressourcen",
+    "clearFilters": "Filter zurücksetzen",
+    "noMatchingTitle": "Keine passenden Vorfälle",
+    "noMatchingDescription": "Versuchen Sie, Ihre Suche oder den Ressourcenfilter anzupassen.",
+    "loadOlder": "Ältere Vorfälle laden",
+    "showingCount": "{{shown}} von {{total}} angezeigt"
   },
   "announcements": {
     "title": "Ankündigungen",
@@ -187,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "Per E-Mail abonnieren",
@@ -238,7 +260,9 @@
       "description": "Alle unsere Updates werden als JSON-POST-Anfragen an diese Webhook-URL gesendet.",
       "webhookUrl": "Webhook-URL",
       "webhookUrlDescription": "Bei jedem Statusseiten-Ereignis wird eine JSON-POST-Anfrage an diese URL gesendet.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Bitte geben Sie die Webhook-URL ein, mit der Sie abonniert haben",
+      "manageDescription": "Wir senden einen Link zur Verwaltung des Abonnements an diese Webhook-URL."
     },
     "resources": {
       "all": "Alle Ressourcen abonnieren",
@@ -267,7 +291,10 @@
       "title": "Abonnement bestätigen",
       "success": "Abonnement erfolgreich bestätigt",
       "linkNotValid": "Dieser Link zum Bestätigen Ihres Abonnements ist abgelaufen oder ungültig. Ein Link gilt 24 Stunden, nachdem er gesendet wurde. Einen neuen erhalten Sie, wenn Sie erneut abonnieren.",
-      "subscribeAgain": "Erneut abonnieren"
+      "subscribeAgain": "Erneut abonnieren",
+      "successTitle": "Abonnement bestätigt",
+      "returnToStatusPage": "Zur Statusseite zurückkehren",
+      "managePreferences": "Einstellungen verwalten"
     },
     "unsubscribe": {
       "title": "Abbestellen",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Bereitgestellt von OneUptime"
+    "poweredBy": "Bereitgestellt von OneUptime",
+    "rssFeed": "RSS-Feed"
   },
   "statusNames": {
     "identified": "Identifiziert",

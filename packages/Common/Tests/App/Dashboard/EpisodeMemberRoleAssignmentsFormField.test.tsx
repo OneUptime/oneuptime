@@ -324,7 +324,7 @@ describe("a grouping rule's episode role assignments", () => {
 
     expect(
       await screen.findByText(
-        "No incident roles defined. Go to Incidents → Settings → Incident Roles to create roles first.",
+        "No incident roles defined. Go to Incidents → Settings → Fields & Workflow to create roles first.",
       ),
     ).toBeInTheDocument();
   });

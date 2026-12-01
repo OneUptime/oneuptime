@@ -164,6 +164,15 @@ export const AWS_READ_ONLY_ACTION_GROUPS: Array<AwsReadOnlyActionGroup> = [
        * from, which the blocklist never blocks.
        */
       "ec2:DescribeAddresses",
+      /*
+       * The network interfaces Elastic Load Balancing reaches targets from
+       * (#11492, #11495): an Application Load Balancer's private addresses,
+       * which Security Events trusts as its own, and a Network Load
+       * Balancer's, which it never trusts while it passes on what a client
+       * wrote. Read filtered to the load balancers' own; a role set up
+       * before reads everything else as it did.
+       */
+      "ec2:DescribeNetworkInterfaces",
       "autoscaling:DescribeAutoScalingGroups",
       /*
        * Every Describe of Elastic Load Balancing: its load balancers, their
@@ -1024,8 +1033,9 @@ export function getAwsWafBlocklistPolicyDocument(
 }
 
 /*
- * SECURITY CASE CHECKS (#10900, #11038): what a connection whose "Security
- * case checks" is on may read, on a setting of its own (securityCaseChecks)
+ * SECURITY CASE CHECKS (#10900, #11038, #11377): what a connection whose
+ * "Security case checks" is on may read, on a setting of its own
+ * (securityCaseChecks)
  * - exactly the reads the Fix step "Undo what changed on the account" makes
  * of an IAM user or role its case's CloudTrail events name, each a change
  * an attack can make (AttackAccountChanges):
@@ -1041,6 +1051,9 @@ export function getAwsWafBlocklistPolicyDocument(
  *                                  (AttachUserPolicy)
  *   iam:ListUserPolicies           an inline policy is still there, by its
  *                                  name (PutUserPolicy)
+ *   iam:GetUserPolicy              its document is still the one the attack
+ *                                  wrote (#11377): a policy put back as it
+ *                                  was is the attack's undone
  *   iam:ListGroupsForUser          the user is still in the group
  *                                  (AddUserToGroup)
  *   iam:ListMFADevices             the MFA device is still the user's
@@ -1052,19 +1065,23 @@ export function getAwsWafBlocklistPolicyDocument(
  *                                  the role (AttachRolePolicy)
  *   iam:ListRolePolicies           the role's inline policy is still
  *                                  there, by its name (PutRolePolicy)
+ *   iam:GetRolePolicy              and its document is still the attack's
+ *                                  (#11377)
  *
  * A fifth inline policy, OneUptimeSecurityCaseChecks, on every resource:
  * each action acts on an IAM user or role and nothing else, so "*" grants
  * no more than every user's and role's ARN would, in every partition.
- * Nothing reads a policy's own document, a group's settings, or anything
- * IAM writes, and OneUptime never deletes or edits a user or a role: the
- * undoing is a person's. The access key's user, whose inline policies are
- * full, takes it through a group of the same name, as it takes Data
- * Security's.
+ * Nothing reads a secret, a managed policy's versions, a group's settings,
+ * or anything IAM writes, and OneUptime never deletes or edits a user or a
+ * role: the undoing is a person's. An inline policy's document says what
+ * it grants, and only the policy an attack wrote is read. The access key's
+ * user, whose inline policies are full, takes it through a group of the
+ * same name, as it takes Data Security's.
  *
  * A connection set up before the role reads were added grants only the
- * user's: its command, run again, grants them, and until it is the step
- * says to run it (CHECK_ACCOUNT_CHANGES_FACT_AWS_RUN_AGAIN).
+ * user's, and one set up before the documents' reads (#11377) grants
+ * neither document: its command, run again, grants them, and until it is
+ * the step says to run it (CHECK_ACCOUNT_CHANGES_FACT_AWS_RUN_AGAIN).
  *
  * "off" adds nothing, so it leaves what an earlier command granted until
  * it is removed (aws iam delete-role-policy --policy-name
@@ -1083,11 +1100,13 @@ export const AWS_SECURITY_CASE_CHECKS_ACTIONS: ReadonlyArray<string> = [
   "iam:GetLoginProfile",
   "iam:ListAttachedUserPolicies",
   "iam:ListUserPolicies",
+  "iam:GetUserPolicy",
   "iam:ListGroupsForUser",
   "iam:ListMFADevices",
   "iam:GetRole",
   "iam:ListAttachedRolePolicies",
   "iam:ListRolePolicies",
+  "iam:GetRolePolicy",
 ];
 
 // The policy, or null when Security case checks are off.

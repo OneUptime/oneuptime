@@ -371,7 +371,7 @@ Le notifiche degli incidenti e degli episodi di incidente (creato, cambio di sta
 - **Ogni iscritto viene raggiunto.** Gli iscritti di una pagina di stato vengono letti 10.000 alla volta fino all'ultimo, con 20 messaggi in volo contemporaneamente. Una notifica smette di avviare nuovi messaggi 20 minuti dopo l'inizio: le pagine di stato e gli iscritti che non ha raggiunto entro allora sono elencati come non inviati, ed è contrassegnata come **Non riuscito**.
 - **I conteggi sono registrati per pagina di stato.** Il messaggio di stato elenca, per ogni pagina di stato, quanti messaggi sono stati inviati e quanti non sono riusciti su ogni canale, per esempio `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` La voce **Notifica agli iscritti inviata** nel feed dell'incidente elenca gli stessi conteggi con l'oggetto con cui è partita l'email di ogni pagina. **Log di notifica** su ogni pagina di stato mostra ogni messaggio.
 
-Le notifiche della manutenzione programmata e degli annunci non vengono ancora contate così. I loro messaggi vengono passati ai mittenti senza aspettare una risposta, quindi **Notifiche inviate** significa che sono stati passati, e un invio raggiunge al massimo 10.000 iscritti di ogni pagina di stato.
+Le notifiche della manutenzione programmata e degli annunci non vengono ancora contate così. I loro messaggi vengono passati ai mittenti in batch paginati senza aspettare una risposta, quindi **Notifiche inviate** significa che sono stati passati.
 
 ### Invii interrotti
 

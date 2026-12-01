@@ -87,6 +87,7 @@ import {
 @Entity({
   name: "TeamPermission",
 })
+@Index(["teamId", "projectId"])
 @EnableWorkflow({
   create: true,
   delete: true,

@@ -10,6 +10,7 @@ import OnlineCheck from "../Utils/OnlineCheck";
 import ProbeAPIRequest, {
   getProbeBuildDeclaration,
 } from "../Utils/ProbeAPIRequest";
+import ProbeReadiness from "../Utils/ProbeReadiness";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -234,6 +235,7 @@ export default class Register {
       }
 
       LocalCache.setString("PROBE", "PROBE_ID", probeId as string);
+      ProbeReadiness.markRegistered(probeId as string);
     } else {
       // validate probe.
       if (!PROBE_ID) {
@@ -273,6 +275,7 @@ export default class Register {
       }
 
       LocalCache.setString("PROBE", "PROBE_ID", PROBE_ID.toString() as string);
+      ProbeReadiness.markRegistered(PROBE_ID.toString() as string);
     }
 
     logger.debug(

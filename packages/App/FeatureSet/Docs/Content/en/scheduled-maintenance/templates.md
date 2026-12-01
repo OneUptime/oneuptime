@@ -35,7 +35,7 @@ Go to **Scheduled Maintenance → Settings → Maintenance Templates**. **Settin
 
 ### Name the template
 
-On **Template Info**, give it a **Template Name** and a **Template Description**, so your team knows when to use it. Both are required.
+On **Template Info**, give it a **Template Name** and, optionally, a **Template Description**, so your team knows when to use it.
 
 ### Describe the event
 
@@ -50,7 +50,7 @@ On **Resources Affected**, pick the **Monitors**, the **Change Monitor Status to
 On **Recurring**, leave **Recurring Event** off for a template you use by hand, or turn it on, pick how often it recurs and its **Timezone**, and set the first event's times on **First Event**. Click **Next** to check the review, then create the template.
 :::
 
-A template asks for **Change Monitor Status to** even when it names no monitors: the status also applies to the monitors you add when you schedule an event from it. Under **Other Affected Resources**, a template takes hosts, Kubernetes clusters, Docker hosts, Podman hosts and services.
+A template asks for **Change Monitor Status to** even when it names no monitors: the status also applies to the monitors you add when you schedule an event from it. Under **Other Affected Resources**, a template takes the same resources as a maintenance event: hosts, clusters, databases, cloud resources, network sites, services and more.
 
 ## What a template fills in
 
@@ -142,7 +142,7 @@ Open the template and check its **Timezone**: its events keep the first event's 
 :::
 
 :::details An event from a template is missing a resource I picked
-A template takes hosts, Kubernetes clusters, Docker hosts, Podman hosts and services under **Other Affected Resources**. Add other kinds of resources to the event itself, with **Edit** on its **Affected Resources** card.
+Under **Other Affected Resources**, a template takes the same resource types as a maintenance event. You can also adjust them on the event itself with **Edit** on its **Affected Resources** card.
 :::
 
 ## Next steps

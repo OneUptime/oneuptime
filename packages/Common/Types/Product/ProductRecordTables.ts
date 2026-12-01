@@ -425,6 +425,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
   [ProductKey.Services]: [
     "Service",
     "ServiceAINote",
+    "ServiceCustomField",
     "ServiceFeed",
     "ServiceLabelRule",
     "ServiceOwnerRule",
@@ -547,6 +548,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "OpenStackResource",
   ],
   [ProductKey.VMware]: [
+    "VMwareHealthRuleOverride",
     "VMwareHealthSetting",
     "VMwareResource",
     "VMwareVCenter",
@@ -726,6 +728,8 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "FormPrivateUserSession",
     "FormSSO",
     "FormSubmission",
+    "FormSubmissionFollower",
+    "FormSubmissionMessage",
   ],
 };
 

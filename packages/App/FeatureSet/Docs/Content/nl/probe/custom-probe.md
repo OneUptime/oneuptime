@@ -50,6 +50,8 @@ Projecteigenaren en Projectbeheerders kunnen ook op de sonde klikken: de kaart *
 
 Start hem op de gekozen machine, met de ID en sleutel van de sonde. Host u OneUptime zelf, stel `ONEUPTIME_URL` dan in op de URL van uw installatie in plaats van `https://oneuptime.com`.
 
+Elke OneUptime serveert het installatiescript voor zijn eigen release: de opdracht hieronder downloadt het van `https://oneuptime.com`, dus vervang dat adres bij een zelf gehoste OneUptime door je URL. Het installatiescript wordt eerst als `install.sh` opgeslagen, zodat je het kunt lezen voordat je het uitvoert.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Pas hem daarna toe met `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Met hostnetwerk (`--network host`, `network_mode: host`) gebruikt de sonde het eigen netwerk van de host, IPv6 inbegrepen. Lees [IPv6-bestemmingen bewaken](#ipv6-bestemmingen-bewaken) voordat u hem zonder hostnetwerk start.
@@ -128,7 +138,7 @@ Monitors die sondes niet controleren (Handmatig, Inkomend verzoek, Inkomende e-m
 :::
 
 > [!TIP]
-> Een sonde die privéadressen moet controleren, zoals `http://10.0.0.5/health`, heeft `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` nodig. Sondes weigeren privéadressen totdat u ze toestaat: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
+> Een sonde die privéadressen moet controleren, zoals `http://10.0.0.5/health`, heeft `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` nodig. Sondes weigeren privéadressen totdat u ze toestaat: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). Als u geen passieve Syslog- of flow-verzameling op hostpoorten nodig hebt, zet dan `PROBE_SYSLOG_RECEIVER_ENABLED=false` en `PROBE_NETFLOW_RECEIVER_ENABLED=false` (of gebruik het `/install/probe`-script van uw server, dat deze standaard uitschakelt).
 
 ## Een sonde bijwerken
 
@@ -333,8 +343,8 @@ De sonde leest zijn instellingen bij het starten uit zijn omgeving: wijzig er ee
 
 | Variabele | Standaard | Wat hij doet |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hoeveel batches monitors de sonde tegelijk controleert. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hoeveel monitors er in een batch zitten. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hoeveel batches monitors de sonde tegelijk controleert. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hoeveel monitors er in een batch zitten. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Herhalingen na de eerste poging van een mislukte monitorcontrole, gebruikt als een stap geen eigen aantal instelt, dus tot 4 pogingen. `0` zet herhalingen uit. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Termijn voor het controleren van één monitor, waarna de controle wordt opgegeven en de volgende cyclus opnieuw wordt geprobeerd. De standaard groeit wanneer de time-out voor synthetische scripts wordt verhoogd, zodat een script nooit wordt afgebroken. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van synthetische monitors, in milliseconden. |
@@ -354,6 +364,9 @@ De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun ge
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Termijn voor elk verzoek dat de sonde naar OneUptime stuurt. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Een waarschuwing loggen voor verzoeken aan OneUptime die langzamer zijn dan dit. |
 | `PROBE_HOST_IP_ADDRESSES` | geen | De IP-adressen van de host, gescheiden door komma's, voor een sonde zonder hostnetwerk: bij elke melding naast die van de sonde opgesomd. Zie [De sonde starten](#de-sonde-starten). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maximaal aantal controleresultaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch verstuurt, van 0 tot 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximaal aantal niet-verzonden controleresultaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 50000. |
 
 ### Netwerk-discovery
 
@@ -440,9 +453,11 @@ Ook aan de serverkant van OneUptime wordt een sondeverzoek gelogd dat traag word
 
 ### Een sonde loopt achter
 
-Een sonde **Loopt achter** als haar monitoren meer dan een minuut na hun controletijd wachten, zodat ze minder vaak worden gecontroleerd dan ingesteld. De **Status** in de tabel **Aangepaste sondes** toont dan **Loopt achter**, en de pagina van de sonde zegt onder **Monitorcontroles** sinds wanneer. Voor de sondes die een zelf gehoste OneUptime zelf draait, meldt OneUptime-gezondheid in het Admin-dashboard het. Hetzelfde geldt voor de netwerkapparaten die ze bevraagt: als die meer dan een minuut na hun bevragingstijd wachten, toont haar **Status** ook **Loopt achter**, en haar pagina toont **Bevragingen van netwerkapparaten** met sinds wanneer. Hoofdbeheerders krijgen bericht als een globale sonde achterloopt, en een [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan een waarschuwing geven als een van de uwe achterloopt.
+Een sonde **Loopt achter** als haar monitoren meer dan een minuut na hun controletijd wachten, zodat ze minder vaak worden gecontroleerd dan ingesteld. De **Status** in de tabel **Aangepaste sondes** toont dan hoeveel de sonde achterloopt, bijvoorbeeld 15 minuten: zo lang heeft haar langst wachtende monitor na zijn controletijd gewacht. De pagina van de sonde zegt onder **Monitorcontroles** hetzelfde, en sinds wanneer. Voor de sondes die een zelf gehoste OneUptime zelf draait, meldt OneUptime-gezondheid in het Admin-dashboard het ook, met hoeveel en sinds wanneer. Hetzelfde geldt voor de netwerkapparaten die ze bevraagt: als die meer dan een minuut na hun bevragingstijd wachten, toont haar **Status** ook **Loopt achter**, en haar pagina toont **Bevragingen van netwerkapparaten** met hoeveel en sinds wanneer. Hoofdbeheerders krijgen bericht als een globale sonde achterloopt, en een [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan een waarschuwing geven als een van de uwe achterloopt.
 
-Een sonde controleert tot `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitoren tegelijk, 10 met de standaardinstellingen, en vraagt om meer zodra er ruimte is. Ze raakt achter als er meer monitoren aan de beurt zijn dan ze kan controleren, bijvoorbeeld als veel van hun controles doorlopen tot hun time-out. Zo haalt ze de achterstand in:
+Een sonde kan ook achterraken doordat OneUptime haar haar werk niet geeft: de App-replica's van OneUptime weigeren de meeste werkverzoeken van sondes wegens gebrek aan capaciteit, en alle sondes raken tegelijk achter. Haar pagina zegt dat dan, en sinds wanneer, in plaats van wat er aan de sonde moet veranderen. Aan de sonde hoeft niets te veranderen, en ze haalt haar achterstand in zodra OneUptime het werk weer uitdeelt. Bij een zelf gehoste OneUptime noemt OneUptime-gezondheid in het Admin-dashboard die App-replica's en zegt wat u moet doen, te beginnen met ze opnieuw starten. Hoofdbeheerders krijgen bericht via hun [Storingsmeldingen](/docs/emails/email-providers#bericht-krijgen-als-e-mail-of-de-sondes-stoppen), en elk van die replica's schrijft een regel `Probe alarm:` in zijn log.
+
+Een sonde controleert tot `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitoren tegelijk, 10 met de standaardinstellingen, en vraagt om meer zodra er ruimte is. Ze vraagt elke minuut op hetzelfde moment om haar monitoren, en als het afwerken van wat aan de beurt is doorloopt tot in de volgende minuut, vraagt ze vanaf dan eerder in de minuut, zodat haar monitoren nog steeds elke minuut worden gecontroleerd. Ze raakt achter als er meer monitoren aan de beurt zijn dan ze kan controleren, bijvoorbeeld als veel van hun controles doorlopen tot hun time-out. Zo haalt ze de achterstand in:
 
 - Werk de sonde bij. Een oudere sonde vraagt maar één keer per minuut om haar monitoren, en controleert dus hoogstens `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitoren per minuut.
 - Laat haar meer monitoren tegelijk controleren: verhoog `PROBE_MONITORING_WORKERS` en start de sonde opnieuw. Voor de sondes die een zelf gehoste OneUptime draait, is dat `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` met Docker Compose, of de `monitoringWorkers` van de sonde in de waarden van de Helm-chart.

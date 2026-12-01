@@ -37,11 +37,13 @@ Os modelos, pela categoria em que o seletor os lista:
 
 | Categoria | Modelos |
 | --- | --- |
-| Monitoramento e APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoramento e APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Resposta a incidentes | Incident Dashboard, Alert Dashboard |
 | Infraestrutura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recomendados** reúne Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard e Metrics Dashboard. Um modelo é um ponto de partida, não um vínculo: depois de criado o painel, mude-o como quiser. O modelo não o atualiza mais depois.
+
+Cada modelo de infraestrutura mostra apenas os recursos do seu próprio tipo, pelo [Tipo de recurso](/docs/dashboards/variables#telemetry-attribute) da sua variável: um Docker Swarm Dashboard em um projeto sem swarm fica vazio, e diz isso, em vez de mostrar os contêineres e os logs de todo o resto.
 
 ## Editar e salvar
 
@@ -78,7 +80,7 @@ Clique nele. O widget vai para o primeiro espaço livre da grade em que ele cabe
 
 ### Defina o que ele mostra
 
-A caixa de diálogo de configurações mostra uma **Live Preview** do widget acima das configurações, e a prévia acompanha cada alteração que você faz. Escolha o que o widget lê (uma consulta de métricas, um filtro, um texto) e a aparência dele, depois clique em **Concluído**.
+A caixa de diálogo de configurações mostra uma **Live Preview** do widget acima das configurações, e a prévia acompanha cada alteração que você faz. Escolha o que o widget lê (uma consulta de métricas, um filtro, um texto) e a aparência dele, depois clique em **Aplicar** para manter as alterações ou em **Cancelar** para descartar as edições desse widget.
 
 ### Coloque-o no lugar
 

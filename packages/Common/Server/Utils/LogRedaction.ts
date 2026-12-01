@@ -36,6 +36,7 @@
  * 400,000 characters of each rule's worst case).
  */
 
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import { replacePrivateKeyBlocks } from "../../Utils/PrivateKeyBlocks";
 
 export const REDACTED: string = "[REDACTED]";
@@ -232,31 +233,55 @@ export type IsSensitiveLogKeyFunction = (
   value?: unknown,
 ) => boolean;
 
+// 0 = non-sensitive, 1 = always sensitive, 2 = value-dependent (check value).
+const KEY_SENSITIVITY_CACHE_MAX: number = 4_096;
+const keySensitivityCache: OldestKeyMap<string, 0 | 1 | 2> = new OldestKeyMap<
+  string,
+  0 | 1 | 2
+>();
+
 export const isSensitiveLogKey: IsSensitiveLogKeyFunction = (
   key: string,
   value?: unknown,
 ): boolean => {
-  const normalized: string = normalizeLogKey(key);
+  let classification: 0 | 1 | 2 | undefined = keySensitivityCache.get(key);
 
-  if (!normalized) {
+  if (classification === undefined) {
+    const normalized: string = normalizeLogKey(key);
+
+    if (!normalized || NON_SENSITIVE_KEYS.has(normalized)) {
+      classification = 0;
+    } else if (SENSITIVE_EXACT_KEYS.has(normalized)) {
+      classification = 1;
+    } else if (VALUE_DEPENDENT_KEYS.has(normalized)) {
+      classification = 2;
+    } else {
+      classification = SENSITIVE_KEY_FRAGMENTS.some((fragment: string) => {
+        return normalized.includes(fragment);
+      })
+        ? 1
+        : 0;
+    }
+
+    if (keySensitivityCache.size >= KEY_SENSITIVITY_CACHE_MAX) {
+      const oldest: string | undefined = keySensitivityCache.oldestKey();
+      if (oldest !== undefined) {
+        keySensitivityCache.delete(oldest);
+      }
+    }
+
+    keySensitivityCache.set(key, classification);
+  }
+
+  if (classification === 0) {
     return false;
   }
 
-  if (NON_SENSITIVE_KEYS.has(normalized)) {
-    return false;
-  }
-
-  if (SENSITIVE_EXACT_KEYS.has(normalized)) {
+  if (classification === 1) {
     return true;
   }
 
-  if (VALUE_DEPENDENT_KEYS.has(normalized)) {
-    return looksLikeSecretCode(value);
-  }
-
-  return SENSITIVE_KEY_FRAGMENTS.some((fragment: string) => {
-    return normalized.includes(fragment);
-  });
+  return looksLikeSecretCode(value);
 };
 
 /*
@@ -304,6 +329,9 @@ type StringRedactionRule =
       name: string;
       redact: (text: string) => string;
     };
+
+const JSON_CODE_MEMBER_REGEX: RegExp =
+  /"(code|pin|otp|totp)"(\s*:\s*)"((?:[^"\\]|\\.)*)"/gi;
 
 const STRING_REDACTION_RULES: Array<StringRedactionRule> = [
   {
@@ -437,10 +465,34 @@ const STRING_REDACTION_RULES: Array<StringRedactionRule> = [
     replacement: `$1$2${REDACTED}`,
   },
   {
-    // {"code":"..."} in flattened JSON.
+    /*
+     * {"code":"..."} / {"otp":"..."} in flattened JSON. `pin`, `otp` and
+     * `totp` are always redacted; `code` is value-dependent just like
+     * structural redaction (VALUE_DEPENDENT_KEYS / looksLikeSecretCode), so
+     * provider error codes such as "AuthorizationFailed" or "BadRequest"
+     * remain readable while OAuth authorization codes, TOTPs and other
+     * non-identifier values are still redacted (#10391).
+     */
     name: "json-code-member",
-    regex: /"(code|pin|otp|totp)"(\s*:\s*)"(?:[^"\\]|\\.)*"/gi,
-    replacement: `"$1"$2"${REDACTED}"`,
+    redact: (text: string): string => {
+      JSON_CODE_MEMBER_REGEX.lastIndex = 0;
+
+      return text.replace(
+        JSON_CODE_MEMBER_REGEX,
+        (
+          match: string,
+          key: string,
+          separator: string,
+          value: string,
+        ): string => {
+          if (key.toLowerCase() === "code" && !looksLikeSecretCode(value)) {
+            return match;
+          }
+
+          return `"${key}"${separator}"${REDACTED}"`;
+        },
+      );
+    },
   },
   {
     /*
@@ -562,7 +614,7 @@ const SENSITIVE_TEXT_HINT_REGEX: RegExp = new RegExp(
     "ouca_",
     "/bot[0-9]{5,}:",
     "-----BEGIN",
-    "://",
+    "://[^\\s/@]+@",
   ].join("|"),
   "i",
 );

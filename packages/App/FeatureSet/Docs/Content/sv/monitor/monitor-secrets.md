@@ -33,7 +33,7 @@ Sonden som kör kontrollen tar emot värdet, så en monitor som använder en hem
 ### Lägg till en hemlighet
 
 :::steps
-1. Gå till **Monitorer → Inställningar → Hemligheter** och klicka på **Skapa Monitorhemlighet**.
+1. Gå till **Monitorer → Inställningar → Utgående monitorhemligheter** och klicka på **Skapa Monitorhemlighet**.
 2. Ange ett **Namn** och **Värde för hemlighet**. Namnet är det du hänvisar till, till exempel `ApiKey`. Det får bara innehålla bokstäver, siffror, bindestreck (`-`) och understreck (`_`), och två hemligheter i ett projekt kan inte ha samma namn. För en webbplats inställningsnyckel för tvåfaktorsautentisering väljer du först **Engångskod (TOTP)** (se [Logga in med en engångskod](#logga-in-med-en-engångskod)).
 3. Välj i steget **Åtkomst** vilka monitorer som får använda den (se nästa avsnitt) och klicka sedan på **Skapa Monitorhemlighet**.
 :::
@@ -101,7 +101,7 @@ När du testar en monitor innan du sparar den fylls bara hemligheter i som är t
 Vissa webbplatser ber om en kod från en autentiseringsapp när du loggar in. En hemlighet av typen **Engångskod (TOTP)** innehåller webbplatsens inställningsnyckel, så att en monitor kan logga in på samma sätt som du: överallt där monitorn använder hemligheten genererar sonden den aktuella koden utifrån sin egen klocka, i det ögonblick kontrollen behöver den. Inställningsnyckeln sparas krypterad och visas aldrig igen, precis som alla andra hemliga värden, och den skrivs aldrig in i monitorn.
 
 1. Aktivera tvåfaktorsautentisering för det konto som monitorn loggar in med. Där webbplatsen visar en QR-kod ber du i stället om att få ange nyckeln manuellt och kopierar inställningsnyckeln eller länken `otpauth://`.
-2. Gå till **Monitorer → Inställningar → Hemligheter**, klicka på **Skapa Monitorhemlighet**, välj **Engångskod (TOTP)** och klistra in nyckeln eller länken i **Inställningsnyckel**.
+2. Gå till **Monitorer → Inställningar → Utgående monitorhemligheter**, klicka på **Skapa Monitorhemlighet**, välj **Engångskod (TOTP)** och klistra in nyckeln eller länken i **Inställningsnyckel**.
 3. Kontrollera att **Aktuell kod** under fältet stämmer med koden som din autentiseringsapp visar nu, och välj sedan i steget **Åtkomst** vilka monitorer som får använda hemligheten, som för alla hemligheter.
 
 | Det du klistrar in | Koderna som monitorn genererar |

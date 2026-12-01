@@ -462,7 +462,9 @@ describe("a provider whose Model Name is blank", () => {
 
     await complete(server({ apiKey: API_KEY }), { maxTokens: 100 });
 
-    expect(requestOf(chat).data!["max_completion_tokens"]).toBe(100);
+    expect(requestOf(chat).data!["max_completion_tokens"]).toBe(
+      100 + LLMService.THINKING_ROOM_TOKENS,
+    );
     expect(requestOf(chat).data!["max_tokens"]).toBeUndefined();
   });
 });

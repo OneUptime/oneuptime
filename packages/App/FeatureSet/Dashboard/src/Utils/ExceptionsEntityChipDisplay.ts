@@ -17,7 +17,7 @@ import {
   getTelemetryEntityChipMarks,
   getTelemetryEntityTypeLabel,
   withTelemetryEntityChipMarks,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import { getAttributeDisplayName } from "../Components/Logs/LogsAttributeFilterChips";
 import {
   LockedEntityKeyDisplayMap,

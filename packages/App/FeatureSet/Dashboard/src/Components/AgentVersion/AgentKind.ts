@@ -94,6 +94,10 @@ export enum AgentKind {
    * host (its AI agent page).
    */
   ResourceAiAgent = "resource-ai-agent",
+  // agents/InfrastructureAgent: a legacy Server / VM monitor.
+  InfrastructureAgent = "infrastructure-agent",
+  // agents/AndroidAgent: an Android device under Hosts.
+  AndroidAgent = "android-agent",
 }
 
 export enum AgentLatestVersionSource {
@@ -166,11 +170,12 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * left Unspecified rather than called an Error (#10972); each log line's
  * level stored as OneUptime's ingest stores its word, the levels of more
  * programs read, and log operators of your own, checked before the agent
- * starts (#11228, #11226, #11225).
+ * starts (#11228, #11226, #11225); 0.165.2, memory_limiter check_interval
+ * 1s, send_batch_max_size 4096, and bounded exporter compression/retry/queue.
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.1";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.2";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
@@ -181,12 +186,14 @@ export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.1";
  * long transactions, lock waits); 0.161.2, the MySQL config's own readings of
  * Galera. Then collector 0.165.0 started it again at the collector's, and
  * the files changed on it once more - 0.165.1, the compose file passing
- * Data Observability's seven settings to the AI agent (#11251). So an agent
+ * Data Observability's seven settings to the AI agent (#11251); 0.165.2,
+ * memory_limiter check_interval 1s, send_batch_max_size 4096, and bounded
+ * exporter compression/retry/queue. So an agent
  * still running the old files reports its older number and is told to
  * upgrade. AgentKind.test.ts and AgentFilesVersion.test.ts fail when the
  * agent's files move on without this.
  */
-export const DATABASE_AGENT_VERSION: string = "0.165.1";
+export const DATABASE_AGENT_VERSION: string = "0.165.2";
 
 // The collector the Database agent runs: the image its docker-compose.yml pins.
 export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
@@ -221,11 +228,13 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * ovn-controller are running, each RabbitMQ queue, and Geneve's interfaces and no others -
  * so an agent still running the old files reports what it reported and is told to upgrade.
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.165.0";
+export const OPENSTACK_AGENT_VERSION: string = "0.165.1";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
 export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 export const CEPH_AGENT_VERSION: string = "0.165.0";
-export const VMWARE_AGENT_VERSION: string = "0.165.0";
+export const VMWARE_AGENT_VERSION: string = "0.165.1";
+// The collector the VMware agent runs: the image its docker-compose.yml pins.
+export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 /*
  * The version the Storage Array agent reports. Its files changed on
  * collector 0.165.0 - 0.165.1, NetApp ONTAP read through Harvest (#11189),
@@ -325,7 +334,7 @@ export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
     name: "OneUptime VMware Agent",
     latestVersionSource: AgentLatestVersionSource.PinnedCollector,
     pinnedVersion: VMWARE_AGENT_VERSION,
-    collectorVersion: VMWARE_AGENT_VERSION,
+    collectorVersion: VMWARE_AGENT_COLLECTOR_VERSION,
   },
   [AgentKind.StorageArrayAgent]: {
     name: "OneUptime Storage Array Agent",
@@ -375,6 +384,23 @@ export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
    */
   [AgentKind.ResourceAiAgent]: {
     name: "OneUptime AI Agent",
+    latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
+  },
+  /*
+   * agents/InfrastructureAgent: released with OneUptime via GoReleaser and
+   * package managers (apt, dnf, Homebrew, winget, MSI).
+   */
+  [AgentKind.InfrastructureAgent]: {
+    name: "OneUptime Infrastructure Agent",
+    latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
+  },
+  /*
+   * agents/AndroidAgent: released with OneUptime as oneuptime-android-agent.apk
+   * and via Managed Google Play; stamps the OneUptime release version into
+   * oneuptime.agent.version.
+   */
+  [AgentKind.AndroidAgent]: {
+    name: "OneUptime Android Agent",
     latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
   },
 };

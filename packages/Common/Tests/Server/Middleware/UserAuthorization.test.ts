@@ -18,10 +18,10 @@ import Response from "../../../Server/Utils/Response";
 import Dictionary from "../../../Types/Dictionary";
 import Email from "../../../Types/Email";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import ProjectGoneException from "../../../Types/Exception/ProjectGoneException";
 import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticatedException";
 import SsoAuthorizationException from "../../../Types/Exception/SsoAuthorizationException";
 import TenantNotFoundException from "../../../Types/Exception/TenantNotFoundException";
-import HashedString from "../../../Types/HashedString";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import JsonWebTokenPurpose from "../../../Types/JsonWebTokenPurpose";
@@ -355,7 +355,9 @@ describe("UserMiddleware", () => {
         "getAccessTokenFromExpressRequest",
       ).mockReturnValue(mockedAccessToken);
       getJestSpyOn(JSONWebToken, "decode").mockReturnValue(jwtTokenData);
-      getJestSpyOn(HashedString, "hashValue").mockResolvedValue(hashValue);
+      getJestSpyOn(UserPermissionUtil, "computeSha256Hex").mockReturnValue(
+        hashValue,
+      );
       getJestSpyOn(TeamMemberService, "getTeamIdsForUser").mockResolvedValue(
         [],
       );
@@ -830,7 +832,7 @@ describe("UserMiddleware", () => {
 
     test("should throw 'Invalid tenantId' error, when project is not found for the tenantId", async () => {
       spyGetRequireSsoForLogin.mockRejectedValueOnce(
-        new BadDataException("Project not found"),
+        new ProjectGoneException(ObjectID.generate().toString()),
       );
 
       await expect(
@@ -1036,14 +1038,14 @@ describe("UserMiddleware", () => {
       expect(spyGetProjectRequireSsoForLogin).not.toBeCalled();
     });
 
-    test("should return default tenant access permission, when project for a projectId is found, sso is required for login, but sso token does not exist for that projectId", async () => {
+    test("should return the SSO marker alone, when project for a projectId is found, sso is required for login, but sso token does not exist for that projectId (#11653)", async () => {
       spyIsSsoSatisfiedForProject.mockResolvedValueOnce(false);
       spyGetProjectRequireSsoForLogin.mockResolvedValueOnce(true);
 
       const spyGetDefaultUserTenantAccessPermission: jest.SpyInstance =
         getJestSpyOn(
           UserPermissionUtil,
-          "getDefaultUserTenantAccessPermission",
+          "getSsoSignInAwaitedTenantAccessPermission",
         ).mockReturnValueOnce(mockedUserTenantAccessPermission);
 
       const result: Dictionary<UserTenantAccessPermission> | null =
@@ -1114,7 +1116,7 @@ describe("UserMiddleware", () => {
 
     test("should leave a project out, when project for a projectId is not found, even when a project level permission is still held for the projectId", async () => {
       spyGetProjectRequireSsoForLogin.mockRejectedValueOnce(
-        new BadDataException("Project not found"),
+        new ProjectGoneException(ObjectID.generate().toString()),
       );
 
       // What a permission cache could still hold for a project deleted since.
@@ -1140,7 +1142,7 @@ describe("UserMiddleware", () => {
 
     test("should return null, when project for a projectId is not found, and project level permission does not exist for the projectId", async () => {
       spyGetProjectRequireSsoForLogin.mockRejectedValueOnce(
-        new BadDataException("Project not found"),
+        new ProjectGoneException(ObjectID.generate().toString()),
       );
 
       const spyGetUserTenantAccessPermission: jest.SpyInstance = getJestSpyOn(

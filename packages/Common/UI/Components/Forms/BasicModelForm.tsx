@@ -42,6 +42,7 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   name?: string | undefined;
   steps?: undefined | Array<FormStep<TBaseModel>>;
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
+  onDirtyChange?: undefined | ((isDirty: boolean) => void);
   onFormStepChange?: undefined | ((stepId: string) => void);
   title?: undefined | string;
   description?: undefined | string;
@@ -153,6 +154,7 @@ const BasicModelForm: <TBaseModel extends BaseModel>(
       error={props.error}
       whatFailed={props.whatFailed}
       onIsLastFormStep={props.onIsLastFormStep}
+      onDirtyChange={props.onDirtyChange}
       hideSubmitButton={props.hideSubmitButton}
       ref={props.formRef}
       summary={props.summary}

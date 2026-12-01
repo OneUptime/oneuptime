@@ -5,6 +5,7 @@ import { DATA_SECURITY_ACTIONS_RUN_OUTSIDE_CHAT } from "../../../Types/AI/AIData
 import { getToolProducts } from "../../../Server/Utils/AI/Toolbox/ToolProducts";
 import {
   PRODUCT_OF_AI_RESOURCE_TYPE,
+  PRODUCT_OF_FORM_TARGET_TYPE,
   PRODUCT_OF_WORKSPACE_CHANNEL_RECORD_TYPE,
 } from "../../../Server/Utils/ServerProducts/ProductsOfRequest";
 import { describe, expect, jest, test } from "@jest/globals";
@@ -180,6 +181,8 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       "`${new this.entityType().getCrudApiPath()?.toString()}/oidc/:statusPageId`":
         PUBLIC_PAGE,
       "`${new this.entityType() .getCrudApiPath() ?.toString()}/resources/:statusPageId`":
+        PUBLIC_PAGE,
+      "`${new this.entityType() .getCrudApiPath() ?.toString()}/resources/:statusPageId/:subscriberId/:token`":
         PUBLIC_PAGE,
       "`${new this.entityType() .getCrudApiPath() ?.toString()}/uptime/:statusPageId`":
         PUBLIC_PAGE,
@@ -1061,7 +1064,16 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       "`${new this.entityType() .getCrudApiPath() ?.toString()}/public/:shareKey/submit`":
         PUBLIC_PAGE,
       "`${crudApiPath}${FORM_CUSTOM_DOMAIN_SUBMIT_ROUTE}`": PUBLIC_PAGE,
+      // A form's follow-ups, on its link and its own domain alike.
+      "`${variant.prefix}${FORM_FOLLOW_UP_ROUTE}`": PUBLIC_PAGE,
+      "`${variant.prefix}${FORM_FOLLOW_UP_REPLY_ROUTE}`": PUBLIC_PAGE,
+      "`${variant.prefix}${FORM_FOLLOW_UP_ADD_PERSON_ROUTE}`": PUBLIC_PAGE,
+      "`${variant.prefix}${FORM_FOLLOW_UP_STOP_ROUTE}`": PUBLIC_PAGE,
     },
+  },
+  "packages/Common/Server/API/FormFollowUpRecordAPI.ts": {
+    products: [ProductKey.Forms, ...Object.values(PRODUCT_OF_FORM_TARGET_TYPE)],
+    leftAlone: {},
   },
   "packages/App/FeatureSet/Notification/API/SubscriberNotificationPreview.ts": {
     products: [ProductKey.StatusPages],
@@ -1210,6 +1222,12 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
     products: [ProductKey.Inventory],
     leftAlone: {
       '"/inventory-item/overview"': READ,
+    },
+  },
+  "packages/App/FeatureSet/BaseAPI/API/InventoryPlacementOptions.ts": {
+    products: [ProductKey.Inventory],
+    leftAlone: {
+      INVENTORY_PLACEMENT_OPTIONS_ROUTE: READ,
     },
   },
   "packages/App/FeatureSet/BaseAPI/API/MessageQueueTopology.ts": {
@@ -1511,7 +1529,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackChecks.ts": 2,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackCollection.ts": 3,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/PacketCapture.ts": 3,
-        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts": 6,
+        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts": 7,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Register.ts": 1,
         // Its SNMP trap receiver's report, for its devices' SNMPv3 users (#11005).
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/SnmpTrapReceiver.ts": 1,
@@ -1565,7 +1583,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
     ...decided(
       "Telemetry's queries, as POSTs for their bodies - attributes, histograms, facets, analytics, session counts, an export, a flame graph, a replay's manifest and chunks, and which addresses a log, trace or exception search matched by the token an IP Address rule hashed them to (#10418), which reads the project's scrub rules and no record: they only read. A replay's heartbeat is the audit of a person watching it, which a read keeps, as the server.",
       {
-        "packages/Common/Server/API/TelemetryAPI.ts": 75,
+        "packages/Common/Server/API/TelemetryAPI.ts": 76,
       },
     ),
     ...decided(
@@ -1599,6 +1617,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/AffectedResourceSearchAPI.ts": 1,
         "packages/Common/Server/API/AIReadinessAPI.ts": 1,
         "packages/Common/Server/API/AIDailyUsageAPI.ts": 1,
+        "packages/Common/Server/API/DashboardHeaderCountsAPI.ts": 1,
         "packages/App/FeatureSet/BaseAPI/API/ReceivingGaps.ts": 1,
       },
     ),
@@ -1898,6 +1917,10 @@ const productsOfRefusal: (
       "ProductsOfRequest.workspaceChannelRecord": Object.values(
         PRODUCT_OF_WORKSPACE_CHANNEL_RECORD_TYPE,
       ),
+      "ProductsOfRequest.formFollowUpRecord": [
+        ProductKey.Forms,
+        ...Object.values(PRODUCT_OF_FORM_TARGET_TYPE),
+      ],
       "ProductsOfRequest.aiResource": Object.values(
         PRODUCT_OF_AI_RESOURCE_TYPE,
       ),
@@ -2131,17 +2154,22 @@ describe("what the decisions stand on", () => {
    * changes what the route refuses while a product is off, so it is a
    * decision written here.
    */
-  test("the setup actions' route names Monitors, Services, On-Call and Status Pages, and its people and How to Reach Me no product", () => {
+  test("the setup actions' route names Monitors, Services, SLOs, On-Call and Status Pages, and its people, How to Reach Me and setup health fix no product", () => {
     expect([...SETUP_ACTION_PRODUCTS].sort()).toEqual(
       [
         ProductKey.Monitors,
         ProductKey.Services,
+        ProductKey.Slos,
         ProductKey.OnCall,
         ProductKey.StatusPages,
       ].sort(),
     );
 
-    for (const action of ["invite_people", "set_how_to_reach_me"]) {
+    for (const action of [
+      "apply_setup_health_fix",
+      "invite_people",
+      "set_how_to_reach_me",
+    ]) {
       expect(SETUP_ACTIONS_RUN_OUTSIDE_CHAT).toContain(action);
       expect([action, getToolProducts(action)]).toEqual([action, []]);
     }

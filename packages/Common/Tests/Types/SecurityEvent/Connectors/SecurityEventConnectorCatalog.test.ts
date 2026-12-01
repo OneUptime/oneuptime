@@ -45,6 +45,8 @@ const KNOWN_FIELD_TYPES: Array<string> = [
   "toggle",
   "dropdown",
   "json",
+  // A certificate or a private key, pasted whole (#11517).
+  "pem",
 ];
 
 // One or more lowercase words: the record name sits mid-sentence.
@@ -218,28 +220,31 @@ describe.each(DEFINITION_CASES)(
       }
     });
 
-    test("secret fields are passwords or JSON documents, and no config field is either", () => {
+    test("secret fields are passwords, JSON or PEM documents, and no config field is any of them", () => {
       /*
        * "json" is a secret too: a service-account key pasted into a code
-       * editor. A config field of either type would be readable back from
+       * editor. So is "pem" (#11517): a CA certificate, or a client
+       * certificate with its private key, kept with the connection's other
+       * secrets. A config field of any of them would be readable back from
        * the API, which is the one thing a credential must never be.
        */
       for (const field of definition.secretFields) {
-        expect({ key: field.key, secretType: ["password", "json"] }).toEqual({
+        expect({
+          key: field.key,
+          secretType: ["password", "json", "pem"],
+        }).toEqual({
           key: field.key,
           secretType: expect.arrayContaining([field.type]),
         });
       }
 
       for (const field of definition.configFields) {
-        expect({ key: field.key, type: field.type }).not.toEqual({
-          key: field.key,
-          type: "password",
-        });
-        expect({ key: field.key, type: field.type }).not.toEqual({
-          key: field.key,
-          type: "json",
-        });
+        for (const secretType of ["password", "json", "pem"]) {
+          expect({ key: field.key, type: field.type }).not.toEqual({
+            key: field.key,
+            type: secretType,
+          });
+        }
       }
     });
 
@@ -256,6 +261,29 @@ describe.each(DEFINITION_CASES)(
         SecurityEventConnectorProvider.SplunkEnterpriseSecurity
       ) {
         expect(definition.secretFields.length).toBeGreaterThanOrEqual(2);
+        return;
+      }
+
+      /*
+       * CrowdSec sends its alerts with the project's ingestion key (#11158):
+       * its machine password is only needed to block through its Local
+       * API, and its connector's validateSettings asks for it then, with
+       * the URL and the machine ID - or, for a machine that signs in with
+       * a certificate, the client certificate and its key, beside the CA
+       * certificate of a Local API the organization's own CA signed
+       * (#11517).
+       */
+      if (definition.provider === SecurityEventConnectorProvider.CrowdSec) {
+        expect(
+          definition.secretFields.map((field: ConnectorField): string => {
+            return `${field.key}:${field.type}:${field.required}`;
+          }),
+        ).toEqual([
+          "password:password:false",
+          "caCertificate:pem:false",
+          "clientCertificate:pem:false",
+          "clientKey:pem:false",
+        ]);
         return;
       }
 

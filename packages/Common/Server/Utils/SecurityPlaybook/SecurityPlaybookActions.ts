@@ -105,6 +105,8 @@ import TeamMemberService from "../../Services/TeamMemberService";
 import TeamService from "../../Services/TeamService";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
+  getBestIndicatorByMatchedValue,
+  getIndicatorMatchedValue,
 } from "../../Services/ThreatIntelIndicatorService";
 import WebhookService from "../../Services/WebhookService";
 import WorkflowService from "../../Services/WorkflowService";
@@ -666,20 +668,10 @@ export default class SecurityPlaybookActions {
       );
     }
 
-    // The most confident indicator for each value.
-    const best: Map<string, ActiveIndicator> = new Map();
-
-    for (const indicator of indicators) {
-      const known: ActiveIndicator | undefined = best.get(
-        indicator.indicatorValue,
-      );
-
-      if (!known || indicator.confidence > known.confidence) {
-        best.set(indicator.indicatorValue, indicator);
-      }
-    }
-
-    const matches: Array<ActiveIndicator> = Array.from(best.values());
+    // The most confident indicator for each value: an address's, or a range's that holds it.
+    const matches: Array<ActiveIndicator> = Array.from(
+      getBestIndicatorByMatchedValue(indicators).values(),
+    );
 
     let priorityNote: MarkdownText = FeedMarkdown.empty();
 
@@ -708,7 +700,7 @@ export default class SecurityPlaybookActions {
     return succeeded(
       mdText`${String(matches.length)} entit${matches.length === 1 ? "y is" : "ies are"} known-bad in threat intel: ${FeedMarkdown.join(
         matches.slice(0, 10).map((match: ActiveIndicator): MarkdownText => {
-          return FeedMarkdown.code(match.indicatorValue);
+          return FeedMarkdown.code(getIndicatorMatchedValue(match));
         }),
       )}.${priorityNote}`,
       {
@@ -717,7 +709,14 @@ export default class SecurityPlaybookActions {
         feedEventType: SecurityCaseFeedEventType.ThreatIntel,
         detailsInMarkdown: FeedMarkdown.bulletList(
           matches.map((match: ActiveIndicator): MarkdownText => {
-            return mdText`${FeedMarkdown.code(match.indicatorValue)}: ${match.indicatorName || match.indicatorType || "indicator"}, feed **${match.feedName}**, confidence ${String(match.confidence)}`;
+            const matchedValue: string = getIndicatorMatchedValue(match);
+
+            // An address a range holds says which range it is in.
+            return mdText`${FeedMarkdown.code(matchedValue)}${
+              matchedValue === match.indicatorValue
+                ? FeedMarkdown.empty()
+                : mdText` (in ${FeedMarkdown.code(match.indicatorValue)})`
+            }: ${match.indicatorName || match.indicatorType || "indicator"}, feed **${match.feedName}**, confidence ${String(match.confidence)}`;
           }),
         ),
       },

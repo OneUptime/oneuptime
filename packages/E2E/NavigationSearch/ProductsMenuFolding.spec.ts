@@ -1,4 +1,5 @@
 import { expect, Locator, Page, test } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The products menu opens on the essentials instead of every product.
@@ -36,8 +37,7 @@ const FOLDED_SECTIONS: Array<string> = [
   "Observability",
   // Security Events and Data Security, a section of their own since #5592.
   "Security",
-  "AI",
-  "Code",
+  "AI & Code",
   "Resources",
   "Infrastructure",
   // Cloud, App Platforms and Serverless: what a cloud runs for you.
@@ -274,11 +274,18 @@ test.describe("the desktop products menu", () => {
       const line: Locator = sectionLine(page, section);
       // No icon: the chevron is the row's only glyph.
       await expect(line.locator("svg")).toHaveCount(1);
+      const [lineBox, nameBox, productsBox, countBox] = (await boxesInOneFrame([
+        line,
+        sectionToggle(page, section),
+        sectionProducts(page, section),
+        sectionCount(page, section),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
+
       rows.push({
-        line: await boxOf(line),
-        name: await boxOf(sectionToggle(page, section)),
-        products: await boxOf(sectionProducts(page, section)),
-        count: await boxOf(sectionCount(page, section)),
+        line: lineBox,
+        name: nameBox,
+        products: productsBox,
+        count: countBox,
       });
     }
 
@@ -325,8 +332,10 @@ test.describe("the desktop products menu", () => {
      */
     const essentialsLine: Locator = sectionLine(page, "Essentials");
     await expect(essentialsLine.locator("svg")).toHaveCount(1);
-    const essentialsName: Box = await boxOf(sectionToggle(page, "Essentials"));
-    const essentialsCount: Box = await boxOf(sectionCount(page, "Essentials"));
+    const [essentialsName, essentialsCount] = (await boxesInOneFrame([
+      sectionToggle(page, "Essentials"),
+      sectionCount(page, "Essentials"),
+    ])) as [FrameBox, FrameBox];
     await expect(sectionProducts(page, "Essentials")).toHaveCount(0);
     expect(Math.round(essentialsName.x)).toBe(Math.round(first.name.x));
     expect(Math.round(essentialsCount.x + essentialsCount.width)).toBe(
@@ -378,8 +387,10 @@ test.describe("the desktop products menu", () => {
         section,
         Math.round(essentialsName.x),
       ]);
-      const products: Box = await boxOf(sectionProducts(page, section));
-      const count: Box = await boxOf(sectionCount(page, section));
+      const [products, count] = (await boxesInOneFrame([
+        sectionProducts(page, section),
+        sectionCount(page, section),
+      ])) as [FrameBox, FrameBox];
 
       // Under the name, starting where it starts, and one line each.
       expect(products.y).toBeGreaterThanOrEqual(name.y + name.height - 1);
@@ -409,9 +420,11 @@ test.describe("the desktop products menu", () => {
     });
     await expect(inventory).toBeVisible();
 
-    const row: Box = await boxOf(sectionLine(page, "Resources"));
-    const card: Box = await boxOf(inventory);
-    const next: Box = await boxOf(sectionLine(page, "Infrastructure"));
+    const [row, card, next] = (await boxesInOneFrame([
+      sectionLine(page, "Resources"),
+      inventory,
+      sectionLine(page, "Infrastructure"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(card.y).toBeGreaterThanOrEqual(row.y + row.height);
     expect(card.y + card.height).toBeLessThanOrEqual(next.y);
     // The open row keeps its count; its chevron turns down.
@@ -427,9 +440,11 @@ test.describe("the desktop products menu", () => {
     const list: Locator = sectionLine(page, "Essentials").locator(
       "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' divide-y ')][1]",
     );
-    const listBox: Box = await boxOf(list);
-    const row: Box = await boxOf(sectionLine(page, "Essentials"));
-    const next: Box = await boxOf(sectionLine(page, "Observability"));
+    const [listBox, row, next] = (await boxesInOneFrame([
+      list,
+      sectionLine(page, "Essentials"),
+      sectionLine(page, "Observability"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     for (const title of ESSENTIALS) {
       const card: Locator = list.getByRole("option", {
@@ -580,14 +595,14 @@ test.describe("the desktop products menu", () => {
   }: {
     page: Page;
   }) => {
-    await sectionToggle(page, "Code").click();
+    await sectionToggle(page, "AI & Code").click();
     await sectionToggle(page, "Settings").click();
     await sectionToggle(page, "Settings").click();
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
 
     await openMenuAt(page, "/home");
 
-    await expect(sectionToggle(page, "Code")).toHaveAttribute(
+    await expect(sectionToggle(page, "AI & Code")).toHaveAttribute(
       "aria-expanded",
       "true",
     );
@@ -595,8 +610,8 @@ test.describe("the desktop products menu", () => {
       "aria-expanded",
       "false",
     );
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
-    // Code's one product: its repositories, their tasks and asking AI.
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
+    // Code sits in AI & Code: its repositories, their tasks and asking AI.
     await expect(page.getByRole("option").last()).toContainText("Code");
     await expect(page.getByRole("option").last()).not.toContainText("Tasks");
   });
@@ -681,13 +696,13 @@ test.describe("the desktop products menu", () => {
     await page.evaluate((key: string) => {
       window.localStorage.setItem(
         key,
-        JSON.stringify({ Essentials: false, Code: true }),
+        JSON.stringify({ Essentials: false, "AI & Code": true }),
       );
     }, FOLDS_STORAGE_KEY);
 
     await openMenuAt(page, "/home");
 
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
     for (const [index, title] of ESSENTIALS.entries()) {
       await expect(page.getByRole("option").nth(index)).toContainText(title);
     }
@@ -695,7 +710,7 @@ test.describe("the desktop products menu", () => {
       "aria-expanded",
       "true",
     );
-    await expect(sectionToggle(page, "Code")).toHaveAttribute(
+    await expect(sectionToggle(page, "AI & Code")).toHaveAttribute(
       "aria-expanded",
       "true",
     );
@@ -802,11 +817,11 @@ test("on a phone, the menu toggle lists the essentials and folds the other secti
         .locator("svg"),
     ).toHaveCount(0);
   }
-  const essentialsName: Box = await boxOf(essentials);
-  const name: Box = await boxOf(infrastructure);
-  const products: Box = await boxOf(
+  const [essentialsName, name, products] = (await boxesInOneFrame([
+    essentials,
+    infrastructure,
     navbar.getByText(/^Hosts, Kubernetes, Docker/),
-  );
+  ])) as [FrameBox, FrameBox, FrameBox];
   expect(Math.round(name.x)).toBe(Math.round(homeIcon.x));
   expect(Math.round(essentialsName.x)).toBe(Math.round(homeIcon.x));
   expect(products.y).toBeGreaterThanOrEqual(name.y + name.height - 1);

@@ -48,54 +48,60 @@ import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/Tel
 const BACKLOG_BY_QUEUE: Record<string, number> = {
   [QueueName.Worker]: 5,
   [QueueName.Workflow]: 7,
-  [QueueName.Telemetry]: 11,
+  [QueueName.MonitorIngest]: 8,
+  [QueueName.TelemetryMonitorEvaluation]: 3,
+  [QueueName.Telemetry]: 700_000,
+  [QueueName.SessionReplay]: 400,
   [QueueName.Runbook]: 2,
   [QueueName.AIInvestigation]: 3,
 };
 
-// The Telemetry queue's bulk telemetry: its prioritized set.
-const TELEMETRY_BULK: number = 700_000;
+// Monitoring + non-telemetry queues: 5 + 7 + 8 + 3 + 2 + 3 = 28.
+const NON_BULK_TOTAL: number = 28;
+// Bulk telemetry + session replay queues excluded when ClickHouse pushes back.
+const BULK_TOTAL: number = 700_400;
 
 beforeEach(() => {
   jest.restoreAllMocks();
   getQueueBacklogSizeMock.mockReset();
   getQueueSizeMock.mockReset();
-  getQueueBacklogSizeMock.mockImplementation(
-    async (queueName: unknown, options?: unknown) => {
-      const withoutPrioritized: boolean =
-        (options as { withoutPrioritized?: boolean } | undefined)
-          ?.withoutPrioritized === true;
-
-      return (
-        (BACKLOG_BY_QUEUE[queueName as string] ?? 0) +
-        (queueName === QueueName.Telemetry && !withoutPrioritized
-          ? TELEMETRY_BULK
-          : 0)
-      );
-    },
-  );
+  getQueueBacklogSizeMock.mockImplementation(async (queueName: unknown) => {
+    return BACKLOG_BY_QUEUE[queueName as string] ?? 0;
+  });
   jest.spyOn(TelemetryInsertBackpressure, "isActive").mockResolvedValue(false);
 });
 
 describe("AppQueueService.getQueueBacklogSize", () => {
-  test("sums the backlog of all five drained queues", async () => {
+  test("sums the backlog of all drained queues including isolated monitor and session replay queues", async () => {
     await expect(AppQueueService.getQueueBacklogSize()).resolves.toBe(
-      28 + TELEMETRY_BULK,
+      NON_BULK_TOTAL + BULK_TOTAL,
     );
   });
 
   /*
    * 2026-11-27: KEDA scaled the workers from 10 to 139 on the backlog of
    * metrics ClickHouse was refusing, each new worker adding inserts. While
-   * a writer marks ClickHouse as pushing back, that backlog is left out.
+   * a writer marks ClickHouse as pushing back, bulk Telemetry and SessionReplay
+   * queues are left out while MonitorIngest and TelemetryMonitorEvaluation stay counted.
    */
-  test("leaves the bulk telemetry out while ClickHouse is pushing back, and counts the rest", async () => {
+  test("leaves bulk Telemetry and SessionReplay out while ClickHouse is pushing back, and counts the rest", async () => {
     jest.spyOn(TelemetryInsertBackpressure, "isActive").mockResolvedValue(true);
 
-    await expect(AppQueueService.getQueueBacklogSize()).resolves.toBe(28);
-    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(QueueName.Telemetry, {
-      withoutPrioritized: true,
-    });
+    await expect(AppQueueService.getQueueBacklogSize()).resolves.toBe(
+      NON_BULK_TOTAL,
+    );
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.MonitorIngest,
+    );
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.TelemetryMonitorEvaluation,
+    );
+    expect(getQueueBacklogSizeMock).not.toHaveBeenCalledWith(
+      QueueName.Telemetry,
+    );
+    expect(getQueueBacklogSizeMock).not.toHaveBeenCalledWith(
+      QueueName.SessionReplay,
+    );
   });
 
   test("reads every queue exactly once, via the backlog-only counter", async () => {
@@ -111,6 +117,9 @@ describe("AppQueueService.getQueueBacklogSize", () => {
         QueueName.Worker,
         QueueName.Workflow,
         QueueName.Telemetry,
+        QueueName.MonitorIngest,
+        QueueName.TelemetryMonitorEvaluation,
+        QueueName.SessionReplay,
         QueueName.Runbook,
         QueueName.AIInvestigation,
       ].sort(),
@@ -122,39 +131,54 @@ describe("AppQueueService.getQueueBacklogSize", () => {
 });
 
 describe("WorkerQueueService.getQueueBacklogSize", () => {
-  test("sums the backlog of all five drained queues", async () => {
+  test("sums the backlog of all drained queues", async () => {
     await expect(WorkerQueueService.getQueueBacklogSize()).resolves.toBe(
-      28 + TELEMETRY_BULK,
+      NON_BULK_TOTAL + BULK_TOTAL,
     );
   });
 
-  test("leaves the bulk telemetry out while ClickHouse is pushing back, and counts the rest", async () => {
+  test("leaves bulk Telemetry and SessionReplay out while ClickHouse is pushing back, and counts the rest", async () => {
     jest.spyOn(TelemetryInsertBackpressure, "isActive").mockResolvedValue(true);
 
-    await expect(WorkerQueueService.getQueueBacklogSize()).resolves.toBe(28);
+    await expect(WorkerQueueService.getQueueBacklogSize()).resolves.toBe(
+      NON_BULK_TOTAL,
+    );
   });
 
   test("never consults the active-inclusive queue size", async () => {
     await WorkerQueueService.getQueueBacklogSize();
     expect(getQueueSizeMock).not.toHaveBeenCalled();
-    expect(getQueueBacklogSizeMock).toHaveBeenCalledTimes(5);
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledTimes(10);
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.WorkerCritical,
+    );
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.WorkerNotifications,
+    );
   });
 });
 
 describe("TelemetryQueueService.getQueueBacklogSize", () => {
-  test("reports the Telemetry queue backlog only, never the active-inclusive size", async () => {
+  test("aggregates all four telemetry and monitoring queues, never the active-inclusive size", async () => {
     await expect(TelemetryQueueService.getQueueBacklogSize()).resolves.toBe(
-      11 + TELEMETRY_BULK,
+      11 + BULK_TOTAL,
     );
 
-    expect(getQueueBacklogSizeMock).toHaveBeenCalledTimes(1);
-    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(QueueName.Telemetry, {
-      withoutPrioritized: false,
-    });
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledTimes(4);
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.MonitorIngest,
+    );
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.TelemetryMonitorEvaluation,
+    );
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(QueueName.Telemetry);
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.SessionReplay,
+    );
     expect(getQueueSizeMock).not.toHaveBeenCalled();
   });
 
-  test("leaves the bulk telemetry out while ClickHouse is pushing back", async () => {
+  test("leaves bulk Telemetry and SessionReplay out while ClickHouse is pushing back", async () => {
     jest.spyOn(TelemetryInsertBackpressure, "isActive").mockResolvedValue(true);
 
     await expect(TelemetryQueueService.getQueueBacklogSize()).resolves.toBe(11);

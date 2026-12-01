@@ -47,7 +47,8 @@ import {
  * and "Collect With a Probe" picks a connection whose last read saw the
  * pool (the server checks the same). Start the new source before leaving
  * the old one, so nothing is missed - and stop the agent once a probe reads
- * the pool, or every metric arrives twice.
+ * the pool: OneUptime leaves out what it still sends for the pool, and says
+ * so on the pool's feed once a day (#11317).
  */
 
 export interface ComponentProps {
@@ -270,7 +271,7 @@ const XcpNgPoolDataCollectionCard: FunctionComponent<ComponentProps> = (
       {isPicking ? (
         <Modal
           title="Collect With a Probe"
-          description="Pick the connection to read this pool. Once its first read shows here, stop the XCP-ng Agent if nothing else needs it, or every metric arrives twice."
+          description="Pick the connection to read this pool. Once it does, the XCP-ng Agent's data for this pool is left out: stop the agent if nothing else needs it."
           modalWidth={ModalWidth.Medium}
           submitButtonText="Collect With a Probe"
           disableSubmitButton={!pickedId || isSaving}

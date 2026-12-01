@@ -133,6 +133,15 @@ export default class StatusPageEmailLogo {
     return parsed.href === expected.href ? new ObjectID(statusPageId) : null;
   }
 
+  /**
+   * The relative API route path that serves a status page's logo image.
+   * Kept here alongside getLogoAddress so StatusPageEmailLogo remains the
+   * single place constructing `/logo/<page>` addresses.
+   */
+  public static getLogoRoutePath(statusPageId: string): string {
+    return `${StatusPageApiRoute.toString()}/logo/${statusPageId}`;
+  }
+
   // The address of a page's logo on its logo route.
   private static getLogoAddress(data: {
     statusPageId: string;

@@ -274,6 +274,7 @@ describe("IncomingCallPolicyService.findOwners", () => {
       email: true,
       name: true,
       timezone: true,
+      clockFormat: true,
     });
     expect(owners[0]!.email!.toString()).toBe(`${ALICE.toString()}@acme.test`);
     expect(owners[0]!.timezone).toBe(Timezone.EuropeLondon);

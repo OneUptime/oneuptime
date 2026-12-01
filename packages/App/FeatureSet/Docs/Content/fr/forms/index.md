@@ -8,6 +8,7 @@ Utilisez un formulaire quand les personnes qui remarquent un problème, ou qui o
 - [Créer votre premier formulaire](#créer-votre-premier-formulaire): D'un formulaire vide à un lien que vous pouvez partager.
 - [Créer un formulaire](/docs/forms/building): Questions, types de réponse, questions masquées, modèles et image de marque.
 - [Ce que crée une soumission](/docs/forms/on-submit): Comment les réponses et les paramètres deviennent un incident ou un événement de maintenance.
+- [Suivre une soumission](/docs/forms/follow-ups): Les personnes qui envoient suivent leur demande, écrivent à votre équipe et ajoutent d'autres personnes.
 - [Partage et sécurité](/docs/forms/sharing-and-security): Le lien, la liste d'autorisation IP, les limites de débit et le dépannage.
 :::
 
@@ -55,7 +56,7 @@ Quand vous créez un formulaire, vous choisissez ce que **Chaque soumission cré
 | **Alerte** | Les avertissements et les points à vérifier | Une alerte est créée, si bien que ses propriétaires sont prévenus et que ses politiques d'astreinte et ses règles s'exécutent, sans qu'un incident soit déclaré. Une alerte qui démarre dans un état ultérieur, comme **Pris en compte**, n'alerte personne. |
 | **Maintenance planifiée** | Les demandes de changement et de maintenance | Un événement de maintenance est planifié pour la fenêtre demandée par la personne qui soumet. Sauf indication contraire du formulaire, il reste absent de ses pages de statut et ne prévient aucun abonné. |
 
-Configurer un formulaire qui crée des alertes demande en plus l'autorisation de créer des alertes : voir [Autorisations](#autorisations).
+Configurer un formulaire demande aussi l'autorisation de créer ce que chaque soumission crée : voir [Autorisations](#autorisations).
 
 ## Avant de commencer
 
@@ -98,11 +99,11 @@ Dans **Partager**, copiez le lien et envoyez-le aux personnes qui doivent utilis
 | **Construire** | Le nom et la description du formulaire, son **Image de marque** (logo et favicon, repliés) et l'éditeur : ses questions, la palette de questions et l'**Aperçu**. |
 | **Modèles** | Des ensembles de réponses nommés à partir desquels on peut commencer le formulaire, la façon dont chacun pose les questions, celui avec lequel il s'ouvre et le lien propre à chacun. |
 | **À la soumission** | Ce que crée chaque soumission et comment chacun de ses champs est rempli. **Modifier les paramètres** change les valeurs par défaut et ce qui s'applique toujours. |
+| **Soumissions** | Chaque soumission faite par le formulaire, la plus récente en premier, avec ses réponses et ce qu'elle a créé. |
 | **Partager** | **Accepte les soumissions**, le **Lien de partage**, **Qui peut ouvrir ce formulaire**, le message affiché après la soumission et, sous **Plus de paramètres**, la **Liste d'autorisation IP**. |
 | **Domaines personnalisés** | Les domaines propres du formulaire, comme `report.acme.com`, avec leurs enregistrements DNS et leurs certificats. Voir [Domaines personnalisés](/docs/forms/sharing-and-security#domaines-personnalisés). |
 | **Utilisateurs privés** | Les personnes qui peuvent se connecter pour ouvrir le formulaire, quand seules les personnes qui se connectent peuvent l'ouvrir. Voir [Uniquement les personnes qui se connectent](/docs/forms/sharing-and-security#uniquement-les-personnes-qui-se-connectent). |
 | **Authentification unique** | Les fournisseurs d'identité SAML et OpenID Connect qui connectent les personnes au formulaire, et **Exiger le SSO pour la connexion**. |
-| **Soumissions** | Chaque soumission faite par le formulaire, la plus récente en premier, avec ses réponses et ce qu'elle a créé. |
 | **Dupliquer le formulaire** | Sous **Avancé** : une copie du formulaire, nommée pour vous, avec ses questions, ses modèles, ses paramètres À la soumission, son image de marque, son message de remerciement et sa liste d'autorisation IP, et un lien qui lui est propre. La copie est d'abord désactivée et s'ouvre sur son éditeur. |
 | **Journaux d'audit** | Sous **Avancé** : chaque modification du formulaire, de ses domaines personnalisés et de ses soumissions, qui l'a faite et quand. |
 | **Supprimer le formulaire** | La suppression du formulaire, sous **Avancé**. Ses soumissions sont supprimées avec lui ; les incidents et événements qu'il a créés ne le sont pas. |
@@ -149,7 +150,7 @@ Les formulaires permettent à des personnes extérieures à votre équipe de cr�
 | **Delete Form Domain** | Retirer les domaines personnalisés d'un formulaire. | Propriétaire du projet, Administrateur du projet et **Edit Form** |
 | **Read Form Domain** | Voir les domaines personnalisés d'un formulaire, leurs enregistrements DNS et où en est chacun sur le chemin vers HTTPS. | Toute personne qui a **Read Form** |
 
-**Un formulaire qui crée des alertes demande l'autorisation de créer des alertes.** Toute personne disposant de son lien peut créer des alertes, prévenir leurs propriétaires et alerter leurs personnes d'astreinte ; créer un formulaire qui crée des alertes, transformer un formulaire en formulaire d'alerte, et modifier les questions, les modèles ou les paramètres **À la soumission** d'un formulaire d'alerte demandent donc chacun aussi une autorisation qui peut créer des alertes : Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des alertes, Membre des alertes ou **Create Alert**. Son nom, son lien, **Accepte les soumissions**, son image de marque et sa **Liste d'autorisation IP** ne demandent que les autorisations **Form**. Sans cette autorisation, l'option **Alerte** n'est pas proposée quand vous créez un formulaire, et elle est verrouillée sur sa page **À la soumission**, avec une infobulle qui nomme l'autorisation ; une requête qui essaie quand même est refusée avec "Only people who may create alerts can set up a form that creates them." Les formulaires d'incident et de maintenance ne demandent que les autorisations **Form**, comme toujours.
+**Configurer un formulaire demande l'autorisation de créer ce qu'il crée.** Toute personne disposant du lien d'un formulaire peut créer des éléments dans votre projet, avertir leurs responsables et contacter l'astreinte ; créer un formulaire, changer ce qu'il crée et modifier ses questions, ses modèles ou ses réglages **À la soumission** demandent donc aussi l'autorisation de créer ce type d'élément : Propriétaire du projet, Administrateur du projet ou Membre du projet, ainsi que Administrateur des incidents, Membre des incidents ou **Create Incident** pour les incidents, Administrateur des alertes, Membre des alertes ou **Create Alert** pour les alertes, et Administrateur de la maintenance planifiée, Membre de la maintenance planifiée ou **Create Scheduled Maintenance** pour les événements de maintenance. Son nom, son lien, **Accepte les soumissions**, sa marque et sa **Liste d'autorisation IP** ne demandent que les autorisations **Form**. Sans l'autorisation de créer une cible, celle-ci n'est pas proposée lors de la création d'un formulaire — et sans l'autorisation d'en créer aucune, **Créer un formulaire** est verrouillé — et sur sa page **À la soumission**, elle est verrouillée avec une infobulle qui nomme l'autorisation ; une requête qui essaie malgré tout est refusée avec "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." ou "Only people who may create maintenance events can set up a form that creates them."
 
 Les soumissions contiennent ce que des inconnus ont saisi (noms, adresses e-mail et réponses qui n'atteignent peut-être jamais l'enregistrement) ; seuls les Propriétaires du projet et Administrateurs du projet les voient donc, sauf si vous accordez **Read Form Submission**. Quiconque peut lire un formulaire peut voir et partager son lien. Soumettre un formulaire ne demande aucune autorisation. Pour savoir comment les rôles et les autorisations granulaires se combinent, voir [Utilisateurs, équipes et autorisations](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ Les anciennes pages du tableau de bord redirigent vers les nouvelles.
 :::cards
 - [Créer un formulaire](/docs/forms/building): Questions, types de réponse, champs liés, champs personnalisés et aperçu.
 - [Ce que crée une soumission](/docs/forms/on-submit): Comment les réponses et les paramètres À la soumission deviennent un incident ou un événement de maintenance.
+- [Suivre une soumission](/docs/forms/follow-ups): Les personnes qui envoient suivent leur demande, écrivent à votre équipe et ajoutent d'autres personnes.
 - [Partage et sécurité](/docs/forms/sharing-and-security): Le lien, la liste d'autorisation IP, les limites de débit, le captcha et le dépannage.
 - [Déclarer un incident](/docs/incidents/declaring-incidents): Les autres façons de déclarer des incidents.
 :::

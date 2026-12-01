@@ -65,6 +65,7 @@ import {
   TopologyEntityResponseJSON,
 } from "../../../../../Types/Topology/TopologyApi";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { readStatementValues } from "../../../../Helpers/StatementEcho";
 
 /*
  * What a case puts at risk: what its records call and what calls them, the
@@ -907,9 +908,7 @@ describe("SecurityCaseImpact.build", () => {
 
     const statement: Statement = flowQuery.mock.calls[0]![0] as Statement;
 
-    expect(Object.values(statement.query_params)).toContainEqual([
-      "203.0.113.7",
-    ]);
+    expect(readStatementValues(statement)).toContainEqual(["203.0.113.7"]);
   });
 
   test("says the records are reachable from the internet, on evidence: a public request that reached the app, then a public address", async () => {
@@ -1040,10 +1039,8 @@ describe("SecurityCaseImpact.build", () => {
         return candidate.query.includes("AS edgeAction");
       })!;
 
-    expect(Object.values(statement.query_params)).toContainEqual([
-      "203.0.113.7",
-    ]);
-    expect(JSON.stringify(statement.query_params)).toContain(
+    expect(readStatementValues(statement)).toContainEqual(["203.0.113.7"]);
+    expect(JSON.stringify(readStatementValues(statement))).toContain(
       PROJECT_ID.toString(),
     );
   });
@@ -1274,11 +1271,15 @@ describe("the reads an impact is made of", () => {
     });
 
     expect(statement.query).toContain("requestOutcome IN (");
-    expect(JSON.stringify(statement.query_params)).toContain("Reached App");
-    expect(JSON.stringify(statement.query_params)).toContain(
+    expect(JSON.stringify(readStatementValues(statement))).toContain(
+      "Reached App",
+    );
+    expect(JSON.stringify(readStatementValues(statement))).toContain(
       "Reached Database",
     );
-    expect(JSON.stringify(statement.query_params)).not.toContain("Rejected");
+    expect(JSON.stringify(readStatementValues(statement))).not.toContain(
+      "Rejected",
+    );
   });
 
   test("the edge's SQL counts each event as the requests it stands for, by address, product, edge action and outcome", () => {
@@ -1290,7 +1291,7 @@ describe("the reads an impact is made of", () => {
       serviceFilter: {},
       limit: IMPACT_MAX_EDGE_ROWS,
     });
-    const params: string = JSON.stringify(statement.query_params);
+    const params: string = JSON.stringify(readStatementValues(statement));
 
     expect(statement.query).not.toContain("DROP TABLE");
     expect(statement.query).toContain("principalIp IN (");
@@ -1305,9 +1306,7 @@ describe("the reads an impact is made of", () => {
     expect(params).toContain("oneuptime.edge.action");
     expect(params).toContain("oneuptime.edge.sample_interval");
     // Web requests only: what an edge acts on, and what the app answered.
-    expect(Object.values(statement.query_params)).toContain(4002);
-    expect(Object.values(statement.query_params)).toContain(
-      IMPACT_MAX_EDGE_ROWS,
-    );
+    expect(readStatementValues(statement)).toContain(4002);
+    expect(readStatementValues(statement)).toContain(IMPACT_MAX_EDGE_ROWS);
   });
 });

@@ -56,6 +56,7 @@ const {
   resolveLocation,
   stripComments,
 } = require("./NginxConfigParser");
+const { reservePorts } = require("./ReservePorts");
 /*
  * The shared escape. Its module imports nothing, so the Node.js these tests
  * run on (26, on the runner and in the image) reads its TypeScript as it is,
@@ -467,7 +468,7 @@ const hasOpenssl = isOnPath("openssl", ["version"]);
  * this. The shipped image runs the nginx Nginx/Dockerfile.tpl's base stage
  * names, which Tests/Ops/NginxVersion.test.js holds to a fixed release.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 function localNginxVersion() {
   const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });
@@ -553,7 +554,21 @@ function render(environment) {
 
   if (env.NGINX_UPSTREAM_KEEPALIVE !== "true") {
     source = source.replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
+      "",
+    );
+  }
+
+  if (env.NGINX_STATUS_PAGE_PROXY_CACHE !== "true") {
+    source = source.replace(
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
+      "",
+    );
+  }
+
+  if (env.NGINX_EDGE_RATE_LIMIT !== "true") {
+    source = source.replace(
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
       "",
     );
   }
@@ -650,6 +665,7 @@ function baseEnvironment(overrides = {}) {
     BILLING_ENABLED: "false",
     NGINX_LISTEN_ADDRESS: "",
     NGINX_LISTEN_OPTIONS: "",
+    NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
@@ -964,10 +980,10 @@ test("the OTLP/gRPC location still passes to the port the App's gRPC server bind
 
   assert.ok(grpcPool && httpPool, "expected both upstream keepalive pools");
   assert.deepEqual(getDirectives(grpcPool.body, "server"), [
-    `server \${SERVER_APP_HOSTNAME}:${grpcPort};`,
+    `server \${SERVER_APP_HOSTNAME}:${grpcPort} \${NGINX_UPSTREAM_SERVER_PARAMS};`,
   ]);
   assert.deepEqual(getDirectives(httpPool.body, "server"), [
-    "server ${SERVER_APP_HOSTNAME}:${APP_PORT};",
+    "server ${SERVER_APP_HOSTNAME}:${APP_PORT} ${NGINX_UPSTREAM_SERVER_PARAMS};",
   ]);
 });
 
@@ -1346,15 +1362,6 @@ function listenOnLoopback(server) {
       resolve(server.address().port);
     });
   });
-}
-
-async function freePort() {
-  const probe = net.createServer();
-  const port = await listenOnLoopback(probe);
-  await new Promise((resolve) => {
-    probe.close(resolve);
-  });
-  return port;
 }
 
 function closeServer(server) {
@@ -1764,8 +1771,7 @@ async function startIngress({
   fs.mkdirSync(path.join(prefix, "conf.d"));
   fs.mkdirSync(path.join(prefix, "logs"));
 
-  const httpPort = await freePort();
-  const tlsPort = await freePort();
+  const [httpPort, tlsPort] = await reservePorts(2);
 
   const environment = baseEnvironment({
     ...upstreamMode.environment,

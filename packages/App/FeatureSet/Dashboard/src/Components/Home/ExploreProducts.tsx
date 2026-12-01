@@ -7,7 +7,10 @@ import {
   HowOneUptimeWorksOpenedFrom,
   openHowOneUptimeWorks,
 } from "./HowOneUptimeWorksDialog";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { useDashboardNavigationItems } from "../../Utils/NavigationItems";
+import Route from "Common/Types/API/Route";
 import {
   getItemPlacement,
   getListedItems,
@@ -22,8 +25,13 @@ import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { MoreMenuItem } from "Common/UI/Components/Navbar/NavBar";
 import {
+  categoryHasHubs,
+  getHubDescription,
+  getHubTitle,
   groupItemsByCategory,
+  groupItemsByHub,
   MenuCategory,
+  MenuHub,
 } from "Common/UI/Components/Navbar/NavBarMenuCatalog";
 import {
   ICON_COLOR_CLASSES,
@@ -198,6 +206,67 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
 
   const panelId: string = "home-explore-panel";
 
+  const renderProductCard: (item: MoreMenuItem) => ReactElement = (
+    item: MoreMenuItem,
+  ): ReactElement => {
+    const colors: IconColorClasses =
+      ICON_COLOR_CLASSES[item.iconColor || "indigo"] ||
+      ICON_COLOR_CLASSES["indigo"]!;
+
+    return (
+      <AppLink
+        key={item.route.toString()}
+        to={item.route}
+        onNavigateComplete={() => {
+          UiAnalytics.capture("dashboard/home/explore-product", {
+            projectId: props.projectId,
+            product: item.title,
+          });
+        }}
+        className="group flex items-start gap-3 rounded-lg border border-gray-200 bg-white p-3 transition hover:border-indigo-300 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      >
+        <span
+          data-testid="home-explore-product"
+          className="flex min-w-0 flex-1 items-start gap-3"
+        >
+          <span
+            className={`flex h-9 w-9 flex-none items-center justify-center rounded-lg ring-1 ring-inset ${colors.bg} ${colors.ring}`}
+          >
+            <Icon icon={item.icon} className={`h-5 w-5 ${colors.text}`} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5 text-sm font-medium text-gray-900">
+              <span className="truncate">{item.title}</span>
+              {item.neededPlan ? (
+                <span
+                  data-testid="home-explore-plan"
+                  className="flex-shrink-0 rounded-full bg-yellow-50 px-1.5 text-xs font-medium leading-4 text-yellow-800 ring-1 ring-inset ring-yellow-200"
+                >
+                  {translator.translateTemplate("{{planName}} Plan", {
+                    planName: item.neededPlan,
+                  })}
+                </span>
+              ) : (
+                <></>
+              )}
+            </span>
+            {item.description ? (
+              <span className="mt-0.5 line-clamp-3 block text-xs leading-5 text-gray-500">
+                {item.description}
+              </span>
+            ) : (
+              <></>
+            )}
+          </span>
+          <Icon
+            icon={IconProp.ChevronRight}
+            className="mt-0.5 h-4 w-4 flex-none text-gray-400 transition-transform group-hover:translate-x-0.5"
+          />
+        </span>
+      </AppLink>
+    );
+  };
+
   return (
     <div data-testid="home-explore-products">
       <Card
@@ -210,18 +279,30 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
          * Welcome checklist shows it only until it is done or dismissed.
          */
         rightElement={
-          <button
-            type="button"
-            className={PRODUCT_ABOUT_BUTTON_CLASS_NAME}
-            aria-haspopup="dialog"
-            data-testid={HOME_HOW_ONEUPTIME_WORKS_TEST_ID}
-            onClick={() => {
-              openHowOneUptimeWorks(HowOneUptimeWorksOpenedFrom.Home);
-            }}
-          >
-            <Icon icon={IconProp.Map} className="h-4 w-4 flex-shrink-0" />
-            <span>{translator.translateText(HOW_IT_WORKS_TITLE)}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <AppLink
+              to={RouteUtil.populateRouteParams(
+                RouteMap[PageMap.HOME_CONNECT] as Route,
+              )}
+              className={PRODUCT_ABOUT_BUTTON_CLASS_NAME}
+              dataTestId="home-connect-data-sources"
+            >
+              <Icon icon={IconProp.Link} className="h-4 w-4 flex-shrink-0" />
+              <span>{translator.translateText("Connect Data Sources")}</span>
+            </AppLink>
+            <button
+              type="button"
+              className={PRODUCT_ABOUT_BUTTON_CLASS_NAME}
+              aria-haspopup="dialog"
+              data-testid={HOME_HOW_ONEUPTIME_WORKS_TEST_ID}
+              onClick={() => {
+                openHowOneUptimeWorks(HowOneUptimeWorksOpenedFrom.Home);
+              }}
+            >
+              <Icon icon={IconProp.Map} className="h-4 w-4 flex-shrink-0" />
+              <span>{translator.translateText(HOW_IT_WORKS_TITLE)}</span>
+            </button>
+          </div>
         }
       >
         {/*
@@ -311,69 +392,54 @@ const ExploreProducts: FunctionComponent<ComponentProps> = (
           ) : (
             <></>
           )}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {activeCategory.items.map((item: MoreMenuItem): ReactElement => {
-              const colors: IconColorClasses =
-                ICON_COLOR_CLASSES[item.iconColor || "indigo"] ||
-                ICON_COLOR_CLASSES["indigo"]!;
+          {!isHiddenTab && categoryHasHubs(activeCategory.items) ? (
+            <div className="space-y-5">
+              {groupItemsByHub(activeCategory.items).map(
+                (hubGroup: MenuHub): ReactElement => {
+                  const hubTitle: string = getHubTitle(
+                    hubGroup.hub,
+                    (text: string): string => {
+                      return translator.translateText(text) || text;
+                    },
+                  );
+                  const hubDescription: string | undefined = getHubDescription(
+                    hubGroup.hub,
+                    (text: string): string => {
+                      return translator.translateText(text) || text;
+                    },
+                  );
 
-              return (
-                <AppLink
-                  key={item.route.toString()}
-                  to={item.route}
-                  onNavigateComplete={() => {
-                    UiAnalytics.capture("dashboard/home/explore-product", {
-                      projectId: props.projectId,
-                      product: item.title,
-                    });
-                  }}
-                  className="group flex items-start gap-3 rounded-lg border border-gray-200 bg-white p-3 transition hover:border-indigo-300 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                >
-                  <span
-                    data-testid="home-explore-product"
-                    className="flex min-w-0 flex-1 items-start gap-3"
-                  >
-                    <span
-                      className={`flex h-9 w-9 flex-none items-center justify-center rounded-lg ring-1 ring-inset ${colors.bg} ${colors.ring}`}
+                  return (
+                    <div
+                      key={hubGroup.hub.id}
+                      data-testid="home-explore-hub"
+                      data-hub-id={hubGroup.hub.id}
                     >
-                      <Icon
-                        icon={item.icon}
-                        className={`h-5 w-5 ${colors.text}`}
-                      />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5 text-sm font-medium text-gray-900">
-                        <span className="truncate">{item.title}</span>
-                        {item.neededPlan ? (
-                          <span
-                            data-testid="home-explore-plan"
-                            className="flex-shrink-0 rounded-full bg-yellow-50 px-1.5 text-xs font-medium leading-4 text-yellow-800 ring-1 ring-inset ring-yellow-200"
-                          >
-                            {translator.translateTemplate("{{planName}} Plan", {
-                              planName: item.neededPlan,
-                            })}
-                          </span>
+                      <div className="mb-2">
+                        <p className="text-xs font-semibold uppercase tracking-wider text-gray-600">
+                          {hubTitle}
+                        </p>
+                        {hubDescription ? (
+                          <p className="text-xs text-gray-500">
+                            {hubDescription}
+                          </p>
                         ) : (
                           <></>
                         )}
-                      </span>
-                      {item.description ? (
-                        <span className="mt-0.5 line-clamp-2 block text-xs leading-5 text-gray-500">
-                          {item.description}
-                        </span>
-                      ) : (
-                        <></>
-                      )}
-                    </span>
-                    <Icon
-                      icon={IconProp.ChevronRight}
-                      className="mt-0.5 h-4 w-4 flex-none text-gray-300"
-                    />
-                  </span>
-                </AppLink>
-              );
-            })}
-          </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                        {hubGroup.items.map(renderProductCard)}
+                      </div>
+                    </div>
+                  );
+                },
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {activeCategory.items.map(renderProductCard)}
+            </div>
+          )}
         </div>
       </Card>
     </div>

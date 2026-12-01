@@ -14,6 +14,7 @@ import {
   toFindingSampleRecord,
 } from "../../../../Types/DataSecurity/FindingSampleRecord";
 import { METRIC_NAME_LOCATION } from "../../../../Types/DataSecurity/TelemetryScrubTarget";
+import { RUM_SESSION_TAGS_PREFIX } from "../../../../Types/DataSecurity/RumSessionPlaces";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -107,8 +108,10 @@ import {
  *    gen_ai.prompt[].content - and every other attribute;
  *  - session replays, a RUM application's: the attributes of its spans
  *    (spans.attributes.<key>) and logs (logs.attributes.<key>), and its
- *    sessions' attributes, the traits identify() gave its users and the
- *    user reference it was given (sessions.*). Never a recording: a replay
+ *    sessions' attributes, the tags its page gave them with setTags() and
+ *    addTag() (sessions.tags.<key>, #11458), the traits identify() gave
+ *    its users and the user reference it was given (sessions.*). Never a
+ *    recording: a replay
  *    chunk (RumSessionChunkV1.payload) holds the text of the pages people
  *    saw, which takes a permission of its own to watch, and a finding read
  *    out of it would show masked page text to everyone who reads Data
@@ -754,6 +757,18 @@ function appendColumnsRead(
       break;
     case TelemetrySampleSource.RumSessions:
       statement.append(", sessionId AS readSessionId");
+      /*
+       * The tags the page gave it (setTags(), addTag()): stored as sent in
+       * every masking mode, and read by everyone who can list sessions
+       * (#11458) - cut as its other pairs are.
+       */
+      appendPairs(
+        statement,
+        "tags",
+        "readTags",
+        caps.attributesPerRecord,
+        caps.attributeValueLength,
+      );
       appendPairs(
         statement,
         "identifiedUserTraits",
@@ -1070,16 +1085,46 @@ function appendMetricPointColumns(
   statement.append(tableOf(source.table));
 }
 
+/*
+ * The metric a read is of, by its name: `name = <it>` for a name that is a
+ * key (isMetricNameAKey); `name IN <a set of it>` for one a detector finds
+ * a value in - a name built from a user's email - which no record
+ * ClickHouse keeps may hold (#11623). The set is kept out of the plan,
+ * built from a subquery the primary key prunes by as by the name, so the
+ * read reads what it did (measured on ClickHouse 24.8 and 26.7). A name
+ * that is a key stays a constant: a read of a hundred metrics plans in
+ * the time it did.
+ */
+export function buildMetricNameCondition(
+  metricName: string,
+  customDetectors: ReadonlyArray<ScanDetector> = [],
+): Statement {
+  if (isMetricNameAKey(metricName, customDetectors)) {
+    return SQL`name = ${{
+      type: TableColumnType.Text,
+      value: metricName,
+    }}`;
+  }
+
+  return SQL`name IN ${{
+    type: TableColumnType.Text,
+    value: new Includes([metricName]),
+    keepOutOfPlan: true,
+  }}`;
+}
+
 // A metric's newest minute, by its place in the primary key.
 function appendNewestMinuteOf(
   statement: Statement,
   metric: MetricToRead,
+  customDetectors: ReadonlyArray<ScanDetector> | undefined,
 ): void {
+  statement.append("(");
   statement.append(
-    SQL`(name = ${{
-      type: TableColumnType.Text,
-      value: metric.metricName,
-    }} AND primaryEntityId = ${{
+    buildMetricNameCondition(metric.metricName, customDetectors || []),
+  );
+  statement.append(
+    SQL` AND primaryEntityId = ${{
       type: TableColumnType.Text,
       value: metric.ownerId,
     }} AND time >= ${{
@@ -1112,6 +1157,8 @@ export function buildTelemetryMetricSampleStatement(
     metrics: Array<MetricToRead>;
     perMetric: number;
     caps: TelemetrySampleCaps;
+    // The project's own types, which make a name that holds one a value (isMetricNameAKey).
+    customDetectors?: ReadonlyArray<ScanDetector> | undefined;
   },
 ): Statement {
   const source: SourceDefinition = SOURCES[TelemetrySampleSource.Metrics];
@@ -1132,7 +1179,7 @@ export function buildTelemetryMetricSampleStatement(
       statement.append(" OR ");
     }
 
-    appendNewestMinuteOf(statement, metric);
+    appendNewestMinuteOf(statement, metric, data.customDetectors);
   });
   statement.append(
     SQL`) LIMIT 1 BY cityHash64(primaryEntityId, name, attributes)) LIMIT ${{
@@ -1160,6 +1207,7 @@ export function buildTelemetryLargeMetricSampleStatement(
     metrics: Array<MetricToRead>;
     perMetric: number;
     caps: TelemetrySampleCaps;
+    customDetectors?: ReadonlyArray<ScanDetector> | undefined;
   },
 ): Statement {
   const source: SourceDefinition = SOURCES[TelemetrySampleSource.Metrics];
@@ -1170,7 +1218,7 @@ export function buildTelemetryLargeMetricSampleStatement(
     appendMetricPointColumns(statement, data.caps);
     appendWhere(statement, source, data);
     statement.append(" AND ");
-    appendNewestMinuteOf(statement, metric);
+    appendNewestMinuteOf(statement, metric, data.customDetectors);
     statement.append(
       SQL` LIMIT ${{
         type: TableColumnType.Number,
@@ -2122,6 +2170,12 @@ function readAttributeValues(
     pairs: Array<[string, string]>;
     caps: TelemetrySampleCaps;
     isConversation: boolean;
+    /*
+     * Whether a key under OneUptime's own prefix is left out: an attribute
+     * it stamps itself is no data of the project's. A session's tags are
+     * all the page's - the recorders add none - so none of them is.
+     */
+    isOneUptimeKeySkipped?: boolean | undefined;
   },
   values: Array<TelemetryRecordValue>,
 ): void {
@@ -2131,7 +2185,10 @@ function readAttributeValues(
   )) {
     const boundedKey: string = key.slice(0, TELEMETRY_SCAN_MAX_KEY_LENGTH);
 
-    if (boundedKey.startsWith(ONEUPTIME_ATTRIBUTE_PREFIX)) {
+    if (
+      data.isOneUptimeKeySkipped !== false &&
+      boundedKey.startsWith(ONEUPTIME_ATTRIBUTE_PREFIX)
+    ) {
       continue;
     }
 
@@ -2284,6 +2341,17 @@ export function readTelemetryRecordValues(
           pairs: attributes,
           caps,
           isConversation: false,
+        },
+        values,
+      );
+      // Its tags, which every reader of the session list reads (#11458).
+      readAttributeValues(
+        {
+          base: RUM_SESSION_TAGS_PREFIX,
+          pairs: readPairs(row["readTags"]),
+          caps,
+          isConversation: false,
+          isOneUptimeKeySkipped: false,
         },
         values,
       );
@@ -2893,7 +2961,14 @@ async function sampleMetrics(
         metrics: Array<MetricToRead>;
         perMetric: number;
         caps: TelemetrySampleCaps;
-      } = { ...context.window, metrics: chunk, perMetric, caps };
+        customDetectors?: ReadonlyArray<ScanDetector> | undefined;
+      } = {
+        ...context.window,
+        metrics: chunk,
+        perMetric,
+        caps,
+        customDetectors: context.options.customDetectors,
+      };
 
       rows = await runRead(
         source,

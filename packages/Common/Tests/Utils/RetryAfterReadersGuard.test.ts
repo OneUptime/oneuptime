@@ -45,6 +45,8 @@ const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set<string>([
 const READER: string = "packages/Common/Utils/RetryAfter.ts";
 const READER_COPIES: Array<string> = [
   "agents/KubernetesAIAgent/Common/Utils/RetryAfter.ts",
+  "agents/KubernetesCostAgent/RetryAfter.ts",
+  "agents/KubernetesLogTailer/RetryAfter.ts",
   "agents/ResourceAIAgent/Common/Utils/RetryAfter.ts",
   "packages/App/FeatureSet/MobileRecorder/src/RetryAfter.ts",
 ];
@@ -54,6 +56,9 @@ const READER_COPIES: Array<string> = [
  * another file, which reads it with RetryAfter.
  */
 const HANDED_TO_A_READER: Readonly<Record<string, string>> = {
+  // parseCostRetryAfterMs.
+  "agents/KubernetesCostAgent/HttpClient.ts":
+    "agents/KubernetesCostAgent/Shipper.ts",
   // HttpMailApi.parseRetryAfter.
   "packages/App/FeatureSet/Notification/Services/MailProviders/AmazonSesMailProvider.ts":
     "packages/App/FeatureSet/Notification/Services/MailProviders/HttpMailApi.ts",

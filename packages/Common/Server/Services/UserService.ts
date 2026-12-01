@@ -76,6 +76,12 @@ import {
   normalizeUserLanguageToStore,
   UNSUPPORTED_USER_LANGUAGE_MESSAGE,
 } from "../../Types/UserLanguage";
+import {
+  ClockFormat,
+  getUserChosenClock,
+  normalizeUserClockToStore,
+  UNSUPPORTED_USER_CLOCK_MESSAGE,
+} from "../../Types/UserClock";
 import UserAuthenticationStatus from "../../Types/UserAuthenticationStatus";
 import TwoFactorAuthStatus from "../../Types/TwoFactorAuthStatus";
 import TwoFactorAuthSetupUtil, {
@@ -90,7 +96,10 @@ import Name from "../../Types/Name";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { IsNull, MoreThan, UpdateResult } from "typeorm";
 import Timezone from "../../Types/Timezone";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
+import ProjectMiddleware from "../Middleware/ProjectAuthorization";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import { MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 import EmailChangeConfirmation, {
@@ -116,6 +125,7 @@ interface PendingEmailChange {
   userId: ObjectID;
   newEmail: Email;
   timezone: Timezone | null | undefined;
+  clockFormat: string | null | undefined;
   // The asking account's language: its link is written in it (#10157).
   language: string | null | undefined;
   origin: RequestOrigin | undefined;
@@ -209,11 +219,24 @@ export interface AccountStanding {
  */
 export const ACCOUNT_STANDING_CACHE_TTL_MS: number = 60_000;
 
+// A person's time zone and clock, as a message to them writes its times.
+export interface UserTimeReader {
+  timezone: Timezone | null;
+  clockFormat: ClockFormat | null;
+}
+
 export class Service extends DatabaseService<Model> {
   /*
-   * Suppresses repeated `lastActive` UPDATEs from a single API node. 60s of
-   * staleness on "last seen" is acceptable; an UPDATE per request is not.
+   * Suppresses repeated `lastActive` UPDATEs locally and across API pods.
+   * Five minutes of staleness on "last seen" is acceptable; repeated full-hook
+   * UPDATEs on the hot User row are not.
    */
+  private static readonly LAST_ACTIVE_THROTTLE_SECONDS: number = 300;
+  private static readonly LAST_ACTIVE_THROTTLE_MS: number =
+    Service.LAST_ACTIVE_THROTTLE_SECONDS * 1_000;
+  private static readonly LAST_ACTIVE_CACHE_NAMESPACE: string =
+    "user-last-active";
+
   private lastActiveCache: InMemoryTTLCache<true> = new InMemoryTTLCache(
     10_000,
   );
@@ -336,6 +359,7 @@ export class Service extends DatabaseService<Model> {
 
     this.accountStandingCache.delete(key);
     this.accountStandingLookups.delete(key);
+    ProjectMiddleware.forgetMasterAdminUser();
   }
 
   /*
@@ -347,33 +371,75 @@ export class Service extends DatabaseService<Model> {
     return userId.toString().toLowerCase();
   }
 
+  public clearLastActiveCache(): void {
+    this.lastActiveCache.clear();
+  }
+
   /**
-   * Debounced fire-and-forget update of `User.lastActive`. The auth
-   * middleware calls this on every authenticated request; without the cache
-   * we'd issue one Postgres UPDATE per request per user.
+   * Debounced cross-pod hook-free update of `User.lastActive`. The auth
+   * middleware calls this on every authenticated request; without the local +
+   * Redis 5-minute throttle we'd issue repeated hot-row Postgres UPDATEs.
    */
   @CaptureSpan()
   public async updateLastActive(userId: ObjectID): Promise<void> {
-    const key: string = userId.toString();
+    const key: string = userId.toString().toLowerCase();
     if (this.lastActiveCache.has(key)) {
       return;
     }
     /*
-     * Set BEFORE the await so a burst of concurrent requests collapses to one
-     * UPDATE per node per 60s window.
+     * Claim the local fast memo synchronously BEFORE any await so a burst of
+     * concurrent requests on this pod collapses to one check per 5-minute window.
      */
-    this.lastActiveCache.set(key, true, 60_000);
+    this.lastActiveCache.set(key, true, Service.LAST_ACTIVE_THROTTLE_MS);
 
-    void this.updateOneById({
-      id: userId,
-      data: { lastActive: OneUptimeDate.getCurrentDate() },
-      props: { isRoot: true },
-    }).catch((err: Error) => {
+    let claimedInGlobalCache: boolean = false;
+
+    if (Redis.isConnected()) {
+      try {
+        const acquired: boolean = await GlobalCache.setStringIfNotExists(
+          Service.LAST_ACTIVE_CACHE_NAMESPACE,
+          key,
+          "1",
+          {
+            expiresInSeconds: Service.LAST_ACTIVE_THROTTLE_SECONDS,
+          },
+        );
+
+        if (!acquired) {
+          return;
+        }
+
+        claimedInGlobalCache = true;
+      } catch (err) {
+        logger.error(
+          `Failed to check Redis throttle for User.lastActive (${key}): ${(err as Error).message}`,
+        );
+      }
+    }
+
+    try {
+      await this.updateColumnsByIdWithoutHooks({
+        id: userId,
+        data: { lastActive: OneUptimeDate.getCurrentDate() },
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
       this.lastActiveCache.delete(key);
+
+      if (claimedInGlobalCache && Redis.isConnected()) {
+        try {
+          await GlobalCache.deleteKey(Service.LAST_ACTIVE_CACHE_NAMESPACE, key);
+        } catch (clearErr) {
+          logger.error(
+            `Failed to clear Redis throttle for User.lastActive (${key}): ${(clearErr as Error).message}`,
+          );
+        }
+      }
+
       logger.error(
-        `Failed to update User.lastActive for ${key}: ${err.message}`,
+        `Failed to update User.lastActive for ${key}: ${(err as Error).message}`,
       );
-    });
+    }
   }
 
   /*
@@ -489,6 +555,7 @@ export class Service extends DatabaseService<Model> {
     Attribution.boundUtmColumns(createBy.data as unknown as JSONObject);
 
     this.normalizeLanguage(createBy.data as unknown as JSONObject);
+    this.normalizeClockFormat(createBy.data as unknown as JSONObject);
 
     return { createBy, carryForward: null };
   }
@@ -521,11 +588,41 @@ export class Service extends DatabaseService<Model> {
     data["language"] = language;
   }
 
+  /*
+   * A person's clock as it is stored (Types/UserClock): "12-hour" or
+   * "24-hour" ("24h" is "24-hour"), or none for an empty one - Automatic. A
+   * clock OneUptime does not have is refused, so nobody's times are written
+   * on a clock they did not choose. Left alone when the write does not name
+   * one, so the caller is held to their own permission to write it.
+   */
+  private normalizeClockFormat(data: JSONObject | undefined): void {
+    if (!data) {
+      return;
+    }
+
+    if (data["clockFormat"] === undefined) {
+      return;
+    }
+
+    const clock: ClockFormat | null | undefined = normalizeUserClockToStore(
+      data["clockFormat"],
+    );
+
+    if (clock === undefined) {
+      throw new BadDataException(UNSUPPORTED_USER_CLOCK_MESSAGE);
+    }
+
+    data["clockFormat"] = clock;
+  }
+
   @CaptureSpan()
   protected override async onCreateSuccess(
     _onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
+    if (createdItem.isMasterAdmin === true) {
+      ProjectMiddleware.forgetMasterAdminUser();
+    }
     /*
      * The operator's Slack channel hears of every new user
      * (OperatorSlackNotice), in the background: the signup waits on no
@@ -627,6 +724,7 @@ export class Service extends DatabaseService<Model> {
     }
 
     this.normalizeLanguage(updateBy.data as unknown as JSONObject);
+    this.normalizeClockFormat(updateBy.data as unknown as JSONObject);
 
     /*
      * Who is a master admin decides who runs this server: one can change how
@@ -745,6 +843,8 @@ export class Service extends DatabaseService<Model> {
           email: true,
           // "Your password was changed" says when in the owner's own zone.
           timezone: true,
+          // And on their own clock (#10304).
+          clockFormat: true,
           /*
            * And the email to the address an account had, once it changed
            * (#9907), is in the owner's own language.
@@ -968,6 +1068,7 @@ export class Service extends DatabaseService<Model> {
       userId: own.id,
       newEmail: requested,
       timezone: own.timezone,
+      clockFormat: own.clockFormat,
       language: own.language,
       origin: updateBy.props.requestOrigin,
       linkExpires: OneUptimeDate.getSomeHoursAfter(
@@ -1008,7 +1109,12 @@ export class Service extends DatabaseService<Model> {
       // And, for the email that says it is taken, its own person's language.
       const holder: Model | null = await this.findOneBy({
         query: { email: pending.newEmail },
-        select: { _id: true, language: true, timezone: true },
+        select: {
+          _id: true,
+          language: true,
+          timezone: true,
+          clockFormat: true,
+        },
         props: { isRoot: true },
       });
 
@@ -1018,12 +1124,14 @@ export class Service extends DatabaseService<Model> {
         isTaken: Boolean(holder),
         origin: pending.origin,
         timezone: pending.timezone,
+        clockFormat: pending.clockFormat,
         language: pending.language,
         ...(holder
           ? {
               holder: {
                 language: holder.language,
                 timezone: holder.timezone,
+                clockFormat: holder.clockFormat,
               },
             }
           : {}),
@@ -1073,6 +1181,17 @@ export class Service extends DatabaseService<Model> {
     await super.onUpdatePermitted(updateBy);
 
     this.writePendingEmailLinkExpiry(updateBy);
+
+    /*
+     * Any write of `password` (setting a new password or clearing it) clears
+     * `isPasswordGenerated` in the same UPDATE (#10528): only a random
+     * password generated at provider sign-in or SCIM provisioning is marked
+     * generated, and once a person sets or clears a password it is no longer
+     * one. DatabaseService also clears it for hook-free password writes.
+     */
+    if (updateBy.data.password !== undefined) {
+      updateBy.data.isPasswordGenerated = false;
+    }
 
     if (!updateBy.data.password) {
       return;
@@ -1498,6 +1617,15 @@ export class Service extends DatabaseService<Model> {
       }
     }
 
+    if (
+      onUpdate &&
+      (onUpdate.updateBy.data.isMasterAdmin !== undefined ||
+        onUpdate.updateBy.data.email !== undefined ||
+        onUpdate.updateBy.data.name !== undefined)
+    ) {
+      ProjectMiddleware.forgetMasterAdminUser();
+    }
+
     /*
      * A block has to end the sessions the user already holds, not only stop
      * the next sign-in. Revoking them makes /refresh-token refuse at once; the
@@ -1602,6 +1730,7 @@ export class Service extends DatabaseService<Model> {
             ...RequestOriginUtil.getEmailVars({
               origin: onUpdate.updateBy.props.requestOrigin,
               timezone: user.timezone,
+              clockFormat: user.clockFormat,
             }),
           },
         }).catch((err: Error) => {
@@ -1744,6 +1873,7 @@ export class Service extends DatabaseService<Model> {
             at: OneUptimeDate.getCurrentDate(),
             language: user.language,
             timezone: user.timezone,
+            clockFormat: user.clockFormat,
           });
 
           await this.updateOneBy({
@@ -1834,6 +1964,7 @@ export class Service extends DatabaseService<Model> {
         at: OneUptimeDate.getCurrentDate(),
         language: row.language,
         timezone: row.timezone,
+        clockFormat: row.clockFormat,
       });
     }
   }
@@ -1869,6 +2000,7 @@ export class Service extends DatabaseService<Model> {
 
     // Never inherited from the caller. Decided below, or not at all.
     data.user.isMasterAdmin = false;
+    data.user.isPasswordGenerated = false;
 
     if (IsBillingEnabled) {
       /*
@@ -2065,6 +2197,12 @@ export class Service extends DatabaseService<Model> {
 
     if (data.generateRandomPassword) {
       user.password = new HashedString(Text.generateRandomText(20));
+      /*
+       * Marks that this password was randomly generated at provider sign-in or
+       * SCIM provisioning and never given to the user (#10528), so Confirm It's
+       * You offers Sign In Again instead of asking for a password nobody has.
+       */
+      user.isPasswordGenerated = true;
     }
 
     /*
@@ -2114,6 +2252,7 @@ export class Service extends DatabaseService<Model> {
       select: {
         _id: true,
         password: true,
+        isPasswordGenerated: true,
         isEmailVerified: true,
         enableTwoFactorAuth: true,
         resetPasswordToken: true,
@@ -2183,7 +2322,7 @@ export class Service extends DatabaseService<Model> {
       });
 
     return {
-      hasPassword: Boolean(user.password),
+      hasPassword: Boolean(user.password) && user.isPasswordGenerated !== true,
       isEmailVerified: Boolean(user.isEmailVerified),
       isTwoFactorAuthEnabled: isTwoFactorAuthEnabled,
       twoFactorAuthStatus: Service.deriveTwoFactorAuthStatus({
@@ -2928,6 +3067,37 @@ export class Service extends DatabaseService<Model> {
           token,
       ),
     ).toString();
+  }
+
+  /*
+   * What a message to a person writes its times in (#10304): their time
+   * zone and their 12- or 24-hour clock (Types/UserClock), read together.
+   * Null when there is no such person.
+   */
+  public async getTimeReaderForUser(
+    userId: ObjectID,
+  ): Promise<UserTimeReader | null> {
+    const user: Model | null = await this.findOneBy({
+      query: {
+        _id: userId,
+      },
+      select: {
+        timezone: true,
+        clockFormat: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!user) {
+      return null;
+    }
+
+    return {
+      timezone: user.timezone || null,
+      clockFormat: getUserChosenClock(user),
+    };
   }
 
   public async getTimezoneForUser(userId: ObjectID): Promise<Timezone | null> {

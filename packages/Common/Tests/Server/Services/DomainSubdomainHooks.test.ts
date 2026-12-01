@@ -1,7 +1,14 @@
 import StatusPageDomainService from "../../../Server/Services/StatusPageDomainService";
 import DashboardDomainService from "../../../Server/Services/DashboardDomainService";
 import BadDataException from "../../../Types/Exception/BadDataException";
-import { describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 /*
  * Subdomain validation is only a control if it is actually wired into BOTH
@@ -43,6 +50,25 @@ const services: Array<[string, unknown]> = [
 describe.each(services)(
   "%s.onBeforeUpdate",
   (_name: string, service: unknown) => {
+    beforeEach(() => {
+      /*
+       * onBeforeUpdate reads existing fullDomain values after validating
+       * subdomain so onUpdateSuccess can invalidate CustomDomainResolutionCache.
+       */
+      jest
+        .spyOn(
+          service as {
+            findRowsAndHoldUpdateToThem: () => Promise<Array<unknown>>;
+          },
+          "findRowsAndHoldUpdateToThem",
+        )
+        .mockResolvedValue([]);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
     test("rejects a subdomain carrying a path and a fragment", async () => {
       await expect(
         callOnBeforeUpdate(service, {

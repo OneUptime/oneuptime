@@ -161,8 +161,9 @@ describe("the manage page", () => {
     );
   });
 
-  test("still sends a private page's reader to sign in", () => {
-    expect(page).toContain("StatusPageUtil.checkIfUserHasLoggedIn();");
+  test("allows token-based preference management on private pages without signing in", () => {
+    expect(page).not.toContain("StatusPageUtil.checkIfUserHasLoggedIn();");
+    expect(page).toContain("`/resources${credentialRoute}`");
   });
 
   test("the unsubscribe page hands the credential over through the token-free route", () => {
@@ -254,6 +255,7 @@ describe("where a visitor asks for a new manage link", () => {
     enableSMSSubscribers: false,
     enableSlackSubscribers: false,
     enableMicrosoftTeamsSubscribers: false,
+    enableWebhookSubscribers: false,
   };
 
   test.each([
@@ -264,6 +266,7 @@ describe("where a visitor asks for a new manage link", () => {
         enableSMSSubscribers: true,
         enableSlackSubscribers: true,
         enableMicrosoftTeamsSubscribers: true,
+        enableWebhookSubscribers: true,
       },
       PageMap.SUBSCRIBE_EMAIL,
       PageMap.PREVIEW_SUBSCRIBE_EMAIL,
@@ -285,6 +288,12 @@ describe("where a visitor asks for a new manage link", () => {
       { ...NONE, enableMicrosoftTeamsSubscribers: true },
       PageMap.SUBSCRIBE_MICROSOFT_TEAMS,
       PageMap.PREVIEW_SUBSCRIBE_MICROSOFT_TEAMS,
+    ],
+    [
+      "Webhooks alone",
+      { ...NONE, enableWebhookSubscribers: true },
+      PageMap.SUBSCRIBE_WEBHOOKS,
+      PageMap.PREVIEW_SUBSCRIBE_WEBHOOKS,
     ],
   ])(
     "a page that offers %s: the first such channel's Subscribe page, live and in preview",
@@ -315,6 +324,7 @@ describe("where a visitor asks for a new manage link", () => {
       "SmsSubscribe.tsx",
       "SlackSubscribe.tsx",
       "MicrosoftTeamsSubscribe.tsx",
+      "WebhookSubscribe.tsx",
     ]) {
       const source: string = readCode(`Pages/Subscribe/${file}`);
 
@@ -327,12 +337,5 @@ describe("where a visitor asks for a new manage link", () => {
         true,
       ]);
     }
-
-    // Webhooks have no such tab: no page sends a visitor there for a link.
-    expect(
-      readCode("Pages/Subscribe/WebhookSubscribe.tsx").includes(
-        "/manage-subscription/",
-      ),
-    ).toBe(false);
   });
 });

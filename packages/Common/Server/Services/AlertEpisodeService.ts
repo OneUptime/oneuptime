@@ -135,6 +135,8 @@ type AlertEpisodeCreateCarryForward = StartingStageCarryForward & {
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy applies the exact same applyAlertEpisodeSelfPrivacyFilter as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -1967,6 +1969,7 @@ export class Service extends ProjectReferencesService<Model> {
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {

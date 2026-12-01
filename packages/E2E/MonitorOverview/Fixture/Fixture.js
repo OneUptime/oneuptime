@@ -245,6 +245,7 @@ import MonitorFeed, {
 import MonitorOwnerTeam from "Common/Models/DatabaseModels/MonitorOwnerTeam";
 import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
+import MonitorSecret from "Common/Models/DatabaseModels/MonitorSecret";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
@@ -1113,6 +1114,7 @@ for (const modelType of [
 // Settings > Monitor Templates: no template yet, and no saved view of its table.
 table(MonitorTemplate);
 table(TableView);
+table(MonitorSecret);
 
 // The id the fixture answers Create Monitor's create with (a stub page).
 const CREATED_MONITOR_ID = ID.monitor(100);
@@ -3919,6 +3921,21 @@ async function handleApi(method, options) {
     headers: serialize(options.headers) || {},
   });
   const parsed = new window.URL(url);
+
+  // Batched exemplar availability check (#11778): monitor metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
 
   /*
    * GET /global-config/vars, which anybody may read, as the server answers

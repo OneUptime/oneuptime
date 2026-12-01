@@ -687,10 +687,20 @@ test.describe("the metrics explorer reads its list and each sparkline once per p
        */
       const aggregated: Map<string, number> = new Map();
       for (const read of await readsOf(page, "aggregate", "MetricItemV3")) {
-        const name: string = String(
-          (read as RecordedRequest & { metricName?: string }).metricName,
-        );
-        aggregated.set(name, (aggregated.get(name) || 0) + 1);
+        const typed: RecordedRequest & {
+          metricName?: string;
+          metricNames?: Array<string>;
+        } = read as RecordedRequest & {
+          metricName?: string;
+          metricNames?: Array<string>;
+        };
+        const names: Array<string> =
+          typed.metricNames && typed.metricNames.length > 0
+            ? typed.metricNames
+            : [String(typed.metricName)];
+        for (const name of names) {
+          aggregated.set(name, (aggregated.get(name) || 0) + 1);
+        }
       }
       expect(aggregated.size, `${visit}: every row drew`).toBeGreaterThan(0);
       for (const [name, times] of aggregated.entries()) {

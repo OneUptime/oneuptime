@@ -29,6 +29,13 @@ import {
 import { NO_BREAK_SPACE, withDurationWordsHeld } from "./NoBreakSpaces";
 import { Translator } from "./Translator";
 import {
+  ClockFormat,
+  UserWithClock,
+  getUserChosenClock,
+  isTwelveHourClock,
+  toClockFormat,
+} from "./UserClock";
+import {
   CompactDuration,
   CompactDurationUnit,
   formatCompactDuration,
@@ -246,6 +253,17 @@ export default class OneUptimeDate {
    * signed-out pages, where the process / browser zone is used instead.
    */
   private static userTimezone: Timezone | null = null;
+
+  /*
+   * The 12- or 24-hour clock the signed-in user chose in User Settings
+   * (Types/UserClock), pushed in by the Dashboard and the Admin Dashboard
+   * (UserUtil.initializeUserClock). Null for Automatic, on the server, and
+   * on the pages people read with no account (status pages, public
+   * dashboards): there the browser's clock is read instead
+   * (getUserPrefers12HourFormat), and a writer that keeps a clock of its
+   * own keeps it (getChosen12HourFormatOr).
+   */
+  private static userClock: ClockFormat | null = null;
 
   private static padDatePart(value: number): string {
     return value.toString().padStart(2, "0");
@@ -608,13 +626,15 @@ export default class OneUptimeDate {
    * The wall clock `date` reads at in the current timezone - "14:30", or
    * "2:30 PM" when the caller asks for a 12-hour clock.
    *
-   * `use12HourFormat` is opt-in rather than defaulted to
-   * `getUserPrefers12HourFormat()`: the chart x-axes in
-   * UI/Components/Charts/Utils/XAxis.ts label ticks with this and are laid out
-   * for the fixed width of a 24-hour reading, so they must keep the clock they
-   * were built against. Surfaces that show a person a timestamp - histogram
-   * ticks and tooltips, span rows - pass
-   * `use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat()` explicitly.
+   * Left out, the clock is the one the reader chose in User Settings, else
+   * a 24-hour one (getChosen12HourFormatOr): the chart x-axes in
+   * UI/Components/Charts/Utils/XAxis.ts label ticks with this, and their
+   * compact "14:30" is what every axis wrote before a reader could choose,
+   * so a reader on Automatic keeps it, and one who chose 12-hour reads "2:30
+   * PM" there too (#10304). Surfaces that show a person a timestamp -
+   * histogram ticks and tooltips, span rows - pass
+   * `use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat()`, the
+   * reader's clock even on Automatic.
    */
   public static getLocalTimeString(
     date: Date | string,
@@ -629,7 +649,8 @@ export default class OneUptimeDate {
       timezone: this.getCurrentTimezone(),
       includeMinutes: options?.includeMinutes ?? true,
       includeSeconds: options?.includeSeconds ?? false,
-      use12HourFormat: options?.use12HourFormat ?? false,
+      use12HourFormat:
+        options?.use12HourFormat ?? this.getChosen12HourFormatOr(false),
     });
   }
 
@@ -770,21 +791,44 @@ export default class OneUptimeDate {
    * language got English's Latin comma - "۰۲ مارس, ۱۴:۰۰" on a Persian
    * axis, where Persian writes its own comma ("،"), and "3月02日, 14:00"
    * where Japanese and Chinese write none - and the day's leading zero.
+   *
+   * On the clock the reader chose, else a 24-hour one, as every chart axis
+   * (getLocalTimeString): "02 Mar, 2:00 PM" for a reader who chose 12-hour.
    */
   public static getDateAsLocalDayMonthHourString(date: Date | string): string {
     const instant: Date = this.fromString(date);
+    const use12HourFormat: boolean = this.getChosen12HourFormatOr(false);
+    /*
+     * Express the hour's start at UTC with the same calendar day and wall-clock
+     * hour so its minutes are always ":00". Calling `.startOf("hour")` in the
+     * reader's zone snaps a half-hour spring-forward boundary whose ":00" wall
+     * time does not exist (such as Lord Howe Island's 02:00 -> 02:30) forward
+     * to ":30".
+     */
+    const local: moment.Moment = this.inCurrentTimezone(instant);
+    const wallHourUtc: Date = new Date(
+      Date.UTC(local.year(), local.month(), local.date(), local.hour(), 0, 0),
+    );
 
     return writeInDateDisplayLanguage(
       (): string => {
-        return `${this.getDateAsLocalDayMonthString(instant)}, ${this.getLocalTimeString(instant, { includeMinutes: false })}:00`;
+        return `${this.getDateAsLocalDayMonthString(instant)}, ${this.writeTimeOfDay(
+          {
+            date: wallHourUtc,
+            timezone: Timezone.UTC,
+            includeMinutes: true,
+            includeSeconds: false,
+            use12HourFormat,
+          },
+        )}`;
       },
       (language: string, locale: string): string | null => {
         return this.getLocalizedDateText({
-          // The hour's start in the current timezone: its minutes are ":00".
-          date: this.inCurrentTimezone(instant).startOf("hour").toDate(),
+          date: wallHourUtc,
           language,
           locale,
-          shape: { hideYear: true, use12HourFormat: false },
+          timezones: [Timezone.UTC],
+          shape: { hideYear: true, use12HourFormat },
         });
       },
     );
@@ -799,9 +843,9 @@ export default class OneUptimeDate {
    * joins them (Intl, see getDateAsLocalDayMonthHourString): "2. März,
    * 14:30", "3月2日 14:30", "۲ مارس، ۱۴:۳۰".
    *
-   * A 24-hour clock unless the caller asks for a 12-hour one (a time shown
-   * to a person, in their clock: "02 Mar, 2:30 PM"); an axis keeps the
-   * clock it is laid out for (see getLocalTimeString).
+   * The clock the caller asks for (a time shown to a person, on their
+   * clock: "02 Mar, 2:30 PM"); left out, an axis's - the one the reader
+   * chose, else a 24-hour one (see getLocalTimeString).
    */
   public static getDateAsLocalDayMonthTimeString(
     date: Date | string,
@@ -812,7 +856,8 @@ export default class OneUptimeDate {
   ): string {
     const instant: Date = this.fromString(date);
     const includeSeconds: boolean = options?.includeSeconds ?? false;
-    const use12HourFormat: boolean = options?.use12HourFormat ?? false;
+    const use12HourFormat: boolean =
+      options?.use12HourFormat ?? this.getChosen12HourFormatOr(false);
 
     return writeInDateDisplayLanguage(
       (): string => {
@@ -2811,17 +2856,39 @@ export default class OneUptimeDate {
     return this.getDateAsFormattedString(new Date(), options);
   }
 
+  /*
+   * Set the 12- or 24-hour clock the signed-in user chose in User Settings
+   * (Types/UserClock). Once set, every time the page writes is on it -
+   * whatever the browser's locale says, and on the chart axes and the
+   * long dates that otherwise keep a 24-hour clock (getChosen12HourFormatOr).
+   * Pass null for Automatic: the browser's clock, as before (signed-out
+   * pages, a user who has not chosen). Anything that is not a clock is
+   * Automatic too, so a stale saved value never breaks a page.
+   */
+  public static setUserClock(
+    clock: ClockFormat | string | null | undefined,
+  ): void {
+    this.userClock = toClockFormat(clock);
+  }
+
+  // The clock the signed-in user chose, or null for Automatic.
+  public static getUserClock(): ClockFormat | null {
+    return this.userClock;
+  }
+
   /**
-   * Whether the machine this is running on writes the time of day on a 12-hour
-   * clock, read from the browser's resolved default locale - which browsers
-   * derive from the operating system's language and region, so changing those
-   * changes this. An explicit -u-hc- override on the locale is honoured too.
+   * Whether the reader writes the time of day on a 12-hour clock: the clock
+   * they chose in User Settings (setUserClock), else the one the machine
+   * this is running on writes, read from the browser's resolved default
+   * locale - which browsers derive from the operating system's language and
+   * region, so changing those changes this. An explicit -u-hc- override on
+   * the locale is honoured too.
    *
-   * Note what this cannot see: the standalone "24-Hour Time" switch macOS and
-   * Windows offer separately from the region. Safari and recent Firefox fold
-   * that into the locale they resolve; Chromium does not. A user who wants a
-   * clock that ignores their region would need an explicit preference stored
-   * alongside the timezone in User Settings - there is none today.
+   * Note what the browser cannot say: the standalone "24-Hour Time" switch
+   * macOS and Windows offer separately from the region. Safari and recent
+   * Firefox fold that into the locale they resolve; Chromium does not. So a
+   * user can choose a clock of their own in User Settings, which ignores
+   * their region (#10304).
    *
    * Asked of Intl rather than inferred from a formatted string. The string
    * probe below only recognises the Latin "AM"/"PM", so it misread every
@@ -2830,6 +2897,12 @@ export default class OneUptimeDate {
    * those users a 24-hour clock against their own convention.
    */
   public static getUserPrefers12HourFormat(): boolean {
+    const chosen: boolean | null = isTwelveHourClock(this.userClock);
+
+    if (chosen !== null) {
+      return chosen;
+    }
+
     if (typeof window === "undefined") {
       // Server-side: default to 12-hour format for user-friendly display
       return true;
@@ -2884,6 +2957,40 @@ export default class OneUptimeDate {
       timeString.toLowerCase().includes("am") ||
       timeString.toLowerCase().includes("pm")
     );
+  }
+
+  /*
+   * Whether a time OneUptime writes for `reader` - a person it emails,
+   * texts, calls or messages, away from their browser - is on a 12-hour
+   * clock: the one they chose in User Settings (User.clockFormat), else this
+   * side's own (getUserPrefers12HourFormat): 12-hour on the server, as
+   * every message always was, so nothing changes for a person on
+   * Automatic. A writer that kept a clock of its own before a reader could
+   * choose - a shift reminder's 24-hour "Thu 3 Sep 18:00" - hands it as
+   * `otherwise`, and keeps it for a person on Automatic. A writer that knows
+   * its reader hands this its use12HourFormat beside their time zone
+   * (TimesInAPersonsZoneOnTheirClockGuard).
+   */
+  public static getPrefers12HourFormatFor(
+    reader: UserWithClock | null | undefined,
+    otherwise?: boolean | undefined,
+  ): boolean {
+    const chosen: boolean | null = isTwelveHourClock(
+      getUserChosenClock(reader),
+    );
+
+    return chosen ?? otherwise ?? this.getUserPrefers12HourFormat();
+  }
+
+  /*
+   * The clock of a time whose writer keeps one of its own until the reader
+   * chooses: a chart's time axis and the labels that read like it, and a
+   * long date nobody asked the reader's clock for - all of them 24-hour
+   * before a reader could choose (#10304). The reader's chosen clock, else
+   * `otherwise`, so a reader on Automatic reads them as they always did.
+   */
+  public static getChosen12HourFormatOr(otherwise: boolean): boolean {
+    return isTwelveHourClock(this.userClock) ?? otherwise;
   }
 
   public static getDateAsUserFriendlyFormattedString(
@@ -3607,6 +3714,10 @@ export default class OneUptimeDate {
    * "5. Nov. 2025, 05:14 PST", "2025年11月5日 5:14 PST" - the day without a
    * zero in every language, as English now writes it (#7652) - with the
    * zone's name at that moment, or without it.
+   *
+   * On the clock the caller asks for; left out, the one the reader chose,
+   * else a 24-hour one, as this has always written a date no caller asked
+   * the reader's clock for (getChosen12HourFormatOr).
    */
   private static writeLocalLongDate(data: {
     date: Date;
@@ -3616,7 +3727,13 @@ export default class OneUptimeDate {
     showZone: boolean;
   }): string {
     const instant: Date = data.date;
-    const formatstring: string = this.getEnglishLongDateFormat(data);
+    const use12HourFormat: boolean =
+      data.use12HourFormat ?? this.getChosen12HourFormatOr(false);
+    const formatstring: string = this.getEnglishLongDateFormat({
+      onlyShowDate: data.onlyShowDate,
+      showSeconds: data.showSeconds,
+      use12HourFormat: use12HourFormat,
+    });
 
     /*
      * The abbreviation has to describe THIS date's offset, not today's. Asking
@@ -3643,7 +3760,7 @@ export default class OneUptimeDate {
           shape: {
             onlyShowDate: data.onlyShowDate,
             showSeconds: data.showSeconds,
-            use12HourFormat: data.use12HourFormat,
+            use12HourFormat: use12HourFormat,
           },
         });
 

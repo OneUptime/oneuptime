@@ -37,11 +37,13 @@
 
 | 类别 | 模板 |
 | --- | --- |
-| 监控与 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 监控与 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件响应 | Incident Dashboard, Alert Dashboard |
 | 基础设施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **推荐** 包含 Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard 和 Metrics Dashboard。模板只是起点，而不是关联：仪表板创建后，你可以随意修改。之后模板不会再更新它。
+
+每个基础设施模板都通过其变量的 [资源类型](/docs/dashboards/variables#telemetry-attribute) 只显示自己那一类资源：在没有 swarm 的项目中，Docker Swarm Dashboard 会保持为空并说明这一点，而不是显示其他所有内容的容器和日志。
 
 ## 编辑与保存
 
@@ -78,7 +80,7 @@ flowchart TB
 
 ### 设置显示内容
 
-设置对话框会在设置上方显示小部件的 **Live Preview** ，预览会跟随你的每一次修改。选择小部件读取的内容（指标查询、过滤器、文本）和外观，然后点击 **完成** 。
+设置对话框会在设置上方显示小部件的 **Live Preview** ，预览会跟随你的每一次修改。选择小部件读取的内容（指标查询、过滤器、文本）和外观，然后点击 **应用** 以保留更改，或点击 **取消** 以放弃对该小部件的编辑。
 
 ### 放到位
 

@@ -224,8 +224,9 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="&lt;YOUR_INGESTION_KEY&gt;" \
   --set clusterName="my-cluster" \
+  --set aiAgent.enabled=true \
   <span class="font-mono font-semibold text-cyan-300">--set preset=openshift</span></code></pre>
             </div>
           </div>

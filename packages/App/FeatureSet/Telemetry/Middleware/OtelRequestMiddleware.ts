@@ -8,13 +8,16 @@ import {
   headerValueToString,
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, {
   getLogAttributesFromRequest,
 } from "Common/Server/Utils/Logger";
+import { stopReadingRequestBody } from "Common/Server/Utils/RequestBodyRefusal";
 import OtelPayloadDecoder, {
   SUPPORTED_OTLP_CONTENT_ENCODINGS,
 } from "../Utils/OtelPayloadDecoder";
-import IngestRequestMetrics from "./IngestRequestMetrics";
+import IngestRequestMetrics, { bodyBytesOf } from "./IngestRequestMetrics";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 /*
  * Byte ceiling for one OTLP ingest request, measured on the wire (so on
@@ -92,7 +95,19 @@ export default class OpenTelemetryRequestMiddleware {
         const declaredLength: number = parseInt(contentLengthHeader, 10);
 
         if (!isNaN(declaredLength) && declaredLength > MAX_OTLP_REQUEST_BYTES) {
-          OpenTelemetryRequestMiddleware.rejectTooLarge(res, declaredLength);
+          IngestRequestMetrics.recordPayloadSize(req, declaredLength);
+          AppMetrics.getIngestRejectedCounter().add(1, {
+            "telemetry.signal": (
+              (req as TelemetryRequest).productType || "unknown"
+            ).toLowerCase(),
+            "telemetry.surface": "otlp",
+            reason: "payload_too_large",
+          });
+          OpenTelemetryRequestMiddleware.rejectTooLarge(
+            req,
+            res,
+            declaredLength,
+          );
           return;
         }
       }
@@ -102,9 +117,25 @@ export default class OpenTelemetryRequestMiddleware {
           resolve: (value: Buffer | null) => void,
           reject: (err: Error) => void,
         ) => {
-          const chunks: Array<Uint8Array> = [];
+          const chunks: Array<Buffer> = [];
           let receivedBytes: number = 0;
           let rejected: boolean = false;
+
+          const onEnd: () => void = (): void => {
+            if (rejected) {
+              return;
+            }
+
+            resolve(chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks));
+          };
+
+          const onError: (err: Error) => void = (err: Error): void => {
+            if (rejected) {
+              return;
+            }
+
+            reject(err);
+          };
 
           const onData: (chunk: Buffer | string) => void = (
             chunk: Buffer | string,
@@ -121,45 +152,43 @@ export default class OpenTelemetryRequestMiddleware {
 
             if (receivedBytes > MAX_OTLP_REQUEST_BYTES) {
               rejected = true;
-
-              /*
-               * Answer FIRST, then stop accumulating. The OTel spec tells
-               * exporters to treat 4xx as non-retryable, so a 413 makes a
-               * misconfigured batch size stop rather than loop; tearing
-               * the socket down instead would read as a network error and
-               * be retried forever.
-               */
-              OpenTelemetryRequestMiddleware.rejectTooLarge(res, receivedBytes);
-
               chunks.length = 0;
 
               req.removeListener("data", onData);
-              req.resume();
+              req.removeListener("end", onEnd);
+
+              /*
+               * Pause the request and close the connection once the 413 is
+               * written (stopReadingRequestBody, #10826) instead of draining
+               * every remaining byte. The socket is half-closed after the
+               * answer flushes (never torn down immediately), so OTel
+               * exporters read the non-retryable 413 rather than seeing a
+               * connection reset and looping.
+               */
+              IngestRequestMetrics.recordPayloadSize(req, receivedBytes);
+              AppMetrics.getIngestRejectedCounter().add(1, {
+                "telemetry.signal": (
+                  (req as TelemetryRequest).productType || "unknown"
+                ).toLowerCase(),
+                "telemetry.surface": "otlp",
+                reason: "payload_too_large",
+              });
+              OpenTelemetryRequestMiddleware.rejectTooLarge(
+                req,
+                res,
+                receivedBytes,
+              );
 
               resolve(null);
               return;
             }
 
-            chunks.push(new Uint8Array(asBuffer));
+            chunks.push(asBuffer);
           };
 
           req.on("data", onData);
-
-          req.on("end", () => {
-            if (rejected) {
-              return;
-            }
-
-            resolve(Buffer.concat(chunks));
-          });
-
-          req.on("error", (err: Error) => {
-            if (rejected) {
-              return;
-            }
-
-            reject(err);
-          });
+          req.on("end", onEnd);
+          req.on("error", onError);
         },
       );
 
@@ -203,17 +232,20 @@ export default class OpenTelemetryRequestMiddleware {
       if (!err) {
         const body: unknown = req.body;
 
-        IngestRequestMetrics.recordPayloadSize(
-          req,
-          body instanceof Uint8Array ? body.byteLength : 0,
-        );
+        IngestRequestMetrics.recordPayloadSize(req, bodyBytesOf(body));
       }
 
       next(err);
     }) as NextFunction);
   }
 
-  private static rejectTooLarge(res: ExpressResponse, bytes: number): void {
+  private static rejectTooLarge(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    bytes: number,
+  ): void {
+    stopReadingRequestBody(req, res);
+
     if (res.headersSent) {
       return;
     }
@@ -238,8 +270,11 @@ export default class OpenTelemetryRequestMiddleware {
     req: ExpressRequest,
     res: ExpressResponse,
   ): void {
-    // Drain the unread body rather than buffer it, as the over-cap path does.
-    req.resume();
+    /*
+     * Pause the unread body and close the connection once the 415 is written
+     * instead of draining every remaining byte off the socket (#10826).
+     */
+    stopReadingRequestBody(req, res);
 
     if (res.headersSent) {
       return;
@@ -288,22 +323,23 @@ export default class OpenTelemetryRequestMiddleware {
 
       (req as TelemetryRequest).productType = productType;
 
-      const contentType: string | undefined = headerValueToString(
-        req.headers["content-type"],
-      );
-      const isProtobuf: boolean =
-        !contentType ||
-        contentType.includes("application/x-protobuf") ||
-        contentType.includes("application/protobuf");
+      if (
+        typeof logger.isLevelEnabled !== "function" ||
+        logger.isLevelEnabled(ConfigLogLevel.DEBUG)
+      ) {
+        const contentType: string | undefined = headerValueToString(
+          req.headers["content-type"],
+        );
+        const isProtobuf: boolean =
+          !contentType ||
+          contentType.includes("application/x-protobuf") ||
+          contentType.includes("application/protobuf");
 
-      logger.debug(
-        "Product Type: " + productType,
-        getLogAttributesFromRequest(req as any),
-      );
-      logger.debug(
-        "Is Protobuf: " + isProtobuf,
-        getLogAttributesFromRequest(req as any),
-      );
+        const logAttributes: ReturnType<typeof getLogAttributesFromRequest> =
+          getLogAttributesFromRequest(req as any);
+        logger.debug("Product Type: " + productType, logAttributes);
+        logger.debug("Is Protobuf: " + isProtobuf, logAttributes);
+      }
 
       next();
     } catch (err) {

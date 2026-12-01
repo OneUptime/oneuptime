@@ -116,6 +116,9 @@ const ANSWER: ProjectProductsAnswer = {
 let props: DatabaseCommonInteractionProps;
 let getAnswer: jest.SpyInstance;
 let setShown: jest.SpyInstance;
+let setManyShown: jest.SpyInstance;
+let setHidden: jest.SpyInstance;
+let applyPreset: jest.SpyInstance;
 let showAll: jest.SpyInstance;
 let setPins: jest.SpyInstance;
 let sendJson: jest.SpyInstance;
@@ -134,6 +137,15 @@ beforeEach(() => {
     .mockResolvedValue(ANSWER);
   setShown = jest
     .spyOn(ProjectProductsService, "setProductShown")
+    .mockResolvedValue(undefined);
+  setManyShown = jest
+    .spyOn(ProjectProductsService, "setProductsShown")
+    .mockResolvedValue(undefined);
+  setHidden = jest
+    .spyOn(ProjectProductsService, "setHiddenProducts")
+    .mockResolvedValue(undefined);
+  applyPreset = jest
+    .spyOn(ProjectProductsService, "applyPreset")
     .mockResolvedValue(undefined);
   showAll = jest
     .spyOn(ProjectProductsService, "showEveryProduct")
@@ -261,6 +273,48 @@ describe("POST /project-products/visibility", () => {
     ).toBeUndefined();
 
     expect(showAll).toHaveBeenCalledTimes(1);
+    expect(setShown).not.toHaveBeenCalled();
+  });
+
+  test("preset applies a workspace preset in one request", async () => {
+    expect(
+      await call("POST", PROJECT_PRODUCTS_VISIBILITY_ROUTE, {
+        preset: "uptime-and-status-pages",
+      }),
+    ).toBeUndefined();
+
+    expect(applyPreset).toHaveBeenCalledTimes(1);
+    expect(applyPreset.mock.calls[0]![1]).toBe("uptime-and-status-pages");
+    expect(setShown).not.toHaveBeenCalled();
+  });
+
+  test("hidden replaces the hidden product list in one request", async () => {
+    expect(
+      await call("POST", PROJECT_PRODUCTS_VISIBILITY_ROUTE, {
+        hidden: ["logs", "traces"],
+      }),
+    ).toBeUndefined();
+
+    expect(setHidden).toHaveBeenCalledTimes(1);
+    expect(setHidden.mock.calls[0]![1]).toEqual({
+      hidden: ["logs", "traces"],
+    });
+    expect(setShown).not.toHaveBeenCalled();
+  });
+
+  test("products and isShown update a batch in one request", async () => {
+    expect(
+      await call("POST", PROJECT_PRODUCTS_VISIBILITY_ROUTE, {
+        products: ["kubernetes", "docker"],
+        isShown: false,
+      }),
+    ).toBeUndefined();
+
+    expect(setManyShown).toHaveBeenCalledTimes(1);
+    expect(setManyShown.mock.calls[0]![1]).toEqual({
+      products: ["kubernetes", "docker"],
+      isShown: false,
+    });
     expect(setShown).not.toHaveBeenCalled();
   });
 

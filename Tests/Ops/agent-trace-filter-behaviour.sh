@@ -70,6 +70,7 @@ render_variant() {
     --set clusterName=behaviour-test \
     --set oneuptime.url=https://oneuptime.example.com \
     --set oneuptime.apiKey=behaviour-test \
+    --set ebpf.enabled=true \
     "$@" \
     >"${dir}/rendered.yaml"
   node -e '

@@ -31,7 +31,7 @@ Kortet **Hva hver innsending oppretter** inneholder valget du tok da du opprette
 - **Varsel** — hver innsending oppretter et varsel, så eierne får beskjed uten at det erklæres en hendelse. Bruk det for advarsler og ting som bør sjekkes.
 - **Planlagt vedlikehold** — hver innsending planlegger en vedlikeholdshendelse. Bruk det for endrings- og vedlikeholdsforespørsler.
 
-**Varsel** tilbys bare til noen som har lov til å opprette varsler: se [Tillatelser](/docs/forms/index#tillatelser). Å velge et annet ber deg bekrefte, fordi skjemaet endres med det:
+Hvert valg tilbys bare til noen som har lov til å opprette den typen oppføring: se [Tillatelser](/docs/forms/index#tillatelser). Å velge et annet ber deg bekrefte, fordi skjemaet endres med det:
 
 - Tittelen, beskrivelsen og etikettene forblir koblet: alle typer poster har dem. Mellom en hendelse og en vedlikeholdshendelse forblir også monitorene koblet. Et varsel har sine egne alvorlighetsgrader og én monitor, så et spørsmål om alvorlighetsgrad eller monitorer beholder ikke koblingen til eller fra et varsel.
 - Hvert annet koblet spørsmål — en alvorlighetsgrad, et valg av monitor eller statusside, et egendefinert felt av den gamle typen — blir et av skjemaets egne spørsmål, med samme ordlyd, der svaret vises i det private notatet.
@@ -201,5 +201,6 @@ Et filspørsmål holder filene som en innsender velger, i nettleseren og sender 
 - [Bygg et skjema](/docs/forms/building): Spørsmålene som fyller disse feltene, skjulte spørsmål og maler.
 - [Hendelsesinnstillinger og automatisering](/docs/incidents/settings): Hendelsesmaler og egendefinerte felt.
 - [Hendelsesnotater, eiere og feed](/docs/incidents/notes-owners-and-feed): Private notater, offentlige notater og eiere.
+- [Følge opp en innsending](/docs/forms/follow-ups): Den som sender, følger forespørselen sin, skriver til teamet ditt og legger til andre.
 - [Deling og sikkerhet](/docs/forms/sharing-and-security): Hvem som kan sende inn, og hvor ofte.
 :::

@@ -61,8 +61,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 変数 | 必須 | 説明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | はい | OneUptime インスタンスの URL (例: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | テレメトリ取り込みキー (ステップ 1 で選んだもの) |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | はい | テレメトリ取り込みキー (ステップ 1 で選んだもの) |",
   "| `PROXMOX_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `proxmox.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `proxmox-cluster`) |":
     "| `PROXMOX_CLUSTER_NAME` | はい | OneUptime に表示されるクラスターの識別子。すべてのメトリクスにリソース属性 `proxmox.cluster.name` として付きます。変えないでください。変更すると新しいクラスターとして登録されます (既定値: `proxmox-cluster`) |",
   "| `PVE_HOST` | Yes | The node whose Proxmox VE API the exporter reads the cluster from and the AI agent queries, e.g. `192.168.1.10`. While its API does not answer, both use the next node in `PVE_NODES` that does |":
@@ -210,8 +210,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- Fill in the token from the previous step. `COMPOSE_PROFILES=pve-exporter` also starts the bundled prometheus-pve-exporter, which reads the API with it.":
     "- 前のステップのトークンを入力します。`COMPOSE_PROFILES=pve-exporter` は付属の prometheus-pve-exporter も起動し、それはこのトークンで API を読み取ります。",
   "Start the agent:": "エージェントを起動します:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_API_KEY>` に入ります。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_INGESTION_KEY>` に入ります。",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "エージェントは `docker-compose.yml` の隣の `.env` ファイルからこれらを読み込みます。変更したら、`docker-compose.yml` のあるフォルダーで `docker compose up -d` を実行して適用します。",
   "Leave `COMPOSE_PROFILES` out of `.env` and point the agent at your exporter instead (`host:port`, no scheme):":
@@ -289,6 +289,32 @@ const TRANSLATION: SetupGuideTranslation = {
     "このクラスターは OneUptime では **`pve-1`** です。それが Proxmox のクラスター自身の名前でない場合は、メトリクスサーバーの *Resource Attributes* で `proxmox.cluster.name` を `pve-1` に設定してください。そうしないと、プッシュによって新しいクラスターが登録されます。",
   "Needs Proxmox VE 8.3 or later. The first command adds a webhook target named `oneuptime`, which sends each notification to OneUptime as a log of this cluster and keeps the key and the cluster's name in its secrets. The second sends every notification to it. Replace `my-proxmox-cluster` with the name the cluster appears under in OneUptime: its Proxmox cluster name, or a standalone node's own name.":
     "Proxmox VE 8.3 以降が必要です。1 つ目のコマンドは `oneuptime` という名前の Webhook ターゲットを追加します。このターゲットは各通知をこのクラスターのログとして OneUptime に送り、キーとクラスター名をシークレットに保存します。2 つ目のコマンドは、すべての通知をそこへ送ります。`my-proxmox-cluster` を、OneUptime でクラスターが表示される名前 (Proxmox のクラスター名、またはスタンドアロンのノード自身の名前) に置き換えてください。",
+  "| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `PROXMOX_AGENT_CONTAINER_NAME` | いいえ | コレクターのコンテナー名 (既定: `oneuptime-proxmox-agent`)。同じマシン上の 2 つ目のクラスターのエージェントには専用の名前が必要です。設定しない場合、インストールスクリプトは新しいエージェントのコンテナーにそのフォルダーにちなんだ名前を付け、スクリプトを再実行してもその名前を維持します |",
+  "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`). The install script names a second cluster's API failover sidecar after its collector (`oneuptime-pve-api-failover-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | いいえ | API フェイルオーバーのサイドカーのコンテナー名 (既定: `oneuptime-pve-api-failover`)。設定しない場合、インストールスクリプトは 2 つ目のクラスターの API フェイルオーバーのサイドカーにそのコレクターにちなんだ名前を付け (`oneuptime-pve-api-failover-cluster2` を `oneuptime-proxmox-agent-cluster2` の隣に)、スクリプトを再実行してもその名前を維持します |",
+  "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`). The install script names a second cluster's bundled exporter after its collector (`oneuptime-pve-exporter-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | いいえ | 付属のエクスポーターのコンテナー名 (既定: `oneuptime-pve-exporter`)。設定しない場合、インストールスクリプトは 2 つ目のクラスターの付属のエクスポーターにそのコレクターにちなんだ名前を付け (`oneuptime-pve-exporter-cluster2` を `oneuptime-proxmox-agent-cluster2` の隣に)、スクリプトを再実行してもその名前を維持します |",
+  "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-proxmox-ai-agent-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | いいえ | AI エージェントのコンテナー名 (既定: `oneuptime-proxmox-ai-agent`)。設定しない場合、インストールスクリプトは 2 つ目のクラスターの AI エージェントにそのコレクターにちなんだ名前を付け (`oneuptime-proxmox-ai-agent-cluster2` を `oneuptime-proxmox-agent-cluster2` の隣に)、スクリプトを再実行してもその名前を維持します |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "1 つのエージェントは 1 つのクラスターを読み取ります。2 つ目のクラスターには、専用のフォルダーに専用のコンテナー名で 2 つ目のエージェントをインストールします。2 つのコンテナーが同じ名前を使うことはできません:",
+  "The script names the containers after the folder, such as `oneuptime-proxmox-agent-cluster2`, unless you set their variables, such as `PROXMOX_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "変数 (`PROXMOX_AGENT_CONTAINER_NAME` など) を設定しない場合、スクリプトはフォルダーにちなんでコンテナーに `oneuptime-proxmox-agent-cluster2` のような名前を付けます。その名前はそのエージェントの `.env` に保存されるため、同じ `INSTALL_DIR` でスクリプトを再実行してエージェントをアップグレードしても維持されます。また、`docker-compose.yml` で `container_name` を以前編集したエージェントも、その名前を維持します。",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "フォルダーにはそれぞれ専用の名前を付けてください。Docker Compose はプロジェクトにフォルダー名だけにちなんだ名前を付けるため、別の場所ですでにエージェントを実行しているフォルダーと同じ名前のフォルダーはスクリプトが拒否します。フォルダーは `-d` で診断スクリプトに渡します。",
+  "| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_AGENT_CONTAINER_NAME` | いいえ | コレクターのコンテナー名 (既定: `oneuptime-proxmox-agent`)。同じマシン上の 2 つ目のクラスターのエージェントには専用の名前が必要です |",
+  "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | いいえ | API フェイルオーバーのサイドカーのコンテナー名 (既定: `oneuptime-pve-api-failover`)。同じマシン上の 2 つ目のクラスターのエージェントには専用の名前が必要です |",
+  "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | いいえ | 付属のエクスポーターのコンテナー名 (既定: `oneuptime-pve-exporter`)。同じマシン上の 2 つ目のクラスターのエージェントには専用の名前が必要です |",
+  "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | いいえ | AI エージェントのコンテナー名 (既定: `oneuptime-proxmox-ai-agent`)。同じマシン上の 2 つ目のクラスターのエージェントには専用の名前が必要です |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "1 つのエージェントは 1 つのクラスターを読み取ります。2 つ目のクラスターには、専用のフォルダーに専用のコンテナー名で 2 つ目のエージェントを用意します。2 つのコンテナーが同じ名前を使うことはできません。名前はそのエージェントの `.env` で設定します:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "フォルダーにはそれぞれ専用の名前を付けてください。Docker Compose はプロジェクトにフォルダー名だけにちなんだ名前を付けるため、同じ名前の 2 つ目のフォルダーは最初のエージェントのコンテナーを置き換えてしまいます。名前は `docker-compose.yml` に書かないでください。このファイルはアップグレードで置き換えられます。",
 };
 
 export default TRANSLATION;

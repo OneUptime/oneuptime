@@ -3,7 +3,7 @@
 Ask AI is OneUptime's chat over your project's data. Ask it about logs, traces, metrics, exceptions, incidents, alerts, monitors, on-call, status pages, SLOs, runbooks or workflows: it queries your project live, answers with a citation on every claim, and, when you allow it, acts for you.
 
 :::cards
-- [Open Ask AI](#open-ask-ai): From the header, the keyboard, a chart or the products menu.
+- [Open Ask AI](#open-ask-ai): From the header, the keyboard, a chart or a conversation link.
 - [What it can see](#what-it-can-see): The data it reads to answer you.
 - [Actions and permission modes](#actions-and-permission-modes): Choose whether it may act, and when it asks first.
 - [Actions are made as you](#actions-are-made-as-you): Your permissions, your name on every change.
@@ -39,7 +39,7 @@ An answer to a "how do I" ends with a button that opens the page of your project
 | Any page | Click **Ask AI** in the header, or press `Ctrl` + `I` (`Cmd` + `I` on a Mac). While you type in a text box or an editor, the keys stay the editor's italics shortcut. |
 | The command palette | Press `Ctrl` + `K` (`Cmd` + `K` on a Mac) and choose **Ask AI**. |
 | A log error pattern, or a chart's findings | Click **Explain with AI**: Ask AI opens with the evidence as a question you can edit before you send it. |
-| The products menu | Open **Products → AI → Ask AI**. Ask AI opens beside the page you were on. Each conversation has its own address, so you can bookmark it and come back to it. |
+| A conversation link | Open a saved conversation address (`/ai/chat`). Ask AI opens beside the page you were on. Each conversation has its own address, so you can bookmark it and come back to it. |
 
 Ask AI opens at the side of the window, and the page makes room for it: nothing is hidden behind it, so you can keep working on the page, move to other pages and ask again. Drag its edge to make it wider or narrower. Press `Esc` in it, or click **Ask AI** again, to give the page the whole window back. With it open, `Ctrl` + `I` (`Cmd` + `I` on a Mac) goes from the page to the box you type in, and from there closes it. The conversation stays where you left it: open Ask AI again to carry on. If you close it while it is still answering, a reminder in the corner says when the answer is ready, and opens it. On a tablet or a phone, where there is no room for both, it opens over the page, and on a phone it fills the screen.
 
@@ -106,7 +106,7 @@ What Ask AI can do when a mode allows it:
 - Propose a code change: commit to a new branch of a repository on GitHub, GitLab, Forgejo or Gitea and open a pull request (a merge request on GitLab). See [Code changes](#code-changes).
 - A pull request Ask AI opens is read in OneUptime only by those who may read every private incident and alert it carries: the one Ask AI was asked about, each one it opened in the chat, and one from a list whose title the pull request quotes. Everyone with access to the repository reads the pull request itself.
 
-Ask for an incident when users are affected, and for an alert when something needs your team's attention first, such as a host's memory running high. Either one is created once and watches nothing: to be alerted every time a host's memory goes over 75%, create a [Host monitor](/docs/monitor/host-monitor#pre-built-alert-templates) from its memory template, with 75% as its threshold. Ask AI sets up website and API monitors, and a service's recommended monitors (see [Set things up](#set-things-up)). Asked for another kind, it says so, checks the value now, and offers to raise an alert if it is already over.
+Ask for an incident when users are affected, and for an alert when something needs your team's attention first, such as a host's memory running high. Either one is created once and watches nothing: to be alerted every time a host's memory goes over 75%, create a [Host monitor](/docs/monitor/host-monitor#pre-built-alert-templates) from its memory template, with 75% as its threshold. Ask AI sets up website and API monitors, SSL certificate, TCP port, ping, metric, and log monitors, and a service's recommended monitors (see [Set things up](#set-things-up)). Asked for another kind, it says so, checks the value now, and offers to raise an alert if it is already over.
 
 ## Actions are made as you
 

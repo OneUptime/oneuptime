@@ -9,6 +9,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * "I'm not able to resize columns, so I'm not able to drag and increase the
@@ -110,11 +111,15 @@ async function open(
 ): Promise<void> {
   await page.setViewportSize({ width: width, height: height });
   await page.goto(address);
+  await expect(page.locator("#root > *").first()).toBeAttached();
+  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await page.evaluate(async (): Promise<void> => {
     await document.fonts.ready;
   });
-  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await expect(page.locator("table tbody tr").first()).toBeVisible();
+  await expect(
+    page.locator('[data-testid="table-content"][data-settling="true"]'),
+  ).toHaveCount(0);
   /*
    * Every finite transition of the first paint has run (the fixture's
    * Tailwind is written as elements appear).
@@ -434,10 +439,8 @@ test.describe("a column's edge in the header", () => {
     await screenshot(page, "before");
 
     // The pointer over the header row: every edge shows as a faint line.
-    await page.mouse.move(
-      (await box(headerOf(page, "monitors"))).x + 40,
-      (await box(headerOf(page, "monitors"))).y + 10,
-    );
+    const header: Box = await box(headerOf(page, "monitors"));
+    await page.mouse.move(header.x + 40, header.y + 10);
     await expect(line).toHaveCSS("background-color", FAINT_LINE_LIGHT);
     await screenshot(page, "header-hover");
 
@@ -756,8 +759,10 @@ test.describe("a table a page draws itself", () => {
     await screenshot(page, "hand-built");
 
     // Clear of the last column's edge: a press on it resets, not drags.
-    const resetBox: Box = await box(reset);
-    const lastEdge: Box = await box(edgeOf(page, "errors"));
+    const [resetBox, lastEdge] = (await boxesInOneFrame([
+      reset,
+      edgeOf(page, "errors"),
+    ])) as [FrameBox, FrameBox];
 
     expect(resetBox.x + resetBox.width).toBeLessThanOrEqual(lastEdge.x);
 
@@ -788,10 +793,10 @@ test.describe("a table a page draws itself, read closely", () => {
     await page.mouse.move(headerBox.x + 20, headerBox.y + headerBox.height / 2);
     await expect(line).toHaveCSS("background-color", FAINT_LINE_LIGHT);
 
-    const lineBox: Box = await box(line);
-    const nextName: Box = await box(
+    const [lineBox, nextName] = (await boxesInOneFrame([
+      line,
       headerOf(page, "status").getByText("Status", { exact: true }),
-    );
+    ])) as [FrameBox, FrameBox];
 
     // Half the column's 16px of end padding in from its end.
     expect(
@@ -879,9 +884,11 @@ test.describe("a table a page draws itself, read closely", () => {
 
     await expect(reset).toHaveCSS("opacity", "1");
 
-    const name: Box = await box(ratingName);
-    const value: Box = await box(firstRating);
-    const resetBox: Box = await box(reset);
+    const [name, value, resetBox] = (await boxesInOneFrame([
+      ratingName,
+      firstRating,
+      reset,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(resetBox.x + resetBox.width).toBeLessThanOrEqual(name.x);
     // "Rating" ends where "Poor" under it ends, as it did before anything was sized.
@@ -1019,8 +1026,10 @@ test.describe("other readers", () => {
 
     const header: Locator = headerOf(page, "monitors");
     const edge: Locator = edgeOf(page, "monitors");
-    const headerBox: Box = await box(header);
-    const edgeBox: Box = await box(edge);
+    const [headerBox, edgeBox] = (await boxesInOneFrame([header, edge])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(edgeBox.x - headerBox.x).toBeLessThanOrEqual(1);
     await expect(edge).toHaveAttribute("aria-label", /^تغییر عرض ستون /);
@@ -1105,20 +1114,16 @@ test.describe("other readers", () => {
     expect(darkBorder).not.toBe(TRANSPARENT);
     expect(darkBorder).not.toBe(FAINT_LINE_LIGHT);
 
-    await page.mouse.move(
-      (await box(headerOf(page, "monitors"))).x + 40,
-      (await box(headerOf(page, "monitors"))).y + 10,
-    );
+    const header: Box = await box(headerOf(page, "monitors"));
+    await page.mouse.move(header.x + 40, header.y + 10);
     await expect(edgeOf(page, "title").locator("span").first()).toHaveCSS(
       "background-color",
       darkBorder,
     );
 
     await drag(page, edgeOf(page, "monitors"), -80);
-    await page.mouse.move(
-      (await box(headerOf(page, "monitors"))).x + 40,
-      (await box(headerOf(page, "monitors"))).y + 10,
-    );
+    const dragged: Box = await box(headerOf(page, "monitors"));
+    await page.mouse.move(dragged.x + 40, dragged.y + 10);
     await screenshot(page, "dark");
   });
 });

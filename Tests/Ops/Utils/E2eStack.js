@@ -153,10 +153,14 @@ function pinStep(job) {
  */
 function pinnedTag(job, workDir) {
   const dir = fs.mkdtempSync(path.join(workDir, "pin-"));
-  const result = spawnSync("bash", ["-c", withVersion(pinStep(job).run)], {
-    cwd: dir,
-    encoding: "utf8",
-  });
+  const result = spawnSync(
+    "bash",
+    ["--norc", "-c", withVersion(pinStep(job).run)],
+    {
+      cwd: dir,
+      encoding: "utf8",
+    },
+  );
   if (result.status !== 0) {
     throw new Error(`the pin step failed: ${result.stderr}`);
   }

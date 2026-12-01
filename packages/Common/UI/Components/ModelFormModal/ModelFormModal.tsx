@@ -55,6 +55,11 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    */
   beforeFormElement?: ReactElement | undefined;
   formRef?: undefined | MutableRefObject<FormProps<FormValues<TBaseModel>>>;
+  /*
+   * Override whether dirty dialogs ask before discarding edits (Modal).
+   * Defaults to true.
+   */
+  confirmCloseWhenDirty?: boolean | undefined;
 }
 
 const ModelFormModal: <TBaseModel extends BaseModel>(
@@ -64,6 +69,7 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [isFormLoading, setIsFormLoading] = useState<boolean>(false);
+  const [isFormDirty, setIsFormDirty] = useState<boolean>(false);
 
   const hasSteps: boolean = Boolean(
     props.formProps.steps && props.formProps.steps.length > 0,
@@ -148,6 +154,8 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
       modalWidth={modalWidth}
       submitButtonType={ButtonType.Submit}
       isLoading={isFormLoading}
+      isDirty={isFormDirty}
+      confirmCloseWhenDirty={props.confirmCloseWhenDirty}
       description={props.description}
       disableSubmitButton={isFormLoading}
       onSubmit={footer.onSubmit}
@@ -177,6 +185,11 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
             modelType={props.modelType}
             onIsLastFormStep={(isLastFormStep: boolean) => {
               setIsOnLastFormStep(isLastFormStep);
+              props.formProps.onIsLastFormStep?.(isLastFormStep);
+            }}
+            onDirtyChange={(isDirty: boolean) => {
+              setIsFormDirty(isDirty);
+              props.formProps.onDirtyChange?.(isDirty);
             }}
             allowAnyStepNavigation={isEditFormWithSteps}
             modelIdToEdit={props.modelIdToEdit}

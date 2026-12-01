@@ -28,7 +28,11 @@ import {
   isNonEmptyCredential,
   readsLegacySnmpV3Auth,
 } from "../../../Utils/NetworkDevice/SnmpCredentialUtil";
-import DnsResolutionCache from "./DnsResolutionCache";
+import DnsResolutionCache, {
+  MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE,
+  NowFunction,
+  ResolveHostnameFunction,
+} from "./DnsResolutionCache";
 import { SnmpTrapSourceTiers } from "./SnmpTrapDeviceSelection";
 import InMemoryTTLCache from "../../Infrastructure/InMemoryTTLCache";
 import logger from "../Logger";
@@ -48,6 +52,59 @@ export const SOURCE_MATCH_CACHE_TTL_MS: number = 60 * 1000;
  * through one worker; past it the oldest answer is dropped and asked again.
  */
 export const SOURCE_MATCH_CACHE_MAX_ENTRIES: number = 50_000;
+
+/*
+ * resolveHostnames' bounds (#11406). It runs while a probe waits for its
+ * SNMPv3 users, every thirty seconds, so it asks about at most this many
+ * names, this many at a time - dns.lookup runs on libuv's small threadpool,
+ * which the file system and crypto share - and answers within this long.
+ * As many names as a report reads devices (MAX_DNS_NAMED_DEVICES_PER_REPORT):
+ * the names come in a stable order, and a cached one answers at once, so
+ * each report gets further down a long list than the one before rather
+ * than asking about its first names forever.
+ */
+export const MAX_HOSTNAMES_PER_RESOLVE: number = 5000;
+export const HOSTNAME_RESOLVE_CONCURRENCY: number = 8;
+export const HOSTNAME_RESOLVE_BUDGET_MS: number = 3000;
+
+/*
+ * Trap matching's DNS cache (#11558), which syslog, flows, a probe's
+ * refused SNMPv3 traps and its SNMPv3 users read too: an answer is kept
+ * five minutes, and five more while the name is looked up again behind it,
+ * so a name in use never makes a datagram wait twice; a lookup that got no
+ * answer is kept thirty seconds, as the blocklist keeps one, rather than
+ * leaving a DNS-named device unmatched for five minutes. At most
+ * MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE lookups run at once: half libuv's
+ * threadpool, which the rest of the server needs.
+ */
+export const SOURCE_MATCH_DNS_TTL_MS: number = 5 * 60 * 1000;
+export const SOURCE_MATCH_DNS_STALE_TTL_MS: number = 5 * 60 * 1000;
+export const SOURCE_MATCH_DNS_FAILURE_TTL_MS: number = 30 * 1000;
+
+/*
+ * How long a datagram from an address no device has by its hostname or
+ * Other Addresses waits for its probe's DNS names to resolve (#11558):
+ * long enough for a lookup to time out twice. The names not answered by
+ * then keep resolving behind it, a few at a time, and the answer it gets
+ * is kept INCOMPLETE_SOURCE_MATCH_CACHE_TTL_MS rather than a minute, so a
+ * datagram soon after asks again and finds them.
+ */
+export const SOURCE_MATCH_DNS_BUDGET_MS: number = 5000;
+export const INCOMPLETE_SOURCE_MATCH_CACHE_TTL_MS: number = 5 * 1000;
+
+/*
+ * An answer of the source lookups (lookupDevicesByProbeAndSource,
+ * lookupDeviceTiersByProbeAndSource), which isIncompleteAnswer reads.
+ */
+export type SourceMatchAnswer = Array<NetworkDevice> | SnmpTrapSourceTiers;
+
+// What a bounded resolve of many names answered (resolveEach).
+interface HostnamesResolved {
+  // By name, as resolveHostnames answers.
+  resolved: Map<string, Array<string>>;
+  // False when a name was not answered within the budget.
+  isComplete: boolean;
+}
 
 /*
  * A device a source address matched, as the cache keeps it: the columns the
@@ -1160,7 +1217,9 @@ export default class NetworkDeviceHydrationUtil {
       NetworkDeviceHydrationUtil.sourceTierCache.set(
         data.key,
         tiers,
-        SOURCE_MATCH_CACHE_TTL_MS,
+        NetworkDeviceHydrationUtil.isIncompleteAnswer(found)
+          ? INCOMPLETE_SOURCE_MATCH_CACHE_TTL_MS
+          : SOURCE_MATCH_CACHE_TTL_MS,
       );
 
       return tiers;
@@ -1272,7 +1331,7 @@ export default class NetworkDeviceHydrationUtil {
         },
       });
 
-    return {
+    const tiers: SnmpTrapSourceTiers = {
       hostname: fallback.filter((device: NetworkDevice): boolean => {
         return IP.isIP((device.hostname || "").trim());
       }),
@@ -1281,6 +1340,45 @@ export default class NetworkDeviceHydrationUtil {
         return !IP.isIP((device.hostname || "").trim());
       }),
     };
+
+    // Its DNS names not all answered in time: the answer says so (#11558).
+    if (NetworkDeviceHydrationUtil.isIncompleteAnswer(fallback)) {
+      NetworkDeviceHydrationUtil.incompleteAnswers.add(tiers);
+    }
+
+    return tiers;
+  }
+
+  /*
+   * Whether an answer of lookupDevicesByProbeAndSource or
+   * lookupDeviceTiersByProbeAndSource was given before every DNS name of the
+   * probe's devices was answered (#11558): a device whose name was still
+   * resolving may have the address. Its caches keep such an answer
+   * INCOMPLETE_SOURCE_MATCH_CACHE_TTL_MS only.
+   */
+  public static isIncompleteAnswer(answer: SourceMatchAnswer): boolean {
+    return NetworkDeviceHydrationUtil.incompleteAnswers.has(answer);
+  }
+
+  /*
+   * Trap matching's DNS cache as production runs it, over `resolver` and
+   * `now` when given (tests): its TTLs, and at most
+   * MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE lookups at once.
+   */
+  public static createDnsCache(options?: {
+    resolver?: ResolveHostnameFunction | undefined;
+    now?: NowFunction | undefined;
+    maxLookupsAtOnce?: number | undefined;
+  }): DnsResolutionCache {
+    return new DnsResolutionCache({
+      ttlInMs: SOURCE_MATCH_DNS_TTL_MS,
+      staleTtlInMs: SOURCE_MATCH_DNS_STALE_TTL_MS,
+      failureTtlInMs: SOURCE_MATCH_DNS_FAILURE_TTL_MS,
+      maxLookupsAtOnce:
+        options?.maxLookupsAtOnce ?? MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE,
+      resolver: options?.resolver,
+      now: options?.now,
+    });
   }
 
   private static toSourceMatched(
@@ -1347,12 +1445,15 @@ export default class NetworkDeviceHydrationUtil {
       /*
        * A lookup that failed is not cached (it throws past this), so the
        * next trap asks again instead of being matched to nobody for a
-       * minute.
+       * minute. One given before every DNS name was answered is kept a
+       * few seconds only (#11558): its names keep resolving behind it.
        */
       NetworkDeviceHydrationUtil.sourceMatchCache.set(
         data.key,
         matched,
-        SOURCE_MATCH_CACHE_TTL_MS,
+        NetworkDeviceHydrationUtil.isIncompleteAnswer(found)
+          ? INCOMPLETE_SOURCE_MATCH_CACHE_TTL_MS
+          : SOURCE_MATCH_CACHE_TTL_MS,
       );
 
       return matched;
@@ -1393,7 +1494,10 @@ export default class NetworkDeviceHydrationUtil {
    * caches its own answer. Exact hostname == source-IP match first; devices
    * registered by DNS name are matched by resolving their hostnames
    * through a shared positive/negative cache, so a device added as
-   * "switch-01.example.com" still receives its traps and syslog.
+   * "switch-01.example.com" still receives its traps and syslog. Their
+   * names are resolved a few at a time, within SOURCE_MATCH_DNS_BUDGET_MS
+   * (#11558); an answer given before all of them were answered is marked
+   * (isIncompleteAnswer), and its caches keep it a few seconds only.
    */
   public static async lookupDevicesByProbeAndSource(data: {
     probeId: ObjectID;
@@ -1516,43 +1620,209 @@ export default class NetworkDeviceHydrationUtil {
     }
 
     /*
-     * DNS resolution runs in parallel (deduplicated per hostname) so a
-     * cold cache with a slow resolver costs one lookup timeout, not one
-     * per device — this is on the trap/syslog ingest path.
+     * Every DNS name of the probe's devices, each once, a few at a time
+     * (#11558): this is on the trap, syslog and flow ingest path, and
+     * dns.lookup holds one of libuv's few threads per lookup - every name
+     * at once queued thousands of lookups ahead of the server's own file
+     * and DNS work, and timed most of them out while they waited. A name
+     * in use answers from the cache at once. The datagram waits at most
+     * SOURCE_MATCH_DNS_BUDGET_MS for the rest; the names not answered by
+     * then keep resolving behind it, and the answer says it is incomplete.
      */
-    const uniqueHostnames: Array<string> = [
-      ...new Set(
-        dnsCandidates.map((device: NetworkDevice) => {
-          return device.hostname!.trim().toLowerCase();
-        }),
-      ),
-    ];
-
-    const addressesByHostname: Map<string, Array<string>> = new Map(
-      await Promise.all(
-        uniqueHostnames.map(
-          async (hostname: string): Promise<[string, Array<string>]> => {
-            return [
-              hostname,
-              await NetworkDeviceHydrationUtil.dnsCache.resolve(hostname),
-            ];
-          },
+    const resolution: HostnamesResolved =
+      await NetworkDeviceHydrationUtil.resolveEach({
+        hostnames: NetworkDeviceHydrationUtil.toHostnamesToResolve(
+          dnsCandidates.map((device: NetworkDevice): string => {
+            return device.hostname || "";
+          }),
         ),
-      ),
+        budgetInMs: SOURCE_MATCH_DNS_BUDGET_MS,
+        keepsResolvingPastBudget: true,
+      });
+
+    const matches: Array<NetworkDevice> = dnsCandidates.filter(
+      (device: NetworkDevice) => {
+        const addresses: Array<string> =
+          resolution.resolved.get(device.hostname!.trim().toLowerCase()) || [];
+
+        return addresses.includes(canonicalSource);
+      },
     );
 
-    return dnsCandidates.filter((device: NetworkDevice) => {
-      const addresses: Array<string> =
-        addressesByHostname.get(device.hostname!.trim().toLowerCase()) || [];
+    if (!resolution.isComplete) {
+      NetworkDeviceHydrationUtil.incompleteAnswers.add(matches);
+    }
 
-      return addresses.some((address: string) => {
-        return IpCanonicalUtil.canonicalize(address) === canonicalSource;
-      });
-    });
+    return matches;
   }
 
-  // Shared across trap and syslog ingest; 5-minute TTL, failure-cached.
-  private static dnsCache: DnsResolutionCache = new DnsResolutionCache();
+  /*
+   * The addresses DNS names resolve to, the way trap matching resolves a
+   * device's DNS name (lookupDevicesByProbeAndSource): through the same
+   * cache (createDnsCache), so a probe that reports every thirty seconds
+   * asks the resolver about each name about once in five minutes, and
+   * after the first time never waits for it. What a probe's refused SNMPv3
+   * traps are matched to their devices by (#11406), and the addresses its
+   * DNS-named devices' SNMPv3 users are handed with (#11559).
+   *
+   * Bounded, as it runs while a probe waits: at most `maxHostnames` names
+   * (MAX_HOSTNAMES_PER_RESOLVE unless said), the first in the order given;
+   * HOSTNAME_RESOLVE_CONCURRENCY lookups at a time, of which the cache
+   * runs at most MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE; and an answer within
+   * `budgetInMs`. A name not answered by then is left out of this answer -
+   * as a name that does not resolve is - and its lookup still lands in the
+   * cache for the next one.
+   *
+   * By name in lower case, each address canonical; a name that resolved to
+   * nothing maps to no addresses. Never throws.
+   */
+  public static async resolveHostnames(data: {
+    hostnames: Array<string>;
+    budgetInMs?: number | undefined;
+    // The most names asked about: MAX_HOSTNAMES_PER_RESOLVE unless said.
+    maxHostnames?: number | undefined;
+  }): Promise<Map<string, Array<string>>> {
+    const resolution: HostnamesResolved =
+      await NetworkDeviceHydrationUtil.resolveEach({
+        hostnames: NetworkDeviceHydrationUtil.toHostnamesToResolve(
+          data.hostnames,
+        ).slice(0, Math.max(0, data.maxHostnames ?? MAX_HOSTNAMES_PER_RESOLVE)),
+        budgetInMs: data.budgetInMs ?? HOSTNAME_RESOLVE_BUDGET_MS,
+        keepsResolvingPastBudget: false,
+      });
+
+    return resolution.resolved;
+  }
+
+  // The DNS names among `hostnames`: trimmed, in lower case, each once, in order.
+  private static toHostnamesToResolve(hostnames: Array<string>): Array<string> {
+    return Array.from(
+      new Set(
+        hostnames
+          .map((hostname: string): string => {
+            return (hostname || "").trim().toLowerCase();
+          })
+          .filter((hostname: string): boolean => {
+            return hostname.length > 0 && !IP.isIP(hostname);
+          }),
+      ),
+    );
+  }
+
+  /*
+   * Names through trap matching's DNS cache, HOSTNAME_RESOLVE_CONCURRENCY
+   * at a time, answered within `budgetInMs`: by name, each address
+   * canonical and each once, and whether every name was answered in time.
+   * Past the budget no answer is changed, and no new name is asked about
+   * - unless `keepsResolvingPastBudget`, when the workers go on down the
+   * list behind the answer, so its names are in the cache for the next
+   * caller. The cache itself bounds how many lookups run at once, for
+   * every caller together. Never throws.
+   */
+  private static async resolveEach(data: {
+    hostnames: Array<string>;
+    budgetInMs: number;
+    keepsResolvingPastBudget: boolean;
+  }): Promise<HostnamesResolved> {
+    const hostnames: Array<string> = data.hostnames;
+    const resolved: Map<string, Array<string>> = new Map();
+
+    if (hostnames.length === 0) {
+      return { resolved: resolved, isComplete: true };
+    }
+
+    // The cache asked when this began: the workers left behind keep to it.
+    const cache: DnsResolutionCache = NetworkDeviceHydrationUtil.dnsCache;
+
+    let next: number = 0;
+    let isAnswered: boolean = false;
+
+    const work: () => Promise<void> = async (): Promise<void> => {
+      while (
+        next < hostnames.length &&
+        (!isAnswered || data.keepsResolvingPastBudget)
+      ) {
+        const hostname: string = hostnames[next]!;
+        next++;
+
+        let addresses: Array<string> = [];
+
+        try {
+          addresses = await cache.resolve(hostname);
+        } catch {
+          // The cache answers failures as no addresses; so does this.
+        }
+
+        if (isAnswered) {
+          // Into the cache for the next caller; never into an answer given.
+          continue;
+        }
+
+        resolved.set(
+          hostname,
+          Array.from(
+            new Set(
+              addresses
+                .filter((address: string): boolean => {
+                  return IP.isIP((address || "").trim());
+                })
+                .map((address: string): string => {
+                  return IpCanonicalUtil.canonicalize(address.trim());
+                }),
+            ),
+          ),
+        );
+      }
+    };
+
+    let spendBudget: () => void = (): void => {};
+
+    const budget: Promise<void> = new Promise<void>(
+      (resolve: () => void): void => {
+        spendBudget = resolve;
+      },
+    );
+
+    const timer: ReturnType<typeof setTimeout> = setTimeout(
+      (): void => {
+        spendBudget();
+      },
+      Math.max(0, data.budgetInMs),
+    );
+
+    // Never keep the process alive just for this timer.
+    timer.unref?.();
+
+    const workers: Array<Promise<void>> = [];
+
+    for (
+      let index: number = 0;
+      index < Math.min(HOSTNAME_RESOLVE_CONCURRENCY, hostnames.length);
+      index++
+    ) {
+      workers.push(work());
+    }
+
+    await Promise.race([Promise.all(workers), budget]);
+
+    isAnswered = true;
+    clearTimeout(timer);
+
+    return {
+      resolved: resolved,
+      isComplete: resolved.size === hostnames.length,
+    };
+  }
+
+  // Shared across trap, syslog and flow ingest (createDnsCache).
+  private static dnsCache: DnsResolutionCache =
+    NetworkDeviceHydrationUtil.createDnsCache();
+
+  /*
+   * The answers given before every DNS name was answered
+   * (isIncompleteAnswer), by the answer itself: nothing is kept past it.
+   */
+  private static incompleteAnswers: WeakSet<SourceMatchAnswer> = new WeakSet();
 
   // findDevicesByProbeAndSource's answers, by "probeId|address".
   private static sourceMatchCache: InMemoryTTLCache<

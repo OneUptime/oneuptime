@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Después de guardar, usa **Probar** en el proveedor para comprobar la conexión, el nombre del modelo y la URL base.
 
+**Modelos de razonamiento.** Un modelo de razonamiento, como DeepSeek-R1, QwQ o un modelo de pensamiento de Qwen3, piensa antes de responder. OneUptime deja el razonamiento fuera de cada respuesta, resumen, postmortem y título, tanto si tu servidor lo envía aparte (vLLM o SGLang iniciados con un `--reasoning-parser`, la API de DeepSeek, Ollama) como si lo deja en el texto: entre etiquetas `<think>`, o antes de un `</think>` que cierra el bloque que abrió la plantilla de chat del modelo. El razonamiento nunca se muestra ni se guarda como la respuesta. Los Registros de IA guardan solo la respuesta, y los tokens del razonamiento siguen contando en los tokens y el coste de la llamada. Un modelo que tu proveedor solo sirve en streaming, como QwQ en Alibaba Cloud Model Studio, necesita `{"stream": true}` en los **Parámetros adicionales**: OneUptime lee completa la respuesta en streaming.
+
 ### vLLM autoalojado en Kubernetes (Helm)
 
 Si alojas OneUptime con el chart de Helm, puedes ejecutar [vLLM](https://docs.vllm.ai), un servidor de inferencia compatible con OpenAI, dentro de tu clúster y servir modelos locales en tus propias GPU. Ningún dato sale de tu infraestructura.
@@ -280,7 +282,7 @@ Consulta la [guía de vLLM del chart de Helm](https://github.com/OneUptime/oneup
 - **Pon nombres claros a los proveedores**, como "Production OpenAI" o "Development Ollama", para que tu equipo sepa cuál es cuál.
 - **Guarda las claves en el campo Clave de API.** Las claves de API se cifran en reposo, y solo las leen los Propietarios del proyecto y Administradores del proyecto.
 - **Prueba después de cada cambio**, con **Probar** en el proveedor.
-- **Vigila lo que cuesta la IA.** Cada llamada aparece con sus tokens y su coste en **Ajustes del proyecto → IA → Registros de IA**.
+- **Vigila lo que cuesta la IA.** Cada llamada aparece con sus tokens y su coste en **Ajustes del proyecto → IA → Actividad de IA**. En OneUptime Cloud, los registros de IA se conservan durante 30 días y luego se eliminan; las instalaciones autoalojadas los conservan de forma indefinida.
 
 ## Solución de problemas
 
@@ -300,6 +302,10 @@ Comprueba cómo está escrito el nombre del modelo. En Ollama, descarga primero 
 :::details La ventana de contexto es demasiado pequeña
 - **"…the request is larger than the model's context window"**: la petición no cupo en la ventana de contexto del modelo, normalmente porque una investigación de IA ha reunido muchas pruebas. Sube `num_ctx` en los **Parámetros adicionales** del proveedor, o `OLLAMA_CONTEXT_LENGTH` en el servidor de Ollama; consulta [Ollama (autoalojado)](#ollama-autoalojado)
 - **"no user query found in messages"**: el mismo problema, tal como lo informa Qwen. OneUptime siempre envía la pregunta; Ollama la descartó para que cupiera el resto de la petición
+:::
+
+:::details El modelo se detuvo sin una respuesta
+**"The model stopped without an answer: its reply was only its reasoning."** Un modelo de razonamiento se detuvo después de pensar, antes de escribir una respuesta o llamar a una herramienta, así que no había ninguna respuesta que mostrar. Vuelve a intentarlo o elige otro modelo para el proveedor.
 :::
 
 ¿Sigues atascado? Busca tu error en los [issues de GitHub de OneUptime](https://github.com/OneUptime/oneuptime/issues), o contacta con soporte si tu plan lo incluye.

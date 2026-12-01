@@ -61,7 +61,7 @@ En tjenestes sidemenu har seks sektioner:
 
 | Sektion | Sider |
 | --- | --- |
-| **Grundlæggende** | **Oversigt**: forespørgsler, fejlrate og p95-latens fra dens spans, diagrammer og dens detaljer. **Anbefalinger**: færdige monitorer til tjenesten, valgt efter dens sprog. **SLOs**: de SLO'er, der måler dens anmodninger, hvor du kan oprette et, der allerede måler tjenesten. **Ejere**: de personer og teams, der har ansvaret for den. **Feed**: alt, hvad der er sket med den, fra hvordan den blev oprettet, til hver ændring siden. |
+| **Grundlæggende** | **Oversigt**: forespørgsler, fejlrate og p95-latens fra dens spans, diagrammer, runtime-udrulninger, katalogmetadata og detaljer. **Anbefalinger**: færdige monitorer til tjenesten, valgt efter dens sprog. **Monitorer**: de monitorer, der overvåger denne tjeneste, hvor du kan tilknytte eksisterende monitorer eller oprette en ny, der allerede er tilknyttet her. **Afhængigheder**: opstrøms kaldende tjenester og nedstrøms tjenester, databaser og køer fundet ud fra telemetri. **SLOs**: de SLO'er, der måler dens anmodninger, hvor du kan oprette et, der allerede måler tjenesten. **Ejere**: de personer og teams, der har ansvaret for den. **Brugerdefinerede felter**: projektets egne brugerdefinerede metadatafelter på tjenesten. **Feed**: alt, hvad der er sket med den, fra hvordan den blev oprettet, til hver ændring siden. |
 | **Telemetri** | Dens **Protokoller**, **Sikkerhedshændelser**, **Spor**, **Metrikker**, **Profiler**, **Undtagelser** og **Source maps**, allerede filtreret til denne tjeneste. |
 | **Aktivitet** | De **Hændelser**, **Advarsler** og begivenheder under **Planlagt vedligeholdelse**, der berører den. |
 | **Sikkerhed** | **Datasikkerhed**: de følsomme data, som tjenestens logs, traces og undtagelser indeholder, og hvad der skal rettes ([Følsomme data i telemetri](/docs/data-security/telemetry)). **Overholdelse**: hvordan de data står i forhold til hver ramme, med en kontakt, der slår en ramme eller et krav fra for denne tjeneste ([Overholdelse i Datasikkerhed](/docs/data-security/compliance#på-en-ressources-side)). Sektionen vises, når Datasikkerhed har scannet tjenestens telemetri, og er foldet sammen fra start. |
@@ -83,11 +83,15 @@ En tjenestes **Oversigt** har et kort **Bruges af**: de monitorer, der overvåge
 
 ### Omdøb eller beskriv den
 
-Klik på **Rediger detaljer** under **Tjenestedetaljer** for at ændre dens **Navn**, **Beskrivelse** eller **Etiketter**. Navnet skal stadig matche det `service.name`, som dens telemetri rapporterer: skift det også i din OpenTelemetry-opsætning, ellers opretter den næste telemetri en ny tjeneste.
+Klik på **Rediger detaljer** under **Tjenestedetaljer** for at ændre dens **Visningsnavn**, **Beskrivelse**, **Tjenestenavn (service.name)** eller **Etiketter**. Telemetri matches efter **Tjenestenavn (service.name)**, så det er sikkert at omdøbe visningsnavnet og beholde eksisterende telemetri knyttet til den samme tjeneste.
 
 ### Vælg dens farve og teknologistak
 
 Klik på **Rediger indstillinger** under **Tjenesteindstillinger**. **Tjenestefarve** markerer tjenesten i diagrammer og lister; en ny tjeneste får sin egen. **Teknologistak** er valgfri: lad den stå tom for at vise det sprog, der er registreret ud fra dens telemetri.
+
+### Angiv driftsmetadata
+
+Klik på **Rediger driftsmetadata** under **Driftsmetadata** for at angive tjenestens **Tjenesteniveau**, **Livscyklus**, **Standard vagtpolitik**, **Arkiv-URL** og **Primær driftsvejlednings-URL**.
 :::
 
 Den samme side rummer tjenestens opbevaring, sammenklappet under **Yderligere indstillinger**. Kortene **Opbevaring af telemetridata** og **Opbevaring efter telemetritype** gemmer dens telemetri længere eller kortere end projektets standardopbevaring. De er en del af [Enterprise Edition](/docs/self-hosted/enterprise) og af Scale-planen på OneUptime Cloud; uden dem viser siden, hvad de tilføjer, og tjenesten beholder projektets opbevaring.

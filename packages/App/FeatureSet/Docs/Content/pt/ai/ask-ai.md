@@ -3,7 +3,7 @@
 Pergunte à IA é o chat do OneUptime sobre os dados do seu projeto. Pergunte sobre logs, traces, métricas, exceções, incidentes, alertas, monitores, plantão, páginas de status, SLOs, runbooks ou fluxos de trabalho: ele consulta o seu projeto ao vivo, apoia cada afirmação com uma citação e, quando você permite, age por você.
 
 :::cards
-- [Abrir o Pergunte à IA](#abrir-o-pergunte-à-ia): Pelo cabeçalho, pelo teclado, por um gráfico ou pelo menu de produtos.
+- [Abrir o Pergunte à IA](#abrir-o-pergunte-à-ia): Pelo cabeçalho, pelo teclado, por um gráfico ou por um link de conversa.
 - [O que ele vê](#o-que-ele-vê): Os dados que ele lê para responder a você.
 - [Ações e modos de permissão](#ações-e-modos-de-permissão): Escolha se ele pode agir e quando pergunta antes.
 - [As ações são feitas como você](#as-ações-são-feitas-como-você): As suas permissões, o seu nome em cada mudança.
@@ -39,7 +39,7 @@ Uma resposta a um «como faço» termina com um botão que abre a página do seu
 | Qualquer página | Clique em **Pergunte à IA** no cabeçalho, ou pressione `Ctrl` + `I` (`Cmd` + `I` em um Mac). Enquanto você digita em uma caixa de texto ou em um editor, essas teclas continuam sendo o atalho de itálico do editor. |
 | A paleta de comandos | Pressione `Ctrl` + `K` (`Cmd` + `K` em um Mac) e escolha **Pergunte à IA**. |
 | Um padrão de erro dos logs, ou as conclusões de um gráfico | Clique em **Explicar com IA**: o Pergunte à IA abre com as evidências como uma pergunta que você pode editar antes de enviar. |
-| O menu de produtos | Abra **Produtos → IA → Pergunte à IA**. O Pergunte à IA abre ao lado da página em que você estava. Cada conversa tem o próprio endereço, então você pode salvá-la nos favoritos e voltar a ela. |
+| Um link de conversa | Abra um endereço de conversa salvo (`/ai/chat`). O Pergunte à IA abre ao lado da página em que você estava. Cada conversa tem o próprio endereço, então você pode salvá-la nos favoritos e voltar a ela. |
 
 O Pergunte à IA abre na lateral da janela, e a página abre espaço para ele: nada fica escondido atrás, então você pode continuar trabalhando na página, ir para outras páginas e perguntar de novo. Arraste a borda para deixá-lo mais largo ou mais estreito. Pressione `Esc` dentro dele, ou clique em **Pergunte à IA** de novo, para devolver à página a janela inteira. Com ele aberto, `Ctrl` + `I` (`Cmd` + `I` em um Mac) vai da página para a caixa em que você digita, e de lá o fecha. A conversa fica onde você parou: abra o Pergunte à IA de novo para continuar. Se você o fechar enquanto ele ainda responde, um lembrete no canto avisa quando a resposta está pronta, e a abre. Em um tablet ou celular, onde não há espaço para os dois, ele abre sobre a página, e em um celular ocupa a tela inteira.
 
@@ -106,7 +106,7 @@ O que o Pergunte à IA pode fazer quando um modo permite:
 - Propor uma mudança de código: fazer commit em um novo branch de um repositório no GitHub, GitLab, Forgejo ou Gitea e abrir um pull request (um merge request no GitLab). Veja [Mudanças de código](#mudanças-de-código).
 - Um pull request que o Pergunte à IA abre só é lido no OneUptime por quem pode ler cada incidente ou alerta privado que ele contém: aquele sobre o qual foi perguntado, cada um que ele abriu no chat e um de uma lista cujo título o pull request cita. O próprio pull request é lido por todos com acesso ao repositório.
 
-Peça um incidente quando os usuários forem afetados, e um alerta quando algo precisar primeiro da atenção da sua equipe, como a memória de um host que não para de subir. Os dois são criados uma vez e não vigiam nada: para ser alertado toda vez que a memória de um host passar de 75%, crie um [monitor de host](/docs/monitor/host-monitor#modelos-de-alerta-prontos) a partir do modelo de memória dele, com 75% como limite. O Pergunte à IA configura monitores de site e de API, e os monitores recomendados para um serviço (veja [Configurar tudo](#configurar-tudo)). Quando você pede de outro tipo, ele diz isso, verifica o valor atual e oferece criar um alerta se ele já tiver passado.
+Peça um incidente quando os usuários forem afetados, e um alerta quando algo precisar primeiro da atenção da sua equipe, como a memória de um host que não para de subir. Os dois são criados uma vez e não vigiam nada: para ser alertado toda vez que a memória de um host passar de 75%, crie um [monitor de host](/docs/monitor/host-monitor#modelos-de-alerta-prontos) a partir do modelo de memória dele, com 75% como limite. O Pergunte à IA configura monitores de site e de API, monitores de certificado SSL, porta TCP, ping, métricas e registros, e os monitores recomendados para um serviço (veja [Configurar tudo](#configurar-tudo)). Quando você pede de outro tipo, ele diz isso, verifica o valor atual e oferece criar um alerta se ele já tiver passado.
 
 ## As ações são feitas como você
 

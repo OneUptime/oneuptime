@@ -32,15 +32,14 @@ flowchart LR
 
 | Afsnit | Sider | Hvor du læser mere |
 | --- | --- | --- |
-| **Grundlæggende** | **Projekt**, **Produkter**, **Etiketter** | [Projektets detaljer](#projektets-detaljer), [Unikke navne](#unikke-navne), [Produkter](#produkter), [Etiketter](#etiketter) |
-| **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost**, **Videoopkald** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videoopkald](/docs/workspace-connections/video-calls) |
-| **Telemetri og APM** | **Indtagelsesnøgler**, **Dataopbevaring**, **Forbrug** | [Indtagelsesnøgler](/docs/telemetry/ingestion-keys), [Dataopbevaring](/docs/telemetry/data-retention), [Telemetriforbrug](/docs/telemetry/usage) |
+| **Grundlæggende** | **Projekt**, **Produkter**, **Etiketter**, **Forbind datakilder** | [Projektets detaljer](#projektets-detaljer), [Unikke navne](#unikke-navne), [Produkter](#produkter), [Etiketter](#etiketter) |
+| **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost**, **Meddelelse Regler**, **Videoopkald** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videoopkald](/docs/workspace-connections/video-calls) |
+| **Telemetri og APM** | **Indtagelsesnøgler**, **Dataopbevaring**, **Privatliv og rensning**, **Forbrug** | [Indtagelsesnøgler](/docs/telemetry/ingestion-keys), [Dataopbevaring](/docs/telemetry/data-retention), [Drop-filtre og scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetriforbrug](/docs/telemetry/usage) |
 | **Notifikationer** | **Notifikationskanaler**, **Notifikationslogs**, **Mobilapps** | [Notifikationer](#notifikationer) |
-| **AI** | **AI-funktioner**, **LLM-udbydere**, **Eksterne MCP-servere**, **AI-kreditter**, **AI-resultater**, **AI-logs**, **MCP-server** | [LLM-udbydere](/docs/ai/llm-provider), [Eksterne MCP-servere](/docs/ai/external-mcp-servers), [MCP-server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#omkostningsstyring) |
+| **AI** | **AI-funktioner**, **LLM-udbydere**, **AI-kreditter**, **MCP-server**, **Eksterne MCP-servere**, **AI-resultater**, **AI-aktivitet** | [LLM-udbydere](/docs/ai/llm-provider), [Eksterne MCP-servere](/docs/ai/external-mcp-servers), [MCP-server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#omkostningsstyring) |
 | **Avanceret** | **Domæner**, **API-nøgler**, **Importér fra et andet værktøj** | [Egne domæner](/docs/status-pages/branding-and-domains#brugerdefinerede-domæner), [API-nøgler](/docs/permissions/index#api-nøgler), [Skift fra Opsgenie](/docs/moving-to-oneuptime/opsgenie) og de andre flyttevejledninger |
-| **Sikkerhed** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **Fakturering og fakturaer** | **Fakturering**, **Fakturaer** | [Fakturering og forbrug](/docs/configuration/billing) |
-| **Auditlogs** | **Auditlogs**, **Indstillinger**, **Eksport** | [Auditlogs](/docs/configuration/audit-logs), [Eksport af auditlog](/docs/configuration/audit-log-export) |
+| **Sikkerhed** | **SSO**, **SCIM**, **Auditlogs** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [Auditlogs](/docs/configuration/audit-logs), [Eksport af auditlog](/docs/configuration/audit-log-export) |
 | **Farezone** | **Slet projekt** | [Slet projektet](#slet-projektet) |
 
 **Fakturering og fakturaer** og **AI-kreditter** findes kun i OneUptime Cloud: en selvhostet installation har ingen fakturering.
@@ -120,7 +119,7 @@ En etiket, der har samme navn som en anden etiket fra dengang, navne ikke behøv
 **Projektindstillinger → Notifikationer** rummer, hvordan projektet sender notifikationer:
 
 - **Notifikationskanaler**: kortet **Notifikationskanaler** slår SMS, telefonopkald, WhatsApp og Telegram til eller fra for projektet. Alle fire er slået fra fra start. En Projektejer, en **Faktureringsadministrator** eller en med **Manage Billing** slår dem til. Siden rummer også, sammenklappet under **Yderligere indstillinger**, hvordan medlemmer tilkaldes som standard, i **Standardrækkefølge for nye medlemmer** og **Telefon for folk på vagt** (se [Standardrækkefølgen](/docs/notifications/on-call-rules#standardrækkefølgen)), om vagtopkald skelner telefonsvareren fra en person, i **Telefonsvarer ved vagtopkald** (se [Telefonsvarer ved vagtopkald](/docs/self-hosted/twilio-integration#telefonsvarer-ved-vagtopkald)), projektets egne mailservere i **Brugerdefinerede SMTP-konfigurationer** (se [SMTP](/docs/emails/smtp)) og dets egen Twilio-konto (se [Twilio-integration](/docs/self-hosted/twilio-integration)). I OneUptime Cloud rummer den saldoen, som disse beskeder betales fra: se [Forudbetalte saldi](/docs/configuration/billing#forudbetalte-saldi).
-- **Notifikationslogs**: hver notifikation, projektet har sendt, med én fane pr. kanal: **E-mail**, **SMS**, **WhatsApp**, **Telegram**, **Webhook**, **Kald**, **Push** og **Arbejdsområde**. Fanen **Webhook** beholder kun skemaet og værten i hver adresse: resten er webhookens hemmelighed. Hvad hver status betyder: [Notifikationslogs](/docs/notifications/notification-logs).
+- **Notifikationslogs**: hver notifikation, projektet har sendt, med én fane pr. kanal: **E-mail**, **SMS**, **WhatsApp**, **Telegram**, **Webhook**, **Opkald**, **Push** og **Arbejdsområde**. Fanen **Webhook** beholder kun skemaet og værten i hver adresse: resten er webhookens hemmelighed. Hvad hver status betyder: [Notifikationslogs](/docs/notifications/notification-logs).
 - **Mobilapps**: hvor du får apps til iOS og Android. Se [Apps – Oversigt](/docs/mobile-desktop-apps/index).
 
 ## Slet projektet

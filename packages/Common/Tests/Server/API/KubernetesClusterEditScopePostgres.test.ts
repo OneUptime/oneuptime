@@ -34,6 +34,7 @@ import {
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Response from "../../../Server/Utils/Response";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import Entities from "../../../Models/DatabaseModels/Index";
 import KubernetesAiAgent from "../../../Models/DatabaseModels/KubernetesAiAgent";
 import ResourceAiAgent from "../../../Models/DatabaseModels/ResourceAiAgent";
@@ -423,6 +424,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     /*

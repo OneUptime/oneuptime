@@ -169,7 +169,7 @@ describe("a feed's source", () => {
         createBy(listFeed({ feedType: "rss" as ThreatIntelFeedType })),
       ),
     ).rejects.toThrow(
-      "Source must be a TAXII collection (taxii), a list of indicators (list) or Google SecOps (google-secops).",
+      "Source must be a TAXII collection (taxii), a list of indicators (list), Google SecOps (google-secops) or CrowdSec decisions (crowdsec).",
     );
   });
 
@@ -264,11 +264,23 @@ describe("a list feed", () => {
     ).resolves.toBeDefined();
   });
 
+  test("a list behind a sign-in keeps its user name and password: CrowdSec's Raw IP List (#11158)", async () => {
+    await expect(
+      service.onBeforeCreate(
+        createBy(
+          listFeed({
+            basicAuthUsername: "integration-user",
+            basicAuthPassword: "hunter2",
+          }),
+        ),
+      ),
+    ).resolves.toBeDefined();
+  });
+
   test.each([
     ["apiRootUrl", "https://taxii.example.com/api1/", "TAXII API root URL"],
     ["collectionId", "col-1", "Collection ID"],
     ["apiToken", "secret", "API token"],
-    ["basicAuthPassword", "hunter2", "Basic auth password"],
   ])(
     "holds no TAXII field: %s",
     async (key: string, value: string, title: string) => {
@@ -392,6 +404,20 @@ describe("a Google SecOps feed", () => {
       "Choose the Google SecOps connection this feed reads through.",
     );
   });
+
+  test.each([
+    ["basicAuthUsername", "integration-user", "Basic auth username"],
+    ["basicAuthPassword", "hunter2", "Basic auth password"],
+  ])(
+    "holds no user name or password of its own: %s",
+    async (key: string, value: string, title: string) => {
+      await expect(
+        service.onBeforeCreate(createBy(secOpsFeed({ [key]: value }))),
+      ).rejects.toThrow(
+        `${title} is for a TAXII collection or a list behind a sign-in. A Google SecOps feed does not use it: leave it empty.`,
+      );
+    },
+  );
 
   test("refuses a connection to another product, another project's, or none at all", async () => {
     for (const found of [
@@ -521,5 +547,187 @@ describe("a TAXII feed's collection", () => {
     await expect(
       service.onBeforeCreate(createBy(listFeed({ listUrl: undefined }))),
     ).rejects.toBeInstanceOf(BadDataException);
+  });
+});
+
+/*
+ * A CROWDSEC FEED (#11521) reads its Local API as a bouncer does: the
+ * Local API's URL and a bouncer's key, and nothing of another source's. A
+ * new key, or a new address, is another place in LAPI's decision stream:
+ * the feed's cursor starts again, so its next poll reads every decision.
+ */
+describe("a CrowdSec feed", () => {
+  const LAPI_URL: string = "http://crowdsec.internal:8080";
+
+  function crowdSecFeed(changes: FeedChanges = {}): ThreatIntelFeed {
+    const feed: ThreatIntelFeed = new ThreatIntelFeed();
+    feed.projectId = PROJECT_ID;
+    feed.name = "CrowdSec decisions";
+    feed.feedType = ThreatIntelFeedType.CrowdSec;
+    feed.apiRootUrl = LAPI_URL;
+    feed.apiToken = "Kp9bouncerKey";
+    feed.pollIntervalInMinutes = 5;
+    Object.assign(feed, changes);
+    return feed;
+  }
+
+  test("saves with its Local API's URL and a bouncer's key, checked as a bouncer would reach it", async () => {
+    await expect(
+      service.onBeforeCreate(createBy(crowdSecFeed())),
+    ).resolves.toBeDefined();
+
+    expect(egressSpy).toHaveBeenCalledWith(LAPI_URL, {
+      targetLabel: "CrowdSec Local API",
+    });
+  });
+
+  test("its URL is read as a bouncer's api_url, with or without /v1", async () => {
+    await service.onBeforeCreate(
+      createBy(crowdSecFeed({ apiRootUrl: `${LAPI_URL}/v1/` })),
+    );
+
+    expect(egressSpy).toHaveBeenCalledWith(LAPI_URL, {
+      targetLabel: "CrowdSec Local API",
+    });
+  });
+
+  test.each([
+    [{ apiRootUrl: undefined }, "Local API URL is required"],
+    [{ apiRootUrl: "ftp://crowdsec.internal" }, "must use https or http"],
+    [
+      { apiRootUrl: "http://user:pass@crowdsec.internal:8080" },
+      "must not hold",
+    ],
+    [{ apiToken: undefined }, "Bouncer API key is required"],
+    [{ listUrl: LIST_URL }, "List URL is not a CrowdSec feed's"],
+    [{ collectionId: "col-1" }, "Collection ID is not a CrowdSec feed's"],
+    [{ basicAuthUsername: "user" }, "is not a CrowdSec feed's"],
+    [
+      { securityEventConnectionId: CONNECTION_ID },
+      "it reads through no connection",
+    ],
+  ] as Array<[FeedChanges, string]>)(
+    "is refused with %j: %s",
+    async (changes: FeedChanges, message: string) => {
+      await expect(
+        service.onBeforeCreate(createBy(crowdSecFeed(changes))),
+      ).rejects.toThrow(message);
+    },
+  );
+
+  test("an address OneUptime may not reach is refused when it is saved", async () => {
+    egressSpy.mockRejectedValueOnce(
+      new EgressGuardException(
+        "CrowdSec Local API host 10.0.0.5 is not allowed.",
+        EgressFailureReason.AddressBlocked,
+      ) as never,
+    );
+
+    await expect(
+      service.onBeforeCreate(createBy(crowdSecFeed())),
+    ).rejects.toThrow("is not allowed");
+  });
+
+  type SuccessHookCaller = {
+    onUpdateSuccess: (
+      onUpdate: OnUpdate<ThreatIntelFeed>,
+      updatedItemIds: Array<ObjectID>,
+    ) => Promise<OnUpdate<ThreatIntelFeed>>;
+  };
+
+  const successCaller: SuccessHookCaller =
+    ThreatIntelFeedService as unknown as SuccessHookCaller;
+
+  test("a new key starts its cursor again once written: another bouncer is another place in the stream", async () => {
+    const findSpy: Spy = storedFeed(crowdSecFeed());
+
+    const updated: OnUpdate<ThreatIntelFeed> = await service.onBeforeUpdate(
+      updateBy({ apiToken: "AnotherBouncerKey" }),
+    );
+
+    // A key alone names no source: which feeds it repoints is read after the write.
+    expect(updated.carryForward).toEqual({
+      repointed: false,
+      tokenWritten: true,
+    });
+
+    findSpy.mockClear();
+
+    const updateSpy: Spy = getJestSpyOn(
+      ThreatIntelFeedService,
+      "updateOneById",
+    ).mockResolvedValue(undefined as never);
+
+    await successCaller.onUpdateSuccess(updated, [FEED_ID]);
+
+    // The feed the key was written to is read by its source, and its cursor started again.
+    expect(findSpy).toHaveBeenCalledTimes(1);
+    expect(
+      (findSpy.mock.calls[0]![0] as { select: Record<string, boolean> }).select,
+    ).toEqual({ _id: true, feedType: true });
+    expect(updateSpy).toHaveBeenCalledWith({
+      id: FEED_ID,
+      data: { cursor: null, nextPageToken: null, lastPolledAt: null },
+      props: { isRoot: true },
+    });
+  });
+
+  test("a TAXII collection's new token starts nothing again, as before", async () => {
+    getJestSpyOn(ThreatIntelFeedService, "findBy").mockResolvedValue([
+      Object.assign(new ThreatIntelFeed(), {
+        _id: FEED_ID.toString(),
+        projectId: PROJECT_ID,
+        feedType: ThreatIntelFeedType.Taxii,
+      }),
+    ] as never);
+    const updateSpy: Spy = getJestSpyOn(
+      ThreatIntelFeedService,
+      "updateOneById",
+    ).mockResolvedValue(undefined as never);
+
+    const updated: OnUpdate<ThreatIntelFeed> = await service.onBeforeUpdate(
+      updateBy({ apiToken: "a-new-taxii-token" }),
+    );
+
+    await successCaller.onUpdateSuccess(updated, [FEED_ID]);
+
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  test("a new address starts it again too, and is checked; sent back as it is, it is no change", async () => {
+    storedFeed(crowdSecFeed());
+
+    const moved: OnUpdate<ThreatIntelFeed> = await service.onBeforeUpdate(
+      updateBy({ apiRootUrl: "https://crowdsec.example.com:8443" }),
+    );
+
+    expect((moved.carryForward as { repointed: boolean }).repointed).toBe(true);
+    expect(egressSpy).toHaveBeenCalledWith(
+      "https://crowdsec.example.com:8443",
+      { targetLabel: "CrowdSec Local API" },
+    );
+
+    egressSpy.mockClear();
+
+    const sentBack: OnUpdate<ThreatIntelFeed> = await service.onBeforeUpdate(
+      updateBy({ apiRootUrl: LAPI_URL, name: "CrowdSec" }),
+    );
+
+    expect((sentBack.carryForward as { repointed: boolean }).repointed).toBe(
+      false,
+    );
+    expect(egressSpy).not.toHaveBeenCalled();
+  });
+
+  test("its new address is read as a bouncer's api_url, in its own words", async () => {
+    storedFeed(crowdSecFeed());
+
+    await expect(
+      service.onBeforeUpdate(
+        updateBy({ apiRootUrl: "http://user:secret@crowdsec.internal:8080" }),
+      ),
+    ).rejects.toThrow(
+      "The Local API URL must not hold a query, a fragment, a user name or a password.",
+    );
   });
 });

@@ -180,7 +180,7 @@ Un episodio que creas tú no tiene regla de agrupación, así que la lista muest
 | Sección del menú lateral | Páginas                                                                     |
 | ------------------------ | --------------------------------------------------------------------------- |
 | **Vista general** | **Vista general**, **Cronología de estados**, **Alertas miembro**, **Propietarios** |
-| **Investigación** | **Descripción**, **Causa raíz**, **Notas de remediación**, **Notas privadas** |
+| **Investigación** | **Descripción**, **Causa raíz**, **Remediación**, **Notas privadas** |
 | **Desarrolladores** | **Terraform**, **Crossplane**, **API**, **CLI**, **Asistentes de IA** |
 | **Avanzado** | **Registros de auditoría**, **Eliminar episodio** |
 

@@ -56,6 +56,9 @@ spec:
       imagePullSecrets:
         {{- toYaml .Values.imagePullSecrets | nindent 8 }}
       {{- end }}
+      {{- if not (kindIs "invalid" .Values.postgresql.primary.terminationGracePeriodSeconds) }}
+      terminationGracePeriodSeconds: {{ .Values.postgresql.primary.terminationGracePeriodSeconds }}
+      {{- end }}
       containers:
       - name: postgresql
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))) | quote }}
@@ -90,12 +93,32 @@ spec:
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
+              {{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" . }}
+              {{- if $pgExistingSecret }}
+              name: {{ $pgExistingSecret }}
+              key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" . }}
+              {{- else }}
               name: {{ .Release.Name }}-postgresql
               key: postgres-password
+              {{- end }}
         - name: PGDATA
           value: "/var/lib/postgresql/data/data"
         - name: POSTGRES_INITDB_ARGS
           value: "--auth-host=md5"
+        {{- $pgSp := (.Values.postgresql.primary).startupProbe | default dict }}
+        {{- if ne $pgSp.enabled false }}
+        startupProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - exec pg_isready -U "postgres" -d "dbname={{ toString .Values.postgresql.auth.database | trim }}" -h 127.0.0.1 -p 5432
+          initialDelaySeconds: {{ $pgSp.initialDelaySeconds | default 10 }}
+          periodSeconds: {{ $pgSp.periodSeconds | default 5 }}
+          timeoutSeconds: {{ $pgSp.timeoutSeconds | default 5 }}
+          failureThreshold: {{ $pgSp.failureThreshold | default 60 }}
+          successThreshold: 1
+        {{- end }}
         livenessProbe:
           exec:
             command:
@@ -118,12 +141,10 @@ spec:
           timeoutSeconds: 5
           failureThreshold: 6
           successThreshold: 1
-        {{- if .Values.postgresql.primary.terminationGracePeriodSeconds }}
-        terminationGracePeriodSeconds: {{ .Values.postgresql.primary.terminationGracePeriodSeconds }}
-        {{- end }}
-        {{- with .Values.postgresql.primary.resources }}
+        {{- $pgEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "postgresql" "Configured" .Values.postgresql.primary.resources) | fromYaml }}
+        {{- if $pgEffResources }}
         resources:
-          {{- toYaml . | nindent 10 }}
+          {{- toYaml $pgEffResources | nindent 10 }}
         {{- end }}
         volumeMounts:
         - name: data
@@ -140,7 +161,7 @@ spec:
       - name: dshm
         emptyDir:
           medium: Memory
-          sizeLimit: 1Gi
+          sizeLimit: {{ include "oneuptime.postgresql.shmSizeLimit" . }}
       - name: postgresql-config
         configMap:
           name: {{ .Release.Name }}-postgresql-primary-config
@@ -172,5 +193,5 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ .Values.postgresql.primary.persistence.size }}
+          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "postgresql" "Configured" .Values.postgresql.primary.persistence.size "StockDefault" "25Gi") }}
 {{- end }}

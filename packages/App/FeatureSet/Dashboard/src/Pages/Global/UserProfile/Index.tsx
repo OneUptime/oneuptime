@@ -1,7 +1,18 @@
 import PageComponentProps from "../../PageComponentProps";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import Card from "Common/UI/Components/Card/Card";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import ModelSwitchCard from "Common/UI/Components/ModelSwitch/ModelSwitchCard";
+import Navigation from "Common/UI/Utils/Navigation";
+import ProjectUtil from "Common/UI/Utils/Project";
 import ProductFeedback, {
   useProductFeedbackSettings,
 } from "Common/UI/Utils/ProductFeedback";
@@ -25,6 +36,11 @@ import {
   USER_LANGUAGE_OPTIONS,
 } from "../../../Components/UserLanguage/UserLanguageOptions";
 import { followUserLanguage } from "../../../Utils/DashboardLanguageSwitch";
+import {
+  getUserClockOptions,
+  getUserClockText,
+  USER_CLOCK_COPY,
+} from "../../../Components/UserClock/UserClockOptions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { isDashboardRecordingConfigured } from "../../../Utils/DashboardRecording/DashboardRecordingConfig";
@@ -117,7 +133,7 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
         cardProps={{
           title: "Basic Info",
           description:
-            "Your name and email as your team sees them, and the time zone and language OneUptime uses with you.",
+            "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.",
         }}
         name="User Profile > Basic Info"
         refresher={basicInfoRefresher}
@@ -125,6 +141,12 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
           if (user.timezone) {
             UserUtil.setSavedUserTimezone(user.timezone);
           }
+
+          /*
+           * Every time on the page, and on every page after it, is written
+           * on the clock they chose at once; cleared, on the browser's.
+           */
+          UserUtil.setSavedUserClock(user.clockFormat || null);
 
           /*
            * The language they picked is the Dashboard's at once, as it is on
@@ -172,6 +194,17 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
               "Select your timezone. This will be used for all date and time related notifications sent out to you.",
             required: false,
             title: "Timezone",
+          },
+          {
+            field: {
+              clockFormat: true,
+            },
+            fieldType: FormFieldSchemaType.Dropdown,
+            dropdownOptions: getUserClockOptions(translator),
+            placeholder: USER_CLOCK_COPY.automatic,
+            description: USER_CLOCK_COPY.description,
+            required: false,
+            title: USER_CLOCK_COPY.title,
           },
           {
             field: {
@@ -250,6 +283,32 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
             {
               field: {
+                clockFormat: true,
+              },
+              title: USER_CLOCK_COPY.title,
+              fieldType: FieldType.Element,
+              getElement: (user: User) => {
+                // Automatic reads as quiet text, as an unset language does.
+                if (!user.clockFormat) {
+                  return (
+                    <p
+                      className="text-gray-500"
+                      data-testid="user-profile-time-format-automatic"
+                    >
+                      {translator.translateText(USER_CLOCK_COPY.automatic)}
+                    </p>
+                  );
+                }
+
+                return (
+                  <p data-testid="user-profile-time-format">
+                    {getUserClockText(translator, user)}
+                  </p>
+                );
+              },
+            },
+            {
+              field: {
                 language: true,
               },
               title: "Language",
@@ -286,6 +345,66 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
           modelId: UserUtil.getUserId(),
         }}
       />
+      {/*
+       * Project-scoped notification & on-call settings sit under User Settings;
+       * cross-link them here so nobody hunts through Account vs Project menus.
+       */}
+      {ProjectUtil.getCurrentProjectId() ? (
+        <div data-testid="user-profile-project-notifications-card">
+          <Card
+            title="My Notifications & On-Call"
+            description="Notification methods, on-call paging rules, and event alerts are configured per project."
+          >
+            <div className="flex flex-wrap gap-2">
+              <Button
+                title="Notification Methods"
+                icon={IconProp.Bell}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[
+                        PageMap.USER_SETTINGS_NOTIFICATION_METHODS
+                      ] as Route,
+                    ),
+                  );
+                }}
+              />
+              <Button
+                title="How to Reach Me"
+                icon={IconProp.BellRinging}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.USER_SETTINGS_ON_CALL_RULES] as Route,
+                    ),
+                  );
+                }}
+              />
+              <Button
+                title="Notification Settings"
+                icon={IconProp.Settings}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[
+                        PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS
+                      ] as Route,
+                    ),
+                  );
+                }}
+              />
+            </div>
+          </Card>
+        </div>
+      ) : (
+        <></>
+      )}
       {/*
        * Who manages the person's sign-in, when their organization does
        * (#9688): their side menu has no Security section, and this says why.

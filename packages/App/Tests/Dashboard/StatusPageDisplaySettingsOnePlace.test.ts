@@ -1049,7 +1049,7 @@ describe("the unlinked Advanced Options page", () => {
       'export const MOVED_STATUS_PAGE_ADVANCED_OPTIONS_PATH: string = "advanced-options";',
     );
     expect(routes).toContain(
-      "<PageRoute path={MOVED_STATUS_PAGE_ADVANCED_OPTIONS_PATH} element={ <MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_EMBEDDED} /> } />",
+      "<PageRoute path={MOVED_STATUS_PAGE_ADVANCED_OPTIONS_PATH} element={ <MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_REPORTS} searchParams={{ [STATUS_PAGE_SHARING_REPORTS_TAB_QUERY_PARAM]: StatusPageSharingReportsTab.Embedded, }} /> } />",
     );
 
     const naming: Array<string> = listSources(DASHBOARD_SRC)

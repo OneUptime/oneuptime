@@ -1630,7 +1630,7 @@ describe("values from data never break a block", () => {
     );
     expect(
       config["exporters"]["otlphttp"]["headers"]["x-oneuptime-token"],
-    ).toBe("<YOUR_API_KEY>");
+    ).toBe("<YOUR_INGESTION_KEY>");
   });
 
   test("a destination with backticks stays one code span", () => {

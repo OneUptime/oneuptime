@@ -212,7 +212,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 若要讓密碼永遠不以純文字儲存在監測器上：
 
 :::steps
-1. 前往**監測器 → 設定 → 密鑰**，建立一個[監測器密鑰](/docs/monitor/monitor-secrets)。
+1. 前往**監測器 → 設定 → 傳出監控密鑰**，建立一個[監測器密鑰](/docs/monitor/monitor-secrets)。
 2. 為它命名（例如 `dbPassword`），並授予這個監測器存取權。
 3. 在監測器的**密碼**欄位中輸入 `{{monitorSecrets.dbPassword}}`。
 :::

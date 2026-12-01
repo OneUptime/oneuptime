@@ -8,15 +8,24 @@ import Express, {
   getClientIp,
 } from "../Utils/Express";
 import Response from "../Utils/Response";
+import logger from "../Utils/Logger";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Timezone from "../../Types/Timezone";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import SnappedWindowCache, {
+  SnappedWindowBucket,
+} from "../Utils/Telemetry/SnappedWindowCache";
+import MetricService from "../Services/MetricService";
 import CommonAPI from "./CommonAPI";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import TelemetryType from "../../Types/Telemetry/TelemetryType";
 import { parseExceptionSpanScope } from "../../Types/Telemetry/ExceptionSpanScope";
 import ServiceType from "../../Types/Telemetry/ServiceType";
 import TelemetryAttributeService from "../Services/TelemetryAttributeService";
+import {
+  DashboardResourceScope,
+  isDashboardResourceScope,
+} from "../../Types/Dashboard/DashboardResourceScope";
 import TelemetrySourceMapService from "../Services/TelemetrySourceMapService";
 import SourceMapResolver, {
   MAX_FRAMES_PER_RESOLVE_REQUEST,
@@ -26,6 +35,7 @@ import {
   ResolveStackTraceResult,
 } from "../../Types/Telemetry/SourceMap";
 import LogAggregationService, {
+  ExportLogsRequest,
   HistogramBucket,
   HistogramRequest,
   FacetValue,
@@ -815,6 +825,31 @@ const getAttributeValues: GetAttributeValuesFunction = async (
         : undefined;
 
     /*
+     * A dashboard variable that picks among one kind of resource asks for
+     * that kind's values only (DashboardResourceScope, issue #11258). A name
+     * this build does not know is refused rather than ignored, so a picker
+     * never quietly lists the whole project as one kind.
+     */
+    const resourceScopeValue: unknown = req.body["resourceScope"];
+    if (
+      resourceScopeValue !== undefined &&
+      resourceScopeValue !== null &&
+      !isDashboardResourceScope(resourceScopeValue)
+    ) {
+      return Response.sendErrorResponse(
+        req,
+        res,
+        new BadDataException(
+          "This variable's Resource Type is not one OneUptime knows. Choose its Resource Type again in the dashboard's Variables.",
+        ),
+      );
+    }
+    const resourceScope: DashboardResourceScope | undefined =
+      isDashboardResourceScope(resourceScopeValue)
+        ? resourceScopeValue
+        : undefined;
+
+    /*
      * The time range the reader is looking at, so the values offered are
      * those of the rows on screen (issue #4708). Optional: without it the
      * lookup reads the last day, as it always has.
@@ -861,6 +896,7 @@ const getAttributeValues: GetAttributeValuesFunction = async (
         serviceFilter,
         startTime,
         endTime,
+        resourceScope,
       });
 
     return Response.sendJsonObjectResponse(req, res, {
@@ -870,6 +906,45 @@ const getAttributeValues: GetAttributeValuesFunction = async (
     next(err);
   }
 };
+
+function hasNoTimedOutFacets(result: JSONObject): boolean {
+  const timedOut: unknown = result["timedOutFacets"];
+  return !Array.isArray(timedOut) || timedOut.length === 0;
+}
+
+/*
+ * Snapped-window Redis + SingleFlight cache for telemetry histogram and facet
+ * endpoints. Always called AFTER TelemetryReadAccess scoping, resource-scope
+ * resolution, and hashed-address expansion so every permission and filter
+ * dimension is baked into the cache key.
+ */
+async function runWithTelemetryWindowCache(data: {
+  namespace: string;
+  projectId: ObjectID;
+  startTime: Date;
+  endTime: Date;
+  keyPayload: unknown;
+  work: () => Promise<JSONObject>;
+  shouldCache?: ((result: JSONObject) => boolean) | undefined;
+}): Promise<JSONObject> {
+  const bucket: SnappedWindowBucket = SnappedWindowCache.getBucketForWindow(
+    data.startTime,
+    data.endTime,
+  );
+  const rawKey: string = SnappedWindowCache.stableSerialize(
+    data.keyPayload,
+    bucket.bucketMs,
+  );
+  const cacheKey: string = `${data.projectId.toString()}:${SnappedWindowCache.hashKey(rawKey)}`;
+
+  return await SnappedWindowCache.getOrCompute({
+    namespace: data.namespace,
+    key: cacheKey,
+    ttlSeconds: bucket.ttlSeconds,
+    work: data.work,
+    shouldCache: data.shouldCache,
+  });
+}
 
 // --- Log Histogram Endpoint ---
 
@@ -987,19 +1062,30 @@ router.post(
         ),
       };
 
-      const buckets: Array<HistogramBucket> =
-        await LogAggregationService.getHistogram(request);
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-logs-histogram",
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          const buckets: Array<HistogramBucket> =
+            await LogAggregationService.getHistogram(request);
 
-      /*
-       * Each bucket is labelled with its start only. The chart needs the
-       * width too: without it a click on one bar could only zoom into a
-       * window zero seconds wide.
-       */
-      return Response.sendJsonObjectResponse(req, res, {
-        buckets: buckets as unknown as JSONObject,
-        bucketSizeInMinutes: bucketSizeInMinutes,
-        ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+          /*
+           * Each bucket is labelled with its start only. The chart needs the
+           * width too: without it a click on one bar could only zoom into a
+           * window zero seconds wide.
+           */
+          return {
+            buckets: buckets as unknown as JSONObject,
+            bucketSizeInMinutes: bucketSizeInMinutes,
+            ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+          };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -1290,52 +1376,83 @@ router.post(
        * at the time limit is named in timedOutFacets, so the sidebar says so
        * rather than show "No values" or every resource at 0.
        */
-      const timedOutFacets: TimedOutFacets = new TimedOutFacets();
-
       const hashedAddresses: HashedAddressTokens | undefined =
         await hashedAddressesOf(HashedAddressSignal.Logs, projectId, {
           bodySearchText,
           attributes,
         });
 
-      const facets: Record<
-        string,
-        Array<FacetValue>
-      > = await ResourceFacetPlanner.countPerFacet({
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-logs-facets",
         projectId,
-        facetKeys,
-        facetSearchText,
-        limit,
-        scope,
-        countFacet: (facetKey: string): Promise<Array<FacetValue>> => {
-          const request: FacetRequest = {
+        startTime,
+        endTime,
+        keyPayload: {
+          projectId,
+          scope,
+          serviceFilter,
+          facetKeys,
+          facetSearchText,
+          limit,
+          startTime,
+          endTime,
+          entityKeys,
+          resourceScopes,
+          severityTexts,
+          excludedSeverityTexts,
+          bodySearchText,
+          traceIds,
+          spanIds,
+          sessionIds,
+          attributes,
+          hashedAddresses,
+        },
+        shouldCache: hasNoTimedOutFacets,
+        work: async (): Promise<JSONObject> => {
+          const timedOutFacets: TimedOutFacets = new TimedOutFacets();
+
+          const facets: Record<
+            string,
+            Array<FacetValue>
+          > = await ResourceFacetPlanner.countPerFacet({
             projectId,
-            startTime,
-            endTime,
-            facetKey,
+            facetKeys,
+            facetSearchText,
             limit,
-            ...serviceFilter,
-            entityKeys,
-            resourceScopes,
-            severityTexts,
-            excludedSeverityTexts,
-            bodySearchText,
-            traceIds,
-            spanIds,
-            sessionIds,
-            attributes,
-            hashedAddresses,
-          };
-          return timedOutFacets.watch(facetKey, () => {
-            return LogAggregationService.getFacetValues(request);
+            scope,
+            countFacet: (facetKey: string): Promise<Array<FacetValue>> => {
+              const request: FacetRequest = {
+                projectId,
+                startTime,
+                endTime,
+                facetKey,
+                limit,
+                ...serviceFilter,
+                entityKeys,
+                resourceScopes,
+                severityTexts,
+                excludedSeverityTexts,
+                bodySearchText,
+                traceIds,
+                spanIds,
+                sessionIds,
+                attributes,
+                hashedAddresses,
+              };
+              return timedOutFacets.watch(facetKey, () => {
+                return LogAggregationService.getFacetValues(request);
+              });
+            },
           });
+
+          return {
+            facets: facets as unknown as JSONObject,
+            timedOutFacets: timedOutFacets.toArray(),
+          };
         },
       });
 
-      return Response.sendJsonObjectResponse(req, res, {
-        facets: facets as unknown as JSONObject,
-        timedOutFacets: timedOutFacets.toArray(),
-      });
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -1769,13 +1886,24 @@ router.post(
         ...traceFilters,
       };
 
-      const buckets: Array<TraceHistogramBucket> =
-        await TraceAggregationService.getHistogram(request);
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-traces-histogram",
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          const buckets: Array<TraceHistogramBucket> =
+            await TraceAggregationService.getHistogram(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        buckets: buckets as unknown as JSONObject,
-        ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+          return {
+            buckets: buckets as unknown as JSONObject,
+            ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+          };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -1964,283 +2092,308 @@ router.post(
         ...traceFilters,
       };
 
-      /*
-       * Resource facets (primaryEntityId and every ResourceFacetCatalog key)
-       * and statusCode are counted with an exact, projection-backed GROUP BY
-       * in getResourceFacetCounts(). The recent-N sample below saturates with
-       * whichever service is chattiest right now and reports 0 for every other
-       * service regardless of its true volume over the window — the "top 1000"
-       * symptom. Facets with no projection (kind, attribute keys) have no cheap
-       * exact path and stay on the sample.
-       */
-      const sampledKeys: Array<string> = facetKeys.filter(
-        (key: string): boolean => {
-          return (
-            !ResourceFacetResolver.isResourceFacet(key) &&
-            key !== "statusCode" &&
-            /*
-             * isRootSpan / isEntrySpan / hasException are counted exactly
-             * below, not sampled.
-             */
-            key !== "isRootSpan" &&
-            key !== "isEntrySpan" &&
-            key !== "hasException"
-          );
-        },
-      );
-
-      /*
-       * Resource facets list their Postgres rows FIRST. The exact counts are
-       * one shared GROUP BY for statusCode and every resource facet, so it
-       * only runs when statusCode is requested or some requested resource
-       * facet listed a row to merge counts into — a sidebar whose resource
-       * types the project has none of skips the scan entirely. The listing
-       * still overlaps the sample / root-span / exception queries.
-       */
-      const resourceListing: Promise<ListedResourceFacets> =
-        ResourceFacetPlanner.listResourceFacets({
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-traces-facets",
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: {
           projectId: databaseProps.tenantId,
-          facetKeys,
-          facetSearchText,
-          limit,
           scope,
-        });
-      const wantsRootSpan: boolean = facetKeys.includes("isRootSpan");
-      const wantsEntrySpan: boolean = facetKeys.includes("isEntrySpan");
-      const wantsHasException: boolean = facetKeys.includes("hasException");
-
-      /*
-       * The facets a count source could not finish in time: each source
-       * still degrades on its own, and the facets it leaves uncounted are
-       * named in timedOutFacets (see the log facets endpoint).
-       */
-      const timedOutFacets: TimedOutFacets = new TimedOutFacets();
-      const resourceCountKeys: Array<string> = facetKeys.filter(
-        (key: string): boolean => {
-          return (
-            ResourceFacetResolver.isResourceFacet(key) || key === "statusCode"
+          facetSearchText,
+          multiRequest,
+        },
+        shouldCache: hasNoTimedOutFacets,
+        work: async (): Promise<JSONObject> => {
+          /*
+           * Resource facets (primaryEntityId and every ResourceFacetCatalog key)
+           * and statusCode are counted with an exact, projection-backed GROUP BY
+           * in getResourceFacetCounts(). The recent-N sample below saturates with
+           * whichever service is chattiest right now and reports 0 for every other
+           * service regardless of its true volume over the window — the "top 1000"
+           * symptom. Facets with no projection (kind, attribute keys) have no cheap
+           * exact path and stay on the sample.
+           */
+          const sampledKeys: Array<string> = facetKeys.filter(
+            (key: string): boolean => {
+              return (
+                !ResourceFacetResolver.isResourceFacet(key) &&
+                key !== "statusCode" &&
+                /*
+                 * isRootSpan / isEntrySpan / hasException are counted exactly
+                 * below, not sampled.
+                 */
+                key !== "isRootSpan" &&
+                key !== "isEntrySpan" &&
+                key !== "hasException"
+              );
+            },
           );
-        },
-      );
 
-      const emptyAccurate: {
-        serviceCounts: Map<string, number>;
-        statusCounts: Map<string, number>;
-      } = {
-        serviceCounts: new Map<string, number>(),
-        statusCounts: new Map<string, number>(),
-      };
+          /*
+           * Resource facets list their Postgres rows FIRST. The exact counts are
+           * one shared GROUP BY for statusCode and every resource facet, so it
+           * only runs when statusCode is requested or some requested resource
+           * facet listed a row to merge counts into — a sidebar whose resource
+           * types the project has none of skips the scan entirely. The listing
+           * still overlaps the sample / root-span / exception queries.
+           */
+          const resourceListing: Promise<ListedResourceFacets> =
+            ResourceFacetPlanner.listResourceFacets({
+              projectId: databaseProps.tenantId!,
+              facetKeys,
+              facetSearchText,
+              limit,
+              scope,
+            });
+          const wantsRootSpan: boolean = facetKeys.includes("isRootSpan");
+          const wantsEntrySpan: boolean = facetKeys.includes("isEntrySpan");
+          const wantsHasException: boolean = facetKeys.includes("hasException");
 
-      /*
-       * Run the independent count queries concurrently. They share no state and
-       * were previously awaited one after another, so their latencies added up.
-       * getHasExceptionCounts in particular is a base-table GROUP BY
-       * (hasException is not a proj_hist_by_minute key), so overlapping it with
-       * the projection-backed sample / resource / root-span queries keeps it
-       * off the critical path. Each query keeps its own degrade-to-empty catch.
-       */
-      const [
-        sampledFacets,
-        listedResourceFacets,
-        accurate,
-        rootSpanCounts,
-        exceptionCounts,
-        entrySpanCounts,
-      ]: [
-        Record<string, Array<TraceFacetValue>>,
-        ListedResourceFacets,
-        {
-          serviceCounts: Map<string, number>;
-          statusCounts: Map<string, number>;
-        },
-        { rootCount: number; nonRootCount: number } | null,
-        { withExceptionCount: number; withoutExceptionCount: number } | null,
-        { entryCount: number; nonEntryCount: number } | null,
-      ] = await Promise.all([
-        sampledKeys.length > 0
-          ? timedOutFacets
-              .watch(sampledKeys, () => {
-                return TraceAggregationService.getFacetValuesFromSample({
-                  ...multiRequest,
-                  facetKeys: sampledKeys,
-                });
-              })
-              .catch((): Record<string, Array<TraceFacetValue>> => {
-                return Object.fromEntries(
-                  sampledKeys.map(
-                    (key: string): [string, Array<TraceFacetValue>] => {
-                      return [key, []];
-                    },
-                  ),
-                );
-              })
-          : Promise.resolve({} as Record<string, Array<TraceFacetValue>>),
-        resourceListing,
-        resourceListing.then(
-          (
-            listed: ListedResourceFacets,
-          ): Promise<{
+          /*
+           * The facets a count source could not finish in time: each source
+           * still degrades on its own, and the facets it leaves uncounted are
+           * named in timedOutFacets (see the log facets endpoint).
+           */
+          const timedOutFacets: TimedOutFacets = new TimedOutFacets();
+          const resourceCountKeys: Array<string> = facetKeys.filter(
+            (key: string): boolean => {
+              return (
+                ResourceFacetResolver.isResourceFacet(key) ||
+                key === "statusCode"
+              );
+            },
+          );
+
+          const emptyAccurate: {
             serviceCounts: Map<string, number>;
             statusCounts: Map<string, number>;
-          }> => {
-            if (
-              !ResourceFacetPlanner.needsTraceResourceFacetCounts({
-                facetKeys,
-                listed,
-              })
-            ) {
-              return Promise.resolve(emptyAccurate);
-            }
+          } = {
+            serviceCounts: new Map<string, number>(),
+            statusCounts: new Map<string, number>(),
+          };
 
-            /*
-             * A stop leaves uncounted statusCode and the resource facets
-             * that listed rows to merge counts into. A resource facet that
-             * listed nothing answers [] counted or not (the project has none
-             * of that resource), so it is not named: the sidebar would show
-             * an empty type as "Not counted" rather than fold it away.
-             */
-            const uncountedOnStop: Array<string> = resourceCountKeys.filter(
-              (key: string): boolean => {
-                return (
-                  key === "statusCode" ||
-                  ResourceFacetPlanner.hasListedEntities(listed, key)
-                );
-              },
-            );
+          /*
+           * Run the independent count queries concurrently. They share no state and
+           * were previously awaited one after another, so their latencies added up.
+           * Each query keeps its own degrade-to-empty catch.
+           */
+          const [
+            sampledFacets,
+            listedResourceFacets,
+            accurate,
+            rootSpanCounts,
+            exceptionCounts,
+            entrySpanCounts,
+          ]: [
+            Record<string, Array<TraceFacetValue>>,
+            ListedResourceFacets,
+            {
+              serviceCounts: Map<string, number>;
+              statusCounts: Map<string, number>;
+            },
+            { rootCount: number; nonRootCount: number } | null,
+            {
+              withExceptionCount: number;
+              withoutExceptionCount: number;
+            } | null,
+            { entryCount: number; nonEntryCount: number } | null,
+          ] = await Promise.all([
+            sampledKeys.length > 0
+              ? timedOutFacets
+                  .watch(sampledKeys, () => {
+                    return TraceAggregationService.getFacetValuesFromSample({
+                      ...multiRequest,
+                      facetKeys: sampledKeys,
+                    });
+                  })
+                  .catch((): Record<string, Array<TraceFacetValue>> => {
+                    return Object.fromEntries(
+                      sampledKeys.map(
+                        (key: string): [string, Array<TraceFacetValue>] => {
+                          return [key, []];
+                        },
+                      ),
+                    );
+                  })
+              : Promise.resolve({} as Record<string, Array<TraceFacetValue>>),
+            resourceListing,
+            resourceListing.then(
+              (
+                listed: ListedResourceFacets,
+              ): Promise<{
+                serviceCounts: Map<string, number>;
+                statusCounts: Map<string, number>;
+              }> => {
+                if (
+                  !ResourceFacetPlanner.needsTraceResourceFacetCounts({
+                    facetKeys,
+                    listed,
+                  })
+                ) {
+                  return Promise.resolve(emptyAccurate);
+                }
 
-            return timedOutFacets
-              .watch(uncountedOnStop, () => {
-                return TraceAggregationService.getResourceFacetCounts(
-                  multiRequest,
-                );
-              })
-              .catch(() => {
                 /*
-                 * Degrade gracefully: resource facets still enumerate via
-                 * Postgres (count 0), statusCode falls back to empty.
+                 * A stop leaves uncounted statusCode and the resource facets
+                 * that listed rows to merge counts into. A resource facet that
+                 * listed nothing answers [] counted or not (the project has none
+                 * of that resource), so it is not named: the sidebar would show
+                 * an empty type as "Not counted" rather than fold it away.
                  */
-                return emptyAccurate;
-              });
-          },
-        ),
-        wantsRootSpan
-          ? timedOutFacets
-              .watch("isRootSpan", () => {
-                return TraceAggregationService.getRootSpanCounts(multiRequest);
-              })
-              .catch(() => {
-                return null;
-              })
-          : Promise.resolve(null),
-        wantsHasException
-          ? timedOutFacets
-              .watch("hasException", () => {
-                return TraceAggregationService.getHasExceptionCounts(
-                  multiRequest,
+                const uncountedOnStop: Array<string> = resourceCountKeys.filter(
+                  (key: string): boolean => {
+                    return (
+                      key === "statusCode" ||
+                      ResourceFacetPlanner.hasListedEntities(listed, key)
+                    );
+                  },
                 );
+
+                return timedOutFacets
+                  .watch(uncountedOnStop, () => {
+                    return TraceAggregationService.getResourceFacetCounts(
+                      multiRequest,
+                    );
+                  })
+                  .catch(() => {
+                    /*
+                     * Degrade gracefully: resource facets still enumerate via
+                     * Postgres (count 0), statusCode falls back to empty.
+                     */
+                    return emptyAccurate;
+                  });
+              },
+            ),
+            wantsRootSpan
+              ? timedOutFacets
+                  .watch("isRootSpan", () => {
+                    return TraceAggregationService.getRootSpanCounts(
+                      multiRequest,
+                    );
+                  })
+                  .catch(() => {
+                    return null;
+                  })
+              : Promise.resolve(null),
+            wantsHasException
+              ? timedOutFacets
+                  .watch("hasException", () => {
+                    return TraceAggregationService.getHasExceptionCounts(
+                      multiRequest,
+                    );
+                  })
+                  .catch(() => {
+                    return null;
+                  })
+              : Promise.resolve(null),
+            wantsEntrySpan
+              ? timedOutFacets
+                  .watch("isEntrySpan", () => {
+                    return TraceAggregationService.getEntrySpanCounts(
+                      multiRequest,
+                    );
+                  })
+                  .catch(() => {
+                    return null;
+                  })
+              : Promise.resolve(null),
+          ]);
+
+          const facets: Record<string, Array<TraceFacetValue>> = sampledFacets;
+          const serviceCounts: Map<string, number> = accurate.serviceCounts;
+          const statusCounts: Map<string, number> = accurate.statusCounts;
+
+          if (facetKeys.includes("statusCode")) {
+            facets["statusCode"] = Array.from(statusCounts.entries())
+              .map(([value, count]: [string, number]): TraceFacetValue => {
+                return { value, count };
               })
-              .catch(() => {
-                return null;
+              .sort((a: TraceFacetValue, b: TraceFacetValue): number => {
+                return b.count - a.count;
               })
-          : Promise.resolve(null),
-        wantsEntrySpan
-          ? timedOutFacets
-              .watch("isEntrySpan", () => {
-                return TraceAggregationService.getEntrySpanCounts(multiRequest);
-              })
-              .catch(() => {
-                return null;
-              })
-          : Promise.resolve(null),
-      ]);
+              .slice(0, limit);
+          }
 
-      const facets: Record<string, Array<TraceFacetValue>> = sampledFacets;
-      const serviceCounts: Map<string, number> = accurate.serviceCounts;
-      const statusCounts: Map<string, number> = accurate.statusCounts;
+          /*
+           * Span-type facet: exact root vs non-root counts off the projection,
+           * computed ignoring rootOnly and entryOnly so both buckets survive (see
+           * getRootSpanCounts). Backs the "Span Type" sidebar's Root spans and,
+           * added up, All spans.
+           */
+          if (wantsRootSpan) {
+            facets["isRootSpan"] = rootSpanCounts
+              ? [
+                  { value: "true", count: rootSpanCounts.rootCount },
+                  { value: "false", count: rootSpanCounts.nonRootCount },
+                ]
+              : [];
+          }
 
-      if (facetKeys.includes("statusCode")) {
-        facets["statusCode"] = Array.from(statusCounts.entries())
-          .map(([value, count]: [string, number]): TraceFacetValue => {
-            return { value, count };
-          })
-          .sort((a: TraceFacetValue, b: TraceFacetValue): number => {
-            return b.count - a.count;
-          })
-          .slice(0, limit);
-      }
+          /*
+           * Entry spans (a root, or a SERVER / CONSUMER span): exact counts over
+           * the same rows as the root-span counts (see getEntrySpanCounts),
+           * backing the Span Type facet's default choice.
+           */
+          if (wantsEntrySpan) {
+            facets["isEntrySpan"] = entrySpanCounts
+              ? [
+                  { value: "true", count: entrySpanCounts.entryCount },
+                  { value: "false", count: entrySpanCounts.nonEntryCount },
+                ]
+              : [];
+          }
 
-      /*
-       * Span-type facet: exact root vs non-root counts off the projection,
-       * computed ignoring rootOnly and entryOnly so both buckets survive (see
-       * getRootSpanCounts). Backs the "Span Type" sidebar's Root spans and,
-       * added up, All spans.
-       */
-      if (wantsRootSpan) {
-        facets["isRootSpan"] = rootSpanCounts
-          ? [
-              { value: "true", count: rootSpanCounts.rootCount },
-              { value: "false", count: rootSpanCounts.nonRootCount },
-            ]
-          : [];
-      }
+          /*
+           * Has-exception facet: exact counts (exception spans are rare and the
+           * recent-N sample would under-report or miss them — see
+           * getHasExceptionCounts).
+           */
+          if (wantsHasException) {
+            facets["hasException"] = exceptionCounts
+              ? [
+                  { value: "true", count: exceptionCounts.withExceptionCount },
+                  {
+                    value: "false",
+                    count: exceptionCounts.withoutExceptionCount,
+                  },
+                ]
+              : [];
+          }
 
-      /*
-       * Entry spans (a root, or a SERVER / CONSUMER span): exact counts over
-       * the same rows as the root-span counts (see getEntrySpanCounts),
-       * backing the Span Type facet's default choice.
-       */
-      if (wantsEntrySpan) {
-        facets["isEntrySpan"] = entrySpanCounts
-          ? [
-              { value: "true", count: entrySpanCounts.entryCount },
-              { value: "false", count: entrySpanCounts.nonEntryCount },
-            ]
-          : [];
-      }
+          /*
+           * Resource facets answer with the Postgres source-of-truth list
+           * (filtered by facetSearchText and enriched with displayName). Every
+           * resource facet shares the same exact primaryEntityId -> count map;
+           * resource ids are globally unique, so each facet only ever resolves its own
+           * entities. Entities with no telemetry in the window surface with count
+           * 0 instead of being hidden, and the search box can find resources
+           * beyond the loaded subset. A facet that listed nothing answers [].
+           */
+          const resourceFacets: Record<
+            string,
+            Array<TraceFacetValue>
+          > = ResourceFacetPlanner.mergeResourceFacetCounts({
+            facetKeys,
+            listed: listedResourceFacets,
+            countsFor: (): Map<string, number> => {
+              return serviceCounts;
+            },
+            scope,
+          });
 
-      /*
-       * Has-exception facet: exact counts (exception spans are rare and the
-       * recent-N sample would under-report or miss them — see
-       * getHasExceptionCounts).
-       */
-      if (wantsHasException) {
-        facets["hasException"] = exceptionCounts
-          ? [
-              { value: "true", count: exceptionCounts.withExceptionCount },
-              { value: "false", count: exceptionCounts.withoutExceptionCount },
-            ]
-          : [];
-      }
+          for (const key of Object.keys(resourceFacets)) {
+            facets[key] = resourceFacets[key] || [];
+          }
 
-      /*
-       * Resource facets answer with the Postgres source-of-truth list
-       * (filtered by facetSearchText and enriched with displayName). Every
-       * resource facet shares the same exact primaryEntityId -> count map;
-       * resource ids are globally unique, so each facet only ever resolves its own
-       * entities. Entities with no telemetry in the window surface with count
-       * 0 instead of being hidden, and the search box can find resources
-       * beyond the loaded subset. A facet that listed nothing answers [].
-       */
-      const resourceFacets: Record<
-        string,
-        Array<TraceFacetValue>
-      > = ResourceFacetPlanner.mergeResourceFacetCounts({
-        facetKeys,
-        listed: listedResourceFacets,
-        countsFor: (): Map<string, number> => {
-          return serviceCounts;
+          return {
+            facets: facets as unknown as JSONObject,
+            timedOutFacets: timedOutFacets.toArray(),
+          };
         },
-        scope,
       });
 
-      for (const key of Object.keys(resourceFacets)) {
-        facets[key] = resourceFacets[key] || [];
-      }
-
-      return Response.sendJsonObjectResponse(req, res, {
-        facets: facets as unknown as JSONObject,
-        timedOutFacets: timedOutFacets.toArray(),
-      });
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -3195,13 +3348,24 @@ router.post(
         ),
       };
 
-      const buckets: Array<ExceptionHistogramBucket> =
-        await ExceptionAggregationService.getHistogram(request);
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-exceptions-histogram",
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          const buckets: Array<ExceptionHistogramBucket> =
+            await ExceptionAggregationService.getHistogram(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        buckets: buckets as unknown as JSONObject,
-        ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+          return {
+            buckets: buckets as unknown as JSONObject,
+            ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+          };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -3411,50 +3575,82 @@ router.post(
        * first so a type with no rows skips its count query. Same flow as the
        * log facets endpoint, timedOutFacets included.
        */
-      const timedOutFacets: TimedOutFacets = new TimedOutFacets();
-
       const exceptionHashedAddresses: HashedAddressTokens | undefined =
         await hashedAddressesOf(HashedAddressSignal.Exceptions, projectId, {
           messageSearchText,
         });
 
-      const facets: Record<
-        string,
-        Array<ExceptionFacetValue>
-      > = await ResourceFacetPlanner.countPerFacet({
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-exceptions-facets",
         projectId,
-        facetKeys,
-        facetSearchText,
-        limit,
-        scope,
-        countFacet: (facetKey: string): Promise<Array<ExceptionFacetValue>> => {
-          const request: ExceptionFacetRequest = {
+        startTime,
+        endTime,
+        keyPayload: {
+          projectId,
+          scope,
+          serviceFilter,
+          facetKeys,
+          facetSearchText,
+          limit,
+          startTime,
+          endTime,
+          exceptionTypes,
+          environments,
+          excludedExceptionTypes,
+          excludedEnvironments,
+          fingerprints,
+          traceIds,
+          escaped,
+          messageSearchText,
+          exceptionHashedAddresses,
+        },
+        shouldCache: hasNoTimedOutFacets,
+        work: async (): Promise<JSONObject> => {
+          const timedOutFacets: TimedOutFacets = new TimedOutFacets();
+
+          const facets: Record<
+            string,
+            Array<ExceptionFacetValue>
+          > = await ResourceFacetPlanner.countPerFacet({
             projectId,
-            startTime,
-            endTime,
-            facetKey,
+            facetKeys,
+            facetSearchText,
             limit,
-            ...serviceFilter,
-            exceptionTypes,
-            environments,
-            excludedExceptionTypes,
-            excludedEnvironments,
-            fingerprints,
-            traceIds,
-            escaped,
-            messageSearchText,
-            hashedAddresses: exceptionHashedAddresses,
-          };
-          return timedOutFacets.watch(facetKey, () => {
-            return ExceptionAggregationService.getFacetValues(request);
+            scope,
+            countFacet: (
+              facetKey: string,
+            ): Promise<Array<ExceptionFacetValue>> => {
+              const request: ExceptionFacetRequest = {
+                projectId,
+                startTime,
+                endTime,
+                facetKey,
+                limit,
+                ...serviceFilter,
+                exceptionTypes,
+                environments,
+                excludedExceptionTypes,
+                excludedEnvironments,
+                fingerprints,
+                traceIds,
+                escaped,
+                messageSearchText,
+                hashedAddresses: exceptionHashedAddresses,
+              };
+              return timedOutFacets.watch(facetKey, () => {
+                return ExceptionAggregationService.getFacetValues(request);
+              });
+            },
           });
+
+          return {
+            facets: facets as unknown as JSONObject,
+            timedOutFacets: timedOutFacets.toArray(),
+          };
         },
       });
 
-      return Response.sendJsonObjectResponse(req, res, {
-        facets: facets as unknown as JSONObject,
-        timedOutFacets: timedOutFacets.toArray(),
-      });
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -3540,37 +3736,137 @@ router.post(
        * skips its count query. Same flow as the log / exception facets
        * endpoints, timedOutFacets included.
        */
-      const timedOutFacets: TimedOutFacets = new TimedOutFacets();
-
-      const facets: Record<
-        string,
-        Array<MetricFacetValue>
-      > = await ResourceFacetPlanner.countPerFacet({
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-metrics-facets",
         projectId,
-        facetKeys,
-        facetSearchText,
-        limit,
-        scope,
-        countFacet: (facetKey: string): Promise<Array<MetricFacetValue>> => {
-          const request: MetricFacetRequest = {
+        startTime,
+        endTime,
+        keyPayload: {
+          projectId,
+          scope,
+          serviceFilter,
+          facetKeys,
+          facetSearchText,
+          limit,
+          startTime,
+          endTime,
+          metricNames,
+          attributes,
+        },
+        shouldCache: hasNoTimedOutFacets,
+        work: async (): Promise<JSONObject> => {
+          const timedOutFacets: TimedOutFacets = new TimedOutFacets();
+
+          const facets: Record<
+            string,
+            Array<MetricFacetValue>
+          > = await ResourceFacetPlanner.countPerFacet({
             projectId,
-            startTime,
-            endTime,
-            facetKey,
+            facetKeys,
+            facetSearchText,
             limit,
-            ...serviceFilter,
-            metricNames,
-            attributes,
-          };
-          return timedOutFacets.watch(facetKey, () => {
-            return MetricAggregationService.getFacetValues(request);
+            scope,
+            countFacet: (
+              facetKey: string,
+            ): Promise<Array<MetricFacetValue>> => {
+              const request: MetricFacetRequest = {
+                projectId,
+                startTime,
+                endTime,
+                facetKey,
+                limit,
+                ...serviceFilter,
+                metricNames,
+                attributes,
+              };
+              return timedOutFacets.watch(facetKey, () => {
+                return MetricAggregationService.getFacetValues(request);
+              });
+            },
           });
+
+          return {
+            facets: facets as unknown as JSONObject,
+            timedOutFacets: timedOutFacets.toArray(),
+          };
         },
       });
 
+      return Response.sendJsonObjectResponse(req, res, responseBody);
+    } catch (err: unknown) {
+      next(err);
+    }
+  },
+);
+
+// --- Metric Exemplar Availability Endpoint ---
+
+router.post(
+  "/telemetry/metrics/has-exemplars",
+  ...requireMetricReadAccess,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const databaseProps: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      if (!databaseProps?.tenantId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException("Invalid Project ID."),
+        );
+      }
+
+      const body: JSONObject = req.body as JSONObject;
+      const rawMetricNames: unknown = body["metricNames"];
+      const metricNames: Array<string> = Array.isArray(rawMetricNames)
+        ? rawMetricNames.filter((name: unknown): name is string => {
+            return typeof name === "string" && name.trim().length > 0;
+          })
+        : [];
+
+      const startTime: Date = body["startTime"]
+        ? OneUptimeDate.fromString(body["startTime"] as string)
+        : OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), -1);
+
+      const endTime: Date = body["endTime"]
+        ? OneUptimeDate.fromString(body["endTime"] as string)
+        : OneUptimeDate.getCurrentDate();
+
+      const serviceIds: Array<ObjectID> | undefined = Array.isArray(
+        body["serviceIds"],
+      )
+        ? (body["serviceIds"] as Array<string>).map((id: string) => {
+            return new ObjectID(id);
+          })
+        : undefined;
+
+      const scope: TelemetryReadScope = await TelemetryReadAccess.getScope(
+        Metric,
+        databaseProps,
+      );
+      const serviceFilter: TelemetryServiceFilter =
+        TelemetryReadScopeUtil.toServiceFilter(
+          scope,
+          serviceIds,
+          readExcludedServiceIds(body),
+        );
+
+      const hasExemplars: Record<string, boolean> =
+        await MetricService.checkMetricsHaveExemplars({
+          projectId: databaseProps.tenantId,
+          metricNames,
+          startTime,
+          endTime,
+          serviceFilter,
+        });
+
       return Response.sendJsonObjectResponse(req, res, {
-        facets: facets as unknown as JSONObject,
-        timedOutFacets: timedOutFacets.toArray(),
+        hasExemplars: hasExemplars as unknown as JSONObject,
       });
     } catch (err: unknown) {
       next(err);
@@ -3628,6 +3924,19 @@ router.post(
           ? (body["limit"] as number)
           : undefined;
 
+      const parseOptionalDate: (value: unknown) => Date | undefined = (
+        value: unknown,
+      ): Date | undefined => {
+        if (typeof value !== "string" || !value.trim()) {
+          return undefined;
+        }
+        const parsed: Date = OneUptimeDate.fromString(value);
+        return isNaN(parsed.getTime()) ? undefined : parsed;
+      };
+
+      const startTime: Date | undefined = parseOptionalDate(body["startTime"]);
+      const endTime: Date | undefined = parseOptionalDate(body["endTime"]);
+
       const serviceFilter: TelemetryServiceFilter =
         await TelemetryReadAccess.getServiceFilter({
           modelType: Metric,
@@ -3639,6 +3948,8 @@ router.post(
           projectId: databaseProps.tenantId,
           traceId,
           ...(spanIds !== undefined && spanIds.length > 0 && { spanIds }),
+          ...(startTime !== undefined && { startTime }),
+          ...(endTime !== undefined && { endTime }),
           ...(limit !== undefined && { limit }),
           ...serviceFilter,
         });
@@ -4193,77 +4504,180 @@ router.post(
           excluded: readExcludedServiceIds(body),
         });
 
-      const rows: Array<JSONObject> = await LogAggregationService.getExportLogs(
-        {
-          projectId: databaseProps.tenantId,
-          startTime,
-          endTime,
-          limit,
-          ...serviceFilter,
-          entityKeys,
-          resourceScopes,
-          severityTexts,
-          excludedSeverityTexts: readStringListField(
-            body,
-            "excludedSeverityTexts",
-          ),
-          bodySearchText,
-          traceIds,
-          spanIds,
-          sessionIds,
-          attributes,
-          hashedAddresses: await hashedAddressesOf(
-            HashedAddressSignal.Logs,
-            databaseProps.tenantId,
-            { bodySearchText, attributes },
-          ),
-        },
+      const exportRequest: ExportLogsRequest = {
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        limit,
+        ...serviceFilter,
+        entityKeys,
+        resourceScopes,
+        severityTexts,
+        excludedSeverityTexts: readStringListField(
+          body,
+          "excludedSeverityTexts",
+        ),
+        bodySearchText,
+        traceIds,
+        spanIds,
+        sessionIds,
+        attributes,
+        hashedAddresses: await hashedAddressesOf(
+          HashedAddressSignal.Logs,
+          databaseProps.tenantId,
+          { bodySearchText, attributes },
+        ),
+      };
+
+      const isCsv: boolean = format === "csv";
+      const csvHeader: string =
+        "time,primaryEntityId,severityText,severityNumber,body,traceId,spanId,attributes";
+
+      const escapeCsv: (val: unknown) => string = (val: unknown): string => {
+        const str: string =
+          val === null || val === undefined ? "" : String(val);
+        if (
+          str.includes(",") ||
+          str.includes('"') ||
+          str.includes("\n") ||
+          str.includes("\r")
+        ) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+
+      const formatCsvRow: (row: JSONObject) => string = (
+        row: JSONObject,
+      ): string => {
+        return [
+          escapeCsv(row["time"]),
+          escapeCsv(row["primaryEntityId"]),
+          escapeCsv(row["severityText"]),
+          escapeCsv(row["severityNumber"]),
+          escapeCsv(row["body"]),
+          escapeCsv(row["traceId"]),
+          escapeCsv(row["spanId"]),
+          escapeCsv(JSON.stringify(row["attributes"] || {})),
+        ].join(",");
+      };
+
+      const formatJsonRow: (row: JSONObject) => string = (
+        row: JSONObject,
+      ): string => {
+        return JSON.stringify(row, null, 2)
+          .split("\n")
+          .map((line: string): string => {
+            return `  ${line}`;
+          })
+          .join("\n");
+      };
+
+      let headersWritten: boolean = false;
+      let rowCount: number = 0;
+      let clientDisconnected: boolean = false;
+      const clientDisconnectedSentinel: Error = new Error(
+        "Log export client disconnected",
       );
 
-      if (format === "csv") {
-        const header: string =
-          "time,primaryEntityId,severityText,severityNumber,body,traceId,spanId,attributes";
-        const csvRows: Array<string> = rows.map((row: JSONObject) => {
-          const escapeCsv: (val: unknown) => string = (
-            val: unknown,
-          ): string => {
-            const str: string =
-              val === null || val === undefined ? "" : String(val);
-            if (str.includes(",") || str.includes('"') || str.includes("\n")) {
-              return `"${str.replace(/"/g, '""')}"`;
-            }
-            return str;
-          };
-
-          return [
-            escapeCsv(row["time"]),
-            escapeCsv(row["primaryEntityId"]),
-            escapeCsv(row["severityText"]),
-            escapeCsv(row["severityNumber"]),
-            escapeCsv(row["body"]),
-            escapeCsv(row["traceId"]),
-            escapeCsv(row["spanId"]),
-            escapeCsv(JSON.stringify(row["attributes"] || {})),
-          ].join(",");
+      if (typeof res.on === "function") {
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            clientDisconnected = true;
+          }
         });
+      }
 
-        const csv: string = [header, ...csvRows].join("\n");
-        res.setHeader("Content-Type", "text/csv; charset=utf-8");
-        res.setHeader(
-          "Content-Disposition",
-          "attachment; filename=logs-export.csv",
+      const writeResponseHeaders: () => void = (): void => {
+        if (isCsv) {
+          res.setHeader("Content-Type", "text/csv; charset=utf-8");
+          res.setHeader(
+            "Content-Disposition",
+            "attachment; filename=logs-export.csv",
+          );
+        } else {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader(
+            "Content-Disposition",
+            "attachment; filename=logs-export.json",
+          );
+        }
+        res.status(200);
+      };
+
+      /*
+       * Stream rows directly from ClickHouse to the HTTP response one row at
+       * a time so exporting up to 10,000 full log records never materializes
+       * an entire multi-MB CSV/JSON string in Node heap. Headers are deferred
+       * until the first row arrives (or the query completes with zero rows)
+       * so pre-row errors like QueryTimeoutException (504) still flow to the
+       * Express error handler cleanly.
+       */
+      try {
+        await LogAggregationService.streamExportLogs(
+          exportRequest,
+          (row: JSONObject): void => {
+            if (clientDisconnected || res.writableEnded) {
+              throw clientDisconnectedSentinel;
+            }
+
+            if (!headersWritten) {
+              headersWritten = true;
+              writeResponseHeaders();
+              res.write(isCsv ? csvHeader : "[\n");
+            }
+
+            if (isCsv) {
+              res.write(`\n${formatCsvRow(row)}`);
+            } else {
+              res.write(
+                rowCount === 0
+                  ? formatJsonRow(row)
+                  : `,\n${formatJsonRow(row)}`,
+              );
+            }
+
+            rowCount++;
+          },
         );
-        res.status(200).send(csv);
+      } catch (streamErr: unknown) {
+        if (streamErr === clientDisconnectedSentinel) {
+          return;
+        }
+        if (!headersWritten && !res.headersSent) {
+          throw streamErr;
+        }
+        logger.error("Error while streaming log export response");
+        logger.error(streamErr);
+        if (!res.writableEnded) {
+          if (typeof res.destroy === "function") {
+            res.destroy(
+              streamErr instanceof Error
+                ? streamErr
+                : new Error(String(streamErr)),
+            );
+          } else {
+            res.end();
+          }
+        }
         return;
       }
 
-      // JSON format
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader(
-        "Content-Disposition",
-        "attachment; filename=logs-export.json",
-      );
-      res.status(200).send(JSON.stringify(rows, null, 2));
+      if (clientDisconnected || res.writableEnded) {
+        return;
+      }
+
+      if (!headersWritten) {
+        writeResponseHeaders();
+        res.write(isCsv ? csvHeader : "[]");
+        res.end();
+        return;
+      }
+
+      if (!isCsv) {
+        res.write("\n]");
+      }
+      res.end();
     } catch (err: unknown) {
       next(err);
     }
@@ -5921,11 +6335,28 @@ router.post(
           )
         : undefined;
 
+      const parseOptionalTraceDate: (value: unknown) => Date | undefined = (
+        value: unknown,
+      ): Date | undefined => {
+        if (typeof value !== "string" || !value.trim()) {
+          return undefined;
+        }
+        const parsed: Date = OneUptimeDate.fromString(value);
+        return isNaN(parsed.getTime()) ? undefined : parsed;
+      };
+
+      const startTime: Date | undefined = parseOptionalTraceDate(
+        body["startTime"],
+      );
+      const endTime: Date | undefined = parseOptionalTraceDate(body["endTime"]);
+
       const result: TracePresenceResult =
         await ProfileAggregationService.getTracePresence({
           projectId: databaseProps.tenantId,
           traceId,
           ...(spanIds !== undefined && spanIds.length > 0 && { spanIds }),
+          ...(startTime !== undefined && { startTime }),
+          ...(endTime !== undefined && { endTime }),
           ...(await getProfileServiceFilter(
             ProfileSample,
             databaseProps,

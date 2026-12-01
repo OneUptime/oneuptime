@@ -456,7 +456,7 @@ describe("a record read through another one is created only under a parent its c
 
       expect(refusal).toBeInstanceOf(NotAuthorizedException);
       expect((refusal as Error).message).toContain(
-        "It is read through its Incident, and ReadProjectIncident is in your team's permission block list.",
+        "It is read through its Incident, and Read Incident is in your team's permission block list.",
       );
       expect(lookup.calls).toEqual([]);
     });

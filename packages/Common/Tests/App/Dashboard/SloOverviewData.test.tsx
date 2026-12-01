@@ -294,6 +294,12 @@ describe("useSloOverviewData", () => {
         return request.modelType === ServiceLevelObjectiveBurnRateRule;
       })!;
     expect(rulesRequest.query!["serviceLevelObjectiveId"]).toBe(SLO_ID);
+    expect(rulesRequest.select).toEqual(
+      expect.objectContaining({
+        onCallDutyPolicies: { _id: true, name: true },
+        incidentOnCallDutyPolicies: { _id: true, name: true },
+      }),
+    );
 
     const countQueries: Array<Record<string, unknown>> =
       countMock.mock.calls.map((args: Array<unknown>) => {

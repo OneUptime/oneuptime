@@ -40,6 +40,7 @@ import * as TelemetryScrubIt from "../../../../Server/Utils/DataSecurity/Telemet
 import AIConversation from "../../../../Models/DatabaseModels/AIConversation";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import AIChatPageContextType from "../../../../Types/AI/AIChatPageContext";
 import AIChatPermissionMode from "../../../../Types/AI/AIChatPermissionMode";
 import AIRunStatus from "../../../../Types/AI/AIRunStatus";
 import {
@@ -268,6 +269,9 @@ function buildRequest(overrides?: Partial<ChatTurnRequest>): ChatTurnRequest {
     assistantMessageId: ObjectID.generate(),
     aiRunId: ObjectID.generate(),
     permissionMode: AIChatPermissionMode.AskForApproval,
+    pageContext: {
+      type: AIChatPageContextType.DataSecurity,
+    },
     props: props,
     ...overrides,
   };
@@ -496,6 +500,7 @@ function install(data?: {
       scrubRuleId: "10378000-0000-4000-8000-0000000000a2",
       scrubRuleName: "Data Security: Email address in attributes.user.email",
       isProven: true,
+      hidesFinding: true,
     } as never);
 
   // Fix it from here: Block Public Access can run through the connection.

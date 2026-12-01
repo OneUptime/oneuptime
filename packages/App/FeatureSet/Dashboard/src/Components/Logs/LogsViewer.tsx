@@ -88,6 +88,13 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import LogSeverity from "Common/Types/Log/LogSeverity";
 import LogSavedView from "Common/Models/DatabaseModels/LogSavedView";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import AddTelemetryToDashboardModal, {
+  buildLogChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import API from "Common/UI/Utils/API/API";
 import LocalStorage from "Common/UI/Utils/LocalStorage";
 import { readLegacySerializedArray } from "Common/Utils/LegacySerializedArray";
@@ -195,6 +202,7 @@ import {
 import {
   getLogsFilterLinkQuery,
   getTelemetryMonitorLinkParams,
+  TelemetryMonitorLinkQuery,
 } from "../../Utils/Form/Monitor/TelemetryRule/TelemetryMonitorLink";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorType from "Common/Types/Monitor/MonitorType";
@@ -205,6 +213,49 @@ import { makeLogSignalId } from "../SessionReplay/Rail/ReplaySignalTypes";
 import { LogsViewerOpenedLog } from "Common/UI/Components/LogsViewer/components/OpenedLogLine";
 import useOpenedLogLine from "./useOpenedLogLine";
 import { buildLogLineLink } from "./LogLineLink";
+
+const LOG_COUNT_PROJECTION_KEYS: ReadonlySet<string> = new Set<string>([
+  "projectId",
+  "time",
+  "primaryEntityId",
+  "severityText",
+]);
+
+function isProjectionEligibleLogCountQuery(query: Query<Log>): boolean {
+  const record: Record<string, unknown> = query as unknown as Record<
+    string,
+    unknown
+  >;
+
+  if (!(record["time"] instanceof InBetween)) {
+    return false;
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (!LOG_COUNT_PROJECTION_KEYS.has(key)) {
+      return false;
+    }
+    if (
+      key === "primaryEntityId" &&
+      !(value instanceof ObjectID) &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+    if (
+      key === "severityText" &&
+      typeof value !== "string" &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
 
 export interface ComponentProps {
   id: string;
@@ -1642,19 +1693,23 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   /*
    * How many logs the filters match (issue #4202). The list endpoint skips
    * COUNT(*) and answers with a lower bound, which the toolbar used to print
-   * as the total — "51 results · Page 1 of 2". Counted with the list's own
-   * query (a live poll's fresher window included), exactly or not at all.
+   * as the total — "51 results · Page 1 of 2". When the query only filters on
+   * proj_severity_histogram_v2 keys (default explorer, service, severity),
+   * omit `{ exact: true }` so LogService serves the count from the aggregate
+   * projection instead of full-scanning LogItemV3 (#11743). Filtered queries
+   * touching non-projection columns keep `{ exact: true }`.
    */
   const resultTotal: ResultTotal = useResultTotal<Query<Log>>({
     query: filterOptions,
     listAnswer: resultTotalListAnswer,
     countRows: (query: Query<Log>): Promise<number> => {
-      return AnalyticsModelAPI.count<Log>(
-        Log,
-        resultTotalListQueryRef.current || query,
-        undefined,
-        { exact: true },
-      );
+      const targetQuery: Query<Log> = resultTotalListQueryRef.current || query;
+      if (isProjectionEligibleLogCountQuery(targetQuery)) {
+        return AnalyticsModelAPI.count<Log>(Log, targetQuery);
+      }
+      return AnalyticsModelAPI.count<Log>(Log, targetQuery, undefined, {
+        exact: true,
+      });
     },
     // The toolbar shows the total over the analytics view as well.
     refreshKey: resultTotalRefreshKey,
@@ -2884,6 +2939,17 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
   }, []);
 
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
   const navigateToCreateMonitor: () => void = useCallback((): void => {
     navigateToExplorer(
       PageMap.MONITOR_CREATE,
@@ -2895,6 +2961,90 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       }),
     );
   }, [filterOptions, navigateToExplorer]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const query: TelemetryMonitorLinkQuery = getLogsFilterLinkQuery(
+      filterOptions as unknown as Dictionary<unknown>,
+    );
+    const singleServiceId: string | undefined =
+      query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+    const singleServiceName: string | undefined = singleServiceId
+      ? entityNameMap[singleServiceId]?.name
+      : undefined;
+
+    const summaryLines: Array<string> = [];
+    if (query.severityTexts && query.severityTexts.length > 0) {
+      summaryLines.push(`**Severities:** ${query.severityTexts.join(", ")}`);
+    }
+    if (query.messageContains) {
+      summaryLines.push(`**Search:** \`${query.messageContains}\``);
+    }
+    if (query.attributes && Object.keys(query.attributes).length > 0) {
+      const pairs: string = Object.entries(query.attributes)
+        .map(([k, v]: [string, string]): string => {
+          return `${k}=${v}`;
+        })
+        .join(", ");
+      summaryLines.push(`**Attributes:** \`${pairs}\``);
+    }
+
+    const titleParts: Array<string> = ["Log issue"];
+    if (query.severityTexts && query.severityTexts.length > 0) {
+      titleParts[0] = `${query.severityTexts.join("/")} logs`;
+    }
+    if (singleServiceName) {
+      titleParts.push(`in ${singleServiceName}`);
+    }
+    if (query.messageContains) {
+      titleParts.push(`matching "${query.messageContains}"`);
+    }
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "logs",
+        title: titleParts.join(" "),
+        serviceId: singleServiceId,
+        serviceName: singleServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [filterOptions, entityNameMap]);
+
+  const buildLogsDashboardComponent: () => DashboardBaseComponent =
+    useCallback((): DashboardBaseComponent => {
+      const query: TelemetryMonitorLinkQuery = getLogsFilterLinkQuery(
+        filterOptions as unknown as Dictionary<unknown>,
+      );
+      const singleServiceId: string | undefined =
+        query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+      const singleServiceName: string | undefined = singleServiceId
+        ? entityNameMap[singleServiceId]?.name
+        : undefined;
+
+      const attributeFilters: Record<string, string | number | boolean> = {
+        ...(query.attributes || {}),
+      };
+      if (singleServiceName && !attributeFilters["resource.service.name"]) {
+        attributeFilters["resource.service.name"] = singleServiceName;
+      }
+
+      const title: string = singleServiceName
+        ? `Logs · ${singleServiceName}`
+        : query.messageContains
+          ? `Logs · ${query.messageContains}`
+          : "Logs";
+
+      return buildLogChartWidget({
+        title,
+        severityFilters: query.severityTexts,
+        bodyContains: query.messageContains,
+        attributeFilters,
+      });
+    }, [filterOptions, entityNameMap]);
 
   /*
    * Made again when the language changes, not when the translator does: a
@@ -3442,6 +3592,18 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
               ? navigateToCreateMonitor
               : undefined
           }
+          onAddToDashboard={
+            props.offersCreateMonitor && canAddToDashboard
+              ? () => {
+                  setShowAddToDashboardModal(true);
+                }
+              : undefined
+          }
+          onDeclareIncident={
+            props.offersCreateMonitor && canDeclareIncident
+              ? navigateToDeclareIncident
+              : undefined
+          }
           lockedFilterSignal="logs"
           histogramBuckets={histogram.buckets}
           histogramLoading={histogram.isLoading}
@@ -3563,6 +3725,15 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           }}
         />
       </div>
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={buildLogsDashboardComponent}
+          defaultNewDashboardName="Logs Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </>
   );
 };

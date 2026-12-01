@@ -243,9 +243,7 @@ async function openBrowserSettings(user: UserEvent): Promise<void> {
     expect(activeStep()).toBe("Access & Limits");
   });
   await next(user);
-  await within(editDialog()).findByRole("textbox", {
-    name: /^Allowed Origins/,
-  });
+  await within(editDialog()).findByTestId("allowed-origins-input");
 }
 
 async function save(user: UserEvent): Promise<TelemetryIngestionKey> {
@@ -275,7 +273,7 @@ describe("Telemetry ingestion key detail page", () => {
     });
   });
 
-  test("walks Details, then Access & Limits, then Browser and App Settings", async () => {
+  test("for a Browser key, walks Details, Access & Limits, then Browser Settings with the URL-list editor", async () => {
     const user: UserEvent = await renderDetail();
     await openEditForm(user);
 
@@ -284,13 +282,7 @@ describe("Telemetry ingestion key detail page", () => {
       within(editDialog()).getByPlaceholderText("Ingestion Key Name"),
     ).toHaveValue("Storefront key");
     expect(
-      within(editDialog()).queryByRole("textbox", {
-        name: /^Allowed Origins/,
-      }),
-    ).not.toBeInTheDocument();
-    // Save Changes is on the last step only: a plain Next on the first.
-    expect(
-      within(editDialog()).queryByRole("button", { name: "Save Changes" }),
+      within(editDialog()).queryByTestId("allowed-origins-input"),
     ).not.toBeInTheDocument();
     expect(
       within(editDialog()).getByTestId("modal-footer-next-button"),
@@ -314,10 +306,13 @@ describe("Telemetry ingestion key detail page", () => {
 
     await next(user);
     await waitFor(() => {
-      expect(activeStep()).toBe("Browser and App Settings");
+      expect(activeStep()).toBe("Browser Settings");
     });
     expect(
-      within(editDialog()).getByRole("textbox", { name: /^Allowed Origins/ }),
+      within(editDialog()).getByTestId("allowed-origins-input"),
+    ).toBeVisible();
+    expect(
+      within(editDialog()).getByText("https://app.example.com"),
     ).toBeVisible();
     expect(
       within(editDialog()).getByPlaceholderText("storefront-web"),
@@ -330,13 +325,57 @@ describe("Telemetry ingestion key detail page", () => {
     expect(createOrUpdateMock).not.toHaveBeenCalled();
   });
 
-  test("loads the stored origins into the editor as JSON text", async () => {
-    const user: UserEvent = await renderDetail();
-    await openBrowserSettings(user);
+  test("for a Server key, hides Browser Settings completely and never shows Allowed Origins", async () => {
+    storedKey = makeKey({
+      keyType: TelemetryIngestionKeyType.Server,
+      allowedOrigins: [],
+    });
 
+    const user: UserEvent = await renderDetail();
+    await openEditForm(user);
+
+    expect(activeStep()).toBe("Details");
     expect(
-      within(editDialog()).getByRole("textbox", { name: /^Allowed Origins/ }),
-    ).toHaveValue(JSON.stringify(["https://app.example.com"], null, 4));
+      within(editDialog()).queryByText("Browser Settings"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(editDialog()).queryByText("Browser and App Settings"),
+    ).not.toBeInTheDocument();
+
+    await next(user);
+    await waitFor(() => {
+      expect(activeStep()).toBe("Access & Limits");
+    });
+
+    // Access & Limits is the last step for a Server key: no Next button.
+    expect(
+      within(editDialog()).queryByTestId("modal-footer-next-button"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(editDialog()).queryByTestId("allowed-origins-input"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("for a Mobile key, includes Pinned Service Name in Details and never shows Allowed Origins", async () => {
+    storedKey = makeKey({
+      keyType: TelemetryIngestionKeyType.Mobile,
+      allowedOrigins: [],
+      pinnedServiceName: "storefront-mobile",
+    });
+
+    const user: UserEvent = await renderDetail();
+    await openEditForm(user);
+
+    expect(activeStep()).toBe("Details");
+    expect(
+      within(editDialog()).getByPlaceholderText("storefront-mobile"),
+    ).toHaveValue("storefront-mobile");
+    expect(
+      within(editDialog()).queryByText("Browser Settings"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(editDialog()).queryByTestId("allowed-origins-input"),
+    ).not.toBeInTheDocument();
   });
 
   /*
@@ -362,27 +401,28 @@ describe("Telemetry ingestion key detail page", () => {
       }
     }
 
-    expect(activeStep()).toBe("Browser and App Settings");
+    expect(activeStep()).toBe("Browser Settings");
   });
 
   /*
-   * The whole point of the field. An edited allowlist has to reach the API
-   * as an array of origins - a JSON STRING is refused outright by
-   * TelemetryIngestionKeyService.validateAllowedOrigins, which means the
-   * allowlist could never be corrected from the page that shows it.
+   * Adding an origin through the structured URL-list editor sends a string[]
+   * array directly to the API instead of raw JSON text.
    */
-  test("sends edited origins as an array, not as JSON text", async () => {
+  test("adds an origin via the URL-list editor and sends an array", async () => {
     const user: UserEvent = await renderDetail();
     await openBrowserSettings(user);
 
-    fireEvent.change(
-      within(editDialog()).getByRole("textbox", { name: /^Allowed Origins/ }),
-      {
-        target: {
-          value: '["https://app.example.com", "https://*.example.org"]',
-        },
-      },
+    const draftInput: HTMLElement = within(editDialog()).getByTestId(
+      "allowed-origins-draft-input",
     );
+    await user.type(draftInput, "https://*.example.org");
+    await user.click(
+      within(editDialog()).getByTestId("add-allowed-origin-button"),
+    );
+
+    expect(
+      within(editDialog()).getByText("https://*.example.org"),
+    ).toBeVisible();
 
     const model: TelemetryIngestionKey = await save(user);
 
@@ -407,62 +447,33 @@ describe("Telemetry ingestion key detail page", () => {
     expect(model.pinnedServiceName).toBe("storefront-checkout");
   });
 
-  /*
-   * Clearing the list is how a server key's leftover allowlist is removed.
-   * An empty JSON array has to survive as an array: the column is JSON and
-   * not null, and the string "[]" is not an empty list to anything that
-   * reads it. (Emptying a BROWSER key's list is refused by the service,
-   * which - unlike this form - knows the key's type.)
-   */
-  test("sends an explicitly emptied list as an empty array", async () => {
-    storedKey = makeKey({
-      keyType: TelemetryIngestionKeyType.Server,
-      allowedOrigins: ["https://app.example.com"],
-    });
-
+  test("shows an inline validation error and refuses to add a malformed origin", async () => {
     const user: UserEvent = await renderDetail();
     await openBrowserSettings(user);
 
-    fireEvent.change(
-      within(editDialog()).getByRole("textbox", { name: /^Allowed Origins/ }),
-      { target: { value: "[]" } },
+    const draftInput: HTMLElement = within(editDialog()).getByTestId(
+      "allowed-origins-draft-input",
+    );
+    await user.type(draftInput, "https://example.com/path");
+    await user.click(
+      within(editDialog()).getByTestId("add-allowed-origin-button"),
     );
 
-    const model: TelemetryIngestionKey = await save(user);
-
-    expect(model.allowedOrigins).toEqual([]);
+    expect(
+      await within(editDialog()).findByText(/must not contain a path/),
+    ).toBeVisible();
+    expect(
+      within(editDialog()).queryByText("https://example.com/path"),
+    ).not.toBeInTheDocument();
   });
 
-  test("refuses to save origins that are not valid JSON", async () => {
+  test("refuses to save a Browser key after all origins are removed", async () => {
     const user: UserEvent = await renderDetail();
     await openBrowserSettings(user);
-
-    fireEvent.change(
-      within(editDialog()).getByRole("textbox", { name: /^Allowed Origins/ }),
-      { target: { value: '["https://app.example.com"' } },
-    );
 
     await user.click(
-      within(editDialog()).getByRole("button", { name: "Save Changes" }),
+      within(editDialog()).getByTestId("remove-allowed-origin-0"),
     );
-
-    await waitFor(() => {
-      expect(
-        within(editDialog()).getByText(/Allowed Origins is not valid JSON/),
-      ).toBeVisible();
-    });
-    expect(createOrUpdateMock).not.toHaveBeenCalled();
-  });
-
-  test("refuses to save an origin list that is not a list", async () => {
-    const user: UserEvent = await renderDetail();
-    await openBrowserSettings(user);
-
-    fireEvent.change(
-      within(editDialog()).getByRole("textbox", { name: /^Allowed Origins/ }),
-      { target: { value: '{"origin":"https://app.example.com"}' } },
-    );
-
     await user.click(
       within(editDialog()).getByRole("button", { name: "Save Changes" }),
     );
@@ -470,7 +481,7 @@ describe("Telemetry ingestion key detail page", () => {
     await waitFor(() => {
       expect(
         within(editDialog()).getByText(
-          /must be a JSON array|Enter at least one allowed origin/,
+          /Enter at least one allowed origin|Allowed Origins is required/,
         ),
       ).toBeVisible();
     });

@@ -1,4 +1,5 @@
-import Button, { ButtonStyleType } from "../Button/Button";
+import Button, { ButtonSize, ButtonStyleType } from "../Button/Button";
+import FieldError from "../Forms/Fields/FieldError";
 import BasicForm from "../Forms/BasicForm";
 import Icon from "../Icon/Icon";
 import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
@@ -6,6 +7,8 @@ import FormValues from "../Forms/Types/FormValues";
 import ConfirmModal from "../Modal/ConfirmModal";
 import DeleteConfirmationMessage from "../DeleteConfirmation/DeleteConfirmationMessage";
 import Modal, { ModalWidth } from "../Modal/Modal";
+import TextArea from "../TextArea/TextArea";
+import Toggle from "../Toggle/Toggle";
 import ArgumentsForm from "./ArgumentsForm";
 import { getComponentPrimaryPanel } from "./ComponentPrimaryPanel";
 import ComponentPortViewer from "./ComponentPortViewer";
@@ -18,15 +21,22 @@ import { StepValueSources } from "./ValuePicker/StepGraph";
 import { WorkflowViewOnlyContext } from "./WorkflowViewOnly";
 import WorkflowViewOnlyFieldset from "./WorkflowViewOnlyFieldset";
 import { WORKFLOW_URL } from "../../Config";
+import ModelAPI, { ListResult } from "../../Utils/ModelAPI/ModelAPI";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import WorkflowLog from "../../../Models/DatabaseModels/WorkflowLog";
 import Dictionary from "../../../Types/Dictionary";
 import IconProp from "../../../Types/Icon/IconProp";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONObject, JSONValue } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { NodeDataProp, Port } from "../../../Types/Workflow/Component";
 import ComponentID from "../../../Types/Workflow/ComponentID";
 import { getComponentOutPorts } from "../../../Types/Workflow/ComponentOutPorts";
 import ComponentDocumentation from "../../../Types/Workflow/Documentation/ComponentDocumentation";
 import { getComponentDocumentation } from "../../../Types/Workflow/Documentation/Index";
+import {
+  WorkflowStepTrace,
+  parseTrace,
+} from "../../../Types/Workflow/StepTrace";
 import { getWebhookTriggerUrl } from "../../../Types/Workflow/WebhookTrigger";
 import React, {
   FunctionComponent,
@@ -44,6 +54,15 @@ import {
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 
+const PINNED_OUTPUTS_EXAMPLE_PLACEHOLDER: string =
+  '{\n  "api-get-1": {\n    "response-body": { "status": "ok" }\n  }\n}';
+
+export interface RunStepOptions {
+  isDryRun?: boolean | undefined;
+  pinnedStepOutputs?: JSONObject | undefined;
+  failOnUnresolvedReferences?: boolean | undefined;
+}
+
 export interface ComponentProps {
   title: string;
   // The title is in the reader's words already, drawn as given (Modal's isTitleTranslated).
@@ -52,11 +71,15 @@ export interface ComponentProps {
   onClose: () => void;
   onSave: (component: NodeDataProp) => void;
   onDelete: (component: NodeDataProp) => void;
+  /** Duplicate this step on the canvas. Absent for triggers and view-only mode. */
+  onDuplicate?: ((component: NodeDataProp) => void) | undefined;
   /**
    * Run this one step now. Absent for triggers, which have nothing to run on
    * their own.
    */
-  onRunStep?: ((component: NodeDataProp) => void) | undefined;
+  onRunStep?:
+    | ((component: NodeDataProp, options?: RunStepOptions | undefined) => void)
+    | undefined;
   /*
    * Why the user may not run this step on its own - it takes permission to
    * edit the workflow - or undefined when they may. The button stays, locked,
@@ -157,7 +180,139 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
     useState<boolean>(false);
   const [showRunStepConfirmation, setShowRunStepConfirmation] =
     useState<boolean>(false);
+  const [showTestStepOptions, setShowTestStepOptions] =
+    useState<boolean>(false);
+  const [runStepDryRun, setRunStepDryRun] = useState<boolean>(false);
+  const [runStepStrictMode, setRunStepStrictMode] = useState<boolean>(false);
+  const [pinnedOutputsText, setPinnedOutputsText] = useState<string>("");
+  const [pinnedOutputsError, setPinnedOutputsError] = useState<string>("");
+  const [isLoadingPinnedOutputs, setIsLoadingPinnedOutputs] =
+    useState<boolean>(false);
+  const [pinnedOutputsStatus, setPinnedOutputsStatus] = useState<string>("");
   const bodyRef: React.RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+
+  const parsePinnedOutputsJson: (text: string) => {
+    value: JSONObject | undefined;
+    error: string;
+  } = (text: string): { value: JSONObject | undefined; error: string } => {
+    const trimmed: string = text.trim();
+
+    if (!trimmed) {
+      return { value: undefined, error: "" };
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return {
+          value: undefined,
+          error:
+            translator.translateText(
+              "Pinned outputs must be a JSON object mapping step IDs to their return values.",
+            ) ||
+            "Pinned outputs must be a JSON object mapping step IDs to their return values.",
+        };
+      }
+
+      return { value: parsed as JSONObject, error: "" };
+    } catch {
+      return {
+        value: undefined,
+        error:
+          translator.translateText("Pinned outputs must be valid JSON.") ||
+          "Pinned outputs must be valid JSON.",
+      };
+    }
+  };
+
+  const loadPinnedOutputsFromRecentRun: () => Promise<void> =
+    async (): Promise<void> => {
+      setIsLoadingPinnedOutputs(true);
+      setPinnedOutputsStatus("");
+      setPinnedOutputsError("");
+
+      try {
+        const result: ListResult<WorkflowLog> =
+          await ModelAPI.getList<WorkflowLog>({
+            modelType: WorkflowLog,
+            query: {
+              workflowId: props.workflowId,
+            },
+            limit: 10,
+            skip: 0,
+            select: {
+              _id: true,
+              stepTrace: true,
+            },
+            sort: {
+              createdAt: SortOrder.Descending,
+            },
+          });
+
+        const allowedUpstreamIds: Set<string> = new Set<string>(
+          (props.valueSources?.upstream || props.graphComponents)
+            .map((step: NodeDataProp): string => {
+              return step.id;
+            })
+            .filter((id: string): boolean => {
+              return Boolean(id) && id !== component.id;
+            }),
+        );
+
+        const collected: JSONObject = {};
+
+        for (const row of result.data || []) {
+          const trace: WorkflowStepTrace = parseTrace(
+            (row.stepTrace as JSONValue) || null,
+          );
+
+          for (const entry of trace.steps || []) {
+            if (
+              entry.componentId &&
+              entry.componentId !== component.id &&
+              (allowedUpstreamIds.size === 0 ||
+                allowedUpstreamIds.has(entry.componentId)) &&
+              !collected[entry.componentId] &&
+              entry.returnValues &&
+              typeof entry.returnValues === "object" &&
+              Object.keys(entry.returnValues).length > 0
+            ) {
+              collected[entry.componentId] = entry.returnValues;
+            }
+          }
+        }
+
+        if (Object.keys(collected).length === 0) {
+          setPinnedOutputsStatus(
+            translator.translateText(
+              "No recent upstream step outputs were found. You can still type sample JSON below.",
+            ) ||
+              "No recent upstream step outputs were found. You can still type sample JSON below.",
+          );
+        } else {
+          setPinnedOutputsText(JSON.stringify(collected, null, 2));
+          setPinnedOutputsStatus(
+            translator.translatePlural(
+              {
+                one: "Loaded sample output from {{count}} upstream step.",
+                other: "Loaded sample outputs from {{count}} upstream steps.",
+              },
+              Object.keys(collected).length,
+            ),
+          );
+        }
+      } catch {
+        setPinnedOutputsError(
+          translator.translateText(
+            "Could not load outputs from recent runs. You can enter sample JSON manually.",
+          ) ||
+            "Could not load outputs from recent runs. You can enter sample JSON manually.",
+        );
+      } finally {
+        setIsLoadingPinnedOutputs(false);
+      }
+    };
 
   const hasErrors: boolean = Object.values(hasFormValidationErrors).some(
     (v: boolean) => {
@@ -408,7 +563,7 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
               {
                 title: "Identifier",
                 description: translator.translateTemplate(
-                  "How other steps refer to this {{type}}. Renaming it breaks references that use the old name.",
+                  "How other steps refer to this {{type}}. Renaming it automatically updates references in other steps.",
                   {
                     type: translatableTerm(component.metadata.componentType, {
                       inSentence: true,
@@ -486,6 +641,117 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
       graphComponents: props.graphComponents,
     });
   }, [component.metadata, component.id, props.graphComponents]);
+
+  const testStepOptionsSection: ReactElement | null =
+    !isViewOnly && props.onRunStep ? (
+      <div
+        className="rounded-lg border border-gray-200 bg-white"
+        data-testid="workflow-step-test-options"
+      >
+        <button
+          type="button"
+          className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          aria-expanded={showTestStepOptions}
+          data-testid="workflow-step-test-options-toggle"
+          onClick={() => {
+            setShowTestStepOptions(!showTestStepOptions);
+          }}
+        >
+          <span className="flex items-center gap-2">
+            <Icon
+              icon={IconProp.Play}
+              className="h-4 w-4 shrink-0 text-gray-500"
+            />
+            <span>
+              {translator.translateText(
+                "Test step options (dry run and pinned upstream outputs)",
+              )}
+            </span>
+          </span>
+          <Icon
+            icon={
+              showTestStepOptions ? IconProp.ChevronDown : IconProp.ChevronRight
+            }
+            className="h-4 w-4 shrink-0 text-gray-500"
+          />
+        </button>
+
+        {showTestStepOptions && (
+          <div className="space-y-4 border-t border-gray-200 p-4">
+            <Toggle
+              title="Dry run (simulate)"
+              description="Evaluate this step's templates without executing external side effects."
+              value={runStepDryRun}
+              dataTestId="run-step-dry-run-toggle"
+              onChange={(value: boolean) => {
+                setRunStepDryRun(value);
+              }}
+            />
+
+            <Toggle
+              title="Fail on unresolved variables"
+              description="Fail this step test if any {{...}} reference does not resolve."
+              value={runStepStrictMode}
+              dataTestId="run-step-strict-toggle"
+              onChange={(value: boolean) => {
+                setRunStepStrictMode(value);
+              }}
+            />
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-sm font-medium text-gray-700">
+                  {translator.translateText(
+                    "Pinned upstream step outputs (JSON)",
+                  )}
+                </label>
+                <Button
+                  title="Load from recent run"
+                  icon={IconProp.Refresh}
+                  buttonSize={ButtonSize.Small}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  isLoading={isLoadingPinnedOutputs}
+                  dataTestId="load-pinned-outputs-button"
+                  onClick={() => {
+                    void loadPinnedOutputsFromRecentRun();
+                  }}
+                />
+              </div>
+              <p className="text-xs text-gray-500">
+                {translator.translateText(
+                  "Supply sample return values for upstream steps (keyed by step ID) so references like {{local.components.<id>.returnValues.*}} resolve during single-step tests.",
+                )}
+              </p>
+              <TextArea
+                initialValue={pinnedOutputsText}
+                value={pinnedOutputsText}
+                placeholder={PINNED_OUTPUTS_EXAMPLE_PLACEHOLDER}
+                dataTestId="pinned-upstream-outputs-input"
+                onChange={(value: string) => {
+                  setPinnedOutputsText(value);
+                  const check: {
+                    value: JSONObject | undefined;
+                    error: string;
+                  } = parsePinnedOutputsJson(value);
+                  setPinnedOutputsError(check.error);
+                }}
+              />
+              {pinnedOutputsStatus && !pinnedOutputsError && (
+                <p
+                  className="text-xs text-gray-600"
+                  data-testid="pinned-outputs-status"
+                >
+                  {pinnedOutputsStatus}
+                </p>
+              )}
+              {pinnedOutputsError && (
+                <FieldError message={pinnedOutputsError} />
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    ) : null;
 
   const documentationSection: ReactElement | null = documentation ? (
     <ComponentSettingsSection
@@ -639,16 +905,31 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
                 setShowDeleteConfirmation(true);
               }}
             />
+            {props.onDuplicate && (
+              <Button
+                title="Duplicate"
+                icon={IconProp.Copy}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                dataTestId="duplicate-step-button"
+                onClick={() => {
+                  props.onDuplicate?.(props.component);
+                  props.onClose();
+                }}
+              />
+            )}
             {props.onRunStep && (
               <Button
                 title="Run just this step"
                 icon={IconProp.Play}
                 buttonStyle={ButtonStyleType.OUTLINE}
-                disabled={Boolean(props.runStepDisabledReason)}
-                tooltip={props.runStepDisabledReason}
+                disabled={
+                  Boolean(props.runStepDisabledReason) ||
+                  Boolean(pinnedOutputsError)
+                }
+                tooltip={props.runStepDisabledReason || pinnedOutputsError}
                 dataTestId="run-step-button"
                 onClick={() => {
-                  if (props.runStepDisabledReason) {
+                  if (props.runStepDisabledReason || pinnedOutputsError) {
                     return;
                   }
 
@@ -665,30 +946,91 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
           <ConfirmModal
             title={`Run this step now?`}
             /*
-             * Worded as what it is. There is no dry run: the step executes for
-             * real, and anything it sends or changes is not undone afterwards.
+             * Worded as what it is. When Dry-Run is off, the step executes for
+             * real; when Dry-Run is on, external side effects are simulated.
              */
-            description={[
-              translator.translateTemplate(
-                'This runs "{{step}}" for real, on its own. Anything it sends, writes or deletes actually happens. Values it reads from other steps will be empty, because nothing else runs.',
-                { step: translatableTerm(component.metadata.title) },
-              ),
-              // A Page step says what "for real" means for it: phones ring.
-              translator.translateText(
-                getPageStepRunWarning(component.metadata.id) || undefined,
-              ),
-            ]
-              .filter((sentence: string | undefined): boolean => {
-                return Boolean(sentence);
-              })
-              .join(" ")}
+            description={(() => {
+              const parsedPinned: {
+                value: JSONObject | undefined;
+                error: string;
+              } = parsePinnedOutputsJson(pinnedOutputsText);
+              const pinnedIds: Array<string> = parsedPinned.value
+                ? Object.keys(parsedPinned.value)
+                : [];
+
+              if (runStepDryRun) {
+                return pinnedIds.length > 0
+                  ? translator.translateTemplate(
+                      'Dry run: simulates "{{step}}" without external side effects, using pinned outputs from {{steps}}.',
+                      {
+                        step: translatableTerm(component.metadata.title),
+                        steps: pinnedIds.join(", "),
+                      },
+                    )
+                  : translator.translateTemplate(
+                      'Dry run: simulates "{{step}}" without sending messages, calling external URLs, or writing records.',
+                      { step: translatableTerm(component.metadata.title) },
+                    );
+              }
+
+              const baseMessage: string =
+                pinnedIds.length > 0
+                  ? translator.translateTemplate(
+                      'This runs "{{step}}" for real, on its own, using pinned outputs from {{steps}}. Anything it sends, writes or deletes actually happens.',
+                      {
+                        step: translatableTerm(component.metadata.title),
+                        steps: pinnedIds.join(", "),
+                      },
+                    )
+                  : translator.translateTemplate(
+                      'This runs "{{step}}" for real, on its own. Anything it sends, writes or deletes actually happens. Values it reads from other steps will be empty, because nothing else runs.',
+                      { step: translatableTerm(component.metadata.title) },
+                    );
+
+              return [
+                baseMessage,
+                // A Page step says what "for real" means for it: phones ring.
+                translator.translateText(
+                  getPageStepRunWarning(component.metadata.id) || undefined,
+                ),
+              ]
+                .filter((sentence: string | undefined): boolean => {
+                  return Boolean(sentence);
+                })
+                .join(" ");
+            })()}
             onClose={() => {
               setShowRunStepConfirmation(false);
             }}
             submitButtonText="Run this step"
             onSubmit={() => {
               setShowRunStepConfirmation(false);
-              props.onRunStep?.(component);
+              const parsedPinned: {
+                value: JSONObject | undefined;
+                error: string;
+              } = parsePinnedOutputsJson(pinnedOutputsText);
+              const hasOptions: boolean =
+                runStepDryRun ||
+                runStepStrictMode ||
+                Boolean(
+                  parsedPinned.value &&
+                    Object.keys(parsedPinned.value).length > 0,
+                );
+
+              if (hasOptions) {
+                props.onRunStep?.(component, {
+                  ...(runStepDryRun ? { isDryRun: true } : {}),
+                  ...(runStepStrictMode
+                    ? { failOnUnresolvedReferences: true }
+                    : {}),
+                  ...(parsedPinned.value &&
+                  Object.keys(parsedPinned.value).length > 0
+                    ? { pinnedStepOutputs: parsedPinned.value }
+                    : {}),
+                });
+              } else {
+                props.onRunStep?.(component);
+              }
             }}
             /*
              * Running the step is what the user opened this dialog to do, so it
@@ -768,6 +1110,7 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
             })}
           </div>
           {returnsSection}
+          {testStepOptionsSection}
           {documentationSection}
         </div>
       </>

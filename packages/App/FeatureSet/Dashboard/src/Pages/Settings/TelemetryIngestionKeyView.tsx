@@ -5,6 +5,9 @@ import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import { Blue, Green, Purple, Red, Yellow } from "Common/Types/BrandColors";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
+import { ModelField } from "Common/UI/Components/Forms/ModelForm";
+import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import OriginAllowList from "Common/Utils/Telemetry/OriginAllowList";
 import ModelDelete from "Common/UI/Components/ModelDelete/ModelDelete";
@@ -19,7 +22,12 @@ import {
   DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE,
   DEFAULT_MOBILE_KEY_REQUESTS_PER_MINUTE,
 } from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
-import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import React, {
+  Fragment,
+  FunctionComponent,
+  ReactElement,
+  useMemo,
+} from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { TelemetryIngestionBudgetValueKind } from "Common/Types/Telemetry/TelemetryIngestionBudget";
@@ -27,10 +35,195 @@ import TelemetryIngestionBudgetStatusCard from "Common/UI/Components/TelemetryIn
 import { fetchProjectTelemetryIngestionBudgetStatus } from "../../Components/TelemetryIngestionBudget/ProjectTelemetryIngestionBudget";
 import IngestionKeyBudgetSummary from "../../Components/TelemetryIngestionBudget/IngestionKeyBudgetSummary";
 import IngestionKeyRefusalsCard from "../../Components/Telemetry/IngestionKeyRefusalsCard";
+import AllowedOriginsInput from "../../Components/Telemetry/AllowedOriginsInput";
 
 export enum PermissionType {
   AllowPermissions = "AllowPermissions",
   BlockPermissions = "BlockPermissions",
+}
+
+export interface IngestionKeyEditFormConfig {
+  formSteps: Array<FormStep<TelemetryIngestionKey>>;
+  formFields: Array<ModelField<TelemetryIngestionKey>>;
+}
+
+/*
+ * Builds the Edit modal steps and fields tailored to the loaded key's type
+ * (#11686):
+ * - Server keys omit the Browser/App step completely (no Allowed Origins or
+ *   Pinned Service Name).
+ * - Mobile keys keep Pinned Service Name in Details (2 steps total, avoiding a
+ *   1-field step) and omit Allowed Origins.
+ * - Browser keys include Step 3 ("Browser Settings") with the structured
+ *   AllowedOriginsInput URL-list editor instead of a raw JSON textarea.
+ */
+export function getIngestionKeyEditFormConfig(data: {
+  keyType: TelemetryIngestionKeyType | null;
+  translator: Translator;
+}): IngestionKeyEditFormConfig {
+  const isBrowserKey: boolean =
+    data.keyType === TelemetryIngestionKeyType.Browser;
+  const isMobileKey: boolean =
+    data.keyType === TelemetryIngestionKeyType.Mobile;
+
+  const formSteps: Array<FormStep<TelemetryIngestionKey>> = [
+    { title: "Details", id: "details" },
+    { title: "Access & Limits", id: "access-and-limits" },
+    ...(isBrowserKey
+      ? [{ title: "Browser Settings", id: "browser-settings" }]
+      : []),
+  ];
+
+  const formFields: Array<ModelField<TelemetryIngestionKey>> = [
+    {
+      field: {
+        name: true,
+      },
+      title: "Name",
+      stepId: "details",
+      fieldType: FormFieldSchemaType.Text,
+      required: true,
+      placeholder: "Ingestion Key Name",
+      validation: {
+        minLength: 2,
+      },
+      // Not the column's "Any friendly name of this object", written for the API.
+      hideColumnDescription: true,
+    },
+    {
+      field: {
+        description: true,
+      },
+      title: "Description",
+      stepId: "details",
+      fieldType: FormFieldSchemaType.LongText,
+      required: false,
+      placeholder: "Ingestion Key Description",
+      hideColumnDescription: true,
+    },
+    ...(isMobileKey
+      ? [
+          {
+            field: {
+              pinnedServiceName: true,
+            },
+            title: "Pinned Service Name",
+            stepId: "details",
+            fieldType: FormFieldSchemaType.Text,
+            required: true,
+            placeholder: "storefront-mobile",
+            description:
+              "Forces service.name to this value on everything the key writes, so a copied key cannot pose as your other services.",
+          } as ModelField<TelemetryIngestionKey>,
+        ]
+      : []),
+    {
+      field: {
+        isEnabled: true,
+      },
+      title: "Enabled",
+      stepId: "access-and-limits",
+      fieldType: FormFieldSchemaType.Toggle,
+      required: false,
+      description:
+        "Accept telemetry sent with this key. Turning it off stops a misused key at once, without deleting it.",
+    },
+    {
+      field: {
+        expiresAt: true,
+      },
+      title: "Expires At",
+      stepId: "access-and-limits",
+      fieldType: FormFieldSchemaType.Date,
+      required: false,
+      description:
+        "After this date the key stops working. Leave empty for a key that never expires.",
+      validation: {
+        dateShouldBeInTheFuture: true,
+      },
+    },
+    {
+      field: {
+        requestsPerMinuteLimit: true,
+      },
+      title: "Requests Per Minute Limit",
+      stepId: "access-and-limits",
+      fieldType: FormFieldSchemaType.Number,
+      required: false,
+      placeholder: DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE.toString(),
+      description: data.translator.translateTemplate(
+        "Requests per minute this key accepts, from every client together. Leave empty for {{limit}} on a browser or mobile key, unlimited on a server key.",
+        { limit: DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE },
+      ),
+      validation: {
+        minValue: 1,
+      },
+    },
+    ...(isBrowserKey
+      ? [
+          {
+            field: {
+              allowedOrigins: true,
+            },
+            title: "Allowed Origins",
+            stepId: "browser-settings",
+            fieldType: FormFieldSchemaType.CustomComponent,
+            required: true,
+            customValidation: (
+              values: FormValues<TelemetryIngestionKey>,
+            ): string | null => {
+              return OriginAllowList.validateAllowedOriginsFormValue({
+                value: values.allowedOrigins,
+                allowEmptyList: false,
+              });
+            },
+            getCustomElement: (
+              values: FormValues<TelemetryIngestionKey>,
+              elementProps: CustomElementProps,
+            ): ReactElement => {
+              return (
+                <AllowedOriginsInput
+                  value={
+                    (values.allowedOrigins as
+                      | Array<string>
+                      | string
+                      | undefined) ??
+                    (elementProps.initialValue as
+                      | Array<string>
+                      | string
+                      | undefined)
+                  }
+                  error={elementProps.error}
+                  onBlur={elementProps.onBlur}
+                  onChange={(origins: Array<string>) => {
+                    elementProps.onChange?.(origins);
+                  }}
+                />
+              );
+            },
+            description:
+              "Web origins (such as https://app.example.com) and exact app:// identities permitted to send telemetry with this key.",
+          } as ModelField<TelemetryIngestionKey>,
+          {
+            field: {
+              pinnedServiceName: true,
+            },
+            title: "Pinned Service Name",
+            stepId: "browser-settings",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            placeholder: "storefront-web",
+            description:
+              "Forces service.name to this value on everything the key writes, so a copied key cannot pose as your other services.",
+          } as ModelField<TelemetryIngestionKey>,
+        ]
+      : []),
+  ];
+
+  return {
+    formSteps,
+    formFields,
+  };
 }
 
 const TelemetryIngestionKeyView: FunctionComponent<PageComponentProps> = (
@@ -40,6 +233,16 @@ const TelemetryIngestionKeyView: FunctionComponent<PageComponentProps> = (
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
   const [refresher, setRefresher] = React.useState<boolean>(false);
   const [budgetRefresher, setBudgetRefresher] = React.useState<number>(0);
+  const [loadedKeyType, setLoadedKeyType] =
+    React.useState<TelemetryIngestionKeyType | null>(null);
+
+  const editFormConfig: IngestionKeyEditFormConfig =
+    useMemo((): IngestionKeyEditFormConfig => {
+      return getIngestionKeyEditFormConfig({
+        keyType: loadedKeyType,
+        translator: translator,
+      });
+    }, [loadedKeyType, translator]);
 
   return (
     <Fragment>
@@ -53,140 +256,14 @@ const TelemetryIngestionKeyView: FunctionComponent<PageComponentProps> = (
         }}
         refresher={refresher}
         isEditable={true}
-        formSteps={[
-          { title: "Details", id: "details" },
-          { title: "Access & Limits", id: "access-and-limits" },
-          { title: "Browser and App Settings", id: "browser-settings" },
-        ]}
-        formFields={[
-          {
-            field: {
-              name: true,
-            },
-            title: "Name",
-            stepId: "details",
-            fieldType: FormFieldSchemaType.Text,
-            required: true,
-            placeholder: "Ingestion Key Name",
-            validation: {
-              minLength: 2,
-            },
-            // Not the column's "Any friendly name of this object", written for the API.
-            hideColumnDescription: true,
-          },
-          {
-            field: {
-              description: true,
-            },
-            title: "Description",
-            stepId: "details",
-            fieldType: FormFieldSchemaType.LongText,
-            required: false,
-            placeholder: "Ingestion Key Description",
-            hideColumnDescription: true,
-          },
-          {
-            field: {
-              isEnabled: true,
-            },
-            title: "Enabled",
-            stepId: "access-and-limits",
-            fieldType: FormFieldSchemaType.Toggle,
-            required: false,
-            description:
-              "Accept telemetry sent with this key. Turning it off stops a misused key at once, without deleting it.",
-          },
-          {
-            field: {
-              expiresAt: true,
-            },
-            title: "Expires At",
-            stepId: "access-and-limits",
-            fieldType: FormFieldSchemaType.Date,
-            required: false,
-            description:
-              "After this date the key stops working. Leave empty for a key that never expires.",
-            validation: {
-              dateShouldBeInTheFuture: true,
-            },
-          },
-          {
-            field: {
-              requestsPerMinuteLimit: true,
-            },
-            title: "Requests Per Minute Limit",
-            stepId: "access-and-limits",
-            fieldType: FormFieldSchemaType.Number,
-            required: false,
-            placeholder: DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE.toString(),
-            description: translator.translateTemplate(
-              "Requests per minute this key accepts, from every client together. Leave empty for {{limit}} on a browser or mobile key, unlimited on a server key.",
-              { limit: DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE },
-            ),
-            validation: {
-              minValue: 1,
-            },
-          },
-          {
-            /*
-             * Shown for both key types rather than only for Browser keys.
-             * The edit form fetches exactly the fields listed here, so a
-             * showIf on keyType would be reading a value the form never
-             * loaded - and a field that vanishes for the one key type that
-             * REQUIRES it is the worst possible failure mode. The
-             * description carries the distinction instead.
-             */
-            field: {
-              allowedOrigins: true,
-            },
-            title: "Allowed Origins",
-            stepId: "browser-settings",
-            fieldType: FormFieldSchemaType.JSON,
-            required: false,
-            /*
-             * The same rules the creation wizard applies. Without them the
-             * only thing that said no to `{"origin": "..."}` - or to an
-             * origin carrying a path, which quietly matches the whole origin
-             * - was the API, in the server's words, after a round trip.
-             *
-             * An empty list passes here and not in the wizard. Clearing the
-             * list is how a server key's leftover entries are dropped, and
-             * this form cannot tell the two key types apart: keyType is
-             * deliberately not among the fields it loads. Emptying a BROWSER
-             * key's list stays refused, by the server, which knows the type
-             * and answers with what to do instead ("turn the key off or
-             * delete it") - refusing every empty list here would instead
-             * leave a server key's leftovers unclearable from this page.
-             */
-            customValidation: (
-              values: FormValues<TelemetryIngestionKey>,
-            ): string | null => {
-              return OriginAllowList.validateAllowedOriginsFormValue({
-                value: values.allowedOrigins,
-                allowEmptyList: true,
-              });
-            },
-            placeholder:
-              '["https://app.example.com", "app://com.example.mobile"]',
-            description:
-              "A JSON array of web origins and app:// identities this key may be used from; app entries cannot use wildcards. Required on a Browser key.",
-          },
-          {
-            field: {
-              pinnedServiceName: true,
-            },
-            title: "Pinned Service Name",
-            stepId: "browser-settings",
-            fieldType: FormFieldSchemaType.Text,
-            required: false,
-            placeholder: "storefront-web",
-            description:
-              "Forces service.name to this value on everything the key writes, so a copied key cannot pose as your other services. Required on a mobile key.",
-          },
-        ]}
+        formSteps={editFormConfig.formSteps}
+        formFields={editFormConfig.formFields}
         modelDetailProps={{
           modelType: TelemetryIngestionKey,
-          id: "model-detail-api-key",
+          id: "model-detail-telemetry-ingestion-key",
+          onItemLoaded: (item: TelemetryIngestionKey) => {
+            setLoadedKeyType(item.keyType || TelemetryIngestionKeyType.Server);
+          },
           fields: [
             {
               field: {

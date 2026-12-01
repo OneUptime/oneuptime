@@ -118,6 +118,7 @@ import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName"
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import ObjectID from "../../../Types/ObjectID";
+import ProductKey from "../../../Types/Product/ProductKey";
 
 const PROJECT_ID: string = "65f00000000000000000cccc";
 let currentProjectId: ObjectID | null = new ObjectID(PROJECT_ID);
@@ -397,5 +398,18 @@ describe("getHomeQuickActions", () => {
     for (const action of [actions.declareIncident!, ...actions.create]) {
       expect(RouteMap[action.pageMap]).toBeDefined();
     }
+  });
+
+  test("actions belonging to hidden products are omitted (#11666)", () => {
+    const actions: HomeQuickActions = getHomeQuickActions(gates(), {}, [
+      ProductKey.Incidents,
+      ProductKey.ScheduledMaintenance,
+    ]);
+
+    expect(actions.declareIncident).toBeNull();
+    expect(keys(actions.create)).toEqual([
+      "create-monitor",
+      "create-announcement",
+    ]);
   });
 });

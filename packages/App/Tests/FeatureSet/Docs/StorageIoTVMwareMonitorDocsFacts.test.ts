@@ -638,9 +638,8 @@ describe("the criteria of these monitors", () => {
     }
 
     /*
-     * An IoT device monitor is not one of the metric-only types, so its
-     * criteria show the Filter Type, with Metric Value alone in it, and the
-     * metric field under its general title.
+     * Storage Array, VMware, and IoT Device are all metric-only types, so
+     * their criteria hide Filter Type and check the metric value directly.
      */
     expect(
       CriteriaFilterUtil.isMetricOnlyMonitorType(MonitorType.StorageArray),
@@ -650,7 +649,7 @@ describe("the criteria of these monitors", () => {
     );
     expect(
       CriteriaFilterUtil.isMetricOnlyMonitorType(MonitorType.IoTDevice),
-    ).toBe(false);
+    ).toBe(true);
     expect(criteriaForm).toContain("{!isMetricOnly && (");
     expect(criteriaForm).toContain('<FieldLabelElement title="Filter Type" />');
     expect(criteriaForm).toContain(
@@ -1218,7 +1217,21 @@ describe("the VMware templates", () => {
       );
 
       if (Number(criteria.recover.value) === 0) {
-        expect(row.recovers).toBe("At 0");
+        if (
+          criteria.recover.metricMonitorOptions?.onNoDataPolicy ===
+          NoDataPolicy.TreatAsZero
+        ) {
+          /*
+           * A series that is gone counts as 0: a datacenter's count (the
+           * page's lead says so for all of them), or a VM's or pool's
+           * swap-out rate, whose row says it recovers then too (#11468).
+           */
+          expect(row.recovers).toMatch(
+            /^At 0(, or once the (VM|pool) stops reporting)?$/,
+          );
+        } else {
+          expect(row.recovers).toBe("At 0");
+        }
       } else {
         expect(criteria.recover.filterType).toBe(FilterType.LessThanOrEqualTo);
         expect(row.recovers.startsWith("At or below ")).toBe(true);

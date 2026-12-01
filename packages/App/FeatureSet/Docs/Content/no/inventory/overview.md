@@ -61,7 +61,8 @@ En relasjon OneUptime har oppdaget, fjernes når den ikke er sett igjen på 30 d
 | Side | Hva du finner der |
 | --- | --- |
 | **Oversikt** | Hvor mange elementer du har, hva de er, hvor mange som har blitt stille, og hva som sist ble lagt til. |
-| **Alle elementer** | Alle elementer. Søk etter navn, beskrivelse eller identitetsnøkkel, avgrens listen etter type, kilde, status eller egendefinert felt, og legg til et element manuelt. |
+| **Alle elementer** | Alle elementer. Søk etter navn, beskrivelse eller identitetsnøkkel, avgrens listen etter type, kilde, status, hvor et element befinner seg, eller egendefinert felt, og legg til et element manuelt. |
+| **Flåte** | Hver tilkoblet agent, collector, egendefinert sonde, Runner og sky-, sikkerhets- eller datatilkobling i én visning, med helse, versjonsstatus og rask veiledning for oppgradering eller feilsøking. |
 | **Administrerte enheter** | MDM-tilkoblingene dine – Esper, Microsoft Intune, Workspace ONE UEM og SOTI MobiControl – og alle enhetene de importerer, med status, gruppe, modell og operativsystem. |
 | **Topologi** | Hvordan elementene henger sammen: tjenester, hva de kaller, og vertene, podene og enhetene de kjører på. |
 | **Blitt stille** | Elementene det ikke er hørt fra på mer enn et døgn: oppdagede elementer som ikke har sendt telemetri, og enheter som har sluttet å sjekke inn hos MDM-en sin. |
@@ -71,6 +72,18 @@ En relasjon OneUptime har oppdaget, fjernes når den ikke er sett igjen på 30 d
 | **Avansert → Arkivert** | Elementene du har arkivert. Gjenopprett dem herfra. |
 
 Åpne et element, og den egne sidemenyen har elementets **Oversikt** (type, kilde og status, og hver attributt som er observert på det), dets **Tilkoblinger** og dets **Egendefinerte felt**; dets **Logger**, **Spor**, **Målinger**, **Profiler** og **Unntak**; og dets **Hendelser**, **Varsler** og **Planlagt vedlikehold**. Under **Avansert** ligger dets **Innstillinger**, dets **Revisjonslogger** og **Slett element**. Telemetrisidene viser det elementet selv har sendt. Hendelsene, varslene og vedlikeholdshendelsene er de som hører til tjenesten, verten eller Kubernetes-klyngen elementet står for; på alle andre elementer forteller de sidene hvilken ressurs du skal se på i stedet.
+
+### Hvor et element befinner seg
+
+Under navnet til hvert element viser **Alle elementer** hvor det befinner seg: ESXi-verten og klyngen til en VMware-VM, klyngen og datasenteret til en ESXi-vert, navnerommet og klyngen til en pod. Filtrene **Klynge**, **Vert** og **Datasenter** avgrenser listen til elementene i ett eller flere av dem: hver VM på `esx-node-07`, hver vert i `cluster-alpha`. Hvert filter viser stedene elementene dine befinner seg, med hvor mange elementer det er på hvert sted; skriv inn et navn for å finne ett blant tusenvis.
+
+| Filter | Samsvarer med |
+| --- | --- |
+| **Klynge** | VMware-VM-er og ESXi-verter etter vSphere-klyngen sin, Proxmox-noder og -gjester etter Proxmox-klyngen sin, og Kubernetes-navnerom, -noder, -pods og -deployments etter Kubernetes-klyngen sin |
+| **Vert** | VMware-VM-er etter ESXi-verten sin, og OpenStack-instanser etter hypervisoren sin |
+| **Datasenter** | VMware-VM-er, ESXi-verter, klynger og datalagre etter vSphere-datasenteret sitt |
+
+OneUptime besvarer filtrene ut fra alle elementer, ikke bare siden du ser på, så antallet og hver side stemmer overens, uansett hvor mange elementer du har. Med **er ikke** beholdes elementene som ikke befinner seg på noe slikt sted, og filtrene kan kombineres med hverandre og med **Type**: VM-ene i én klynge i ett datasenter.
 
 ### Eiendelsdetaljer
 

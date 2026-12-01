@@ -55,9 +55,9 @@ import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/
  * the views along the top of the case queue and the runs): "Can we create
  * side menu sections instead and have different pages for these things?"
  *
- * Detections, AI, Workspace, Connections and Settings are set up once and
- * visited rarely, so they start folded to their titles; each opens by
- * itself on its own pages.
+ * Detections, Playbooks, AI, Workspace, Connections and Settings start folded
+ * to their titles so the menu opens cleanly with Overview, Security Cases and
+ * Events (12 items); each folded section opens by itself on its own pages.
  *
  * Kept free of React so the menu - its sections, their order, the pages
  * and their names - is pinned in a plain test, and the breadcrumbs, Search
@@ -254,11 +254,12 @@ export const SECURITY_EVENTS_MENU: Array<SecurityEventsMenuSection> = [
   },
   {
     /*
-     * Open, unlike the other sections set up once: a run held for an
-     * approval does nothing until somebody decides, and its count must be
-     * in sight.
+     * Folded by default so the menu stays focused on Overview, Security Cases
+     * and Events (12 visible items); opens automatically on any Playbooks,
+     * Approvals, Blocklist or Protected Entities page.
      */
     title: "Playbooks",
+    startsCollapsed: true,
     items: [
       {
         page: PageMap.SECURITY_PLAYBOOKS,

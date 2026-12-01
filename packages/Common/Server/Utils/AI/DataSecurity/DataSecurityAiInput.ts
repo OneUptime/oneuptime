@@ -5112,6 +5112,19 @@ export function exposureAssessmentFacts(data: {
     });
   }
 
+  /*
+   * Whose data it is, once a person said (#11513): a draft of the notice to
+   * the data's owner rests on it, and only an organization that holds the
+   * data for another is asked for one. Unanswered, nothing is said.
+   */
+  if (view.holdsForAnother !== undefined) {
+    list.add({
+      key: "data:held-for",
+      kind: ComplianceFactKind.DataHeldFor,
+      forAnother: view.holdsForAnother,
+    });
+  }
+
   view.secretsToRotate
     .slice(0, MAX_EXPOSURE_SECRETS_FOR_AI)
     .forEach((secret: ExposureSecret, index: number): void => {
@@ -5138,13 +5151,15 @@ export function exposureAssessmentFacts(data: {
     });
 
   /*
-   * A US state's notice is a fact of its own where a person said some of
-   * the people live in that state (#10952). The others - every state's,
+   * A US state's notice is a fact of its own where some of the people are
+   * known to live in that state (#10952): a person said so or - for Puerto
+   * Rico, Guam and the US Virgin Islands, which have country codes of their
+   * own (#11424, #11426) - the data does. The others - every state's,
    * while nobody said which - are counted in one fact: fifty states' rows
    * would crowd the rest out of the draft's facts, and a draft names a
    * state's law only once its people are known to live there.
    */
-  const named: ReadonlyArray<BreachPlace> = view.whose.placesNamed || [];
+  const named: ReadonlyArray<BreachPlace> = view.whose.places || [];
   const statesIfPeopleLiveThere: Set<BreachPlace> = new Set();
   let noticesIfPeopleLiveThere: number = 0;
 
@@ -5191,6 +5206,18 @@ export function exposureAssessmentFacts(data: {
         .filter((check: string): boolean => {
           return check.length > 0;
         }),
+      /*
+       * A notice owed to the data's owner (#11513): what its law says of the
+       * deadline beyond its length, and what the notice must carry, which a
+       * draft of the notice to the data's owner says.
+       */
+      ...(rule.forDataHolders
+        ? {
+            toDataOwner: true,
+            deadlineWords: rule.deadlineNote,
+            note: rule.note,
+          }
+        : {}),
     });
   }
 

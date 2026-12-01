@@ -36,5 +36,6 @@ export default interface ServerMonitorResponse {
   processes?: ServerProcess[] | undefined;
   failureCause?: string | undefined;
   timeNow?: Date | undefined; // Time when the response was generated
+  agentVersion?: string | undefined;
   evaluationSummary?: MonitorEvaluationSummary | undefined;
 }

@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: कोई डेटा नहीं, {{total}} घटनाएँ",
     "dayLabelMonitoringOff": "{{date}}: निगरानी नहीं",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: निगरानी नहीं, {{total}} घटनाएँ",
+    "dayLabelPausedByIncident": "{{date}}: एक घटना के कारण निगरानी रोकी गई",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: एक घटना के कारण निगरानी रोकी गई, {{total}} घटनाएँ",
+    "dayLabelPausedForMaintenance": "{{date}}: अनुसूचित रखरखाव के लिए निगरानी रोकी गई",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: अनुसूचित रखरखाव के लिए निगरानी रोकी गई, {{total}} घटनाएँ",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: एक घटना और अनुसूचित रखरखाव के कारण निगरानी रोकी गई",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: एक घटना और अनुसूचित रखरखाव के कारण निगरानी रोकी गई, {{total}} घटनाएँ",
     "uptime": "अपटाइम",
     "noMonitoringData": "इस दिन के लिए कोई निगरानी डेटा नहीं है",
     "monitoringOffOnThisDay": "इस दिन निगरानी नहीं की गई",
     "monitoringOffFor": "{{duration}} तक निगरानी नहीं की गई",
+    "pausedByIncidentOnThisDay": "इस दिन एक घटना के कारण निगरानी रोकी गई",
+    "pausedForMaintenanceOnThisDay": "इस दिन अनुसूचित रखरखाव के लिए निगरानी रोकी गई",
+    "pausedByIncidentAndMaintenanceOnThisDay": "इस दिन एक घटना और अनुसूचित रखरखाव के कारण निगरानी रोकी गई",
+    "pausedByIncidentFor": "{{duration}} तक एक घटना के कारण निगरानी रोकी गई",
+    "pausedForMaintenanceFor": "{{duration}} तक अनुसूचित रखरखाव के लिए निगरानी रोकी गई",
+    "pausedByIncidentAndMaintenanceFor": "{{duration}} तक एक घटना और अनुसूचित रखरखाव के कारण निगरानी रोकी गई",
     "incidents": "घटनाएँ",
     "noIncidents": "कोई घटना नहीं",
     "noIncidentsDescription": "इस दिन कोई घटना दर्ज नहीं की गई।",
@@ -125,7 +137,16 @@
     "declaredAtTime": "{{time}} को घोषित किया गया",
     "report": "घटना रिपोर्ट",
     "notFound": "लिंक जाँचें, या इस पृष्ठ का घटनाएँ टैब खोलें।",
-    "notFoundTitle": "घटना नहीं मिली"
+    "notFoundTitle": "घटना नहीं मिली",
+    "searchLabel": "घटनाएं खोजें",
+    "searchPlaceholder": "घटनाएं खोजें",
+    "filterByResourceLabel": "संसाधन के अनुसार फ़िल्टर करें",
+    "allResources": "सभी संसाधन",
+    "clearFilters": "फ़िल्टर साफ़ करें",
+    "noMatchingTitle": "कोई मेल खाती घटना नहीं",
+    "noMatchingDescription": "अपनी खोज या संसाधन फ़िल्टर को बदलकर देखें।",
+    "loadOlder": "पुरानी घटनाएं लोड करें",
+    "showingCount": "{{total}} में से {{shown}} दिखाए जा रहे हैं"
   },
   "announcements": {
     "title": "घोषणाएँ",
@@ -187,7 +208,8 @@
       "sms": "एसएमएस",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "वेबहुक"
+      "webhooks": "वेबहुक",
+      "rss": "RSS"
     },
     "email": {
       "title": "ईमेल द्वारा सदस्यता लें",
@@ -238,7 +260,9 @@
       "description": "हमारे सभी अपडेट इस वेबहुक URL पर JSON POST अनुरोधों के रूप में भेजे जाएँगे।",
       "webhookUrl": "वेबहुक URL",
       "webhookUrlDescription": "प्रत्येक स्थिति पृष्ठ इवेंट पर इस URL को एक JSON POST अनुरोध भेजा जाएगा।",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "कृपया वह वेबहुक URL दर्ज करें जिससे आपने सदस्यता ली है",
+      "manageDescription": "हम इस वेबहुक URL पर सदस्यता प्रबंधन लिंक भेजेंगे।"
     },
     "resources": {
       "all": "सभी संसाधनों की सदस्यता लें",
@@ -267,7 +291,10 @@
       "title": "सदस्यता की पुष्टि करें",
       "success": "सदस्यता की पुष्टि सफलतापूर्वक हो गई",
       "linkNotValid": "आपकी सदस्यता की पुष्टि करने का यह लिंक समाप्त हो गया है या मान्य नहीं है। लिंक भेजे जाने के बाद 24 घंटे तक काम करता है। नया लिंक पाने के लिए फिर से सदस्यता लें।",
-      "subscribeAgain": "फिर से सदस्यता लें"
+      "subscribeAgain": "फिर से सदस्यता लें",
+      "successTitle": "सदस्यता की पुष्टि हो गई",
+      "returnToStatusPage": "स्थिति पृष्ठ पर लौटें",
+      "managePreferences": "प्राथमिकताएं प्रबंधित करें"
     },
     "unsubscribe": {
       "title": "सदस्यता समाप्त करें",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "OneUptime द्वारा संचालित"
+    "poweredBy": "OneUptime द्वारा संचालित",
+    "rssFeed": "RSS फ़ीड"
   },
   "statusNames": {
     "identified": "पहचाना गया",

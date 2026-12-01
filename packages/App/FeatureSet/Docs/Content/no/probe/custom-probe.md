@@ -50,6 +50,8 @@ Prosjekteiere og Prosjektadministratorer kan også klikke på sonden: kortet **S
 
 Kjør den på maskinen du valgte, med sondens ID og nøkkel. Hvis du hoster OneUptime selv, setter du `ONEUPTIME_URL` til URL-en til installasjonen din i stedet for `https://oneuptime.com`.
 
+Hver OneUptime leverer installasjonsskriptet fra sin egen utgivelse: Kommandoen nedenfor laster det ned fra `https://oneuptime.com`, så på en selvdriftet OneUptime erstatter du den adressen med URL-en din. Installasjonsskriptet lagres først som `install.sh`, slik at du kan lese det før du kjører det.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Bruk den deretter med `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Med vertsnettverk (`--network host`, `network_mode: host`) bruker sonden vertens eget nettverk, IPv6 inkludert. Les [Overvåk IPv6-mål](#overvåk-ipv6-mål) før du kjører den uten vertsnettverk.
@@ -128,7 +138,7 @@ Monitorer som sonder ikke sjekker (Manuell, Innkommende forespørsel, Innkommend
 :::
 
 > [!TIP]
-> En sonde som skal sjekke private adresser, som `http://10.0.0.5/health`, trenger `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder avviser private adresser til du tillater dem: se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access).
+> En sonde som skal sjekke private adresser, som `http://10.0.0.5/health`, trenger `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder avviser private adresser til du tillater dem: se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access). Hvis du ikke trenger passiv Syslog- eller flytinnsamling på vertsporter, sett `PROBE_SYSLOG_RECEIVER_ENABLED=false` og `PROBE_NETFLOW_RECEIVER_ENABLED=false` (eller bruk serverens `/install/probe`-skript, som slår dem av som standard).
 
 ## Oppdater en sonde
 
@@ -333,8 +343,8 @@ Sonden leser innstillingene sine fra miljøet når den starter: endre en, og sta
 
 | Variabel | Standard | Hva den gjør |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hvor mange bunker med monitorer sonden sjekker samtidig. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hvor mange monitorer det er i en bunke. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hvor mange bunker med monitorer sonden sjekker samtidig. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hvor mange monitorer det er i en bunke. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nye forsøk etter det første forsøket på en mislykket sjekk, brukt når et trinn ikke angir sitt eget antall, altså opptil 4 forsøk. `0` slår av nye forsøk. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist for å sjekke én overvåker, deretter oppgis sjekken og prøves igjen i neste syklus. Standarden øker når tidsgrensen for syntetiske skript heves, så et skript aldri blir avbrutt. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgrense for skriptene til syntetiske monitorer, i millisekunder. |
@@ -354,6 +364,9 @@ Grensene en syntetisk overvåker kjører innenfor (hvor mange samtidig, minnet o
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Frist for hver forespørsel sonden sender til OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Logg en advarsel for forespørsler til OneUptime som er tregere enn dette. |
 | `PROBE_HOST_IP_ADDRESSES` | ingen | Vertens IP-adresser, atskilt med komma, for en sonde uten vertens nettverk: listet ved siden av sondens egne hver gang den sender livstegn. Se [Kjør sonden](#kjør-sonden). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimalt antall kontrollresultater sonden samler i én batchforespørsel til OneUptime, fra 1 til 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder før sonden sender en delvis batch med kontrollresultater, fra 0 til 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimalt antall usendte kontrollresultater lagret i minnet på sonden mens OneUptime er opptatt, fra 1 til 50000. |
 
 ### Nettverks-discovery
 
@@ -440,9 +453,11 @@ På OneUptime-serverens side logges også en sondeforespørsel som besvares treg
 
 ### En sonde er på etterskudd
 
-En sonde er **På etterskudd** når monitorene ventet mer enn ett minutt etter sjekktidspunktet sitt, så de sjekkes sjeldnere enn innstilt. **Status** i tabellen **Egendefinerte sonder** viser da **På etterskudd**, og siden til sonden sier under **Monitorsjekker** siden når. For sondene som en selvhostet OneUptime kjører selv, sier OneUptime-tilstand i Admin-dashbordet fra. Det samme gjelder nettverksenhetene den poller: Når de venter mer enn ett minutt etter pollingtidspunktet sitt, viser **Status** også **På etterskudd**, og siden til sonden viser **Polling av nettverksenheter** med siden når. Hovedadministratorer får beskjed når en global sonde kommer på etterskudd, og en [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan utløse et varsel når en av dine gjør det.
+En sonde er **På etterskudd** når monitorene ventet mer enn ett minutt etter sjekktidspunktet sitt, så de sjekkes sjeldnere enn innstilt. **Status** i tabellen **Egendefinerte sonder** viser da hvor langt på etterskudd den er, for eksempel 15 minutter: så lenge har monitoren som har ventet lengst, ventet etter sjekktidspunktet sitt. Siden til sonden sier det samme under **Monitorsjekker**, og siden når. For sondene som en selvhostet OneUptime kjører selv, sier OneUptime-tilstand i Admin-dashbordet også fra, med hvor langt og siden når. Det samme gjelder nettverksenhetene den poller: Når de venter mer enn ett minutt etter pollingtidspunktet sitt, viser **Status** også **På etterskudd**, og siden til sonden viser **Polling av nettverksenheter** med hvor langt og siden når. Hovedadministratorer får beskjed når en global sonde kommer på etterskudd, og en [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan utløse et varsel når en av dine gjør det.
 
-En sonde sjekker opptil `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer samtidig, 10 med standardinnstillingene, og ber om flere så snart den har plass. Den kommer på etterskudd når flere monitorer står for tur enn den kan sjekke, for eksempel når mange av sjekkene varer til de får tidsavbrudd. Slik tar den igjen etterslepet:
+En sonde kan også komme på etterskudd fordi OneUptime ikke gir den arbeidet sitt: App-replikaene til OneUptime avviser de fleste av sondenes forespørsler om arbeid fordi de har for mye å gjøre, og alle sondene kommer på etterskudd samtidig. Siden til sonden sier det da, og siden når, i stedet for hva som må endres på sonden. Ingenting på sonden må endres, og den tar igjen etterslepet så snart OneUptime deler ut arbeidet igjen. På en selvhostet OneUptime nevner OneUptime-tilstand i Admin-dashbordet disse App-replikaene og sier hva du skal gjøre, først å starte dem på nytt. Hovedadministratorer får beskjed gjennom [Varslinger om brudd](/docs/emails/email-providers#få-beskjed-når-e-post-eller-sondene-stopper), og hver av disse replikaene skriver en linje `Probe alarm:` i loggen sin.
+
+En sonde sjekker opptil `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer samtidig, 10 med standardinnstillingene, og ber om flere så snart den har plass. Den ber om monitorene sine på samme tidspunkt hvert minutt, og når det som står for tur ikke blir unnagjort før neste minutt, ber den fra da av tidligere i minuttet, så monitorene fortsatt sjekkes hvert minutt. Den kommer på etterskudd når flere monitorer står for tur enn den kan sjekke, for eksempel når mange av sjekkene varer til de får tidsavbrudd. Slik tar den igjen etterslepet:
 
 - Oppdater sonden. En eldre sonde ber om monitorene sine bare én gang i minuttet, så den sjekker høyst `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer i minuttet.
 - La den sjekke flere monitorer samtidig: øk `PROBE_MONITORING_WORKERS`, og start sonden på nytt. For sondene som en selvhostet OneUptime kjører, er det `GLOBAL_PROBE_1_MONITORING_WORKERS` i `config.env` med Docker Compose, eller sondens `monitoringWorkers` i verdiene til Helm-chartet.

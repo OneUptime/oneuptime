@@ -25,7 +25,7 @@ flowchart TB
     ack["Riconoscete"] -.->|"ferma il resto"| third
 ```
 
-La maggior parte dei messaggi può riconoscere la chiamata: e-mail, SMS e messaggi WhatsApp, Telegram, Slack, Microsoft Teams e Mattermost contengono un link per riconoscerla, e una telefonata vi chiede di premere 1. Se non potete gestire una chiamata, gli stessi messaggi vi permettono di escalarla, e una telefonata vi chiede di premere 2: la policy avvisa subito il livello successivo, e non venite più avvisati al riguardo. Vedi [Escalare un avviso](/docs/on-call/escalation-rules#escalare-un-avviso). Ogni chiamata ricevuta compare in **Impostazioni utente → Log di reperibilità**, dove **Visualizza cronologia** mostra ogni messaggio inviato e se è stato consegnato.
+La maggior parte dei messaggi può riconoscere la chiamata: e-mail, SMS e messaggi WhatsApp, Telegram, Slack, Microsoft Teams e Mattermost contengono un link per riconoscerla, e una telefonata vi chiede di premere 1. Se non potete gestire una chiamata, gli stessi messaggi vi permettono di escalarla, e una telefonata vi chiede di premere 2: la policy avvisa subito il livello successivo, e non venite più avvisati al riguardo. Vedi [Escalare un avviso](/docs/on-call/escalation-rules#escalare-un-avviso). Ogni chiamata ricevuta compare in **Impostazioni utente → Log di reperibilità**, dove **Visualizza cronologia** mostra ogni messaggio inviato e che cosa ne è stato, come lo dice il suo log di notifica: **Consegnati** per un SMS che il suo operatore ha consegnato, **Letto** per un messaggio WhatsApp che avete aperto, e **In chiamata** finché una telefonata squilla ancora.
 
 ### Cosa dice una telefonata
 
@@ -49,6 +49,8 @@ Se premete un tasto che la telefonata non ha proposto, come 3, # o *, la telefon
 La telefonata nomina il vostro progetto. Una telefonata che non riguarda un progetto, come un codice di verifica, nomina OneUptime, o il nome con cui è nota la vostra installazione self-hosted. Un titolo più lungo di circa 100 caratteri viene tagliato dopo una parola intera, e OneUptime conserva il titolo completo. Le lettere di un numero come `INC-42` vengono pronunciate una alla volta, così la voce non le legge mai come una parola.
 
 Una telefonata è nella lingua in cui usate OneUptime quando l'account Twilio da cui parte parla con una delle voci di OneUptime: tutto ciò che dice, comprese le risposte ai vostri tasti, con una voce della vostra lingua, femminile se la voce dell'account è femminile e maschile se è maschile. I tasti restano gli stessi: 1 per riconoscere, 2 per escalare. Una telefonata tramite un account che mantiene la sua voce predefinita è in inglese, e lo è anche una telefonata a chi usa OneUptime in persiano, lingua che nessuna voce parla: vedete [La voce con cui parlano le chiamate](/docs/self-hosted/twilio-integration#la-voce-con-cui-parlano-le-chiamate).
+
+Anche la telefonata che verifica il vostro numero di telefono è nella vostra lingua: dice il suo codice una cifra alla volta, con una pausa tra le cifre, tre volte. Anche l'SMS con il vostro codice di verifica è nella vostra lingua, con il codice alla fine in cifre semplici, e sta in un solo SMS qualunque sia la vostra lingua. Una telefonata tramite il [Gateway per SMS e chiamate](/docs/self-hosted/sms-and-call-gateway) proprio della vostra installazione riceve le sue parole nella vostra lingua, e la voce la sceglie il gateway.
 
 ## Una sola sequenza per tutto
 

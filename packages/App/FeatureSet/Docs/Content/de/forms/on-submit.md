@@ -31,7 +31,7 @@ Die Karte **Was jede Einreichung erstellt** enthält die Wahl, die Sie beim Anle
 - **Warnung** — jede Einreichung erstellt eine Warnung, sodass ihre Eigentümer Bescheid bekommen, ohne dass ein Vorfall gemeldet wird. Nutzen Sie es für Warnhinweise und Dinge, die jemand prüfen sollte.
 - **Geplante Wartung** — jede Einreichung plant ein Wartungsereignis. Nutzen Sie es für Änderungs- und Wartungsanfragen.
 
-**Warnung** wird nur jemandem angeboten, der Warnungen erstellen darf: siehe [Berechtigungen](/docs/forms/index#berechtigungen). Eine andere Wahl verlangt eine Bestätigung, weil sich das Formular damit ändert:
+Jede Auswahl wird nur jemandem angeboten, der diese Art von Eintrag erstellen darf: siehe [Berechtigungen](/docs/forms/index#berechtigungen). Eine andere Wahl verlangt eine Bestätigung, weil sich das Formular damit ändert:
 
 - Titel, Beschreibung und Beschriftungen bleiben verknüpft: Jede Art von Datensatz hat sie. Zwischen einem Vorfall und einem Wartungsereignis bleiben auch die Monitore verknüpft. Eine Warnung hat ihre eigenen Schweregrade und einen einzigen Monitor, daher behält eine Frage nach Schweregrad oder Monitoren ihre Verknüpfung zu oder von einer Warnung nicht.
 - Jede andere verknüpfte Frage — ein Schweregrad, eine Monitor- oder Statusseiten-Auswahl, ein benutzerdefiniertes Feld der alten Art — wird zu einer eigenen Frage des Formulars, mit demselben Wortlaut, deren Antwort auf der privaten Notiz steht.
@@ -201,5 +201,6 @@ Eine Dateifrage behält die Dateien, die eine einreichende Person auswählt, in 
 - [Ein Formular erstellen](/docs/forms/building): Die Fragen, die diese Felder füllen, ausgeblendete Fragen und Vorlagen.
 - [Vorfalleinstellungen & Automatisierung](/docs/incidents/settings): Vorfallsvorlagen und benutzerdefinierte Felder.
 - [Vorfallnotizen, Eigentümer & Feed](/docs/incidents/notes-owners-and-feed): Private Notizen, öffentliche Notizen und Eigentümer.
+- [Eine Einreichung nachverfolgen](/docs/forms/follow-ups): Wer sendet, verfolgt die eigene Anfrage, schreibt Ihrem Team und fügt andere hinzu.
 - [Teilen & Sicherheit](/docs/forms/sharing-and-security): Wer einreichen kann, und wie oft.
 :::

@@ -28,8 +28,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 変数 | 必須 | 説明 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | はい | OneUptime インスタンスの URL (例: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | はい | ステップ 1 のテレメトリ取り込みキー |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | はい | ステップ 1 のテレメトリ取り込みキー |",
   "| `DOCKER_SWARM_CLUSTER_NAME` | Yes | The cluster's name in OneUptime, and its join key: stamped on every signal as the `docker.swarm.cluster.name` resource attribute. Defaults to `docker-swarm` |":
     "| `DOCKER_SWARM_CLUSTER_NAME` | はい | OneUptime でのクラスター名で、結び付けのキーでもあります。すべてのシグナルにリソース属性 `docker.swarm.cluster.name` として付きます。既定値は `docker-swarm` |",
   "| `DOCKER_SWARM_NODE_NAME` | No | This node's name, stamped on its containers' metrics and logs as `docker.swarm.node.name` — what a Docker Swarm monitor's **Node Name** filter matches. The install script sets it to the node's hostname, the name `docker node ls` shows. Empty: no node name is stamped |":
@@ -80,8 +80,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "各タスクのメトリクスには、そのコンテナ (`container.name`、`container.image.name`、そして `docker_stats` レシーバーが付ける `container.runtime=docker`)、サービス (`docker.swarm.service.name`)、ノード (`docker.swarm.node.id`、および `DOCKER_SWARM_NODE_NAME` から来る `docker.swarm.node.name`) が付きます。エージェントはすべてに `docker.swarm.cluster.name` を付け、`host.name` は決して付けないので、OneUptime は各ノードを単独のホストや Docker ホストとして登録せず、テレメトリをこの swarm クラスターのものとして扱います。",
   "Run the diagnostic script on the manager node. It checks the containers, that the inventory poller is on a manager, the snapshot file, the cluster name and the key — and asks OneUptime directly whether it accepts the ingestion key. A rejected key (`401` or `422`) otherwise shows only as an easy-to-miss `Exporting failed` line in the collector's logs.":
     "manager ノードで診断スクリプトを実行します。コンテナ、インベントリポーラーが manager 上にあるか、スナップショットファイル、クラスター名、キーを確認し、取り込みキーを受け付けるかどうかを OneUptime に直接問い合わせます。そうしないと、拒否されたキー (`401` または `422`) は、コレクターのログにある見落としやすい `Exporting failed` の行としてしか現れません。",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
-    "それ以外の場合は、コレクターのログ (`/opt/oneuptime-docker-swarm-agent` での `docker compose logs oneuptime-docker-swarm-agent`)、`/opt/oneuptime-docker-swarm-agent/.env` の `ONEUPTIME_SERVICE_TOKEN` と `ONEUPTIME_URL` が正しいこと、manager が OneUptime インスタンスに到達できることを確認します。",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
+    "それ以外の場合は、コレクターのログ (`/opt/oneuptime-docker-swarm-agent` での `docker compose logs oneuptime-docker-swarm-agent`)、`/opt/oneuptime-docker-swarm-agent/.env` の `ONEUPTIME_INGESTION_KEY` と `ONEUPTIME_URL` が正しいこと、manager が OneUptime インスタンスに到達できることを確認します。",
   "Confirm the poller runs on a manager: `docker node ls` must succeed there. Then look for `failed to emit ...` lines in its logs:":
     "ポーラーが manager 上で動いていることを確認します。そこで `docker node ls` が成功する必要があります。次に、そのログで `failed to emit ...` の行を探します:",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in `/opt/oneuptime-docker-swarm-agent` shows it.":
@@ -99,8 +99,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "尋ねられたら、ステップ 1 に表示されている OneUptime URL と取り込みキーを入力し、クラスター名には **`swarm-1`** をそのとおりに入力します。違うとデータが新しいクラスターとして登録されます。",
   "Replace `my-swarm` with a name for this cluster, such as `prod-swarm`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "`my-swarm` をこのクラスターの名前 (例: `prod-swarm`) に置き換えます。OneUptime ではこの名前でクラスターが表示されるので、変えないでください。新しい名前は新しいクラスターとして登録されます。",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_API_KEY>` に入ります。",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "ステップ 1 で取り込みキーを選ぶと、`<YOUR_INGESTION_KEY>` に入ります。",
   "Add this node's name to it. The collector puts it on the node's container metrics, and a Docker Swarm monitor's **Node Name** filter matches it:":
     "これにこのノードの名前を加えます。コレクターはそれをノードのコンテナメトリクスに付け、Docker Swarm モニターの **ノード名** フィルターはそれに一致します:",
   "Then start it:": "次に起動します:",
@@ -118,8 +118,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**アップグレード**: コレクターのイメージは docker-compose.yml で固定され、その設定は横にあるファイルなので、イメージを取得するだけではエージェントは新しくなりません。3 つのファイルをもう一度ダウンロードし (ステップ 2 のコマンド。その後、docker-compose.yml に加えた変更を適用し直します)、エージェントのフォルダーで次を実行します:",
   "**Uninstall** — in the agent's folder:":
     "**アンインストール**: エージェントのフォルダーで:",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
-    "それ以外の場合は、コレクターのログ (エージェントのフォルダーでの `docker compose logs oneuptime-docker-swarm-agent`)、docker-compose.yml の横にある `.env` の `ONEUPTIME_SERVICE_TOKEN` と `ONEUPTIME_URL` が正しいこと、manager が OneUptime インスタンスに到達できることを確認します。",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
+    "それ以外の場合は、コレクターのログ (エージェントのフォルダーでの `docker compose logs oneuptime-docker-swarm-agent`)、docker-compose.yml の横にある `.env` の `ONEUPTIME_INGESTION_KEY` と `ONEUPTIME_URL` が正しいこと、manager が OneUptime インスタンスに到達できることを確認します。",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in the agent's folder shows it.":
     "テレメトリが 15 分届かないと、クラスターは切断済みとしてマークされます。コレクターのコンテナ (`oneuptime-docker-swarm-agent`) が動き続けていることを確認してください。エージェントのフォルダーで `docker compose ps` を実行すると表示されます。",
   "The daemon refuses a client newer than its own maximum, the collector exits with it, and the container restart-loops. The collector pins a version only when `DOCKER_API_VERSION` names one, and older agent files pinned `1.44`, which Docker Engine 20.10 to 24 refuse. Download the agent's files again (step 2), which leave the version empty. Then take any `DOCKER_API_VERSION=` line with a version out of the `.env` next to docker-compose.yml, or set it empty — `DOCKER_API_VERSION=` — and run `docker compose up -d` in the agent's folder, on every node the collector runs on. The collector then negotiates the version with the daemon.":

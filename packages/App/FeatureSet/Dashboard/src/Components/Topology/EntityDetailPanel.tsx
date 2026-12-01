@@ -534,11 +534,12 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
       } else {
         const load: () => Promise<void> = async (): Promise<void> => {
           try {
+            const projectId: ObjectID = ProjectUtil.getCurrentProjectId()!;
             const result: ListResult<Service> = await ModelAPI.getList<Service>(
               {
                 modelType: Service,
                 query: {
-                  projectId: ProjectUtil.getCurrentProjectId()!,
+                  projectId: projectId,
                   name: entity.displayName!,
                 },
                 select: { _id: true },
@@ -547,10 +548,37 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                 limit: 1,
               },
             );
-            if (!cancelled && result.data[0]?._id) {
+
+            let matchedId: string | undefined = result.data[0]?._id?.toString();
+
+            if (!matchedId) {
+              const serviceNameAttr: string | undefined =
+                typeof entity.identifyingAttributes?.["service.name"] ===
+                "string"
+                  ? (entity.identifyingAttributes["service.name"] as string)
+                  : entity.displayName;
+
+              if (serviceNameAttr) {
+                const byTelemetryName: ListResult<Service> =
+                  await ModelAPI.getList<Service>({
+                    modelType: Service,
+                    query: {
+                      projectId: projectId,
+                      telemetryServiceName: serviceNameAttr,
+                    },
+                    select: { _id: true },
+                    sort: {},
+                    skip: 0,
+                    limit: 1,
+                  });
+                matchedId = byTelemetryName.data[0]?._id?.toString();
+              }
+            }
+
+            if (!cancelled && matchedId) {
               setServiceLink({
                 forId: entity.id,
-                value: result.data[0]._id.toString(),
+                value: matchedId,
               });
             }
           } catch {
@@ -1514,16 +1542,17 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                       </Link>
                     </li>
                   )}
-                  {fullEntity.id && (
+                  {serviceId && (
                     <li>
                       <Link
                         to={RouteUtil.populateRouteParams(
-                          RouteMap[PageMap.INVENTORY_VIEW] as Route,
-                          { modelId: new ObjectID(fullEntity.id) },
+                          RouteMap[PageMap.SERVICE_VIEW] as Route,
+                          { modelId: new ObjectID(serviceId) },
                         )}
                         className="font-medium text-indigo-600 hover:text-indigo-800"
+                        dataTestId="entity-detail-open-service-link"
                       >
-                        {t("Inventory details")}
+                        {t("Open service")}
                       </Link>
                     </li>
                   )}
@@ -1537,6 +1566,19 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                         className="font-medium text-indigo-600 hover:text-indigo-800"
                       >
                         {t("Traces for this service")}
+                      </Link>
+                    </li>
+                  )}
+                  {fullEntity.id && (
+                    <li>
+                      <Link
+                        to={RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.INVENTORY_VIEW] as Route,
+                          { modelId: new ObjectID(fullEntity.id) },
+                        )}
+                        className="font-medium text-indigo-600 hover:text-indigo-800"
+                      >
+                        {t("Inventory details")}
                       </Link>
                     </li>
                   )}

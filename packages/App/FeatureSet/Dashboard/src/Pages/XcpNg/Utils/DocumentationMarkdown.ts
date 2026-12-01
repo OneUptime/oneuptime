@@ -163,9 +163,7 @@ export function getXcpNgInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   const xenOrchestraName: string = (data.xenOrchestraName || "").trim();
@@ -330,7 +328,7 @@ Create a \`.env\` file next to them — it holds the plugin's secret, so keep it
 ${codeBlock(
   "bash",
   `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${context.apiKey}
+ONEUPTIME_INGESTION_KEY=${context.apiKey}
 XO_SCHEME=https
 XO_ADDRESS=${XCP_NG_EXAMPLE_XO_ADDRESS}
 XO_OPENMETRICS_SECRET='your-plugin-secret'
@@ -388,7 +386,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`XO_ADDRESS\` | Yes | Xen Orchestra's \`host\` or \`host:port\`, without a scheme |
 | \`XO_SCHEME\` | No | \`https\` (default). \`http\` only in a lab: the secret then crosses the network in clear |
 | \`XO_OPENMETRICS_SECRET\` | Yes | The OpenMetrics plugin's secret, sent as a Bearer token. Every \`$\` in it is written as \`$$\` |
@@ -471,13 +469,11 @@ function getSeveralXenOrchestrasTopic(): SetupGuideTopic {
 
 ${codeBlock(
   "bash",
-  getInstallScriptRunCommand(
-    [
-      `INSTALL_DIR=${XCP_NG_AGENT_INSTALL_DIR}-lab`,
-      `${XCP_NG_AGENT_CONTAINER_NAME_VARIABLE}=${XCP_NG_AGENT_CONTAINER}-lab`,
-    ],
-    "bash install.sh",
-  ),
+  [
+    `INSTALL_DIR=${XCP_NG_AGENT_INSTALL_DIR}-lab \\`,
+    `  ${XCP_NG_AGENT_CONTAINER_NAME_VARIABLE}=${XCP_NG_AGENT_CONTAINER}-lab \\`,
+    "  bash install.sh",
+  ].join("\n"),
 )}
 
 Without \`${XCP_NG_AGENT_CONTAINER_NAME_VARIABLE}\`, the script names the container after the folder. It keeps the name in that agent's \`.env\`, so running the script again to upgrade the agent keeps it, and an agent whose \`container_name\` you once edited in \`docker-compose.yml\` keeps that name. With Docker Compose, set \`${XCP_NG_AGENT_CONTAINER_NAME_VARIABLE}\` in each agent's \`.env\` instead.

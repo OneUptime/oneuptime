@@ -10,6 +10,7 @@ import fs from "fs/promises";
 import path from "path";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Renders the real monitor overview page (Pages/Monitor/View/Layout and
@@ -819,12 +820,21 @@ test.describe("probe checks", () => {
     expect(await cardTitles(sideColumn(page))).toEqual([
       "Open incidents & alerts",
       "When this goes down",
-      "Used by",
-      "Recent status changes",
-      "Probes",
-      "Details",
-      "Linked Resources",
     ]);
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Recent status changes");
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Probes");
+    // Secondary reference cards live inside the folded Details & Connections section.
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
+    await expect(card(sideColumn(page), "Details")).toBeVisible();
+    await expect(card(sideColumn(page), "Used by")).toBeVisible();
     /*
      * What the monitor watches beyond its own configuration (the cluster,
      * hosts, databases or services behind it), on its own card under
@@ -872,7 +882,13 @@ test.describe("probe checks", () => {
     await openReady(page);
     await expectSettled(page);
 
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
     const details: Locator = card(sideColumn(page), "Details");
+    await expect(details).toBeVisible();
     const labels: Array<string> = (
       await details.locator("label").allInnerTexts()
     )
@@ -1688,11 +1704,18 @@ test.describe("other monitor families", () => {
     expect(await cardTitles(sideColumn(page))).toEqual([
       "Open incidents & alerts",
       "When this goes down",
-      "Used by",
-      "Recent status changes",
-      "Details",
-      "Linked Resources",
     ]);
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Recent status changes");
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
+    await expect(card(sideColumn(page), "Used by")).toBeVisible();
+    await expect(card(sideColumn(page), "Details")).toBeVisible();
+    await expect(card(sideColumn(page), "Linked Resources")).toBeVisible();
   });
 
   test("kubernetes whose evaluations stopped landing", async ({
@@ -3518,6 +3541,19 @@ test.describe("responsive", () => {
         await openReady(page, { type });
         await expectSettled(page);
 
+        /*
+         * Details & Connections starts folded on the monitor overview (#11673);
+         * open it so its inner Details and Linked Resources sections are checked
+         * alongside the top-level cards.
+         */
+        const detailsFold: Locator = page
+          .getByTestId("monitor-overview-details-connections-card")
+          .getByTestId("folded-section");
+        if ((await detailsFold.getAttribute("data-collapsed")) === "true") {
+          await detailsFold.getByTestId("folded-section-header").click();
+          await expect(detailsFold).toHaveAttribute("data-collapsed", "false");
+        }
+
         const cards: Locator = page
           .getByTestId("card")
           .filter({ has: page.getByTestId("card-header-actions") })
@@ -3655,8 +3691,10 @@ test.describe("owners, added from the hero", () => {
         "Checkout SRE",
         "Platform",
       ]);
-    const control: Box = (await add.boundingBox())!;
-    const popup: Box = (await list.boundingBox())!;
+    const [control, popup] = (await boxesInOneFrame([add, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(popup.y, "under Add owners").toBeGreaterThanOrEqual(
       control.y + control.height - 0.5,
     );

@@ -38,8 +38,10 @@ import {
   SET_UP_TELEMETRY_ACTION,
 } from "../../Components/Service/ServiceListCopy";
 import Service from "Common/Models/DatabaseModels/Service";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
 import ServiceOwnerTeam from "Common/Models/DatabaseModels/ServiceOwnerTeam";
 import ServiceOwnerUser from "Common/Models/DatabaseModels/ServiceOwnerUser";
+import useCustomFieldFacets from "../../Components/CustomFields/useCustomFieldFacets";
 import React, {
   Fragment,
   FunctionComponent,
@@ -98,6 +100,11 @@ const ServicesPage: FunctionComponent<
     name: string;
   } | null>(null);
 
+  const { facets: customFieldFacets, isLoading: areCustomFieldFacetsLoading } =
+    useCustomFieldFacets({
+      customFieldsModelType: ServiceCustomField,
+    });
+
   const {
     getOwnersForResource,
     isLoadingOwners,
@@ -113,6 +120,8 @@ const ServicesPage: FunctionComponent<
     ownerTeamModelType: ServiceOwnerTeam,
     resourceIdField: "serviceId",
     showLabelsFacet: true,
+    extraFacets: customFieldFacets,
+    areFacetsLoading: areCustomFieldFacetsLoading,
   });
 
   // Description and labels fold together under one Advanced section.
@@ -123,6 +132,7 @@ const ServicesPage: FunctionComponent<
     <Fragment>
       <ModelTable<Service>
         modelType={Service}
+        customFieldsModelType={ServiceCustomField}
         refreshToggle={firstRun.refreshToken}
         showCreateForm={firstRun.showCreateForm}
         // Archive in each row's ⋯ menu, as in Bulk Actions.

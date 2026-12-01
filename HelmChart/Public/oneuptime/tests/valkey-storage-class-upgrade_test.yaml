@@ -1,0 +1,95 @@
+# A StatefulSet's volumeClaimTemplates cannot change once it exists. The
+# Valkey StatefulSet gained a global.storageClass fallback after installs
+# already existed without one, and every such install then failed to upgrade
+# with "updates to statefulset spec ... are forbidden". This suite pins that
+# an existing Valkey keeps the storage class its volume was created with,
+# while a fresh install still takes the configured one.
+suite: valkey storage class on upgrade
+templates:
+  - templates/valkey-statefulset.yaml
+release:
+  namespace: oneuptime
+  upgrade: true
+kubernetesProvider:
+  scheme:
+    "apps/v1/StatefulSet":
+      gvr:
+        group: "apps"
+        version: "v1"
+        resource: "statefulsets"
+      namespaced: true
+  objects:
+    # Created before the fallback existed: no storage class at all.
+    - kind: StatefulSet
+      apiVersion: apps/v1
+      metadata:
+        name: unset-valkey
+        namespace: oneuptime
+      spec:
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              resources:
+                requests:
+                  storage: 10Gi
+    # Created with a storage class other than the one now configured.
+    - kind: StatefulSet
+      apiVersion: apps/v1
+      metadata:
+        name: standard-valkey
+        namespace: oneuptime
+      spec:
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: standard
+              resources:
+                requests:
+                  storage: 10Gi
+set:
+  global:
+    storageClass: premium-rwo
+  valkey:
+    master:
+      persistence:
+        enabled: true
+tests:
+  - it: leaves the storage class off when the existing StatefulSet was created without one
+    release:
+      name: unset
+    asserts:
+      - notExists:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+
+  - it: keeps the storage class the existing StatefulSet was created with
+    release:
+      name: standard
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: standard
+
+  - it: uses global.storageClass when there is no Valkey StatefulSet yet
+    release:
+      name: fresh
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: premium-rwo
+
+  - it: still lets the Valkey-specific storage class win on a fresh install
+    release:
+      name: fresh
+    set:
+      valkey:
+        master:
+          persistence:
+            storageClass: fast-ssd
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: fast-ssd

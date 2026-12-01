@@ -210,7 +210,7 @@ describe("QueryHelper.searchAllWords - SQL shape", () => {
     const operator: RawOperator = searchAllWords(["alpha", "beta"]);
 
     for (const name of paramNames(operator)) {
-      expect(name).toMatch(/^[A-Za-z]{10}$/);
+      expect(name).toMatch(/^[A-Za-z]+$/);
     }
   });
 

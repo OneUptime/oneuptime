@@ -3,6 +3,9 @@ import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import WhoWasToldApi from "./WhoWasToldApi";
+import DeliveryReasonLine, {
+  DeliveryReason,
+} from "../NotificationLogs/DeliveryReason";
 // Read where it is kept, so ErrorSentenceGuard sees its {{error}} drawn.
 import { WHO_WAS_TOLD_COPY } from "./WhoWasToldCopy";
 import {
@@ -65,6 +68,7 @@ import useLiveRefresh from "Common/UI/Utils/UseLiveRefresh";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ResourceAttentionPill from "../ResourcePart/ResourceAttentionPill";
 import { ResourceAttentionDialogRead } from "../ResourcePart/ResourceAttentionDialog";
+import NotificationLogStatusPill from "../NotificationLogs/NotificationLogStatusPill";
 import {
   FAILED_SUBSCRIBER_SENDS_DESCRIPTION,
   FAILED_SUBSCRIBER_SENDS_EMPTY,
@@ -115,6 +119,10 @@ type LoadState =
   | { status: "loading" }
   | { status: "error"; message: string }
   | { status: "loaded"; result: WhoWasToldResult };
+
+// A notification's status, as its log draws it.
+export const WHO_WAS_TOLD_NOTIFICATION_STATUS_TEST_ID: string =
+  "who-was-told-notification-status";
 
 // The icon a status draws, and its colour.
 const STATUS_ICONS: Readonly<
@@ -213,7 +221,10 @@ const NotificationLine: FunctionComponent<{
 }> = (props: { notification: WhoWasToldNotification }): ReactElement => {
   const translator: Translator = useTranslator();
   const notification: WhoWasToldNotification = props.notification;
-  const reason: string | null = getNotificationReason(notification);
+  const reason: DeliveryReason | null = getNotificationReason(
+    translator,
+    notification,
+  );
 
   return (
     <li
@@ -228,12 +239,28 @@ const NotificationLine: FunctionComponent<{
         <span className="text-sm text-gray-900">
           {getChannelName(notification.channel, translator)}
         </span>
-        <Chip chip={DELIVERY_CHIPS[notification.status]} />
+        {notification.logStatus ? (
+          /*
+           * As its log draws it (#11416): a call still ringing is Calling
+           * and an answered one Success, an SMS waiting for its carrier's
+           * receipt a blue Sent and one the gateway took a green one - with
+           * what it means on hover, tap or focus.
+           */
+          <NotificationLogStatusPill
+            kind={notification.logStatus.kind}
+            status={notification.logStatus.status}
+            line={notification.logStatus.line}
+            isAwayFromItsLog={true}
+            size={PillSize.Small}
+            dataTestId={WHO_WAS_TOLD_NOTIFICATION_STATUS_TEST_ID}
+          />
+        ) : (
+          <Chip chip={DELIVERY_CHIPS[notification.status]} />
+        )}
       </div>
       {reason ? (
-        <IsolatedLine
-          as="p"
-          text={reason}
+        <DeliveryReasonLine
+          reason={reason}
           className="mt-0.5 text-xs text-gray-600 break-words"
           dataTestId="who-was-told-reason"
         />
@@ -565,8 +592,8 @@ const ChannelRow: FunctionComponent<{
     group.status === WhoWasToldStatus.Failed
       ? group.notifications[group.notifications.length - 1]
       : undefined;
-  const reason: string | null = lastFailed
-    ? getNotificationReason(lastFailed)
+  const reason: DeliveryReason | null = lastFailed
+    ? getNotificationReason(translator, lastFailed)
     : null;
 
   return (
@@ -593,9 +620,8 @@ const ChannelRow: FunctionComponent<{
           {formatInline(facts.filter(Boolean), translator)}
         </p>
         {reason ? (
-          <IsolatedLine
-            as="p"
-            text={reason}
+          <DeliveryReasonLine
+            reason={reason}
             className="mt-0.5 text-xs text-gray-600 break-words"
             dataTestId="who-was-told-reason"
           />

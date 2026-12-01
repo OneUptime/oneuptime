@@ -5,6 +5,7 @@ import LogAggregationService from "../../../Server/Services/LogAggregationServic
 import TraceAggregationService from "../../../Server/Services/TraceAggregationService";
 import ExceptionAggregationService from "../../../Server/Services/ExceptionAggregationService";
 import MetricAggregationService from "../../../Server/Services/MetricAggregationService";
+import MetricService from "../../../Server/Services/MetricService";
 import ProfileAggregationService from "../../../Server/Services/ProfileAggregationService";
 import ProfileService from "../../../Server/Services/ProfileService";
 import LogService from "../../../Server/Services/LogService";
@@ -338,7 +339,15 @@ async function callRoute(data: {
   } as unknown as ExpressRequest;
 
   const res: ExpressResponse = {
+    headersSent: false,
+    writableEnded: false,
     setHeader: (): void => {
+      // no-op
+    },
+    write: (): boolean => {
+      return true;
+    },
+    end: (): void => {
       // no-op
     },
     send: (): void => {
@@ -654,9 +663,9 @@ const ROUTE_CASES: Array<RouteCase> = [
   aggregationCase(
     "/telemetry/logs/export",
     LogAggregationService,
-    "getExportLogs",
+    "streamExportLogs",
     {},
-    [],
+    { columns: [], rowCount: 0 },
     true,
   ),
   aggregationCase(
@@ -822,6 +831,20 @@ const ROUTE_CASES: Array<RouteCase> = [
     [],
     false,
   ),
+  {
+    uri: "/telemetry/metrics/has-exemplars",
+    permission: Permission.ProjectMember,
+    body: { metricNames: ["http.server.duration"] },
+    takesServiceIds: true,
+    stub: (): Spy => {
+      const spy: Spy = spyOn(MetricService, "checkMetricsHaveExemplars");
+      spy.mockResolvedValue({});
+      return spy;
+    },
+    filterFrom: (call: Array<unknown>): unknown => {
+      return (call[0] as { serviceFilter?: unknown }).serviceFilter;
+    },
+  },
 
   // Profiles.
   aggregationCase(

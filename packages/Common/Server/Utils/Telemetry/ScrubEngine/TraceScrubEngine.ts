@@ -23,7 +23,9 @@ import ScrubJsonTextUtil, {
 } from "../../../../Utils/Telemetry/ScrubJsonText";
 import ScrubNestedValuesUtil, {
   ScrubNestedValuesAllowance,
+  ScrubNestedOf,
   ScrubNumberOf,
+  ScrubOfNestedValue,
 } from "../../../../Utils/Telemetry/ScrubNestedValues";
 import PatternWorkScope from "../../PatternWorkScope";
 import ScrubAction, {
@@ -34,8 +36,10 @@ import {
   CompiledScrubRule,
   isNamedKeysRule,
   isSensitiveKeysRule,
+  readsNumbersOfNamed,
   ScrubEngineRule,
 } from "./CompiledScrubRule";
+import { findSensitiveKeyNumbers } from "../../../../Utils/Telemetry/ScrubSensitiveKeyNumbers";
 import { countScrubbedValues, ScrubValueTally } from "./ScrubValueTally";
 
 /*
@@ -371,6 +375,8 @@ export default class TraceScrubEngine {
         (text: string): string => {
           return ScrubJsonKeysUtil.hideUnderSensitiveKeys(text, rule);
         },
+        // A number Data Security finds sensitive data in, too (#11565).
+        findSensitiveKeyNumbers,
       );
 
       return;
@@ -422,7 +428,10 @@ export default class TraceScrubEngine {
      * A number: a Named Attributes rule hides the whole value of what it
      * names, a number too; a pattern rule reads one only under a key that
      * changes what it finds - 536221234 sent as a number under
-     * `customer.ssn` (#11383).
+     * `customer.ssn` (#11383) - or where its type's detectors find a value
+     * in the number's digits alone, a card number under `payment.ref`
+     * (#11565); and a Custom Regex rule that names an attribute reads a
+     * number there as its text (readsNumbersOfNamed).
      */
     const scrubNumberOf: ScrubNumberOf = (
       key: string,
@@ -438,7 +447,7 @@ export default class TraceScrubEngine {
         value,
       );
 
-      return regex === compiled.regex
+      return regex === compiled.regex && !readsNumbersOfNamed(compiled)
         ? null
         : (text: string): string => {
             return this.scrubString(
@@ -452,11 +461,55 @@ export default class TraceScrubEngine {
           };
     };
 
+    /*
+     * A list or a map: its texts, and the numbers inside it - every one of
+     * them for a Named Attributes rule, which hides the whole value, and
+     * for a Phone Number or SSN rule those it finds beside their words or
+     * under the key that names them (#11500) - read once, as the key it is
+     * held under says.
+     */
+    const scrubNestedOf: ScrubNestedOf = (
+      key: string,
+      value: unknown,
+    ): ScrubOfNestedValue => {
+      if (isNamedKeys) {
+        return { scrubText: hideText, scrubNumber: hideText };
+      }
+
+      const regex: ScrubRegExp = scrubRegExpUnderKey(
+        compiled.regex,
+        data.eventName !== undefined ? `${data.eventName}.${key}` : key,
+        value,
+      );
+      const scrubWith: (pattern: ScrubRegExp) => (text: string) => string = (
+        pattern: ScrubRegExp,
+      ): ((text: string) => string) => {
+        return (text: string): string => {
+          return this.scrubString(
+            text,
+            compiled,
+            data.jsonTexts,
+            data.tally,
+            data.recorder,
+            pattern,
+          );
+        };
+      };
+
+      return {
+        scrubText: scrubWith(regex),
+        scrubNumber: regex.numbersInside
+          ? scrubWith(regex.numbersInside)
+          : null,
+      };
+    };
+
     if (!compiled.keys) {
       ScrubNestedValuesUtil.scrubAttributeTextsUnderKeys(
         attributes,
         scrubTextOf,
         scrubNumberOf,
+        scrubNestedOf,
       );
       return;
     }
@@ -476,6 +529,7 @@ export default class TraceScrubEngine {
         value,
         scrubTextOf,
         scrubNumberOf,
+        scrubNestedOf,
       );
 
       if (scrubbed !== value) {
@@ -753,6 +807,22 @@ export default class TraceScrubEngine {
 
     // Which of the span's texts are JSON, worked out once for every rule.
     const jsonTexts: ScrubJsonTexts = new ScrubJsonTexts();
+
+    for (const [map, keys] of held.heldAsText.entries()) {
+      if (keys.size === 0 || !map || typeof map !== "object") {
+        continue;
+      }
+
+      const attrs: JSONObject = map as JSONObject;
+
+      for (const key of keys) {
+        const heldValue: unknown = attrs[key];
+
+        if (typeof heldValue === "string" && heldValue.length > 0) {
+          jsonTexts.rememberJson(heldValue);
+        }
+      }
+    }
 
     /*
      * Each Sensitive Attribute Keys rule reads the JSON texts the span's,

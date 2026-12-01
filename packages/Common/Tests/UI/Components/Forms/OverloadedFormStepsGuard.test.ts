@@ -489,6 +489,7 @@ describe("the project's stepped forms", () => {
         "list",
         "taxii-server",
         "google-secops",
+        "crowdsec",
         "sign-in",
         "on-match",
       ],

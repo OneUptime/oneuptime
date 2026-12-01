@@ -26,11 +26,13 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import AffectedResourceLinks, {
-  AFFECTED_RESOURCES_ARGUMENT_NAME,
-  AFFECTED_RESOURCES_ARGUMENT_SCHEMA,
   AffectedResourcesToLink,
   LinkedAffectedResource,
 } from "./AffectedResourceLinks";
+import {
+  AFFECTED_RESOURCES_ARGUMENT_NAME,
+  AFFECTED_RESOURCES_ARGUMENT_SCHEMA,
+} from "./AffectedResourcesArgument";
 import { AiAffectedResourceRelation } from "../../../../Types/AI/AiAffectedResources";
 import AIChatPageContextType from "../../../../Types/AI/AIChatPageContext";
 import {
@@ -428,7 +430,7 @@ export const CreateIncidentTool: ObservabilityTool = {
 
     if (!choice) {
       throw new BadDataException(
-        "No incident severities are configured for this project. Add one in Incidents > Settings > Incident Severity first.",
+        "No incident severities are configured for this project. Add one in Incidents > Settings > States & Severities first.",
       );
     }
 

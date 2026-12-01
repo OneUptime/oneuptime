@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 Zodat het databasewachtwoord nooit als platte tekst op de monitor wordt opgeslagen, maakt u een [monitorgeheim](/docs/monitor/monitor-secrets) aan en verwijst u ernaar vanuit het veld Wachtwoord:
 
 :::steps
-1. Ga naar **Monitoren → Instellingen → Geheimen** en maak een monitorgeheim aan.
+1. Ga naar **Monitoren → Instellingen → Uitgaande monitorgeheimen** en maak een monitorgeheim aan.
 2. Geef het een naam (bijvoorbeeld `dbPassword`) en geef deze monitor er toegang toe.
 3. Voer in het veld **Wachtwoord** van de monitor `{{monitorSecrets.dbPassword}}` in.
 :::

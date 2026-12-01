@@ -194,10 +194,8 @@ const MonitorProbes: FunctionComponent<
           tableId: "monitor-view-probes-table",
         }}
         /*
-         * Which probe a row points at is fixed once the row exists
-         * (MonitorProbe.probe/probeId are create-only), so removing the row is
-         * the only way to undo attaching the wrong probe. Without this the
-         * table could add probes and never take one away.
+         * Keep deletion enabled so a probe can be removed as well as swapped
+         * in place via Edit.
          */
         isDeleteable={true}
         getItemName={getProbeName}
@@ -271,17 +269,8 @@ const MonitorProbes: FunctionComponent<
               probe: true,
             },
             title: "Probe",
-            description: "Which probe do you want to use?",
-            /*
-             * MonitorProbe.probe is create-only, so ModelForm drops this field
-             * from an Update form - and from the request - with no error. The
-             * modal used to render a "Save Changes" button over a Probe
-             * dropdown that was silently missing, so a user who came here to
-             * change which probe watches the resource found no control and no
-             * explanation. Say so up front instead: to point a row at a
-             * different probe, delete it and add the right one.
-             */
-            doNotShowWhenEditing: true,
+            description:
+              "Which probe checks this monitor? Changing it switches checks to the new probe.",
             fieldType: FormFieldSchemaType.Dropdown,
             dropdownOptions: probes.map((probe: Probe) => {
               if (!probe.name || !probe._id) {

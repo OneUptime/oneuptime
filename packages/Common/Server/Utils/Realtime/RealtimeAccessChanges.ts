@@ -4,6 +4,8 @@ import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger from "../Logger";
 import RealtimeReaders from "./RealtimeReaders";
 import RealtimeSessions from "./RealtimeSessions";
+import UserPermissionUtil from "../UserPermission/UserPermission";
+import type ProjectMiddlewareType from "../../Middleware/ProjectAuthorization";
 import type { Service as GlobalConfigServiceType } from "../../Services/GlobalConfigService";
 import type { ProjectService as ProjectServiceType } from "../../Services/ProjectService";
 import type { TeamMemberService as TeamMemberServiceType } from "../../Services/TeamMemberService";
@@ -85,13 +87,21 @@ export enum RealtimeAccessChangeKind {
    * pages it holds in the project to ask for its products again.
    */
   ProjectUsageChanged = "ProjectUsageChanged",
+  /*
+   * The instance-wide master API key was rotated, hashed, or switched on or
+   * off (GlobalConfigService, HashMasterApiKey): every server forgets its
+   * cached master API key config immediately rather than waiting out the
+   * 60-second TTL.
+   */
+  MasterApiKeyChanged = "MasterApiKeyChanged",
 }
 
 export type RealtimeAccessChange =
   | {
       kind: RealtimeAccessChangeKind.PermissionsChanged;
-      userId: string;
-      // Absent: every project.
+      // Absent: every member of `projectId` (e.g. a team permission or custom role edit).
+      userId?: string | undefined;
+      // Absent: every project of `userId`.
       projectId?: string | undefined;
     }
   | {
@@ -120,6 +130,9 @@ export type RealtimeAccessChange =
   | {
       kind: RealtimeAccessChangeKind.ProjectUsageChanged;
       projectId: string;
+    }
+  | {
+      kind: RealtimeAccessChangeKind.MasterApiKeyChanged;
     };
 
 /*
@@ -474,13 +487,24 @@ export default class RealtimeAccessChanges {
     try {
       switch (change.kind) {
         case RealtimeAccessChangeKind.PermissionsChanged: {
-          RealtimeReaders.forgetUser(change.userId, change.projectId);
+          if (change.userId) {
+            RealtimeReaders.forgetUser(change.userId, change.projectId);
+            UserPermissionUtil.forgetCachedPermissionsForUser(
+              change.userId,
+              change.projectId,
+            );
 
-          // Their teams, for the Owned scope: in the project, or in every one.
-          RealtimeAccessChanges.getTeamMemberService().forgetTeamIdsForUser(
-            new ObjectID(change.userId),
-            change.projectId ? new ObjectID(change.projectId) : undefined,
-          );
+            // Their teams, for the Owned scope: in the project, or in every one.
+            RealtimeAccessChanges.getTeamMemberService().forgetTeamIdsForUser(
+              new ObjectID(change.userId),
+              change.projectId ? new ObjectID(change.projectId) : undefined,
+            );
+          } else if (change.projectId) {
+            RealtimeReaders.forgetProject(change.projectId);
+            UserPermissionUtil.forgetCachedPermissionsForProject(
+              change.projectId,
+            );
+          }
 
           return;
         }
@@ -563,6 +587,12 @@ export default class RealtimeAccessChanges {
 
         case RealtimeAccessChangeKind.ProjectUsageChanged: {
           RealtimeAccessChanges.projectUsageChangedListener?.(change.projectId);
+
+          return;
+        }
+
+        case RealtimeAccessChangeKind.MasterApiKeyChanged: {
+          RealtimeAccessChanges.getProjectMiddleware().forgetMasterApiKeyConfig();
 
           return;
         }
@@ -681,13 +711,17 @@ export default class RealtimeAccessChanges {
 
     switch (change["kind"]) {
       case RealtimeAccessChangeKind.PermissionsChanged:
-        if (!isId(userId) || (projectId !== undefined && !isId(projectId))) {
+        if (
+          (userId !== undefined && !isId(userId)) ||
+          (projectId !== undefined && !isId(projectId)) ||
+          (userId === undefined && projectId === undefined)
+        ) {
           return null;
         }
 
         return {
           kind: RealtimeAccessChangeKind.PermissionsChanged,
-          userId: userId,
+          userId: isId(userId) ? userId : undefined,
           projectId: isId(projectId) ? projectId : undefined,
         };
 
@@ -757,6 +791,9 @@ export default class RealtimeAccessChanges {
           projectId,
         };
 
+      case RealtimeAccessChangeKind.MasterApiKeyChanged:
+        return { kind: RealtimeAccessChangeKind.MasterApiKeyChanged };
+
       default:
         return null;
     }
@@ -767,6 +804,10 @@ export default class RealtimeAccessChanges {
    * extend DatabaseService, which imports Realtime, which imports this
    * module (see RealtimeReaders). Only their types are imported above.
    */
+  private static getProjectMiddleware(): typeof ProjectMiddlewareType {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    return require("../../Middleware/ProjectAuthorization").default;
+  }
   private static getUserService(): UserServiceType {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     return require("../../Services/UserService").default;

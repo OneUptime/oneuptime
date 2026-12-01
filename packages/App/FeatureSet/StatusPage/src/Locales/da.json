@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}: ingen data, {{total}} hændelser",
     "dayLabelMonitoringOff": "{{date}}: ikke overvåget",
     "dayLabelMonitoringOffWithIncidents": "{{date}}: ikke overvåget, {{total}} hændelser",
+    "dayLabelPausedByIncident": "{{date}}: sat på pause af en hændelse",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}: sat på pause af en hændelse, {{total}} hændelser",
+    "dayLabelPausedForMaintenance": "{{date}}: sat på pause for planlagt vedligeholdelse",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}: sat på pause for planlagt vedligeholdelse, {{total}} hændelser",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}: sat på pause af en hændelse og planlagt vedligeholdelse",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}: sat på pause af en hændelse og planlagt vedligeholdelse, {{total}} hændelser",
     "uptime": "Oppetid",
     "noMonitoringData": "Ingen overvågningsdata for denne dag",
     "monitoringOffOnThisDay": "Ikke overvåget denne dag",
     "monitoringOffFor": "Ikke overvåget i {{duration}}",
+    "pausedByIncidentOnThisDay": "Sat på pause af en hændelse denne dag",
+    "pausedForMaintenanceOnThisDay": "Sat på pause for planlagt vedligeholdelse denne dag",
+    "pausedByIncidentAndMaintenanceOnThisDay": "Sat på pause af en hændelse og planlagt vedligeholdelse denne dag",
+    "pausedByIncidentFor": "Sat på pause af en hændelse i {{duration}}",
+    "pausedForMaintenanceFor": "Sat på pause for planlagt vedligeholdelse i {{duration}}",
+    "pausedByIncidentAndMaintenanceFor": "Sat på pause af en hændelse og planlagt vedligeholdelse i {{duration}}",
     "incidents": "Hændelser",
     "noIncidents": "Ingen hændelser",
     "noIncidentsDescription": "Der blev ikke rapporteret hændelser denne dag.",
@@ -125,7 +137,16 @@
     "declaredAtTime": "Rapporteret den {{time}}",
     "report": "Hændelsesrapport",
     "notFound": "Tjek linket, eller åbn fanen Hændelser på denne side.",
-    "notFoundTitle": "Hændelsen blev ikke fundet"
+    "notFoundTitle": "Hændelsen blev ikke fundet",
+    "searchLabel": "Søg i hændelser",
+    "searchPlaceholder": "Søg i hændelser",
+    "filterByResourceLabel": "Filtrer efter ressource",
+    "allResources": "Alle ressourcer",
+    "clearFilters": "Ryd filtre",
+    "noMatchingTitle": "Ingen matchende hændelser",
+    "noMatchingDescription": "Prøv at justere din søgning eller dit ressourcefilter.",
+    "loadOlder": "Indlæs ældre hændelser",
+    "showingCount": "Viser {{shown}} af {{total}}"
   },
   "announcements": {
     "title": "Meddelelser",
@@ -187,7 +208,8 @@
       "sms": "SMS",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhooks"
+      "webhooks": "Webhooks",
+      "rss": "RSS"
     },
     "email": {
       "title": "Abonner via e-mail",
@@ -238,7 +260,9 @@
       "description": "Alle vores opdateringer sendes som JSON POST-anmodninger til denne webhook-URL.",
       "webhookUrl": "Webhook-URL",
       "webhookUrlDescription": "En JSON POST-anmodning sendes til denne URL ved hver statussidehændelse.",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "Indtast den webhook-URL, du har abonneret med",
+      "manageDescription": "Vi sender et link til administration af abonnementet til denne webhook-URL."
     },
     "resources": {
       "all": "Abonner på alle ressourcer",
@@ -267,7 +291,10 @@
       "title": "Bekræft abonnement",
       "success": "Abonnement bekræftet",
       "linkNotValid": "Dette link til at bekræfte dit abonnement er udløbet eller ugyldigt. Et link virker i 24 timer, efter det er sendt. Abonner igen for at få et nyt.",
-      "subscribeAgain": "Abonner igen"
+      "subscribeAgain": "Abonner igen",
+      "successTitle": "Abonnement bekræftet",
+      "returnToStatusPage": "Tilbage til statussiden",
+      "managePreferences": "Administrer præferencer"
     },
     "unsubscribe": {
       "title": "Afmeld",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "Drevet af OneUptime"
+    "poweredBy": "Drevet af OneUptime",
+    "rssFeed": "RSS-feed"
   },
   "statusNames": {
     "identified": "Identificeret",

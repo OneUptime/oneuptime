@@ -2,6 +2,7 @@ import QueueWorkflow from "../Services/QueueWorkflow";
 import WorkflowRunAccess from "../Utils/WorkflowRunAccess";
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import CommonAPI from "Common/Server/API/CommonAPI";
 import UserMiddleware from "Common/Server/Middleware/UserAuthorization";
@@ -114,12 +115,23 @@ export default class RunStepAPI {
         workflowId: workflowId,
       });
 
+      const isDryRun: boolean = req.body?.isDryRun === true;
+      const failOnUnresolvedReferences: boolean =
+        req.body?.failOnUnresolvedReferences === true;
+      const pinnedStepOutputs: JSONObject | undefined =
+        RunStepAPI.parsePinnedStepOutputs(req.body?.pinnedStepOutputs);
+
       // Recorded as this person's, which is what lets it run while off.
       await QueueWorkflow.addWorkflowToQueue({
         workflowId: workflowId,
         returnValues: {},
         runOnlyComponentId: componentId,
         startedByUserId: databaseProps.userId,
+        ...(isDryRun ? { isDryRun: true } : {}),
+        ...(pinnedStepOutputs ? { pinnedStepOutputs } : {}),
+        ...(failOnUnresolvedReferences
+          ? { failOnUnresolvedReferences: true }
+          : {}),
       });
 
       return Response.sendJsonObjectResponse(req, res, {
@@ -128,5 +140,85 @@ export default class RunStepAPI {
     } catch (err) {
       next(err);
     }
+  }
+
+  /**
+   * Validates optional pinned upstream step outputs supplied when testing a
+   * single step. Accepts `{ [componentId]: { [returnValueId]: value } }` (or
+   * `{ [componentId]: { returnValues: { ... } } }`), bounded so a single test
+   * request cannot stuff an unbounded payload into the workflow queue.
+   */
+  public static parsePinnedStepOutputs(value: unknown): JSONObject | undefined {
+    if (value === undefined || value === null) {
+      return undefined;
+    }
+
+    if (typeof value !== "object" || Array.isArray(value)) {
+      throw new BadDataException(
+        "Pinned step outputs must be a JSON object mapping step IDs to their return values.",
+      );
+    }
+
+    const raw: JSONObject = value as JSONObject;
+    const keys: Array<string> = Object.keys(raw);
+
+    if (keys.length === 0) {
+      return undefined;
+    }
+
+    if (keys.length > 50) {
+      throw new BadDataException(
+        "Pinned step outputs can include at most 50 upstream steps.",
+      );
+    }
+
+    let serialized: string;
+
+    try {
+      serialized = JSON.stringify(raw);
+    } catch {
+      throw new BadDataException("Pinned step outputs must be valid JSON.");
+    }
+
+    if (serialized.length > 100 * 1024) {
+      throw new BadDataException(
+        "Pinned step outputs must be smaller than 100\u00a0KB.",
+      );
+    }
+
+    const normalized: JSONObject = {};
+
+    for (const stepId of keys) {
+      const trimmedId: string = stepId.trim();
+
+      if (!trimmedId || trimmedId.length > 200) {
+        throw new BadDataException(
+          "Each key in pinnedStepOutputs must be a valid step ID.",
+        );
+      }
+
+      const entry: unknown = raw[stepId];
+
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new BadDataException(
+          `Pinned output for step "${trimmedId}" must be a JSON object.`,
+        );
+      }
+
+      const entryObj: JSONObject = entry as JSONObject;
+
+      if (
+        entryObj["returnValues"] &&
+        typeof entryObj["returnValues"] === "object" &&
+        !Array.isArray(entryObj["returnValues"]) &&
+        Object.keys(entryObj).length === 1
+      ) {
+        normalized[trimmedId] = entryObj["returnValues"] as JSONObject;
+      } else {
+        normalized[trimmedId] = entryObj;
+      }
+    }
+
+    return normalized;
   }
 }

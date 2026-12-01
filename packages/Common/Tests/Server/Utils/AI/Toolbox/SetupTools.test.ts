@@ -4,7 +4,7 @@ import {
   PublishStatusPageTool,
   SETUP_PLAN_ORDER,
   SETUP_TOOL_NAMES,
-  SETUP_TOOLS,
+  getSetupTools,
   SetUpPagingTool,
   SetUpWebsiteMonitoringTool,
   SetupReachMethod,
@@ -462,7 +462,7 @@ function line(sentences: Array<AIActionSentence> | undefined): string {
 describe("the setup actions, together", () => {
   test("are the toolbox's mutations, each a setup action with its check, under the names the Dashboard knows them by", () => {
     expect(
-      SETUP_TOOLS.map((tool: ObservabilityTool) => {
+      getSetupTools().map((tool: ObservabilityTool) => {
         return tool.name;
       }),
     ).toEqual([...SETUP_TOOL_NAMES]);
@@ -471,19 +471,22 @@ describe("the setup actions, together", () => {
       "invite_people",
       SET_UP_PAGING_TOOL_NAME,
       "add_to_on_call_policy",
+      "apply_setup_health_fix",
       "set_how_to_reach_me",
       SET_UP_WEBSITE_MONITORING_TOOL_NAME,
+      "set_up_monitor",
       "set_up_service_monitor",
+      "set_up_slo",
       PUBLISH_STATUS_PAGE_TOOL_NAME,
       ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME,
     ]);
     // In the order a plan runs them, as analytics names its parts.
     expect(
-      SETUP_TOOLS.map((tool: ObservabilityTool): number => {
+      getSetupTools().map((tool: ObservabilityTool): number => {
         return tool.setupAction!.planOrder;
       }),
     ).toEqual(
-      [...SETUP_TOOLS]
+      [...getSetupTools()]
         .map((tool: ObservabilityTool): number => {
           return tool.setupAction!.planOrder;
         })
@@ -492,7 +495,7 @@ describe("the setup actions, together", () => {
         }),
     );
 
-    for (const tool of SETUP_TOOLS) {
+    for (const tool of getSetupTools()) {
       expect(AIToolbox.getToolByName(tool.name)).toBe(tool);
       expect(tool.isMutation).toBe(true);
       expect(tool.setupAction).toBeDefined();

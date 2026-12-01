@@ -60,6 +60,11 @@ export interface ComponentProps<T extends GenericObject> {
    * it shows: its fields wait for it.
    */
   isSubmitting?: boolean | undefined;
+  /*
+   * Override whether dirty dialogs ask before discarding edits (Modal).
+   * Defaults to true.
+   */
+  confirmCloseWhenDirty?: boolean | undefined;
 }
 
 const BasicFormModal: <T extends GenericObject>(
@@ -68,6 +73,7 @@ const BasicFormModal: <T extends GenericObject>(
   props: ComponentProps<T>,
 ): ReactElement => {
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(props.isLoading));
+  const [isFormDirty, setIsFormDirty] = useState<boolean>(false);
   const formRef: React.MutableRefObject<BasicFormHandle | null> =
     useRef<BasicFormHandle | null>(null);
 
@@ -122,6 +128,8 @@ const BasicFormModal: <T extends GenericObject>(
       })}
       submitButtonType={ButtonType.Submit}
       isLoading={isLoading || Boolean(props.isSubmitting)}
+      isDirty={isFormDirty}
+      confirmCloseWhenDirty={props.confirmCloseWhenDirty}
       onSubmit={footer.onSubmit}
       secondaryButton={footer.secondaryButton}
     >
@@ -156,6 +164,10 @@ const BasicFormModal: <T extends GenericObject>(
             onIsLastFormStep={(isLastFormStep: boolean) => {
               setIsOnLastFormStep(isLastFormStep);
               props.formProps.onIsLastFormStep?.(isLastFormStep);
+            }}
+            onDirtyChange={(isDirty: boolean) => {
+              setIsFormDirty(isDirty);
+              props.formProps.onDirtyChange?.(isDirty);
             }}
             ref={formRef}
             onLoadingChange={(isFormLoading: boolean) => {

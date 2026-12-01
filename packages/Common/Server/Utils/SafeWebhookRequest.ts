@@ -1,4 +1,5 @@
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import HTTPMethod from "../../Types/API/HTTPMethod";
 import HTTPResponse from "../../Types/API/HTTPResponse";
 import Headers from "../../Types/API/Headers";
@@ -10,13 +11,17 @@ import { JSONArray, JSONObject } from "../../Types/JSON";
 import API, { RequestOptions } from "../../Utils/API";
 import ResponseTooLarge from "../../Utils/ResponseTooLarge";
 import DataSourceEgressGuard, {
+  EgressLookupFunction,
   PinnedAgents,
   TargetTlsOptions,
 } from "./DataSource/EgressGuard";
+import OutboundProxyAgents, { NodeProxyEnv } from "./OutboundProxyAgents";
 import SSRFProtection, {
   ValidatedWebhookTarget,
   WebhookTargetValidationOptions,
 } from "./SSRFProtection";
+import http from "http";
+import https from "https";
 
 /*
  * A WEBHOOK SENT TO THE ADDRESS ITS URL CHECK APPROVED, AND NOWHERE ELSE
@@ -181,7 +186,131 @@ export class WebhookAnswerTooLargeException extends APIException {
 // A scheme as SSRFProtection reads one off the raw URL: letters, then ":/".
 const SCHEME_PREFIX: RegExp = /^\s*[a-z][a-z0-9+.-]*:\//i;
 
+interface PooledPinnedAgentsEntry {
+  agents: PinnedAgents;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+const MAX_POOLED_WEBHOOK_AGENTS: number = 500;
+const POOLED_WEBHOOK_AGENT_TTL_MS: number = 60 * 1000;
+
 export default class SafeWebhookRequest {
+  private static pooledAgents: OldestKeyMap<string, PooledPinnedAgentsEntry> =
+    new OldestKeyMap();
+
+  private static hasCustomTls(tls?: TargetTlsOptions | undefined): boolean {
+    if (!tls) {
+      return false;
+    }
+
+    return tls.ca !== undefined || tls.rejectUnauthorized !== undefined;
+  }
+
+  private static getPoolKey(target: WebhookTarget): string {
+    const proxy: globalThis.URL | null = OutboundProxyAgents.getProxyFor(
+      target.url,
+    );
+    const sortedAddresses: Array<string> = target.addresses
+      .map((resolved: { address: string; family: number }): string => {
+        return `${resolved.family}:${resolved.address}`;
+      })
+      .sort();
+
+    return JSON.stringify([
+      target.url.protocol,
+      target.url.hostname.toLowerCase(),
+      target.url.port || "",
+      sortedAddresses,
+      proxy ? proxy.href : "direct",
+    ]);
+  }
+
+  private static evictExpiredPooledAgents(now: number): void {
+    for (const [key, entry] of SafeWebhookRequest.pooledAgents) {
+      if (now - entry.createdAt >= POOLED_WEBHOOK_AGENT_TTL_MS) {
+        SafeWebhookRequest.pooledAgents.delete(key);
+        entry.agents.httpAgent.destroy();
+        entry.agents.httpsAgent.destroy();
+      }
+    }
+  }
+
+  private static getOrCreatePooledAgents(target: WebhookTarget): PinnedAgents {
+    const now: number = Date.now();
+    SafeWebhookRequest.evictExpiredPooledAgents(now);
+
+    const key: string = SafeWebhookRequest.getPoolKey(target);
+    const existing: PooledPinnedAgentsEntry | undefined =
+      SafeWebhookRequest.pooledAgents.get(key);
+
+    if (existing) {
+      existing.lastUsedAt = now;
+      // Maintain LRU ordering (oldest first).
+      SafeWebhookRequest.pooledAgents.delete(key);
+      SafeWebhookRequest.pooledAgents.set(key, existing);
+      return existing.agents;
+    }
+
+    if (SafeWebhookRequest.pooledAgents.size >= MAX_POOLED_WEBHOOK_AGENTS) {
+      const oldestKey: string | undefined =
+        SafeWebhookRequest.pooledAgents.oldestKey();
+
+      if (oldestKey !== undefined) {
+        const evicted: PooledPinnedAgentsEntry | undefined =
+          SafeWebhookRequest.pooledAgents.get(oldestKey);
+        SafeWebhookRequest.pooledAgents.delete(oldestKey);
+        evicted?.agents.httpAgent.destroy();
+        evicted?.agents.httpsAgent.destroy();
+      }
+    }
+
+    const isHttps: boolean = target.url.protocol === "https:";
+    const proxyEnv: NodeProxyEnv = OutboundProxyAgents.getProxyEnvFor(
+      target.url,
+    );
+    const lookup: EgressLookupFunction =
+      DataSourceEgressGuard.createPinnedLookupForTarget(target);
+
+    const agents: PinnedAgents = {
+      httpAgent: new http.Agent({
+        keepAlive: true,
+        keepAliveMsecs: 30 * 1000,
+        maxSockets: 20,
+        maxFreeSockets: 5,
+        lookup: lookup as never,
+        proxyEnv: isHttps ? {} : proxyEnv,
+      }),
+      httpsAgent: new https.Agent({
+        keepAlive: true,
+        keepAliveMsecs: 30 * 1000,
+        maxSockets: 20,
+        maxFreeSockets: 5,
+        lookup: lookup as never,
+        proxyEnv: isHttps ? proxyEnv : {},
+      }),
+    };
+
+    SafeWebhookRequest.pooledAgents.set(key, {
+      agents: agents,
+      createdAt: now,
+      lastUsedAt: now,
+    });
+
+    return agents;
+  }
+
+  public static getPooledAgentCount(): number {
+    return SafeWebhookRequest.pooledAgents.size;
+  }
+
+  public static destroyPooledAgents(): void {
+    for (const entry of SafeWebhookRequest.pooledAgents.values()) {
+      entry.agents.httpAgent.destroy();
+      entry.agents.httpsAgent.destroy();
+    }
+    SafeWebhookRequest.pooledAgents.clear();
+  }
   /*
    * Checks the URL against the caller's policy and answers the URL as it
    * will be sent and the addresses the check approved. Throws the guard's
@@ -232,10 +361,19 @@ export default class SafeWebhookRequest {
     target: WebhookTarget,
     options: WebhookSendOptions = {},
   ): Promise<HTTPResponse<T> | HTTPErrorResponse> {
-    const agents: PinnedAgents = SafeWebhookRequest.createPinnedAgents(
-      target,
+    /*
+     * Custom TLS settings (rejectUnauthorized: false or a custom CA) stay
+     * scoped to dedicated per-request agents that are destroyed immediately
+     * in finally. Standard TLS webhooks reuse bounded keep-alive pinned agents
+     * keyed by (protocol, host, port, sorted approved IPs, proxy) so bursts
+     * reuse TCP+TLS connections without weakening SSRF pinning.
+     */
+    const usesPerRequestAgents: boolean = SafeWebhookRequest.hasCustomTls(
       options.tls,
     );
+    const agents: PinnedAgents = usesPerRequestAgents
+      ? SafeWebhookRequest.createPinnedAgents(target, options.tls)
+      : SafeWebhookRequest.getOrCreatePooledAgents(target);
 
     const requestOptions: RequestOptions = {
       doNotFollowRedirects: true,
@@ -359,8 +497,10 @@ export default class SafeWebhookRequest {
         clearTimeout(deadlineTimer);
       }
 
-      agents.httpAgent.destroy();
-      agents.httpsAgent.destroy();
+      if (usesPerRequestAgents) {
+        agents.httpAgent.destroy();
+        agents.httpsAgent.destroy();
+      }
     }
   }
 

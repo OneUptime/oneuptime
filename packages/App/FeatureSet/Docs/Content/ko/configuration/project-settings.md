@@ -32,15 +32,14 @@ flowchart LR
 
 | 섹션 | 페이지 | 자세히 읽기 |
 | --- | --- | --- |
-| **기본** | **프로젝트**, **제품**, **레이블** | [프로젝트 세부 정보](#프로젝트-세부-정보), [고유한 이름](#고유한-이름), [제품](#제품), [레이블](#레이블) |
-| **워크스페이스** | **Slack**, **Microsoft Teams**, **Mattermost**, **화상 통화** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [화상 통화](/docs/workspace-connections/video-calls) |
-| **텔레메트리 및 APM** | **수집 키**, **데이터 보존**, **사용량** | [수집 키](/docs/telemetry/ingestion-keys), [데이터 보존](/docs/telemetry/data-retention), [텔레메트리 사용량](/docs/telemetry/usage) |
+| **기본** | **프로젝트**, **제품**, **레이블**, **데이터 소스 연결** | [프로젝트 세부 정보](#프로젝트-세부-정보), [고유한 이름](#고유한-이름), [제품](#제품), [레이블](#레이블) |
+| **워크스페이스** | **Slack**, **Microsoft Teams**, **Mattermost**, **알림 규칙**, **화상 통화** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [화상 통화](/docs/workspace-connections/video-calls) |
+| **텔레메트리 및 APM** | **수집 키**, **데이터 보존**, **개인정보 보호 및 스크럽**, **사용량** | [수집 키](/docs/telemetry/ingestion-keys), [데이터 보존](/docs/telemetry/data-retention), [드롭 필터 및 스크럽 규칙](/docs/telemetry/drop-filters-and-scrub-rules), [텔레메트리 사용량](/docs/telemetry/usage) |
 | **알림** | **알림 채널**, **알림 로그**, **모바일 앱** | [알림](#알림) |
-| **AI** | **AI 기능**, **LLM 공급자**, **외부 MCP 서버**, **AI 크레딧**, **AI 성과**, **AI 로그**, **MCP 서버** | [LLM 공급자](/docs/ai/llm-provider), [외부 MCP 서버](/docs/ai/external-mcp-servers), [MCP 서버](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#비용-관리) |
+| **AI** | **AI 기능**, **LLM 공급자**, **AI 크레딧**, **MCP 서버**, **외부 MCP 서버**, **AI 성과**, **AI 활동** | [LLM 공급자](/docs/ai/llm-provider), [외부 MCP 서버](/docs/ai/external-mcp-servers), [MCP 서버](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#비용-관리) |
 | **고급** | **도메인**, **API 키**, **다른 도구에서 가져오기** | [사용자 지정 도메인](/docs/status-pages/branding-and-domains#사용자-정의-도메인), [API 키](/docs/permissions/index#api-키), [Opsgenie에서 이전](/docs/moving-to-oneuptime/opsgenie) 및 기타 이전 가이드 |
-| **보안** | **SSO**, **SCIM** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim) |
 | **결제 및 청구서** | **결제**, **청구서** | [결제 및 사용량](/docs/configuration/billing) |
-| **감사 로그** | **감사 로그**, **설정**, **내보내기** | [감사 로그](/docs/configuration/audit-logs), [감사 로그 내보내기](/docs/configuration/audit-log-export) |
+| **보안** | **SSO**, **SCIM**, **감사 로그** | [SSO](/docs/identity/sso), [SCIM](/docs/identity/scim), [감사 로그](/docs/configuration/audit-logs), [감사 로그 내보내기](/docs/configuration/audit-log-export) |
 | **위험 영역** | **프로젝트 삭제** | [프로젝트 삭제](#프로젝트-삭제) |
 
 **결제 및 청구서**와 **AI 크레딧**은 OneUptime Cloud에만 있습니다. 자체 호스팅 설치에는 결제가 없습니다.
@@ -83,7 +82,7 @@ flowchart LR
 
 모든 제품은 누군가 여기에서 숨길 때까지 표시됩니다. 제품이 저절로 숨겨지는 일은 없습니다. 프로젝트 소유자 또는 프로젝트 관리자가 홈에서 답한 프로젝트의 목적은 그곳의 첫 단계만 준비하며, 아직 설정되지 않은 제품도 메뉴의 제자리에 그대로 있습니다.
 
-각 제품은 이 프로젝트에서 어떤 상태인지 알려 줍니다. **사용 중**, **설정되지 않음**, 또는 OneUptime Cloud에서는 필요한 요금제입니다. 숨긴 제품에 데이터가 들어오기 시작하면 홈이 프로젝트 소유자와 관리자에게 알리고 **표시** 또는 **계속 숨기기**를 제안합니다.
+각 제품은 이 프로젝트에서 어떤 상태인지 알려 줍니다. **사용 중**, **설정되지 않음**, 또는 OneUptime Cloud에서는 필요한 요금제입니다. 숨긴 제품에 데이터가 들어오기 시작하면 홈이 프로젝트 소유자와 프로젝트 관리자에게 알리고 **표시** 또는 **계속 숨기기**를 제안합니다.
 
 프로젝트 소유자, 프로젝트 관리자, 프로젝트를 편집할 수 있는 사람이 바꿀 수 있으며, 프로젝트의 다른 모든 사람은 볼 수 있습니다.
 
@@ -120,7 +119,7 @@ OneUptime Cloud에서 레이블을 만들고 변경하려면 Growth 요금제가
 **프로젝트 설정 → 알림**에서는 프로젝트가 알림을 보내는 방식을 정합니다.
 
 - **알림 채널**: **알림 채널** 카드에서 프로젝트의 SMS, 전화, WhatsApp, Telegram을 켜거나 끕니다. 처음에는 모두 꺼져 있습니다. 프로젝트 소유자, **결제 관리자**, 또는 **Manage Billing** 권한이 있는 사람이 켭니다. 이 페이지의 **추가 설정**에는 구성원의 기본 호출 방식인 **새 구성원의 기본 연락 순서**와 **온콜 담당자의 전화**([기본 연락 순서](/docs/notifications/on-call-rules#기본-연락-순서) 참조), 온콜 전화가 음성사서함과 사람을 구분하는지 정하는 **온콜 전화의 음성사서함**([온콜 전화의 음성사서함](/docs/self-hosted/twilio-integration#온콜-전화의-음성사서함) 참조), **사용자 지정 SMTP 구성**에 있는 프로젝트 자체 메일 서버([SMTP](/docs/emails/smtp) 참조)와 프로젝트 자체 Twilio 계정([Twilio 통합](/docs/self-hosted/twilio-integration) 참조)도 있습니다. OneUptime Cloud에서는 이 메시지들의 비용을 내는 잔액도 여기 있습니다. [선불 잔액](/docs/configuration/billing#선불-잔액)을 참조하세요.
-- **알림 로그**: 프로젝트가 보낸 모든 알림. 채널마다 탭이 있습니다: **이메일**, **SMS**, **WhatsApp**, **Telegram**, **웹훅**, **호출**, **푸시**, **워크스페이스**. **웹훅** 탭은 각 주소의 스킴과 호스트만 남깁니다. 나머지는 웹훅의 시크릿입니다. 각 상태의 의미는 [알림 로그](/docs/notifications/notification-logs)를 참고하세요.
+- **알림 로그**: 프로젝트가 보낸 모든 알림. 채널마다 탭이 있습니다: **이메일**, **SMS**, **WhatsApp**, **Telegram**, **웹훅**, **전화**, **푸시**, **워크스페이스**. **웹훅** 탭은 각 주소의 스킴과 호스트만 남깁니다. 나머지는 웹훅의 시크릿입니다. 각 상태의 의미는 [알림 로그](/docs/notifications/notification-logs)를 참고하세요.
 - **모바일 앱**: iOS 및 Android 앱을 받는 곳. [앱 개요](/docs/mobile-desktop-apps/index)를 참조하세요.
 
 ## 프로젝트 삭제

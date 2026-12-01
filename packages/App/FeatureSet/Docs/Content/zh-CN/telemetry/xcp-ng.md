@@ -103,7 +103,7 @@ curl -fsSLO https://oneuptime.com/install/xcp-ng-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 XO_SCHEME=https
 XO_ADDRESS=xo.example.com
 XO_OPENMETRICS_SECRET='your-plugin-secret'
@@ -189,7 +189,7 @@ key = '/etc/ssl/xo/key.pem'
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `XO_URL` | 安装脚本 | 你在浏览器中打开 Xen Orchestra 时所用的地址，例如 `https://xo.example.com` 或 `https://10.0.0.5:8443`。安装脚本会从中得出 `XO_SCHEME` 和 `XO_ADDRESS`。 |
 | `XO_SCHEME` | 否 | `https`，默认值。`http` 仅用于实验环境：此时密钥会以未加密的形式在网络上传输。 |
 | `XO_ADDRESS` | 是 | Xen Orchestra 的 `host` 或 `host:port`，不带协议。 |

@@ -11,6 +11,7 @@ import {
   test,
 } from "@jest/globals";
 import MonitorUtil from "../../../Utils/Monitors/Monitor";
+import ProbeResponseBatcher from "../../../Utils/Monitors/ProbeResponseBatcher";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
@@ -84,6 +85,11 @@ let fetchSpy = jest.spyOn(API, "fetch");
 let debugSpy = jest.spyOn(logger, "debug");
 
 beforeEach(() => {
+  ProbeResponseBatcher.resetForTesting();
+  ProbeResponseBatcher.configure({
+    flushIntervalMs: 0,
+    maxRetries: 0,
+  });
   stepSpy = jest
     .spyOn(MonitorUtil, "probeMonitorStep")
     .mockImplementation(
@@ -92,11 +98,14 @@ beforeEach(() => {
       },
     );
   fetchSpy = jest.spyOn(API, "fetch").mockResolvedValue({ data: {} } as never);
+  // Enable debug level so MonitorUtil exercises its step-logging path here.
+  jest.spyOn(logger, "isLevelEnabled").mockReturnValue(true);
   debugSpy = jest.spyOn(logger, "debug").mockImplementation(() => {});
   jest.spyOn(logger, "error").mockImplementation(() => {});
 });
 
 afterEach(() => {
+  ProbeResponseBatcher.resetForTesting();
   jest.restoreAllMocks();
 });
 
@@ -113,17 +122,19 @@ describe("periodic monitor response lifetime", () => {
         fetchSpy.mock.calls[index]![0];
       expect(request.method).toBe(HTTPMethod.POST);
       expect(request.url.toString()).toBe(
-        "https://oneuptime.example.com/probe-ingest/probe/response/ingest",
+        "https://oneuptime.example.com/probe-ingest/probe/response/ingest-batch",
       );
       expect(request.data).toMatchObject({
         probeKey: "test-probe-key",
         probeId: "11111111-2222-3333-4444-555555555555",
-        probeMonitorResponse: {
-          monitorId: monitor.id,
-          monitorStepId:
-            monitor.monitorSteps!.data!.monitorStepsInstanceArray[index]!.id,
-          responseBody: "response body",
-        },
+        probeMonitorResponses: [
+          {
+            monitorId: monitor.id,
+            monitorStepId:
+              monitor.monitorSteps!.data!.monitorStepsInstanceArray[index]!.id,
+            responseBody: "response body",
+          },
+        ],
       });
       expect(request.options?.timeout).toBe(45000);
       expect(request.options?.onRequestComplete).toEqual(expect.any(Function));
@@ -219,14 +230,16 @@ describe("periodic monitor response lifetime", () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(fetchSpy.mock.calls[0]![0].data).toMatchObject({
-      probeMonitorResponse: {
-        monitorId: monitor.id,
-        isOnline: false,
-        failureCause: "check failed",
-      },
+      probeMonitorResponses: [
+        {
+          monitorId: monitor.id,
+          isOnline: false,
+          failureCause: "check failed",
+        },
+      ],
     });
     expect(fetchSpy.mock.calls[1]![0].data).toMatchObject({
-      probeMonitorResponse: { isOnline: true },
+      probeMonitorResponses: [{ isOnline: true }],
     });
     expect(logger.error).toHaveBeenCalledWith(expect.any(Error));
   });
@@ -260,7 +273,11 @@ describe("periodic monitor response lifetime", () => {
     );
   });
 
-  test("a large batch of multi-step checks returns only completion signals", async () => {
+  test("a large batch of multi-step checks batches HTTP ingests and returns only completion signals", async () => {
+    ProbeResponseBatcher.configure({
+      batchSize: 50,
+      flushIntervalMs: 10,
+    });
     const monitorCount: number = 100;
     const stepsPerMonitor: number = 4;
     stepSpy.mockImplementation(async (data: ProbeStepInput) => {
@@ -278,11 +295,26 @@ describe("periodic monitor response lifetime", () => {
 
     /*
      * Completed promises must not keep 400 bodies alive in the worker's
-     * pending batch while a different check waits for its deadline.
+     * pending batch while a different check waits for its deadline, and
+     * ProbeResponseBatcher coalesces concurrent results into far fewer HTTP
+     * ingest-batch calls.
      */
     expect(completions).toEqual(Array.from({ length: monitorCount }));
-    expect(fetchSpy).toHaveBeenCalledTimes(monitorCount * stepsPerMonitor);
     expect(stepSpy).toHaveBeenCalledTimes(monitorCount * stepsPerMonitor);
+    expect(fetchSpy.mock.calls.length).toBeLessThan(
+      monitorCount * stepsPerMonitor,
+    );
+
+    const totalResponsesReported: number = fetchSpy.mock.calls.reduce(
+      (sum: number, call: Parameters<typeof API.fetch>) => {
+        const responses: unknown = (call[0].data as Record<string, unknown>)[
+          "probeMonitorResponses"
+        ];
+        return sum + (Array.isArray(responses) ? responses.length : 0);
+      },
+      0,
+    );
+    expect(totalResponsesReported).toBe(monitorCount * stepsPerMonitor);
   });
 
   /*

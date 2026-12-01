@@ -37,11 +37,13 @@
 
 | 類別 | 範本 |
 | --- | --- |
-| 監控與 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監控與 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件應變 | Incident Dashboard, Alert Dashboard |
 | 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **推薦** 包含 Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard 和 Metrics Dashboard。範本只是起點，而不是連動：儀表板建立後，你可以隨意修改。之後範本不會再更新它。
+
+每個基礎設施範本都會透過其變數的 [資源類型](/docs/dashboards/variables#telemetry-attribute) 只顯示自己那一類資源：在沒有 swarm 的專案中，Docker Swarm Dashboard 會保持空白並說明這一點，而不是顯示其他所有內容的容器和日誌。
 
 ## 編輯與儲存
 
@@ -78,7 +80,7 @@ flowchart TB
 
 ### 設定顯示內容
 
-設定對話方塊會在設定上方顯示小工具的 **Live Preview** ，預覽會跟著你的每一次修改更新。選擇小工具讀取的內容（指標查詢、篩選器、文字）和外觀，然後點選 **完成** 。
+設定對話方塊會在設定上方顯示小工具的 **Live Preview** ，預覽會跟著你的每一次修改更新。選擇小工具讀取的內容（指標查詢、篩選器、文字）和外觀，然後點選 **套用** 以保留變更，或點選 **取消** 以放棄對該小工具的編輯。
 
 ### 擺到定位
 

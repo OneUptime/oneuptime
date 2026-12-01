@@ -433,9 +433,10 @@ function setupIngestMocks(data: {
   const bulkUpsert: jest.SpyInstance = jest
     .spyOn(VMwareResourceService, "bulkUpsert")
     .mockResolvedValue(undefined);
+  // The judged swap rates it wrote: none, unless a test says otherwise.
   const bulkUpdateLatestMetrics: jest.SpyInstance = jest
     .spyOn(VMwareResourceService, "bulkUpdateLatestMetrics")
-    .mockResolvedValue(undefined);
+    .mockResolvedValue([]);
   const updateLastSeen: jest.SpyInstance = jest
     .spyOn(VMwareVCenterService, "updateLastSeen")
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -665,6 +666,9 @@ describe("VMware snapshot ingest — full vcenter receiver collection", () => {
       cpuReadinessPercent: null,
       memoryBalloonedBytes: null,
       memorySwappedBytes: null,
+      // The vcenter receiver sends no swap rate: ingest works them out.
+      memorySwapOutBytesPerSecond: null,
+      memorySwapInBytesPerSecond: null,
       hostCount: null,
       effectiveHostCount: null,
       poweredOnHostCount: null,

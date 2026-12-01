@@ -214,6 +214,11 @@ describe("the category row's colours", () => {
      * the gray that can be read, gray-500 (gray-400 was 2.5:1 on white).
      */
     expect(tokens).toEqual([
+      "focus-visible:ring-indigo-500",
+      "text-indigo-600",
+      "text-gray-400",
+      "hover:bg-gray-100",
+      "hover:text-gray-700",
       "bg-yellow-50",
       "text-yellow-800",
       "ring-yellow-200",

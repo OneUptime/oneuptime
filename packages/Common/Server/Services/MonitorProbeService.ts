@@ -2,6 +2,7 @@ import ObjectID from "../../Types/ObjectID";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
+import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import ProjectReferencesService, {
   ProjectReferenceWrite,
@@ -48,6 +49,19 @@ import ClaimedMonitor, {
  * statement never locks a probe's whole fleet.
  */
 export const MAX_MONITOR_PROBES_PER_CLAIM: number = 5000;
+
+// Lightweight non-TOAST monitor columns selected under FOR NO KEY UPDATE OF mp (#11746).
+export const CLAIMABLE_MONITOR_COLUMNS: ReadonlyArray<string> = [
+  `m."_id" AS "monitorId"`,
+  `m."projectId" AS "monitorProjectId"`,
+  `m."monitorType"`,
+];
+
+export const CLAIMED_MONITOR_COLUMNS: ReadonlyArray<string> = [
+  `c."monitorId"`,
+  `c."monitorProjectId"`,
+  `c."monitorType"`,
+];
 
 // A row the claim's statement answers with.
 interface ClaimedMonitorProbeRow extends ClaimedMonitorRow {
@@ -405,11 +419,18 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     const known: KnownSchedules =
       this.schedules.knownSchedules(fallbackNextPing);
 
+    /*
+     * Claim only lightweight scalar columns under FOR NO KEY UPDATE OF mp SKIP
+     * LOCKED (fetching TOASTed m."monitorSteps" in a separate lock-free read
+     * below so row locks are never held across TOAST detoasting), and short-
+     * circuit the expensive "flags" CTE whenever the claim filled the full
+     * requested batch ((SELECT count(*) FROM "claimable") < $3) (#11746).
+     */
     const claimQuery: string = `
         WITH "claimable" AS (
           SELECT mp."_id", mp."nextPingAt" AS "dueAt",
             mp."lastPingAt" AS "lastHandedOutAt", m."monitoringInterval",
-            ${ClaimedMonitor.COLUMNS.join(", ")}
+            ${CLAIMABLE_MONITOR_COLUMNS.join(", ")}
           FROM "MonitorProbe" mp
           INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
           INNER JOIN "Project" p ON mp."projectId" = p."_id"
@@ -436,50 +457,53 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
           RETURNING mp."_id", c."dueAt", c."lastHandedOutAt",
             c."monitoringInterval",
             (s."nextPingAt" IS NOT NULL) AS "scheduled",
-            ${ClaimedMonitor.COLUMNS_OF_CLAIMED.join(", ")}
+            ${CLAIMED_MONITOR_COLUMNS.join(", ")}
         ),
         "flags" AS (
           SELECT (
-            EXISTS (
-              SELECT 1
-              FROM (
-                SELECT mp."monitorId", mp."projectId", mp."deletedAt"
+            (SELECT count(*) FROM "claimable") < $3
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM (
+                  SELECT mp."monitorId", mp."projectId", mp."deletedAt"
+                  FROM "MonitorProbe" mp
+                  WHERE mp."probeId" = $1
+                    AND mp."isEnabled" = true
+                    AND mp."nextPingAt" <= $2
+                    AND mp."nextPingAt" < COALESCE(
+                      (SELECT min("dueAt") FROM "claimable"),
+                      $2 + INTERVAL '1 millisecond'
+                    )
+                  ORDER BY mp."nextPingAt" ASC
+                  LIMIT $8
+                ) mp
+                LEFT JOIN LATERAL (
+                  SELECT * FROM "Monitor" m
+                  WHERE m."_id" = mp."monitorId"
+                  LIMIT 1
+                ) m ON true
+                LEFT JOIN LATERAL (
+                  SELECT * FROM "Project" p
+                  WHERE p."_id" = mp."projectId"
+                  LIMIT 1
+                ) p ON true
+                WHERE (
+                  ${Service.getProbeableSql("$4")}
+                ) IS NOT TRUE
+              )
+              OR EXISTS (
+                SELECT 1
                 FROM "MonitorProbe" mp
                 WHERE mp."probeId" = $1
                   AND mp."isEnabled" = true
-                  AND mp."nextPingAt" <= $2
-                  AND mp."nextPingAt" < COALESCE(
-                    (SELECT min("dueAt") FROM "claimable"),
-                    $2 + INTERVAL '1 millisecond'
-                  )
-                ORDER BY mp."nextPingAt" ASC
-                LIMIT $8
-              ) mp
-              LEFT JOIN LATERAL (
-                SELECT * FROM "Monitor" m
-                WHERE m."_id" = mp."monitorId"
-                LIMIT 1
-              ) m ON true
-              LEFT JOIN LATERAL (
-                SELECT * FROM "Project" p
-                WHERE p."_id" = mp."projectId"
-                LIMIT 1
-              ) p ON true
-              WHERE (
-                ${Service.getProbeableSql("$4")}
-              ) IS NOT TRUE
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM "MonitorProbe" mp
-              WHERE mp."probeId" = $1
-                AND mp."isEnabled" = true
-                AND mp."nextPingAt" IS NULL
+                  AND mp."nextPingAt" IS NULL
+              )
             )
           ) AS "steppedOver"
         )
         SELECT c."_id", c."dueAt", c."monitoringInterval", c."scheduled",
-          ${ClaimedMonitor.COLUMNS_OF_CLAIMED.join(", ")},
+          ${CLAIMED_MONITOR_COLUMNS.join(", ")},
           f."steppedOver"
         FROM "flags" f
         LEFT JOIN "claimed" c ON true
@@ -492,12 +516,13 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
      * [rows, rowCount] instead. One row with no _id when nothing was
      * claimed, for the flag.
      */
+    const claimLimitValue: number = Service.claimLimit(data.limit);
     const answer: unknown = await this.getRepository().manager.query(
       claimQuery,
       [
         data.probeId.toString(),
         currentDate,
-        Service.claimLimit(data.limit),
+        claimLimitValue,
         SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
         known.intervals,
         known.nextPingAts,
@@ -514,6 +539,13 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
         return Boolean(row._id);
       },
     );
+
+    /*
+     * Fetch TOASTed m."monitorSteps" in a separate lock-free read after the
+     * claim UPDATE has committed and released FOR NO KEY UPDATE locks on
+     * MonitorProbe (#11746).
+     */
+    await this.attachMonitorStepsToClaimedRows(claimed);
 
     await this.scheduleNewIntervals({
       claimed: claimed,
@@ -533,11 +565,11 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       }),
     });
 
-    const steppedOver: boolean = rows.some(
-      (row: ClaimedMonitorProbeRow): boolean => {
+    const steppedOver: boolean =
+      claimed.length < claimLimitValue &&
+      rows.some((row: ClaimedMonitorProbeRow): boolean => {
         return row.steppedOver === true;
-      },
-    );
+      });
 
     if (steppedOver) {
       /*
@@ -562,6 +594,65 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
         monitor: ClaimedMonitor.fromRow(row),
       };
     });
+  }
+
+  /*
+   * Lock-free batched fetch of TOASTed m."monitorSteps" for claimed monitors
+   * after the FOR NO KEY UPDATE claim statement has already committed (#11746).
+   */
+  private async attachMonitorStepsToClaimedRows(
+    claimed: Array<ClaimedMonitorProbeRow>,
+  ): Promise<void> {
+    const monitorIdsNeedingSteps: Array<string> = Array.from(
+      new Set(
+        claimed
+          .filter((row: ClaimedMonitorProbeRow): boolean => {
+            return Boolean(row.monitorId) && row.monitorSteps === undefined;
+          })
+          .map((row: ClaimedMonitorProbeRow): string => {
+            return row.monitorId!;
+          }),
+      ),
+    );
+
+    if (monitorIdsNeedingSteps.length === 0) {
+      return;
+    }
+
+    const answer: unknown = await this.getRepository().manager.query(
+      `SELECT m."_id" AS "monitorId", m."monitorSteps" FROM "Monitor" m WHERE m."_id" = ANY($1::uuid[])`,
+      [monitorIdsNeedingSteps],
+    );
+
+    if (!Array.isArray(answer)) {
+      return;
+    }
+
+    const stepsByMonitorId: Map<string, unknown> = new Map<string, unknown>();
+
+    for (const row of answer as Array<{
+      monitorId?: string | null;
+      monitorSteps?: unknown;
+    }>) {
+      if (row.monitorId) {
+        stepsByMonitorId.set(
+          String(row.monitorId).toLowerCase(),
+          row.monitorSteps,
+        );
+      }
+    }
+
+    for (const row of claimed) {
+      if (row.monitorId && row.monitorSteps === undefined) {
+        const steps: unknown = stepsByMonitorId.get(
+          row.monitorId.toLowerCase(),
+        );
+
+        if (steps !== undefined) {
+          row.monitorSteps = steps;
+        }
+      }
+    }
   }
 
   /*
@@ -1369,10 +1460,168 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     );
   }
 
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<MonitorProbe>,
+  ): Promise<OnUpdate<MonitorProbe>> {
+    await super.onBeforeUpdate(updateBy);
+
+    const updateData: Record<string, unknown> =
+      updateBy.data as unknown as Record<string, unknown>;
+
+    const updatesProbe: boolean =
+      updateData["probe"] !== undefined || updateData["probeId"] !== undefined;
+
+    if (!updatesProbe) {
+      return { updateBy, carryForward: null };
+    }
+
+    const newProbeId: ObjectID | null = RelationIdUtil.readConsistent(
+      updateData,
+      ["probeId", "probe"],
+      "Probe",
+    );
+
+    if (!newProbeId) {
+      throw new BadDataException("Probe is required.");
+    }
+
+    const existingRows: Array<MonitorProbe> =
+      await this.findRowsAndHoldUpdateToThem(updateBy, {
+        _id: true,
+        monitorId: true,
+        probeId: true,
+        projectId: true,
+      });
+
+    const attachableByProject: Map<string, boolean> = new Map();
+    const monitorsTargetingNewProbe: Set<string> = new Set();
+    const changedRowIds: Array<ObjectID> = [];
+    const changedMonitorIds: Array<ObjectID> = [];
+    const seenMonitorIds: Set<string> = new Set();
+
+    for (const row of existingRows) {
+      if (!row.id) {
+        continue;
+      }
+
+      if (row.probeId?.toString() === newProbeId.toString()) {
+        continue;
+      }
+
+      if (row.projectId) {
+        const projectKey: string = row.projectId.toString();
+        let isAttachable: boolean | undefined =
+          attachableByProject.get(projectKey);
+
+        if (isAttachable === undefined) {
+          isAttachable = await ProbeService.isProbeAttachableToProject({
+            probeId: newProbeId,
+            projectId: row.projectId,
+          });
+          attachableByProject.set(projectKey, isAttachable);
+        }
+
+        if (!isAttachable) {
+          throw new BadDataException(
+            "Probe not found or it does not belong to this project.",
+          );
+        }
+      }
+
+      if (row.monitorId) {
+        const monitorKey: string = row.monitorId.toString();
+
+        if (monitorsTargetingNewProbe.has(monitorKey)) {
+          throw new BadDataException("Probe is already added to this monitor.");
+        }
+
+        monitorsTargetingNewProbe.add(monitorKey);
+
+        const existingConflict: MonitorProbe | null = await this.findOneBy({
+          query: {
+            monitorId: row.monitorId,
+            probeId: newProbeId,
+            _id: QueryHelper.notEquals(row.id),
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        if (existingConflict) {
+          throw new BadDataException("Probe is already added to this monitor.");
+        }
+
+        if (!seenMonitorIds.has(monitorKey)) {
+          seenMonitorIds.add(monitorKey);
+          changedMonitorIds.push(row.monitorId);
+        }
+      }
+
+      changedRowIds.push(row.id);
+    }
+
+    return {
+      updateBy,
+      carryForward: {
+        probeChangedRowIds: changedRowIds,
+        probeChangedMonitorIds: changedMonitorIds,
+      },
+    };
+  }
+
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<MonitorProbe>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<MonitorProbe>> {
+    const probeChangedRowIds: Array<ObjectID> =
+      (onUpdate.carryForward?.probeChangedRowIds as Array<ObjectID>) || [];
+    const probeChangedMonitorIds: Array<ObjectID> =
+      (onUpdate.carryForward?.probeChangedMonitorIds as Array<ObjectID>) || [];
+
+    const updatedIdSet: Set<string> = new Set(
+      updatedItemIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
+    const actuallyChangedRowIds: Array<ObjectID> = probeChangedRowIds.filter(
+      (id: ObjectID): boolean => {
+        return updatedIdSet.has(id.toString());
+      },
+    );
+
+    /*
+     * When a row is reassigned to a different probe, clear the old probe's
+     * cached log and schedule an immediate check on the new probe using a
+     * root update (those columns are ServerOwned.Always).
+     */
+    if (actuallyChangedRowIds.length > 0) {
+      const now: Date = OneUptimeDate.getCurrentDate();
+
+      try {
+        for (const rowId of actuallyChangedRowIds) {
+          await this.updateOneById({
+            id: rowId,
+            data: {
+              lastMonitoringLog: {} as any,
+              lastPingAt: now,
+              nextPingAt: now,
+            },
+            props: {
+              isRoot: true,
+              ignoreHooks: true,
+            },
+          });
+        }
+      } catch (err) {
+        logger.error(err);
+      }
+    }
+
     /*
      * Switched back on: due now, as it would be had it never been set aside
      * (setAsideUnprobeable) before it was switched off. Its own try, like
@@ -1388,7 +1637,14 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       }
     }
 
-    // if isEnabled is updated, refresh the status of the affected monitors.
+    // Refresh the status of every monitor whose probe assignment or enabled flag changed.
+    const monitorIdsToRefresh: Array<ObjectID> = [...probeChangedMonitorIds];
+    const seenMonitorIds: Set<string> = new Set(
+      probeChangedMonitorIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
     if (onUpdate.updateBy.data.isEnabled !== undefined) {
       const monitorProbes: Array<MonitorProbe> = await this.findBy({
         query: {
@@ -1405,19 +1661,29 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       });
 
       for (const monitorProbe of monitorProbes) {
-        if (!monitorProbe.monitorId) {
-          continue;
+        if (
+          monitorProbe.monitorId &&
+          !seenMonitorIds.has(monitorProbe.monitorId.toString())
+        ) {
+          seenMonitorIds.add(monitorProbe.monitorId.toString());
+          monitorIdsToRefresh.push(monitorProbe.monitorId);
         }
-
-        /*
-         * Refresh only the monitor whose probe row changed. Do NOT call
-         * refreshProbeStatus(probeId) here: a global/shared probe can be
-         * attached to thousands of monitors, and refreshing all of them on a
-         * single enable/disable toggle storms the database and 500s the
-         * request (the row itself is already saved by this point).
-         */
-        await this.refreshMonitorStatusSafely(monitorProbe.monitorId);
       }
+    }
+
+    for (const monitorId of monitorIdsToRefresh) {
+      /*
+       * Refresh only the monitor whose probe row changed. Do NOT call
+       * refreshProbeStatus(probeId) here: a global/shared probe can be
+       * attached to thousands of monitors, and refreshing all of them on a
+       * single edit storms the database and 500s the request (the row itself
+       * is already saved by this point).
+       */
+      await this.refreshMonitorStatusSafely(monitorId);
+    }
+
+    if (probeChangedMonitorIds.length > 0) {
+      await MonitorTieOnProbeChange.followProbesOf(probeChangedMonitorIds);
     }
 
     return onUpdate;

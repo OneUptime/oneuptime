@@ -38,6 +38,7 @@ import {
   CodeHostPullRequestState,
 } from "./CodeHostTypes";
 import * as crypto from "crypto";
+import { CODE_HOST_REPOSITORY_SELECT } from "./CodeHostRepositorySelect";
 
 /*
  * HOW OneUptime's SERVER READS A CODE REPOSITORY, WHEREVER IT IS HOSTED.
@@ -64,30 +65,11 @@ import * as crypto from "crypto";
  * installation id nor a token is every reader's to see.
  */
 
-// What a repository reader is built from: the columns every host needs.
-export const CODE_HOST_REPOSITORY_SELECT: {
-  _id: true;
-  projectId: true;
-  repositoryHostedAt: true;
-  organizationName: true;
-  repositoryName: true;
-  mainBranchName: true;
-  repositoryUrl: true;
-  gitLabProjectId: true;
-  gitHubAppInstallationId: true;
-  codeRepositoryConnectionId: true;
-} = {
-  _id: true,
-  projectId: true,
-  repositoryHostedAt: true,
-  organizationName: true,
-  repositoryName: true,
-  mainBranchName: true,
-  repositoryUrl: true,
-  gitLabProjectId: true,
-  gitHubAppInstallationId: true,
-  codeRepositoryConnectionId: true,
-};
+/*
+ * What a repository reader is built from: CodeHostRepositorySelect's,
+ * which says why it is a file of its own.
+ */
+export { CODE_HOST_REPOSITORY_SELECT };
 
 const CONNECTION_SELECT: {
   _id: true;

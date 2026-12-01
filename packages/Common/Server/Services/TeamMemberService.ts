@@ -12,6 +12,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import ModelPermission from "../Types/Database/Permissions/Index";
+import OwnedScopePermission from "../Types/Database/Permissions/OwnedScopePermission";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import Select from "../Types/Database/Select";
 import UpdateBy from "../Types/Database/UpdateBy";
@@ -28,6 +29,7 @@ import InvitationEmailWindow, {
   InvitationEmailWindowClaim,
 } from "../Utils/TeamMember/InvitationEmailWindow";
 import InvitationSsoSignInLink from "../Utils/TeamMember/InvitationSsoSignInLink";
+import PendingInviteeProfiles from "../Utils/TeamMember/PendingInviteeProfiles";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import Exception from "../../Types/Exception/Exception";
 import AccessTokenService from "./AccessTokenService";
@@ -75,6 +77,7 @@ import ObjectID from "../../Types/ObjectID";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import ProjectCountLimit from "../Utils/Database/ProjectCountLimit";
 import PositiveNumber from "../../Types/PositiveNumber";
+import Permission from "../../Types/Permission";
 import Project from "../../Models/DatabaseModels/Project";
 import Team from "../../Models/DatabaseModels/Team";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
@@ -1988,6 +1991,76 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
     await super.onBeforeUpdate(updateBy);
 
     /*
+     * Invitee Name (#10174): trimmed and cut to the column's length on update
+     * just like on create; a blank or null value clears the column to null so
+     * callers (and Terraform) can edit or remove the pending label in place.
+     */
+    if (
+      Object.prototype.hasOwnProperty.call(updateBy.data, "inviteeName") &&
+      updateBy.data.inviteeName !== undefined
+    ) {
+      const normalizedInviteeName: string | undefined =
+        TeamMemberService.toInviteeName(updateBy.data.inviteeName);
+
+      if (normalizedInviteeName) {
+        updateBy.data.inviteeName = normalizedInviteeName;
+      } else {
+        (updateBy.data as unknown as Record<string, unknown>)["inviteeName"] =
+          null;
+      }
+
+      /*
+       * TeamMember's table-level update includes Permission.CurrentUser so
+       * invitees can accept their own invitation, which means table-level
+       * OwnedScopePermission does not narrow updates by team ownership. When a
+       * caller updating inviteeName holds only Owned-scoped grants for the
+       * column (e.g. InviteProjectTeamMembers scoped to Owned), hold the
+       * update to teams they or their owned-grant teams own.
+       */
+      const inviteeNameUpdatePermissions: Array<Permission> =
+        this.getModel().getColumnAccessControlFor("inviteeName")?.update || [];
+      const ownedGrantTeamIds: Array<ObjectID> | null =
+        OwnedScopePermission.getOwnedOnlyTeamIdsForPermissions(
+          updateBy.props,
+          inviteeNameUpdatePermissions,
+        );
+
+      if (ownedGrantTeamIds !== null) {
+        const allowedTeamIds: Set<string> = new Set<string>(
+          (
+            await OwnedScopePermission.getOwnedIds(
+              TeamMember,
+              updateBy.props,
+              ownedGrantTeamIds,
+            )
+          ).map((id: ObjectID): string => {
+            return id.toString().toLowerCase();
+          }),
+        );
+
+        const targetMemberships: Array<TeamMember> =
+          await this.findRowsAndHoldUpdateToThem(updateBy, {
+            _id: true,
+            teamId: true,
+            projectId: true,
+          });
+
+        if (
+          targetMemberships.some((membership: TeamMember): boolean => {
+            const teamIdStr: string | undefined = membership.teamId
+              ?.toString()
+              .toLowerCase();
+            return !teamIdStr || !allowedTeamIds.has(teamIdStr);
+          })
+        ) {
+          throw new NotAuthorizedException(
+            "You do not have permission to update this team member.",
+          );
+        }
+      }
+    }
+
+    /*
      * CurrentUser may set this column so an invitee can accept a pending
      * invitation. The inverse transition is not a safe way to leave: merely
      * flipping the flag bypasses the delete hook that removes notification
@@ -2128,6 +2201,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
    * here or on another server (RealtimeAccessChanges).
    */
   public forgetTeamIdsForUser(userId: ObjectID, projectId?: ObjectID): void {
+    PendingInviteeProfiles.forgetLocalCache({
+      userId: userId,
+      projectId: projectId,
+    });
+
     if (!projectId) {
       this.teamIdsForUserCache.deleteByPrefix(`${userId.toString()}:`);
       return;
@@ -2377,6 +2455,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
       });
     }
 
+    await PendingInviteeProfiles.invalidateForMembershipChange({
+      projectId: onCreate.createBy.data.projectId || createdItem.projectId,
+      userId: createdItem.userId,
+    });
+
     await this.refreshTokens(
       createdItem.userId!,
       onCreate.createBy.data.projectId!,
@@ -2553,6 +2636,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
           projectId: item.projectId!,
         });
       }
+
+      await PendingInviteeProfiles.invalidateForMembershipChange({
+        projectId: item.projectId,
+        userId: item.userId,
+      });
 
       await this.refreshTokens(item.userId!, item.projectId!);
 
@@ -3325,6 +3413,11 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
       }
 
       refreshedKeys.add(refreshKey);
+
+      await PendingInviteeProfiles.invalidateForMembershipChange({
+        projectId: item.projectId,
+        userId: item.userId,
+      });
 
       try {
         await this.refreshTokens(item.userId, item.projectId);
@@ -4252,6 +4345,7 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
           email: true,
           name: true,
           timezone: true,
+          clockFormat: true,
         } as Select<User>,
       },
 

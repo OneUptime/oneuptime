@@ -47,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-将 API 密钥和地址保存为上下文，并将其设为当前上下文。参见 [登录](/docs/cli/authentication#登录)。
+验证并将 API 密钥和地址保存为上下文，同时将其设为当前上下文。参见 [登录](/docs/cli/authentication#登录)。
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 参数或选项 | 必需 | 说明 | 默认值 |
 | --- | --- | --- | --- |
-| `<api-key>` | 是 | 你项目的 API 密钥 | |
-| `<instance-url>` | 是 | 你的 OneUptime 地址，例如 `https://oneuptime.com` | |
+| `[api-key]` | 否 | 你项目的 API 密钥（省略时将提示输入） | |
+| `[instance-url]` | 否 | 你的 OneUptime 地址，例如 `https://oneuptime.com` | |
 | `--context-name <name>` | 否 | 保存上下文所用的名称 | `default` |
+| `--api-key-stdin` | 否 | 从标准输入读取 API 密钥 | |
+| `--skip-verify` | 否 | 不向 OneUptime 验证直接保存凭据 | |
 
 ### `oneuptime context list`
 
@@ -166,16 +168,17 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-立即删除一条记录，不会询问。
+删除一条记录。在终端中会请求确认，在非交互模式下需要 `--force` 或 `-y`。
 
 ```bash
-oneuptime <resource> delete <id> [--force] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | 参数或选项 | 必需 | 说明 |
 | --- | --- | --- |
 | `<id>` | 是 | 记录的 ID |
-| `--force` | 否 | 会被接受，但不改变任何行为：`delete` 从不请求确认 |
+| `--force` | 否 | 跳过确认（非交互模式下必需） |
+| `-y, --yes` | 否 | 跳过确认（`--force` 的别名） |
 | `--workflows-run-as <value>` | 否 | 仅限自定义角色：删除角色后，以该角色身份运行的工作流改以什么身份运行，`Default` 或 `CustomRole`。工作流以其身份运行的角色，只有加上它才会被删除 |
 | `--workflows-run-as-custom-role-id <id>` | 否 | 仅限自定义角色：与 `--workflows-run-as CustomRole` 一起，给出它们改以其身份运行的另一个自定义角色 |
 
@@ -408,12 +411,51 @@ oneuptime whoami [--check]
 列出 CLI 为之提供命令的每种记录：它的命令、单数和复数名称、类型和 API 路径，以及总数。JSON 给出每种记录的 `name`、`singularName`、`pluralName`、`modelType`、`apiPath`、`operations` 和 `actions`。
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | 选项 | 必需 | 说明 | 默认值 |
 | --- | --- | --- | --- |
 | `--type <type>` | 否 | 记录用 `database`，遥测数据用 `analytics` | 两者都有 |
+| `--search <term>` | 否 | 按命令名、单复数名称或 API 路径筛选资源 | |
+
+### `oneuptime doctor`
+
+检查 CLI 凭据、服务器可达性、CLI 与服务器版本一致性、身份认证，以及在使用管理员密钥时检查 `/api/admin/health/doctor`。
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+使用面向运维的服务、严重级别、时间范围和文本搜索筛选条件查询和跟踪应用日志。
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| 选项 | 必需 | 说明 | 默认值 |
+| --- | --- | --- | --- |
+| `--service <name>` | 否 | 按服务名称或 UUID 筛选 | |
+| `--severity <level>` | 否 | 按严重级别筛选：`Trace`、`Debug`、`Information`、`Warning`、`Error` 或 `Fatal` | |
+| `--since <duration>` | 否 | 相对时长如 `15m`、`1h`、`24h`、`7d`，或 ISO 时间戳 | `1h` |
+| `--search <text>` | 否 | 筛选包含此文本的日志正文 | |
+| `--limit <n>` | 否 | 每次查询返回的最大日志条数 | `50` |
+| `-f, --follow` | 否 | 持续轮询新日志直至中断 | |
+| `--interval <seconds>` | 否 | 启用 `--follow` 时的轮询间隔（秒） | `2` |
+
+### `oneuptime completion`
+
+生成适用于 `bash`、`zsh` 或 `fish` 的 Shell 补全脚本。
+
+```bash
+oneuptime completion <shell>
+```
+
+| 参数 | 必需 | 说明 |
+| --- | --- | --- |
+| `<shell>` | 是 | 目标 Shell：`bash`、`zsh` 或 `fish` |
 
 ### `oneuptime version`
 

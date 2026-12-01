@@ -8,6 +8,7 @@ import {
   DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+  INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
   INCOMING_CALL_POLICY_OFF_MESSAGE,
 } from "Common/Types/IncomingCall/IncomingCallMessages";
 import { getIncomingCallPolicyRepeatsAllowed } from "Common/Types/IncomingCall/IncomingCallPolicyRepeat";
@@ -404,11 +405,17 @@ describe("the Incoming Call Policy page", () => {
   });
 
   it("quotes what a caller hears, word for word", () => {
-    // Between two rules: the route's own words.
+    /*
+     * Between two rules: OneUptime's own words, which the route says in the
+     * language the policy's greetings are spoken in (#11549).
+     */
     const nextEngineer: string =
       "Connecting you to the next available engineer.";
 
-    expect(incomingCallRoute).toContain(nextEngineer);
+    expect(INCOMING_CALL_NEXT_ENGINEER_MESSAGE).toBe(nextEngineer);
+    expect(incomingCallRoute).toContain(
+      "defaultMessage: INCOMING_CALL_NEXT_ENGINEER_MESSAGE",
+    );
     expect(page).toContain(`"${nextEngineer}"`);
 
     // While the policy does not answer calls: the shared words it hangs up with.
@@ -443,8 +450,9 @@ describe("the Incoming Call Policy page", () => {
         repeatPolicyIfNoOneAnswersTimes: 2,
       }),
     ).toBe(2);
+    // Its own words, or OneUptime's in their place (getSpokenMessage, #11549).
     expect(incomingCallRoute).toContain(
-      "policy.noAnswerMessage || DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE",
+      "message: policy.noAnswerMessage,\n          defaultMessage: DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,",
     );
 
     expect(page).toContain(
@@ -515,8 +523,12 @@ describe("the Incoming Call Policy page", () => {
       columnDefault(policySource, "greetingMessage"),
     );
     expect(incomingCallRoute).toContain(
-      "policy.greetingMessage || DEFAULT_INCOMING_CALL_GREETING_MESSAGE",
+      "message: policy.greetingMessage,\n        defaultMessage: DEFAULT_INCOMING_CALL_GREETING_MESSAGE,",
     );
+
+    // Its messages' language: English, which a new policy says (#11549).
+    expect(valueOf("Language")).toBe("English");
+    expect(policySource).toContain("public greetingLanguage?: string");
   });
 
   it("says an emptied message is read out in OneUptime's words, which the card shows", () => {
@@ -630,7 +642,7 @@ describe("the Incoming Call Policy page", () => {
       "- **Answer Calls**: **Answer calls to this policy's numbers** saves as soon as you flip it.",
       "Turning it off asks first, with **Stop answering calls**.",
       "- **Repeat Policy**: what happens when nobody answers after the last rule. **Edit** asks **If nobody answers after the last rule**: **End the call**, or **Ring again from the first rule** and **How many more times?**.",
-      "- **Voice Messages**: what callers hear. **Edit Messages** changes them.",
+      "- **Voice Messages**: what callers hear, and the language they are written in. **Edit Messages** changes them.",
     ]) {
       expect({ sentence, onPage: page.includes(sentence) }).toEqual({
         sentence,
@@ -786,7 +798,7 @@ describe("the Incoming Call Policy page", () => {
       'title: "Phone Numbers for Incoming Call Routing"',
     );
     expect(numbers).toContain(
-      "Only one verified phone number is allowed per project.",
+      "Manage phone numbers that receive routed incoming calls for this project. Verified Call notification phone numbers are also reused automatically, or you can save a dedicated number below.",
     );
 
     expect(page).toContain(

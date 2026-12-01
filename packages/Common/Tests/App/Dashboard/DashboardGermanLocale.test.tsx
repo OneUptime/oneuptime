@@ -67,14 +67,14 @@ const PRODUCTS_MENU_GERMAN: Array<[string, string]> = [
   ["navbar.items.securityEventsTitle", "Sicherheitsereignisse"],
   [
     "navbar.items.securityEventsDescription",
-    "SIEM-Signale, korreliert mit Ihren Observability-Daten.",
+    "Erkennen Sie Bedrohungen in Ihren Sicherheitsereignissen, bearbeiten Sie sie als Fälle und automatisieren Sie Ihre Reaktion.",
   ],
   ["navbar.items.networkTitle", "Netzwerk"],
   [
     "navbar.items.networkDescription",
     "Überwachen Sie Netzwerkgeräte per SNMP und gruppieren Sie sie nach Standorten.",
   ],
-  ["navbar.items.llmObservabilityTitle", "KI / LLM"],
+  ["navbar.items.llmObservabilityTitle", "LLM-Observability"],
 ];
 
 const SHORTCUTS_GERMAN: Array<[string, string]> = [
@@ -199,7 +199,7 @@ describe("the products menu in German", () => {
     expect(within(menu).queryByText("Security Events")).toBeNull();
     expect(
       within(menu).queryByText(
-        "SIEM signals correlated with your observability data.",
+        "Detect threats in your security events, work them as cases, and automate your response.",
       ),
     ).toBeNull();
   });

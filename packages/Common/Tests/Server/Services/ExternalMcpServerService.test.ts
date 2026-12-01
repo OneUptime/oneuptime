@@ -2,8 +2,10 @@ import ExternalMcpServerService, {
   EXTERNAL_MCP_SERVER_COUNT_STATEMENT,
   EXTERNAL_MCP_SERVER_LIMIT_MESSAGE,
   EXTERNAL_MCP_SERVER_LIMIT_NAME,
+  ExternalMcpToolReadOnlyMarkRecord,
   Service as ExternalMcpServerServiceClass,
 } from "../../../Server/Services/ExternalMcpServerService";
+import { ExternalMcpToolMarkRefusalKind } from "../../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import CreateLimit from "../../../Server/Types/Database/CreateLimit";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
@@ -497,6 +499,214 @@ describe("ExternalMcpServerService.findServersForRun", () => {
     expect(query["projectId"]).toEqual(PROJECT);
     expect(query["isEnabled"]).toBe(true);
     expect(query["_id"]).toBeDefined();
+  });
+});
+
+describe("ExternalMcpServerService.hasServersThatMayFix (#11356)", () => {
+  const FINGERPRINT_A: string = "a".repeat(64);
+  const FINGERPRINT_B: string = "b".repeat(64);
+  const FINGERPRINT_OLD: string = "c".repeat(64);
+
+  let findBy: jest.SpiedFunction<typeof ExternalMcpServerService.findBy>;
+
+  function serverWithTools(
+    id: string,
+    tools: unknown,
+    projectId: ObjectID = PROJECT,
+  ): ExternalMcpServer {
+    const server: ExternalMcpServer = new ExternalMcpServer();
+    server.id = new ObjectID(id);
+    server.projectId = projectId;
+    (server as unknown as { tools: unknown }).tools = tools;
+    return server;
+  }
+
+  beforeEach(() => {
+    findBy = jest.spyOn(ExternalMcpServerService, "findBy");
+  });
+
+  test("a server whose change tools are all marked read-only does not start a fix run", async () => {
+    const serverId: string = "6c000000-0000-4000-8000-0000000000b1";
+
+    findBy.mockResolvedValue([
+      serverWithTools(serverId, [
+        { name: "list_pods", readsOnly: true, fingerprint: FINGERPRINT_A },
+        { name: "get_logs", readsOnly: false, fingerprint: FINGERPRINT_B },
+      ]),
+    ]);
+
+    const readMarks: jest.Mock<
+      Promise<Array<ExternalMcpToolReadOnlyMarkRecord>>,
+      [ObjectID]
+    > = jest.fn(
+      async (
+        _serverId: ObjectID,
+      ): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
+        return [{ toolName: "get_logs", toolFingerprint: FINGERPRINT_B }];
+      },
+    );
+
+    expect(
+      await ExternalMcpServerService.hasServersThatMayFix({
+        projectId: PROJECT,
+        allowance: EVERY_EXTERNAL_MCP_SERVER,
+        readMarks,
+      }),
+    ).toBe(false);
+    expect(readMarks).toHaveBeenCalledTimes(1);
+    expect(readMarks.mock.calls[0]![0].toString()).toBe(serverId);
+  });
+
+  test("a lapsed mark (different stored fingerprint) still counts as a tool that may change something", async () => {
+    const serverId: string = "6c000000-0000-4000-8000-0000000000b2";
+
+    findBy.mockResolvedValue([
+      serverWithTools(serverId, [
+        { name: "get_logs", readsOnly: false, fingerprint: FINGERPRINT_B },
+      ]),
+    ]);
+
+    expect(
+      await ExternalMcpServerService.hasServersThatMayFix({
+        projectId: PROJECT,
+        allowance: EVERY_EXTERNAL_MCP_SERVER,
+        readMarks: async (): Promise<
+          Array<ExternalMcpToolReadOnlyMarkRecord>
+        > => {
+          return [{ toolName: "get_logs", toolFingerprint: FINGERPRINT_OLD }];
+        },
+      }),
+    ).toBe(true);
+  });
+
+  test("an unmarked tool alongside a marked one still starts a fix run", async () => {
+    const serverId: string = "6c000000-0000-4000-8000-0000000000b3";
+
+    findBy.mockResolvedValue([
+      serverWithTools(serverId, [
+        { name: "get_logs", readsOnly: false, fingerprint: FINGERPRINT_A },
+        { name: "inspect_pod", readsOnly: false, fingerprint: FINGERPRINT_B },
+      ]),
+    ]);
+
+    expect(
+      await ExternalMcpServerService.hasServersThatMayFix({
+        projectId: PROJECT,
+        allowance: EVERY_EXTERNAL_MCP_SERVER,
+        readMarks: async (): Promise<
+          Array<ExternalMcpToolReadOnlyMarkRecord>
+        > => {
+          return [{ toolName: "get_logs", toolFingerprint: FINGERPRINT_A }];
+        },
+      }),
+    ).toBe(true);
+  });
+
+  test("a tool the server marks as change, a refused tool, or an un-fingerprinted tool skips mark lookup and returns true", async () => {
+    const readMarks: jest.Mock<
+      Promise<Array<ExternalMcpToolReadOnlyMarkRecord>>,
+      [ObjectID]
+    > = jest.fn(
+      async (
+        _serverId: ObjectID,
+      ): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
+        return [
+          { toolName: "t1", toolFingerprint: FINGERPRINT_A },
+          { toolName: "delete_pod", toolFingerprint: FINGERPRINT_A },
+        ];
+      },
+    );
+
+    for (const tools of [
+      [
+        {
+          name: "t1",
+          readsOnly: false,
+          serverMarksAsChange: true,
+          fingerprint: FINGERPRINT_A,
+        },
+      ],
+      [
+        {
+          name: "delete_pod",
+          readsOnly: false,
+          fingerprint: FINGERPRINT_A,
+          markRefusal: {
+            kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+            word: "delete",
+          },
+        },
+      ],
+      [{ name: "t1", readsOnly: false }],
+    ]) {
+      findBy.mockResolvedValue([
+        serverWithTools("6c000000-0000-4000-8000-0000000000b4", tools),
+      ]);
+
+      expect(
+        await ExternalMcpServerService.hasServersThatMayFix({
+          projectId: PROJECT,
+          allowance: EVERY_EXTERNAL_MCP_SERVER,
+          readMarks,
+        }),
+      ).toBe(true);
+    }
+
+    expect(readMarks).not.toHaveBeenCalled();
+  });
+
+  test("a second allowed server with an unmarked tool still starts a fix run when the first is all marked read-only", async () => {
+    const markedServerId: string = "6c000000-0000-4000-8000-0000000000b5";
+    const otherServerId: string = "6c000000-0000-4000-8000-0000000000b6";
+
+    findBy.mockResolvedValue([
+      serverWithTools(markedServerId, [
+        { name: "get_logs", readsOnly: false, fingerprint: FINGERPRINT_A },
+      ]),
+      serverWithTools(otherServerId, [
+        {
+          name: "scale_deployment",
+          readsOnly: false,
+          fingerprint: FINGERPRINT_B,
+        },
+      ]),
+    ]);
+
+    expect(
+      await ExternalMcpServerService.hasServersThatMayFix({
+        projectId: PROJECT,
+        allowance: EVERY_EXTERNAL_MCP_SERVER,
+        readMarks: async (
+          serverId: ObjectID,
+        ): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
+          return serverId.toString() === markedServerId
+            ? [{ toolName: "get_logs", toolFingerprint: FINGERPRINT_A }]
+            : [];
+        },
+      }),
+    ).toBe(true);
+  });
+
+  test("if reading marks fails, treats none of the server's tools as marked rather than blocking remediation", async () => {
+    const serverId: string = "6c000000-0000-4000-8000-0000000000b7";
+
+    findBy.mockResolvedValue([
+      serverWithTools(serverId, [
+        { name: "get_logs", readsOnly: false, fingerprint: FINGERPRINT_A },
+      ]),
+    ]);
+
+    expect(
+      await ExternalMcpServerService.hasServersThatMayFix({
+        projectId: PROJECT,
+        allowance: EVERY_EXTERNAL_MCP_SERVER,
+        readMarks: async (): Promise<
+          Array<ExternalMcpToolReadOnlyMarkRecord>
+        > => {
+          throw new Error("database unavailable");
+        },
+      }),
+    ).toBe(true);
   });
 });
 

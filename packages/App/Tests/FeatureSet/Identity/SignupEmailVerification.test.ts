@@ -1268,7 +1268,10 @@ describe("POST /verify-email -- the welcome link", () => {
 
     expect(update["query"]["_id"]).toBe(NEW_USER_ID);
     expect(update["data"]["isEmailVerified"]).toBe(true);
-    expect(sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse.mock.calls[0]![4]).toEqual({
+      miscData: { email: NEW_USER_EMAIL },
+    });
   });
 
   it("does not sign anybody in -- the next step is the sign-in page", async () => {
@@ -1385,10 +1388,10 @@ describe("POST /verify-email -- a link that confirms a new address (#9821)", () 
       ]["_id"],
     ).toBe("change-token-row");
 
-    // The page is told the address changed, rather than that it was verified.
+    // The page is told the address changed, and gets the new address to prefill Sign in.
     expect(sendEntityResponse).toHaveBeenCalledTimes(1);
     expect(sendEntityResponse.mock.calls[0]![4]).toEqual({
-      miscData: { emailChanged: true },
+      miscData: { emailChanged: true, email: NEW_ADDRESS },
     });
     expect(sendErrorResponse).not.toHaveBeenCalled();
     expectNobodySignedIn();
@@ -1524,7 +1527,10 @@ describe("POST /verify-email -- a link that confirms a new address (#9821)", () 
 
     expect(userUpdateOneBy).toHaveBeenCalledTimes(1);
     expect(userFindOneById).not.toHaveBeenCalled();
-    expect(sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse.mock.calls[0]![4]).toEqual({
+      miscData: { email: NEW_USER_EMAIL },
+    });
   });
 });
 

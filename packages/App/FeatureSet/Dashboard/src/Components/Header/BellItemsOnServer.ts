@@ -23,15 +23,24 @@ export const BELL_ITEM_PRODUCTS: Readonly<Record<string, ProductKey>> = {
   oncall: ProductKey.OnCall,
   // How the person is reached when they are on duty: On-Call's setup.
   [NOTIFICATION_SETUP_NUDGE_ITEM_ID]: ProductKey.OnCall,
+  // Product-gated attention signals (#11668).
+  securityCases: ProductKey.SecurityEvents,
+  securityApprovals: ProductKey.SecurityEvents,
+  dataSecurityIssues: ProductKey.DataSecurity,
+  dataObservabilityIssues: ProductKey.DataObservability,
+  unresolvedExceptions: ProductKey.Exceptions,
+  aiInsights: ProductKey.AIInsights,
 };
 
-// The items to draw: every one but those of a product that is off.
+// The items to draw: every one except products off on the server or hidden.
 export const getBellItemsOnServer: <TItem extends { id: string }>(
   items: Array<TItem>,
   offOnServer: ServerProductsOff,
+  hiddenProducts?: ReadonlyArray<ProductKey>,
 ) => Array<TItem> = <TItem extends { id: string }>(
   items: Array<TItem>,
   offOnServer: ServerProductsOff,
+  hiddenProducts: ReadonlyArray<ProductKey> = [],
 ): Array<TItem> => {
   return items.filter((item: TItem): boolean => {
     const product: ProductKey | undefined =
@@ -39,6 +48,8 @@ export const getBellItemsOnServer: <TItem extends { id: string }>(
         ? BELL_ITEM_PRODUCTS[item.id]
         : undefined;
 
-    return !product || !offOnServer[product];
+    return (
+      !product || (!offOnServer[product] && !hiddenProducts.includes(product))
+    );
   });
 };

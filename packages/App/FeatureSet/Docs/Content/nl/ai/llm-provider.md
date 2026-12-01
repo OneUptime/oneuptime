@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Gebruik na het opslaan **Testen** bij de provider om de verbinding, de modelnaam en de basis-URL te controleren.
 
+**Redeneermodellen.** Een redeneermodel, zoals DeepSeek-R1, QwQ of een Qwen3-denkmodel, denkt na voordat het antwoordt. OneUptime laat het nadenken weg uit elk antwoord, elke samenvatting, elk postmortem en elke titel, of je server het apart stuurt (vLLM of SGLang gestart met een `--reasoning-parser`, de API van DeepSeek, Ollama) of het in de tekst laat staan: tussen `<think>`-tags, of vóór een `</think>` die het blok sluit dat het chatsjabloon van het model opende. Het nadenken wordt nooit als antwoord getoond of bewaard. De AI-logboeken bewaren alleen het antwoord, en de tokens van het nadenken tellen nog steeds mee in de tokens en kosten van de aanroep. Een model dat je provider alleen gestreamd aanbiedt, zoals QwQ op Alibaba Cloud Model Studio, heeft `{"stream": true}` nodig bij de **Extra parameters**: OneUptime leest het gestreamde antwoord in zijn geheel.
+
 ### Zelf gehoste vLLM op Kubernetes (Helm)
 
 Als je OneUptime zelf host met de Helm-chart, kun je [vLLM](https://docs.vllm.ai), een OpenAI-compatibele inferentieserver, in je cluster draaien en lokale modellen op je eigen GPU's aanbieden. Er verlaat geen data je infrastructuur.
@@ -280,7 +282,7 @@ Zie de [vLLM-handleiding van de Helm-chart](https://github.com/OneUptime/oneupti
 - **Geef providers duidelijke namen**, zoals "Production OpenAI" of "Development Ollama", zodat een teamgenoot weet welke welke is.
 - **Bewaar sleutels in het veld API-sleutel.** API-sleutels worden versleuteld opgeslagen, en alleen Projecteigenaren en Projectbeheerders lezen ze.
 - **Test na elke wijziging**, met **Testen** bij de provider.
-- **Houd in de gaten wat AI kost.** Elke aanroep staat met zijn tokens en kosten onder **Projectinstellingen → AI → AI-logboeken**.
+- **Houd in de gaten wat AI kost.** Elke aanroep staat met zijn tokens en kosten onder **Projectinstellingen → AI → AI-activiteit**. Op OneUptime Cloud worden AI-logboeken 30 dagen bewaard en daarna verwijderd; zelf gehoste installaties bewaren ze voor onbepaalde tijd.
 
 ## Problemen oplossen
 
@@ -300,6 +302,10 @@ Controleer de spelling van de modelnaam. Haal bij Ollama het model eerst op met 
 :::details Het contextvenster is te klein
 - **"…the request is larger than the model's context window"**: het verzoek paste niet in het contextvenster van het model, meestal omdat een AI-onderzoek veel bewijs heeft verzameld. Verhoog `num_ctx` bij de **Extra parameters** van de provider, of `OLLAMA_CONTEXT_LENGTH` op de Ollama-server; zie [Ollama (zelf gehost)](#ollama-zelf-gehost)
 - **"no user query found in messages"**: hetzelfde probleem, zoals Qwen het meldt. OneUptime stuurt de vraag altijd mee; Ollama heeft hem laten vallen om de rest van het verzoek te laten passen
+:::
+
+:::details Het model stopte zonder antwoord
+**"The model stopped without an answer: its reply was only its reasoning."** Een redeneermodel stopte na het nadenken, voordat het een antwoord schreef of een tool aanriep, dus er was geen antwoord om te tonen. Probeer het opnieuw, of kies een ander model voor de provider.
 :::
 
 Kom je er nog steeds niet uit? Zoek je fout op in de [GitHub-issues van OneUptime](https://github.com/OneUptime/oneuptime/issues), of neem contact op met support als je abonnement dat omvat.

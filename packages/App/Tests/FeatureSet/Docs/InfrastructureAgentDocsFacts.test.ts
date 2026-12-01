@@ -1,4 +1,5 @@
 import { DocsFence, readPage, scanMarkdown } from "./DocsContentSupport";
+import { escapeRegExp } from "./DocsTranslationChecks";
 import {
   DOCKER_DEFAULT_API_VERSION,
   DOCKER_DEFAULT_HOST_NAME,
@@ -542,7 +543,10 @@ describe("the Proxmox agent page, against the agent", () => {
     ) as YamlNode;
     const script: string = String((failover["command"] as Array<unknown>)[0]);
 
-    expect(failover["container_name"]).toBe("oneuptime-pve-api-failover");
+    // Read from .env, so a second cluster's agent names its own (#11434).
+    expect(failover["container_name"]).toBe(
+      "${PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME:-oneuptime-pve-api-failover}",
+    );
     expect(section).toContain(
       "Every 15 seconds its `oneuptime-pve-api-failover` container checks that node",
     );
@@ -1023,7 +1027,7 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
         const guide: string = textsOf(
           getKubernetesSetupGuide({
             oneuptimeUrl: URL_PLACEHOLDER,
-            apiKey: "YOUR_ONEUPTIME_API_KEY",
+            apiKey: "<YOUR_INGESTION_KEY>",
             platform: platform,
           }),
         ).join("\n");
@@ -1151,15 +1155,15 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
       expect([option, at(chartValues, option)]).toEqual([option, false]);
       rowOf(KUBERNETES_PAGE, `\`${option}\``);
     }
-    // Cost is on by default now (#9548), and the page says so under the table.
-    expect(at(chartValues, "cost.enabled")).toBe("auto");
+    // Cost is off by default for a lightweight install; the page says so under the table.
+    expect(at(chartValues, "cost.enabled")).toBe(false);
     expect(() => {
       rowOf(KUBERNETES_PAGE, "`cost.enabled`");
     }).toThrow();
     lineWith(
       KUBERNETES_PAGE,
-      "Cost observability (`cost.enabled`) is on by default instead",
-      "`--set cost.enabled=false`",
+      "Cost observability (`cost.enabled`) is off by default as well",
+      "`--set cost.enabled=auto`",
     );
     expect(at(chartValues, "kubeletstats.volumeMetrics.enabled")).toBe(true);
     lineWith(
@@ -1177,8 +1181,8 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
 
   it("gives the AI agent's image and resources as the chart does", () => {
     const template: string = chartFile("templates/ai-agent.yaml");
-    expect(at(chartValues, "aiAgent.enabled")).toBe(true);
-    expect(rowOf(KUBERNETES_PAGE, "`aiAgent.enabled`")[1]).toBe("`true`");
+    expect(at(chartValues, "aiAgent.enabled")).toBe(false);
+    expect(rowOf(KUBERNETES_PAGE, "`aiAgent.enabled`")[1]).toBe("`false`");
 
     expect(at(chartValues, "aiAgent.image.repository")).toBe(
       "oneuptime/kubernetes-ai-agent",
@@ -2262,9 +2266,27 @@ function conditionNames(answer: string): string {
   return answer.split(CONDITION_SEPARATOR).join(", ");
 }
 
-// Whether a compose file defaults the variable, in either of its two forms.
+/*
+ * Whether a compose file gives the variable a real non-empty default (ignoring
+ * empty defaults `${VAR:-}` and legacy-variable fallback chains `${VAR:-${OLD:-}}`).
+ */
+const EMPTY_FALLBACK_CHAIN: RegExp = /^\$\{[A-Z0-9_]+:?-$/;
+
 function composeDefaults(compose: string, name: string): boolean {
-  return compose.includes(`\${${name}:-`) || compose.includes(`\${${name}-`);
+  const pattern: RegExp = new RegExp(
+    `\\$\\{${escapeRegExp(name)}:?-([^}]*)\\}`,
+    "g",
+  );
+
+  for (const match of compose.matchAll(pattern)) {
+    const fallback: string = match[1]!;
+
+    if (fallback.length > 0 && !EMPTY_FALLBACK_CHAIN.test(fallback)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 describe("the agent pages' Required columns, against the compose files", () => {

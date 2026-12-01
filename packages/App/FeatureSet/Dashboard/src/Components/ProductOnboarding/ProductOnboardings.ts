@@ -207,7 +207,7 @@ export const PRODUCT_ONBOARDINGS: Record<
   },
   [ProductKey.Llm]: {
     page: PageMap.LLM,
-    name: translationKey("AI / LLM"),
+    name: translationKey("LLM Observability"),
     showcase: LLM_SHOWCASE,
     docsRoute: docs("telemetry/ai-llm-observability"),
   },
@@ -237,15 +237,15 @@ export const PRODUCT_ONBOARDINGS: Record<
   },
   [ProductKey.AIInsights]: {
     page: PageMap.AI_INSIGHTS,
-    name: translationKey("Insights"),
+    name: translationKey("AI Insights"),
     showcase: AI_INSIGHTS_SHOWCASE,
-    docsRoute: docs("ai/ai-sre"),
+    docsRoute: docs("ai/ai-sre#insights-proactive-detection"),
   },
   [ProductKey.Code]: {
     page: PageMap.CODE,
     name: translationKey("Code"),
     showcase: CODE_SHOWCASE,
-    docsRoute: docs("ai/github-app"),
+    docsRoute: docs("ai/ai-agent"),
   },
   [ProductKey.Inventory]: {
     page: PageMap.INVENTORY,
@@ -258,6 +258,7 @@ export const PRODUCT_ONBOARDINGS: Record<
     name: translationKey("Services"),
     showcase: SERVICES_SHOWCASE,
     docsRoute: docs("telemetry/services"),
+    guidedSetup: TELEMETRY_GUIDED_SETUP,
   },
   [ProductKey.Databases]: {
     page: PageMap.DATABASE_SERVERS,

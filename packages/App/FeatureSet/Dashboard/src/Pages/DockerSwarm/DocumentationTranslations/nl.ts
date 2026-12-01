@@ -29,8 +29,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabele | Verplicht | Beschrijving |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | De URL van je OneUptime-instantie (bijv. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_SERVICE_TOKEN` | Yes | The telemetry ingestion key from step 1 |":
-    "| `ONEUPTIME_SERVICE_TOKEN` | Ja | De telemetrie-ingestiesleutel uit stap 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | The telemetry ingestion key from step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | De telemetrie-ingestiesleutel uit stap 1 |",
   "| `DOCKER_SWARM_CLUSTER_NAME` | Yes | The cluster's name in OneUptime, and its join key: stamped on every signal as the `docker.swarm.cluster.name` resource attribute. Defaults to `docker-swarm` |":
     "| `DOCKER_SWARM_CLUSTER_NAME` | Ja | De naam van het cluster in OneUptime en de koppelsleutel ervan: op elk signaal gezet als het resourceattribuut `docker.swarm.cluster.name`. Standaard `docker-swarm` |",
   "| `DOCKER_SWARM_NODE_NAME` | No | This node's name, stamped on its containers' metrics and logs as `docker.swarm.node.name` — what a Docker Swarm monitor's **Node Name** filter matches. The install script sets it to the node's hostname, the name `docker node ls` shows. Empty: no node name is stamped |":
@@ -81,8 +81,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "De metrieken van elke taak dragen haar container (`container.name`, `container.image.name` en `container.runtime=docker`, dat de receiver `docker_stats` toevoegt), haar service (`docker.swarm.service.name`) en haar knooppunt (`docker.swarm.node.id`, en `docker.swarm.node.name` uit `DOCKER_SWARM_NODE_NAME`). De agent zet `docker.swarm.cluster.name` op alles en nooit `host.name`, zodat OneUptime de telemetrie aan dit swarm-cluster toeschrijft in plaats van elk knooppunt als een losse Host of Docker-host te registreren.",
   "Run the diagnostic script on the manager node. It checks the containers, that the inventory poller is on a manager, the snapshot file, the cluster name and the key — and asks OneUptime directly whether it accepts the ingestion key. A rejected key (`401` or `422`) otherwise shows only as an easy-to-miss `Exporting failed` line in the collector's logs.":
     "Draai het diagnosescript op het manager-knooppunt. Het controleert de containers, of de inventarispoller op een manager staat, het snapshotbestand, de clusternaam en de sleutel, en vraagt OneUptime rechtstreeks of het de ingestiesleutel accepteert. Een geweigerde sleutel (`401` of `422`) zie je anders alleen als een makkelijk te missen regel `Exporting failed` in de logboeken van de collector.",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
-    "Controleer anders de logboeken van de collector (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), of `ONEUPTIME_SERVICE_TOKEN` en `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` kloppen en of de manager je OneUptime-instantie kan bereiken.",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` are correct, and that the manager can reach your OneUptime instance.":
+    "Controleer anders de logboeken van de collector (`docker compose logs oneuptime-docker-swarm-agent` in `/opt/oneuptime-docker-swarm-agent`), of `ONEUPTIME_INGESTION_KEY` en `ONEUPTIME_URL` in `/opt/oneuptime-docker-swarm-agent/.env` kloppen en of de manager je OneUptime-instantie kan bereiken.",
   "Confirm the poller runs on a manager: `docker node ls` must succeed there. Then look for `failed to emit ...` lines in its logs:":
     "Controleer of de poller op een manager draait: `docker node ls` moet daar slagen. Zoek daarna naar regels `failed to emit ...` in zijn logboeken:",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in `/opt/oneuptime-docker-swarm-agent` shows it.":
@@ -100,8 +100,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Vul op verzoek de OneUptime-URL en de ingestiesleutel uit stap 1 in, en **`swarm-1`** als clusternaam, precies zo, anders worden de gegevens als een nieuw cluster geregistreerd.",
   "Replace `my-swarm` with a name for this cluster, such as `prod-swarm`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "Vervang `my-swarm` door een naam voor dit cluster, zoals `prod-swarm`. Onder die naam verschijnt het cluster in OneUptime, dus houd hem stabiel: een nieuwe naam registreert een nieuw cluster.",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Kies in stap 1 een ingestiesleutel om `<YOUR_API_KEY>` in te vullen.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Kies in stap 1 een ingestiesleutel om `<YOUR_INGESTION_KEY>` in te vullen.",
   "Add this node's name to it. The collector puts it on the node's container metrics, and a Docker Swarm monitor's **Node Name** filter matches it:":
     "Voeg er de naam van dit knooppunt aan toe. De collector zet hem op de containermetrieken van het knooppunt, en het filter **Nodenaam** van een Docker Swarm-monitor filtert erop:",
   "Then start it:": "Start hem daarna:",
@@ -119,8 +119,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**Upgraden**: de collectorimage staat vast in docker-compose.yml en zijn configuratie is een bestand ernaast, dus alleen ophalen brengt de agent niet verder. Download de drie bestanden opnieuw (de opdrachten in stap 2; pas daarna elke wijziging aan docker-compose.yml opnieuw toe) en in de map van de agent:",
   "**Uninstall** — in the agent's folder:":
     "**Verwijderen**: in de map van de agent:",
-  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_SERVICE_TOKEN` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
-    "Controleer anders de logboeken van de collector (`docker compose logs oneuptime-docker-swarm-agent` in de map van de agent), of `ONEUPTIME_SERVICE_TOKEN` en `ONEUPTIME_URL` in de `.env` naast docker-compose.yml kloppen en of de manager je OneUptime-instantie kan bereiken.",
+  "Otherwise, check the collector's logs (`docker compose logs oneuptime-docker-swarm-agent` in the agent's folder), that `ONEUPTIME_INGESTION_KEY` and `ONEUPTIME_URL` in the `.env` next to docker-compose.yml are correct, and that the manager can reach your OneUptime instance.":
+    "Controleer anders de logboeken van de collector (`docker compose logs oneuptime-docker-swarm-agent` in de map van de agent), of `ONEUPTIME_INGESTION_KEY` en `ONEUPTIME_URL` in de `.env` naast docker-compose.yml kloppen en of de manager je OneUptime-instantie kan bereiken.",
   "The cluster is marked disconnected after 15 minutes without telemetry. Make sure the collector container (`oneuptime-docker-swarm-agent`) stays running — `docker compose ps` in the agent's folder shows it.":
     "Het cluster wordt na 15 minuten zonder telemetrie als niet verbonden gemarkeerd. Zorg dat de collectorcontainer (`oneuptime-docker-swarm-agent`) blijft draaien: `docker compose ps` in de map van de agent toont hem.",
   "The daemon refuses a client newer than its own maximum, the collector exits with it, and the container restart-loops. The collector pins a version only when `DOCKER_API_VERSION` names one, and older agent files pinned `1.44`, which Docker Engine 20.10 to 24 refuse. Download the agent's files again (step 2), which leave the version empty. Then take any `DOCKER_API_VERSION=` line with a version out of the `.env` next to docker-compose.yml, or set it empty — `DOCKER_API_VERSION=` — and run `docker compose up -d` in the agent's folder, on every node the collector runs on. The collector then negotiates the version with the daemon.":

@@ -295,7 +295,7 @@ const LATENCY_BREAKDOWN_DROP = {
 /* Every variable the configs read with ${env:...}. */
 const CONFIG_ENV = [
   "ONEUPTIME_URL",
-  "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+  "ONEUPTIME_INGESTION_KEY",
   "STORAGE_ARRAY_NAME",
   "STORAGE_SYSTEM",
   "PURE_FA_ENDPOINT",
@@ -607,7 +607,7 @@ describe("agents/StorageArrayAgent collector configs", () => {
         otlphttp: {
           endpoint: "${env:ONEUPTIME_URL}/otlp",
           headers: {
-            "x-oneuptime-token": "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+            "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
           },
         },
       });
@@ -762,6 +762,8 @@ describe("agents/StorageArrayAgent/docker-compose.yml", () => {
         variable,
         known: [
           ...CONFIG_ENV,
+          // Legacy fallback alias accepted by docker-compose.yml (#11671).
+          "ONEUPTIME_TELEMETRY_INGESTION_KEY",
           ...COMPOSE_ENV,
           ...PLATFORM_COMPOSE_ENV,
           ...HARVEST_ENV,
@@ -1059,7 +1061,7 @@ describe("agents/StorageArrayAgent/install.sh", () => {
 
     for (const name of [
       "ONEUPTIME_URL",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "STORAGE_ARRAY_NAME",
       // A name someone may export, so quoted like the others.
       "STORAGE_ARRAY_AGENT_CONTAINER_NAME",

@@ -521,6 +521,7 @@ describe("the cron registration", () => {
     expect(mockCapturedCronJobs[0]!.options).toEqual({
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: expect.any(Number),
     });
   });
 });

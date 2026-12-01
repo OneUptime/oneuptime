@@ -38,8 +38,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| वेरिएबल | ज़रूरी | विवरण |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | हाँ | आपके OneUptime इंस्टेंस का URL (जैसे `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | टेलीमेट्री इंजेशन कुंजी, वही जो चरण 1 में चुनी गई |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | हाँ | टेलीमेट्री इंजेशन कुंजी, वही जो चरण 1 में चुनी गई |",
   "| `CEPH_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `ceph.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `ceph`) |":
     "| `CEPH_CLUSTER_NAME` | हाँ | OneUptime में दिखने वाला क्लस्टर पहचानकर्ता। हर मेट्रिक पर `ceph.cluster.name` रिसोर्स एट्रिब्यूट के रूप में लगाया जाता है। इसे स्थिर रखें: इसे बदलने से एक नया क्लस्टर रजिस्टर होता है (डिफ़ॉल्ट: `ceph`) |",
   "| `CEPH_MGR_ENDPOINTS` | Yes | Comma-separated `host:port` list of **all** mgr daemons, wrapped in square brackets, e.g. `[ceph-mon-1:9283,ceph-mon-2:9283]`. The install script adds the brackets for you |":
@@ -139,8 +139,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.":
     "- `CEPH_MGR_ENDPOINTS` में **हर** mgr डेमॉन की सूची दें, अल्पविराम से अलग और वर्गाकार कोष्ठकों में: कोष्ठकों के बिना कलेक्टर पूरी सूची को एक अमान्य टारगेट के रूप में पढ़ता है।",
   "Start the agent:": "एजेंट शुरू करें:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "`<YOUR_API_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "`<YOUR_INGESTION_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
   "Docker Compose also starts **`oneuptime-ceph-ai-agent`**, the OneUptime AI agent. It waits for a Ceph client of its own — see **OneUptime AI agent** under Advanced, or delete its service from `docker-compose.yml` if you do not use OneUptime AI.":
     "Docker Compose **`oneuptime-ceph-ai-agent`** भी शुरू करता है, जो OneUptime AI एजेंट है। यह अपने ख़ुद के Ceph क्लाइंट का इंतज़ार करता है; उन्नत में **OneUptime AI एजेंट** देखें, या अगर आप OneUptime AI इस्तेमाल नहीं करते तो `docker-compose.yml` से इसकी सर्विस हटा दें।",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
@@ -161,6 +161,24 @@ const TRANSLATION: SetupGuideTranslation = {
     "- यह **`ceph-1`** के लिए एजेंट इंस्टॉल करता है: `CEPH_CLUSTER_NAME` को ठीक वैसा ही रहने दें, नहीं तो डेटा एक नए क्लस्टर के रूप में रजिस्टर होगा।",
   "The cluster's identity comes from `CEPH_CLUSTER_NAME`, stamped on every metric as `ceph.cluster.name`. This cluster is **`ceph-1`**. Fix it in `.env` and apply it with `docker compose up -d` in the folder with `docker-compose.yml` — note that a new name registers a new cluster.":
     "क्लस्टर की पहचान `CEPH_CLUSTER_NAME` से आती है, जो हर मेट्रिक पर `ceph.cluster.name` के रूप में लगाई जाती है। यह क्लस्टर **`ceph-1`** है। इसे `.env` में ठीक करें और `docker-compose.yml` वाले फ़ोल्डर में `docker compose up -d` से लागू करें; ध्यान दें कि नया नाम एक नया क्लस्टर रजिस्टर करता है।",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | नहीं | कलेक्टर के कंटेनर का नाम (डिफ़ॉल्ट: `oneuptime-ceph-agent`)। उसी मशीन पर दूसरे क्लस्टर के एजेंट को अपने अलग नाम चाहिए: अगर आप इन्हें सेट नहीं करते, तो इंस्टॉल स्क्रिप्ट नए एजेंट के कंटेनरों के नाम उसके फ़ोल्डर पर रखती है, और स्क्रिप्ट फिर से चलाने पर उन्हें बनाए रखती है |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-ceph-ai-agent-cluster2` beside `oneuptime-ceph-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | नहीं | AI एजेंट के कंटेनर का नाम (डिफ़ॉल्ट: `oneuptime-ceph-ai-agent`)। अगर आप इसे सेट नहीं करते, तो इंस्टॉल स्क्रिप्ट दूसरे क्लस्टर के AI एजेंट का नाम उसके कलेक्टर के नाम पर रखती है (`oneuptime-ceph-ai-agent-cluster2`, `oneuptime-ceph-agent-cluster2` के बगल में), और स्क्रिप्ट फिर से चलाने पर उसे बनाए रखती है |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "एक एजेंट एक क्लस्टर पढ़ता है। दूसरे क्लस्टर के लिए, दूसरा एजेंट उसके अपने फ़ोल्डर में, उसके अपने कंटेनर नामों के साथ इंस्टॉल करें — दो कंटेनर एक ही नाम नहीं रख सकते:",
+  "The script names the containers after the folder, such as `oneuptime-ceph-agent-cluster2`, unless you set their variables, such as `CEPH_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "अगर आप उनके वेरिएबल सेट नहीं करते, जैसे `CEPH_AGENT_CONTAINER_NAME`, तो स्क्रिप्ट कंटेनरों के नाम फ़ोल्डर पर रखती है, जैसे `oneuptime-ceph-agent-cluster2`। स्क्रिप्ट ये नाम उस एजेंट की `.env` में सहेज लेती है, इसलिए एजेंट अपग्रेड करने के लिए उसी `INSTALL_DIR` के साथ स्क्रिप्ट फिर से चलाने पर भी नाम बने रहते हैं, और जिस एजेंट का `container_name` आपने कभी `docker-compose.yml` में बदला था, वह वही नाम रखता है।",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "हर फ़ोल्डर को अपना अलग नाम दें: Docker Compose किसी प्रोजेक्ट का नाम सिर्फ़ उसके फ़ोल्डर पर रखता है, इसलिए स्क्रिप्ट ऐसे फ़ोल्डर को अस्वीकार करती है जिसका नाम उस फ़ोल्डर जैसा हो जो पहले से कहीं और एजेंट चला रहा है। फ़ोल्डर को डायग्नोस्टिक स्क्रिप्ट को `-d` से दें।",
+  "| `CEPH_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-ceph-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AGENT_CONTAINER_NAME` | नहीं | कलेक्टर के कंटेनर का नाम (डिफ़ॉल्ट: `oneuptime-ceph-agent`)। उसी मशीन पर दूसरे क्लस्टर के एजेंट को अपना अलग नाम चाहिए |",
+  "| `CEPH_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-ceph-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `CEPH_AI_AGENT_CONTAINER_NAME` | नहीं | AI एजेंट के कंटेनर का नाम (डिफ़ॉल्ट: `oneuptime-ceph-ai-agent`)। उसी मशीन पर दूसरे क्लस्टर के एजेंट को अपना अलग नाम चाहिए |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "एक एजेंट एक क्लस्टर पढ़ता है। दूसरे क्लस्टर के लिए, दूसरा एजेंट उसके अपने फ़ोल्डर में, उसके अपने कंटेनर नामों के साथ सेट अप करें — दो कंटेनर एक ही नाम नहीं रख सकते। नाम उस एजेंट की `.env` में सेट करें:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "हर फ़ोल्डर को अपना अलग नाम दें: Docker Compose किसी प्रोजेक्ट का नाम सिर्फ़ उसके फ़ोल्डर पर रखता है, इसलिए उसी नाम का दूसरा फ़ोल्डर पहले एजेंट के कंटेनरों की जगह ले लेगा। नाम `docker-compose.yml` में न रखें, जिसे अपग्रेड बदल देता है।",
 };
 
 export default TRANSLATION;

@@ -62,8 +62,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| Variabel | Obligatorisk | Beskrivning |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | Ja | URL:en till din OneUptime-instans (t.ex. `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Telemetri-intagningsnyckeln, den som valdes i steg 1 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | Ja | Telemetri-intagningsnyckeln, den som valdes i steg 1 |",
   "| `PROXMOX_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `proxmox.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `proxmox-cluster`) |":
     "| `PROXMOX_CLUSTER_NAME` | Ja | Klustrets identifierare, som visas i OneUptime. Sätts på varje mätvärde som resursattributet `proxmox.cluster.name`. Håll den stabil: ändrar du den registreras ett nytt kluster (standard: `proxmox-cluster`) |",
   "| `PVE_HOST` | Yes | The node whose Proxmox VE API the exporter reads the cluster from and the AI agent queries, e.g. `192.168.1.10`. While its API does not answer, both use the next node in `PVE_NODES` that does |":
@@ -212,8 +212,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- Fill in the token from the previous step. `COMPOSE_PROFILES=pve-exporter` also starts the bundled prometheus-pve-exporter, which reads the API with it.":
     "- Fyll i token från föregående steg. `COMPOSE_PROFILES=pve-exporter` startar också den medföljande prometheus-pve-exporter, som läser API:t med den.",
   "Start the agent:": "Starta agenten:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_INGESTION_KEY>`.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "Agenten läser dessa från `.env`-filen bredvid `docker-compose.yml`. När du har ändrat en tillämpar du den med `docker compose up -d` i mappen med `docker-compose.yml`.",
   "Leave `COMPOSE_PROFILES` out of `.env` and point the agent at your exporter instead (`host:port`, no scheme):":
@@ -292,6 +292,32 @@ const TRANSLATION: SetupGuideTranslation = {
     "Det här klustret är **`pve-1`** i OneUptime. Är det inte Proxmox-klustrets eget namn sätter du `proxmox.cluster.name` till `pve-1` under mätvärdesserverns *Resource Attributes*, annars registrerar pushen ett nytt kluster.",
   "Needs Proxmox VE 8.3 or later. The first command adds a webhook target named `oneuptime`, which sends each notification to OneUptime as a log of this cluster and keeps the key and the cluster's name in its secrets. The second sends every notification to it. Replace `my-proxmox-cluster` with the name the cluster appears under in OneUptime: its Proxmox cluster name, or a standalone node's own name.":
     "Kräver Proxmox VE 8.3 eller senare. Det första kommandot lägger till ett webhook-mål med namnet `oneuptime`, som skickar varje avisering till OneUptime som en logg för det här klustret och sparar nyckeln och klustrets namn i sina hemligheter. Det andra skickar varje avisering dit. Ersätt `my-proxmox-cluster` med det namn klustret visas under i OneUptime: dess Proxmox-klusternamn, eller en fristående nods eget namn.",
+  "| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `PROXMOX_AGENT_CONTAINER_NAME` | Nej | Insamlarens containernamn (standard: `oneuptime-proxmox-agent`). Ett andra klusters agent på samma maskin behöver egna namn: installationsskriptet namnger en ny agents containrar efter dess mapp om du inte anger dem, och behåller dem när du kör skriptet igen |",
+  "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`). The install script names a second cluster's API failover sidecar after its collector (`oneuptime-pve-api-failover-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | Nej | API-failover-sidecarens containernamn (standard: `oneuptime-pve-api-failover`). Installationsskriptet namnger ett andra klusters API-failover-sidecar efter dess insamlare (`oneuptime-pve-api-failover-cluster2` bredvid `oneuptime-proxmox-agent-cluster2`) om du inte anger det, och behåller det när du kör skriptet igen |",
+  "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`). The install script names a second cluster's bundled exporter after its collector (`oneuptime-pve-exporter-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | Nej | Den medföljande exportörens containernamn (standard: `oneuptime-pve-exporter`). Installationsskriptet namnger ett andra klusters medföljande exportör efter dess insamlare (`oneuptime-pve-exporter-cluster2` bredvid `oneuptime-proxmox-agent-cluster2`) om du inte anger det, och behåller det när du kör skriptet igen |",
+  "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-proxmox-ai-agent-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | Nej | AI-agentens containernamn (standard: `oneuptime-proxmox-ai-agent`). Installationsskriptet namnger ett andra klusters AI-agent efter dess insamlare (`oneuptime-proxmox-ai-agent-cluster2` bredvid `oneuptime-proxmox-agent-cluster2`) om du inte anger det, och behåller det när du kör skriptet igen |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "En agent läser ett kluster. För ett andra kluster installerar du en andra agent i en egen mapp, med egna containernamn, eftersom två containrar inte kan dela ett namn:",
+  "The script names the containers after the folder, such as `oneuptime-proxmox-agent-cluster2`, unless you set their variables, such as `PROXMOX_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "Skriptet namnger containrarna efter mappen, till exempel `oneuptime-proxmox-agent-cluster2`, om du inte anger deras variabler, till exempel `PROXMOX_AGENT_CONTAINER_NAME`. Det sparar namnen i den agentens `.env`, så namnen behålls när du kör skriptet igen med samma `INSTALL_DIR` för att uppgradera agenten, och en agent vars `container_name` du en gång redigerade i `docker-compose.yml` behåller det namnet.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "Ge varje mapp ett eget namn: Docker Compose namnger ett projekt efter enbart dess mapp, så skriptet vägrar en mapp som heter som en som redan kör en agent någon annanstans. Skicka mappen till diagnosskriptet med `-d`.",
+  "| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_AGENT_CONTAINER_NAME` | Nej | Insamlarens containernamn (standard: `oneuptime-proxmox-agent`). Ett andra klusters agent på samma maskin behöver ett eget |",
+  "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | Nej | API-failover-sidecarens containernamn (standard: `oneuptime-pve-api-failover`). Ett andra klusters agent på samma maskin behöver ett eget |",
+  "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | Nej | Den medföljande exportörens containernamn (standard: `oneuptime-pve-exporter`). Ett andra klusters agent på samma maskin behöver ett eget |",
+  "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | Nej | AI-agentens containernamn (standard: `oneuptime-proxmox-ai-agent`). Ett andra klusters agent på samma maskin behöver ett eget |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "En agent läser ett kluster. För ett andra kluster sätter du upp en andra agent i en egen mapp, med egna containernamn, eftersom två containrar inte kan dela ett namn. Ange dem i den agentens `.env`:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "Ge varje mapp ett eget namn: Docker Compose namnger ett projekt efter enbart dess mapp, så en andra mapp med samma namn skulle ersätta den första agentens containrar. Håll namnen utanför `docker-compose.yml`, som en uppgradering ersätter.",
 };
 
 export default TRANSLATION;

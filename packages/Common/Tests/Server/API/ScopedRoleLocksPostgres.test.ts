@@ -16,6 +16,7 @@ import MonitorOwnerTeamService from "../../../Server/Services/MonitorOwnerTeamSe
 import MonitorOwnerUserService from "../../../Server/Services/MonitorOwnerUserService";
 import MonitorProbeService from "../../../Server/Services/MonitorProbeService";
 import MonitorService from "../../../Server/Services/MonitorService";
+import ProbeService from "../../../Server/Services/ProbeService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import UserService from "../../../Server/Services/UserService";
 import {
@@ -25,12 +26,14 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Entities from "../../../Models/DatabaseModels/Index";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorOwnerTeam from "../../../Models/DatabaseModels/MonitorOwnerTeam";
 import MonitorOwnerUser from "../../../Models/DatabaseModels/MonitorOwnerUser";
 import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
+import Probe from "../../../Models/DatabaseModels/Probe";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import Dictionary from "../../../Types/Dictionary";
@@ -206,8 +209,13 @@ const ASKED: Array<Asked> = [
   "Probe remove",
 ];
 
-// The operations a probe's own labels may decide too: the Dashboard's lock is a lower bound.
-const NAMES_OTHER_RECORDS: ReadonlyArray<Asked> = ["Probe add", "Probe remove"];
+/*
+ * The operation a probe's own labels decide too before its probe is known:
+ * adding one picks the probe in the form, so the Dashboard's lock of it is a
+ * lower bound. A probe's row names its probe, whose labels a list reads, so
+ * its remove agrees exactly (#11510).
+ */
+const NAMES_OTHER_RECORDS: ReadonlyArray<Asked> = ["Probe add"];
 
 describePostgres(
   "the Dashboard's locks of a record and its parts agree with the server, on Postgres",
@@ -325,6 +333,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     const X: Array<ObjectID> = [productionLabelId];
@@ -1047,10 +1057,13 @@ describePostgres(
       asked: Asked;
       recordLabelIds: Array<string>;
       ownership: RecordOwnershipFacts | null;
+      // The labels of the probe a probe's row names, as the list reads them.
+      probeLabelIds: Array<string> | null;
     }) => boolean = (data: {
       asked: Asked;
       recordLabelIds: Array<string>;
       ownership: RecordOwnershipFacts | null;
+      probeLabelIds: Array<string> | null;
     }): boolean => {
       const write: {
         model: BaseModel;
@@ -1081,8 +1094,29 @@ describePostgres(
           new Monitor(),
         );
 
+        /*
+         * A row of a part naming another labelled record, by both records'
+         * labels, as a list of the part weighs it once it read them - for a
+         * reader whose grants of it are limited to labels or blocked on some
+         * (RecordLabelLock's getPartRowLock).
+         */
+        const isWeighedByRow: boolean = Boolean(
+          lock &&
+            write.action !== ModelAction.Create &&
+            lock.otherRecordRelations &&
+            lock.labelIds.length > 0 &&
+            data.probeLabelIds,
+        );
+
         verdict = lock
-          ? lock.weigh(write.action, data.recordLabelIds, data.ownership)
+          ? isWeighedByRow
+            ? lock.weighRow(
+                write.action,
+                data.recordLabelIds,
+                data.probeLabelIds,
+                data.ownership,
+              )
+            : lock.weigh(write.action, data.recordLabelIds, data.ownership)
           : null;
       }
 
@@ -1146,6 +1180,25 @@ describePostgres(
 
         const disagreements: Array<string> = [];
 
+        /*
+         * The probe every monitor's probe row names, read for the reader as
+         * the probes list reads it: its labels, or nothing when they may not
+         * read it.
+         */
+        const probeLabelIds: Array<string> | null = await ProbeService.findBy({
+          query: { _id: plainProbeId },
+          select: { _id: true, labels: { _id: true } },
+          skip: 0,
+          limit: 1,
+          props: signedIn.props,
+        })
+          .then((probes: Array<Probe>): Array<string> | null => {
+            return probes[0] ? getRecordLabelIds(probes[0], "labels") : null;
+          })
+          .catch((): null => {
+            return null;
+          });
+
         for (const monitor of MONITORS) {
           const read: Monitor | undefined = signedIn.monitors.find(
             (item: Monitor): boolean => {
@@ -1190,6 +1243,7 @@ describePostgres(
               asked: asked,
               recordLabelIds: recordLabelIds,
               ownership: facts,
+              probeLabelIds: probeLabelIds,
             });
             const before: boolean = dashboardAllowedBefore({
               asked: asked,
@@ -1265,11 +1319,17 @@ describePostgres(
       }
 
       /*
-       * A probe of a monitor outside the labels: the server refuses it (the
-       * probe carries none either), and the Dashboard leaves it to the
-       * server - another probe may carry them.
+       * A probe of a monitor outside the labels: the server refuses it - the
+       * probe carries none either - and so does the Dashboard, which read
+       * the probe's labels with the row (#11510).
        */
       expect(both(`${probes} | Probe remove | Nobody's`)).toEqual({
+        server: false,
+        dashboard: false,
+      });
+
+      // Adding one picks the probe in the form: left to the server, which another probe may satisfy.
+      expect(both(`${probes} | Probe add | Nobody's`)).toEqual({
         server: false,
         dashboard: true,
       });
@@ -1306,14 +1366,15 @@ describePostgres(
       );
 
       /*
-       * Every one of them is locked now, but the probes of a grant limited
-       * to labels: a monitor's probe names a probe, which may carry the
-       * label, so the server decides those (#11510).
+       * Every one of them is locked now, but adding a probe under a grant
+       * limited to labels: the probe is picked in the form, and may carry
+       * the label, so the server decides it. A probe's remove is locked by
+       * both records' labels (#11510).
        */
       const LABEL_GRANT_PROBES: RegExp =
-        /^Viewer; probes on Production - Probe (add|remove) of /;
+        /^Viewer; probes on Production - Probe add of /;
 
-      expect(stillOffered.length).toBe(10);
+      expect(stillOffered.length).toBe(5);
       expect(
         stillOffered.every((entry: string): boolean => {
           return LABEL_GRANT_PROBES.test(entry);

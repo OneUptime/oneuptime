@@ -116,6 +116,10 @@ export default class ScrubAction {
     // The rule's compiled pattern: how a match reads (apply).
     pattern?: ScrubRegExp | null | undefined;
   }): string {
+    if (data.action === LogScrubAction.Redact) {
+      return SCRUB_REDACTED_TEXT;
+    }
+
     const replaced: string = ScrubAction.apply(data);
 
     if (
@@ -217,15 +221,51 @@ export default class ScrubAction {
    * as ASCII (#11385): ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ is jane@example.com.
    * Anything else, and a value written plainly, as it is.
    */
+  private static isPlainAsciiMatch(
+    text: string,
+    disallowPlus: boolean,
+  ): boolean {
+    for (let index: number = 0; index < text.length; index++) {
+      const code: number = text.charCodeAt(index);
+
+      if (code >= 0x80 || code === 0x25 || (disallowPlus && code === 0x2b)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   public static asItReads(match: string, patternType: string): string {
     switch (patternType) {
       case LogScrubPatternType.Email:
+        if (ScrubAction.isPlainAsciiMatch(match, false)) {
+          return match;
+        }
+
         return foldFullwidthLetters(PercentDecodedText.readableOf(match));
       case LogScrubPatternType.CreditCard:
       case LogScrubPatternType.SSN:
       case LogScrubPatternType.PhoneNumber:
+        if (ScrubAction.isPlainAsciiMatch(match, true)) {
+          return match;
+        }
+
         return foldFullwidthForms(
           foldDigits(PlusAsSpaceText.readableOf(match)),
+        );
+      /*
+       * A postal code is found in every reading a number is, its letters
+       * typed in fullwidth too (#11502): postcode=SW1A+2AA in a URL and
+       * ＳＷ１Ａ ２ＡＡ typed in fullwidth are SW1A 2AA, so they share its token.
+       */
+      case LogScrubPatternType.PostalCode:
+        if (ScrubAction.isPlainAsciiMatch(match, true)) {
+          return match;
+        }
+
+        return foldFullwidthLetters(
+          foldFullwidthForms(foldDigits(PlusAsSpaceText.readableOf(match))),
         );
       /*
        * A Custom Regex rule finds its pattern with a value's escapes read,
@@ -239,6 +279,10 @@ export default class ScrubAction {
        * the value's own (jane+news@example.com), so it is not read here.
        */
       case LogScrubPatternType.Custom:
+        if (ScrubAction.isPlainAsciiMatch(match, false)) {
+          return match;
+        }
+
         return foldFullwidthLetters(
           foldDigits(PercentDecodedText.readableOf(match)),
         );
@@ -259,7 +303,11 @@ export default class ScrubAction {
 
           if (dotIndex > atIndex) {
             // The first character whole: one beyond U+FFFF is two code units.
-            const first: string = String.fromCodePoint(address.codePointAt(0)!);
+            const firstCode: number = address.charCodeAt(0);
+            const first: string =
+              firstCode < 0xd800 || firstCode > 0xdbff
+                ? address[0]!
+                : String.fromCodePoint(address.codePointAt(0)!);
 
             return first + "***@***" + address.substring(dotIndex);
           }
@@ -317,6 +365,7 @@ export default class ScrubAction {
         return ScrubIpAddress.mask(value);
 
       case LogScrubPatternType.Custom:
+      case LogScrubPatternType.PostalCode:
         // Its first and last characters as the value reads: escapes read, digits in ASCII.
         return maskKeepingEnds(ScrubAction.asItReads(value, patternType));
 

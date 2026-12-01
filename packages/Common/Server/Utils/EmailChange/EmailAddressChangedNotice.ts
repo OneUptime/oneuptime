@@ -65,9 +65,10 @@ export interface EmailAddressChangedEvent {
   origin?: RequestOrigin | undefined;
   // When the address changed; now, when left out.
   at?: Date | undefined;
-  // The account's language and time zone, as read before the write.
+  // The account's language, time zone and clock, as read before the write.
   language?: string | null | undefined;
   timezone?: Timezone | null | undefined;
+  clockFormat?: string | null | undefined;
 }
 
 interface WrittenInLanguage {
@@ -103,6 +104,7 @@ export default class EmailAddressChangedNotice {
               origin: event.origin,
               at: event.at,
               timezone: event.timezone,
+              clockFormat: event.clockFormat,
             },
           );
 

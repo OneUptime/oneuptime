@@ -32,15 +32,14 @@ flowchart LR
 
 | بخش | صفحه‌ها | کجا بیشتر بخوانید |
 | --- | --- | --- |
-| **پایه** | **پروژه**، **محصولات**، **برچسب‌ها** | [جزئیات پروژه](#جزئیات-پروژه)، [نام‌های یکتا](#نامهای-یکتا)، [محصولات](#محصولات)، [برچسب‌ها](#برچسبها) |
-| **فضای کاری** | **Slack**، **Microsoft Teams**، **Mattermost**، **تماس‌های تصویری** | [Slack](/docs/workspace-connections/slack)، [Microsoft Teams](/docs/workspace-connections/microsoft-teams)، [Mattermost](/docs/workspace-connections/mattermost)، [تماس‌های تصویری](/docs/workspace-connections/video-calls) |
-| **تله‌متری و APM** | **کلیدهای دریافت داده**، **نگهداری داده**، **مصرف** | [کلیدهای دریافت داده](/docs/telemetry/ingestion-keys)، [نگهداری داده](/docs/telemetry/data-retention)، [مصرف تله‌متری](/docs/telemetry/usage) |
+| **پایه** | **پروژه**، **محصولات**، **برچسب‌ها**، **اتصال منابع داده** | [جزئیات پروژه](#جزئیات-پروژه)، [نام‌های یکتا](#نامهای-یکتا)، [محصولات](#محصولات)، [برچسب‌ها](#برچسبها) |
+| **فضای کاری** | **Slack**، **Microsoft Teams**، **Mattermost**، **قواعد اعلان**، **تماس‌های تصویری** | [Slack](/docs/workspace-connections/slack)، [Microsoft Teams](/docs/workspace-connections/microsoft-teams)، [Mattermost](/docs/workspace-connections/mattermost)، [تماس‌های تصویری](/docs/workspace-connections/video-calls) |
+| **تله‌متری و APM** | **کلیدهای دریافت داده**، **نگهداری داده**، **حریم خصوصی و پاک‌سازی**، **مصرف** | [کلیدهای دریافت داده](/docs/telemetry/ingestion-keys)، [نگهداری داده](/docs/telemetry/data-retention)، [فیلترهای حذف و قواعد پالایش](/docs/telemetry/drop-filters-and-scrub-rules)، [مصرف تله‌متری](/docs/telemetry/usage) |
 | **اعلان‌ها** | **کانال‌های اعلان**، **گزارش‌های اعلان**، **اپلیکیشن‌های موبایل** | [اعلان‌ها](#اعلانها) |
-| **هوش مصنوعی** | **قابلیت‌های هوش مصنوعی**، **ارائه‌دهندگان LLM**، **سرورهای MCP خارجی**، **اعتبار هوش مصنوعی**، **نتایج هوش مصنوعی**، **گزارش‌های هوش مصنوعی**، **سرور MCP** | [ارائه‌دهندگان LLM](/docs/ai/llm-provider)، [سرورهای MCP خارجی](/docs/ai/external-mcp-servers)، [سرور MCP](/docs/ai/mcp-server)، [AI SRE](/docs/ai/ai-sre#کنترلهای-هزینه) |
+| **هوش مصنوعی** | **قابلیت‌های هوش مصنوعی**، **ارائه‌دهندگان LLM**، **اعتبار هوش مصنوعی**، **سرور MCP**، **سرورهای MCP خارجی**، **نتایج هوش مصنوعی**، **فعالیت هوش مصنوعی** | [ارائه‌دهندگان LLM](/docs/ai/llm-provider)، [سرورهای MCP خارجی](/docs/ai/external-mcp-servers)، [سرور MCP](/docs/ai/mcp-server)، [AI SRE](/docs/ai/ai-sre#کنترلهای-هزینه) |
 | **پیشرفته** | **دامنه‌ها**، **کلیدهای API**، **درون‌ریزی از ابزاری دیگر** | [دامنه‌های سفارشی](/docs/status-pages/branding-and-domains#دامنههای-سفارشی)، [کلیدهای API](/docs/permissions/index#کلیدهای-api)، [انتقال از Opsgenie](/docs/moving-to-oneuptime/opsgenie) و دیگر راهنماهای انتقال |
-| **امنیت** | **SSO**، **SCIM** | [SSO](/docs/identity/sso)، [SCIM](/docs/identity/scim) |
 | **صورت‌حساب و فاکتورها** | **صورت‌حساب**، **فاکتورها** | [صورت‌حساب و مصرف](/docs/configuration/billing) |
-| **گزارش‌های ممیزی** | **گزارش‌های ممیزی**، **تنظیمات**، **خروجی** | [گزارش‌های ممیزی](/docs/configuration/audit-logs)، [خروجی گزارش ممیزی](/docs/configuration/audit-log-export) |
+| **امنیت** | **SSO**، **SCIM**، **گزارش‌های ممیزی** | [SSO](/docs/identity/sso)، [SCIM](/docs/identity/scim)، [گزارش‌های ممیزی](/docs/configuration/audit-logs)، [خروجی گزارش ممیزی](/docs/configuration/audit-log-export) |
 | **منطقه خطر** | **حذف پروژه** | [حذف پروژه](#حذف-پروژه) |
 
 **صورت‌حساب و فاکتورها** و **اعتبار هوش مصنوعی** فقط در OneUptime Cloud هستند: نصب خودمیزبان صورت‌حساب ندارد.

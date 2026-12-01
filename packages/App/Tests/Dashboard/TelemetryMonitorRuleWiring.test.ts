@@ -48,7 +48,7 @@ describe("the rule editor", () => {
     expect(source).toContain('title="Criteria"');
   });
 
-  test("the four types are the ones TelemetryAlertRule reads", () => {
+  test("the nineteen telemetry and infrastructure types are the ones TelemetryAlertRule reads", () => {
     const rule: string = fs
       .readFileSync(
         path.join(
@@ -64,7 +64,7 @@ describe("the rule editor", () => {
       .replace(/\s+/g, " ");
 
     expect(rule).toContain(
-      "public static readonly RULE_MONITOR_TYPES: ReadonlyArray<MonitorType> = [ MonitorType.Logs, MonitorType.Traces, MonitorType.Exceptions, MonitorType.Metrics, ];",
+      "public static readonly RULE_MONITOR_TYPES: ReadonlyArray<MonitorType> = [ MonitorType.Logs, MonitorType.Traces, MonitorType.Exceptions, MonitorType.Profiles, MonitorType.SecurityEvents, MonitorType.Llm, ...MonitorTypeHelper.getMetricBackedMonitorTypes(), ];",
     );
   });
 

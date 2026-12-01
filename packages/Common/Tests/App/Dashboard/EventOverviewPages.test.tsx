@@ -157,9 +157,13 @@ jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
     default: (props: Record<string, unknown>): ReactElement => {
       recordProps(`CardModelDetail:${props["name"] as string}`, props);
 
-      return React.createElement("div", {
-        "data-testid": `stub-card-${props["name"] as string}`,
-      });
+      return React.createElement(
+        "div",
+        {
+          "data-testid": `stub-card-${props["name"] as string}`,
+        },
+        props["children"] as ReactNode,
+      );
     },
   };
 });
@@ -230,6 +234,21 @@ jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/MonitorSummarySnapshotCard",
   () => {
     return stubModule("MonitorSummary");
+  },
+);
+/*
+ * A form submission's follow-up, which reads its own route
+ * (FormFollowUpRecordCard.test.tsx draws it): nothing on these records.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FollowUp/FormFollowUpRecordCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
   },
 );
 jest.mock(
@@ -676,16 +695,10 @@ const INCIDENT_CASE: PageCase = {
     "Incident Number",
     "Incident ID",
   ],
-  leftColumnOrder: [
-    "stub-WhatHappened",
-    "stub-InvestigationPanel",
-    "stub-MonitorSummary",
-    "stub-SeriesResource",
-    "stub-Runbooks",
-    "stub-Feed",
-  ],
+  leftColumnOrder: ["stub-WhatHappened", "stub-Feed"],
   rightColumnOrder: [
     "stub-card-Affected Resources",
+    "stub-SeriesResource",
     "stub-VideoCall",
     "stub-card-Incident Details",
     "stub-Measurements",
@@ -762,16 +775,10 @@ const ALERT_CASE: PageCase = {
     "Alert Number",
     "Alert ID",
   ],
-  leftColumnOrder: [
-    "stub-WhatHappened",
-    "stub-InvestigationPanel",
-    "stub-MonitorSummary",
-    "stub-SeriesResource",
-    "stub-Runbooks",
-    "stub-Feed",
-  ],
+  leftColumnOrder: ["stub-WhatHappened", "stub-Feed"],
   rightColumnOrder: [
     "stub-card-Affected Resources",
+    "stub-SeriesResource",
     "stub-VideoCall",
     "stub-card-Alert Details",
     "stub-Measurements",

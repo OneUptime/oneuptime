@@ -16,6 +16,18 @@
 
 export type TimeoutOverflowMode = "break" | "throw";
 
+export type QueryGuardrailTier =
+  | "interactive"
+  | "suggestion"
+  | "export"
+  | "background";
+
+export interface QueryGuardrailLimits {
+  maxBytesToRead: number;
+  maxRowsToRead: number;
+  maxResultRows: number;
+}
+
 // 3 GiB.
 export const DEFAULT_MAX_MEMORY_USAGE_IN_BYTES: number = 3221225472;
 
@@ -24,6 +36,168 @@ export const DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY_IN_BYTES: number = 16106
 
 // 1.5 GiB.
 export const DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT_IN_BYTES: number = 1610612736;
+
+/*
+ * Tiered read guardrails (overrideable via environment variables).
+ * Interactive tier: 10 GiB read, 500M rows scanned, 100k result rows.
+ */
+export const DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ_IN_BYTES: number =
+  10 * 1024 * 1024 * 1024;
+export const DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ: number = 500_000_000;
+export const DEFAULT_INTERACTIVE_MAX_RESULT_ROWS: number = 100_000;
+
+// Suggestion tier: 2 GiB read, 1M rows scanned, 1k result rows.
+export const DEFAULT_SUGGESTION_MAX_BYTES_TO_READ_IN_BYTES: number =
+  2 * 1024 * 1024 * 1024;
+export const DEFAULT_SUGGESTION_MAX_ROWS_TO_READ: number = 1_000_000;
+export const DEFAULT_SUGGESTION_MAX_RESULT_ROWS: number = 1_000;
+
+// Export tier: 20 GiB read, 1B rows scanned, 100k result rows.
+export const DEFAULT_EXPORT_MAX_BYTES_TO_READ_IN_BYTES: number =
+  20 * 1024 * 1024 * 1024;
+export const DEFAULT_EXPORT_MAX_ROWS_TO_READ: number = 1_000_000_000;
+export const DEFAULT_EXPORT_MAX_RESULT_ROWS: number = 100_000;
+
+// Background tier: 50 GiB read, 2B rows scanned, 500k result rows.
+export const DEFAULT_BACKGROUND_MAX_BYTES_TO_READ_IN_BYTES: number =
+  50 * 1024 * 1024 * 1024;
+export const DEFAULT_BACKGROUND_MAX_ROWS_TO_READ: number = 2_000_000_000;
+export const DEFAULT_BACKGROUND_MAX_RESULT_ROWS: number = 500_000;
+
+function readPositiveIntEnv(
+  envKey: string,
+  fallback: number | undefined,
+): number | undefined {
+  const raw: string = (process.env[envKey] || "").trim();
+  if (!raw) {
+    return fallback;
+  }
+  const parsed: number = parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function getGuardrailTierLimits(
+  tier: QueryGuardrailTier,
+): QueryGuardrailLimits {
+  switch (tier) {
+    case "interactive":
+      return {
+        maxBytesToRead:
+          readPositiveIntEnv(
+            "CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ",
+            DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ_IN_BYTES,
+          ) || DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ_IN_BYTES,
+        maxRowsToRead:
+          readPositiveIntEnv(
+            "CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ",
+            DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ,
+          ) || DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ,
+        maxResultRows:
+          readPositiveIntEnv(
+            "CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS",
+            DEFAULT_INTERACTIVE_MAX_RESULT_ROWS,
+          ) || DEFAULT_INTERACTIVE_MAX_RESULT_ROWS,
+      };
+    case "suggestion":
+      return {
+        maxBytesToRead:
+          readPositiveIntEnv(
+            "CLICKHOUSE_SUGGESTION_MAX_BYTES_TO_READ",
+            DEFAULT_SUGGESTION_MAX_BYTES_TO_READ_IN_BYTES,
+          ) || DEFAULT_SUGGESTION_MAX_BYTES_TO_READ_IN_BYTES,
+        maxRowsToRead:
+          readPositiveIntEnv(
+            "CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ",
+            DEFAULT_SUGGESTION_MAX_ROWS_TO_READ,
+          ) || DEFAULT_SUGGESTION_MAX_ROWS_TO_READ,
+        maxResultRows:
+          readPositiveIntEnv(
+            "CLICKHOUSE_SUGGESTION_MAX_RESULT_ROWS",
+            DEFAULT_SUGGESTION_MAX_RESULT_ROWS,
+          ) || DEFAULT_SUGGESTION_MAX_RESULT_ROWS,
+      };
+    case "export":
+      return {
+        maxBytesToRead:
+          readPositiveIntEnv(
+            "CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ",
+            DEFAULT_EXPORT_MAX_BYTES_TO_READ_IN_BYTES,
+          ) || DEFAULT_EXPORT_MAX_BYTES_TO_READ_IN_BYTES,
+        maxRowsToRead:
+          readPositiveIntEnv(
+            "CLICKHOUSE_EXPORT_MAX_ROWS_TO_READ",
+            DEFAULT_EXPORT_MAX_ROWS_TO_READ,
+          ) || DEFAULT_EXPORT_MAX_ROWS_TO_READ,
+        maxResultRows:
+          readPositiveIntEnv(
+            "CLICKHOUSE_EXPORT_MAX_RESULT_ROWS",
+            DEFAULT_EXPORT_MAX_RESULT_ROWS,
+          ) || DEFAULT_EXPORT_MAX_RESULT_ROWS,
+      };
+    case "background":
+      return {
+        maxBytesToRead:
+          readPositiveIntEnv(
+            "CLICKHOUSE_BACKGROUND_MAX_BYTES_TO_READ",
+            DEFAULT_BACKGROUND_MAX_BYTES_TO_READ_IN_BYTES,
+          ) || DEFAULT_BACKGROUND_MAX_BYTES_TO_READ_IN_BYTES,
+        maxRowsToRead:
+          readPositiveIntEnv(
+            "CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ",
+            DEFAULT_BACKGROUND_MAX_ROWS_TO_READ,
+          ) || DEFAULT_BACKGROUND_MAX_ROWS_TO_READ,
+        maxResultRows:
+          readPositiveIntEnv(
+            "CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS",
+            DEFAULT_BACKGROUND_MAX_RESULT_ROWS,
+          ) || DEFAULT_BACKGROUND_MAX_RESULT_ROWS,
+      };
+  }
+}
+
+/*
+ * Optional global read-query guardrail ceilings configured via environment
+ * variables (CLICKHOUSE_READ_MAX_BYTES_TO_READ / _MAX_ROWS_TO_READ /
+ * _MAX_RESULT_ROWS). Returned as ClickHouse HTTP setting strings so
+ * AnalyticsDatabaseService.getReadSettings can attach them as a safety floor
+ * on every non-migration read when an operator opts in.
+ */
+export function getGlobalReadGuardrailSettings():
+  | Record<string, string>
+  | undefined {
+  const maxBytesToRead: number | undefined = readPositiveIntEnv(
+    "CLICKHOUSE_READ_MAX_BYTES_TO_READ",
+    undefined,
+  );
+  const maxRowsToRead: number | undefined = readPositiveIntEnv(
+    "CLICKHOUSE_READ_MAX_ROWS_TO_READ",
+    undefined,
+  );
+  const maxResultRows: number | undefined = readPositiveIntEnv(
+    "CLICKHOUSE_READ_MAX_RESULT_ROWS",
+    undefined,
+  );
+
+  if (
+    maxBytesToRead === undefined &&
+    maxRowsToRead === undefined &&
+    maxResultRows === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(maxBytesToRead !== undefined
+      ? { max_bytes_to_read: String(maxBytesToRead) }
+      : {}),
+    ...(maxRowsToRead !== undefined
+      ? { max_rows_to_read: String(maxRowsToRead) }
+      : {}),
+    ...(maxResultRows !== undefined
+      ? { max_result_rows: String(maxResultRows) }
+      : {}),
+  };
+}
 
 /*
  * Scan-side memory bound for wide-window aggregations.
@@ -140,6 +314,37 @@ export interface QuerySettingsOptions {
    */
   boundScanMemory?: boolean | undefined;
   /**
+   * Optional guardrail tier that supplies configurable defaults for
+   * max_bytes_to_read, max_rows_to_read and max_result_rows. Explicit
+   * per-call values override the tier defaults; 0 explicitly disables a
+   * tier's limit for that setting.
+   */
+  tier?: QueryGuardrailTier | undefined;
+  /**
+   * Hard cap on uncompressed bytes ClickHouse may read for this query
+   * (max_bytes_to_read). Positive integer; 0 or undefined omits the setting
+   * unless supplied by `tier`.
+   */
+  maxBytesToRead?: number | undefined;
+  /**
+   * Hard cap on rows ClickHouse may read for this query (max_rows_to_read).
+   * Positive integer; 0 or undefined omits the setting unless supplied by
+   * `tier`.
+   */
+  maxRowsToRead?: number | undefined;
+  /**
+   * Hard cap on rows ClickHouse may return for this query (max_result_rows).
+   * Positive integer; 0 or undefined omits the setting unless supplied by
+   * `tier`.
+   */
+  maxResultRows?: number | undefined;
+  /**
+   * What ClickHouse does when max_rows_to_read or max_bytes_to_read fires
+   * ('throw' fails the query; 'break' stops reading and returns rows scanned
+   * so far). Omitted from the clause when undefined.
+   */
+  readOverflowMode?: TimeoutOverflowMode | undefined;
+  /**
    * Site-specific passthrough settings (e.g. optimize_use_projections,
    * optimize_aggregation_in_order, max_threads). Keys and values are
    * emitted verbatim — string values are single-quoted.
@@ -186,6 +391,51 @@ export function getQuerySettings(options?: QuerySettingsOptions): string {
       `preferred_block_size_bytes = ${AGGREGATION_SCAN_PREFERRED_BLOCK_SIZE_IN_BYTES}`,
     );
     parts.push(`max_threads = ${AGGREGATION_SCAN_MAX_THREADS}`);
+  }
+
+  const tierLimits: QueryGuardrailLimits | undefined = options?.tier
+    ? getGuardrailTierLimits(options.tier)
+    : undefined;
+
+  const maxBytesToRead: number | undefined =
+    options?.maxBytesToRead !== undefined
+      ? options.maxBytesToRead
+      : tierLimits?.maxBytesToRead;
+  const maxRowsToRead: number | undefined =
+    options?.maxRowsToRead !== undefined
+      ? options.maxRowsToRead
+      : tierLimits?.maxRowsToRead;
+  const maxResultRows: number | undefined =
+    options?.maxResultRows !== undefined
+      ? options.maxResultRows
+      : tierLimits?.maxResultRows;
+
+  if (
+    maxBytesToRead !== undefined &&
+    Number.isFinite(maxBytesToRead) &&
+    maxBytesToRead > 0
+  ) {
+    parts.push(`max_bytes_to_read = ${Math.floor(maxBytesToRead)}`);
+  }
+
+  if (
+    maxRowsToRead !== undefined &&
+    Number.isFinite(maxRowsToRead) &&
+    maxRowsToRead > 0
+  ) {
+    parts.push(`max_rows_to_read = ${Math.floor(maxRowsToRead)}`);
+  }
+
+  if (
+    maxResultRows !== undefined &&
+    Number.isFinite(maxResultRows) &&
+    maxResultRows > 0
+  ) {
+    parts.push(`max_result_rows = ${Math.floor(maxResultRows)}`);
+  }
+
+  if (options?.readOverflowMode !== undefined) {
+    parts.push(`read_overflow_mode = '${options.readOverflowMode}'`);
   }
 
   if (options?.additionalSettings) {

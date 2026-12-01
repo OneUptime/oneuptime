@@ -13,6 +13,8 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { SummaryFact, SummaryFacts, SummaryView } from "./SummaryFacts";
 import ProbeMessageLine from "./ProbeMessageLine";
+import AgentVersion from "../../../Components/AgentVersion/AgentVersion";
+import { AgentKind } from "../../../Components/AgentVersion/AgentKind";
 
 export interface ComponentProps {
   serverMonitorResponse: ServerMonitorResponse;
@@ -191,6 +193,17 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
               : undefined
           }
         />
+        {Boolean(props.serverMonitorResponse?.agentVersion) && (
+          <SummaryFact
+            title="Agent Version"
+            value={
+              <AgentVersion
+                kind={AgentKind.InfrastructureAgent}
+                version={props.serverMonitorResponse.agentVersion}
+              />
+            }
+          />
+        )}
         {props.serverMonitorResponse.failureCause ? (
           <SummaryFact
             isWide={true}

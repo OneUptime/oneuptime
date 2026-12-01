@@ -10,6 +10,7 @@ import { openDocumentationLink } from "../../Utils/DocsLinkEvents";
 import { ButtonStyleType } from "../Button/Button";
 import Card, {
   CardButtonSchema,
+  CardVariant,
   ComponentProps as CardProps,
 } from "../Card/Card";
 import CardMoreMenu from "../Card/CardMoreMenu";
@@ -18,13 +19,20 @@ import {
   useIsCardSection,
 } from "../Card/CardSurface";
 import MoreMenuItem from "../MoreMenu/MoreMenuItem";
+import DetailField from "../Detail/Field";
 import { FormType, ModelFormOnBeforeUpdate } from "../Forms/ModelForm";
+import FormField from "../Forms/Types/Field";
 import Fields from "../Forms/Types/Fields";
 import { FormStep } from "../Forms/Types/FormStep";
 import { ModalWidth } from "../Modal/Modal";
 import ModelFormModal from "../ModelFormModal/ModelFormModal";
 import { announceModelHeaderChanged } from "../Page/ModelHeaderEvents";
+import InlineEditableField, {
+  isFieldEligibleForInlineEdit,
+} from "./InlineEditableField";
 import ModelDetail, { ComponentProps as ModeDetailProps } from "./ModelDetail";
+import User from "../../Utils/User";
+import { HeldPermissions } from "../../../Types/HeldPermissions";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
@@ -122,6 +130,20 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    * page that names them itself (ModelForm ruleCriteriaSubject).
    */
   ruleCriteriaSubject?: RuleCriteriaSubject | undefined;
+  /*
+   * Card framing: "card" (default bordered card box) or "section" (lightweight
+   * hairline divider without a heavy outer card box, for grouping multiple
+   * detail sections cleanly on settings pages).
+   */
+  variant?: CardVariant | undefined;
+  /*
+   * Opt-in inline click-to-edit on eligible scalar/text/dropdown fields in the
+   * detail view (with inline Save / Cancel and Toast feedback), keeping the
+   * full Edit modal available in the header as a fallback.
+   */
+  enableInlineEdit?: boolean | undefined;
+  // Optional extra content drawn inside the card under the detail fields.
+  children?: ReactElement | undefined;
 }
 
 /*
@@ -156,7 +178,13 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const isCardSection: boolean = useIsCardSection();
+  const cardVariant: CardVariant | undefined =
+    props.variant ?? props.cardProps.variant;
+  const isSectionLayout: boolean = isCardSection || cardVariant === "section";
   const [showModel, setShowModal] = useState<boolean>(false);
+  const [inlineEditingFieldKey, setInlineEditingFieldKey] = useState<
+    string | null
+  >(null);
   const [item, setItem] = useState<TBaseModel | null>(null);
   const model: TBaseModel = new props.modelDetailProps.modelType();
 
@@ -424,19 +452,185 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
     translator.language,
   ]);
 
+  const notifySaved: (savedItem: TBaseModel) => void = (
+    savedItem: TBaseModel,
+  ): void => {
+    // Read the record again, so the card shows what was just saved.
+    readAgain();
+
+    /*
+     * The change saved and the card read again: without a word, the person
+     * could not tell a save from a Cancel (#9120).
+     */
+    if (!props.hideSaveToast) {
+      Toast.success(translator.translateText(CHANGES_SAVED) || CHANGES_SAVED);
+    }
+
+    /*
+     * And so does the record's page header. A save can rename the record,
+     * change its labels or the field its page is headed with (a user's email),
+     * and the layout's ModelPage - "Team - Platform", "Project - Acme" - reads
+     * its header once and kept the old name until a reload. Keyed on this
+     * record, so no other header reads again.
+     */
+    if (editedModelId) {
+      announceModelHeaderChanged({
+        modelType: props.modelDetailProps.modelType,
+        modelId: editedModelId,
+      });
+    }
+
+    if (props.onSaveSuccess) {
+      props.onSaveSuccess(savedItem);
+    }
+  };
+
+  const inlineEditableFormFieldsByKey: Map<
+    string,
+    FormField<TBaseModel>
+  > = useMemo(() => {
+    const map: Map<string, FormField<TBaseModel>> = new Map();
+
+    if (
+      !props.enableInlineEdit ||
+      !props.isEditable ||
+      !props.formFields ||
+      !editedModelId
+    ) {
+      return map;
+    }
+
+    if (!getUpdateGate().isAllowed) {
+      return map;
+    }
+
+    const heldPermissions: HeldPermissions =
+      PermissionGate.getHeldPermissions();
+    const hasSnapshot: boolean = PermissionGate.hasPermissionSnapshot({
+      held: heldPermissions,
+    });
+
+    for (const formField of props.formFields) {
+      const key: string | undefined = formField.field
+        ? Object.keys(formField.field)[0]
+        : undefined;
+
+      if (!key || map.has(key) || !isFieldEligibleForInlineEdit(formField)) {
+        continue;
+      }
+
+      const canUpdateField: boolean =
+        Boolean(formField.showEvenIfPermissionDoesNotExist) ||
+        User.isMasterAdmin() ||
+        PermissionGate.holdsColumnPermission(model, key, "update", {
+          held: heldPermissions,
+        });
+
+      if (!canUpdateField) {
+        continue;
+      }
+
+      // Write-only columns cannot be prefilled safely inline.
+      if (
+        hasSnapshot &&
+        model.hasColumn(key) &&
+        !PermissionGate.canReadColumn(model, key, { held: heldPermissions })
+      ) {
+        continue;
+      }
+
+      map.set(key, formField);
+    }
+
+    return map;
+  }, [
+    props.enableInlineEdit,
+    props.isEditable,
+    props.formFields,
+    editedModelId?.toString(),
+    privateRecordOptions,
+    props.editLock?.isAllowed,
+    props.refresher,
+  ]);
+
+  const renderInlineEditableFieldValue:
+    | ((
+        detailField: DetailField<TBaseModel>,
+        renderedValue: ReactElement,
+      ) => ReactElement)
+    | undefined =
+    props.enableInlineEdit &&
+    item &&
+    editedModelId &&
+    inlineEditableFormFieldsByKey.size > 0
+      ? (
+          detailField: DetailField<TBaseModel>,
+          renderedValue: ReactElement,
+        ): ReactElement => {
+          if (!detailField.key || detailField.inlineEdit === false) {
+            return renderedValue;
+          }
+
+          if (detailField.getElement && detailField.inlineEdit !== true) {
+            return renderedValue;
+          }
+
+          const fieldKey: string = String(detailField.key);
+          const matchingFormField: FormField<TBaseModel> | undefined =
+            inlineEditableFormFieldsByKey.get(fieldKey);
+
+          if (!matchingFormField) {
+            return renderedValue;
+          }
+
+          return (
+            <InlineEditableField<TBaseModel>
+              fieldKey={fieldKey}
+              fieldTitle={
+                detailField.title || matchingFormField.title || fieldKey
+              }
+              formField={matchingFormField}
+              item={item}
+              modelType={props.modelDetailProps.modelType}
+              modelId={editedModelId}
+              modelAPI={props.modelAPI}
+              createOrUpdateApiUrl={props.createOrUpdateApiUrl}
+              renderedValue={renderedValue}
+              isEditing={inlineEditingFieldKey === fieldKey}
+              onStartEdit={() => {
+                if (
+                  onBeforeEditRef.current &&
+                  onBeforeEditRef.current() === false
+                ) {
+                  return;
+                }
+                setInlineEditingFieldKey(fieldKey);
+              }}
+              onCancelEdit={() => {
+                setInlineEditingFieldKey(null);
+              }}
+              onSaved={(updatedModel: TBaseModel) => {
+                setInlineEditingFieldKey(null);
+                notifySaved(updatedModel);
+              }}
+            />
+          );
+        }
+      : undefined;
+
   return (
     <>
-      <Card {...props.cardProps} buttons={cardButtons}>
+      <Card {...props.cardProps} variant={cardVariant} buttons={cardButtons}>
         {/*
          * On a page the fields sit under a rule across the card, apart from
-         * its header. In a section of a card (CardSections) a rule across
-         * the card is the divider between two sections, so one here would
-         * read as the start of a section with no title: the fields follow
+         * its header. In a section of a card (CardSections or variant="section")
+         * a rule across it is the divider between two sections, so one here
+         * would read as the start of a section with no title: the fields follow
          * the header as they do in a card without one.
          */}
         <div
           className={
-            isCardSection
+            isSectionLayout
               ? CARD_MODEL_DETAIL_SECTION_BODY_CLASS_NAME
               : CARD_MODEL_DETAIL_BODY_CLASS_NAME
           }
@@ -447,6 +641,7 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
             // After the spread: a page's refresher adds to it, never replaces it.
             refresher={readAgainCount}
             modelAPI={props.modelAPI}
+            renderFieldValue={renderInlineEditableFieldValue}
             onItemLoaded={(item: TBaseModel) => {
               setItem(item);
               if (props.modelDetailProps.onItemLoaded) {
@@ -454,6 +649,7 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
               }
             }}
           />
+          {props.children}
         </div>
       </Card>
 
@@ -476,37 +672,7 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
           onBeforeUpdate={props.onBeforeUpdate}
           onSuccess={(savedItem: TBaseModel) => {
             setShowModal(false);
-            // Read the record again, so the card shows what was just saved.
-            readAgain();
-
-            /*
-             * The dialog closed and the card read again: without a word, the
-             * person could not tell a save from a Cancel (#9120).
-             */
-            if (!props.hideSaveToast) {
-              Toast.success(
-                translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
-              );
-            }
-
-            /*
-             * And so does the record's page header. A save can rename the
-             * record, change its labels or the field its page is headed
-             * with (a user's email), and the layout's ModelPage - "Team -
-             * Platform", "Project - Acme" - reads its header once and kept
-             * the old name until a reload. Keyed on this record, so no other
-             * header reads again.
-             */
-            if (editedModelId) {
-              announceModelHeaderChanged({
-                modelType: props.modelDetailProps.modelType,
-                modelId: editedModelId,
-              });
-            }
-
-            if (props.onSaveSuccess) {
-              props.onSaveSuccess(savedItem);
-            }
+            notifySaved(savedItem);
           }}
           name={props.name}
           modelType={props.modelDetailProps.modelType}

@@ -579,6 +579,7 @@ describe("getErrorReader: the page's reader", () => {
     expect(importsOf("UI/Utils/ErrorInSentence.ts")).toEqual(
       [
         "../../Types/Billing/PlanRequiredRefusal",
+        "../../Types/Billing/ProjectBillingRefusals",
         "../../Types/CloudConnection/AwsRoleExternalIdRefusal",
         "../../Types/DataObservability/DataCheckRefusals",
         "../../Types/Database/UniqueName",

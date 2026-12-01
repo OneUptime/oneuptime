@@ -99,7 +99,7 @@ Hvis du vil bruke felt inne i forespørselsteksten — `{{requestBody.status}}` 
 | `application/cloudevents+json` eller en annen `+json`-type | Den tolkede JSON-en: slik leverer Azure Event Grid CloudEvents. |
 | Alt annet, eller ingen | En tom tekst (`{}`), så ingen henvisning til `requestBody` løses opp, og en mal skriver den ordrett. |
 
-Tekster på opptil 50 MB godtas; en større avvises med en `413`. Ikke komprimer teksten med `Content-Encoding: gzip`: da lagres den ikke som JSON, og stier inn i den blir ikke løst opp.
+Tekster på opptil 50 MB godtas; en større avvises med en `413`. Tekster komprimert med `Content-Encoding: gzip` dekomprimeres (opptil 50 MB) og leses etter innholdstypen sin, på samme måte som ukomprimerte tekster.
 
 ### Send et heartbeat
 
@@ -200,7 +200,7 @@ Prosjekteiere og Prosjektadministratorer administrerer hemmelighetene og brytere
 :::steps
 ### Opprett en hemmelighet
 
-Gå til **Monitorer → Innstillinger → Hemmeligheter for innkommende forespørsler** og opprett en hemmelighet. Gi den et navn, så genererer OneUptime verdien; kopier den fra listen.
+Gå til **Monitorer → Innstillinger → Innkommende webhook-hemmeligheter** og opprett en hemmelighet. Gi den et navn, så genererer OneUptime verdien; kopier den fra listen.
 
 ### Send den fra alle avsendere
 

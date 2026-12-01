@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import PushNotificationLevelControl from "../PushNotificationLevelControl";
 import PushRepeatControl from "../PushRepeatControl";
 import LeaveWithoutSavingQuestion from "../../UnsavedChanges/LeaveWithoutSavingQuestion";
@@ -161,6 +162,11 @@ export interface ComponentProps {
    * says once why and who can fix it.
    */
   channelsNotSentNow?: ReadonlyArray<OnCallPageChannel> | undefined;
+  /*
+   * True when editing the project's Default Ladder for New Members (#9473),
+   * whose steps are channels rather than a member's own addresses/numbers.
+   */
+  isDefaultLadder?: boolean | undefined;
 }
 
 const getStepsSignature: (steps: ReadonlyArray<PagingLadderStep>) => string = (
@@ -895,6 +901,7 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
     <div data-testid="paging-ladder">
       <Card
         title={props.title}
+        titleGlossaryTerm={GlossaryTerm.HowToReachMe}
         description={props.description}
         buttons={headerButtons.length > 0 ? headerButtons : undefined}
       >
@@ -914,6 +921,7 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
               ],
               channelsNotSentNow,
             )}
+            isDefaultLadder={props.isDefaultLadder}
           />
 
           {draft.length === 0 ? empty : steps}

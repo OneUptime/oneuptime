@@ -188,34 +188,6 @@ function installPaletteFixture(counted) {
     return new Response("{}", { status: 404 });
   };
 
-  API.post = async (options) => {
-    const url = options.url.toString();
-    counted.requests.push(`POST ${url}`);
-
-    if (url.endsWith("/team-member/search-members")) {
-      const text = String((options.data && options.data.text) || "")
-        .trim()
-        .toLowerCase();
-      counted.memberSearches.push(text);
-
-      return new HTTPResponse(
-        200,
-        {
-          members: PROJECT_PEOPLE.filter((person) => {
-            return (
-              person.name.toLowerCase().includes(text) ||
-              person.email.toLowerCase().includes(text)
-            );
-          }),
-        },
-        {},
-      );
-    }
-
-    // Product events and anything else: taken, with nothing to say.
-    return new HTTPResponse(200, {}, {});
-  };
-
   /*
    * Who is searching, as the permission snapshot says: a Project Admin may
    * create everything Search offers and see the project's people; a reader
@@ -302,6 +274,53 @@ export function installHeaderFixture() {
   ModelAPI.getList = async (options) => {
     counted.requests.push(`list ${options.modelType.name}`);
     return { data: [], count: 0, skip: 0, limit: 0 };
+  };
+  API.post = async (options) => {
+    const url = options.url.toString();
+    counted.requests.push(`POST ${url}`);
+
+    if (url.endsWith("/dashboard/header-counts")) {
+      return new HTTPResponse(
+        200,
+        {
+          incidentsCount: 2,
+          alertsCount: 3,
+          alertEpisodesCount: 0,
+          incidentEpisodesCount: 0,
+          invitationsCount: 0,
+          securityCasesCount: 0,
+          securityApprovalsCount: 0,
+          dataSecurityIssuesCount: 0,
+          dataObservabilityIssuesCount: 0,
+          unresolvedExceptionsCount: 0,
+          aiInsightsCount: 0,
+        },
+        {},
+      );
+    }
+
+    if (mountsPalette && url.endsWith("/team-member/search-members")) {
+      const text = String((options.data && options.data.text) || "")
+        .trim()
+        .toLowerCase();
+      counted.memberSearches.push(text);
+
+      return new HTTPResponse(
+        200,
+        {
+          members: PROJECT_PEOPLE.filter((person) => {
+            return (
+              person.name.toLowerCase().includes(text) ||
+              person.email.toLowerCase().includes(text)
+            );
+          }),
+        },
+        {},
+      );
+    }
+
+    // Product events and anything else: taken, with nothing to say.
+    return new HTTPResponse(200, {}, {});
   };
   API.get = async (options) => {
     counted.requests.push(`GET ${options.url.toString()}`);

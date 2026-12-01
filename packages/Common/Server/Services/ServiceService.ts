@@ -13,18 +13,22 @@ import ServiceOwnerRuleEngineService from "./ServiceOwnerRuleEngineService";
 import { Blue500, Gray500, Green500, Yellow500 } from "../../Types/BrandColors";
 import { pickRandomDistinctColor } from "../../Utils/DistinctColor";
 import BadDataException from "../../Types/Exception/BadDataException";
+import ValueTakenException from "../../Types/Exception/ValueTakenException";
 import ObjectID from "../../Types/ObjectID";
 import OneUptimeDate from "../../Types/Date";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import Model from "../../Models/DatabaseModels/Service";
 import Label from "../../Models/DatabaseModels/Label";
 import Project from "../../Models/DatabaseModels/Project";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import SingleFlight from "../Utils/SingleFlight";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import { ARCHIVED_RESOURCE_HINT } from "../Utils/Telemetry/DiscoveredResourceCreate";
 import DiscoveredResourceUpdate, {
   MatchColumn,
   matchedOnName,
 } from "../Utils/Telemetry/DiscoveredResourceUpdate";
+import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
 import logger, { LogAttributes } from "../Utils/Logger";
 import crypto from "crypto";
@@ -53,38 +57,228 @@ const LABELS_APPLIED_CACHE_NAMESPACE: string = "service-labels-applied";
 const LABELS_APPLIED_CACHE_TTL_SECONDS: number = 60;
 
 /*
- * A service is matched to its telemetry by its name (service.name),
- * so a rename is held to the rules a new service is: no spaces around
- * it, never blank, and never another service's name
- * (DiscoveredResourceUpdate).
+ * Display name uniqueness stays enforced per project; telemetry matching uses
+ * the decoupled `telemetryServiceName` column (falling back to `name` only
+ * for legacy rows whose `telemetryServiceName` is still NULL, #11677).
  */
-const SERVICE_MATCH_COLUMN: MatchColumn = matchedOnName({
+const SERVICE_NAME_COLUMN: MatchColumn = matchedOnName({
   resourceName: "service",
 });
+
+function isSameNormalizedText(a: unknown, b: string): boolean {
+  return (
+    typeof a === "string" && a.trim().toLowerCase() === b.trim().toLowerCase()
+  );
+}
 
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
   }
 
+  private async assertTelemetryServiceNameAvailable(data: {
+    projectId: ObjectID;
+    telemetryServiceName: string;
+    excludeId?: string | undefined;
+  }): Promise<void> {
+    const excludeQuery: { _id?: ReturnType<typeof QueryHelper.notEquals> } =
+      data.excludeId ? { _id: QueryHelper.notEquals(data.excludeId) } : {};
+
+    const directMatch: Model | null = await this.findOneBy({
+      query: {
+        projectId: data.projectId,
+        telemetryServiceName: QueryHelper.findWithSameText(
+          data.telemetryServiceName,
+        ),
+        ...excludeQuery,
+      },
+      select: {
+        _id: true,
+        isArchived: true,
+      },
+      sort: {
+        isArchived: SortOrder.Ascending,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const clash: Model | null =
+      directMatch ||
+      (await this.findOneBy({
+        query: {
+          projectId: data.projectId,
+          telemetryServiceName: QueryHelper.isNull(),
+          name: QueryHelper.findWithSameText(data.telemetryServiceName),
+          ...excludeQuery,
+        },
+        select: {
+          _id: true,
+          isArchived: true,
+        },
+        sort: {
+          isArchived: SortOrder.Ascending,
+        },
+        props: {
+          isRoot: true,
+        },
+      }));
+
+    if (!clash) {
+      return;
+    }
+
+    const isArchived: boolean = clash.isArchived === true;
+    const baseMessage: string = `A service with the service name "${data.telemetryServiceName}" already exists.`;
+    const refusal: string = isArchived
+      ? `${baseMessage} ${ARCHIVED_RESOURCE_HINT}`
+      : baseMessage;
+
+    throw new ValueTakenException(refusal, {
+      field: "telemetryServiceName",
+      isArchived: isArchived,
+    });
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeCreateUniqueCheck(
+    createBy: CreateBy<Model>,
+  ): Promise<void> {
+    if (createBy.props.isRoot) {
+      return;
+    }
+
+    const telemetryName: unknown = createBy.data.telemetryServiceName;
+    if (typeof telemetryName !== "string" || !telemetryName.trim()) {
+      return;
+    }
+
+    const projectId: ObjectID | undefined =
+      createBy.data.projectId || createBy.props.tenantId || undefined;
+    if (!projectId) {
+      return;
+    }
+
+    await this.assertTelemetryServiceNameAvailable({
+      projectId,
+      telemetryServiceName: telemetryName.trim(),
+    });
+  }
+
   @CaptureSpan()
   protected override async onBeforeUpdateUniqueCheck(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    if (updateBy.props.isRoot) {
+      return;
+    }
+
     await DiscoveredResourceUpdate.checkMatchColumn({
       service: this,
       updateBy,
-      matchColumn: SERVICE_MATCH_COLUMN,
+      matchColumn: SERVICE_NAME_COLUMN,
     });
+
+    const values: Record<string, unknown> = (updateBy.data ||
+      {}) as unknown as Record<string, unknown>;
+    const hasTelemetryNameWrite: boolean = Object.prototype.hasOwnProperty.call(
+      values,
+      "telemetryServiceName",
+    );
+
+    if (typeof values["telemetryServiceName"] === "string") {
+      const trimmed: string = values["telemetryServiceName"].trim();
+      values["telemetryServiceName"] = trimmed || null;
+    }
+
+    const newName: unknown = values["name"];
+
+    if (typeof newName === "string" || hasTelemetryNameWrite) {
+      const targets: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+        updateBy,
+        {
+          _id: true,
+          projectId: true,
+          name: true,
+          telemetryServiceName: true,
+        },
+      );
+
+      /*
+       * Rename safety (#11677): if a legacy service (whose
+       * `telemetryServiceName` is still unset) has its Display Name renamed
+       * without setting a new `telemetryServiceName` (including when an edit
+       * form submits the unchanged blank/null field alongside the new name),
+       * preserve its original name as `telemetryServiceName` so OpenTelemetry
+       * ingestion continues routing telemetry to this row instead of spawning
+       * a duplicate Service.
+       */
+      if (
+        typeof newName === "string" &&
+        newName.trim() &&
+        targets.length === 1
+      ) {
+        const target: Model = targets[0]!;
+        const existingName: string = (target.name || "").trim();
+        const existingTelemetryName: string = (
+          target.telemetryServiceName || ""
+        ).trim();
+        const writtenTelemetryName: string =
+          typeof values["telemetryServiceName"] === "string"
+            ? values["telemetryServiceName"].trim()
+            : "";
+
+        if (
+          existingName &&
+          !existingTelemetryName &&
+          !writtenTelemetryName &&
+          !isSameNormalizedText(existingName, newName)
+        ) {
+          values["telemetryServiceName"] = existingName;
+        }
+      }
+
+      const effectiveTelemetryName: unknown = values["telemetryServiceName"];
+
+      if (
+        typeof effectiveTelemetryName === "string" &&
+        effectiveTelemetryName.trim()
+      ) {
+        const changing: Array<Model> = targets.filter((row: Model): boolean => {
+          return !isSameNormalizedText(
+            row.telemetryServiceName,
+            effectiveTelemetryName,
+          );
+        });
+
+        if (changing.length > 0) {
+          if (targets.length > 1) {
+            throw new BadDataException(
+              "Each service needs a service name of its own.",
+            );
+          }
+
+          const target: Model = targets[0]!;
+          if (target.projectId && target._id) {
+            await this.assertTelemetryServiceNameAvailable({
+              projectId: target.projectId,
+              telemetryServiceName: effectiveTelemetryName,
+              excludeId: target._id.toString(),
+            });
+          }
+        }
+      }
+    }
   }
 
   /*
-   * The column telemetry is matched on is held to one resource each by
-   * checkMatchColumn above, in its own words: the generic check of an
-   * update leaves it out (#10318).
+   * `name` is held unique per project by the hook above with plain-language
+   * refusals; `telemetryServiceName` is nullable and checked separately above
+   * rather than through @UniqueColumnBy.
    */
   protected override getUniqueColumnsCheckedOnUpdate(): ReadonlyArray<string> {
-    return [SERVICE_MATCH_COLUMN.column];
+    return [SERVICE_NAME_COLUMN.column];
   }
 
   @CaptureSpan()
@@ -92,6 +286,25 @@ export class Service extends ProjectReferencesService<Model> {
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
+
+    if (!createBy.props.isRoot) {
+      if (typeof createBy.data.telemetryServiceName === "string") {
+        const trimmed: string = createBy.data.telemetryServiceName.trim();
+        if (trimmed) {
+          createBy.data.telemetryServiceName = trimmed;
+        } else {
+          delete createBy.data.telemetryServiceName;
+        }
+      }
+
+      if (typeof createBy.data.name === "string") {
+        createBy.data.name = createBy.data.name.trim();
+      }
+
+      if (!createBy.data.name && createBy.data.telemetryServiceName) {
+        createBy.data.name = createBy.data.telemetryServiceName;
+      }
+    }
 
     /*
      * Select a random color when the caller did not provide one. API

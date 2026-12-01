@@ -38,6 +38,8 @@ import TraceScrubRuleService from "../../Services/TraceScrubRuleService";
 import {
   SQL,
   Statement,
+  StatementParameter,
+  anyKeptOutOfPlan,
   escapeIlikePattern,
 } from "../AnalyticsDatabase/Statement";
 import logger from "../Logger";
@@ -819,12 +821,38 @@ export default class HashedAddressSearch {
   }
 
   /*
+   * An "is any of" or "is none of" list as an aggregation binds it: the
+   * values, with the hashed form of each that holds an address
+   * (withHashedForms) - kept out of ClickHouse's records whenever an address
+   * travels with its token (#11623), as a set built from a subquery, which
+   * the indexes still prune by.
+   */
+  public static listParameter(
+    values: Array<string>,
+    tokens: HashedAddressTokens | undefined,
+  ): StatementParameter {
+    const bound: Array<string> =
+      HashedAddressSearch.withHashedForms(values, tokens) || [];
+
+    return {
+      type: TableColumnType.Text,
+      value: new Includes(bound),
+      keepOutOfPlan: anyKeptOutOfPlan(bound),
+    };
+  }
+
+  /*
    * `<column> ILIKE '%text%'` as an aggregation compiles free text - or,
    * when the text holds an address the project's rules hash, the same
    * comparison of the text or its hashed form, in brackets:
    * `(<column> ILIKE '%text%' OR <column> ILIKE '%[HASHED:...]%')`. The
    * pattern is escaped so `%` and `_` match literally, as the list's is.
    * The column is one of the caller's own names, never input.
+   *
+   * The address and its token are never sent where ClickHouse writes them
+   * down together (#11623): when there is a hashed form, both patterns are
+   * kept out of the plan - hex in system.query_log, in a shard's query and
+   * in the plan lines. No index reads an ILIKE, so it costs nothing.
    */
   public static containsCondition(data: {
     column: string;
@@ -840,6 +868,7 @@ export default class HashedAddressSearch {
       texts.push(hashed);
     }
 
+    const keepOutOfPlan: boolean = anyKeptOutOfPlan(texts);
     const condition: Statement = new Statement();
 
     if (texts.length > 1) {
@@ -855,6 +884,7 @@ export default class HashedAddressSearch {
         SQL`${{
           type: TableColumnType.Text,
           value: `%${escapeIlikePattern(text)}%`,
+          keepOutOfPlan,
         }}`,
       );
     });

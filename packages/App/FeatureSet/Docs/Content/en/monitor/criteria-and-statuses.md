@@ -140,6 +140,8 @@ When no criteria that changes the status matches, a monitor that a criteria move
 
 **Judge this criteria only on certain days and times** sets the days, a **Start Time** and an **End Time**, and a **Timezone**, which starts as yours. Outside those hours the criteria is skipped as a disabled criteria is: it matches nothing, so what it opened resolves, and the evaluation log says it was outside its hours. The hours are read on that time zone's clock, so 08:00 stays 08:00 after the clocks change, and hours that end earlier than they start run into the next morning.
 
+Active hours written through the API, Terraform or the MCP server are on the days they name: each weekly window's `startTime` and `endTime` must fall on its `startDay` and `endDay` in the criteria's `activeHoursTimezone`, or the write is refused with a `400` that names the criteria and the window and gives a time on the named day to send. A day left out is filled in from its time. Upgrading OneUptime moved each stored window whose times fell on another day than it named, and on that day in no time zone, onto the day it names at the same time of day, and said so on the monitor's feed. A window a time zone could explain was left as it is judged: the criteria shows **Active hours to check** beside its hours, and its settings say what the window was saved as. Pick the days you mean, then save the monitor.
+
 ## When incidents and alerts open and close
 
 A criteria that declares incidents opens one when it matches. Once the monitor recovers, the incident closes on its own if the criteria says so.
@@ -180,9 +182,14 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | **Private** | Why it is private: a privacy rule, or the criteria. A private incident shows on no status page and tells no subscriber, and only its owners, the Project Owners and the Project Admins can see it. |
 | **Label Rules** | The label rules whose labels change which on-call rules page it. |
 | **On-call rules** | The on-call rules that match it. A rule that matches who owns an alert says which owner made it match. |
-| **On-call policy** | Each policy those rules run: who its first escalation rule reaches right now and by what, and who it can't reach, and why. |
+| **On-call policy** | Each policy those rules run: who its first and later escalation rules reach right now and by what, whether it repeats, and who it can't reach, and why. |
 | **Status pages** | The status pages that show it, each with the monitor group it shows the monitor through. |
+| **Chat channels** | Matching Slack, Microsoft Teams and Mattermost notification rules that post on status changes, incidents or alerts. |
+| **Grouping rule** | The alert or incident grouping rule that matches and any episode on-call policies it routes to. |
 | **Incident Rule** | For an alert: the alert incident rule that declares an incident from it, right away or once the alert has stayed open, and that incident, told as any incident is. |
+| **Workflows** | Enabled workflows triggered when this monitor updates its status or opens a public incident or alert. |
+| **Dependencies** | Upstream monitors this monitor depends on, noting when one is currently suppressing alerts. |
+| **Maintenance** | Ongoing or upcoming scheduled maintenance windows covering this monitor. |
 
 ### What stops people being told
 
@@ -193,6 +200,8 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | The monitor opens alerts, and only incidents have on-call rules. | **Set Up Paging** |
 | An on-call policy has no escalation rules. | **Open On-Call Policy** |
 | An on-call policy reaches nobody right now. | **Open On-Call Policy** |
+| An on-call policy reaches nobody in a later escalation level right now. | **Open On-Call Policy** |
+| An on-call policy has repeat turned on with 0 repeats, so it stops after one pass. | **Open On-Call Policy** |
 | Someone a policy pages can't be reached: they opted out, have no verified method, or have no rule for the severity in a project that doesn't fall back. | **Open Readiness** |
 | SMS, calls, WhatsApp or Telegram are off in the project. | **Open Notification Channels** |
 | The project has no balance left for SMS and calls (OneUptime Cloud). | **Open Billing** |
@@ -265,7 +274,7 @@ The editor shows every criteria open. Click a criteria's header to fold it to on
 
 ### Save the criteria
 
-Click **Save Changes**. The next check is judged by the new criteria.
+Click **Save Changes**. The next check is judged by the new criteria. An open incident or alert whose criteria you deleted is resolved as you save, when it was set to resolve on its own, since nothing could resolve it after: its timeline says why.
 
 ### Test the monitor
 
@@ -352,7 +361,7 @@ The alert's criteria changes no status, so it does not hold the monitor in the s
 :::
 
 :::details The incident stays open after the monitor recovered
-Open the incident's criteria and expand **More fields** in its incident: **Auto Resolve Incident** must be on. An incident from a criteria you have since deleted is not resolved by the monitor: resolve it by hand.
+Open the incident's criteria and expand **More fields** in its incident: **Auto Resolve Incident** must be on. Deleting an incident's criteria, or syncing a template that no longer has it, resolves the incident when it was set to resolve on its own, and so does taking the incident out of a criteria you keep, through the API, Terraform or a template's sync. One left open by such a change in an earlier version of OneUptime, or set to be resolved by hand, you resolve yourself.
 :::
 
 :::details The Delete button of Offline is locked

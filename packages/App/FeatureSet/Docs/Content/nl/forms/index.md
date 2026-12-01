@@ -8,6 +8,7 @@ Gebruik een formulier als de mensen die een probleem opmerken, of een wijziging 
 - [Uw eerste formulier maken](#uw-eerste-formulier-maken): Van een leeg formulier naar een link die u kunt delen.
 - [Een formulier bouwen](/docs/forms/building): Vragen, antwoordtypen, verborgen vragen, sjablonen en huisstijl.
 - [Wat een inzending aanmaakt](/docs/forms/on-submit): Hoe de antwoorden en de instellingen een incident of een onderhoudsgebeurtenis worden.
+- [Een inzending opvolgen](/docs/forms/follow-ups): Wie verstuurt, volgt de eigen aanvraag, schrijft uw team en voegt anderen toe.
 - [Delen & beveiliging](/docs/forms/sharing-and-security): De link, de IP-toelatingslijst, snelheidslimieten en probleemoplossing.
 :::
 
@@ -55,7 +56,7 @@ Wanneer u een formulier maakt, kiest u wat **Elke inzending maakt aan**. U kunt 
 | **Waarschuwing** | Signalen en zaken om na te kijken | Er wordt een waarschuwing aangemaakt, zodat haar eigenaren worden ingelicht en haar dienstbeleid en regels worden uitgevoerd, zonder dat er een incident wordt gemeld. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept niemand op. |
 | **Gepland onderhoud** | Wijzigings- en onderhoudsverzoeken | Er wordt een onderhoudsgebeurtenis gepland voor het tijdvak dat de inzender vraagt. Tenzij het formulier anders zegt, blijft ze van de statuspagina's af en licht ze geen abonnees in. |
 
-Een formulier instellen dat waarschuwingen aanmaakt, vraagt daarnaast de machtiging om waarschuwingen aan te maken: zie [Machtigingen](#machtigingen).
+Een formulier instellen vraagt daarnaast de machtiging om aan te maken wat elke inzending aanmaakt: zie [Machtigingen](#machtigingen).
 
 ## Voordat u begint
 
@@ -98,11 +99,11 @@ Kopieer onder **Delen** de link en stuur hem naar de mensen die het formulier mo
 | **Bouwen** | Naam en beschrijving van het formulier, de **Huisstijl** (logo en favicon, ingeklapt) en de editor: de vragen, het vragenpalet en **Voorbeeld**. |
 | **Sjablonen** | Benoemde sets antwoorden waarmee men het formulier kan beginnen, hoe elk sjabloon de vragen stelt, het sjabloon waarmee het formulier opent en de eigen link van elk sjabloon. |
 | **Bij verzenden** | Wat elke inzending aanmaakt en hoe elk veld ervan wordt ingevuld. **Instellingen bewerken** wijzigt de standaardwaarden en wat altijd geldt. |
+| **Inzendingen** | Elke inzending via het formulier, de nieuwste eerst, met de antwoorden en wat ze heeft aangemaakt. |
 | **Delen** | **Accepteert inzendingen**, de **Deellink**, **Wie dit formulier kan openen**, het bericht na het verzenden en, onder **Meer instellingen**, de **IP-toelatingslijst**. |
 | **Aangepaste domeinen** | De eigen domeinen van het formulier, zoals `report.acme.com`, met hun DNS-records en certificaten. Zie [Aangepaste domeinen](/docs/forms/sharing-and-security#aangepaste-domeinen). |
 | **Privégebruikers** | De mensen die mogen inloggen om het formulier te openen, als alleen mensen die inloggen het kunnen openen. Zie [Alleen mensen die inloggen](/docs/forms/sharing-and-security#alleen-mensen-die-inloggen). |
 | **Single Sign-On** | De SAML- en OpenID Connect-identiteitsproviders die mensen bij het formulier aanmelden, en **SSO vereisen om aan te melden**. |
-| **Inzendingen** | Elke inzending via het formulier, de nieuwste eerst, met de antwoorden en wat ze heeft aangemaakt. |
 | **Formulier dupliceren** | Onder **Geavanceerd**: een kopie van het formulier, voor u benoemd, met de vragen, sjablonen, instellingen onder Bij verzenden, huisstijl, bedankbericht en IP-toelatingslijst, en een eigen link. De kopie staat eerst uit en opent in haar editor. |
 | **Auditlogboeken** | Onder **Geavanceerd**: elke wijziging aan het formulier, de aangepaste domeinen en de inzendingen, wie die maakte en wanneer. |
 | **Formulier verwijderen** | Het verwijderen van het formulier, onder **Geavanceerd**. De inzendingen worden mee verwijderd; de incidenten en gebeurtenissen die het heeft aangemaakt niet. |
@@ -149,7 +150,7 @@ Met formulieren kunnen mensen buiten uw team incidenten en onderhoudsgebeurtenis
 | **Delete Form Domain** | De aangepaste domeinen van een formulier verwijderen. | Projecteigenaar, Projectbeheerder en **Edit Form** |
 | **Read Form Domain** | De aangepaste domeinen van een formulier zien, hun DNS-records en hoe ver elk is op weg naar HTTPS. | Iedereen met **Read Form** |
 
-**Een formulier dat waarschuwingen aanmaakt, vraagt de machtiging om waarschuwingen aan te maken.** Iedereen met de link kan waarschuwingen aanmaken, hun eigenaren inlichten en hun mensen met dienst oproepen, dus een formulier maken dat waarschuwingen aanmaakt, een formulier daarin omzetten en de vragen, sjablonen of instellingen onder **Bij verzenden** van een waarschuwingsformulier wijzigen, vraagt elk ook een machtiging die waarschuwingen mag aanmaken: Projecteigenaar, Projectbeheerder, Projectlid, Waarschuwingsbeheerder, Waarschuwingslid of **Create Alert**. De naam, de link, **Accepteert inzendingen**, de huisstijl en de **IP-toelatingslijst** vragen alleen de machtigingen **Form**. Zonder die machtiging wordt de keuze **Waarschuwing** niet aangeboden wanneer u een formulier maakt, en is ze vergrendeld op de pagina **Bij verzenden** ervan, met een tooltip die de machtiging noemt; een aanvraag die het toch probeert, wordt geweigerd met "Only people who may create alerts can set up a form that creates them." Incident- en onderhoudsformulieren vragen, zoals altijd, alleen de machtigingen **Form**.
+**Een formulier instellen vraagt de machtiging om aan te maken wat het aanmaakt.** Iedereen met de link van een formulier kan items in je project aanmaken, hun eigenaren op de hoogte brengen en de wachtdienst oproepen, dus een formulier aanmaken, het doel ervan veranderen en de vragen, sjablonen of instellingen onder **Bij verzenden** wijzigen vragen allemaal ook een machtiging om dat soort item aan te maken: Projecteigenaar, Projectbeheerder of Projectlid, plus Incidentbeheerder, Incidentlid of **Create Incident** voor incidenten, Waarschuwingsbeheerder, Waarschuwingslid of **Create Alert** voor waarschuwingen, en Onderhoudsbeheerder, Onderhoudslid of **Create Scheduled Maintenance** voor onderhoudsgebeurtenissen. De naam, de link, **Accepteert inzendingen**, de huisstijl en de **IP-toelatingslijst** vragen alleen de machtigingen voor **Form**. Zonder machtiging om een doel aan te maken wordt dat doel niet aangeboden bij het aanmaken van een formulier — en zonder machtiging voor enig doel is **Formulier aanmaken** vergrendeld — en op de pagina **Bij verzenden** van het formulier is het vergrendeld met een tooltip die de machtiging noemt; een verzoek dat het toch probeert wordt geweigerd met "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." of "Only people who may create maintenance events can set up a form that creates them."
 
 Inzendingen bevatten wat onbekenden hebben ingetypt (namen, e-mailadressen en antwoorden die misschien nooit in het record terechtkomen), dus alleen Projecteigenaren en Projectbeheerders zien ze, tenzij u **Read Form Submission** verleent. Wie een formulier kan lezen, kan de link zien en delen. Een formulier verzenden vraagt helemaal geen machtiging. Hoe rollen en gedetailleerde machtigingen samenwerken, leest u in [Gebruikers, teams en machtigingen](/docs/permissions/index).
 
@@ -290,6 +291,7 @@ De oude dashboardpagina's verwijzen door naar de nieuwe.
 :::cards
 - [Een formulier bouwen](/docs/forms/building): Vragen, antwoordtypen, gekoppelde velden, aangepaste velden en het voorbeeld.
 - [Wat een inzending aanmaakt](/docs/forms/on-submit): Hoe de antwoorden en de instellingen onder Bij verzenden een incident of onderhoudsgebeurtenis worden.
+- [Een inzending opvolgen](/docs/forms/follow-ups): Wie verstuurt, volgt de eigen aanvraag, schrijft uw team en voegt anderen toe.
 - [Delen & beveiliging](/docs/forms/sharing-and-security): De link, de IP-toelatingslijst, snelheidslimieten, de captcha en probleemoplossing.
 - [Een incident melden](/docs/incidents/declaring-incidents): De andere manieren om incidenten te melden.
 :::

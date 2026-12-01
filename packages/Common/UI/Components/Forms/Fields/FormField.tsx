@@ -20,6 +20,7 @@ import {
   getDropdownChange,
 } from "../../Dropdown/DropdownChange";
 import EntityDropdown from "../../EntityDropdown/LazyEntityDropdown";
+import { shouldAutoEnableQuickCreate } from "../../EntityDropdown/QuickCreateConfig";
 import FilePicker from "../../FilePicker/LazyFilePicker";
 import Input, { InputType } from "../../Input/Input";
 import TimePicker from "../../TimePicker/Index";
@@ -775,6 +776,15 @@ const FormField: <T extends GenericObject>(
                 heldValueQuery={props.field.dropdownModal.heldValueQuery}
                 searchFields={props.field.dropdownModal.searchFields}
                 descriptionField={props.field.dropdownModal.descriptionField}
+                allowQuickCreate={
+                  props.field.dropdownModal.allowQuickCreate !== undefined
+                    ? props.field.dropdownModal.allowQuickCreate
+                    : shouldAutoEnableQuickCreate({
+                        modelType: props.field.dropdownModal.type,
+                        valueField: props.field.dropdownModal.valueField,
+                        query: props.field.dropdownModal.query,
+                      })
+                }
                 onLabelsBulkAdded={props.field.onLabelsBulkAdded}
                 options={props.field.dropdownOptions || []}
                 placeholder={fieldPlaceholder || ""}
@@ -1467,6 +1477,7 @@ const FormField: <T extends GenericObject>(
                     : undefined)
                 }
                 isOwnCredential={props.field.isOwnCredential}
+                showPasswordToggle={props.field.showPasswordToggle}
                 /*
                  * A phone number: a phone offers its dial pad, and the field
                  * reads left to right on every page (Input).

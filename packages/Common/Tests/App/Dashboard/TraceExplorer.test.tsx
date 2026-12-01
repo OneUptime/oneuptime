@@ -2904,15 +2904,20 @@ describe("performance fix with AI", () => {
     ).toHaveTextContent(
       "That repository is not one of this project's connected repositories",
     );
-    // Asked again: the gone pick is no longer chosen, and no longer offered.
+    /*
+     * Asked again: the gone pick is no longer chosen, and no longer offered.
+     * The field lets go of it a render after the strip does - it mirrors
+     * the value it is handed in an effect (EntityDropdown) - so both are
+     * waited for together.
+     */
     await waitFor(() => {
       expect(within(strip).getByTestId("trace-fix-performance")).toBeDisabled();
+      expect(
+        within(
+          within(strip).getByTestId("trace-fix-performance-repository"),
+        ).queryByText("checkout-api"),
+      ).toBeNull();
     });
-    expect(
-      within(
-        within(strip).getByTestId("trace-fix-performance-repository"),
-      ).queryByText("checkout-api"),
-    ).toBeNull();
     await openRepositoryPicker(strip);
     expect(
       await screen.findByRole("option", { name: /storefront/ }),

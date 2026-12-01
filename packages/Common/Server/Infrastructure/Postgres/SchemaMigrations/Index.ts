@@ -1,4 +1,6 @@
 import { AddAIInvestigationDecision1793700000000 } from "./1793700000000-AddAIInvestigationDecision";
+import { AddScaleCompositeAndPartialIndexes1809188131747 } from "./1809188131747-AddScaleCompositeAndPartialIndexes";
+import { AddShortRetentionLogBrinIndexes1809188131748 } from "./1809188131748-AddShortRetentionLogBrinIndexes";
 import { RemoveMonitorDescriptionLengthLimit1793800000000 } from "./1793800000000-RemoveMonitorDescriptionLengthLimit";
 import { AddEnterpriseEditionFirstSeenAt1793900000000 } from "./1793900000000-AddEnterpriseEditionFirstSeenAt";
 import { AddSloLabelAndOwnerRules1794100000000 } from "./1794100000000-AddSloLabelAndOwnerRules";
@@ -1231,6 +1233,24 @@ import { AddProjectCallVoice1809187801300 } from "./1809187801300-AddProjectCall
 import { AddVMwareHealthSettingsAndSwapRates1809187811157 } from "./1809187811157-AddVMwareHealthSettingsAndSwapRates";
 import { AddProjectSecurityTrustPrivateAddresses1809187811240 } from "./1809187811240-AddProjectSecurityTrustPrivateAddresses";
 import { SwapMonitorProbeClaimIndexForClaimOrder1809187821386 } from "./1809187821386-SwapMonitorProbeClaimIndexForClaimOrder";
+import { AddShownImages1809187821478 } from "./1809187821478-AddShownImages";
+import { BackfillShownImages1809187821479 } from "./1809187821479-BackfillShownImages";
+import { AddMonitorTemplateChangePolicyAndRule1809187821500 } from "./1809187821500-AddMonitorTemplateChangePolicyAndRule";
+import { AddDataStoreFindingIsFoundByContext1809187821502 } from "./1809187821502-AddDataStoreFindingIsFoundByContext";
+import { AddFormFollowUps1809188000000 } from "./1809188000000-AddFormFollowUps";
+import { AddMonitorStatusTimelinePausedBy1809188011433 } from "./1809188011433-AddMonitorStatusTimelinePausedBy";
+import { AddUserClockFormat1809188021304 } from "./1809188021304-AddUserClockFormat";
+import { AddMonitorReleasedFromNetworkAlertPolicy1809188021541 } from "./1809188021541-AddMonitorReleasedFromNetworkAlertPolicy";
+import { AddVMwareSwapRateSource1809188031468 } from "./1809188031468-AddVMwareSwapRateSource";
+import { AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469 } from "./1809188031469-AddVMwareHealthRuleOverridesAndEvaluationPeriods";
+import { AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499 } from "./1809188111499-AddProjectSecurityPrivateAddressesNoticeDismissedAt";
+import { AddIncomingCallPolicyGreetingLanguage1809188121549 } from "./1809188121549-AddIncomingCallPolicyGreetingLanguage";
+import { AddServiceCatalogMetadataAndCustomFields1809188140000 } from "./1809188140000-AddServiceCatalogMetadataAndCustomFields";
+import { AddServiceCatalogIndexesAndForeignKeyOnline1809188140001 } from "./1809188140001-AddServiceCatalogIndexesAndForeignKeyOnline";
+import { AddScheduledMaintenanceTemplateAffectedResources1809188140002 } from "./1809188140002-AddScheduledMaintenanceTemplateAffectedResources";
+import { AddApiKeyIsEnabledAndLastUsedAt1809188150000 } from "./1809188150000-AddApiKeyIsEnabledAndLastUsedAt";
+import { AddInstanceIngestLossPeriod1809188160000 } from "./1809188160000-AddInstanceIngestLossPeriod";
+import { AddUserIsPasswordGenerated1809188170000 } from "./1809188170000-AddUserIsPasswordGenerated";
 
 export default [
   InitialMigration,
@@ -2466,4 +2486,24 @@ export default [
   AddVMwareHealthSettingsAndSwapRates1809187811157,
   AddProjectSecurityTrustPrivateAddresses1809187811240,
   SwapMonitorProbeClaimIndexForClaimOrder1809187821386,
+  AddShownImages1809187821478,
+  BackfillShownImages1809187821479,
+  AddMonitorTemplateChangePolicyAndRule1809187821500,
+  AddDataStoreFindingIsFoundByContext1809187821502,
+  AddFormFollowUps1809188000000,
+  AddMonitorStatusTimelinePausedBy1809188011433,
+  AddUserClockFormat1809188021304,
+  AddMonitorReleasedFromNetworkAlertPolicy1809188021541,
+  AddVMwareSwapRateSource1809188031468,
+  AddVMwareHealthRuleOverridesAndEvaluationPeriods1809188031469,
+  AddProjectSecurityPrivateAddressesNoticeDismissedAt1809188111499,
+  AddIncomingCallPolicyGreetingLanguage1809188121549,
+  AddScaleCompositeAndPartialIndexes1809188131747,
+  AddShortRetentionLogBrinIndexes1809188131748,
+  AddServiceCatalogMetadataAndCustomFields1809188140000,
+  AddServiceCatalogIndexesAndForeignKeyOnline1809188140001,
+  AddScheduledMaintenanceTemplateAffectedResources1809188140002,
+  AddApiKeyIsEnabledAndLastUsedAt1809188150000,
+  AddInstanceIngestLossPeriod1809188160000,
+  AddUserIsPasswordGenerated1809188170000,
 ];

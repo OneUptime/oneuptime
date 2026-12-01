@@ -140,6 +140,8 @@ Quando nessun criterio che cambia lo stato corrisponde, un monitor che un criter
 
 **Valuta questi criteri solo in determinati giorni e orari** imposta i giorni, **Ora di inizio** e **Ora di fine**, e **Fuso orario**, che parte dal tuo. Fuori da quegli orari il criterio viene saltato come un criterio disattivato: non corrisponde a nulla, quindi ciò che ha aperto si risolve, e il log di valutazione indica che era fuori dai suoi orari. Gli orari si leggono sull'orologio di quel fuso orario, quindi le 08:00 restano le 08:00 dopo il cambio dell'ora, e gli orari che finiscono prima di iniziare proseguono fino al mattino seguente.
 
+Le ore attive scritte con l'API, Terraform o il server MCP cadono nei giorni che indicano: i `startTime` e `endTime` di ogni fascia settimanale devono cadere nei suoi `startDay` e `endDay` nell'`activeHoursTimezone` del criterio, altrimenti la scrittura viene rifiutata con un `400` che indica il criterio e la fascia e dà un orario nel giorno indicato da inviare. Un giorno omesso viene ricavato dal suo orario. L'aggiornamento di OneUptime ha spostato ogni fascia salvata i cui orari cadevano in un giorno diverso da quello che indicava, e in nessun fuso orario in quel giorno, nel giorno che indica alla stessa ora del giorno, e lo ha annotato nel feed del monitor. Una fascia che un fuso orario poteva spiegare è stata lasciata com'è, così che il criterio venga valutato come prima: il criterio mostra **Ore attive da verificare** accanto ai suoi orari, e le sue impostazioni dicono come è stata salvata la fascia. Scegliete i giorni che intendete, poi salvate il monitor.
+
 ## Quando incidenti e avvisi si aprono e si chiudono
 
 Un criterio che dichiara incidenti ne apre uno quando corrisponde. Quando il monitor si riprende, l'incidente si chiude da solo se il criterio lo prevede.
@@ -182,7 +184,12 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | **Regole di reperibilità** | Le regole di reperibilità che vi corrispondono. Per una regola che confronta chi è il proprietario di un avviso, indica quale proprietario la fa corrispondere. |
 | **Policy di reperibilità** | Ogni policy che quelle regole attivano: chi raggiunge in questo momento la sua prima regola di escalation e con quale mezzo, e chi non raggiunge, e perché. |
 | **Pagine di stato** | Le pagine di stato che lo mostrano, ciascuna con il gruppo di monitor attraverso cui mostra il monitor. |
+| **Canali di messaggistica** | Le regole di notifica Slack, Microsoft Teams e Mattermost corrispondenti che inviano messaggi ai cambi di stato, incidenti o avvisi. |
+| **Regola di raggruppamento** | La regola di raggruppamento di avvisi o incidenti corrispondente e le policy di reperibilità degli episodi a cui instrada. |
 | **Regola di incidente** | Per un avviso: la regola di incidente degli avvisi che ne dichiara un incidente, subito o quando l'avviso è rimasto aperto, e quell'incidente, descritto come ogni incidente. |
+| **Flussi di lavoro** | Flussi di lavoro attivi attivati quando questo monitor aggiorna il suo stato o apre un incidente o un avviso pubblico. |
+| **Dipendenze** | Monitor a monte da cui dipende questo monitor, segnalando quando uno sta attualmente sopprimendo gli avvisi. |
+| **Manutenzione** | Finestre di manutenzione programmata in corso o imminenti che coprono questo monitor. |
 
 ### Cosa impedisce di avvisare
 
@@ -193,6 +200,8 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | Il monitor apre avvisi, e solo gli incidenti hanno regole di reperibilità. | **Configura gli avvisi di reperibilità** |
 | Una policy di reperibilità non ha regole di escalation. | **Apri policy di reperibilità** |
 | Una policy di reperibilità non raggiunge nessuno in questo momento. | **Apri policy di reperibilità** |
+| Una policy di reperibilità non raggiunge nessuno in questo momento in un livello di escalation successivo. | **Apri policy di reperibilità** |
+| Una policy di reperibilità ha la ripetizione attiva con 0 ripetizioni, quindi si ferma dopo un passaggio. | **Apri policy di reperibilità** |
 | Qualcuno che una policy avvisa non è raggiungibile: si è disiscritto, non ha metodi verificati, o non ha regole per la gravità in un progetto senza ripiego. | **Apri prontezza** |
 | SMS, chiamate, WhatsApp o Telegram sono disattivati nel progetto. | **Apri canali di notifica** |
 | Il progetto non ha più credito per SMS e chiamate (OneUptime Cloud). | **Apri fatturazione** |
@@ -265,7 +274,7 @@ L'editor mostra ogni criterio aperto. Fate clic sull'intestazione di un criterio
 
 ### Salvare i criteri
 
-Fate clic su **Salva modifiche**. Il controllo successivo viene giudicato con i nuovi criteri.
+Fate clic su **Salva modifiche**. Il controllo successivo viene giudicato con i nuovi criteri. Un incidente o un avviso aperto i cui criteri avete eliminato viene risolto al salvataggio se era impostato per risolversi automaticamente, perché dopo nient'altro potrebbe risolverlo: la sua cronologia dice perché.
 
 ### Testare il monitor
 
@@ -352,7 +361,7 @@ Il criterio dell'avviso non cambia alcuno stato, quindi non trattiene il monitor
 :::
 
 :::details L'incidente resta aperto dopo che il monitor si è ripreso
-Aprite il criterio dell'incidente ed espandete **Altri campi** nel suo incidente: **Risoluzione automatica dell'incidente** deve essere attivo. Un incidente di un criterio che avete poi eliminato non viene risolto dal monitor: risolvetelo a mano.
+Aprite il criterio dell'incidente ed espandete **Altri campi** nel suo incidente: **Risoluzione automatica dell'incidente** deve essere attivo. Eliminare il criterio di un incidente, o sincronizzare un modello che non lo ha più, risolve l'incidente se era impostato per risolversi automaticamente, e così fa togliere l'incidente da un criterio che mantenete, tramite l'API, Terraform o la sincronizzazione di un modello. Quello rimasto aperto per una modifica simile in una versione precedente di OneUptime, o da risolvere a mano, lo risolvete voi.
 :::
 
 :::details Il pulsante di eliminazione di Offline è bloccato

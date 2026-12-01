@@ -60,6 +60,7 @@ import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import DetectionRule from "Common/Models/DatabaseModels/DetectionRule";
 import ThreatIntelFeed from "Common/Models/DatabaseModels/ThreatIntelFeed";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import { readStatementValues } from "Common/Tests/Helpers/StatementEcho";
 import OutboundUserAgent from "Common/Server/Utils/OutboundUserAgent";
 import SigmaClickhouseCompiler, {
   buildSigmaDistinctCountExpression,
@@ -169,6 +170,8 @@ import {
   THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
   THREAT_INTEL_DEFAULT_VALID_DAYS,
   THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES,
+  THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH,
+  THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH,
   THREAT_INTEL_MATCH_MAX_LOOKBACK_IN_MINUTES,
   THREAT_INTEL_MAX_FINDINGS_PER_EVALUATION,
   THREAT_INTEL_MAX_INDICATORS_PER_EVALUATION,
@@ -200,6 +203,9 @@ import { SecurityEntityType } from "Common/Types/SecurityCase/SecurityEntity";
 import ThreatIntelFeedType, {
   RECOMMENDED_THREAT_INTEL_LISTS,
   RecommendedThreatIntelList,
+  THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND,
+  THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+  THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS,
   THREAT_INTEL_FEED_TYPE_DEFINITIONS,
   THREAT_INTEL_GOOGLE_SECOPS_MAX_WINDOW_IN_DAYS,
   THREAT_INTEL_GOOGLE_SECOPS_VALID_DAYS,
@@ -207,11 +213,23 @@ import ThreatIntelFeedType, {
   THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES,
   THREAT_INTEL_LIST_VALID_DAYS,
   ThreatIntelFeedTypeDefinition,
+  getCrowdSecDecisionIndicatorId,
 } from "Common/Types/SecurityEvent/ThreatIntelFeedType";
 import IndicatorListParser from "Common/Utils/SecurityEvent/ThreatIntel/IndicatorListParser";
 import StixPatternParser, {
   ParsedIndicatorValue,
 } from "Common/Utils/SecurityEvent/ThreatIntel/StixPatternParser";
+import {
+  getIndicatorRangeCandidates,
+  isBetterIndicatorMatch,
+  readIndicatorRange,
+} from "Common/Utils/SecurityEvent/ThreatIntel/IndicatorRange";
+import {
+  CROWDSEC_DECISION_STREAM_PATH,
+  getCrowdSecDecisionStreamUrl,
+  isOneUptimeDecision,
+} from "Common/Server/Utils/SecurityEvent/ThreatIntel/CrowdSecDecisionStream";
+import { CROWDSEC_ONEUPTIME_SCENARIO } from "Common/Types/SecurityEvent/CrowdSec/CrowdSecDecisions";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -269,6 +287,9 @@ const SOURCES: Record<string, string> = {
   feedPoller: `${SECURITY}/ThreatIntel/ThreatIntelFeedPoller.ts`,
   enricher: `${SECURITY}/ThreatIntel/ThreatIntelEnricher.ts`,
   matcher: `${SECURITY}/ThreatIntel/ThreatIntelMatcher.ts`,
+  // A CrowdSec feed (#11521): how a poll reads, and when a new key reads all again.
+  crowdSecSource: `${SECURITY}/ThreatIntel/CrowdSecDecisionSource.ts`,
+  feedService: "packages/Common/Server/Services/ThreatIntelFeedService.ts",
   httpFetch: "packages/Common/Server/Utils/DataSource/HttpFetch.ts",
   detectionJob:
     "packages/App/FeatureSet/Workers/Jobs/DetectionRules/EvaluateDetectionRules.ts",
@@ -567,7 +588,7 @@ function compiledSqlAsSaved(ruleYaml: string): Statement {
 }
 
 function boundValues(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 describe("the Security Events page", () => {
@@ -639,9 +660,9 @@ describe("the Security Events page", () => {
       ).map((section: SecurityEventsMenuSection): string => {
         return section.title;
       }),
-    ).toEqual(["Detections", "AI", "Connections", "Settings"]);
+    ).toEqual(["Detections", "Playbooks", "AI", "Connections", "Settings"]);
     expect(page).toContain(
-      "**Detections**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them.",
+      "**Detections**, **Playbooks**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them.",
     );
   });
 
@@ -2377,13 +2398,14 @@ describe("the Threat Intelligence page", () => {
     expect(page_).toContain('title: "List", id: "list",');
     expect(page_).toContain('title: "TAXII Server", id: "taxii-server",');
     expect(page_).toContain('title: "Google SecOps", id: "google-secops",');
+    expect(page_).toContain('title: "CrowdSec", id: "crowdsec",');
     expect(page_).toContain(
       '{ title: TAXII_SIGN_IN_FIELD_TITLE, id: "sign-in",',
     );
     expect(page_).toContain('{ title: "On Match", id: "on-match" }, ]}');
     expect(TAXII_SIGN_IN_FIELD_TITLE).toBe("Sign-in");
     expect(page).toContain(
-      "Click **Create Threat Intel Feed** and pick its **Source**: **List of indicators**, **TAXII collection** or **Google SecOps**. The next step asks for that source alone: a list's **List URL**, a collection's **TAXII Server** and **Sign-in**, or the **Google SecOps Connection**. **On Match** comes last.",
+      "Click **Create Threat Intel Feed** and pick its **Source**: **List of indicators**, **TAXII collection**, **Google SecOps** or **CrowdSec decisions**. The next step asks for that source alone: a list's **List URL** and **Sign-in**, a collection's **TAXII Server** and **Sign-in**, the **Google SecOps Connection**, or CrowdSec's **Local API URL** and **Bouncer API Key**. **On Match** comes last.",
     );
 
     // The sources, in the form's order and words.
@@ -2393,7 +2415,12 @@ describe("the Threat Intelligence page", () => {
           return definition.title;
         },
       ),
-    ).toEqual(["List of indicators", "TAXII collection", "Google SecOps"]);
+    ).toEqual([
+      "List of indicators",
+      "TAXII collection",
+      "Google SecOps",
+      "CrowdSec decisions",
+    ]);
 
     // Every field a row names is one the form draws, by that title.
     for (const row of rows) {
@@ -2416,7 +2443,7 @@ describe("the Threat Intelligence page", () => {
       }),
     ).toEqual(["No sign-in", "Bearer token", "Username and password"]);
     expect(rowNamed(rows, "**Sign-in**")[1]).toBe(
-      "How OneUptime signs in: **No sign-in** for a public collection, **Bearer token** for a token the server's operator gave you, or **Username and password** for HTTP basic auth.",
+      "How OneUptime signs in: **No sign-in** for a public list or collection, **Bearer token** for a token a collection's operator gave you, or **Username and password** for HTTP basic auth.",
     );
   });
 
@@ -2450,8 +2477,13 @@ describe("the Threat Intelligence page", () => {
     expect(form).toContain(
       "pollIntervalInMinutes: THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,",
     );
+    expect(THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES).toBe(5);
+    // Picking CrowdSec moves a new feed's interval to its own default.
+    expect(form).toContain(
+      "const interval: number | null = getPollIntervalAfterSourceChange({",
+    );
     expect(rowNamed(rows, "**Poll Interval (Minutes)**")[1]).toBe(
-      `How often to read the source: 1 to 1440 minutes, 60 by default. A list is read every ${THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES} minutes at most.`,
+      `How often to read the source: 1 to 1440 minutes, 60 by default and ${THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES} for CrowdSec. A list is read every ${THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES} minutes at most.`,
     );
     expect(THREAT_INTEL_MINIMUM_CONFIDENCE_MIN).toBe(0);
     expect(THREAT_INTEL_MINIMUM_CONFIDENCE_MAX).toBe(100);
@@ -2493,7 +2525,7 @@ describe("the Threat Intelligence page", () => {
     );
   });
 
-  it("keeps tokens and passwords encrypted and unreadable, and replaces the whole sign-in on Update Credentials", () => {
+  it("keeps tokens, keys and passwords encrypted and unreadable, and replaces the whole sign-in on Update Credentials", () => {
     const feed: ThreatIntelFeed = new ThreatIntelFeed();
     const form: string = flat(source("threatIntel"));
 
@@ -2502,9 +2534,9 @@ describe("the Threat Intelligence page", () => {
       expect(feed.getColumnAccessControlFor(secret)?.read).toEqual([]);
     }
 
-    // The dialog asks the feed's Sign-in again, in the same words.
+    // The dialog asks the feed's Sign-in again, in the same words: a list's without a token (#11158).
     expect(form).toContain(
-      "radioButtonOptions: getTaxiiSignInChoices({ anonymousDescription: TAXII_SIGN_IN_CLEAR_DESCRIPTION, }),",
+      "radioButtonOptions: isListFeed(currentlyEditingItem) ? getListSignInChoices({ anonymousDescription: LIST_SIGN_IN_CLEAR_DESCRIPTION, }) : getTaxiiSignInChoices({ anonymousDescription: TAXII_SIGN_IN_CLEAR_DESCRIPTION, }),",
     );
 
     expect(form).toContain('title: "Update Credentials",');
@@ -2518,7 +2550,17 @@ describe("the Threat Intelligence page", () => {
       '} else if (mode === "anonymous") { update = { apiToken: null, basicAuthUsername: null, basicAuthPassword: null, };',
     );
     expect(page).toContain(
-      "A TAXII feed's tokens and passwords are encrypted and never shown again after you save them. To change them, pick **Update Credentials** in the feed's row and choose **Bearer token**, **Username and password** or **No sign-in**, which clears what is stored: your choice replaces the feed's sign-in, so saving a token clears a stored password, and the other way round.",
+      "A feed's tokens, keys and passwords are encrypted and never shown again after you save them. To change them, pick **Update Credentials** in the feed's row and choose **Bearer token**, **Username and password** or **No sign-in**, which clears what is stored: your choice replaces the feed's sign-in, so saving a token clears a stored password, and the other way round. A list offers no token. A CrowdSec feed's **Update Credentials** asks for a new **Bouncer API Key** alone, and its next poll reads every decision again.",
+    );
+
+    // A CrowdSec feed's dialog: its key alone, saved alone (#11521).
+    expect(form).toContain(
+      'if (isCrowdSecFeed(currentlyEditingItem)) { // A bouncer\'s new key: its next poll reads every decision again (ThreatIntelFeedService). update = data["apiToken"] ? { apiToken: data["apiToken"] } : null;',
+    );
+    expect(form).toContain('title: "Bouncer API Key",');
+    // A new key repoints a CrowdSec feed: its next poll is a full read.
+    expect(flat(source("feedService"))).toContain(
+      "readThreatIntelFeedType(feed.feedType) === ThreatIntelFeedType.CrowdSec",
     );
   });
 
@@ -2604,12 +2646,25 @@ describe("the Threat Intelligence page", () => {
     ).toMatchObject({
       values: [
         { type: ThreatIntelIndicatorType.Ipv4Address, value: "203.0.113.7" },
+        {
+          type: ThreatIntelIndicatorType.Ipv4Address,
+          value: "198.51.100.0/24",
+        },
         { type: ThreatIntelIndicatorType.DomainName, value: "evil.example" },
       ],
-      unsupported: 1,
+      ranges: 1,
+      broadRanges: 0,
+      unsupported: 0,
     });
     expect(page).toContain(
-      "Lines starting with `#`, `;` or `//` are comments, a port after an address or a domain is dropped, and an address range such as `198.51.100.0/24` is skipped.",
+      "Lines starting with `#`, `;` or `//` are comments, and a port after an address or a domain is dropped. An address range such as `198.51.100.0/24` is one indicator, which every address inside it matches: see [Address ranges](#address-ranges).",
+    );
+    expect(page).toContain(
+      "**Last Poll Summary** says how many were read and how many of them are address ranges, how many lines were skipped, and how many were left out.",
+    );
+    // What the page said while a list's range was skipped is gone.
+    expect(page).not.toContain(
+      "an address range such as `198.51.100.0/24` is skipped",
     );
     expect(page).toContain(
       `A value stays an active indicator for ${THREAT_INTEL_LIST_VALID_DAYS} days after the poll that last read it, and a value the list drops stops matching at the next poll.`,
@@ -2672,6 +2727,7 @@ describe("the Threat Intelligence page", () => {
       "[ipv4-addr:value != '198.51.100.7']",
       "[url:value LIKE 'http://evil%']",
       "[url:value MATCHES '^http://evil']",
+      "[ipv4-addr:value ISSUPERSET '198.51.100.0/24']",
       "[ipv4-addr:value = '198.51.100.7'] WITHIN 300 SECONDS",
       "[process:name = 'evil.exe']",
     ]) {
@@ -2690,6 +2746,181 @@ describe("the Threat Intelligence page", () => {
     );
   });
 
+  // #11518: a range is one indicator, every address inside it a match.
+  it("reads an address range as one indicator, in either way STIX writes one, kept one way", () => {
+    const ranges: string = section(page, "Address ranges");
+    const examples: Array<string> = codeBlocksOf(ranges)[0]!
+      .split(LINE_BREAK)
+      .filter((line: string): boolean => {
+        return line.trim().length > 0;
+      });
+
+    expect(
+      examples.map((example: string): unknown => {
+        return StixPatternParser.parse(example);
+      }),
+    ).toEqual([
+      [
+        {
+          type: ThreatIntelIndicatorType.Ipv4Address,
+          value: "198.51.100.0/24",
+        },
+      ],
+      [{ type: ThreatIntelIndicatorType.Ipv6Address, value: "2001:db8::/32" }],
+    ]);
+
+    for (const example of examples) {
+      const result: StixIndicatorParseResult = ingest({ pattern: example });
+
+      expect({
+        example,
+        outcome: result.outcome,
+        rows: result.rows.length,
+      }).toEqual({ example, outcome: "ingested", rows: 1 });
+    }
+
+    // Its first address and its length; a range of one address is that address.
+    expect(readIndicatorRange("198.51.100.77/24")?.value).toBe(
+      "198.51.100.0/24",
+    );
+    expect(readIndicatorRange("2001:DB8:0:0::/32")?.value).toBe(
+      "2001:db8::/32",
+    );
+    expect(readIndicatorRange("203.0.113.9/32")).toMatchObject({
+      kind: "address",
+      value: "203.0.113.9",
+    });
+    expect(ranges).toContain(
+      "so `198.51.100.77/24` is `198.51.100.0/24` and `2001:DB8:0:0::/32` is `2001:db8::/32`. A range of one address, such as `/32`, is that address.",
+    );
+
+    // An IPv4 address an event writes as IPv6 is looked up as the IPv4 address.
+    expect(
+      getIndicatorRangeCandidates("::ffff:198.51.100.9", { 4: [24], 6: [] }),
+    ).toEqual(["198.51.100.0/24"]);
+    expect(ranges).toContain(
+      "An IPv4 address an event writes as IPv6, such as `::ffff:198.51.100.9`, is the IPv4 address.",
+    );
+  });
+
+  it("skips a range wider than the floor, counts it, and never matches it", () => {
+    const ranges: string = section(page, "Address ranges");
+
+    expect(THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH).toBe(8);
+    expect(THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH).toBe(16);
+    expect(ranges).toContain(
+      `A range wider than \`/${THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH}\` for IPv4, or \`/${THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH}\` for IPv6, would match a great part of the internet: it is skipped, counted in **Last Poll Summary**, and never matched.`,
+    );
+
+    expect(
+      IndicatorListParser.parse(
+        "10.0.0.0/7\n10.0.0.0/8\n2000::/15\n2001::/16",
+        {
+          maxValues: 10,
+        },
+      ),
+    ).toMatchObject({ ranges: 2, broadRanges: 2, unsupported: 0 });
+    expect(
+      StixPatternParser.parse("[ipv4-addr:value ISSUBSET '10.0.0.0/7']"),
+    ).toBeNull();
+    // Never matched, even were one stored: no address is looked up in it.
+    expect(
+      getIndicatorRangeCandidates("10.1.2.3", { 4: [7, 8], 6: [] }),
+    ).toEqual(["10.0.0.0/8"]);
+  });
+
+  it("matches an address inside a range with the range's confidence, the narrower winning a tie", () => {
+    const ranges: string = section(page, "Address ranges");
+    const address: {
+      confidence: number;
+      indicatorType: string;
+      indicatorValue: string;
+    } = {
+      confidence: 80,
+      indicatorType: ThreatIntelIndicatorType.Ipv4Address,
+      indicatorValue: "198.51.100.7",
+    };
+    const narrow: typeof address = {
+      ...address,
+      indicatorValue: "198.51.100.0/24",
+    };
+    const wide: typeof address = {
+      ...address,
+      indicatorValue: "198.51.0.0/16",
+    };
+
+    expect(isBetterIndicatorMatch(address, narrow)).toBe(true);
+    expect(isBetterIndicatorMatch(narrow, wide)).toBe(true);
+    expect(isBetterIndicatorMatch(wide, narrow)).toBe(false);
+    // The most confident first, whatever its width.
+    expect(isBetterIndicatorMatch({ ...wide, confidence: 90 }, address)).toBe(
+      true,
+    );
+    expect(ranges).toContain(
+      "the most confident wins, and of two as confident the narrower: the address itself before a range, a `/24` before the `/16` around it.",
+    );
+    expect(ranges).toContain(
+      "Every address inside the range matches it, with the range's own confidence, for exactly as long as the range is active",
+    );
+  });
+
+  // #11521: a CrowdSec feed reads the decision stream, as a bouncer.
+  it("reads CrowdSec's decisions through the decision stream, as one of its bouncers", () => {
+    const crowdSec: string = section(page, "How CrowdSec's decisions are read");
+    const full: URL = new URL(
+      getCrowdSecDecisionStreamUrl({
+        lapiUrl: "http://127.0.0.1:8080",
+        startup: true,
+      }),
+    );
+
+    expect(full.pathname).toBe(CROWDSEC_DECISION_STREAM_PATH);
+    expect(crowdSec).toContain(`\`GET ${CROWDSEC_DECISION_STREAM_PATH}\``);
+    expect(THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS).toBe(24);
+    expect(crowdSec).toContain(
+      `every decision in force on its first poll and once every ${THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS} hours, and what changed since the last poll in between.`,
+    );
+    expect(flat(source("crowdSecSource"))).toContain(
+      "THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS",
+    );
+
+    // OneUptime's own bans are never read back.
+    expect(full.searchParams.get("scenarios_not_containing")).toBe(
+      `${CROWDSEC_ONEUPTIME_SCENARIO.split("/")[0]}/`,
+    );
+    expect(isOneUptimeDecision({ scenario: CROWDSEC_ONEUPTIME_SCENARIO })).toBe(
+      true,
+    );
+    expect(crowdSec).toContain(
+      "but OneUptime's own bans ([Block addresses with CrowdSec](/docs/integrations/crowdsec#block-addresses-with-crowdsec)): a block never comes back as intel.",
+    );
+  });
+
+  it("names a CrowdSec decision's indicator as the feed writes it, and its fields as the form draws them", () => {
+    const rows: Array<Array<string>> = rowsOf(page, "Subscribe a feed");
+
+    expect(getCrowdSecDecisionIndicatorId("<id>")).toBe(
+      "crowdsec-decision:<id>",
+    );
+    expect(
+      rowNamed(
+        rowsOf(page, "Tagged as events arrive"),
+        "`threat.indicator_id`",
+      )[1],
+    ).toBe(
+      "The STIX indicator's id, `list` or `google-secops` for those sources, or `crowdsec-decision:<id>` for a CrowdSec decision",
+    );
+    expect(rowNamed(rows, "**Bouncer API Key**")[1]).toContain(
+      `\`${THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND}\``,
+    );
+    expect(flat(source("threatIntel"))).toContain(
+      'title: "Local API URL", stepId: "crowdsec",',
+    );
+    expect(flat(source("threatIntel"))).toContain(
+      'title: "Bouncer API Key", stepId: "crowdsec",',
+    );
+  });
+
   it("stores values in lowercase", () => {
     expect(
       StixPatternParser.parse("[domain-name:value = 'Evil.EXAMPLE']"),
@@ -2702,7 +2933,7 @@ describe("the Threat Intelligence page", () => {
       ],
     ).toBe("evil.example");
     expect(flat(source("indicatorService"))).toContain(
-      ") AS i ON lowerUTF8(matchedObservable) = i.indicatorValue",
+      ') AS i ON ${canonicalObservableSql("matchedObservable")} = i.indicatorValue',
     );
     expect(page).toContain(
       "- Values are stored in lowercase and matched whatever their case.",
@@ -2775,10 +3006,10 @@ describe("the Threat Intelligence page", () => {
       `Always \`"${ENRICHMENT_MATCHED_VALUE}"\` on a tagged event`,
     );
     expect(source("enricher")).toContain(
-      "if (!best || indicator.confidence > best.confidence) {",
+      "if (!best || isBetterIndicatorMatch(indicator, best)) {",
     );
     expect(page).toContain(
-      "When several indicators match one event, the one with the highest confidence fills in these values.",
+      "When several indicators match one event, the one with the highest confidence fills in these values, and of two as confident the narrower.",
     );
   });
 

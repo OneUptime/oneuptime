@@ -8,6 +8,12 @@ Some things in OneUptime look alike. This page puts each set side by side, with 
 - [Monitor group, service or label?](#monitor-group-service-or-label): How to group what you monitor.
 - [Probe, agent, collector or Runner?](#probe-agent-collector-or-runner): What to install, and the key each one takes.
 - [Dashboard, public dashboard or status page?](#dashboard-public-dashboard-or-status-page): What to share, and with whom.
+- [Server / VM monitor or Hosts?](#server-vm-monitor-or-hosts): Two ways to watch a machine.
+- [Website, API, Synthetic or Real User Monitoring?](#website-api-synthetic-or-real-user-monitoring): How to watch what users reach.
+- [Drop filter, scrub rule, log pipeline or Scrub It?](#drop-filter-scrub-rule-log-pipeline-or-scrub-it): Where to filter, redact or reshape telemetry.
+- [Which AI feature should I use?](#which-ai-feature-should-i-use): Every AI capability in OneUptime, side by side.
+- [Cloud, App Platforms or Serverless?](#cloud-app-platforms-or-serverless): Which cloud view to open.
+- [Which database product should I use?](#which-database-product-should-i-use): Observability, health checks, SQL assertions, data quality and security.
 :::
 
 ## Incident, alert or another kind of problem?
@@ -55,7 +61,7 @@ Most of OneUptime needs nothing installed: install something only to reach what 
 | Install | What it does | Install it when | Key it takes |
 | --- | --- | --- | --- |
 | [Custom probe](/docs/probe/custom-probe) | Runs your monitors' checks from inside your network. | What you check is behind your firewall. OneUptime's own probes check what is public. | Its own probe ID and key |
-| [Infrastructure agent](/docs/monitor/server-monitor) | Reports one machine's CPU, memory, disks and processes to a Server / VM monitor. | You want one monitor of one server, with criteria on its numbers. | The monitor's secret key |
+| [Infrastructure agent](/docs/monitor/server-monitor) | Reports one machine's CPU, memory, disks and processes to a legacy Server / VM monitor. | You maintain an existing Server / VM monitor; use Hosts for new servers. | The monitor's secret key |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Sends a machine's metrics, logs and processes. **Add Host** installs it with one command. | You want a machine under **Hosts**, with its telemetry. | An ingestion key |
 | [Kubernetes agent](/docs/telemetry/kubernetes-agent) | Collects a cluster's metrics, events, logs and traces. You install it with Helm. | You run Kubernetes. | An ingestion key |
 | [Runner](/docs/runbooks/agents) | Runs runbook steps, such as Bash, SSH and kubectl, inside your infrastructure. | Your runbooks need to reach your own hosts and clusters. | Its own Runner ID and key |
@@ -80,6 +86,84 @@ Pick by who should see it.
 | [Status page](/docs/status-pages/index) | Your customers, in public, or only the private users you let in. | Customers want to know whether your services work, and to be told about incidents and maintenance. |
 
 A status page speaks in incidents and in the names you give your monitors; a dashboard shows the numbers behind them.
+
+## Server / VM monitor or Hosts?
+
+Use Hosts for all new Linux, Windows and macOS servers. Server / VM monitors are legacy: existing ones keep working, and Create Monitor no longer offers them.
+
+| Choice | What it gives you | Use it when |
+| --- | --- | --- |
+| [Server / VM monitor](/docs/monitor/server-monitor) | Legacy monitor fed by the Infrastructure Agent, with criteria that raise alerts or incidents on CPU, memory, disk or processes. | You already have Server / VM monitors running and want to keep them as they are. |
+| [Hosts](/docs/telemetry/hosts) | Recommended for all new servers: OpenTelemetry Collector managed over OpAMP, with metrics, logs, processes, Host monitors and links to services and traces. | You are onboarding any new server or VM, or want fleet-wide infrastructure observability and remote config. |
+
+A Server / VM monitor uses the monitor's secret key; Hosts uses an ingestion key.
+
+## Website, API, Synthetic or Real User Monitoring?
+
+The first three run checks from probes on a schedule. The fourth measures what real browsers and mobile apps actually experience.
+
+| Choice | How it checks | Use it when |
+| --- | --- | --- |
+| [Website monitor](/docs/monitor/website-monitor) | Loads a URL from a probe and checks HTTP status, response time, headers and page text. | You want fast uptime checks for a web page or storefront. |
+| [API monitor](/docs/monitor/api-monitor) | Sends an HTTP request with custom method, headers and body, then evaluates JSON fields, status and latency. | You want to verify REST, GraphQL or webhook endpoints. |
+| [Synthetic monitor](/docs/monitor/synthetic-monitor) | Runs a Playwright script in a real headless browser across multi-step flows such as sign-in and checkout. | You need to test interactive user journeys, JavaScript rendering or screenshots. |
+| [Real User Monitoring](/docs/rum/index) | Collects page loads, Core Web Vitals, network calls and frontend errors from real visitor sessions. | You want to see how real users experience your app across devices and regions. |
+
+Use probes to catch outages even when traffic is zero, and Real User Monitoring to see how live users experience the site.
+
+## Drop filter, scrub rule, log pipeline or Scrub It?
+
+All four control what gets stored in your telemetry. Pick by whether you want to discard data, mask fields, transform logs or run automated PII protection.
+
+| Tool | What it does | Use it when |
+| --- | --- | --- |
+| [Drop filter](/docs/telemetry/drop-filters-and-scrub-rules) | Drops matching logs, metrics or traces at ingest before they are stored or billed. | Noisy health checks or debug telemetry waste storage and budget. |
+| [Scrub rule](/docs/telemetry/drop-filters-and-scrub-rules) | Masks or hashes sensitive fields inside logs, traces or metrics at ingest. | You know the exact keys or patterns, such as tokens or emails, to redact on arrival. |
+| [Log pipeline](/docs/telemetry/log-pipelines) | Parses, enriches, renames and remaps log attributes with ordered processors. | Raw log lines need structured fields, severity mapping or normalization. |
+| [Scrub It](/docs/data-security/telemetry) | Data Security's automated PII and secret detection across telemetry streams, with policy controls and findings. | You want continuous sensitive-data discovery and compliance redaction across all telemetry. |
+
+Drop filters and scrub rules run at ingest before storage; log pipelines reshape what remains.
+
+## Which AI feature should I use?
+
+OneUptime includes six AI capabilities for different jobs: asking questions, investigating incidents, running ops tasks, fixing code, connecting external agents and observing your own LLMs.
+
+| Feature | What it does | Use it when |
+| --- | --- | --- |
+| [Ask AI](/docs/ai/ask-ai) | Interactive chat over your project's logs, metrics, traces, incidents and monitors, with citations. | You want quick answers and queries across your live operational data. |
+| [OneUptime AI](/docs/ai/ai-sre) | Investigates new incidents and alerts automatically across telemetry and posts findings to the timeline. | You want automated root-cause analysis whenever something pages. |
+| [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | Autonomous agents that diagnose and remediate infrastructure issues using your runbooks and Runners. | You want guided or automated operational fixes on hosts and clusters. |
+| [Code](/docs/ai/ai-agent) | Connects to your code repositories, diagnoses bugs from exceptions or incidents and opens pull requests. | You want AI to trace errors to source lines and draft code fixes. |
+| [MCP Server](/docs/ai/mcp-server) | Exposes OneUptime tools over Model Context Protocol to external AI clients such as Claude, Cursor and VS Code. | You want your own coding or ops assistant to read and act on OneUptime. |
+| [AI / LLM Observability](/docs/telemetry/ai-llm-observability) | Monitors your own AI applications: model latency, token usage, cost, prompts and errors via OpenTelemetry. | You build LLM features and want to observe their performance and spend. |
+
+The first five help you run OneUptime; AI / LLM Observability monitors the AI apps you build.
+
+## Cloud, App Platforms or Serverless?
+
+All three pull telemetry and inventory from cloud providers. Pick by the abstraction layer your workload runs on.
+
+| View | What it tracks | Use it when |
+| --- | --- | --- |
+| [Cloud](/docs/telemetry/cloud-accounts) | Cloud provider accounts (AWS, GCP, Azure), infrastructure resources, IAM posture and cloud spend. | You want account-wide visibility across VMs, buckets, networks and billing. |
+| [App Platforms](/docs/telemetry/cloud-environments) | Managed deployment platforms such as Vercel, Render, Fly.io, Heroku and Railway. | Your apps deploy to a PaaS where builds, deployments and logs live on the platform. |
+| [Serverless](/docs/telemetry/serverless-functions) | Function-as-a-Service workloads such as AWS Lambda, Cloud Functions and Azure Functions. | You track invocations, cold starts, duration and errors per function. |
+
+Connect a cloud account once and OneUptime populates both Cloud and Serverless views.
+
+## Which database product should I use?
+
+Databases show up in five places in OneUptime because telemetry, uptime checks, query assertions, data quality and security answer different questions.
+
+| Product | What it checks | Use it when |
+| --- | --- | --- |
+| [Databases](/docs/telemetry/databases) | Database telemetry: query latency, slow queries, connections, locks and throughput via OpenTelemetry. | You want deep performance observability for PostgreSQL, MySQL, MongoDB or Redis. |
+| [Database Health monitor](/docs/monitor/database-health-monitor) | Probes connectivity, replication lag, pool saturation and engine health on a schedule. | You want alerts when a database becomes unreachable or unhealthy. |
+| [SQL monitor](/docs/monitor/sql-monitor) | Runs a custom SQL query on a schedule and checks the returned rows or values against criteria. | You want to assert business or operational invariants directly from query results. |
+| [Data Observability](/docs/data-observability/index) | Tracks table freshness, volume, schema drift and anomalies across warehouses and pipelines. | Data teams need to know when analytical tables go stale or break silently. |
+| [Data Security](/docs/data-security/index) | Discovers sensitive data, monitors risky access patterns and enforces compliance policies on data stores. | Security teams need to find exposed PII and audit database access. |
+
+Start with Databases for performance, Database Health monitor for uptime and Data Observability for warehouse freshness.
 
 ## Next steps
 

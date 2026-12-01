@@ -95,9 +95,10 @@ export const getSlackDocumentation: MessagingDocumentationFunction = (
   context: ComponentDocumentationContext,
 ): ComponentDocumentation => {
   return {
-    summary: "Posts a message to a Slack channel.",
+    summary:
+      "Posts a message to a Slack channel using your connected Slack workspace or an incoming webhook URL.",
     steps: [
-      "In Slack, create an incoming webhook for the channel ([Slack's guide](https://api.slack.com/messaging/webhooks)) and paste its URL into **Slack Incoming Webhook URL**.",
+      "Pick a channel in **Connected Slack Channel** if Slack is connected in Project Settings, or paste a webhook URL into **Slack Incoming Webhook URL** ([Slack's guide](https://api.slack.com/messaging/webhooks)).",
       "Write the message in **Message Text**.",
       "Connect **Success** to what runs next, and **Error** to what should happen if Slack refuses the message.",
     ],
@@ -111,7 +112,7 @@ export const getSlackDocumentation: MessagingDocumentationFunction = (
     notes: [
       {
         type: ComponentDocumentationNoteType.Warning,
-        text: "Only Slack incoming webhook URLs work. They start with `https://hooks.slack.com/services/`.",
+        text: "When using a webhook URL, only Slack incoming webhook URLs work. They start with `https://hooks.slack.com/services/`.",
       },
     ],
     learnMore: [
@@ -147,9 +148,10 @@ export const getMicrosoftTeamsDocumentation: MessagingDocumentationFunction = (
   context: ComponentDocumentationContext,
 ): ComponentDocumentation => {
   return {
-    summary: "Posts a message to a Microsoft Teams channel.",
+    summary:
+      "Posts a message to a Microsoft Teams channel using your connected Microsoft Teams workspace or an incoming webhook URL.",
     steps: [
-      "In Teams, create a channel webhook with the Workflows app ([Microsoft's guide](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)) and paste its URL into **Teams Incoming Webhook URL**.",
+      "Pick **Connected Teams Team** and **Connected Teams Channel** if Teams is connected in Project Settings, or paste a URL in **Teams Incoming Webhook URL** ([Microsoft's guide](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)).",
       "Write the message in **Message Text**.",
       "Connect **Success** to what runs next, and **Error** to what should happen if Teams refuses the message.",
     ],
@@ -163,7 +165,7 @@ export const getMicrosoftTeamsDocumentation: MessagingDocumentationFunction = (
     notes: [
       {
         type: ComponentDocumentationNoteType.Warning,
-        text: "Only Teams webhook URLs work: ones on `environment.api.powerplatform.com`, `logic.azure.com`, `office.com` or `office365.com`.",
+        text: "When using a webhook URL, only Teams webhook URLs work: ones on `environment.api.powerplatform.com`, `logic.azure.com`, `office.com` or `office365.com`.",
       },
     ],
     learnMore: [

@@ -295,7 +295,7 @@ Het antwoord, ingekort:
 ```
 :::
 
-De verzoeken van OneUptime zelf bevatten meer: de eigen instructies, het gesprek, de tools die het model mag aanroepen en een tokenlimiet. Uit het antwoord leest OneUptime de tekst, de toolaanroepen, waarom het model stopte en het tokengebruik, dat **Projectinstellingen** > **AI** > **AI-logboeken** voor elk verzoek toont. De **Extra parameters** van de provider worden aan elk verzoek toegevoegd.
+De verzoeken van OneUptime zelf bevatten meer: de eigen instructies, het gesprek, de tools die het model mag aanroepen en een tokenlimiet. Uit het antwoord leest OneUptime de tekst, de toolaanroepen, waarom het model stopte en het tokengebruik, dat **Projectinstellingen** > **AI** > **AI-activiteit** voor elk verzoek toont. De **Extra parameters** van de provider worden aan elk verzoek toegevoegd.
 
 ## Microsoft Entra ID en resources zonder sleutel
 

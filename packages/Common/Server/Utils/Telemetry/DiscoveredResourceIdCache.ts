@@ -82,6 +82,12 @@ export interface DiscoveredResourceKind {
    * once ingest finds its id gone, and within its cache's hour otherwise.
    */
   identityColumn: string | null;
+  /*
+   * Legacy fallback column when `identityColumn` is unset on pre-decoupling
+   * rows (e.g. Service rows created before `telemetryServiceName` existed,
+   * which fall back to `name`).
+   */
+  fallbackIdentityColumn?: string | undefined;
   // How long Redis keeps an id of this kind.
   expiresInSeconds: number;
   /*
@@ -257,7 +263,8 @@ export const DiscoveredResourceKinds: Readonly<
   Service: {
     tableName: "Service",
     namespace: "service-resolution",
-    identityColumn: "name",
+    identityColumn: "telemetryServiceName",
+    fallbackIdentityColumn: "name",
     expiresInSeconds: 5 * 60,
     storesId: false,
   },
@@ -464,6 +471,9 @@ export default class DiscoveredResourceIdCache {
       if (kind.identityColumn) {
         columns.add(kind.identityColumn);
       }
+      if (kind.fallbackIdentityColumn) {
+        columns.add(kind.fallbackIdentityColumn);
+      }
     }
 
     return Array.from(columns);
@@ -548,9 +558,16 @@ export default class DiscoveredResourceIdCache {
         continue;
       }
 
-      const newValue: unknown = written[kind.identityColumn];
+      const hasPrimaryWrite: boolean = Object.prototype.hasOwnProperty.call(
+        written,
+        kind.identityColumn,
+      );
+      const writtenPrimary: unknown = written[kind.identityColumn];
+      const writtenFallback: unknown = kind.fallbackIdentityColumn
+        ? written[kind.fallbackIdentityColumn]
+        : undefined;
 
-      if (typeof newValue !== "string") {
+      if (!hasPrimaryWrite && typeof writtenFallback !== "string") {
         continue;
       }
 
@@ -559,28 +576,66 @@ export default class DiscoveredResourceIdCache {
           kind,
           row as Row,
         );
+        const beforeRow: Row = row as Row;
+        const hadPrimaryBefore: boolean = Boolean(
+          readText(beforeRow[kind.identityColumn]).trim(),
+        );
+
+        let nextIdentity: string | null = null;
+        if (hasPrimaryWrite) {
+          nextIdentity =
+            typeof writtenPrimary === "string" && writtenPrimary.trim()
+              ? writtenPrimary
+              : null;
+        } else if (!hadPrimaryBefore && typeof writtenFallback === "string") {
+          nextIdentity = writtenFallback.trim() ? writtenFallback : null;
+        } else {
+          // Primary identity wasn't changed and row already has one: display-name edit is a no-op for ingest cache.
+          continue;
+        }
+
+        if (!before && !nextIdentity) {
+          continue;
+        }
 
         if (
-          !before ||
+          before &&
+          nextIdentity &&
           canonicalizeEntityValue(before.identity) ===
-            canonicalizeEntityValue(newValue)
+            canonicalizeEntityValue(nextIdentity)
         ) {
           continue;
         }
 
-        await this.forgetRow(kind, before, { onlyWhileItNamesRow: true });
+        const projectId: string =
+          before?.projectId || readText(beforeRow["projectId"]);
+        const rowId: string =
+          before?.id || readText(beforeRow["_id"] ?? beforeRow["id"]);
 
-        // Whatever the new value resolved to before, this row answers now.
-        await this.forgetRow(
-          kind,
-          { ...before, identity: newValue },
-          { onlyWhileItNamesRow: false },
-        );
+        if (!projectId || !rowId) {
+          continue;
+        }
 
-        changedIdentities.push(
-          { projectId: before.projectId, identity: before.identity },
-          { projectId: before.projectId, identity: newValue },
-        );
+        if (before) {
+          await this.forgetRow(kind, before, { onlyWhileItNamesRow: true });
+          changedIdentities.push({
+            projectId: before.projectId,
+            identity: before.identity,
+          });
+        }
+
+        if (nextIdentity) {
+          // Whatever the new value resolved to before, this row answers now.
+          await this.forgetRow(
+            kind,
+            { id: rowId, projectId: projectId, identity: nextIdentity },
+            { onlyWhileItNamesRow: false },
+          );
+          changedIdentities.push({
+            projectId: projectId,
+            identity: nextIdentity,
+          });
+        }
       }
     }
 
@@ -616,7 +671,12 @@ export default class DiscoveredResourceIdCache {
 
     const id: string = readText(row["_id"] ?? row["id"]);
     const projectId: string = readText(row["projectId"]);
-    const identity: string = readText(row[kind.identityColumn]);
+    const primaryIdentity: string = readText(row[kind.identityColumn]);
+    const identity: string = primaryIdentity.trim()
+      ? primaryIdentity
+      : kind.fallbackIdentityColumn
+        ? readText(row[kind.fallbackIdentityColumn])
+        : "";
 
     if (!id || !projectId || !identity.trim()) {
       return null;

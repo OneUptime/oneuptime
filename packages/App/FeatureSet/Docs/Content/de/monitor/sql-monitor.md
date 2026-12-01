@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 Damit das Datenbankpasswort nie im Klartext am Monitor gespeichert wird, legen Sie ein [Monitor-Geheimnis](/docs/monitor/monitor-secrets) an und verweisen im Feld Passwort darauf:
 
 :::steps
-1. Gehen Sie zu **Monitore → Einstellungen → Geheimnisse** und legen Sie ein Monitor-Geheimnis an.
+1. Gehen Sie zu **Monitore → Einstellungen → Ausgehende Monitor-Geheimnisse** und legen Sie ein Monitor-Geheimnis an.
 2. Benennen Sie es (zum Beispiel `dbPassword`) und geben Sie diesem Monitor Zugriff darauf.
 3. Geben Sie im Feld **Passwort** des Monitors `{{monitorSecrets.dbPassword}}` ein.
 :::

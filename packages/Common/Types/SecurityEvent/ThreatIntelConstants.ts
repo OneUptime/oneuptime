@@ -71,6 +71,21 @@ export enum ThreatIntelIndicatorType {
 }
 
 /*
+ * HOW WIDE AN ADDRESS RANGE A FEED'S INDICATOR MAY BE (#11518).
+ *
+ * An indicator of type ipv4-addr or ipv6-addr may name a range rather than
+ * one address - "198.51.100.0/24", as a list writes it, or STIX's
+ * [ipv4-addr:value ISSUBSET '198.51.100.0/24'] - and every address inside
+ * it matches it. A range wider than these lengths - a stray 0.0.0.0/0, or
+ * the 224.0.0.0/3 of reserved and multicast space a bogon list carries -
+ * would match a great part of the internet, every event of a project at
+ * once: it is skipped where it is read, counted in the feed's Last Poll
+ * Summary, and never matched, whenever it was stored.
+ */
+export const THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH: number = 8;
+export const THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH: number = 16;
+
+/*
  * A STIX indicator's id (indicator--<uuid>), which a TAXII feed's
  * indicators carry; a list's or Google SecOps's carry their source's name
  * instead, and are not called STIX indicators.
@@ -144,6 +159,28 @@ export function ocsfSeverityForConfidence(confidence: number): OcsfSeverity {
 
   return OcsfSeverity.Low;
 }
+
+/*
+ * WHAT AN ERASED PERSON'S THREAT INTEL MATCH KEEPS OF THE INDICATOR'S
+ * CONFIDENCE (#11447): nothing.
+ *
+ * A feed scores each of its indicators, and keeps the score beside the
+ * address it lists in clear. In a small feed whose few email addresses
+ * each have their own score - an internal STIX feed of a handful of
+ * accounts - the feed, the indicator's type and the score left an erased
+ * person's match pointing at one address. A coarser band of the score
+ * (low, medium, high) does the same whenever each address's score falls in
+ * a band of its own, and the severity a match takes from its score is
+ * exactly such a band (ocsfSeverityForConfidence). So an erasure drops the
+ * score from the person's records - the Detection Finding's
+ * oneuptime.threat.confidence, the events' threat.confidence stamp, the
+ * "confidence 80" of a description - and gives the person's finding and
+ * detection the severity a match on an unscored indicator reads: the same
+ * for every erased match, so it narrows nothing. The feed and the
+ * indicator's type stay.
+ */
+export const ERASED_THREAT_INTEL_SEVERITY: OcsfSeverity =
+  ocsfSeverityForConfidence(0);
 
 /*
  * Save-time bounds for ThreatIntelFeed.minimumConfidence — one home for

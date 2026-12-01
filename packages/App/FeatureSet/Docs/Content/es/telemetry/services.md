@@ -61,7 +61,7 @@ El menú lateral de un servicio tiene seis secciones:
 
 | Sección | Páginas |
 | --- | --- |
-| **Básico** | **Vista general**: solicitudes, tasa de errores y latencia p95 de sus spans, gráficos y sus detalles. **Recomendaciones**: monitores listos para usar para el servicio, elegidos según su lenguaje. **SLO**: los SLO que miden sus solicitudes, donde puedes crear uno que ya mide el servicio. **Propietarios**: las personas y los equipos responsables de él. **Feed**: todo lo que le ha ocurrido, desde cómo se creó hasta cada cambio posterior. |
+| **Básico** | **Vista general**: solicitudes, tasa de errores y latencia p95 de sus spans, gráficos, despliegues en tiempo de ejecución, metadatos de catálogo y detalles. **Recomendaciones**: monitores listos para usar para el servicio, elegidos según su lenguaje. **Monitores**: los monitores que vigilan este servicio, donde puedes vincular monitores existentes o crear uno nuevo ya vinculado aquí. **Dependencias**: llamadores ascendentes y servicios, bases de datos y colas descendentes descubiertos a partir de la telemetría. **SLO**: los SLO que miden sus solicitudes, donde puedes crear uno que ya mide el servicio. **Propietarios**: las personas y los equipos responsables de él. **Campos personalizados**: los campos de metadatos personalizados de tu proyecto en el servicio. **Feed**: todo lo que le ha ocurrido, desde cómo se creó hasta cada cambio posterior. |
 | **Telemetría** | Sus **Registros**, **Eventos de seguridad**, **Trazas**, **Métricas**, **Perfiles**, **Excepciones** y **Source maps**, ya filtrados a este servicio. |
 | **Actividad** | Los **Incidentes**, las **Alertas** y los eventos de **Mantenimiento programado** que le afectan. |
 | **Seguridad** | **Seguridad de datos**: los datos sensibles que contienen sus registros, trazas y excepciones, y qué corregir ([Datos sensibles en la telemetría](/docs/data-security/telemetry)). **Cumplimiento**: cómo están esos datos frente a cada marco, con un interruptor que desactiva un marco o un requisito para este servicio ([Cumplimiento de Seguridad de datos](/docs/data-security/compliance#en-la-página-de-un-recurso)). Aparece en cuanto Seguridad de datos ha escaneado la telemetría del servicio, y empieza contraída. |
@@ -83,11 +83,15 @@ Abra el servicio, despliegue **Avanzado** en su menú lateral y haga clic en **A
 
 ### Renombrarlo o describirlo
 
-En **Detalles del servicio**, haga clic en **Editar detalles** para cambiar su **Nombre**, su **Descripción** o sus **Etiquetas**. El nombre debe seguir coincidiendo con el `service.name` que informa su telemetría: cámbielo también en su configuración de OpenTelemetry, o la siguiente telemetría creará un servicio nuevo.
+En **Detalles del servicio**, haga clic en **Editar detalles** para cambiar su **Nombre para mostrar**, **Descripción**, **Nombre del servicio (service.name)** o **Etiquetas**. La telemetría se asocia mediante **Nombre del servicio (service.name)**, por lo que cambiar el nombre para mostrar es seguro y mantiene la telemetría existente vinculada al mismo servicio.
 
 ### Elegir su color y su stack tecnológico
 
 En **Ajustes del servicio**, haga clic en **Editar configuración**. El **Color del servicio** lo distingue en gráficos y listas; un servicio nuevo recibe uno propio. **Stack tecnológico** es opcional: déjelo vacío para mostrar el lenguaje detectado en su telemetría.
+
+### Configurar los metadatos operativos
+
+En **Metadatos operativos**, haga clic en **Editar metadatos operativos** para establecer **Nivel de servicio**, **Ciclo de vida**, **Política de guardia predeterminada**, **URL del repositorio** y **URL del runbook principal** del servicio.
 :::
 
 La misma página contiene la retención del servicio, plegada en **Más ajustes**. Las tarjetas **Retención de datos de telemetría** y **Retención por tipo de telemetría** conservan su telemetría más o menos tiempo que la retención predeterminada del proyecto. Forman parte de la [Enterprise Edition](/docs/self-hosted/enterprise), y del plan Scale en OneUptime Cloud; sin ellas, la página muestra lo que aportan y el servicio mantiene la retención del proyecto.

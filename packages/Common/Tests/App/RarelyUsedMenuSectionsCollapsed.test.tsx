@@ -232,11 +232,8 @@ const EVERYDAY_SECTION_TITLES: ReadonlyArray<string> = [
    * section (the deeper wiring views and the hand-drawn links): Network's
    * everyday pages are Overview, Devices, Sites, Map and Discovery.
    */
-  // What an OpenStack cloud is made of, which its menu exists to open.
+  // OpenStack's everyday section: Compute stays open; secondary domains fold.
   "Compute",
-  "Control Plane",
-  "Network",
-  "Tenancy",
   // A resource's own views.
   "Activity",
   /*
@@ -259,12 +256,6 @@ const EVERYDAY_SECTION_TITLES: ReadonlyArray<string> = [
   "Operations",
   "Resolve",
   "Resources",
-  "Session Replay",
-  /*
-   * A RUM application's Users and Sessions (#6444): who uses the app and
-   * how, which its menu is opened for as often as its replays.
-   */
-  "Product Analytics",
   "Storage",
   "Team",
   "Telemetry",
@@ -276,13 +267,11 @@ const EVERYDAY_SECTION_TITLES: ReadonlyArray<string> = [
   "Investigate",
   /*
    * Security Events: the case queue's pages (Open Cases, Assigned to Me,
-   * Unassigned...), the events and how they connect, and the playbooks
-   * with the runs held for an approval - whose count must stay in sight.
-   * Its Detections and Connections, set up once, fold.
+   * Unassigned...) and Events stay open (12 items); Detections, Playbooks,
+   * AI, Workspace, Connections and Settings fold until opened or visited.
    */
   "Security Cases",
   "Events",
-  "Playbooks",
   /*
    * Cloud's Spend: what the accounts cost, the ways to spend less and the
    * budgets that alert (Costs, Savings, Budgets). Everyone with a cloud

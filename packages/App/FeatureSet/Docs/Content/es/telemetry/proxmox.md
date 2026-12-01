@@ -105,13 +105,17 @@ Crea un archivo `.env` junto a ellos. Contiene el secreto del token, así que ma
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
 PVE_API_TOKEN_ID=monitoring@pam!oneuptime
 PVE_API_TOKEN_SECRET=your-token-secret
 COMPOSE_PROFILES=pve-exporter
+PROXMOX_AGENT_CONTAINER_NAME=oneuptime-proxmox-agent
+PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME=oneuptime-pve-api-failover
+PROXMOX_PVE_EXPORTER_CONTAINER_NAME=oneuptime-pve-exporter
+PROXMOX_AI_AGENT_CONTAINER_NAME=oneuptime-proxmox-ai-agent
 ```
 
 `PVE_NODES` enumera cada nodo en su propia dirección, entre corchetes, y `COMPOSE_PROFILES=pve-exporter` inicia también el exportador incluido. Inicia el agente:
@@ -152,7 +156,7 @@ El script de instalación las escribe en `/opt/oneuptime-proxmox-agent/.env`; un
 | Variable | Obligatoria | Descripción |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sí | Tu URL de OneUptime, como `https://oneuptime.com` o tu instancia autoalojada. Usa `http://` y su puerto si la instancia solo admite HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
+| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
 | `PROXMOX_CLUSTER_NAME` | Sí | El nombre del clúster en OneUptime, marcado en cada métrica como el atributo de recurso `proxmox.cluster.name`. Mantenlo estable: cambiarlo más tarde registra un segundo clúster. Su valor predeterminado es `proxmox-cluster`. |
 | `PVE_HOST` | Sí | El nodo de cuya API de Proxmox VE el exportador lee el clúster y que consulta el agente de IA, como `192.168.1.10`. Mientras su API no responde, ambos usan el siguiente nodo de `PVE_NODES` que sí responde. |
 | `PVE_NODES` | En un clúster | La dirección de API propia de cada nodo, separada por comas y entre corchetes, como `[192.168.1.10,192.168.1.11,192.168.1.12]`. El exportador lee el inicio en el arranque, la replicación y la suscripción solo del nodo al que pregunta, así que se pregunta a cada nodo por turno, y el agente lee el clúster desde el siguiente de ellos cuando `PVE_HOST` cae. Por defecto es solo `PVE_HOST`, lo que basta para un único nodo. |
@@ -161,6 +165,10 @@ El script de instalación las escribe en `/opt/oneuptime-proxmox-agent/.env`; un
 | `PVE_API_TOKEN_SECRET` | Exportador incluido o agente de IA | El secreto del token de API de Proxmox. |
 | `PVE_VERIFY_SSL` | No | Verifica el certificado TLS de la API de Proxmox (el exportador y el agente de IA). Su valor predeterminado es `false`, porque Proxmox incluye certificados autofirmados. |
 | `COMPOSE_PROFILES` | No | Establécelo en `pve-exporter` para iniciar el contenedor del exportador incluido. |
+| `PROXMOX_AGENT_CONTAINER_NAME` | No | El nombre del contenedor del colector. Su valor predeterminado es `oneuptime-proxmox-agent`. El agente de un segundo clúster en la misma máquina necesita nombres propios: consulta [Supervisar varios clústeres](#supervisar-varios-clústeres). El script de instalación nombra los contenedores de un agente nuevo según su carpeta, salvo que los establezcas tú, y los conserva cuando vuelves a ejecutar el script. |
+| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | El nombre del contenedor del sidecar de conmutación por error de la API. Su valor predeterminado es `oneuptime-pve-api-failover` y, para un segundo agente, un nombre junto al de su colector, como `oneuptime-pve-api-failover-cluster2`. |
+| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | El nombre del contenedor del exportador incluido. Su valor predeterminado es `oneuptime-pve-exporter` y, para un segundo agente, un nombre junto al de su colector, como `oneuptime-pve-exporter-cluster2`. |
+| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | El nombre del contenedor del agente de IA. Su valor predeterminado es `oneuptime-proxmox-ai-agent` y, para un segundo agente, un nombre junto al de su colector, como `oneuptime-proxmox-ai-agent-cluster2`. |
 
 ## Qué recopila el agente
 
@@ -336,6 +344,18 @@ Si los necesitas, ejecuta el agente en su lugar y quita el servidor de métricas
 
 Los resultados de las copias de seguridad, los nodos aislados y las replicaciones fallidas siguen llegando a OneUptime: [envía las notificaciones de Proxmox VE](#envía-las-notificaciones-de-proxmox-ve), que también funcionan con el push nativo.
 
+## Supervisar varios clústeres
+
+Un agente lee un clúster. Para supervisar varios desde la misma máquina, instala cada agente en su propia carpeta, con su propio `.env` y sus propios nombres de contenedor, ya que dos contenedores no pueden compartir nombre:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-proxmox-agent-cluster2 bash install.sh
+```
+
+El script nombra los contenedores del agente según la carpeta: `oneuptime-proxmox-agent-cluster2`, `oneuptime-pve-api-failover-cluster2`, `oneuptime-pve-exporter-cluster2` y `oneuptime-proxmox-ai-agent-cluster2`. Para elegirlos tú, establece `PROXMOX_AGENT_CONTAINER_NAME`, y los demás de la tabla anterior, al ejecutarlo. Guarda los nombres en el `.env` de ese agente, así que volver a ejecutar el script para actualizar el agente los conserva, y un agente cuyo `container_name` editaste alguna vez en `docker-compose.yml` conserva ese nombre. Da a cada carpeta un nombre propio: Docker Compose nombra un proyecto solo según su carpeta, así que el script rechaza una carpeta que se llame como otra que ya ejecuta un agente en otro lugar. Con Docker Compose, establece en su lugar los nombres en el `.env` de cada agente.
+
+La unidad de systemd supone `/opt/oneuptime-proxmox-agent`: para otra carpeta, guárdala con otro nombre, como `oneuptime-proxmox-agent-cluster2.service`, y cambia su `WorkingDirectory`. Pasa la carpeta al script de diagnóstico con `-d`.
+
 ## Ejecutar como servicio de systemd
 
 Para iniciar el agente con la máquina y reiniciarlo cuando falle, instala su unidad de systemd. Supone que el agente está en `/opt/oneuptime-proxmox-agent`, donde lo pone el script de instalación:
@@ -350,7 +370,7 @@ sudo systemctl enable --now oneuptime-proxmox-agent
 
 El agente informa como su **Versión del agente** de la versión del colector que fijan sus archivos. Cuando es más antigua que la versión que fija esta versión de OneUptime, aparece una señal de advertencia a su lado en la **Vista general** del clúster. Selecciónala para ver estos comandos. Un agente instalado antes de que sus archivos informaran una versión no muestra ninguna hasta que se actualiza de esta forma.
 
-La imagen del colector está fijada en `docker-compose.yml` y su configuración es un archivo junto a él, así que descargar las imágenes no basta para que el agente avance. Vuelve a ejecutar `install.sh`: reutiliza todos los valores de tu `.env` existente (no se vuelve a preguntar nada), renueva `docker-compose.yml` y `otel-collector-config.yaml` (un archivo que editaste se conserva como `<file>.bak.<timestamp>`), descarga las imágenes y vuelve a crear el agente para que el colector lea su nueva configuración. Un `.env` anterior a `PVE_NODES` sigue leyendo solo `PVE_HOST`, y el script indica los nodos que debes añadirle.
+La imagen del colector está fijada en `docker-compose.yml` y su configuración es un archivo junto a él, así que descargar las imágenes no basta para que el agente avance. Vuelve a ejecutar `install.sh`: reutiliza todos los valores de tu `.env` existente (no se vuelve a preguntar nada), renueva `docker-compose.yml` y `otel-collector-config.yaml` (un archivo que editaste se conserva como `<file>.bak.<timestamp>`), descarga las imágenes y vuelve a crear el agente para que el colector lea su nueva configuración. Un `.env` anterior a `PVE_NODES` sigue leyendo solo `PVE_HOST`, y el script indica los nodos que debes añadirle. Un agente instalado fuera de `/opt/oneuptime-proxmox-agent` necesita su carpeta, `INSTALL_DIR=<folder> bash install.sh`, y conserva sus nombres de contenedor.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/proxmox-agent -o install.sh

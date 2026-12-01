@@ -269,6 +269,22 @@ export const getTableColumn: GetTableColumnFunction = <T extends BaseModel>(
   ) as TableColumnMetadata;
 };
 
+type GetTableColumnsReadonlyFunction = <T extends BaseModel>(
+  target: T,
+) => Readonly<Dictionary<TableColumnMetadata>>;
+
+/*
+ * Read-only view of the class's column metadata dictionary, without copying.
+ * Callers MUST NOT mutate the returned object.
+ */
+export const getTableColumnsReadonly: GetTableColumnsReadonlyFunction = <
+  T extends BaseModel,
+>(
+  target: T,
+): Readonly<Dictionary<TableColumnMetadata>> => {
+  return readTableColumns(target).dictionary;
+};
+
 type GetTableColumnsFunction = <T extends BaseModel>(
   target: T,
 ) => Dictionary<TableColumnMetadata>;
@@ -306,7 +322,9 @@ function readTableColumns<T extends BaseModel>(
 
   const canonical: T | null = getCanonicalModelInstance(target);
   const metadataSource: T = canonical || target;
-  const dictonary: Dictionary<TableColumnMetadata> = {};
+  const dictonary: Dictionary<TableColumnMetadata> = Object.create(
+    null,
+  ) as Dictionary<TableColumnMetadata>;
   const keys: Array<string> = Object.keys(metadataSource);
 
   for (const key of keys) {

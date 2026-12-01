@@ -87,7 +87,7 @@ export function getKubernetesBreadcrumbs(
       "Kubernetes",
       "View Cluster",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.KUBERNETES_CLUSTER_VIEW_AI_AGENT, [
       "Project",

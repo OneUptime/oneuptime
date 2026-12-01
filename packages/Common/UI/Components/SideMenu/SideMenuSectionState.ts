@@ -304,14 +304,15 @@ export type MenuRoute = Link["to"];
 export interface MenuEntryRoutes {
   link?: Link | undefined;
   activeRoute?: MenuRoute | undefined;
+  activeRoutes?: Array<MenuRoute> | undefined;
   subItemLink?: Link | undefined;
 }
 
 /*
  * The routes a menu entry stands for: the route that marks it active (its
- * `activeRoute`, else where it links), and the sub-item drawn under it, such
- * as On-Call's "Execution Logs" > "Timeline", which links to the page the
- * user is on.
+ * `activeRoute`, else where it links), any additional `activeRoutes`, and
+ * the sub-item drawn under it, such as On-Call's "Execution Logs" >
+ * "Timeline", which links to the page the user is on.
  */
 export function routesOfMenuEntry(entry: MenuEntryRoutes): Array<MenuRoute> {
   const routes: Array<MenuRoute> = [];
@@ -319,6 +320,10 @@ export function routesOfMenuEntry(entry: MenuEntryRoutes): Array<MenuRoute> {
 
   if (mainRoute) {
     routes.push(mainRoute);
+  }
+
+  if (entry.activeRoutes && entry.activeRoutes.length > 0) {
+    routes.push(...entry.activeRoutes);
   }
 
   if (entry.subItemLink?.to) {

@@ -50,6 +50,8 @@ Les Propriétaires du projet et Administrateurs du projet peuvent aussi cliquer 
 
 Lancez-la sur la machine choisie, avec l'ID et la clé de la sonde. Si vous hébergez OneUptime vous-même, réglez `ONEUPTIME_URL` sur l'URL de votre installation au lieu de `https://oneuptime.com`.
 
+Chaque instance de OneUptime sert le script d'installation de sa propre version : la commande ci-dessous le télécharge depuis `https://oneuptime.com`, donc sur une instance auto-hébergée, remplacez cette adresse par votre URL. Le script d'installation est d'abord enregistré sous `install.sh`, pour que vous puissiez le lire avant de l'exécuter.
+
 :::tabs
 @tab Docker
 ```bash
@@ -106,6 +108,14 @@ spec:
 ```
 
 Appliquez-la ensuite avec `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Le réseau de l'hôte (`--network host`, `network_mode: host`) permet à la sonde d'utiliser le propre réseau de l'hôte, IPv6 compris. Lisez [Surveiller des destinations IPv6](#surveiller-des-destinations-ipv6) avant de la lancer sans le réseau de l'hôte.
@@ -128,7 +138,7 @@ Les moniteurs que les sondes ne vérifient pas (Manuel, Requête entrante, E-mai
 :::
 
 > [!TIP]
-> Une sonde qui doit vérifier des adresses privées, comme `http://10.0.0.5/health`, a besoin de `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Les sondes refusent les adresses privées tant que vous ne les autorisez pas : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
+> Une sonde qui doit vérifier des adresses privées, comme `http://10.0.0.5/health`, a besoin de `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Les sondes refusent les adresses privées tant que vous ne les autorisez pas : voir [Accès au réseau privé](/docs/self-hosted/private-network-access). Si vous n'avez pas besoin de la collecte passive Syslog ou de flux sur les ports de l'hôte, définissez `PROBE_SYSLOG_RECEIVER_ENABLED=false` et `PROBE_NETFLOW_RECEIVER_ENABLED=false` (ou utilisez le script `/install/probe` de votre serveur, qui les désactive par défaut).
 
 ## Mettre à jour une sonde
 
@@ -333,8 +343,8 @@ La sonde lit ses réglages dans son environnement au démarrage : modifiez-en un
 
 | Variable | Défaut | Ce qu'elle fait |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Combien de lots de moniteurs la sonde vérifie à la fois. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Combien de moniteurs compte un lot. |
+| `PROBE_MONITORING_WORKERS` | `10` | Combien de lots de moniteurs la sonde vérifie à la fois. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Combien de moniteurs compte un lot. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nouvelles tentatives après la première tentative d'une vérification échouée, utilisées quand une étape ne fixe pas son propre nombre, soit jusqu'à 4 tentatives. `0` désactive les nouvelles tentatives. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Délai pour vérifier un moniteur, après lequel la vérification est abandonnée et retentée au cycle suivant. La valeur par défaut augmente quand le délai des scripts synthétiques est relevé, pour qu'un script ne soit jamais interrompu. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Délai des scripts des moniteurs synthétiques, en millisecondes. |
@@ -354,6 +364,9 @@ Les limites dans lesquelles tourne un moniteur synthétique (combien tournent à
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Délai de chaque requête que la sonde envoie à OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Journaliser un avertissement pour les requêtes vers OneUptime plus lentes que cela. |
 | `PROBE_HOST_IP_ADDRESSES` | aucun | Les adresses IP de l'hôte, séparées par des virgules, pour une sonde sans réseau de l'hôte : listées à côté de celles de la sonde chaque fois qu'elle se signale. Voir [Lancer la sonde](#lancer-la-sonde). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Nombre maximal de résultats de vérification regroupés par la sonde dans une requête par lot vers OneUptime, de 1 à 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Attente maximale en millisecondes avant que la sonde n'envoie un lot partiel de résultats, de 0 à 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Nombre maximal de résultats non envoyés conservés en mémoire sur la sonde lorsque OneUptime est occupé, de 1 à 50000. |
 
 ### Découverte réseau
 
@@ -440,9 +453,11 @@ Côté serveur OneUptime, une requête de sonde à laquelle il est répondu lent
 
 ### Une sonde est en retard
 
-Une sonde est **En retard** quand ses moniteurs attendent plus d'une minute au-delà de leur heure de vérification : ils sont alors vérifiés moins souvent que prévu. Son **Statut** dans le tableau **Sondes personnalisées** indique alors **En retard**, et sa page dit depuis quand sous **Vérifications des moniteurs**. Pour les sondes qu'un OneUptime auto-hébergé fait tourner lui-même, Santé OneUptime le signale dans le tableau de bord admin. Il en va de même pour les équipements réseau qu'elle interroge : quand ils attendent plus d'une minute au-delà de leur heure d'interrogation, son **Statut** indique aussi **En retard**, et sa page affiche **Interrogations des équipements réseau** avec depuis quand. Les administrateurs principaux sont prévenus quand une sonde globale prend du retard, et un [moniteur d'état des sondes](/docs/monitor/probe-status-monitor) peut lever une alerte quand l'une des vôtres en prend.
+Une sonde est **En retard** quand ses moniteurs attendent plus d'une minute au-delà de leur heure de vérification : ils sont alors vérifiés moins souvent que prévu. Son **Statut** dans le tableau **Sondes personnalisées** indique alors de combien elle est en retard, par exemple 15 minutes : le temps que son moniteur qui attend depuis le plus longtemps a attendu au-delà de son heure de vérification. Sa page dit la même chose, et depuis quand, sous **Vérifications des moniteurs**. Pour les sondes qu'un OneUptime auto-hébergé fait tourner lui-même, Santé OneUptime le signale aussi dans le tableau de bord admin, avec de combien et depuis quand. Il en va de même pour les équipements réseau qu'elle interroge : quand ils attendent plus d'une minute au-delà de leur heure d'interrogation, son **Statut** indique aussi **En retard**, et sa page affiche **Interrogations des équipements réseau** avec de combien et depuis quand. Les administrateurs principaux sont prévenus quand une sonde globale prend du retard, et un [moniteur d'état des sondes](/docs/monitor/probe-status-monitor) peut lever une alerte quand l'une des vôtres en prend.
 
-Une sonde vérifie jusqu'à `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` moniteurs à la fois, 10 avec ses réglages par défaut, et en demande d'autres dès qu'elle a de la place. Elle prend du retard quand plus de moniteurs sont dus qu'elle ne peut en vérifier, par exemple quand beaucoup de leurs vérifications vont jusqu'à leur délai d'expiration. Pour qu'elle rattrape son retard :
+Une sonde peut aussi prendre du retard parce que OneUptime ne lui confie pas son travail : les réplicas App de OneUptime refusent la plupart des demandes de travail des sondes, faute de capacité, et toutes les sondes prennent du retard en même temps. Sa page le dit alors, et depuis quand, à la place de ce qu'il faut changer sur la sonde. Rien n'est à changer sur la sonde, et elle rattrape son retard dès que OneUptime distribue de nouveau le travail. Sur un OneUptime auto-hébergé, Santé OneUptime nomme ces réplicas App dans le tableau de bord admin et dit quoi faire, en commençant par les redémarrer. Les administrateurs principaux sont prévenus par leurs [Notifications de panne](/docs/emails/email-providers#être-prévenu-quand-le-mail-ou-les-sondes-sarrêtent), et chacun de ces réplicas écrit une ligne `Probe alarm:` dans son journal.
+
+Une sonde vérifie jusqu'à `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` moniteurs à la fois, 10 avec ses réglages par défaut, et en demande d'autres dès qu'elle a de la place. Elle demande ses moniteurs au même moment de chaque minute, et quand traiter ce qui est dû déborde sur la minute suivante, elle demande plus tôt dans la minute à partir de là, si bien que ses moniteurs sont toujours vérifiés chaque minute. Elle prend du retard quand plus de moniteurs sont dus qu'elle ne peut en vérifier, par exemple quand beaucoup de leurs vérifications vont jusqu'à leur délai d'expiration. Pour qu'elle rattrape son retard :
 
 - Mettez la sonde à jour. Une sonde plus ancienne ne demande ses moniteurs qu'une fois par minute, et vérifie donc au plus `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` moniteurs par minute.
 - Laissez-la vérifier plus de moniteurs à la fois : augmentez `PROBE_MONITORING_WORKERS`, puis redémarrez la sonde. Pour les sondes qu'un OneUptime auto-hébergé fait tourner, c'est `GLOBAL_PROBE_1_MONITORING_WORKERS` dans `config.env` avec Docker Compose, ou le `monitoringWorkers` de la sonde dans les valeurs du chart Helm.

@@ -377,6 +377,21 @@ jest.mock(
     return stubModule("MonitorSummary");
   },
 );
+/*
+ * A form submission's follow-up, which reads its own route
+ * (FormFollowUpRecordCard.test.tsx draws it): nothing on these records.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FollowUp/FormFollowUpRecordCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Runbook/EntityRunbooks",
   () => {
@@ -853,6 +868,7 @@ async function renderSettled(pageCase: PageCase): Promise<RenderResult> {
   await act(async () => {
     rendered = render(pageCase.page());
   });
+  await openTab("Telemetry & AI");
   await volumeChartDrawn();
   await expectLatest(mockPrimary.self.sources, SNAPSHOT_TEXT);
   return rendered!;
@@ -1037,7 +1053,8 @@ describe.each(CASES)(
       await renderSettled(pageCase);
       await zoomFromThePrimary();
 
-      const tabPanel: HTMLElement = screen.getByRole("tabpanel");
+      const tabPanels: Array<HTMLElement> = screen.getAllByRole("tabpanel");
+      const tabPanel: HTMLElement = tabPanels[tabPanels.length - 1]!;
       expect(
         within(tabPanel).queryAllByTestId(RESET_TIME_RANGE_ZOOM_BUTTON_TEST_ID),
       ).toEqual(cardResetButtons());

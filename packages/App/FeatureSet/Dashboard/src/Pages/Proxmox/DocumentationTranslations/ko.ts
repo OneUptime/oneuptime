@@ -61,8 +61,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "| Variable | Required | Description |": "| 변수 | 필수 | 설명 |",
   "| `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (e.g. `<YOUR_ONEUPTIME_URL>`) |":
     "| `ONEUPTIME_URL` | 예 | OneUptime 인스턴스 URL(예: `<YOUR_ONEUPTIME_URL>`) |",
-  "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
-    "| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | 텔레메트리 수집 키, 1단계에서 선택한 키 |",
+  "| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key — the one picked in step 1 |":
+    "| `ONEUPTIME_INGESTION_KEY` | 예 | 텔레메트리 수집 키, 1단계에서 선택한 키 |",
   "| `PROXMOX_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `proxmox.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `proxmox-cluster`) |":
     "| `PROXMOX_CLUSTER_NAME` | 예 | OneUptime에 표시되는 클러스터 식별자입니다. 모든 메트릭에 리소스 속성 `proxmox.cluster.name`으로 붙습니다. 바꾸지 마세요. 바꾸면 새 클러스터가 등록됩니다(기본값: `proxmox-cluster`) |",
   "| `PVE_HOST` | Yes | The node whose Proxmox VE API the exporter reads the cluster from and the AI agent queries, e.g. `192.168.1.10`. While its API does not answer, both use the next node in `PVE_NODES` that does |":
@@ -106,7 +106,7 @@ const TRANSLATION: SetupGuideTranslation = {
   "Start-on-boot and replication come from the exporter's node collectors, which read only the node the exporter asks: a node missing from `PVE_NODES` has neither.":
     "부팅 시 시작과 복제는 익스포터의 노드 컬렉터에서 오며, 노드 컬렉터는 익스포터가 질의한 노드만 읽습니다. `PVE_NODES`에 없는 노드에는 둘 다 없습니다.",
   "The collector also splits the `id` label into three equality-filterable datapoint attributes (the `transform/pve-identity` processor) — monitor criteria and dashboard filters match on these:":
-    "컬렉터는 `id` 레이블을 동등 비교로 필터링할 수 있는 데이터 포인트 속성 세 개로도 나눕니다(`transform/pve-identity` 프로세서). 모니터 조건과 대시보드 필터는 이 속성으로 일치시킵니다:",
+    "컬렉터는 `id` 레이블을 동등 비교로 필터링할 수 있는 데이터 포인트 속성 세 개로도 나눕니다(`transform/pve-identity` 프로세서). 모니터 기준과 대시보드 필터는 이 속성으로 일치시킵니다:",
   "| Attribute | Values | Example for `qemu/100` |":
     "| 속성 | 값 | `qemu/100`의 예 |",
   "| `pve.scope` | `node`, `guest`, `storage`, `cluster` (`qemu` and `lxc` both map to `guest`) | `guest` |":
@@ -210,8 +210,8 @@ const TRANSLATION: SetupGuideTranslation = {
   "- Fill in the token from the previous step. `COMPOSE_PROFILES=pve-exporter` also starts the bundled prometheus-pve-exporter, which reads the API with it.":
     "- 이전 단계의 토큰을 입력하세요. `COMPOSE_PROFILES=pve-exporter`는 번들 prometheus-pve-exporter도 시작하며, 이 익스포터는 그 토큰으로 API를 읽습니다.",
   "Start the agent:": "에이전트를 시작합니다:",
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.":
-    "1단계에서 수집 키를 선택하면 `<YOUR_API_KEY>`가 채워집니다.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
+    "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "The agent reads these from the `.env` file next to `docker-compose.yml`. After changing one, apply it with `docker compose up -d` in the folder with `docker-compose.yml`.":
     "에이전트는 `docker-compose.yml` 옆의 `.env` 파일에서 이 값들을 읽습니다. 값을 바꾼 뒤에는 `docker-compose.yml`이 있는 폴더에서 `docker compose up -d`로 적용하세요.",
   "Leave `COMPOSE_PROFILES` out of `.env` and point the agent at your exporter instead (`host:port`, no scheme):":
@@ -289,6 +289,32 @@ const TRANSLATION: SetupGuideTranslation = {
     "이 클러스터는 OneUptime에서 **`pve-1`** 입니다. 그것이 Proxmox 클러스터 자체의 이름이 아니라면 메트릭 서버의 *Resource Attributes*에서 `proxmox.cluster.name`을 `pve-1`로 설정하세요. 그렇지 않으면 푸시가 새 클러스터를 등록합니다.",
   "Needs Proxmox VE 8.3 or later. The first command adds a webhook target named `oneuptime`, which sends each notification to OneUptime as a log of this cluster and keeps the key and the cluster's name in its secrets. The second sends every notification to it. Replace `my-proxmox-cluster` with the name the cluster appears under in OneUptime: its Proxmox cluster name, or a standalone node's own name.":
     "Proxmox VE 8.3 이상이 필요합니다. 첫 번째 명령은 `oneuptime`이라는 이름의 웹훅 대상을 추가합니다. 이 대상은 각 알림을 이 클러스터의 로그로 OneUptime에 보내고, 키와 클러스터 이름을 시크릿에 보관합니다. 두 번째 명령은 모든 알림을 그 대상으로 보냅니다. `my-proxmox-cluster`를 OneUptime에서 클러스터가 표시되는 이름, 즉 Proxmox 클러스터 이름이나 독립형 노드 자체의 이름으로 바꾸세요.",
+  "| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs names of its own: the install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again |":
+    "| `PROXMOX_AGENT_CONTAINER_NAME` | 아니요 | 컬렉터의 컨테이너 이름(기본값: `oneuptime-proxmox-agent`). 같은 머신에 있는 두 번째 클러스터의 에이전트에는 고유한 이름이 필요합니다. 설치 스크립트는 이 값을 설정하지 않으면 새 에이전트의 컨테이너 이름을 폴더 이름을 따서 짓고, 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`). The install script names a second cluster's API failover sidecar after its collector (`oneuptime-pve-api-failover-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | 아니요 | API 장애 조치 사이드카의 컨테이너 이름(기본값: `oneuptime-pve-api-failover`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 클러스터의 API 장애 조치 사이드카 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-pve-api-failover-cluster2`, 컬렉터 `oneuptime-proxmox-agent-cluster2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`). The install script names a second cluster's bundled exporter after its collector (`oneuptime-pve-exporter-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | 아니요 | 번들 익스포터의 컨테이너 이름(기본값: `oneuptime-pve-exporter`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 클러스터의 번들 익스포터 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-pve-exporter-cluster2`, 컬렉터 `oneuptime-proxmox-agent-cluster2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`). The install script names a second cluster's AI agent after its collector (`oneuptime-proxmox-ai-agent-cluster2` beside `oneuptime-proxmox-agent-cluster2`) unless you set it, and keeps it when you run the script again |":
+    "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | 아니요 | AI 에이전트의 컨테이너 이름(기본값: `oneuptime-proxmox-ai-agent`). 설치 스크립트는 이 값을 설정하지 않으면 두 번째 클러스터의 AI 에이전트 이름을 그 컬렉터 이름에 맞춰 짓고(`oneuptime-proxmox-ai-agent-cluster2`, 컬렉터 `oneuptime-proxmox-agent-cluster2`와 나란히), 스크립트를 다시 실행해도 그 이름을 유지합니다 |",
+  "One agent reads one cluster. For a second cluster, install a second agent in a folder of its own, with container names of its own — two containers cannot share a name:":
+    "에이전트 하나는 클러스터 하나를 읽습니다. 두 번째 클러스터에는 별도 폴더에 고유한 컨테이너 이름으로 두 번째 에이전트를 설치하세요. 두 컨테이너는 이름을 공유할 수 없습니다:",
+  "The script names the containers after the folder, such as `oneuptime-proxmox-agent-cluster2`, unless you set their variables, such as `PROXMOX_AGENT_CONTAINER_NAME`. It keeps the names in that agent's `.env`, so running the script again with the same `INSTALL_DIR` to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name.":
+    "변수(예: `PROXMOX_AGENT_CONTAINER_NAME`)를 설정하지 않으면 스크립트가 폴더 이름을 따서 컨테이너 이름을 짓습니다(예: `oneuptime-proxmox-agent-cluster2`). 스크립트는 그 이름을 해당 에이전트의 `.env`에 보관하므로, 같은 `INSTALL_DIR`로 스크립트를 다시 실행해 에이전트를 업그레이드해도 이름이 유지되며, `docker-compose.yml`에서 `container_name`을 직접 수정한 적이 있는 에이전트도 그 이름을 유지합니다.",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. Pass the folder to the diagnostic script with `-d`.":
+    "폴더마다 고유한 이름을 붙이세요. Docker Compose는 폴더 이름만으로 프로젝트 이름을 짓기 때문에, 스크립트는 다른 곳에서 이미 에이전트를 실행 중인 폴더와 같은 이름의 폴더를 거부합니다. 진단 스크립트에는 `-d`로 폴더를 넘기세요.",
+  "| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_AGENT_CONTAINER_NAME` | 아니요 | 컬렉터의 컨테이너 이름(기본값: `oneuptime-proxmox-agent`). 같은 머신에 있는 두 번째 클러스터의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | 아니요 | API 장애 조치 사이드카의 컨테이너 이름(기본값: `oneuptime-pve-api-failover`). 같은 머신에 있는 두 번째 클러스터의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | 아니요 | 번들 익스포터의 컨테이너 이름(기본값: `oneuptime-pve-exporter`). 같은 머신에 있는 두 번째 클러스터의 에이전트에는 고유한 이름이 필요합니다 |",
+  "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`). A second cluster's agent on the same machine needs one of its own |":
+    "| `PROXMOX_AI_AGENT_CONTAINER_NAME` | 아니요 | AI 에이전트의 컨테이너 이름(기본값: `oneuptime-proxmox-ai-agent`). 같은 머신에 있는 두 번째 클러스터의 에이전트에는 고유한 이름이 필요합니다 |",
+  "One agent reads one cluster. For a second cluster, set up a second agent in a folder of its own, with container names of its own — two containers cannot share a name. Set them in that agent's `.env`:":
+    "에이전트 하나는 클러스터 하나를 읽습니다. 두 번째 클러스터에는 별도 폴더에 고유한 컨테이너 이름으로 두 번째 에이전트를 구성하세요. 두 컨테이너는 이름을 공유할 수 없습니다. 이름은 그 에이전트의 `.env`에 설정하세요:",
+  "Give each folder a name of its own: Docker Compose names a project after its folder alone, so a second folder of the same name would replace the first agent's containers. Keep the names out of `docker-compose.yml`, which an upgrade replaces.":
+    "폴더마다 고유한 이름을 붙이세요. Docker Compose는 폴더 이름만으로 프로젝트 이름을 짓기 때문에, 같은 이름의 두 번째 폴더는 첫 번째 에이전트의 컨테이너를 대체합니다. 이름은 `docker-compose.yml`에 넣지 마세요. 업그레이드가 이 파일을 대체합니다.",
 };
 
 export default TRANSLATION;

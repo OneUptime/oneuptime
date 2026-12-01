@@ -65,6 +65,7 @@ const MENU_KEYS: Array<string> = [
   "slack",
   "microsoftTeams",
   "webhooks",
+  "rss",
 ];
 
 // What a status page's owner wrote for a resource's tooltip: an English key.

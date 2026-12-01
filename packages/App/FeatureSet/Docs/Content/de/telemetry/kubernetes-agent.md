@@ -3,7 +3,7 @@
 Der OneUptime-Kubernetes-Agent ist ein Helm-Chart, das die Metriken, Ereignisse und Pod-Logs Ihres Clusters erfasst und, mit eBPF, die Traces, Request-Metriken, den Service-Graph und die Netzwerkflüsse jedes Pods, ohne Codeänderungen und ohne SDKs. Außerdem betreibt er den [Kubernetes-KI-Agent](#kubernetes-ki-agent), mit dem OneUptime AI lesendes `kubectl` ausführt, während sie einen Vorfall oder eine Warnung untersucht. Ein einziges `helm install` richtet ihn ein; [Kubernetes-Monitore](/docs/monitor/kubernetes-monitor) alarmieren anhand dessen, was er sendet.
 
 > [!NOTE]
-> Diese Seite ist die vollständige Referenz des Agenten. Sie installieren ihn zum ersten Mal? [Kubernetes-Agent (Helm-Installation)](/docs/monitor/kubernetes-agent) führt Schritt für Schritt hindurch, mit einem Preset für Ihre Plattform.
+> Diese Seite ist die vollständige Hauptreferenz für das OneUptime-Kubernetes-Agent-Helm-Chart. Installieren Sie es zum ersten Mal? [Kubernetes-Agent (Helm-Installation)](/docs/monitor/kubernetes-agent) führt Schritt für Schritt durch dasselbe Chart mit einem Preset für Ihre Plattform.
 
 :::cards
 - [Agent installieren](#agent-installieren): Vier Schritte mit Helm.
@@ -68,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true
 ```
@@ -78,7 +78,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=gke-autopilot
@@ -89,7 +89,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=eks-fargate
@@ -100,7 +100,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=openshift
@@ -400,7 +400,7 @@ Jede der folgenden Optionen ist ein Helm-Wert. Setzen Sie ihn bei der Installati
 
 ### Den Ingestion-Schlüssel in einem Secret aufbewahren
 
-`--set oneuptime.apiKey` bewahrt den Schlüssel in den Werten des Releases auf, die Helm mit jeder Revision speichert. Um ihn daraus herauszuhalten, legen Sie den Schlüssel in einem Secret im Namespace des Agents unter `api-key` ab und geben Sie stattdessen dieses Secret an:
+`--set oneuptime.ingestionKey` (oder veraltet `--set oneuptime.apiKey`) bewahrt den Schlüssel in den Werten des Releases auf, die Helm mit jeder Revision speichert. Um ihn daraus herauszuhalten, legen Sie den Schlüssel in einem Secret im Namespace des Agents unter `api-key` ab und geben Sie stattdessen dieses Secret an:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -409,11 +409,11 @@ kubectl create secret generic oneuptime-ingestion-key \
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
-  --set oneuptime.apiKey="" \
+  --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-Jeder Agent-Workload liest den Schlüssel dann aus diesem Secret, und das Chart legt kein eigenes Secret an. Setzen Sie `oneuptime.apiKey` oder `oneuptime.existingSecretName`, nicht beides: Das Chart lehnt beide zusammen ab. Das Secret kann von allem stammen, was eines schreibt, etwa vom External Secrets Operator.
+Jeder Agent-Workload liest den Schlüssel dann aus diesem Secret, und das Chart legt kein eigenes Secret an. Setzen Sie `oneuptime.ingestionKey` (oder veraltet `oneuptime.apiKey`) oder `oneuptime.existingSecretName`, nicht beides: Das Chart lehnt beide zusammen ab. Das Secret kann von allem stammen, was eines schreibt, etwa vom External Secrets Operator.
 
 ### Namespace-Filterung
 
@@ -435,7 +435,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production","staging"],"scopes":["podLogs","ebpfDiscovery"]}]'
 ```
@@ -612,7 +612,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set logs.enabled=false
 ```
@@ -744,7 +744,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="prod" \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -810,7 +810,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set ebpf.enabled=false
 ```
@@ -836,7 +836,7 @@ Das Einfügen des Headers bedeutet, Verkehr umzuschreiben, der bereits unterwegs
 
 Wird auf diesem Cluster ein Vorfall oder eine Warnung ausgelöst, untersucht OneUptime AI ihn. Der **Kubernetes-KI-Agent** des Charts gibt ihr ein Terminal: Er führt lesendes `kubectl` aus, so wie es ein Bereitschaftsingenieur tun würde (den ausfallenden Pod beschreiben, seine Ereignisse lesen, die Logs des abstürzenden Containers verfolgen, die Knotenkapazität prüfen), und nennt jeden Befehl auf der Seite des Vorfalls.
 
-Der Agent ist **standardmäßig aktiv** und **schreibgeschützt**: ein kleines Deployment (`kubernetes-agent-ai-agent`, Pod-Label `component=ai-agent`, Image `oneuptime/kubernetes-ai-agent`), dessen ServiceAccount nur lesen darf. Er registriert sich mit demselben `oneuptime.apiKey` und `clusterName` wie der Collector, daher ist im Dashboard nichts einzurichten: Die Seite **KI-Agent** des Clusters (Kubernetes → Cluster → KI → Agent) zeigt ihn innerhalb einer Minute als verbunden an, und **Verbindung testen**, im Menü **⋯** neben diesem Status, führt `kubectl version` und `kubectl auth can-i --list` über ihn aus. Alles, was die KI damit getan hat, steht auf der Seite **KI-Protokolle** des Clusters (KI → Protokolle), und was über den Cluster wissenswert ist — die Probleme, die immer wiederkehren, und warum, der Knoten oder Workload hinter den meisten davon, was die KI behoben hat — auf der Seite **KI-Einblicke** (KI → Einblicke). Der Agent bringt ein festgelegtes kubectl mit (v1.36.7). Er ist kein Runner und erscheint nie unter Runbooks → Runners: OneUptime übergibt ihm nie Zugangsdaten, führt nie Runbooks auf ihm aus, und er wird nie als Befehls-Runner einer KI-Regel akzeptiert.
+Der Agent ist **standardmäßig aktiv** und **schreibgeschützt**: ein kleines Deployment (`kubernetes-agent-ai-agent`, Pod-Label `component=ai-agent`, Image `oneuptime/kubernetes-ai-agent`), dessen ServiceAccount nur lesen darf. Er registriert sich mit demselben `oneuptime.ingestionKey` (oder veraltet `oneuptime.apiKey`) und `clusterName` wie der Collector, daher ist im Dashboard nichts einzurichten: Die Seite **KI-Agent** des Clusters (Kubernetes → Cluster → KI → Agent) zeigt ihn innerhalb einer Minute als verbunden an, und **Verbindung testen**, im Menü **⋯** neben diesem Status, führt `kubectl version` und `kubectl auth can-i --list` über ihn aus. Alles, was die KI damit getan hat, steht auf der Seite **KI-Protokolle** des Clusters (KI → Protokolle), und was über den Cluster wissenswert ist — die Probleme, die immer wiederkehren, und warum, der Knoten oder Workload hinter den meisten davon, was die KI behoben hat — auf der Seite **KI-Einblicke** (KI → Einblicke). Der Agent bringt ein festgelegtes kubectl mit (v1.36.7). Er ist kein Runner und erscheint nie unter Runbooks → Runners: OneUptime übergibt ihm nie Zugangsdaten, führt nie Runbooks auf ihm aus, und er wird nie als Befehls-Runner einer KI-Regel akzeptiert.
 
 Bei einem Agent, der installiert wurde, bevor es den KI-Agent gab, aktualisieren Sie zuerst Ihren Chart-Index und führen dann das Upgrade aus (auf einem selbst gehosteten OneUptime aktualisieren Sie zuerst OneUptime — siehe [Agent aktualisieren](#agent-aktualisieren)):
 
@@ -903,7 +903,7 @@ Unabhängig vom Modus braucht ein Schreibvorgang in kube-system, kube-public ode
 
 | Wert | Standard | Was er bewirkt |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Führt den Kubernetes-KI-Agent mit lesender RBAC aus (clusterweit). `false` entfernt ihn. |
+| `aiAgent.enabled` | `false` | Führt den Kubernetes-KI-Agent mit lesender RBAC aus (clusterweit). `false` entfernt ihn. |
 | `aiAgent.investigation` | nicht gesetzt (`true`) | Ob OneUptime AI lesendes `kubectl` ausführt, während sie untersucht. Die Seite des KI-Agents des Clusters zeigt es schreibgeschützt an. |
 | `aiAgent.fixes` | nicht gesetzt (`off`) | `off`, `ask-for-approval`, `automatic` oder `bypass-approval`. Jede Stufe außer `off` gewährt die unten genannten Schreibverben. Die Seite des KI-Agents des Clusters zeigt es schreibgeschützt an. |
 | `aiAgent.remediation.enabled` | `false` | Durch `aiAgent.fixes` abgelöst und nur gelesen, solange dieses nicht gesetzt ist. Gewährt zusätzlich die Schreibverben, die die Korrekturen von OneUptime AI verwenden: patch/update auf Deployments, StatefulSets, DaemonSets, ReplicaSets (und deren Subresource scale), Jobs, CronJobs, Pods und HPAs; create auf Jobs und HPAs; delete nur auf Pods und Jobs. Es gewährt nie Secrets, `exec`, `attach`, `port-forward`, CRDs oder RBAC-Schreibrechte, daher scheitert eine Änderung an jeder anderen Art — das Löschen eines Deployments, das Labeln eines Service oder einer ConfigMap — mit `Forbidden`, selbst wenn sie genehmigt wurde. |
@@ -1123,7 +1123,7 @@ Diese sind standardmäßig aus, weil sie Last hinzufügen. Schalten Sie eine nur
 | `ebpf.features.networkInterZoneMetrics` | Verdoppelt die Netzwerkflussserien |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Weitere Prometheus-Scrape-Jobs |
 
-Die Kosten-Observability (`cost.enabled`) ist dagegen standardmäßig eingeschaltet: drei kleine Pods, eine stündliche Kostenzeile pro Container und ein Scrape einer Preisserie pro Knoten, Volume und Load Balancer. Schalten Sie sie mit `--set cost.enabled=false` aus, wenn Sie sie nicht nutzen.
+Die Kosten-Observability (`cost.enabled`) ist ebenfalls standardmäßig ausgeschaltet: Das Einschalten fügt drei kleine Pods, eine stündliche Kostenzeile pro Container und ein Scrape einer Preisserie pro Knoten, Volume und Load Balancer hinzu. Aktivieren Sie sie mit `--set cost.enabled=auto` (oder `--set profile=full`), wenn Sie sie nutzen möchten.
 
 ### Traces sampeln statt verwerfen
 
@@ -1232,7 +1232,7 @@ Der häufigste Grund, besonders nach einer Neuinstallation, ist ein falscher ode
 3. Fragen Sie OneUptime, ob Ihr Schlüssel akzeptiert wird (`200` ist gültig, `401` unbekannt oder widerrufen):
 
 ```bash
-curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/validate
+curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/v1/validate
 ```
 
 4. Antwortet es mit `401`, ist der Schlüssel in Ihrem Release falsch oder widerrufen. Kopieren Sie einen gültigen Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** und spielen Sie ihn ein:
@@ -1240,7 +1240,7 @@ curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/val
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --reset-then-reuse-values \
-  --set oneuptime.apiKey=<LIVE_KEY>
+  --set oneuptime.ingestionKey=<LIVE_KEY>
 ```
 
 5. Prüfen Sie, ob `oneuptime.url` stimmt und der Cluster es über das Netzwerk erreicht.

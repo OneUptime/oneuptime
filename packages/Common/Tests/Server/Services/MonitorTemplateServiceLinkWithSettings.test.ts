@@ -6,11 +6,13 @@ import MonitorTemplateService from "../../../Server/Services/MonitorTemplateServ
 import MonitorCriteriaReplaced, {
   CriteriaReplacedBecause,
 } from "../../../Server/Utils/Monitor/MonitorCriteriaReplaced";
-import logger from "../../../Server/Utils/Logger";
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
-import { MonitorTemplateChangeOutcome } from "../../../Types/Monitor/MonitorTemplateChange";
+import {
+  MONITOR_NO_LONGER_THE_POLICYS,
+  MonitorTemplateChangeOutcome,
+} from "../../../Types/Monitor/MonitorTemplateChange";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import MonitorCriteriaClear from "../../../Utils/Monitor/MonitorCriteriaClear";
@@ -39,7 +41,11 @@ import type { SpyInstance } from "jest-mock";
  *     criteria stop firing.
  *
  * Either way the open incidents and alerts the criteria the monitor lost
- * would have resolved on their own are resolved (MonitorCriteriaReplaced).
+ * would have resolved on their own are resolved (MonitorCriteriaReplaced):
+ * by the write's own hook, as for every write of a monitor's steps (#11453),
+ * within a change the link or the unlink runs it in, which says why and
+ * counts what was resolved. Here MonitorService's write is stood in for,
+ * and its hook with it (theWriteResolvesAsItsHookDoes).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -65,6 +71,15 @@ function criteria(id: string): MonitorCriteriaInstance {
   const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
   instance.data!.id = id;
   instance.data!.name = `Criteria ${id}`;
+  // Its incident resolves on its own, as a template's offline criteria does.
+  instance.data!.incidents = [
+    {
+      id: `${id}-incident`,
+      title: `${id} is offline`,
+      description: "",
+      autoResolveIncident: true,
+    },
+  ];
   return instance;
 }
 
@@ -123,6 +138,40 @@ function reads(monitor: Monitor | null): void {
     .spyOn(MonitorTemplateService, "findOneById")
     .mockResolvedValue(betterTemplate());
   jest.spyOn(MonitorService, "findOneById").mockResolvedValue(monitor);
+}
+
+/*
+ * The write as MonitorService makes it, with its hook: once a write of the
+ * monitor's steps is written, what it took off is resolved
+ * (MonitorCriteriaReplaced.resolveAfterWrite, from onUpdateSuccess).
+ */
+function theWriteResolvesAsItsHookDoes(stored: Monitor): void {
+  updateSpy.mockImplementation((async (write: {
+    id: ObjectID;
+    data: Record<string, unknown>;
+  }): Promise<number> => {
+    if (!("monitorSteps" in write.data)) {
+      return 1;
+    }
+
+    await MonitorCriteriaReplaced.resolveAfterWrite({
+      monitorId: write.id,
+      projectId: PROJECT_ID,
+      monitorName: stored.name || "",
+      stepsBefore: stored.monitorSteps,
+      stepsAfter: write.data["monitorSteps"] as MonitorSteps | undefined,
+      templateIdBefore: stored.monitorTemplateId,
+      writtenTemplate: {
+        isWritten: "monitorTemplateId" in write.data,
+        id: (write.data["monitorTemplateId"] as ObjectID | null) || null,
+      },
+      readTemplateName: async (): Promise<string> => {
+        return "read by the hook";
+      },
+    });
+
+    return 1;
+  }) as never);
 }
 
 function writtenData(): Record<string, unknown> {
@@ -242,6 +291,7 @@ describe("Link Existing Monitors", () => {
   it("resolves what the monitor's old criteria left open, and counts it", async () => {
     const monitor: Monitor = automaticMonitor();
     reads(monitor);
+    theWriteResolvesAsItsHookDoes(monitor);
 
     const result: Awaited<
       ReturnType<typeof MonitorTemplateService.linkMonitor>
@@ -260,10 +310,36 @@ describe("Link Existing Monitors", () => {
     >[0] = resolveSpy.mock.calls[0]![0];
 
     expect(asked.because).toBe(CriteriaReplacedBecause.LinkedToTemplate);
-    expect(asked.templateName).toBe("WB Ping Monitor Template v2");
+    // The change's own name for the template: none is read again.
+    expect(await asked.getTemplateName()).toBe("WB Ping Monitor Template v2");
     expect(asked.monitorName).toBe("WB1500KSK02");
-    expect(asked.stepsBefore).toBe(monitor.monitorSteps);
-    expect(asked.stepsAfter).toBe(writtenData()["monitorSteps"]);
+    // The template's criteria replaced both of the monitor's.
+    expect(asked.templateIds).toEqual({
+      incidents: {
+        "v1-offline": ["v1-offline-incident"],
+        "v1-online": ["v1-online-incident"],
+      },
+      alerts: {},
+    });
+    expect(writtenData()["monitorSteps"]).toBeDefined();
+  });
+
+  it("says a monitor linked already had its template's criteria synced to it", async () => {
+    const monitor: Monitor = automaticMonitor();
+    monitor.monitorTemplateId = BETTER_TEMPLATE_ID;
+    reads(monitor);
+    theWriteResolvesAsItsHookDoes(monitor);
+
+    await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+    });
+
+    expect(resolveSpy.mock.calls[0]![0].because).toBe(
+      CriteriaReplacedBecause.SyncedFromTemplate,
+    );
   });
 
   it("leaves a monitor linked already as it is, when asked nothing more", async () => {
@@ -321,14 +397,12 @@ describe("Link Existing Monitors", () => {
     expect(updateSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("never fails the link it wrote because a resolve did", async () => {
+  /*
+   * The write's hook never fails the save for a resolve that failed
+   * (MonitorCriteriaRemovedResolvesOnUpdate): the link counts nothing then.
+   */
+  it("counts nothing when the write's hook resolved nothing", async () => {
     reads(automaticMonitor());
-    resolveSpy.mockRejectedValue(new Error("Postgres went away"));
-    const errorSpy: SpyInstance<typeof logger.error> = jest
-      .spyOn(logger, "error")
-      .mockImplementation((() => {
-        return undefined;
-      }) as never);
 
     const result: Awaited<
       ReturnType<typeof MonitorTemplateService.linkMonitor>
@@ -344,7 +418,184 @@ describe("Link Existing Monitors", () => {
       resolvedIncidentCount: 0,
       resolvedAlertCount: 0,
     });
-    expect(errorSpy).toHaveBeenCalled();
+  });
+});
+
+/*
+ * A NETWORK ALERT POLICY'S OWN MOVE OF ITS MONITOR (#11452, #11541). It
+ * moves the monitor only while it is still the policy's, and in a write held
+ * to the version it read: a person who moves the monitor between the read
+ * and the write has it left as they chose, read again and refused.
+ */
+describe("an alert policy's own move of its monitor", () => {
+  const POLICY_ID: ObjectID = new ObjectID(
+    "77777777-7777-4777-8777-777777777777",
+  );
+
+  function policysMonitor(version: number): Monitor {
+    const monitor: Monitor = automaticMonitor();
+    monitor.networkAlertPolicyId = POLICY_ID;
+    monitor.version = version;
+    return monitor;
+  }
+
+  let heldWrites: SpyInstance<typeof MonitorService.updateOneBy>;
+
+  beforeEach(() => {
+    heldWrites = jest
+      .spyOn(MonitorService, "updateOneBy")
+      .mockResolvedValue(1 as never);
+  });
+
+  it("writes the move held to the version it read, as OneUptime, and never by its id alone", async () => {
+    reads(policysMonitor(7));
+
+    const result: Awaited<
+      ReturnType<typeof MonitorTemplateService.linkMonitor>
+    > = await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+      whileOwnedByAlertPolicyId: POLICY_ID,
+    });
+
+    expect(result.outcome).toBe(MonitorTemplateChangeOutcome.Changed);
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(heldWrites).toHaveBeenCalledTimes(1);
+
+    const write: Parameters<typeof MonitorService.updateOneBy>[0] =
+      heldWrites.mock.calls[0]![0];
+
+    expect(write.query).toEqual({
+      _id: MONITOR_ID.toString(),
+      version: 7,
+    });
+    expect(write.props).toEqual({ isRoot: true });
+    expect(String(write.data.monitorTemplateId)).toBe(
+      BETTER_TEMPLATE_ID.toString(),
+    );
+  });
+
+  it("refuses a monitor a person moved or unlinked before it was read: it is theirs", async () => {
+    const theirs: Monitor = automaticMonitor();
+    theirs.version = 8;
+    reads(theirs);
+
+    await expect(
+      MonitorTemplateService.linkMonitor({
+        monitorTemplateId: BETTER_TEMPLATE_ID,
+        monitorId: MONITOR_ID,
+        props: { isRoot: true },
+        applyTemplateSettings: true,
+        whileOwnedByAlertPolicyId: POLICY_ID,
+      }),
+    ).rejects.toThrow(MONITOR_NO_LONGER_THE_POLICYS);
+
+    expect(heldWrites).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("reads again when a person's move landed between its read and its write, and leaves the monitor to them", async () => {
+    const theirs: Monitor = automaticMonitor();
+    theirs.version = 8;
+    jest
+      .spyOn(MonitorTemplateService, "findOneById")
+      .mockResolvedValue(betterTemplate());
+    jest
+      .spyOn(MonitorService, "findOneById")
+      .mockResolvedValueOnce(policysMonitor(7))
+      .mockResolvedValueOnce(theirs);
+    // The version moved on: nothing is written.
+    heldWrites.mockResolvedValueOnce(0 as never);
+
+    await expect(
+      MonitorTemplateService.linkMonitor({
+        monitorTemplateId: BETTER_TEMPLATE_ID,
+        monitorId: MONITOR_ID,
+        props: { isRoot: true },
+        applyTemplateSettings: true,
+        whileOwnedByAlertPolicyId: POLICY_ID,
+      }),
+    ).rejects.toThrow(MONITOR_NO_LONGER_THE_POLICYS);
+
+    expect(heldWrites).toHaveBeenCalledTimes(1);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("tries again at the new version when another write - its status - moved it on, still the policy's", async () => {
+    jest
+      .spyOn(MonitorTemplateService, "findOneById")
+      .mockResolvedValue(betterTemplate());
+    jest
+      .spyOn(MonitorService, "findOneById")
+      .mockResolvedValueOnce(policysMonitor(7))
+      .mockResolvedValueOnce(policysMonitor(8));
+    heldWrites.mockResolvedValueOnce(0 as never);
+
+    const result: Awaited<
+      ReturnType<typeof MonitorTemplateService.linkMonitor>
+    > = await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+      whileOwnedByAlertPolicyId: POLICY_ID,
+    });
+
+    expect(result.outcome).toBe(MonitorTemplateChangeOutcome.Changed);
+    expect(
+      heldWrites.mock.calls.map(
+        (call: Parameters<typeof MonitorService.updateOneBy>): unknown => {
+          return call[0].query;
+        },
+      ),
+    ).toEqual([
+      { _id: MONITOR_ID.toString(), version: 7 },
+      { _id: MONITOR_ID.toString(), version: 8 },
+    ]);
+  });
+
+  it("writes the last try by the monitor's id, so a monitor other writes keep moving on is still moved", async () => {
+    jest
+      .spyOn(MonitorTemplateService, "findOneById")
+      .mockResolvedValue(betterTemplate());
+    let version: number = 0;
+    jest
+      .spyOn(MonitorService, "findOneById")
+      .mockImplementation((async (): Promise<Monitor> => {
+        version++;
+        return policysMonitor(version);
+      }) as never);
+    heldWrites.mockResolvedValue(0 as never);
+
+    const result: Awaited<
+      ReturnType<typeof MonitorTemplateService.linkMonitor>
+    > = await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+      whileOwnedByAlertPolicyId: POLICY_ID,
+    });
+
+    expect(result.outcome).toBe(MonitorTemplateChangeOutcome.Changed);
+    expect(heldWrites).toHaveBeenCalledTimes(4);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("a person's link holds nothing to a version: it is written by the monitor's id, as before", async () => {
+    reads(policysMonitor(7));
+
+    await MonitorTemplateService.linkMonitor({
+      monitorTemplateId: BETTER_TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      props: { isRoot: true },
+      applyTemplateSettings: true,
+    });
+
+    expect(heldWrites).not.toHaveBeenCalled();
+    expect(updateSpy).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -370,6 +621,7 @@ describe("Unlink from Template", () => {
   it("clears the template's criteria when asked, keeping what each step checks", async () => {
     const monitor: Monitor = automaticMonitor();
     jest.spyOn(MonitorService, "findOneById").mockResolvedValue(monitor);
+    theWriteResolvesAsItsHookDoes(monitor);
     const oldTemplate: MonitorTemplate = new MonitorTemplate(OLD_TEMPLATE_ID);
     oldTemplate.templateName = "WB Ping Monitor Template - No Alert";
     jest
@@ -400,15 +652,20 @@ describe("Unlink from Template", () => {
     >[0] = resolveSpy.mock.calls[0]![0];
 
     expect(asked.because).toBe(CriteriaReplacedBecause.ClearedOnUnlink);
-    expect(asked.templateName).toBe("WB Ping Monitor Template - No Alert");
-    expect(asked.stepsBefore).toBe(monitor.monitorSteps);
+    expect(await asked.getTemplateName()).toBe(
+      "WB Ping Monitor Template - No Alert",
+    );
+    expect(Object.keys(asked.templateIds.incidents).sort()).toEqual([
+      "v1-offline",
+      "v1-online",
+    ]);
     expect(result.resolvedIncidentCount).toBe(2);
   });
 
   it("takes the template's name it is handed, read once by a change of many monitors", async () => {
-    jest
-      .spyOn(MonitorService, "findOneById")
-      .mockResolvedValue(automaticMonitor());
+    const monitor: Monitor = automaticMonitor();
+    jest.spyOn(MonitorService, "findOneById").mockResolvedValue(monitor);
+    theWriteResolvesAsItsHookDoes(monitor);
     const findTemplateSpy: SpyInstance<
       typeof MonitorTemplateService.findOneById
     > = jest.spyOn(MonitorTemplateService, "findOneById");
@@ -422,7 +679,7 @@ describe("Unlink from Template", () => {
     });
 
     expect(findTemplateSpy).not.toHaveBeenCalled();
-    expect(resolveSpy.mock.calls[0]![0].templateName).toBe(
+    expect(await resolveSpy.mock.calls[0]![0].getTemplateName()).toBe(
       "Warehouse switches",
     );
   });

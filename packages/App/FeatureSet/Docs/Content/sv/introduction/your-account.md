@@ -24,6 +24,7 @@ Klicka på din bild uppe till höger i instrumentpanelen.
 | Post | Vad den gör |
 | --- | --- |
 | **Användarprofil** | Öppnar **Användarprofil**: ditt namn, din e-postadress, din tidszon, ditt språk, din bild och säkerheten för din inloggning. |
+| **Mina aviseringar och jour** | Öppnar **Användarinställningar** för det aktuella projektet: hur OneUptime når dig och när du larmas på jour. |
 | **Administratörspanel** | Öppnar Admin Dashboard. Bara huvudadministratörer för en självhostad installation ser den. |
 | **Tema** | Väljer instrumentpanelens tema: **Ljust**, **Mörkt** eller **System**, som är ljust eller mörkt beroende på hur din enhet är inställd. |
 | **Logga ut** | Loggar ut dig, direkt på varje OneUptime-server. Där din administratör har ställt in det loggar den även ut dig från din identitetsleverantör. |
@@ -44,6 +45,7 @@ Klicka på **Redigera Användare** och ändra det du behöver:
 - **E-post**: adressen du loggar in med. Om du ändrar den skickar OneUptime en länk till den nya adressen, och din adress ändras när du öppnar den. Tills dess loggar du in med den nuvarande, och **Avbryt ändring** stoppar ändringen. En huvudadministratörs egen adress ändras direkt. Om länken går ut skickar **Skicka länken igen** en ny. Varje gång din adress ändras mejlar OneUptime adressen du hade.
 - **Fullständigt namn**: namnet som ditt team ser överallt i OneUptime.
 - **Tidszon**: tidszonen som instrumentpanelen visar och läser tider i, och den som används för tiderna i aviseringar till dig.
+- **Tidsformat**: **12 timmar** (5:14 PM) eller **24 timmar** (17:14), för alla tider som instrumentpanelen visar, även i diagrammen, och för tiderna i aviseringar till dig. **Automatiskt (från din webbläsare)**, standardvalet, följer din webbläsare i instrumentpanelen, och aviseringar använder då 12 timmar, utom de två som alltid har skrivit sina tider med 24 timmar: påminnelsen om ett jourpass och ett steg i ett säkerhetsärende som inte längre håller.
 - **Språk**: språket i instrumentpanelen i alla webbläsare du loggar in i, och i dina jourlarm. Inte valt: dina larm är på engelska och instrumentpanelen följer din webbläsare.
 
 Klicka på **Spara ändringar**.

@@ -1,5 +1,9 @@
 import { ThreatIntelIndicatorType } from "../../../Types/SecurityEvent/ThreatIntelConstants";
 import lookupTable from "../../LookupTable";
+import NetworkAddressBlockUtil, {
+  NetworkAddressBlock,
+} from "../../NetworkTraffic/NetworkAddressBlock";
+import { IndicatorRangeReading, readIndicatorRange } from "./IndicatorRange";
 
 /*
  * Parser for the subset of the STIX 2.1 pattern language that maps onto
@@ -13,10 +17,14 @@ import lookupTable from "../../LookupTable";
  * Supported: single-comparison and OR-combined equality comparisons over
  * ipv4-addr/ipv6-addr/domain-name/url/email-addr values and file hashes
  * (SHA-256, SHA-1, MD5), including multiple []-observation expressions
- * joined by OR.
+ * joined by OR. An address range is one too (#11518), written either way
+ * STIX writes one - [ipv4-addr:value ISSUBSET '198.51.100.0/24'], or an
+ * equality whose value is the range - and kept as the range, written the
+ * one way (IndicatorRange), so every address inside it matches it.
  *
  * Everything else — AND, FOLLOWEDBY, temporal qualifiers, negation, LIKE
- * or MATCHES or set operators, and any other object path — returns null,
+ * or MATCHES or ISSUPERSET, ISSUBSET of anything but an address, a range
+ * too broad to match, and any other object path — returns null,
  * deliberately all-or-nothing: a partially-translated AND pattern would
  * match far MORE than its author intended, which for a detection feed is
  * the dangerous direction. Callers count nulls and surface them as
@@ -41,17 +49,22 @@ export interface ParsedIndicatorValue {
  * Pattern-language words whose presence (outside string literals) makes a
  * pattern unsupported. NOT catches negation; the comparison regex already
  * rejects operators like != or LIKE that attach without whitespace.
+ * ISSUBSET is read by the comparison itself: an address inside a range.
  */
 const UNSUPPORTED_WORDS_REGEX: RegExp =
-  /\b(AND|FOLLOWEDBY|WITHIN|REPEATS|START|STOP|NOT|LIKE|MATCHES|ISSUBSET|ISSUPERSET|IN|EXISTS)\b/i;
+  /\b(AND|FOLLOWEDBY|WITHIN|REPEATS|START|STOP|NOT|LIKE|MATCHES|ISSUPERSET|IN|EXISTS)\b/i;
+
+// The one word a comparison may be made with, beside "=".
+const SUBSET_OPERATOR: string = "ISSUBSET";
 
 const OR_WORD_REGEX: RegExp = /\bOR\b/gi;
 
 // A between-groups connector must be exactly the word OR.
 const OR_CONNECTOR_REGEX: RegExp = /^OR$/i;
 
+// object:path = 'value', or object:path WORD 'value' with the word apart from both.
 const COMPARISON_REGEX: RegExp =
-  /^([a-zA-Z0-9-]+):([A-Za-z0-9_.'"-]+)\s*=\s*'((?:\\.|[^'\\])*)'$/;
+  /^([a-zA-Z0-9-]+):([A-Za-z0-9_.'"-]+)(?:\s*=\s*|\s+([A-Za-z]+)\s+)'((?:\\.|[^'\\])*)'$/;
 
 const HASH_KEY_TO_TYPE: ReadonlyMap<string, ThreatIntelIndicatorType> =
   lookupTable({
@@ -299,7 +312,16 @@ export default class StixPatternParser {
 
     const objectType: string = match[1]!.toLowerCase();
     const propertyPath: string = match[2]!;
-    const rawValue: string = match[3]!;
+    const operatorWord: string | undefined = match[3];
+    const rawValue: string = match[4]!;
+
+    // A word between the path and the value: ISSUBSET alone is read.
+    if (
+      operatorWord !== undefined &&
+      operatorWord.toUpperCase() !== SUBSET_OPERATOR
+    ) {
+      return null;
+    }
 
     const type: ThreatIntelIndicatorType | null = this.resolveIndicatorType(
       objectType,
@@ -316,7 +338,52 @@ export default class StixPatternParser {
       return null;
     }
 
+    const isAddress: boolean =
+      type === ThreatIntelIndicatorType.Ipv4Address ||
+      type === ThreatIntelIndicatorType.Ipv6Address;
+
+    // ISSUBSET says an address is inside a range: of anything else, nothing OneUptime matches.
+    if (operatorWord !== undefined && !isAddress) {
+      return null;
+    }
+
+    if (isAddress && value.includes("/")) {
+      return this.parseRange(value);
+    }
+
+    if (isAddress) {
+      const block: NetworkAddressBlock | null =
+        NetworkAddressBlockUtil.parse(value);
+
+      if (block && NetworkAddressBlockUtil.isSingleAddress(block)) {
+        return {
+          type:
+            block.family === 4
+              ? ThreatIntelIndicatorType.Ipv4Address
+              : ThreatIntelIndicatorType.Ipv6Address,
+          value: block.text,
+        };
+      }
+
+      return operatorWord !== undefined ? null : { type, value };
+    }
+
     return { type, value };
+  }
+
+  /*
+   * An address range, as the one indicator every address inside it
+   * matches: written the one way, typed by its family. A range too broad
+   * to match, or text that is no range, makes the pattern unsupported.
+   */
+  private static parseRange(value: string): ParsedIndicatorValue | null {
+    const range: IndicatorRangeReading | null = readIndicatorRange(value);
+
+    if (!range || range.kind === "too-broad") {
+      return null;
+    }
+
+    return { type: range.type, value: range.value };
   }
 
   private static resolveIndicatorType(

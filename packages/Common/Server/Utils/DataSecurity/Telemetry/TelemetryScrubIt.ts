@@ -21,11 +21,15 @@ import {
   CreatedScrubRule,
   createScrubRuleForFinding,
   describeRule,
+  doesScrubRuleCover,
+  FindingFoundBy,
   findCoveringScrubRule,
   getScrubCoverage,
   nameScrubItRule,
   planScrubRule,
+  readFindingFoundBy,
   readFindingServiceId,
+  readFoundByOf,
   readScrubbableTarget,
   readScrubScopeOfFinding,
   ScrubItRule,
@@ -33,6 +37,7 @@ import {
   ScrubRulePlan,
   ScrubRuleScopeOfFinding,
   nameTypeForRule,
+  TelemetryFindingReference,
 } from "./TelemetryScrubCoverage";
 import {
   findSecurityEventsSources,
@@ -46,8 +51,11 @@ import {
   ScrubRulePlanOfFinding,
 } from "./TelemetryScrubPlan";
 import { ScrubProofRowReader } from "./TelemetryScrubProof";
+import { getTelemetryStoreOwnerId } from "./TelemetryFindingOccurrences";
 import {
+  pickUnprovenScrubRuleCandidate,
   planScrubRuleCandidates,
+  ScrubPlanFinding,
   ScrubRuleCandidate,
   ScrubRuleSource,
 } from "./TelemetryScrubPlanner";
@@ -129,8 +137,16 @@ export async function planProvenScrubItRule(data: {
   now?: Date | undefined;
 }): Promise<ProvenScrubItRule> {
   const scope: ScrubRuleScopeOfFinding = await readScrubScopeOfFinding(data);
+  /*
+   * Who the finding's records were sent under: its service - or, for a
+   * session replay's, whose rule is every service's since a session is no
+   * service's, the RUM application its store is of (#11534).
+   */
+  const ownerId: string | null = scope.serviceId
+    ? scope.serviceId.toString().toLowerCase()
+    : getTelemetryStoreOwnerId({ kind: data.kind, storeKey: data.storeKey });
   const record: ScrubPlanFindingRecord | null =
-    data.findingId && scope.serviceId
+    data.findingId && ownerId
       ? await readScrubPlanFindingRecord({
           projectId: data.projectId,
           findingId: data.findingId,
@@ -142,11 +158,13 @@ export async function planProvenScrubItRule(data: {
   let proof: ScrubRuleProof | null = null;
   let overreach: ScrubOverreach | null = null;
 
-  if (record && scope.serviceId) {
+  if (record && ownerId) {
     const planned: ScrubRulePlanOfFinding = await planProvenScrubRule({
       projectId: data.projectId,
       finding: record,
-      serviceId: scope.serviceId.toString().toLowerCase(),
+      // The service the rule is for: none, every service's, for a session replay's.
+      serviceId: scope.serviceId?.toString().toLowerCase() || "",
+      ownerId: ownerId.toLowerCase(),
       options:
         data.options ||
         (await DataSecurityRunner.getScanSetup(data.projectId)).options,
@@ -178,9 +196,10 @@ export async function planProvenScrubItRule(data: {
 
   if (!candidate) {
     /*
-     * Nothing to prove it on - a replay's, a finding kept without its
-     * records: the narrowest candidate, unproven, as Scrub It always made
-     * its rule - refused in Scrub It's own words where there is none.
+     * Nothing to prove it on - a finding kept without its records, a
+     * session replay store whose application is gone: the narrowest
+     * candidate, unproven, as Scrub It always made its rule - refused in
+     * Scrub It's own words where there is none.
      */
     const sources: SecurityEventsSources | null =
       data.dataTypeId === "ip-address"
@@ -190,23 +209,53 @@ export async function planProvenScrubItRule(data: {
           })
         : null;
 
-    candidate =
-      planScrubRuleCandidates({
-        finding: {
+    const finding: ScrubPlanFinding = {
+      dataTypeId: data.dataTypeId,
+      dataCategory: record?.dataCategory || null,
+      location: data.location,
+      target: data.target,
+      projectType:
+        record?.projectType ||
+        (await readProjectDataTypePattern({
+          projectId: data.projectId,
           dataTypeId: data.dataTypeId,
-          dataCategory: record?.dataCategory || null,
-          location: data.location,
-          target: data.target,
-          projectType:
-            record?.projectType ||
-            (await readProjectDataTypePattern({
-              projectId: data.projectId,
-              dataTypeId: data.dataTypeId,
-            })),
-        },
-        securityEventsSources: sources?.isChecked ? sources.sources : [],
-        serviceId: scope.serviceId?.toString().toLowerCase() || null,
-      })[0] || null;
+        })),
+    };
+    const candidates: Array<ScrubRuleCandidate> = planScrubRuleCandidates({
+      finding,
+      securityEventsSources: sources?.isChecked ? sources.sources : [],
+      serviceId: scope.serviceId?.toString().toLowerCase() || null,
+    });
+    /*
+     * The narrowest that hides what the finding found, as coverage reads
+     * it (#11502): a pattern of the type's shapes keeps what was found only
+     * beside its words or under the key's name, and the rule that names the
+     * attribute does not - the narrowest of all where none does. Among
+     * them, a secret in an attribute is hidden whole: no record proves a
+     * pattern (#11458).
+     */
+    const foundBy: FindingFoundBy = record
+      ? readFoundByOf(record)
+      : await readFindingFoundBy({
+          projectId: data.projectId,
+          findingId: data.findingId,
+        });
+    const reference: TelemetryFindingReference = {
+      kind: data.kind,
+      dataTypeId: data.dataTypeId,
+      location: data.location,
+      ...foundBy,
+    };
+
+    candidate =
+      pickUnprovenScrubRuleCandidate({
+        candidates: candidates.filter(
+          (planned: ScrubRuleCandidate): boolean => {
+            return doesScrubRuleCover(planned, reference);
+          },
+        ),
+        finding,
+      }) || pickUnprovenScrubRuleCandidate({ candidates, finding });
 
     if (!candidate) {
       // Throws, saying why no rule can hide this data.
@@ -376,6 +425,19 @@ export async function saveProvenScrubItRule(data: {
 }
 
 /*
+ * What Scrub It did: the rule, whether it was proven on the finding's
+ * records, and whether it hides what the finding found (#11502) - the
+ * rule that already hid it, or one proven on its records, does; one made
+ * where nothing could be proven does as Data Security's coverage reads it,
+ * so a Custom Regex rule of a type's shapes made for values found only
+ * beside their words does not, and the finding is not marked scrubbed.
+ */
+export interface ScrubItOutcome extends CreatedScrubRule {
+  isProven: boolean;
+  hidesFinding: boolean;
+}
+
+/*
  * Scrub It on a telemetry finding: the enabled rule that already hides it,
  * or the proven, narrow rule for it, made as the person who pressed - or,
  * for a metric's attribute, its service's pipeline rule, as always.
@@ -397,28 +459,42 @@ export async function scrubFindingWithProvenRule(data: {
   location: string;
   serviceId?: ObjectID | string | null | undefined;
   storeKey?: string | null | undefined;
-}): Promise<CreatedScrubRule & { isProven: boolean }> {
+}): Promise<ScrubItOutcome> {
   const scrubbable: {
     location: string;
     dataTypeId: string;
     target: ScrubTarget;
   } = readScrubbableTarget(data);
 
+  // How its values were found, which says whether a rule hides them (#11502).
+  const foundBy: FindingFoundBy = await readFindingFoundBy({
+    projectId: data.projectId,
+    findingId: data.findingId,
+  });
+
   if (scrubbable.target.signal === "metric") {
     return {
-      ...(await createScrubRuleForFinding(data)),
+      ...(await createScrubRuleForFinding({ ...data, ...foundBy })),
       isProven: false,
+      /*
+       * The rule that already hid it, or the one made from how it was
+       * found: its type's pattern where its shapes found every value, and
+       * every value under its key where they did not (buildMetricScrubFilters).
+       */
+      hidesFinding: true,
     };
   }
 
+  const reference: TelemetryFindingReference = {
+    kind: data.kind,
+    dataTypeId: scrubbable.dataTypeId,
+    location: scrubbable.location,
+    serviceId: readFindingServiceId(data) || data.serviceId,
+    ...foundBy,
+  };
   const existing: CoveringScrubRule | null = findCoveringScrubRule(
     await getScrubCoverage(data.projectId),
-    {
-      kind: data.kind,
-      dataTypeId: scrubbable.dataTypeId,
-      location: scrubbable.location,
-      serviceId: readFindingServiceId(data) || data.serviceId,
-    },
+    reference,
   );
 
   if (existing) {
@@ -427,6 +503,7 @@ export async function scrubFindingWithProvenRule(data: {
       scrubRuleId: existing.id,
       scrubRuleName: existing.name,
       isProven: Boolean(existing.provenPlaces?.length),
+      hidesFinding: true,
     };
   }
 
@@ -445,5 +522,12 @@ export async function scrubFindingWithProvenRule(data: {
       planned,
     })),
     isProven: Boolean(planned.proof),
+    // Proven on its records it hides them; unproven, as coverage reads it.
+    hidesFinding:
+      Boolean(planned.proof) ||
+      doesScrubRuleCover(
+        { signal: planned.signal, ...planned.plan },
+        reference,
+      ),
   };
 }

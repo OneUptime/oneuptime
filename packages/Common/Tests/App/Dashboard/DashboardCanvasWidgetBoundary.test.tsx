@@ -94,7 +94,9 @@ import {
   COMPACT_WIDGET_FALLBACK_HEIGHT_IN_PX,
   DASHBOARD_WIDGET_FALLBACK_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetFallback";
-import DashboardBaseComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
+import DashboardBaseComponentElement, {
+  preloadDashboardWidgets,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
 import * as LazyComponentSettingsModal from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/LazyComponentSettingsModal";
 import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
@@ -197,9 +199,13 @@ const ORIGINAL_RESIZE_OBSERVER: unknown = (
   globalThis as unknown as { ResizeObserver: unknown }
 ).ResizeObserver;
 
-beforeAll(() => {
+beforeAll(async () => {
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver =
     FakeResizeObserver;
+  await preloadDashboardWidgets([
+    DashboardComponentType.Clock,
+    DashboardComponentType.Text,
+  ]);
 });
 
 afterAll(() => {

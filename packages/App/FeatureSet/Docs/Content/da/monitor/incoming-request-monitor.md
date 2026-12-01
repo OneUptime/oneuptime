@@ -99,7 +99,7 @@ Hvis du vil bruge felter inde i brødteksten — `{{requestBody.status}}` i en h
 | `application/cloudevents+json` eller en anden `+json`-type | Den fortolkede JSON: sådan leverer Azure Event Grid CloudEvents. |
 | Alt andet eller ingen | En tom brødtekst (`{}`), så ingen henvisning til `requestBody` løses op, og en skabelon skriver den ordret. |
 
-Brødtekster på op til 50 MB accepteres; en større afvises med en `413`. Komprimér ikke brødteksten med `Content-Encoding: gzip`: så gemmes den ikke som JSON, og stier ind i den bliver ikke løst op.
+Brødtekster på op til 50 MB accepteres; en større afvises med en `413`. Brødtekster komprimeret med `Content-Encoding: gzip` dekomprimeres (op til 50 MB) og læses efter deres indholdstype, ligesom ukomprimerede brødtekster.
 
 ### Send et heartbeat
 
@@ -200,7 +200,7 @@ Projektejere og Projektadministratorer administrerer hemmelighederne og kontakte
 :::steps
 ### Opret en hemmelighed
 
-Gå til **Monitorer → Indstillinger → Hemmeligheder til indgående anmodninger** og opret en hemmelighed. Giv den et navn, så genererer OneUptime værdien; kopiér den fra listen.
+Gå til **Monitorer → Indstillinger → Indgående webhook-hemmeligheder** og opret en hemmelighed. Giv den et navn, så genererer OneUptime værdien; kopiér den fra listen.
 
 ### Send den fra alle afsendere
 

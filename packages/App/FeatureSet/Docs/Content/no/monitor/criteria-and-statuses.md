@@ -140,6 +140,8 @@ Når ingen kriterier som endrer statusen samsvarer, beholder en monitor som et k
 
 **Evaluer disse kriteriene bare på bestemte dager og tider** setter dagene, **Starttidspunkt** og **Sluttidspunkt** og **Tidssone**, som starter som din. Utenfor disse tidene hoppes kriteriet over som et deaktivert kriterium: det samsvarer med ingenting, så det det åpnet, løses, og evalueringsloggen sier at det var utenfor tidene sine. Tidene leses på klokken i den tidssonen, så 08:00 forblir 08:00 etter at klokken stilles, og tider som slutter tidligere enn de starter, varer inn i neste morgen.
 
+Aktive timer som skrives med API-et, Terraform eller MCP-serveren, ligger på dagene de nevner: `startTime` og `endTime` i hvert ukentlige tidsrom må falle på `startDay` og `endDay` i kriteriets `activeHoursTimezone`, ellers avvises skrivingen med en `400` som nevner kriteriet og tidsrommet og gir et tidspunkt på den nevnte dagen som kan sendes. En dag som utelates, fylles ut fra tiden. En oppgradering av OneUptime flyttet hvert lagret tidsrom der tidene falt på en annen dag enn den det nevnte, og ikke på den dagen i noen tidssone, over til dagen det nevner, på samme klokkeslett, og sa det i monitorens feed. Et tidsrom som en tidssone kunne forklare, ble stående uendret, så kriteriet evalueres som før: kriteriet viser **Aktive timer å sjekke** ved siden av tidene sine, og innstillingene forteller hva tidsrommet ble lagret som. Velg dagene du mener, og lagre deretter monitoren.
+
 ## Når hendelser og varsler åpnes og lukkes
 
 Et kriterium som erklærer hendelser, åpner én når det samsvarer. Når monitoren kommer seg, lukkes hendelsen av seg selv hvis kriteriet sier det.
@@ -182,7 +184,12 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | **Vaktregler** | Vaktreglene som samsvarer med den. For en regel som sammenligner hvem som eier et varsel, står det hvilken eier som får den til å samsvare. |
 | **Vaktpolicy** | Hver policy disse reglene kjører: hvem den første eskaleringsregelen når akkurat nå og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | Statussidene som viser den, hver med monitorgruppen siden viser monitoren gjennom. |
+| **Chatkanaler** | Samsvarende varslingsregler for Slack, Microsoft Teams og Mattermost som sender meldinger ved statusendringer, hendelser eller varsler. |
+| **Grupperingsregel** | Varsel- eller hendelsesgrupperingsregelen som samsvarer, og eventuelle episodevaktpolicyer den ruter til. |
 | **Hendelsesregel** | For et varsel: hendelsesregelen for varsler som oppretter en hendelse fra det, straks eller når varselet har vært åpent en stund, og den hendelsen, beskrevet som enhver hendelse. |
+| **Arbeidsflyter** | Aktiverte arbeidsflyter som utløses når denne monitoren oppdaterer status eller åpner en offentlig hendelse eller et varsel. |
+| **Avhengigheter** | Overordnede monitorer denne monitoren avhenger av, med merknad når en for øyeblikket undertrykker varsler. |
+| **Vedlikehold** | Pågående eller kommende planlagte vedlikeholdsvinduer som dekker denne monitoren. |
 
 ### Hva som hindrer at noen får beskjed
 
@@ -193,6 +200,8 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | Monitoren åpner varsler, og bare hendelser har vaktregler. | **Sett opp tilkalling** |
 | En vaktpolicy har ingen eskaleringsregler. | **Åpne vaktpolicy** |
 | En vaktpolicy når ingen akkurat nå. | **Åpne vaktpolicy** |
+| En vaktpolicy når ingen akkurat nå på et senere eskaleringsnivå. | **Åpne vaktpolicy** |
+| En vaktpolicy har gjentakelse slått på med 0 gjentakelser, så den stopper etter én runde. | **Åpne vaktpolicy** |
 | Noen som en policy tilkaller, kan ikke nås: vedkommende har reservert seg, har ingen verifisert metode, eller har ingen regel for alvorlighetsgraden i et prosjekt uten reserveløsning. | **Åpne beredskap** |
 | SMS, anrop, WhatsApp eller Telegram er slått av i prosjektet. | **Åpne varslingskanaler** |
 | Prosjektet har ingen saldo igjen til SMS og anrop (OneUptime Cloud). | **Åpne fakturering** |
@@ -265,7 +274,7 @@ Redigeringsprogrammet viser hvert kriterium utvidet. Klikk på overskriften til 
 
 ### Lagre kriteriene
 
-Klikk på **Lagre endringer**. Neste kontroll vurderes etter de nye kriteriene.
+Klikk på **Lagre endringer**. Neste kontroll vurderes etter de nye kriteriene. En åpen hendelse eller et åpent varsel som du slettet kriteriene til, løses når du lagrer, når den var satt til å løses av seg selv, for etterpå kan ingenting løse den: tidslinjen sier hvorfor.
 
 ### Test monitoren
 
@@ -352,7 +361,7 @@ Kriteriet til varselet endrer ingen status, så det holder ikke monitoren i stat
 :::
 
 :::details Hendelsen forblir åpen etter at monitoren har kommet seg
-Åpne kriteriet til hendelsen og utvid **Flere felt** i hendelsen: **Løs hendelse automatisk** må være slått på. En hendelse fra et kriterium du senere har slettet, løses ikke av monitoren: løs den manuelt.
+Åpne kriteriet til hendelsen og utvid **Flere felt** i hendelsen: **Løs hendelse automatisk** må være slått på. Sletter du kriteriet til en hendelse, eller synkroniserer en mal som ikke lenger har det, løses hendelsen når den var satt til å løses av seg selv, og det samme skjer når du tar hendelsen ut av et kriterium du beholder, gjennom API-et, Terraform eller en mals synkronisering. En som ble stående åpen etter en slik endring i en tidligere versjon av OneUptime, eller som skal løses manuelt, løser du selv.
 :::
 
 :::details Slett-knappen for Offline er låst

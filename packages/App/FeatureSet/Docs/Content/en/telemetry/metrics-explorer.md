@@ -90,6 +90,8 @@ A variable can be written with or without its `$`, in any case. A formula that n
 
 A query that counts what happened, the sum or the count of a counter or a histogram, has no data point in a step where nothing happened, so a formula reads it as 0 there: `$b / $a * 100` draws 0 in a step with no failure. A gauge, an average or a percentile with no data point is unknown, and the formula leaves that step out. It also leaves out a step none of its queries has a data point in, and one that ended less than a minute ago, whose last data points may still be arriving.
 
+A series a collector marked stale, because its scrape failed or the series is gone, has no data point from that moment until its next value. A chart shows a gap there, never a 0, and an average, a minimum or a count of the step reads only the real values.
+
 ## Explore around a chart
 
 The buttons above the charts work on the time range you are looking at:
@@ -151,7 +153,7 @@ Under **More fields** a rule picks the code repositories, the MCP servers and th
 ### See what it did
 
 - **Metrics → AI → Insights** lists what OneUptime found, each finding with its evidence and **Open in Metrics**, which opens its metric for its service, from the hour it was found in. A service with no metrics, or none for its requests, offers **Open in Traces** instead: the spans its metrics would measure.
-- **Metrics → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
+- **Metrics → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
 - In Code, the task says OneUptime started it, with a link to its finding, and the pull request says why it was opened.
 
 ### Record request metrics without changing code
@@ -194,7 +196,7 @@ Restart the collector. Each service whose traces pass through it then sends `tra
 | Redact Attribute | Replaces an attribute's value with a placeholder. |
 | Sample | Keeps a percentage of matching data points. |
 
-A rule acts on every data point, or only on those its filters match. A filter compares the metric's name or one attribute with a value or a regular expression, or asks with **Matches Pattern Type** whether it holds an email address, a credit card number, a Social Security number, a phone number or an IP address, found as a log or trace scrub rule of that **Pattern Type** finds one, under the attribute's key: a national phone number alone under `user.phone` is one. The **Redact Attribute** rule [Data Security](/docs/data-security/telemetry) makes for an IP address, an email address, a card number, a phone number or a Social Security number in an attribute uses it. A Drop, Remove Attribute or Redact Attribute rule, which hides data, also matches its regular expression in a value read as Data Security reads it: with its percent-escapes read, as a form writes a URL's query string, with a plus sign for each space, with every script's digits read as ASCII digits, with a number's fullwidth signs and separators and the other dashes between its digits read as ASCII ones, and with fullwidth letters read as ASCII ones. The other rules match the value as it is written.
+A rule acts on every data point, or only on those its filters match. A filter compares the metric's name or one attribute with a value or a regular expression, or asks with **Matches Pattern Type** whether it holds an email address, a credit card number, a Social Security number, a phone number, an IP address, a postal code or a coordinate, found as a log or trace scrub rule of that **Pattern Type** finds one, under the attribute's key: a national phone number alone under `user.phone` is one, and so is a US ZIP code alone under `address.zip`. An attribute that holds a list or a map is read as the JSON text it is stored as, by **Matches Pattern Type** and by a regular expression, so a phone number sent as a number in `[{"system": "phone", "value": 2012345678}]` is one. The **Redact Attribute** rule [Data Security](/docs/data-security/telemetry) makes for an IP address, an email address, a card number, a phone number, a Social Security number, a postal code or a precise location in an attribute uses it. A Drop, Remove Attribute or Redact Attribute rule, which hides data, also matches its regular expression in a value read as Data Security reads it: with its percent-escapes read, as a form writes a URL's query string, with a plus sign for each space, with every script's digits read as ASCII digits, with a number's fullwidth signs and separators and the other dashes between its digits read as ASCII ones, and with fullwidth letters read as ASCII ones. The other rules match the value as it is written.
 
 **Metrics → Settings → Recording Rules** works out new metrics from other metrics, every minute. See [Log Recording Rules](/docs/telemetry/log-recording-rules) for how recording rules work.
 

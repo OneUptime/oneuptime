@@ -143,7 +143,7 @@ Deux choses à savoir avant de lire les chiffres :
 
 ## L'onglet Utilisation
 
-Ouvrez **Produits → IA / LLM** et allez dans **Utilisation**. Il classe **Employé**, **Équipe**, **Modèle**, **Fournisseur** et **Application / Service** par dépenses, sur les 7 derniers jours si vous ne choisissez pas une autre période. Les appels qui ne nomment personne sont comptés sous **Non attribué** : une grosse ligne **Non attribué** vous dit quel outil a encore besoin de son identité.
+Ouvrez **Produits → Observabilité LLM** et allez dans **Utilisation**. Il classe **Employé**, **Équipe**, **Modèle**, **Fournisseur** et **Application / Service** par dépenses, sur les 7 derniers jours si vous ne choisissez pas une autre période. Les appels qui ne nomment personne sont comptés sous **Non attribué** : une grosse ligne **Non attribué** vous dit quel outil a encore besoin de son identité.
 
 ### Les métriques des assistants de code sont comptées à côté des appels de vos applications
 

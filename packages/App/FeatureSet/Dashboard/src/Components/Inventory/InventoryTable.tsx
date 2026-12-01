@@ -1,3 +1,4 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ARCHIVE_INSTEAD_OF_DELETE } from "../Archive/ResourceArchiveCopy";
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
@@ -32,6 +33,7 @@ import {
   InventoryFacetLockedQuery,
   buildInventoryFacets,
 } from "./InventoryFacets";
+import { fetchInventoryPlacementOptions } from "./InventoryPlacementApi";
 import {
   getInventoryLiveness,
   formatMinutesAgo,
@@ -79,6 +81,7 @@ import DeviceManagerIds, {
   DEVICE_MANAGER_ID_TITLE,
   getDeviceManagerIdsExportValue,
 } from "./DeviceManagerIds";
+import { resolveInventoryRowViewRoute } from "./ResolveTypedRowLink";
 
 /*
  * The inventory list — the one place the whole estate is listed, whatever
@@ -374,11 +377,19 @@ const InventoryTable: FunctionComponent<ComponentProps> = (
     },
   );
 
+  /*
+   * The Cluster, Host and Datacenter chips offer the places of the items
+   * this list holds: the archived ones' on the Archived page (#11470).
+   */
   const builtInFacets: Array<ResourceFacet> = useMemo(() => {
     return buildInventoryFacets(
       (props.query || {}) as InventoryFacetLockedQuery,
+      {
+        isArchived: isArchivedView,
+        loadPlacementOptions: fetchInventoryPlacementOptions,
+      },
     );
-  }, [props.query]);
+  }, [props.query, isArchivedView]);
 
   const inventoryFacets: Array<ResourceFacet> = useMemo(() => {
     return [...builtInFacets, ...customFieldFacetsResult.facets];
@@ -495,6 +506,7 @@ const InventoryTable: FunctionComponent<ComponentProps> = (
         viewPageRoute={RouteUtil.populateRouteParams(
           RouteMap[PageMap.INVENTORY_VIEW_ROOT]!,
         )}
+        onViewPage={resolveInventoryRowViewRoute}
         singularName="Item"
         pluralName="Items"
         name="Inventory"
@@ -506,6 +518,7 @@ const InventoryTable: FunctionComponent<ComponentProps> = (
         searchPlaceholder="Search inventory..."
         cardProps={{
           title: props.cardTitle || "Inventory",
+          titleGlossaryTerm: GlossaryTerm.Inventory,
           description:
             props.cardDescription ||
             "Everything OneUptime knows about: services, hosts and containers from telemetry, network devices, cloud resources, and anything you add by hand.",
@@ -580,6 +593,8 @@ const InventoryTable: FunctionComponent<ComponentProps> = (
           description: true,
           source: true,
           lastSeenAt: true,
+          resourceId: true,
+          resourceType: true,
           identifyingAttributes: true,
           descriptiveAttributes: true,
         }}

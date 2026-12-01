@@ -79,12 +79,10 @@ export default class APIKeyAccessPermission {
       _type: "UserPermission",
     });
 
-    const permission: UserTenantAccessPermission =
-      UserPermissionUtil.getDefaultUserTenantAccessPermission(projectId);
-
-    permission.permissions = permission.permissions.concat(userPermissions);
-
-    return permission;
+    return APIKeyAccessPermission.withApiKeyDefaults(
+      projectId,
+      userPermissions,
+    );
   }
 
   @CaptureSpan()
@@ -110,10 +108,42 @@ export default class APIKeyAccessPermission {
       },
     );
 
+    return APIKeyAccessPermission.withApiKeyDefaults(
+      projectId,
+      userPermissions,
+    );
+  }
+
+  /*
+   * A key's set in its project: the rows every caller's set starts with
+   * (UserPermissionUtil.getDefaultUserTenantAccessPermission), Project API
+   * Key, and the key's own rows.
+   *
+   * Project API Key is what every member's Project User is to the key
+   * (#11653). The project's settings, and its SSO providers' names, were
+   * read by every caller through the SSO marker the default rows hold - the
+   * one a session that has not signed in with the SSO its project requires
+   * holds too. Their lists name Project User and Project API Key instead
+   * now, so a key reads them as it did, whatever permissions it was given:
+   * SSO does not apply to a key.
+   */
+  public static withApiKeyDefaults(
+    projectId: ObjectID,
+    keyPermissions: Array<UserPermission>,
+  ): UserTenantAccessPermission {
     const permission: UserTenantAccessPermission =
       UserPermissionUtil.getDefaultUserTenantAccessPermission(projectId);
 
-    permission.permissions = permission.permissions.concat(userPermissions);
+    permission.permissions = [
+      ...permission.permissions,
+      {
+        permission: Permission.ProjectApiKey,
+        labelIds: [],
+        isBlockPermission: false,
+        _type: "UserPermission",
+      },
+      ...keyPermissions,
+    ];
 
     return permission;
   }

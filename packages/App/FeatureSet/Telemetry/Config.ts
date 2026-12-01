@@ -31,6 +31,27 @@ const parseBatchSize: ParseBatchSizeFunction = (
   return parsed;
 };
 
+/*
+ * Dedicated concurrency pool for active monitoring ingest on
+ * QueueName.MonitorIngest (probe responses/batches, server monitors, incoming
+ * requests, incoming emails, SNMP traps, network device polls). Isolated from
+ * bulk OTLP telemetry so telemetry bursts never starve monitors (#11744).
+ */
+export const MONITOR_INGEST_CONCURRENCY: number = parseBatchSize(
+  "MONITOR_INGEST_CONCURRENCY",
+  100,
+);
+
+/*
+ * Dedicated concurrency pool for scheduled telemetry monitor evaluations on
+ * QueueName.TelemetryMonitorEvaluation. Isolated from OTLP and probe ingest so
+ * slow ClickHouse queries can never exhaust ingest worker slots (#9237, #11744).
+ */
+export const TELEMETRY_MONITOR_EVALUATION_CONCURRENCY: number = parseBatchSize(
+  "TELEMETRY_MONITOR_EVALUATION_CONCURRENCY",
+  25,
+);
+
 export const TELEMETRY_LOG_FLUSH_BATCH_SIZE: number = parseBatchSize(
   "TELEMETRY_LOG_FLUSH_BATCH_SIZE",
   1000,
@@ -333,17 +354,10 @@ export const SESSION_REPLAY_INLINE_STAGING_MAX_BYTES: number = parseBatchSize(
 /*
  * How many replay chunks one pod may decode and scrub concurrently.
  *
- * This bounds replay's peak CPU and memory on the shared telemetry worker:
- * every decoded chunk stays resident until its insert is submitted, so
- * without a cap the ceiling would be TELEMETRY_CONCURRENCY times the
- * per-job decompression budget. It is NOT starvation protection - the gate
- * is applied inside the job handler, so a waiting replay job still holds its
- * BullMQ slot (see withSessionReplaySlot in ProcessTelemetry).
- *
- * Per-pod in-process rather than a distributed Semaphore: TELEMETRY_
- * CONCURRENCY is itself per-pod, so a per-pod cap is the right unit, and it
- * costs no Redis round trip on a path whose whole budget is a few
- * milliseconds per chunk.
+ * Enforced natively as the BullMQ concurrency of the dedicated
+ * QueueName.SessionReplay worker (#11744), bounding peak replay CPU and memory
+ * per pod without occupying or starving QueueName.Telemetry or
+ * QueueName.MonitorIngest slots.
  */
 export const SESSION_REPLAY_WORKER_CONCURRENCY: number = parseBatchSize(
   "SESSION_REPLAY_WORKER_CONCURRENCY",

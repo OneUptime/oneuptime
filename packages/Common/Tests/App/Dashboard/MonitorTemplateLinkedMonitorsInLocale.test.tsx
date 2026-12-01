@@ -330,6 +330,7 @@ function changeView(
     isStopRequested: false,
     retryableCount: 0,
     isTemplateDeleted: false,
+    isAutoImportRulePointed: false,
     createdAt: new Date().toISOString(),
     ...overrides,
   };
@@ -445,7 +446,7 @@ function titles(): {
   linkedMonitors: string;
 } {
   return {
-    criteria: lastDetail("Monitoring Criteria").cardProps!.buttons![0]!.title,
+    criteria: lastDetail("Criteria").cardProps!.buttons![0]!.title,
     interval: lastDetail("Monitoring Interval").cardProps!.buttons![0]!.title,
     labels: lastDetail("Labels").cardProps!.buttons![0]!.title,
     customFields:
@@ -544,7 +545,7 @@ async function runRowAction(title: string): Promise<void> {
 
 // Presses a card's sync button: its dialog opens.
 async function pressSyncButton(
-  card: "Monitoring Criteria" | "Monitoring Interval",
+  card: "Criteria" | "Monitoring Interval",
 ): Promise<void> {
   await act(async () => {
     lastDetail(card).cardProps!.buttons![0]!.onClick!();
@@ -816,7 +817,7 @@ describe("Link Existing Monitors and the sync buttons, in Persian", () => {
       );
 
     await openPage("fa");
-    await pressSyncButton("Monitoring Criteria");
+    await pressSyncButton("Criteria");
     await confirm();
 
     expect((await screen.findByTestId("modal-title")).textContent).toBe(

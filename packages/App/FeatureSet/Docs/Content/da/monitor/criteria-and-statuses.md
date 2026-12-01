@@ -140,6 +140,8 @@ Når intet kriterium, der ændrer status, matcher, beholder en monitor, som et k
 
 **Evaluér kun disse kriterier på bestemte dage og tidspunkter** angiver dagene, **Starttidspunkt** og **Sluttidspunkt** samt **Tidszone**, som starter som din. Uden for disse tider springes kriteriet over som et deaktiveret kriterium: det matcher intet, så det, det åbnede, løses, og evalueringsloggen siger, at det var uden for sine tider. Tiderne læses på den tidszones ur, så 08:00 forbliver 08:00, når uret stilles, og tider, der slutter tidligere, end de starter, løber ind i næste morgen.
 
+Aktive timer, der skrives med API'et, Terraform eller MCP-serveren, ligger på de dage, de nævner: hvert ugentligt tidsrums `startTime` og `endTime` skal falde på dets `startDay` og `endDay` i kriteriets `activeHoursTimezone`, ellers afvises skrivningen med en `400`, der nævner kriteriet og tidsrummet og giver et tidspunkt på den nævnte dag, der kan sendes. En dag, der udelades, udfyldes ud fra tiden. En opgradering af OneUptime flyttede hvert gemt tidsrum, hvis tider faldt på en anden dag end den, det nævnte, og ikke på den dag i nogen tidszone, over på den dag, det nævner, på samme klokkeslæt, og sagde det i monitorens feed. Et tidsrum, som en tidszone kunne forklare, forblev uændret, så kriteriet evalueres som hidtil: kriteriet viser **Aktive timer at tjekke** ved siden af sine tider, og dets indstillinger fortæller, hvad tidsrummet blev gemt som. Vælg de dage, du mener, og gem derefter monitoren.
+
 ## Hvornår hændelser og advarsler åbner og lukker
 
 Et kriterium, der erklærer hændelser, åbner én, når det matcher. Når monitoren kommer sig, lukker hændelsen af sig selv, hvis kriteriet siger det.
@@ -182,7 +184,12 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | **Vagtregler** | De vagtregler, der matcher den. For en regel, der matcher, hvem der ejer en advarsel, står der, hvilken ejer der får den til at matche. |
 | **Vagtpolitik** | Hver politik, som de regler kører: hvem dens første eskaleringsregel når lige nu og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | De statussider, der viser den, hver med den monitorgruppe, siden viser monitoren gennem. |
+| **Chatkanaler** | Matchende Slack-, Microsoft Teams- og Mattermost-notifikationsregler, der sender ved statusændringer, hændelser eller alarmer. |
+| **Grupperingsregel** | Den matchende alarm- eller hændelsesgrupperingsregel og eventuelle episodevagtpolitikker, den videresender til. |
 | **Hændelsesregel** | For en advarsel: den hændelsesregel for advarsler, der opretter en hændelse ud fra den, straks eller når advarslen er forblevet åben, og den hændelse, beskrevet som enhver hændelse. |
+| **Arbejdsgange** | Aktiverede arbejdsgange, der udløses, når denne monitor opdaterer sin status eller åbner en offentlig hændelse eller alarm. |
+| **Afhængigheder** | Overordnede monitorer, som denne monitor afhænger af, med angivelse af, når en i øjeblikket undertrykker alarmer. |
+| **Vedligeholdelse** | Igangværende eller kommende planlagte vedligeholdelsesvinduer, der dækker denne monitor. |
 
 ### Hvad der forhindrer, at nogen får besked
 
@@ -193,6 +200,8 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | Monitoren åbner advarsler, og kun hændelser har vagtregler. | **Opsæt tilkald** |
 | En vagtpolitik har ingen eskaleringsregler. | **Åbn vagtpolitik** |
 | En vagtpolitik når ingen lige nu. | **Åbn vagtpolitik** |
+| En vagtpolitik når ingen lige nu på et senere eskaleringsniveau. | **Åbn vagtpolitik** |
+| En vagtpolitik har gentagelse slået til med 0 gentagelser, så den stopper efter én runde. | **Åbn vagtpolitik** |
 | En person, som en politik tilkalder, kan ikke nås: vedkommende har fravalgt det, har ingen bekræftet metode eller har ingen regel for alvorligheden i et projekt uden reserveløsning. | **Åbn parathed** |
 | SMS, opkald, WhatsApp eller Telegram er slået fra i projektet. | **Åbn notifikationskanaler** |
 | Projektet har ingen saldo tilbage til SMS og opkald (OneUptime Cloud). | **Åbn fakturering** |
@@ -265,7 +274,7 @@ Editoren viser hvert kriterium foldet ud. Klik på et kriteriums overskrift for 
 
 ### Gem kriterierne
 
-Klik på **Gem ændringer**. Den næste kontrol vurderes efter de nye kriterier.
+Klik på **Gem ændringer**. Den næste kontrol vurderes efter de nye kriterier. En åben hændelse eller advarsel, hvis kriterier du slettede, løses, når du gemmer, hvis den var sat til at blive løst af sig selv, for bagefter kunne intet løse den: dens tidslinje siger hvorfor.
 
 ### Test monitoren
 
@@ -352,7 +361,7 @@ Advarslens kriterium ændrer ingen status, så det holder ikke monitoren i den s
 :::
 
 :::details Hændelsen forbliver åben, efter at monitoren er kommet sig
-Åbn hændelsens kriterium, og fold **Flere felter** ud i dens hændelse: **Løs hændelse automatisk** skal være slået til. En hændelse fra et kriterium, du siden har slettet, løses ikke af monitoren: løs den manuelt.
+Åbn hændelsens kriterium, og fold **Flere felter** ud i dens hændelse: **Løs hændelse automatisk** skal være slået til. Sletter du en hændelses kriterium, eller synkroniserer du en skabelon, der ikke længere har det, løses hændelsen, hvis den var sat til at blive løst af sig selv, og det samme sker, når du tager hændelsen ud af et kriterium, du beholder, via API'et, Terraform eller en skabelons synkronisering. En, der stod åben efter en sådan ændring i en tidligere version af OneUptime, eller som skal løses manuelt, løser du selv.
 :::
 
 :::details Sletteknappen for Offline er låst

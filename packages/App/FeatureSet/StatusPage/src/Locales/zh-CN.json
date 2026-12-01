@@ -84,10 +84,22 @@
     "dayLabelNoDataWithIncidents": "{{date}}：无数据，{{total}} 起事件",
     "dayLabelMonitoringOff": "{{date}}：未监控",
     "dayLabelMonitoringOffWithIncidents": "{{date}}：未监控，{{total}} 起事件",
+    "dayLabelPausedByIncident": "{{date}}：因事件暂停",
+    "dayLabelPausedByIncidentWithIncidents": "{{date}}：因事件暂停，{{total}} 起事件",
+    "dayLabelPausedForMaintenance": "{{date}}：因计划维护暂停",
+    "dayLabelPausedForMaintenanceWithIncidents": "{{date}}：因计划维护暂停，{{total}} 起事件",
+    "dayLabelPausedByIncidentAndMaintenance": "{{date}}：因事件和计划维护暂停",
+    "dayLabelPausedByIncidentAndMaintenanceWithIncidents": "{{date}}：因事件和计划维护暂停，{{total}} 起事件",
     "uptime": "可用率",
     "noMonitoringData": "当天没有监控数据",
     "monitoringOffOnThisDay": "当天未监控",
     "monitoringOffFor": "未监控 {{duration}}",
+    "pausedByIncidentOnThisDay": "当天因事件暂停",
+    "pausedForMaintenanceOnThisDay": "当天因计划维护暂停",
+    "pausedByIncidentAndMaintenanceOnThisDay": "当天因事件和计划维护暂停",
+    "pausedByIncidentFor": "因事件暂停 {{duration}}",
+    "pausedForMaintenanceFor": "因计划维护暂停 {{duration}}",
+    "pausedByIncidentAndMaintenanceFor": "因事件和计划维护暂停 {{duration}}",
     "incidents": "事件",
     "noIncidents": "无事件",
     "noIncidentsDescription": "当天没有报告任何事件。",
@@ -125,7 +137,16 @@
     "declaredAtTime": "声明于 {{time}}",
     "report": "事件报告",
     "notFound": "请检查链接，或打开此页面的“事件”标签。",
-    "notFoundTitle": "未找到事件"
+    "notFoundTitle": "未找到事件",
+    "searchLabel": "搜索事件",
+    "searchPlaceholder": "搜索事件",
+    "filterByResourceLabel": "按资源筛选",
+    "allResources": "所有资源",
+    "clearFilters": "清除筛选",
+    "noMatchingTitle": "没有匹配的事件",
+    "noMatchingDescription": "请尝试调整搜索关键词或资源筛选条件。",
+    "loadOlder": "加载更早的事件",
+    "showingCount": "显示第 {{shown}} / {{total}} 条"
   },
   "announcements": {
     "title": "公告",
@@ -187,7 +208,8 @@
       "sms": "短信",
       "slack": "Slack",
       "microsoftTeams": "MS Teams",
-      "webhooks": "Webhook"
+      "webhooks": "Webhook",
+      "rss": "RSS"
     },
     "email": {
       "title": "通过电子邮件订阅",
@@ -238,7 +260,9 @@
       "description": "我们所有的更新都将作为 JSON POST 请求发送到此 Webhook URL。",
       "webhookUrl": "Webhook URL",
       "webhookUrlDescription": "每次状态页事件发生时，都会向此 URL 发送 JSON POST 请求。",
-      "webhookUrlPlaceholder": "https://example.com/webhook"
+      "webhookUrlPlaceholder": "https://example.com/webhook",
+      "managePrompt": "请输入您用于订阅的 Webhook URL",
+      "manageDescription": "我们将向此 Webhook URL 发送订阅管理链接。"
     },
     "resources": {
       "all": "订阅所有资源",
@@ -267,7 +291,10 @@
       "title": "确认订阅",
       "success": "订阅确认成功",
       "linkNotValid": "此订阅确认链接已过期或无效。链接在发送后 24 小时内有效。要获取新链接，请重新订阅。",
-      "subscribeAgain": "重新订阅"
+      "subscribeAgain": "重新订阅",
+      "successTitle": "订阅已确认",
+      "returnToStatusPage": "返回状态页面",
+      "managePreferences": "管理偏好设置"
     },
     "unsubscribe": {
       "title": "取消订阅",
@@ -406,7 +433,8 @@
     }
   },
   "footer": {
-    "poweredBy": "由 OneUptime 提供"
+    "poweredBy": "由 OneUptime 提供",
+    "rssFeed": "RSS 订阅源"
   },
   "statusNames": {
     "identified": "已识别",

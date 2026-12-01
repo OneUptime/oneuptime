@@ -77,6 +77,7 @@ import {
   STATUS_PAGE_SIGNED_OUT_MESSAGE,
 } from "Common/Types/StatusPage/StatusPageSignInMessages";
 import PasswordHash from "Common/Server/Utils/PasswordHash";
+import InvitationEmailWindow from "Common/Server/Utils/TeamMember/InvitationEmailWindow";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -239,6 +240,14 @@ const finalizeStatusPageLogin: (data: FinalizeStatusPageLoginInput) => Promise<{
     refreshTokenExpiresAt: sessionMetadata.refreshTokenExpiresAt,
     accessTokenExpiresInSeconds: ACCESS_TOKEN_EXPIRY_SECONDS,
   });
+
+  // The private user signed in: end any open invitation email window (#10259).
+  if (user.email) {
+    await InvitationEmailWindow.endForStatusPage({
+      statusPageId: user.statusPageId,
+      email: user.email,
+    });
+  }
 
   return {
     sessionMetadata,
@@ -961,6 +970,14 @@ router.post(
           isRoot: true,
         },
       });
+
+      // Setting a password completes the invitation: end its email window (#10259).
+      if (alreadySavedUser.email) {
+        await InvitationEmailWindow.endForStatusPage({
+          statusPageId: statusPage.id!,
+          email: alreadySavedUser.email,
+        });
+      }
 
       const host: Hostname = await DatabaseConfig.getHost();
       const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();

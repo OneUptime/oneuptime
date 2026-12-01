@@ -219,6 +219,11 @@ import useRecordToCreateFrom, {
 import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
 import { getOwnersOnCreateFieldOptions } from "../../Components/OwnersOnCreate/OwnersOnCreateField";
 import { OwnerRulePreviewEvent } from "Common/Types/Rules/OwnerRulePreview";
+import {
+  applyTelemetryIncidentPrefill,
+  readTelemetryIncidentPrefill,
+  TelemetryIncidentPrefill,
+} from "../../Components/Telemetry/TelemetryIncidentPrefill";
 
 /*
  * The fetched models, reduced to the plain shapes the prefill rules work on.
@@ -1483,17 +1488,24 @@ const IncidentCreate: FunctionComponent<
     }) as JSONObject;
   }, [customFieldDefinitions, templateCustomFields]);
 
+  const telemetryPrefill: TelemetryIncidentPrefill = useMemo(() => {
+    return readTelemetryIncidentPrefill((name: string): string | null => {
+      return Navigation.getQueryStringByName(name);
+    });
+  }, []);
+
   /*
    * One identity per load: the form latches its initial values once, and a
    * new object on every render would only make it look again.
    */
   const formInitialValues: JSONObject = useMemo(() => {
+    const withRecord: JSONObject = pickRecordToCreateFrom({
+      values: initialValuesForIncident,
+      record: recordToCreateFrom.record,
+      created: CreatedRecordKind.Incident,
+    });
     return {
-      ...pickRecordToCreateFrom({
-        values: initialValuesForIncident,
-        record: recordToCreateFrom.record,
-        created: CreatedRecordKind.Incident,
-      }),
+      ...applyTelemetryIncidentPrefill(withRecord, telemetryPrefill),
       ...getCustomFieldFormInitialValues({
         definitions: detailsStepDefinitions,
         customFields: startingCustomFields,
@@ -1502,6 +1514,7 @@ const IncidentCreate: FunctionComponent<
   }, [
     initialValuesForIncident,
     recordToCreateFrom.record,
+    telemetryPrefill,
     detailsStepDefinitions,
     startingCustomFields,
   ]);

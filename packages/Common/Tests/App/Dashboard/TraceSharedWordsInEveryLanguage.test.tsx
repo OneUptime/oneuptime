@@ -135,7 +135,6 @@ import { displayGroupValue } from "../../../../App/FeatureSet/Dashboard/src/Comp
 import ExceptionResource from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionResource";
 import ServiceElement from "../../../../App/FeatureSet/Dashboard/src/Components/Service/ServiceElement";
 import SpanStatusElement from "../../../../App/FeatureSet/Dashboard/src/Components/Span/SpanStatusElement";
-import TelemetryServiceElement from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryService/TelemetryServiceElement";
 import FlameGraph from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/FlameGraph";
 import TraceServiceMap from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/TraceServiceMap";
 import {
@@ -320,15 +319,12 @@ describe.each(LANGUAGES)("the shared words in %s", (language: string) => {
           <ServiceElement
             service={TelemetryServiceUtil.getUnknownService(PROJECT)}
           />
-          <TelemetryServiceElement
-            telemetryService={TelemetryServiceUtil.getUnknownService(PROJECT)}
-          />
         </MemoryRouter>,
       ),
     );
 
     expect(screen.getAllByText(word(language, "Unknown Service"))).toHaveLength(
-      2,
+      1,
     );
     expect(
       screen.getAllByTitle(
@@ -336,7 +332,7 @@ describe.each(LANGUAGES)("the shared words in %s", (language: string) => {
           name: word(language, "Unknown Service"),
         }),
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
   });
 
   test("a person's service stays as written, whatever it is called", () => {

@@ -111,7 +111,7 @@ function instanceFor(code: string): i18n {
     interpolation: { escapeValue: false },
     keySeparator: false,
     nsSeparator: false,
-    initImmediate: false,
+    initAsync: false,
   });
 
   return instance;

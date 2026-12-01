@@ -83,8 +83,8 @@ const RENAMED: Array<KeptNames> = [
     pluralName: "On-Call Schedules",
     terraform: "oneuptime_on_call_policy_schedule",
     cli: "on-call-policy-schedule",
-    mcpList: null,
-    mcpGet: null,
+    mcpList: "list_on_call_duty_policy_schedules",
+    mcpGet: "get_on_call_policy_schedule",
   },
   {
     model: OnCallDutyPolicyEscalationRuleUser,

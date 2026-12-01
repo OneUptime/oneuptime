@@ -21,6 +21,7 @@ export const TOOL_PRODUCTS: Readonly<
   // "Who is told when this monitor goes down?" starts at a monitor.
   who_is_told: [ProductKey.Monitors],
   set_up_website_monitoring: [ProductKey.Monitors],
+  set_up_monitor: [ProductKey.Monitors],
   // A monitor of a telemetry service's data (#7243): both products'.
   set_up_service_monitor: [ProductKey.Monitors, ProductKey.Services],
 
@@ -65,6 +66,7 @@ export const TOOL_PRODUCTS: Readonly<
 
   // SLOs.
   query_slos: [ProductKey.Slos],
+  set_up_slo: [ProductKey.Slos],
 
   // Telemetry.
   search_logs: [ProductKey.Logs],
@@ -173,6 +175,8 @@ export const TOOLS_OF_NO_PRODUCT: ReadonlyArray<string> = [
    */
   "invite_people",
   "set_how_to_reach_me",
+  // Setup Health 1-click fixes span project notifications and on-call rules (#11669).
+  "apply_setup_health_fix",
 ];
 
 // The products a tool needs on, by its name (none for a tool of no product).

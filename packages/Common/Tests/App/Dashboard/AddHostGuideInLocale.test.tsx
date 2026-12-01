@@ -8,7 +8,14 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import fs from "fs";
@@ -16,9 +23,14 @@ import path from "path";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import AddHostGuide, {
+  ADD_HOST_AI_AGENT_TOGGLE_DESCRIPTION,
+  ADD_HOST_AI_AGENT_TOGGLE_TITLE,
   ADD_HOST_WAIT_STEP_DESCRIPTION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/HostCollector/AddHostGuide";
-import { HOST_ADD_PLACEHOLDER_NOTE } from "../../../../App/FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorGuide";
+import {
+  HOST_ADD_AI_AGENT_STEP_TITLE,
+  HOST_ADD_PLACEHOLDER_NOTE,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorGuide";
 import { HOST_CONNECTION_WAITING_TEXT } from "../../../../App/FeatureSet/Dashboard/src/Components/HostCollector/HostConnectionWatch";
 import { SETUP_GUIDE_API_KEY_PLACEHOLDER } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuide";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
@@ -87,6 +99,8 @@ const DRAWN_KEYS: Array<string> = [
   "Apple silicon and Intel Macs.",
   "Kubernetes nodes are monitored by the Kubernetes agent instead.",
   "Set up the Kubernetes agent",
+  ADD_HOST_AI_AGENT_TOGGLE_TITLE,
+  ADD_HOST_AI_AGENT_TOGGLE_DESCRIPTION,
   "Choose an ingestion key",
   "The host sends its data and asks for its config with this key. Pick an existing key or create a new one: the command below updates to use it.",
   "Run this command on the host",
@@ -316,5 +330,22 @@ describe("what Add Host leaves out", () => {
     });
 
     expect(screen.getAllByRole("radio")).toHaveLength(3);
+  });
+
+  test("toggling the optional Host AI agent shows its Linux install step with ONEUPTIME_INGESTION_KEY and hides it on Windows/macOS", async () => {
+    const container: HTMLElement = await renderIn("en");
+
+    expect(container.textContent).not.toContain(HOST_ADD_AI_AGENT_STEP_TITLE);
+    const toggle: HTMLElement = screen.getByRole("switch");
+    fireEvent.click(toggle);
+
+    expect(container.textContent).toContain(HOST_ADD_AI_AGENT_STEP_TITLE);
+    expect(container.textContent).toContain("ONEUPTIME_INGESTION_KEY=");
+    expect(container.textContent).toContain("/install/host-ai-agent");
+
+    // Switching to Windows hides the Linux-only Host AI agent toggle and step.
+    fireEvent.click(screen.getByRole("radio", { name: /Windows/ }));
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(container.textContent).not.toContain(HOST_ADD_AI_AGENT_STEP_TITLE);
   });
 });

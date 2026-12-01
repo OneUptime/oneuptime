@@ -46,10 +46,31 @@ in every revision Helm stores.
 {{- define "kubernetes-agent.existingSecretName" -}}
 {{- $oneuptime := .Values.oneuptime | default dict -}}
 {{- $existing := toString ($oneuptime.existingSecretName | default "") | trim -}}
-{{- if and $existing (toString ($oneuptime.apiKey | default "") | trim) -}}
+{{- $apiKey := toString ($oneuptime.apiKey | default "") | trim -}}
+{{- $ingestionKey := toString ($oneuptime.ingestionKey | default "") | trim -}}
+{{- if and $apiKey $ingestionKey -}}
+{{- fail "oneuptime.apiKey and oneuptime.ingestionKey are both set. Set only one of them (prefer oneuptime.ingestionKey), or use oneuptime.existingSecretName." -}}
+{{- end -}}
+{{- if and $existing $apiKey -}}
 {{- fail (printf "oneuptime.apiKey and oneuptime.existingSecretName are both set. Set one of them: to read the ingestion key from the Secret %s, clear apiKey (--set oneuptime.apiKey=\"\")." $existing) -}}
 {{- end -}}
+{{- if and $existing $ingestionKey -}}
+{{- fail (printf "oneuptime.ingestionKey and oneuptime.existingSecretName are both set. Set one of them: to read the ingestion key from the Secret %s, clear ingestionKey (--set oneuptime.ingestionKey=\"\")." $existing) -}}
+{{- end -}}
 {{- $existing -}}
+{{- end }}
+
+{{/*
+The trimmed ingestion key from oneuptime.ingestionKey (preferred) or
+oneuptime.apiKey (legacy alias), after verifying no two key fields are set
+at the same time.
+*/}}
+{{- define "kubernetes-agent.resolvedIngestionKey" -}}
+{{- $_ := include "kubernetes-agent.existingSecretName" . -}}
+{{- $oneuptime := .Values.oneuptime | default dict -}}
+{{- $ingestionKey := toString ($oneuptime.ingestionKey | default "") | trim -}}
+{{- $apiKey := toString ($oneuptime.apiKey | default "") | trim -}}
+{{- $ingestionKey | default $apiKey -}}
 {{- end }}
 
 {{/*
@@ -169,10 +190,11 @@ through the Kubernetes API (kubernetes-agent.logMode). The node collector
 still runs, for the kubelet's metrics.
 
 restricted-v2 would fill in what a pod leaves unset, and refuses what it gets
-wrong. So here every pod states it: the pods that state nothing on any other
-preset (the two collectors, and the debug sidecar) take
-kubernetes-agent.nonRootPodSecurityContext and
-kubernetes-agent.restrictedContainerSecurityContext.
+wrong. So here every pod states it: the two collectors state their security
+context on every preset (with no hostPath mounts on openshift-restricted, the
+node collector runs non-root as well), and the debug sidecar takes
+kubernetes-agent.restrictedContainerSecurityContext when debug.securityContext
+is empty.
 Usage: {{- if eq (include "kubernetes-agent.openshiftRestricted" .) "true" }}
 */}}
 {{- define "kubernetes-agent.openshiftRestricted" -}}
@@ -196,6 +218,41 @@ allowPrivilegeEscalation: false
 capabilities:
   drop:
     - ALL
+{{- end -}}
+
+{{/*
+A collector container's default securityContext: no privilege escalation,
+read-only root filesystem, and every Linux capability dropped. The
+otel/opentelemetry-collector-contrib image is FROM scratch and neither
+collector writes to the container filesystem.
+Usage:
+  {{- $default := include "kubernetes-agent.collectorContainerSecurityContext" . | fromYaml }}
+*/}}
+{{- define "kubernetes-agent.collectorContainerSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop:
+    - ALL
+{{- end -}}
+
+{{/*
+Merge a user-supplied securityContext override onto a hardened default map.
+User keys win on conflict (including false and 0); setting a key to null
+omits it from the rendered YAML. Neither input map is mutated.
+Usage:
+  securityContext:
+    {{- include "kubernetes-agent.mergeSecurityContext" (dict "default" $default "override" $override) | nindent 8 }}
+*/}}
+{{- define "kubernetes-agent.mergeSecurityContext" -}}
+{{- $merged := mergeOverwrite (deepCopy (.default | default dict)) (deepCopy (.override | default dict)) -}}
+{{- $out := dict -}}
+{{- range $k, $v := $merged -}}
+{{- if not (kindIs "invalid" $v) -}}
+{{- $_ := set $out $k $v -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $out -}}
 {{- end -}}
 
 {{/*
@@ -1164,7 +1221,7 @@ Usage (the include is nindent-ed under the `memory_limiter:` key):
 */}}
 {{- define "kubernetes-agent.memoryLimiter" -}}
 {{- $hard := include "kubernetes-agent.memLimitMib" . | int -}}
-check_interval: 5s
+check_interval: 1s
 limit_mib: {{ $hard }}
 spike_limit_mib: {{ mulf $hard 0.2 | floor | int }}
 {{- end }}
@@ -1416,7 +1473,7 @@ explicit ebpf.enabled=false is still honoured everywhere.
 Usage: {{- if eq (include "kubernetes-agent.ebpfEnabled" .) "true" }}
 */}}
 {{- define "kubernetes-agent.ebpfEnabled" -}}
-{{- if and ((.Values.ebpf | default dict).enabled) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}
+{{- if and (or ((.Values.ebpf | default dict).enabled) (eq (default "" .Values.profile) "full")) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}
 true
 {{- else -}}
 false
@@ -2154,29 +2211,44 @@ Usage: {{- if eq (include "kubernetes-agent.costEnabled" .) "true" }}
 {{- define "kubernetes-agent.costEnabled" -}}
 {{- $enabled := (.Values.cost | default dict).enabled -}}
 {{- $preset := default "" .Values.preset -}}
+{{- $fullProfile := eq (default "" .Values.profile) "full" -}}
 {{- if kindIs "bool" $enabled -}}
-{{- ternary "true" "false" $enabled -}}
+{{- if $enabled -}}
+true
+{{- else if $fullProfile -}}
+{{- ternary "false" "true" (or (eq $preset "gke-autopilot") (eq $preset "eks-fargate")) -}}
+{{- else -}}
+false
+{{- end -}}
 {{- else if or (kindIs "invalid" $enabled) (eq (toString $enabled | trim | lower) "auto") (eq (toString $enabled | trim) "") -}}
 {{- ternary "false" "true" (or (eq $preset "gke-autopilot") (eq $preset "eks-fargate")) -}}
 {{- else if eq (toString $enabled | trim | lower) "true" -}}
 true
 {{- else if eq (toString $enabled | trim | lower) "false" -}}
+{{- if $fullProfile -}}
+{{- ternary "false" "true" (or (eq $preset "gke-autopilot") (eq $preset "eks-fargate")) -}}
+{{- else -}}
 false
+{{- end -}}
 {{- else -}}
 {{- fail (printf "cost.enabled is %q. Set it to true, false or auto (the default: on, except on the gke-autopilot and eks-fargate presets)." (toString $enabled)) -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-Whether cost.enabled is left to the chart (auto) rather than set to true or
-false - for the notes, which say why cost is on or off.
+Whether cost.enabled is left to the chart (auto, or via profile=full) rather
+than set explicitly to true or false - for the notes, which say why cost is on
+or off.
 Usage: {{- if eq (include "kubernetes-agent.costAuto" .) "true" }}
 */}}
 {{- define "kubernetes-agent.costAuto" -}}
 {{- $enabled := (.Values.cost | default dict).enabled -}}
+{{- $fullProfile := eq (default "" .Values.profile) "full" -}}
 {{- if kindIs "bool" $enabled -}}
-false
+{{- ternary "true" "false" (and (not $enabled) $fullProfile) -}}
 {{- else if or (kindIs "invalid" $enabled) (eq (toString $enabled | trim | lower) "auto") (eq (toString $enabled | trim) "") -}}
+true
+{{- else if and (eq (toString $enabled | trim | lower) "false") $fullProfile -}}
 true
 {{- else -}}
 false

@@ -403,7 +403,11 @@ function getInstallScriptAgentGuide(
  * <file>.bak.<timestamp>), so running it again is the upgrade. One agent
  * reads one array, so another array's agent lives in a folder of its own,
  * which the script is pointed at with INSTALL_DIR. A Docker Compose install
- * takes the compose file and all three collector configs itself.
+ * downloads every file the agent runs itself, the files install.sh
+ * downloads, whichever array it reads (STORAGE_ARRAY_AGENT_FILES): a
+ * PowerStore's or an ONTAP cluster's agent then runs the new version of its
+ * own files too. Their names are too many to list, so the step says to
+ * re-apply a change to any of them.
  */
 function getStorageArrayAgentGuide(oneuptimeUrl: string): AgentUpgradeGuide {
   return {
@@ -426,7 +430,7 @@ function getStorageArrayAgentGuide(oneuptimeUrl: string): AgentUpgradeGuide {
           {
             title: DOWNLOAD_LATEST_FILES,
             description: translationKey(
-              "Run this in the agent's folder. It keeps your .env; re-apply any change you made to docker-compose.yml or otel-collector-config*.yaml.",
+              "Run this in the agent's folder. It keeps your .env; re-apply any change you made to the files it downloads.",
             ),
             code: getStorageArrayAgentDownloadCommand(oneuptimeUrl),
           },
@@ -697,6 +701,124 @@ function getResourceAiAgentGuide(
 }
 
 /*
+ * The Infrastructure Agent (agents/InfrastructureAgent, used by legacy
+ * Server / VM monitors): upgraded through whichever package manager or
+ * install script put it on the server, then restarted.
+ */
+function getInfrastructureAgentGuide(oneuptimeUrl: string): AgentUpgradeGuide {
+  const baseUrl: string = oneuptimeUrl.replace(/\/+$/, "");
+
+  return {
+    methods: [
+      {
+        label: translationKey("Debian / Ubuntu (apt)"),
+        steps: [
+          {
+            title: translationKey("Upgrade the package and restart the agent"),
+            description: translationKey(
+              "Run this on the server. Restart the service so the new release takes over.",
+            ),
+            code: "sudo apt-get update && sudo apt-get install --only-upgrade oneuptime-infrastructure-agent && sudo oneuptime-infrastructure-agent restart",
+          },
+        ],
+      },
+      {
+        label: translationKey("RHEL / Fedora (dnf)"),
+        steps: [
+          {
+            title: translationKey("Upgrade the package and restart the agent"),
+            description: translationKey(
+              "Run this on the server (use yum where dnf is not available).",
+            ),
+            code: "sudo dnf upgrade -y oneuptime-infrastructure-agent && sudo oneuptime-infrastructure-agent restart",
+          },
+        ],
+      },
+      {
+        label: translationKey("macOS (Homebrew)"),
+        steps: [
+          {
+            title: translationKey("Upgrade the formula and restart the agent"),
+            description: translationKey("Run this on the Mac."),
+            code: "brew upgrade oneuptime-infrastructure-agent && sudo oneuptime-infrastructure-agent restart",
+          },
+        ],
+      },
+      {
+        label: translationKey("Windows (winget)"),
+        steps: [
+          {
+            title: translationKey("Stop, upgrade and start the agent"),
+            description: translationKey(
+              "Run in an Administrator Command Prompt or PowerShell. Stop the service first so winget can replace the binary.",
+            ),
+            language: "powershell",
+            code: [
+              "oneuptime-infrastructure-agent stop",
+              "winget upgrade --id OneUptime.InfrastructureAgent --exact",
+              "oneuptime-infrastructure-agent start",
+            ].join("\n"),
+          },
+        ],
+      },
+      {
+        label: translationKey("Install script"),
+        steps: [
+          {
+            title: translationKey(
+              "Re-run the install script and restart the agent",
+            ),
+            description: translationKey(
+              "Run this on the server. Your existing configuration is kept.",
+            ),
+            code: `curl -sSL ${baseUrl}/docs/static/scripts/infrastructure-agent/install.sh | sudo bash && sudo oneuptime-infrastructure-agent restart`,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/*
+ * The Android Agent (agents/AndroidAgent, Android kiosks and managed
+ * devices under Hosts): upgraded over ADB with `adb install -r` or by
+ * uploading the release APK to the fleet's device manager (EMM / MDM).
+ */
+function getAndroidAgentGuide(): AgentUpgradeGuide {
+  return {
+    methods: [
+      {
+        label: translationKey("ADB / Direct APK"),
+        steps: [
+          {
+            title: translationKey(
+              "Download the newest APK and install over the existing app",
+            ),
+            description: translationKey(
+              "Download oneuptime-android-agent.apk from the latest OneUptime release and run this over ADB. Managed configuration and READ_LOGS permissions are kept across upgrades.",
+            ),
+            code: "adb install -r oneuptime-android-agent.apk",
+          },
+        ],
+      },
+      {
+        label: translationKey("Device manager (EMM / MDM)"),
+        steps: [
+          {
+            title: translationKey(
+              "Upload the newest APK to your device manager",
+            ),
+            description: translationKey(
+              "Download oneuptime-android-agent.apk from the latest OneUptime release, upload it to Esper, Intune, Workspace ONE or SOTI (or approve the update in Managed Google Play), and converge the fleet. Existing settings and permissions are preserved.",
+            ),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/*
  * The upgrade guide for a kind of agent, or null for a kind OneUptime does
  * not release (its version is never outdated, so nothing asks for one).
  */
@@ -782,6 +904,10 @@ export function getAgentUpgradeGuide(
         download: getXcpNgAgentDownloadCommand(oneuptimeUrl),
         recreate: XCP_NG_AGENT_RECREATE_COMMAND,
       });
+    case AgentKind.InfrastructureAgent:
+      return getInfrastructureAgentGuide(oneuptimeUrl);
+    case AgentKind.AndroidAgent:
+      return getAndroidAgentGuide();
     default:
       return null;
   }

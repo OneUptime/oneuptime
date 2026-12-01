@@ -6,6 +6,7 @@ import DashboardChartType from "./Chart/ChartType";
 import ObjectID from "../ObjectID";
 import DashboardBaseComponent from "./DashboardComponents/DashboardBaseComponent";
 import DashboardVariable, { DashboardVariableType } from "./DashboardVariable";
+import { DashboardResourceScope } from "./DashboardResourceScope";
 import IconProp from "../Icon/IconProp";
 import MetricsAggregationType from "../Metrics/MetricsAggregationType";
 import IncidentMetricType from "../Incident/IncidentMetricType";
@@ -30,18 +31,13 @@ import {
 } from "../Monitor/StorageArrayMetricCatalog";
 import { MetricQueryFallbackHint } from "../Metrics/MetricQueryFallback";
 import { KUBERNETES_RESTARTS_FALLBACK_HINT } from "./DashboardTemplateFallbackHints";
+import LogSeverity from "../Log/LogSeverity";
 
 /*
- * Trace / Exception / Profiles entries are intentionally not in this
- * enum: their metric catalogs (e.g. SpanMetricType, ExceptionMetricType)
- * define names that are not emitted anywhere in the codebase, so the
- * templates only ever rendered empty widgets. Reach for the Logs /
- * Traces / Exceptions pages directly until those metrics exist.
- *
- * The Rum template does use span data, but through the TraceChart /
- * TraceTable widgets, which query the trace analytics endpoint directly
- * rather than through a metric catalog — so it is not subject to the
- * caveat above.
+ * Logs / Traces / Exceptions templates below query real log and trace
+ * endpoints directly (LogChart, LogStream, TraceChart, TraceTable, TraceList,
+ * IncidentList, AlertList) rather than unemitted metric catalogs, so every
+ * widget renders live telemetry out of the box.
  */
 export enum DashboardTemplateType {
   Blank = "Blank",
@@ -59,6 +55,9 @@ export enum DashboardTemplateType {
   StorageArray = "StorageArray",
   DockerSwarm = "DockerSwarm",
   Metrics = "Metrics",
+  Logs = "Logs",
+  Traces = "Traces",
+  Exceptions = "Exceptions",
   Rum = "Rum",
   Network = "Network",
   Slo = "Slo",
@@ -124,6 +123,33 @@ export const DashboardTemplates: Array<DashboardTemplate> = [
     icon: IconProp.ChartBar,
     category: DashboardTemplateCategory.Monitoring,
     keywords: ["opentelemetry", "otel", "services"],
+  },
+  {
+    type: DashboardTemplateType.Logs,
+    name: "Logs Overview Dashboard",
+    description:
+      "Log volume by severity, error and warning trends, recent error logs, and a live log stream scoped by service and environment.",
+    icon: IconProp.Logs,
+    category: DashboardTemplateCategory.Monitoring,
+    keywords: ["stdout", "syslog", "search", "tail"],
+  },
+  {
+    type: DashboardTemplateType.Traces,
+    name: "APM & Traces Dashboard",
+    description:
+      "Request throughput, error trends, P95 and P99 latency percentiles, top endpoints and services tables, and recent traces.",
+    icon: IconProp.RectangleStack,
+    category: DashboardTemplateCategory.Monitoring,
+    keywords: ["spans", "distributed", "bottlenecks", "slow"],
+  },
+  {
+    type: DashboardTemplateType.Exceptions,
+    name: "Exceptions & Errors Dashboard",
+    description:
+      "Failed spans and error log spikes, failing endpoints and services breakdown, recent error traces and logs, plus active incidents and alerts.",
+    icon: IconProp.Bug,
+    category: DashboardTemplateCategory.Monitoring,
+    keywords: ["crashes", "stacktrace", "5xx", "bugs"],
   },
   {
     type: DashboardTemplateType.Rum,
@@ -595,6 +621,8 @@ function createLogStreamComponent(data: {
   left: number;
   width: number;
   height: number;
+  severityFilter?: LogSeverity | undefined;
+  maxRows?: number | undefined;
 }): DashboardBaseComponent {
   return {
     _type: ObjectType.DashboardComponent,
@@ -608,7 +636,114 @@ function createLogStreamComponent(data: {
     minWidthInDashboardUnits: 6,
     arguments: {
       title: data.title,
-      maxRows: 50,
+      maxRows: data.maxRows ?? 50,
+      ...(data.severityFilter ? { severityFilter: data.severityFilter } : {}),
+    },
+  };
+}
+
+function createLogChartComponent(data: {
+  title: string;
+  chartType: DashboardChartType;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  severityFilters?: Array<LogSeverity> | undefined;
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.LogChart,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 6,
+    arguments: {
+      title: data.title,
+      chartType: data.chartType,
+      ...(data.severityFilters && data.severityFilters.length > 0
+        ? { severityFilters: data.severityFilters }
+        : {}),
+    },
+  };
+}
+
+function createTraceListComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  statusFilter?: string | undefined;
+  maxRows?: number | undefined;
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.TraceList,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 6,
+    arguments: {
+      title: data.title,
+      maxRows: data.maxRows ?? 50,
+      ...(data.statusFilter ? { statusFilter: data.statusFilter } : {}),
+    },
+  };
+}
+
+function createIncidentListComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  maxRows?: number | undefined;
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.IncidentList,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 6,
+    arguments: {
+      title: data.title,
+      maxRows: data.maxRows ?? 25,
+    },
+  };
+}
+
+function createAlertListComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  maxRows?: number | undefined;
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.AlertList,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 6,
+    arguments: {
+      title: data.title,
+      maxRows: data.maxRows ?? 25,
     },
   };
 }
@@ -829,12 +964,22 @@ function createKubernetesNodeListComponent(data: {
  * stored in ClickHouse under the `resource.` prefix (see the comment
  * in MonitorAlert.ts), so the binding keys here mirror what the
  * Kubernetes / Host detail pages already filter on.
+ *
+ * An infrastructure template's own variable - its Cluster, Host, vCenter
+ * or pool - names the kind of resource it picks among (`resourceScope`,
+ * issue #11258): every widget on the board reads only that kind's
+ * telemetry, "All" meaning all of them, and the picker lists only their
+ * names. Without it, "All" read the whole project: a Docker Swarm board
+ * drew the Docker Agent's containers and every log, and the Hosts tiles
+ * averaged in Kubernetes nodes. A variable that narrows within the kind
+ * (a namespace, a region) names none.
  */
 function createTelemetryAttributeVariable(data: {
   name: string;
   label: string;
   attributeKey: string;
   isMultiSelect?: boolean;
+  resourceScope?: DashboardResourceScope;
 }): DashboardVariable {
   return {
     id: ObjectID.generate().toString(),
@@ -843,6 +988,7 @@ function createTelemetryAttributeVariable(data: {
     type: DashboardVariableType.TelemetryAttribute,
     attributeKey: data.attributeKey,
     isMultiSelect: data.isMultiSelect ?? false,
+    ...(data.resourceScope ? { resourceScope: data.resourceScope } : {}),
   };
 }
 
@@ -1547,24 +1693,23 @@ function createMonitorDashboardConfig(): DashboardViewConfig {
       isBold: true,
     }),
 
-    // Row 10-12: Table and logs
+    /*
+     * Row 10-12: the response time table, the whole row. A "Recent Logs"
+     * stream sat beside it, but monitors write no logs (their checks are
+     * Monitor Logs, a table of their own), so it drew every log in the
+     * project until a monitor was picked and none after, as no log names
+     * a monitor (issue #11258).
+     */
     createTableComponent({
       title: "Response Time Breakdown",
       top: 10,
       left: 0,
-      width: 6,
+      width: 12,
       height: 3,
       metricConfig: {
         metricName: MonitorMetricType.ResponseTime,
         aggregationType: MetricsAggregationType.Avg,
       },
-    }),
-    createLogStreamComponent({
-      title: "Recent Logs",
-      top: 10,
-      left: 6,
-      width: 6,
-      height: 3,
     }),
   ];
 
@@ -2348,6 +2493,7 @@ function createKubernetesDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.k8s.cluster.name",
+      resourceScope: DashboardResourceScope.KubernetesCluster,
     }),
     createTelemetryAttributeVariable({
       name: "namespace",
@@ -2557,6 +2703,7 @@ function createKubernetesCostDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.k8s.cluster.name",
+      resourceScope: DashboardResourceScope.KubernetesCluster,
     }),
   ];
 
@@ -3681,8 +3828,11 @@ function createHostDashboardConfig(): DashboardViewConfig {
   /*
    * Layout notes:
    *
-   * - Per-host charts fan out via `groupByAttributeKeys: ["host.name"]`
-   *   so a single chart renders one series per host. The OTel host
+   * - Per-host charts fan out via
+   *   `groupByAttributeKeys: ["resource.host.name"]` so a single chart
+   *   renders one series per host: a resource attribute is stored under
+   *   its `resource.` key, and grouping by a bare `host.name`, which no
+   *   row carries, drew every host as one line. The OTel host
    *   receiver emits `system.cpu.utilization` as a [0, 1] ratio, which
    *   Value/Gauge widgets auto-scale to percent at render time (see
    *   splitFormattedValue / isFractionScale).
@@ -3765,7 +3915,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: MetricDashboardMetricType.SystemCpuUtilization,
         aggregationType: MetricsAggregationType.Avg,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
       },
     }),
     createChartComponent({
@@ -3778,7 +3928,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: MetricDashboardMetricType.SystemMemoryUsage,
         aggregationType: MetricsAggregationType.Avg,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
       },
     }),
 
@@ -3848,7 +3998,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: "system.filesystem.usage",
         aggregationType: MetricsAggregationType.Avg,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
       },
     }),
 
@@ -3873,7 +4023,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: MetricDashboardMetricType.SystemDiskIo,
         aggregationType: MetricsAggregationType.Sum,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
         transformAsRate: true,
       },
     }),
@@ -3887,7 +4037,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: MetricDashboardMetricType.SystemNetworkIo,
         aggregationType: MetricsAggregationType.Sum,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
         transformAsRate: true,
       },
     }),
@@ -3913,7 +4063,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       metricConfig: {
         metricName: "system.processes.count",
         aggregationType: MetricsAggregationType.Avg,
-        groupByAttributeKeys: ["host.name"],
+        groupByAttributeKeys: ["resource.host.name"],
       },
     }),
     createLogStreamComponent({
@@ -3930,6 +4080,12 @@ function createHostDashboardConfig(): DashboardViewConfig {
    * dashboard's by-host charts already split rendering per host; the
    * selector lets users narrow to a subset (e.g. just two prod hosts)
    * without losing the per-host breakdown.
+   *
+   * It names its kind (DashboardResourceScope.Host): every widget reads a
+   * host's own telemetry only, picked or not - never a Kubernetes node's
+   * system.* metrics, which the tiles used to average in, nor a Docker
+   * host's or a pod's - and the picker offers hosts' names only (issues
+   * #11257, #11258).
    */
   const variables: Array<DashboardVariable> = [
     createTelemetryAttributeVariable({
@@ -3937,6 +4093,7 @@ function createHostDashboardConfig(): DashboardViewConfig {
       label: "Host",
       attributeKey: "resource.host.name",
       isMultiSelect: true,
+      resourceScope: DashboardResourceScope.Host,
     }),
   ];
 
@@ -4083,6 +4240,7 @@ function createProxmoxDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.proxmox.cluster.name",
+      resourceScope: DashboardResourceScope.ProxmoxCluster,
     }),
   ];
 
@@ -4337,6 +4495,7 @@ function createOpenStackDashboardConfig(): DashboardViewConfig {
       name: "cloud",
       label: "Cloud",
       attributeKey: "resource.openstack.cloud.name",
+      resourceScope: DashboardResourceScope.OpenStackCloud,
     }),
     createTelemetryAttributeVariable({
       name: "region",
@@ -4591,6 +4750,7 @@ function createVMwareDashboardConfig(): DashboardViewConfig {
       name: "vcenter",
       label: "vCenter",
       attributeKey: "resource.vmware.vcenter.name",
+      resourceScope: DashboardResourceScope.VMwareVCenter,
     }),
   ];
 
@@ -4766,6 +4926,7 @@ function createXcpNgDashboardConfig(): DashboardViewConfig {
       name: "pool",
       label: "XCP-ng Pool",
       attributeKey: "resource.xcp_ng.pool.name",
+      resourceScope: DashboardResourceScope.XcpNgPool,
     }),
   ];
 
@@ -4797,7 +4958,12 @@ function createDockerSwarmDashboardConfig(): DashboardViewConfig {
    *   so the chart draws it as stored.
    *
    * - The cluster variable scopes telemetry by the only resource
-   *   attribute the agent stamps: resource.docker.swarm.cluster.name.
+   *   attribute the agent stamps: resource.docker.swarm.cluster.name. It
+   *   names its kind (DashboardResourceScope.DockerSwarmCluster), so with
+   *   no cluster picked the board still reads swarm telemetry only: the
+   *   Docker Agent sends the same container.* metrics, and they and every
+   *   other log used to fill this board in a project with no swarm at all
+   *   (issue #11258).
    */
   const components: Array<DashboardBaseComponent> = [
     // Row 0: Title
@@ -4898,6 +5064,7 @@ function createDockerSwarmDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.docker.swarm.cluster.name",
+      resourceScope: DashboardResourceScope.DockerSwarmCluster,
     }),
   ];
 
@@ -5069,6 +5236,7 @@ function createCephDashboardConfig(): DashboardViewConfig {
       name: "cluster",
       label: "Cluster",
       attributeKey: "resource.ceph.cluster.name",
+      resourceScope: DashboardResourceScope.CephCluster,
     }),
   ];
 
@@ -5333,6 +5501,7 @@ function createStorageArrayDashboardConfig(): DashboardViewConfig {
       name: "array",
       label: "Storage Array",
       attributeKey: "resource.storage.array.name",
+      resourceScope: DashboardResourceScope.StorageArray,
     }),
   ];
 
@@ -5666,6 +5835,385 @@ function createNetworkDashboardConfig(): DashboardViewConfig {
   };
 }
 
+function createLogsOverviewDashboardConfig(): DashboardViewConfig {
+  const components: Array<DashboardBaseComponent> = [
+    // Row 0: Opening title (matches catalog name)
+    createTextComponent({
+      text: "Logs Overview Dashboard",
+      top: 0,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 1-4: Overall log volume + error/fatal trend
+    createLogChartComponent({
+      title: "Log Volume by Severity",
+      chartType: DashboardChartType.Bar,
+      top: 1,
+      left: 0,
+      width: 6,
+      height: 4,
+    }),
+    createLogChartComponent({
+      title: "Error & Fatal Logs Over Time",
+      chartType: DashboardChartType.Area,
+      severityFilters: [LogSeverity.Error, LogSeverity.Fatal],
+      top: 1,
+      left: 6,
+      width: 6,
+      height: 4,
+    }),
+
+    // Row 5: Section header
+    createTextComponent({
+      text: "Warnings & Recent Error Logs",
+      top: 5,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 6-9: Warning trend + recent error logs
+    createLogChartComponent({
+      title: "Warning Logs Over Time",
+      chartType: DashboardChartType.Line,
+      severityFilters: [LogSeverity.Warning],
+      top: 6,
+      left: 0,
+      width: 6,
+      height: 4,
+    }),
+    createLogStreamComponent({
+      title: "Recent Error Logs",
+      severityFilter: LogSeverity.Error,
+      maxRows: 50,
+      top: 6,
+      left: 6,
+      width: 6,
+      height: 4,
+    }),
+
+    // Row 10: Section header
+    createTextComponent({
+      text: "Live Log Stream",
+      top: 10,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 11-15: Full-width live stream
+    createLogStreamComponent({
+      title: "All Project Logs",
+      maxRows: 100,
+      top: 11,
+      left: 0,
+      width: 12,
+      height: 5,
+    }),
+  ];
+
+  const variables: Array<DashboardVariable> = [
+    createTelemetryAttributeVariable({
+      name: "service",
+      label: "Service",
+      attributeKey: "service.name",
+      isMultiSelect: true,
+    }),
+    createTelemetryAttributeVariable({
+      name: "environment",
+      label: "Environment",
+      attributeKey: "deployment.environment",
+      isMultiSelect: true,
+    }),
+  ];
+
+  return {
+    _type: ObjectType.DashboardViewConfig,
+    components,
+    variables,
+    heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 16),
+  };
+}
+
+function createTracesApmDashboardConfig(): DashboardViewConfig {
+  const components: Array<DashboardBaseComponent> = [
+    // Row 0: Opening title (matches catalog name)
+    createTextComponent({
+      text: "APM & Traces Dashboard",
+      top: 0,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 1-4: Throughput & errors
+    createTraceChartComponent({
+      title: "Requests by Endpoint",
+      metric: "count",
+      groupByAttribute: "name",
+      topLimit: 10,
+      top: 1,
+      left: 0,
+      width: 6,
+      height: 4,
+    }),
+    createTraceChartComponent({
+      title: "Errors by Span Status",
+      metric: "errorCount",
+      groupByAttribute: "statusCode",
+      topLimit: 10,
+      top: 1,
+      left: 6,
+      width: 6,
+      height: 4,
+    }),
+
+    // Row 5: Section header
+    createTextComponent({
+      text: "Latency Percentiles",
+      top: 5,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 6-9: P95 and P99 latency
+    createTraceChartComponent({
+      title: "P95 Latency by Endpoint",
+      metric: "p95Duration",
+      groupByAttribute: "name",
+      topLimit: 10,
+      top: 6,
+      left: 0,
+      width: 6,
+      height: 4,
+    }),
+    createTraceChartComponent({
+      title: "P99 Latency by Endpoint",
+      metric: "p99Duration",
+      groupByAttribute: "name",
+      topLimit: 10,
+      top: 6,
+      left: 6,
+      width: 6,
+      height: 4,
+    }),
+
+    // Row 10: Section header
+    createTextComponent({
+      text: "Endpoint & Service Breakdown",
+      top: 10,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 11-15: Top endpoints & services tables
+    createTraceTableComponent({
+      title: "Top Endpoints",
+      groupByAttribute: "name",
+      topLimit: 15,
+      top: 11,
+      left: 0,
+      width: 6,
+      height: 5,
+    }),
+    createTraceTableComponent({
+      title: "Services Overview",
+      groupByAttribute: "primaryEntityId",
+      topLimit: 15,
+      top: 11,
+      left: 6,
+      width: 6,
+      height: 5,
+    }),
+
+    // Rows 16-20: Error traces & recent traces
+    createTraceListComponent({
+      title: "Recent Error Traces",
+      statusFilter: "2",
+      maxRows: 50,
+      top: 16,
+      left: 0,
+      width: 6,
+      height: 5,
+    }),
+    createTraceListComponent({
+      title: "Recent Traces",
+      maxRows: 50,
+      top: 16,
+      left: 6,
+      width: 6,
+      height: 5,
+    }),
+  ];
+
+  const variables: Array<DashboardVariable> = [
+    createTelemetryAttributeVariable({
+      name: "service",
+      label: "Service",
+      attributeKey: "service.name",
+      isMultiSelect: true,
+    }),
+    createTelemetryAttributeVariable({
+      name: "environment",
+      label: "Environment",
+      attributeKey: "deployment.environment",
+      isMultiSelect: true,
+    }),
+  ];
+
+  return {
+    _type: ObjectType.DashboardViewConfig,
+    components,
+    variables,
+    heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 21),
+  };
+}
+
+function createExceptionsDashboardConfig(): DashboardViewConfig {
+  const components: Array<DashboardBaseComponent> = [
+    // Row 0: Opening title (matches catalog name)
+    createTextComponent({
+      text: "Exceptions & Errors Dashboard",
+      top: 0,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 1-4: Failed spans + error log spikes
+    createTraceChartComponent({
+      title: "Failed Spans by Operation",
+      metric: "errorCount",
+      groupByAttribute: "name",
+      topLimit: 10,
+      top: 1,
+      left: 0,
+      width: 6,
+      height: 4,
+    }),
+    createLogChartComponent({
+      title: "Error & Fatal Log Spikes",
+      chartType: DashboardChartType.Bar,
+      severityFilters: [LogSeverity.Error, LogSeverity.Fatal],
+      top: 1,
+      left: 6,
+      width: 6,
+      height: 4,
+    }),
+
+    // Row 5: Section header
+    createTextComponent({
+      text: "Failing Operations & Services",
+      top: 5,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 6-10: Breakdown tables
+    createTraceTableComponent({
+      title: "Errors by Operation",
+      groupByAttribute: "name",
+      topLimit: 15,
+      top: 6,
+      left: 0,
+      width: 6,
+      height: 5,
+    }),
+    createTraceTableComponent({
+      title: "Errors by Service",
+      groupByAttribute: "primaryEntityId",
+      topLimit: 15,
+      top: 6,
+      left: 6,
+      width: 6,
+      height: 5,
+    }),
+
+    // Row 11: Section header
+    createTextComponent({
+      text: "Recent Failures & Response",
+      top: 11,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Rows 12-16: Error traces & error logs
+    createTraceListComponent({
+      title: "Recent Error Spans",
+      statusFilter: "2",
+      maxRows: 50,
+      top: 12,
+      left: 0,
+      width: 6,
+      height: 5,
+    }),
+    createLogStreamComponent({
+      title: "Recent Error Logs",
+      severityFilter: LogSeverity.Error,
+      maxRows: 50,
+      top: 12,
+      left: 6,
+      width: 6,
+      height: 5,
+    }),
+
+    // Rows 17-20: Active incidents & alerts
+    createIncidentListComponent({
+      title: "Active Incidents",
+      maxRows: 20,
+      top: 17,
+      left: 0,
+      width: 6,
+      height: 4,
+    }),
+    createAlertListComponent({
+      title: "Active Alerts",
+      maxRows: 20,
+      top: 17,
+      left: 6,
+      width: 6,
+      height: 4,
+    }),
+  ];
+
+  const variables: Array<DashboardVariable> = [
+    createTelemetryAttributeVariable({
+      name: "service",
+      label: "Service",
+      attributeKey: "service.name",
+      isMultiSelect: true,
+    }),
+    createTelemetryAttributeVariable({
+      name: "environment",
+      label: "Environment",
+      attributeKey: "deployment.environment",
+      isMultiSelect: true,
+    }),
+  ];
+
+  return {
+    _type: ObjectType.DashboardViewConfig,
+    components,
+    variables,
+    heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 21),
+  };
+}
+
 export function getTemplateConfig(
   type: DashboardTemplateType,
 ): DashboardViewConfig | null {
@@ -5698,6 +6246,12 @@ export function getTemplateConfig(
       return createDockerSwarmDashboardConfig();
     case DashboardTemplateType.Metrics:
       return createMetricsDashboardConfig();
+    case DashboardTemplateType.Logs:
+      return createLogsOverviewDashboardConfig();
+    case DashboardTemplateType.Traces:
+      return createTracesApmDashboardConfig();
+    case DashboardTemplateType.Exceptions:
+      return createExceptionsDashboardConfig();
     case DashboardTemplateType.Rum:
       return createRumDashboardConfig();
     case DashboardTemplateType.Slo:

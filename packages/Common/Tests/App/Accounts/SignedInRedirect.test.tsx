@@ -212,7 +212,6 @@ describe("Accounts pages navigate a signed-in user to the Dashboard once", () =>
     for (const [field, value] of [
       ["name", "Ada Lovelace"],
       ["password", PASSWORD],
-      ["confirmPassword", PASSWORD],
     ] as const) {
       await user.clear(screen.getByTestId(field));
       await user.paste(value);

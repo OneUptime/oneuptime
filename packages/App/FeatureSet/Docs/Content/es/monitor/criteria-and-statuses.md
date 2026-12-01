@@ -140,6 +140,8 @@ Cuando no coincide ningún criterio que cambie el estado, un monitor que un crit
 
 **Evaluar este criterio solo ciertos días y a ciertas horas** define los días, **Hora de inicio** y **Hora de finalización**, y **Zona horaria**, que empieza siendo la suya. Fuera de esas horas el criterio se omite como un criterio desactivado: no coincide con nada, así que lo que abrió se resuelve, y el registro de evaluación indica que estaba fuera de sus horas. Las horas se leen en el reloj de esa zona horaria, así que las 08:00 siguen siendo las 08:00 tras el cambio de hora, y las horas que terminan antes de empezar continúan hasta la mañana siguiente.
 
+Las horas activas que se escriben con la API, Terraform o el servidor MCP se ciñen a los días que nombran: el `startTime` y el `endTime` de cada franja semanal deben caer en su `startDay` y su `endDay` en la `activeHoursTimezone` del criterio, o la escritura se rechaza con un `400` que nombra el criterio y la franja y da una hora del día nombrado para enviar. Un día que se omite se completa a partir de su hora. Al actualizar OneUptime, cada franja guardada cuyas horas caían en un día distinto del que nombraba, y en ninguna zona horaria en ese día, se movió al día que nombra a la misma hora del día, y así lo indicó el feed del monitor. Una franja que una zona horaria podía explicar se dejó como estaba, y el criterio se sigue evaluando como hasta ahora: el criterio muestra **Horas activas por revisar** junto a sus horas, y sus ajustes dicen cómo se guardó la franja. Elija los días que quiere y luego guarde el monitor.
+
 ## Cuándo se abren y se cierran incidentes y alertas
 
 Un criterio que declara incidentes abre uno cuando coincide. Cuando el monitor se recupera, el incidente se cierra solo si el criterio así lo indica.
@@ -182,7 +184,12 @@ Calcula la cadena como lo hace un incidente o una alerta real: con las reglas de
 | **Reglas de guardia** | Las reglas de guardia que coinciden con él. Para una regla que compara quién es el propietario de una alerta, indica qué propietario hace que coincida. |
 | **Política de guardia** | Cada política que activan esas reglas: a quién alcanza ahora mismo su primera regla de escalamiento y por qué medio, y a quién no alcanza, y por qué. |
 | **Páginas de estado** | Las páginas de estado que lo muestran, cada una con el grupo de monitores a través del cual muestra el monitor. |
+| **Canales de mensajería** | Reglas de notificación de Slack, Microsoft Teams y Mattermost coincidentes que publican ante cambios de estado, incidentes o alertas. |
+| **Regla de agrupación** | La regla de agrupación de alertas o incidentes que coincide y las políticas de guardia de episodio a las que redirige. |
 | **Regla de incidentes** | Para una alerta: la regla de incidentes de alertas que declara un incidente a partir de ella, de inmediato o cuando la alerta ha seguido abierta, y ese incidente, descrito como cualquier incidente. |
+| **Flujos de trabajo** | Flujos de trabajo habilitados que se activan cuando este monitor cambia de estado o abre un incidente o alerta pública. |
+| **Dependencias** | Monitores superiores de los que depende este monitor, indicando cuándo uno está suprimiendo alertas actualmente. |
+| **Mantenimiento** | Ventanas de mantenimiento programado en curso o próximas que cubren este monitor. |
 
 ### Qué impide avisar a alguien
 
@@ -193,6 +200,8 @@ Calcula la cadena como lo hace un incidente o una alerta real: con las reglas de
 | El monitor abre alertas, y solo los incidentes tienen reglas de guardia. | **Configurar avisos de guardia** |
 | Una política de guardia no tiene reglas de escalamiento. | **Abrir política de guardia** |
 | Una política de guardia no alcanza a nadie ahora mismo. | **Abrir política de guardia** |
+| Una política de guardia no llega a nadie ahora mismo en un nivel de escalado posterior. | **Abrir política de guardia** |
+| Una política de guardia tiene la repetición activada con 0 repeticiones, por lo que se detiene tras una pasada. | **Abrir política de guardia** |
 | No se puede localizar a alguien a quien avisa una política: se dio de baja, no tiene ningún método verificado, o no tiene ninguna regla para la gravedad en un proyecto sin alternativa. | **Abrir preparación** |
 | Los SMS, las llamadas, WhatsApp o Telegram están desactivados en el proyecto. | **Abrir canales de notificación** |
 | Al proyecto no le queda saldo para SMS y llamadas (OneUptime Cloud). | **Abrir facturación** |
@@ -265,7 +274,7 @@ El editor muestra cada criterio desplegado. Haga clic en la cabecera de un crite
 
 ### Guardar los criterios
 
-Haga clic en **Guardar cambios**. La siguiente comprobación se juzga con los nuevos criterios.
+Haga clic en **Guardar cambios**. La siguiente comprobación se juzga con los nuevos criterios. Un incidente o una alerta abiertos cuyos criterios eliminó se resuelven al guardar si estaban configurados para resolverse automáticamente, ya que después nada podría resolverlos: su cronología indica por qué.
 
 ### Probar el monitor
 
@@ -352,7 +361,7 @@ El criterio de la alerta no cambia ningún estado, así que no retiene el monito
 :::
 
 :::details El incidente sigue abierto después de que el monitor se recuperara
-Abra el criterio del incidente y despliegue **Más campos** en su incidente: **Resolver incidente automáticamente** debe estar activado. Un incidente de un criterio que haya eliminado después no lo resuelve el monitor: resuélvalo a mano.
+Abra el criterio del incidente y despliegue **Más campos** en su incidente: **Resolver incidente automáticamente** debe estar activado. Eliminar el criterio de un incidente, o sincronizar una plantilla que ya no lo tiene, resuelve el incidente si estaba configurado para resolverse automáticamente, y también lo hace quitar el incidente de un criterio que conserva, mediante la API, Terraform o la sincronización de una plantilla. El que quedó abierto por un cambio así en una versión anterior de OneUptime, o que debe resolverse a mano, lo resuelve usted.
 :::
 
 :::details El botón de eliminar de Sin conexión está bloqueado

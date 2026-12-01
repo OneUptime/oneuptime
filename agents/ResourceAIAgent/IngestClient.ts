@@ -1,9 +1,14 @@
+import * as zlib from "zlib";
+import { promisify } from "util";
 import { AgentPosture } from "./Posture";
 import {
   RESOURCE_AI_AGENT_INGEST_PATH,
   ResourceAiAgentRegisterRequest,
 } from "./Common/Types/ResourceAiAgent/ResourceAiAccess";
 import RetryAfter from "./Common/Utils/RetryAfter";
+
+const gzipAsync: (input: Buffer) => Promise<Buffer> = promisify(zlib.gzip);
+export const GZIP_MIN_PAYLOAD_BYTES: number = 1024;
 
 /*
  * The agent's only way to talk to OneUptime: JSON POSTs to
@@ -309,6 +314,7 @@ export default class IngestClient {
     options: RequestOptions & {
       headers?: Record<string, string> | undefined;
       timeoutMs?: number | undefined;
+      gzip?: boolean | undefined;
     } = {},
   ): Promise<IngestResponse> {
     const url: string = `${this.baseUrl}${path}`;
@@ -336,15 +342,24 @@ export default class IngestClient {
     }
 
     try {
+      const serialized: string = JSON.stringify(body);
+      const rawBytes: Buffer = Buffer.from(serialized, "utf8");
+      const shouldGzip: boolean =
+        options.gzip === true && rawBytes.length > GZIP_MIN_PAYLOAD_BYTES;
+      const wireBody: string | Uint8Array<ArrayBuffer> = shouldGzip
+        ? new Uint8Array(await gzipAsync(rawBytes))
+        : serialized;
+
       const response: Response = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(shouldGzip ? { "Content-Encoding": "gzip" } : {}),
           Accept: "application/json",
           "User-Agent": this.userAgent,
           ...(options.headers || {}),
         },
-        body: JSON.stringify(body),
+        body: wireBody,
         signal: controller.signal,
         /*
          * A redirect is reported, not followed: fetch would turn the POST

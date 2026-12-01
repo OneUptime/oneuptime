@@ -2,16 +2,20 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand"
 	"net/http"
 	"oneuptime-infrastructure-agent/model"
 	"oneuptime-infrastructure-agent/utils"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-co-op/gocron/v2"
@@ -22,12 +26,161 @@ import (
 // that could be any length.
 const maxLoggedResponseBody = 4 << 10
 
+const (
+	maxIngestBackoff     = 5 * time.Minute
+	baseIngestBackoff    = 30 * time.Second
+	minRetryAfterBackoff = time.Second
+	maxRetryAfterJitter  = 15 * time.Second
+)
+
+// startupJitterMax spreads simultaneous fleet starts across a random delay in
+// [0, startupJitterMax) before the first 30s tick. Variable so tests can
+// override it cleanly.
+var startupJitterMax = 10 * time.Second
+
+func randomStartupJitter() time.Duration {
+	if startupJitterMax <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int63n(int64(startupJitterMax)))
+}
+
+// parseRetryAfter parses an HTTP Retry-After header (delta-seconds or
+// HTTP-date) clamped to [1s, 5m]. Returns 0 when absent or unparseable.
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil {
+		d := time.Duration(secs) * time.Second
+		if d < minRetryAfterBackoff {
+			return minRetryAfterBackoff
+		}
+		if d > maxIngestBackoff {
+			return maxIngestBackoff
+		}
+		return d
+	}
+	if parsed, err := http.ParseTime(raw); err == nil {
+		d := parsed.Sub(now)
+		if d < minRetryAfterBackoff {
+			return minRetryAfterBackoff
+		}
+		if d > maxIngestBackoff {
+			return maxIngestBackoff
+		}
+		return d
+	}
+	return 0
+}
+
+// computeIngestBackoff returns a jittered backoff delay, honoring a server
+// Retry-After hint when present.
+func computeIngestBackoff(failures int, retryAfter time.Duration) time.Duration {
+	if retryAfter > 0 {
+		jitterCap := retryAfter / 4
+		if jitterCap > maxRetryAfterJitter {
+			jitterCap = maxRetryAfterJitter
+		}
+		jitter := time.Duration(0)
+		if jitterCap > 0 {
+			jitter = time.Duration(rand.Int63n(int64(jitterCap)))
+		}
+		delay := retryAfter + jitter
+		if delay > maxIngestBackoff {
+			return maxIngestBackoff
+		}
+		return delay
+	}
+
+	shift := failures - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 4 {
+		shift = 4
+	}
+	base := baseIngestBackoff << shift
+	if base > maxIngestBackoff {
+		base = maxIngestBackoff
+	}
+	spread := base / 5
+	if spread <= 0 {
+		return base
+	}
+	offset := time.Duration(rand.Int63n(int64(spread*2))) - spread
+	delay := base + offset
+	if delay < 5*time.Second {
+		return 5 * time.Second
+	}
+	if delay > maxIngestBackoff {
+		return maxIngestBackoff
+	}
+	return delay
+}
+
+func isTransientIngestStatus(statusCode int) bool {
+	return statusCode == http.StatusRequestTimeout ||
+		statusCode == http.StatusTooManyRequests ||
+		statusCode >= http.StatusInternalServerError
+}
+
+// ingestBackoff tracks consecutive transient ingest failures (429/5xx/network)
+// so a fleet backs off with jitter instead of hammering an overloaded server
+// every 30s in lockstep.
+type ingestBackoff struct {
+	mu                  sync.Mutex
+	consecutiveFailures int
+	nextAllowed         time.Time
+}
+
+func (b *ingestBackoff) shouldSkip(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.nextAllowed.IsZero() && now.Before(b.nextAllowed)
+}
+
+func (b *ingestBackoff) recordSuccess() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.consecutiveFailures = 0
+	b.nextAllowed = time.Time{}
+}
+
+func (b *ingestBackoff) recordFailure(statusCode int, retryAfterHeader string, now time.Time) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.consecutiveFailures++
+	retryAfter := parseRetryAfter(retryAfterHeader, now)
+	delay := computeIngestBackoff(b.consecutiveFailures, retryAfter)
+	b.nextAllowed = now.Add(delay)
+	return delay
+}
+
+// gzipJSON compresses a JSON payload for Content-Encoding: gzip ingestion.
+func gzipJSON(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(data); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 type Agent struct {
-	SecretKey    string
-	OneUptimeURL string
-	ProxyURL     string
-	scheduler    gocron.Scheduler
-	mainJob      gocron.Job
+	SecretKey     string
+	OneUptimeURL  string
+	ProxyURL      string
+	ctx           context.Context
+	startupJitter time.Duration
+	backoff       *ingestBackoff
+	scheduler     gocron.Scheduler
+	mainJob       gocron.Job
 }
 
 // NewAgent verifies the secret key and schedules the metrics report. It exits
@@ -38,9 +191,12 @@ type Agent struct {
 func NewAgent(ctx context.Context, secretKey string, oneuptimeUrl string, proxyUrl string) *Agent {
 
 	ag := &Agent{
-		SecretKey:    secretKey,
-		OneUptimeURL: oneuptimeUrl,
-		ProxyURL:     proxyUrl,
+		SecretKey:     secretKey,
+		OneUptimeURL:  oneuptimeUrl,
+		ProxyURL:      proxyUrl,
+		ctx:           ctx,
+		startupJitter: randomStartupJitter(),
+		backoff:       &ingestBackoff{},
 	}
 
 	slog.Info("Starting agent...")
@@ -73,9 +229,15 @@ func NewAgent(ctx context.Context, secretKey string, oneuptimeUrl string, proxyU
 		return ag
 	}
 
-	// collectMetricsJob takes a context first, so gocron passes it one, which
-	// it cancels when the scheduler shuts down.
-	job, err := scheduler.NewJob(gocron.DurationJob(30*time.Second), gocron.NewTask(collectMetricsJob, ag.SecretKey, ag.OneUptimeURL, ag.ProxyURL))
+	// collectMetricsJobWithBackoff takes a context first, so gocron passes it
+	// one, which it cancels when the scheduler shuts down. LimitModeReschedule
+	// guarantees at most one metrics collection runs at a time even on a slow
+	// host or congested network.
+	job, err := scheduler.NewJob(
+		gocron.DurationJob(30*time.Second),
+		gocron.NewTask(collectMetricsJobWithBackoff, ag.SecretKey, ag.OneUptimeURL, ag.ProxyURL, ag.backoff),
+		gocron.WithSingletonMode(gocron.LimitModeReschedule),
+	)
 	if err != nil {
 		slog.Error(err.Error())
 		os.Exit(1)
@@ -89,9 +251,21 @@ func NewAgent(ctx context.Context, secretKey string, oneuptimeUrl string, proxyU
 }
 
 func (ag *Agent) Start() {
+	if ag.startupJitter > 0 && ag.ctx != nil {
+		timer := time.NewTimer(ag.startupJitter)
+		select {
+		case <-ag.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 	ag.scheduler.Start()
 	err := ag.mainJob.RunNow()
 	if err != nil {
+		if ag.ctx != nil && ag.ctx.Err() != nil {
+			return
+		}
 		slog.Info(err.Error())
 		os.Exit(1)
 		return
@@ -119,10 +293,18 @@ func agentStopped(ctx context.Context) bool {
 }
 
 // collectMetricsJob collects the server's metrics and sends them to OneUptime.
-// gocron passes it a context that it cancels when the agent stops. A
-// collector can take seconds, so the job looks for the stop after each one:
-// stopping waits for the collector running, not for the rest.
 func collectMetricsJob(ctx context.Context, secretKey string, oneuptimeUrl string, proxyUrl string) {
+	collectMetricsJobWithBackoff(ctx, secretKey, oneuptimeUrl, proxyUrl, nil)
+}
+
+// collectMetricsJobWithBackoff collects the server's metrics and sends them
+// gzip-compressed to OneUptime, respecting backoff after 429/5xx/network
+// failures. gocron passes it a context that it cancels when the agent stops.
+func collectMetricsJobWithBackoff(ctx context.Context, secretKey string, oneuptimeUrl string, proxyUrl string, backoff *ingestBackoff) {
+	if backoff != nil && backoff.shouldSkip(time.Now()) {
+		return
+	}
+
 	memMetrics := utils.GetMemoryMetrics()
 	if memMetrics == nil {
 		slog.Warn("Failed to get memory metrics")
@@ -203,9 +385,15 @@ func collectMetricsJob(ctx context.Context, secretKey string, oneuptimeUrl strin
 		return
 	}
 
+	wireBody, err := gzipJSON(reqBody)
+	if err != nil {
+		slog.Error("Failed to compress request data", "error", err)
+		return
+	}
+
 	const ingestPath = "/server-monitor/response/ingest/"
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, oneuptimeUrl+ingestPath+secretKey, bytes.NewBuffer(reqBody))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, oneuptimeUrl+ingestPath+secretKey, bytes.NewReader(wireBody))
 	if err != nil {
 		// A URL that cannot be parsed is quoted whole in the error, the secret
 		// key at its end.
@@ -213,6 +401,7 @@ func collectMetricsJob(ctx context.Context, secretKey string, oneuptimeUrl strin
 		return
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Encoding", "gzip")
 
 	resp, err := newHTTPClient(proxyUrl).Do(request)
 	if err != nil {
@@ -223,12 +412,21 @@ func collectMetricsJob(ctx context.Context, secretKey string, oneuptimeUrl strin
 		// URL, and the secret is that URL's final path segment - so the error
 		// carries the secret even though nothing here names it.
 		slog.Error("Failed to send request to server", "error", utils.RedactSecret(err.Error(), secretKey))
+		if backoff != nil {
+			backoff.recordFailure(0, "", time.Now())
+		}
 		return
 	}
 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
+		// Drain the small response body before Close so net/http returns the
+		// keep-alive TCP/TLS connection to the idle pool.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxLoggedResponseBody))
+		if backoff != nil {
+			backoff.recordSuccess()
+		}
 		// The secret key is the last path segment of the endpoint, so log the
 		// URL with that segment replaced rather than the URL we requested.
 		slog.Info("Metrics successfully pushed to OneUptime server", "status", resp.StatusCode, "endpoint", oneuptimeUrl+ingestPath+utils.RedactedPlaceholder)
@@ -239,6 +437,10 @@ func collectMetricsJob(ctx context.Context, secretKey string, oneuptimeUrl strin
 			slog.Error("Failed to read error response body", "error", err)
 		} else {
 			slog.Error("Server response", "body", string(respBody))
+		}
+		if backoff != nil && isTransientIngestStatus(resp.StatusCode) {
+			delay := backoff.recordFailure(resp.StatusCode, resp.Header.Get("Retry-After"), time.Now())
+			slog.Warn("Backing off metrics ingestion after transient server response", "status_code", resp.StatusCode, "backoff", delay.String())
 		}
 	}
 }
@@ -309,9 +511,14 @@ func keyVerificationOfError(err error) keyVerification {
 // request is abandoned when ctx is cancelled, and the key is then not
 // verified.
 func verifySecretKey(ctx context.Context, secretKey string, oneuptimeUrl string, proxyUrl string) keyVerification {
+	verification, _ := verifySecretKeyWithRetryAfter(ctx, secretKey, oneuptimeUrl, proxyUrl)
+	return verification
+}
+
+func verifySecretKeyWithRetryAfter(ctx context.Context, secretKey string, oneuptimeUrl string, proxyUrl string) (keyVerification, time.Duration) {
 	if secretKey == "" {
 		slog.Error("Secret key is empty")
-		return keyRefused
+		return keyRefused, 0
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, oneuptimeUrl+"/server-monitor/secret-key/verify/"+secretKey, nil)
@@ -319,19 +526,19 @@ func verifySecretKey(ctx context.Context, secretKey string, oneuptimeUrl string,
 		// A URL that cannot be parsed is quoted whole in the error, the secret
 		// key at its end.
 		slog.Error(utils.RedactSecret(err.Error(), secretKey))
-		return keyRefused
+		return keyRefused, 0
 	}
 
 	resp, err := newHTTPClient(proxyUrl).Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			// The agent is stopping, which NewAgent logs.
-			return keyNotVerified
+			return keyNotVerified, 0
 		}
 		// Same *url.Error leak as the ingest request above: the verify URL also
 		// ends in the secret.
 		slog.Error(utils.RedactSecret(err.Error(), secretKey))
-		return keyVerificationOfError(err)
+		return keyVerificationOfError(err), 0
 	}
 	defer resp.Body.Close()
 
@@ -339,7 +546,7 @@ func verifySecretKey(ctx context.Context, secretKey string, oneuptimeUrl string,
 	if verification != keyAccepted {
 		slog.Error("Secret key verification failed with status code " + strconv.Itoa(resp.StatusCode))
 	}
-	return verification
+	return verification, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 }
 
 // checkIfSecretKeyIsValid asks OneUptime whether it accepts the secret key
@@ -352,7 +559,8 @@ func checkIfSecretKeyIsValid(ctx context.Context, secretKey string, oneuptimeUrl
 	var wait time.Duration
 
 	for {
-		switch verifySecretKey(ctx, secretKey, oneuptimeUrl, proxyUrl) {
+		verification, retryAfter := verifySecretKeyWithRetryAfter(ctx, secretKey, oneuptimeUrl, proxyUrl)
+		switch verification {
 		case keyAccepted:
 			return true
 		case keyRefused:
@@ -364,9 +572,13 @@ func checkIfSecretKeyIsValid(ctx context.Context, secretKey string, oneuptimeUrl
 		}
 
 		wait = nextKeyVerificationRetry(wait)
-		slog.Warn("The secret key could not be verified with OneUptime yet; asking again in " + wait.String())
+		sleepFor := wait
+		if retryAfter > sleepFor {
+			sleepFor = computeIngestBackoff(1, retryAfter)
+		}
+		slog.Warn("The secret key could not be verified with OneUptime yet; asking again in " + sleepFor.String())
 
-		timer := time.NewTimer(wait)
+		timer := time.NewTimer(sleepFor)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
