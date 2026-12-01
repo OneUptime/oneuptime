@@ -2241,8 +2241,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
           continue;
         }
 
-        const timeline: IncidentStateTimeline | undefined =
-          incidentStateTimelines.find((timeline: IncidentStateTimeline) => {
+        const timelines: Array<IncidentStateTimeline> =
+          incidentStateTimelines.filter((timeline: IncidentStateTimeline) => {
             return timeline.incidentId?.toString() === activeIncident._id;
           });
 
@@ -2256,7 +2256,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             },
           ),
           incidentSeverity: activeIncident.incidentSeverity!,
-          incidentStateTimelines: timeline ? [timeline] : [],
+          incidentStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
         };
 
@@ -2278,8 +2278,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
           continue;
         }
 
-        const timeline: IncidentEpisodeStateTimeline | undefined =
-          episodeStateTimelines.find(
+        const timelines: Array<IncidentEpisodeStateTimeline> =
+          episodeStateTimelines.filter(
             (timeline: IncidentEpisodeStateTimeline) => {
               return (
                 timeline.incidentEpisodeId?.toString() === activeEpisode._id
@@ -2299,7 +2299,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             },
           ),
           incidentSeverity: activeEpisode.incidentSeverity!,
-          episodeStateTimelines: timeline ? [timeline] : [],
+          episodeStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
           incidents: isGroupedByEpisode
             ? getEpisodeIncidents(
@@ -2328,8 +2328,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
           continue;
         }
 
-        const timeline: ScheduledMaintenanceStateTimeline | undefined =
-          scheduledMaintenanceStateTimelines.find(
+        const timelines: Array<ScheduledMaintenanceStateTimeline> =
+          scheduledMaintenanceStateTimelines.filter(
             (timeline: ScheduledMaintenanceStateTimeline) => {
               return (
                 timeline.scheduledMaintenanceId?.toString() === activeEvent._id
@@ -2350,7 +2350,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
               );
             },
           ),
-          scheduledMaintenanceStateTimelines: timeline ? [timeline] : [],
+          scheduledMaintenanceStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
         };
 
