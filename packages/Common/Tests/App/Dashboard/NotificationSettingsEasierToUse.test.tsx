@@ -219,7 +219,9 @@ beforeEach(() => {
       createdReminder._id = createdId;
       createdReminder.projectId = PROJECT_ID;
       createdReminder.userId = USER_ID;
-      createdReminder.minutesBeforeShift = data.model.minutesBeforeShift;
+      if (data.model.minutesBeforeShift !== undefined) {
+        createdReminder.minutesBeforeShift = data.model.minutesBeforeShift;
+      }
       shiftReminders = [...shiftReminders, createdReminder];
     }
 
